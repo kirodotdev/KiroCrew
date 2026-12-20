@@ -87,9 +87,9 @@ def _prints_ok(prints: object) -> TypeGuard[dict[str, str]]:
     has it."""
     return (
         isinstance(prints, dict)
-        and len(prints) <= len(project_hooks_consent.CLAUDE_SETTINGS_FILES)
+        and len(prints) <= len(project_hooks_consent.CLAUDE_CONSENT_NAMES)
         and all(
-            k in project_hooks_consent.CLAUDE_SETTINGS_FILES and isinstance(v, str) and len(v) <= 64
+            k in project_hooks_consent.CLAUDE_CONSENT_NAMES and isinstance(v, str) and len(v) <= 64
             for k, v in prints.items()
         )
     )
@@ -119,7 +119,7 @@ def _files_param(raw: str | None) -> frozenset[str] | None:
     if raw is None:
         return None
     names = frozenset(n for n in raw.split(",") if n)
-    if not names or not names <= frozenset(project_hooks_consent.CLAUDE_SETTINGS_FILES):
+    if not names or not names <= frozenset(project_hooks_consent.CLAUDE_CONSENT_NAMES):
         raise ValueError("files must name Claude settings files")
     return names
 

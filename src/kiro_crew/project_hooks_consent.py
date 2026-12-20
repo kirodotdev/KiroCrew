@@ -113,6 +113,16 @@ def _store_lock() -> Iterator[None]:
 #: those bytes covers none of them, so the owner is asked once.
 CLAUDE_SETTINGS_FILES = ("settings.json", "settings.local.json")
 _CLAUDE_PRINTS_KEY = "claude_settings_fingerprints"
+#: The name a Claude row and :func:`claude_settings_consented` use for the folder's
+#: skills and commands that set ``hooks`` (``agent_sdk.claude_skill_hooks``), which
+#: load with the ``project`` tier.
+CLAUDE_SKILL_HOOKS = "skills"
+#: Every name a Claude row's ``prints`` may carry.
+CLAUDE_CONSENT_NAMES = (*CLAUDE_SETTINGS_FILES, CLAUDE_SKILL_HOOKS)
+#: ``{folder: digest}`` for :data:`CLAUDE_SKILL_HOOKS`. Its own key, never a name in
+#: :data:`_CLAUDE_PRINTS_KEY`: an older Crew refuses the whole record on a name it
+#: does not know there, and ignores (and keeps) a key it does not know.
+_CLAUDE_SKILL_PRINTS_KEY = "claude_skill_hook_fingerprints"
 
 #: The same owner ``on`` also lets an opencode / MiMo Code session load the folder's
 #: own project config (``opencode.json(c)`` / ``.opencode`` and the MiMo equivalents),
@@ -277,6 +287,11 @@ def _load() -> dict[str, Any]:
         for k, v in claude.items()
     ):
         raise StoreUnreadable("project-hooks consent store has an unknown Claude settings entry")
+    skills = doc.get(_CLAUDE_SKILL_PRINTS_KEY, {})
+    if not isinstance(skills, dict) or not all(
+        isinstance(k, str) and _is_fingerprint(v) for k, v in skills.items()
+    ):
+        raise StoreUnreadable("project-hooks consent store has an unknown Claude skills entry")
     return doc
 
 
@@ -1086,7 +1101,7 @@ def _mark_harness_off(off: dict[str, list[str]], key: str, backend: str) -> None
 
 
 def claude_settings_prints(key: str) -> dict[str, str]:
-    """The digest of each :data:`CLAUDE_SETTINGS_FILES` file *key* holds now.
+    """The digest of each :data:`CLAUDE_CONSENT_NAMES` entry *key* holds now.
 
     Read as Claude Code reads them (a link is followed), bounded
     (``claude_project_settings_gate.settings_file_digest``; a large file is hashed in
@@ -1096,7 +1111,7 @@ def claude_settings_prints(key: str) -> dict[str, str]:
     from kiro_crew.agent_sdk.claude_project_settings_gate import settings_file_digest
 
     prints: dict[str, str] = {}
-    for name in CLAUDE_SETTINGS_FILES:
+    for name in CLAUDE_CONSENT_NAMES:
         try:
             digest = settings_file_digest(Path(key, ".claude", name))
         except OSError:
@@ -1145,8 +1160,15 @@ def claude_settings_consented(
 
 
 def _claude_digests(doc: Mapping[str, Any]) -> dict[str, dict[str, str]]:
-    """``{folder: {name: digest}}`` over every Claude settings file."""
-    return {k: dict(v) for k, v in doc.get(_CLAUDE_PRINTS_KEY, {}).items()}
+    """``{folder: {name: digest}}`` over every :data:`CLAUDE_CONSENT_NAMES` entry.
+
+    The skills digest is stored under its own key (:data:`_CLAUDE_SKILL_PRINTS_KEY`)
+    and read here as one name beside the settings files.
+    """
+    claude = {k: dict(v) for k, v in doc.get(_CLAUDE_PRINTS_KEY, {}).items()}
+    for folder_k, digest in doc.get(_CLAUDE_SKILL_PRINTS_KEY, {}).items():
+        claude[folder_k] = {**claude.get(folder_k, {}), CLAUDE_SKILL_HOOKS: digest}
+    return claude
 
 
 def _same_repo_claude_keys(
@@ -1378,7 +1400,12 @@ def set_choice(
                 harness.pop(key, None)
         doc["folders"] = folders
         doc["hook_fingerprints"] = prints
-        doc[_CLAUDE_PRINTS_KEY] = claude
+        doc[_CLAUDE_PRINTS_KEY] = {
+            k: {n: d for n, d in v.items() if n != CLAUDE_SKILL_HOOKS} for k, v in claude.items()
+        }
+        doc[_CLAUDE_SKILL_PRINTS_KEY] = {
+            k: v[CLAUDE_SKILL_HOOKS] for k, v in claude.items() if CLAUDE_SKILL_HOOKS in v
+        }
         doc[_HARNESS_PRINTS_KEY] = harness
         if harness_off or _HARNESS_OFF_KEY in doc:
             doc[_HARNESS_OFF_KEY] = harness_off

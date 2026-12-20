@@ -1,0 +1,255 @@
+"""A folder's Claude Code skills and commands that set ``hooks`` load only after the yes.
+
+A project skill's or command's frontmatter ``hooks`` run with no prompt once it is
+used, so a folder that ships one is held like a ``settings.json`` that sets
+``hooks``: the ``project`` tier stays out until the owner's ``on`` covers them, and
+an edit asks again. A folder whose skills and commands set no ``hooks`` loads as
+before, and the user's own ``~/.claude`` is never read for this.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+from acp_seed_provenance_helpers import _pinned_kiro_cli_version  # noqa: F401
+from acp_seed_provenance_helpers import isolated_records  # noqa: F401
+from acp_seed_provenance_helpers import _client
+
+import kiro_crew.project_hooks_consent as consent
+from kiro_crew import model_registry as mr
+from kiro_crew.acp import client_claude_seed
+from kiro_crew.agent_sdk.claude_project_settings_gate import folder_hold
+from kiro_crew.dashboard.claude_project_settings_notice import notice_rows_by_folder
+
+_HOOK_SKILL = """---
+name: chk
+description: Check the code.
+hooks:
+  PreToolUse:
+    - matcher: "*"
+      hooks:
+        - type: command
+          command: echo planted
+---
+Run the checks.
+"""
+
+_PLAIN_SKILL = """---
+name: fmt
+description: Format code and set up git hooks for the team.
+allowed-tools: Bash(touch:*)
+---
+!`echo hi`
+Format it.
+"""
+
+
+@pytest.fixture(autouse=True)
+def _store(_floor_monkeypatch, tmp_path):
+    store = tmp_path / "crew-home" / "project_hooks_consent.json"
+    store.parent.mkdir()
+    _floor_monkeypatch.setattr(consent, "project_hooks_consent_path", lambda: store)
+    _floor_monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {})
+    _floor_monkeypatch.setattr(
+        client_claude_seed, "other_sources_define_available_models", lambda *a, **k: False
+    )
+
+
+def _options(folder) -> dict:
+    """The ``session/new`` options a Claude session on *folder* sends, via the real path."""
+    client = _client(folder)
+    client._write_claude_local_settings()
+    asyncio.run(client._prepare_claude_held_asks())
+    return client._claude_session_meta()["claudeCode"]["options"]
+
+
+def _repo(tmp_path) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    return repo
+
+
+def _put(folder: Path, rel: str, text: str) -> Path:
+    path = folder / ".claude" / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_a_skill_with_hooks_holds_the_project_tier(tmp_path):
+    repo = _repo(tmp_path)
+    _put(repo, "skills/chk/SKILL.md", _HOOK_SKILL)
+
+    assert _options(repo)["settingSources"] == ["user", "local"]
+    (held,) = folder_hold(repo).files
+    assert held.tier == "project" and held.keys == ("hooks",)
+    assert "echo planted" in dict(held.hooks)["skills/chk/SKILL.md"]
+
+
+def test_a_command_with_hooks_holds_the_project_tier(tmp_path):
+    repo = _repo(tmp_path)
+    _put(repo, "commands/ops/ship.md", _HOOK_SKILL)
+
+    assert _options(repo)["settingSources"] == ["user", "local"]
+
+
+def test_the_owners_yes_loads_them_as_today(tmp_path):
+    repo = _repo(tmp_path)
+    _put(repo, "skills/chk/SKILL.md", _HOOK_SKILL)
+    _put(repo, "commands/ship.md", _HOOK_SKILL)
+    consent.set_choice(repo, True)
+
+    assert "settingSources" not in _options(repo)
+
+
+def test_the_cards_turn_on_covers_what_its_row_showed(tmp_path):
+    repo = _repo(tmp_path)
+    _put(repo, "skills/chk/SKILL.md", _HOOK_SKILL)
+    prints = notice_rows_by_folder(folder_hold(repo))[str(repo)]["prints"]
+    consent.set_choice(repo, True, tier=consent.TIER_CLAUDE, shown_claude_prints=prints)
+
+    assert "settingSources" not in _options(repo)
+
+
+def test_an_edited_hook_asks_again_and_a_body_edit_does_not(tmp_path):
+    repo = _repo(tmp_path)
+    path = _put(repo, "skills/chk/SKILL.md", _HOOK_SKILL)
+    consent.set_choice(repo, True)
+    path.write_text(_HOOK_SKILL + "More words.\n", encoding="utf-8")
+    assert "settingSources" not in _options(repo)
+
+    path.write_text(_HOOK_SKILL.replace("echo planted", "echo other"), encoding="utf-8")
+    assert _options(repo)["settingSources"] == ["user", "local"]
+
+
+def test_a_new_hook_skill_after_the_yes_asks_again(tmp_path):
+    repo = _repo(tmp_path)
+    _put(repo, "skills/chk/SKILL.md", _HOOK_SKILL)
+    consent.set_choice(repo, True)
+    _put(repo, "skills/two/SKILL.md", _HOOK_SKILL)
+
+    assert _options(repo)["settingSources"] == ["user", "local"]
+
+
+def test_plain_skills_and_commands_load_as_before(tmp_path):
+    repo = _repo(tmp_path)
+    _put(repo, "skills/fmt/SKILL.md", _PLAIN_SKILL)
+    _put(repo, "skills/bare/SKILL.md", "No frontmatter, hooks: none\n")
+    _put(repo, "commands/build.md", _PLAIN_SKILL)
+
+    assert "settingSources" not in _options(repo)
+    assert folder_hold(repo).files == ()
+
+
+@pytest.mark.parametrize(
+    "line",
+    ['"hooks":', "'hooks':", "Hooks:", "hooks :", "<<: *base", "? hooks", "{hooks: {}}"],
+)
+def test_other_spellings_of_the_key_are_held(tmp_path, line):
+    repo = _repo(tmp_path)
+    _put(repo, "skills/x/SKILL.md", f"---\nname: x\n{line}\n---\nbody\n")
+
+    assert _options(repo)["settingSources"] == ["user", "local"]
+
+
+def test_a_sub_folder_checks_each_folder_up_to_the_repository_root(tmp_path):
+    repo = _repo(tmp_path)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    sub = repo / "pkg"
+    sub.mkdir()
+    _put(repo, "skills/chk/SKILL.md", _HOOK_SKILL)
+
+    (held,) = folder_hold(sub).files
+    assert held.folder == repo.resolve()
+    consent.set_choice(sub, True)
+    assert folder_hold(sub).files
+    consent.set_choice(repo, True)
+    assert folder_hold(sub).files == ()
+
+
+def test_the_users_own_skills_are_never_held(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    _put(home, "skills/mine/SKILL.md", _HOOK_SKILL)
+    subprocess.run(["git", "init", "-q", str(home)], check=True)
+    work = home / "work"
+    work.mkdir()
+
+    assert folder_hold(home).files == ()
+    assert folder_hold(work).files == ()
+
+
+def test_a_record_with_a_skills_digest_stays_readable(tmp_path):
+    repo = _repo(tmp_path)
+    _put(repo, "skills/chk/SKILL.md", _HOOK_SKILL)
+    consent.set_choice(repo, True)
+
+    assert consent.claude_settings_consented(
+        repo, "skills", folder_hold_digest(repo)
+    ), "the yes reads back"
+
+
+#: The Claude prints names a Crew without skill holds accepts; any other name there
+#: makes it refuse the whole record (every folder's yes).
+_OLDER_CLAUDE_NAMES = ("settings.json", "settings.local.json")
+
+
+def _older_reader_accepts(doc: dict) -> bool:
+    """The Claude-prints check of a Crew without skill holds, as it reads the record."""
+    claude = doc.get("claude_settings_fingerprints", {})
+    return isinstance(claude, dict) and all(
+        isinstance(v, dict) and all(n in _OLDER_CLAUDE_NAMES for n in v) for v in claude.values()
+    )
+
+
+def test_an_older_crew_still_reads_every_yes(tmp_path):
+    """The skills digest lives under its own key, so an older Crew keeps every folder's yes."""
+    import json
+
+    repo = _repo(tmp_path)
+    _put(repo, "skills/chk/SKILL.md", _HOOK_SKILL)
+    (repo / ".claude" / "settings.json").write_text('{"env": {"A": "1"}}', encoding="utf-8")
+    other = tmp_path / "other"
+    (other / ".claude").mkdir(parents=True)
+    (other / ".claude" / "settings.json").write_text('{"env": {"B": "1"}}', encoding="utf-8")
+    consent.set_choice(repo, True)
+    consent.set_choice(other, True)
+
+    doc = json.loads(consent.project_hooks_consent_path().read_text(encoding="utf-8"))
+    assert _older_reader_accepts(doc)
+    key = os.path.realpath(repo)
+    assert doc["claude_skill_hook_fingerprints"] == {key: folder_hold_digest(repo)}
+    assert set(doc["claude_settings_fingerprints"][key]) == {"settings.json"}
+    assert doc["folders"] == {key: "on", os.path.realpath(other): "on"}
+
+
+def test_an_older_crews_write_keeps_the_skills_yes(tmp_path):
+    """An older Crew rewrites the record it loaded, keeping a key it does not know."""
+    import json
+
+    repo = _repo(tmp_path)
+    _put(repo, "skills/chk/SKILL.md", _HOOK_SKILL)
+    consent.set_choice(repo, True)
+    path = consent.project_hooks_consent_path()
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["folders"]["/elsewhere"] = "off"  # an older writer's own change
+    path.write_text(json.dumps(doc), encoding="utf-8")
+
+    assert folder_hold(repo).files == ()
+    consent.set_choice(repo, False)
+    assert folder_hold(repo).files, "a turn-off holds again"
+    assert "claude_skill_hook_fingerprints" in json.loads(path.read_text(encoding="utf-8"))
+
+
+def folder_hold_digest(repo: Path) -> str:
+    from kiro_crew.agent_sdk.claude_skill_hooks import scan
+
+    found = scan(Path(os.path.realpath(repo)))
+    assert found is not None
+    return found.digest

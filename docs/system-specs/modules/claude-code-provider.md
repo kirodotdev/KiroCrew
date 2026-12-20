@@ -1677,8 +1677,26 @@ work dir alone, with no parent fallback (anthropics/claude-code#79111). A work d
 its own `.git` looks no higher, and the home folder is never a project (its `.claude`
 is the user tier), as the work dir or as a root.
 
+Skills and commands that set `hooks` hold the `project` tier the same way
+(`agent_sdk.claude_skill_hooks`). Claude Code registers a project skill's or command's
+front-matter hooks when it is used and runs them with no prompt, a `PreToolUse` one
+before a call Crew then refuses. So each folder from the work dir up to the repository
+root whose `.claude/skills/*/SKILL.md` or `.claude/commands/**/*.md` declares a top-level
+`hooks` key (any quoting or case, a `<<` merge key, or a top-level line the reader cannot
+place as a plain `key:`) gets one held row, `<folder>/.claude/skills`, covered by that
+folder's own `on`. The yes is bound to every such file's path and whole front matter
+(consent name `skills`, `project_hooks_consent.CLAUDE_SKILL_HOOKS`, stored under its own
+record key `claude_skill_hook_fingerprints` so a Crew without skill holds, which refuses an
+unknown name in `claude_settings_fingerprints`, still reads every folder's yes): an edited or added hook file asks
+again, a body edit does not. A folder whose skills and commands set no `hooks` holds
+nothing and loads as before; `allowed-tools` and `` !`cmd` `` lines need no hold, since
+Crew's flag-tier `ask` rules outrank them outside `auto` mode. A folder past
+`claude_skill_hooks.MAX_FILES` command files is held with no digest. Skills Claude Code
+finds in `.claude/skills` folders below the work dir, the first time it reads a file
+there, are not scanned.
+
 A yes for one checkout of a repository also covers another checkout of it, for each
-settings file, so a run worktree (subagent
+settings file and the `skills` row alike, so a run worktree (subagent
 `isolate: "worktree"`, task runner, crewmate, code channel), which is a new folder each
 time and cannot be approved first, starts with the project tier the owner approved.
 `project_hooks_consent._same_repo_claude_keys` accepts another folder's `on` when it holds
@@ -1771,9 +1789,10 @@ named by its absolute path so the same gate re-checks the file it reads
 once, except that a member whose snapshot holds `AGENTS.md` gets a second copy when
 `CLAUDE.md` imports it. An import that leaves the work dir (a repository root
 `CLAUDE.md`'s for a sub-folder chat), a non-markdown import and `.claude/rules` are not
-carried. Skills, commands and sub-agents stay off until the owner's yes: Claude Code
+carried. Skills, commands and sub-agents stay off while the tier is held: Claude Code
 loads them only through the `project` source (an `--add-dir` directory's too), and
-their front matter can itself pre-approve tools (`allowed-tools`) or set hooks.
+their front matter can itself pre-approve tools (`allowed-tools`) or set hooks, which
+hold the tier on their own (above).
 
 A new dashboard session shows one row per folder
 (`dashboard.claude_project_settings_notice`), listing the keys' values and then the

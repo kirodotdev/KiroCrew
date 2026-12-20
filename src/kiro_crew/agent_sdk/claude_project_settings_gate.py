@@ -512,8 +512,17 @@ def settings_file_digest(path: Path) -> str | None:
     """What an owner's yes for the file at *path* is bound to, or None when none can be.
 
     None for a file that links to a protected path: it is never read or hashed.
-    Raises ``FileNotFoundError`` when nothing is there.
+    Raises ``FileNotFoundError`` when nothing is there. For
+    ``.claude/skills`` it is the folder's hook-declaring skills and commands
+    (:func:`kiro_crew.agent_sdk.claude_skill_hooks.scan`).
     """
+    from kiro_crew.agent_sdk.claude_skill_hooks import SKILL_HOOKS_NAME, scan
+
+    if path.name == SKILL_HOOKS_NAME:
+        found = scan(path.parent.parent)
+        if found is None:
+            raise FileNotFoundError(path)
+        return found.digest or None
     if not path.exists() and not path.is_symlink():
         raise FileNotFoundError(path)
     if links_to_sensitive(path):
@@ -578,6 +587,30 @@ def _candidates(folder: Path, *, local_is_crews: bool) -> list[tuple[str, Path, 
     if root is not None and not local_seed_is_crews(root):
         found.extend((tier, root, name) for tier, name in TIER_FILES if tier == "local")
     return found
+
+
+def _held_skill_hooks(work_dir: Path) -> list[HeldFile]:
+    """A ``project`` row for each folder from *work_dir* up to its repository root
+    whose skills or commands set ``hooks`` the owner's yes does not cover.
+
+    Claude Code loads ``.claude/skills`` from each of those folders, so each is
+    covered by its own folder's yes (:mod:`kiro_crew.agent_sdk.claude_skill_hooks`).
+    """
+    from kiro_crew.agent_sdk.claude_skill_hooks import SKILL_HOOKS_NAME, scan
+
+    root = _git_root(work_dir)
+    folders = [work_dir]
+    if root is not None:
+        folders.extend(p for p in work_dir.resolve().parents if root in (p, *p.parents))
+    held: list[HeldFile] = []
+    for folder in folders:
+        found = scan(folder)
+        if found is None or _consented(folder, SKILL_HOOKS_NAME, found.digest):
+            continue
+        path = folder / ".claude" / SKILL_HOOKS_NAME
+        keys = (UNREADABLE,) if found.cut else ("hooks",)
+        held.append(HeldFile("project", folder, path, keys, found.files, (), found.digest))
+    return held
 
 
 def project_settings_hold(
@@ -685,6 +718,7 @@ def project_settings_hold(
         held.append(HeldFile(tier, folder, path, keys, hooks, values, shown))
         carried.update(dict.fromkeys(_restrictions(data)))
         switches.update(dict.fromkeys(_switches(data)))
+    held.extend(_held_skill_hooks(Path(work_dir)))
     held_tiers = {f.tier for f in held} | set(tiers_out)
     for tier, data in loaded:
         if tier in held_tiers:
@@ -700,9 +734,13 @@ def held_project_file_gained(
     *carried*, or cannot be read safely now, read as :func:`project_settings_hold`
     reads it. A file the hold could not read is not read again: its session started
     with that said, as the first session in the folder does."""
+    from kiro_crew.agent_sdk.claude_skill_hooks import SKILL_HOOKS_NAME
+
     for held in hold.files:
         if held.tier != "project" or held.path in hold.restrictions_unread:
             continue
+        if held.path.name == SKILL_HOOKS_NAME:
+            continue  # skills and commands carry no deny or ask rules
         if links_to_sensitive(held.path):
             return True
         try:
