@@ -37,24 +37,3 @@ def _cwd_is_the_scratch_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 def synthetic_clone_is_safe(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(clone_setup, "_repository_is_safe", lambda _clone: True)
     monkeypatch.setattr(clone_setup, "_push_disabled", lambda _clone: True)
-
-
-def answering_through_files(fake):
-    """Wrap a ``subprocess.run`` double so a call that passes files gets its answer in them.
-
-    The direct push and its retry fetch send git's output to temporary files rather than
-    pipes (``spine.driver_git._run_bounded``) and read it back from there, as a real
-    ``subprocess.run`` would leave it. A double that only returns text would read as a
-    silent git, so its text is written into the files the call passed.
-    """
-
-    def run(argv, **kwargs):
-        done = fake(argv, **kwargs)
-        for name in ("stdout", "stderr"):
-            sink = kwargs.get(name)
-            text = getattr(done, name, None)
-            if sink is not None and text and hasattr(sink, "write"):
-                sink.write(text if isinstance(text, bytes) else str(text).encode("utf-8"))
-        return done
-
-    return run

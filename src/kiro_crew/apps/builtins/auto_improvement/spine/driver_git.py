@@ -36,26 +36,34 @@ def _run_bounded(
 ) -> subprocess.CompletedProcess:
     """Run *argv* for at most *timeout* seconds, its output read back as UTF-8 text.
 
-    The output goes to temporary files, not pipes. On a timeout ``subprocess.run`` kills
-    the child and, on Windows, then reads its pipes to end of file with no deadline, so a
-    credential helper or transport the child started, still holding a pipe, would keep the
-    call waiting past the bound. A file has no end of file to wait for. Raises
-    :class:`subprocess.TimeoutExpired` once the child is killed.
+    On a timeout the child's whole process tree is ended, not only the child, and
+    :class:`subprocess.TimeoutExpired` is raised. ``subprocess.run`` kills the direct child
+    alone: on Windows that is Git for Windows' ``cmd\\git.exe`` launcher, so the real
+    ``git.exe`` behind it could finish the push after the caller reported it failed, and on
+    POSIX the transport helper git started keeps running the same way.
+    ``platform_compat.run_killing_tree_on_timeout`` kills the tree (``taskkill /T`` on
+    Windows, the child's own session's group on POSIX, hence ``start_new_session``) and
+    bounds the read of the output after the kill.
     """
     # Imported here: the driver facade serves this module's names and should gain none.
-    from subprocess import CompletedProcess
-    from tempfile import TemporaryFile
+    from types import ModuleType
 
-    with TemporaryFile() as out, TemporaryFile() as err:
-        done = subprocess.run(argv, stdout=out, stderr=err, timeout=timeout, env=env)
-        out.seek(0)
-        err.seek(0)
-        return CompletedProcess(
-            argv,
-            done.returncode,
-            out.read().decode("utf-8", "replace"),
-            err.read().decode("utf-8", "replace"),
-        )
+    from kiro_crew.platform_compat import run_killing_tree_on_timeout
+
+    options = {
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": timeout,
+        "env": env,
+        "start_new_session": True,
+    }
+    if isinstance(subprocess, ModuleType):
+        return run_killing_tree_on_timeout(argv, **options)
+    # A test that swaps this module's ``subprocess`` for a stand-in keeps answering the
+    # spawn, as the helper itself forwards to a stand-in for ``subprocess.run``.
+    return subprocess.run(argv, **options)
 
 
 def _git(

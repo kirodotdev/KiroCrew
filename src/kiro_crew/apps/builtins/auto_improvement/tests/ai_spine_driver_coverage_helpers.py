@@ -34,9 +34,6 @@ from kiro_crew.apps.builtins.auto_improvement.spine.contracts import (
 )
 from kiro_crew.apps.builtins.auto_improvement.spine.pr_pipeline import CrOutcome
 from kiro_crew.apps.builtins.auto_improvement.spine.preflight import PreflightResult
-from kiro_crew.apps.builtins.auto_improvement.tests.dogfood_learnings_helpers import (
-    answering_through_files,
-)
 
 LOG = logging.getLogger("test.ai_spine_driver")
 
@@ -423,9 +420,7 @@ def _isolate_env(tmp_path, _floor_monkeypatch):
 def git_fixture(monkeypatch):
     g = _Git()
     monkeypatch.setattr(drv, "_git", g.git)
-    monkeypatch.setattr(
-        drv, "subprocess", types.SimpleNamespace(run=answering_through_files(g.run))
-    )
+    monkeypatch.setattr(drv, "subprocess", types.SimpleNamespace(run=g.run))
     monkeypatch.setattr(drv, "require_pinned", lambda cwd: None)
     # `_direct_push`'s HEAD-identity gate resolves the clone's HEAD with `rev-list -1`
     # and refuses when it differs from the full object id it was handed. Scripted here

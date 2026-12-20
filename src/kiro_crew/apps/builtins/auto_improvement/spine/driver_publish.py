@@ -52,26 +52,23 @@ def _no_prompt_env() -> dict[str, str]:
     """The process environment with git's and Git Credential Manager's prompts off.
 
     A run is unattended, so a helper that needs a person fails at once rather than waiting
-    for an answer nobody gives. ``GIT_ASKPASS`` and ``core.askPass`` are left alone, as in
-    the prepare-pr push guard's ``NO_PROMPT_ENV``: an askpass program is also how a
-    credential source that needs no person is wired, and one that does wait is held to
-    :data:`_PUSH_TIMEOUT_S` like any other child.
+    for an answer nobody gives. Every askpass setting (``GIT_ASKPASS``, ``core.askPass``,
+    ``SSH_ASKPASS`` and ``SSH_ASKPASS_REQUIRE``) is left as the operator set it: an askpass
+    program is also how a credential source that needs no person is wired. One that does
+    wait is held to :data:`_PUSH_TIMEOUT_S`, and git runs in its own session
+    (:func:`_run_bounded`), so OpenSSH has no terminal to prompt on.
     """
-    return {
-        **os.environ,
-        "GIT_TERMINAL_PROMPT": "0",
-        "GCM_INTERACTIVE": "never",
-        "SSH_ASKPASS_REQUIRE": "never",
-    }
+    return {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
 
 
 def _push_object(clone: Path, fetch_url: str, rev: str, dest: str) -> subprocess.CompletedProcess:
     """Push the object *rev* to ``refs/heads/<dest>``, bounded and with prompts off.
 
-    A timeout comes back as a failed push, which the caller records like any other.
-    shortcut: the timeout kills git only, so a helper git started can outlive it (it no
-    longer holds this call, see :func:`_run_bounded`). Reap the process tree if a helper
-    that ignores the prompt-off environment turns up.
+    A timeout ends git's whole process tree (:func:`_run_bounded`) and comes back as a
+    failed push, which the caller records like any other.
+    shortcut: a remote that updated the branch and then stalled past the bound (a slow
+    post-receive hook) is still recorded as a failed push; telling that apart needs a
+    bounded read of the remote ref and a third, unconfirmed outcome in the ledger.
     """
     argv = [
         "git",
