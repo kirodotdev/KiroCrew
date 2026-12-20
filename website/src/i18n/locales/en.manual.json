@@ -195,7 +195,7 @@
       "too_many_open_sessions_http_429_close_old": "Too many sessions are open. Close a few old sessions (they stay in History and reopen anytime), then try again.",
       "subagents_still_running_or_queued": "Still running or queued: {{list}}.",
       "subagents_could_not_be_checked": "Some sub-agents could not be checked.",
-      "file_pending_review": "This settings file was changed outside {{productName}}. Apply or discard that change, then save again.",
+      "file_pending_review": "This settings file was changed outside {{productName}}, so this save was not made. Review the change in Settings → Security first (Apply or Discard), then try again.",
       "config_unreadable": "Failed to save. config.json can't be read.",
       "config_unreadable_answers": "config.json can't be read. Fix it, then press Continue, or press Skip all to go on without saving.",
       "config_unreadable_setup": "config.json can't be read. Setup was not marked done.",

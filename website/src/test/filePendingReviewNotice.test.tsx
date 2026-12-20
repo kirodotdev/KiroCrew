@@ -27,7 +27,7 @@ describe('a save refused for a file waiting for review', () => {
     for (const status of [400, 409]) {
       expect(friendlyErrText(status, refusal())).toBe(filePendingReviewMessage())
     }
-    expect(filePendingReviewMessage()).toMatch(/Apply or discard that change, then save again/)
+    expect(filePendingReviewMessage()).toMatch(/Settings → Security/)
     expect(filePendingReviewMessage()).not.toBe(GATEWAY_SENTENCE)
   })
 
