@@ -2452,9 +2452,14 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
   Overlapping Secret hits are masked as their union (`engine.resolve`), so the
   second pass only adds masking to what the text as written gets; the open units
   of both passes hold the stream. `headers.py` reads an `Authorization` or API-key
-  header (`x-api-key`) the same way: a text that holds a full-width form is read a
-  second time through `charsets.fold_wide` (`Ａｕｔｈｏｒｉｚａｔｉｏｎ：Ｂｅａｒｅｒ`, a
-  full-width value), and that pass only adds hits and open units. A stream window
+  header, a `Cookie` or `Set-Cookie` header, `mysql -p`, `docker login` and a
+  `.netrc` entry the same way: a text that holds a full-width form is read a second
+  time through `charsets.fold_wide` (`Ａｕｔｈｏｒｉｚａｔｉｏｎ：Ｂｅａｒｅｒ`, `Cookie：`, a
+  full-width value), and that pass only adds hits and open units. The folded text is
+  read as its ASCII spelling is, CJK text in or after a value included; its one rule
+  of its own is for quotes: a quoted `mysql`, `docker login` or `.netrc` value closes
+  at its opening quote as written, or, when that value is not kept, at the first
+  quote that folds to it. A stream window
   that ends right on a header's scheme (`Bearer`) holds it for the next character,
   so a blank run between the name and the scheme longer than the look-behind keeps
   the name with its value.
@@ -2467,9 +2472,14 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
   overlaps, so a structural Identifier that fully contains a label or pairing Secret
   hit drops it, and a Secret hit wins any other overlap. Every unit has a size bound and fails closed past it, so
   `stream.py` yields the whole-text result for any split (a stream's look-behind
-  keeps a running `Cookie:` line's name and separator in front of its latest pairs,
-  read raw and in the ignorable view, so later pairs read from it while decided ones
-  commit). The one exception is a
+  keeps a running `Cookie:` line's names and separators in front of its latest pairs,
+  each read raw and in the ignorable view, one choice per reading: as written, the last
+  open `Cookie`, else the last open `Set-Cookie`; through the full-width fold, the last
+  open `Cookie` with the last open `Set-Cookie` when that opened after it, else the
+  last open `Set-Cookie`; a header the two readings read apart (`Set－Cookie`) kept
+  once, from its earlier start, and each name with the character before it when only
+  the fold reads that as a name character (`１Cookie`), so later pairs read from them
+  while decided ones commit). The one exception is a
   header, cookie or command-line value still running past 4 KiB at the end of a
   stream window (`headers._HOLD_MAX`): both streams (`stream.StreamRedactor` and
   `text_redaction.StreamRedactor`) mask it from its start, even where the whole
