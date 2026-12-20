@@ -5,8 +5,9 @@
  * jsdom has no layout, so framer never measures a neighbour to swap with and a
  * real drag cannot complete here. These cases pin the parts that decide the
  * result instead: the order helpers, the strip following a stored order (the
- * write a finished drag makes), the press that arms a drag on a pinned chip,
- * and the two checks that used to assume Changes is always first.
+ * write a finished drag makes), the pinned group's `onReorder` storing what it
+ * is handed, the press that arms a drag on a pinned chip, and the two checks
+ * that used to assume Changes is always first.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, renderHook, act } from '@testing-library/react'
@@ -33,6 +34,18 @@ vi.mock('../utils/terminalRegistry', () => ({
   useTerminalTitle: () => 'Terminal',
 }))
 vi.mock('../hooks/useIsMobile', () => ({ useIsMobile: () => false }))
+// The real Reorder.Group, which also hands the test the pinned group's own
+// `onReorder`: the call a finished drag makes, which jsdom cannot finish.
+const pinnedGroup = vi.hoisted(() => ({ onReorder: null as null | ((ids: string[]) => void) }))
+vi.mock('framer-motion', async importOriginal => {
+  const actual = await importOriginal<typeof import('framer-motion')>()
+  const React = await import('react')
+  const Group = React.forwardRef<HTMLElement, Record<string, unknown>>((props, ref) => {
+    if (props['data-testid'] === 'side-panel-pinned-views') pinnedGroup.onReorder = props.onReorder as (ids: string[]) => void
+    return React.createElement(actual.Reorder.Group as never, { ...props, ref })
+  })
+  return { ...actual, Reorder: { ...actual.Reorder, Group } }
+})
 
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as never
 
@@ -73,7 +86,7 @@ function renderPanel() {
 const chipNames = () => screen.getAllByRole('tab').map(el => el.getAttribute('aria-label'))
 
 // The order store reads storage on every snapshot, so clearing it is a reset.
-beforeEach(() => { localStorage.clear(); __resetPanelTabs() })
+beforeEach(() => { localStorage.clear(); __resetPanelTabs(); pinnedGroup.onReorder = null })
 afterEach(() => { vi.useRealTimers() })
 
 describe('pinned view order helpers', () => {
@@ -129,6 +142,14 @@ describe('the side panel strip follows the pinned order', () => {
     expect(chipNames()).toEqual([LABEL.changes, LABEL.artifacts, LABEL.files])
     act(() => writePinnedViewOrder(['artifacts', 'files', 'changes']))
     expect(chipNames()).toEqual([LABEL.artifacts, LABEL.files, LABEL.changes])
+  })
+
+  it("stores the order the pinned group's onReorder hands over, as a finished drag does", () => {
+    renderPanel()
+    expect(pinnedGroup.onReorder).toBeTypeOf('function')
+    act(() => pinnedGroup.onReorder!(['artifacts', 'changes', 'files']))
+    expect(JSON.parse(localStorage.getItem(PINNED_VIEW_ORDER_KEY) ?? 'null')).toEqual(['artifacts', 'changes', 'files'])
+    expect(chipNames()).toEqual([LABEL.artifacts, LABEL.changes, LABEL.files])
   })
 
   it('follows a drag made in another browser tab, so a later drag here starts from it', () => {
