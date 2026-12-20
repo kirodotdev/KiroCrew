@@ -6,11 +6,13 @@
 reads them and delivers one ``[Webhook wake]`` per coalescing window through
 :func:`kiro_crew.dashboard.session_deliver.deliver` with the ``resource`` origin.
 
-* **Coalescing.** One window per (session, server, URI), 60 s by default. Later
+* **Coalescing.** One window per (session, server, URI), 60 s by default
+  (``mcp_gateway.resource_subscriptions.wake_window_secs``, 0 = no delay). Later
   updates inside it fold into it. While a wake for that subscription is still
   queued behind a turn, a new update folds into the queued entry and adds
   nothing. A full queue leaves the wake owed: it opens a fresh window on its own
-  and is tried again when that closes.
+  and is tried again when that closes. That retry window is never shorter than
+  ``OWED_RETRY_SECS``, so a 0 window does not retry a full queue in a loop.
 * **Budget.** 48 wakes per subscription per UTC day, counted in the
   subscription record so a restart keeps the count. Each wake is charged before
   it is delivered and given back when it could not be; a store that cannot take
@@ -73,6 +75,8 @@ logger = logging.getLogger(__name__)
 
 #: §4.6: the coalescing window per (session, server, URI).
 COALESCE_WINDOW_SECS = 60.0
+#: The shortest wait before an owed wake is tried again, whatever the window.
+OWED_RETRY_SECS = 60.0
 #: §4.6: delivered wakes per subscription per UTC day.
 WAKES_PER_DAY = 48
 #: The longest one stretch of an owed wake's delay runs before the wall clock is read again.
@@ -229,6 +233,9 @@ class ResourceWakeDispatcher:
         self._service = service
         self._state = state
         self._window = window_secs
+        #: An owed wake's retry window: the configured one, floored so a 0 window
+        #: cannot turn a queue that stays full into a hot retry loop.
+        self._retry_window = max(window_secs, OWED_RETRY_SECS)
         self._limit = wakes_per_day
         self._today = today
         self._sleep = sleep
@@ -292,13 +299,21 @@ class ResourceWakeDispatcher:
 
     # -- windows -------------------------------------------------------------
 
-    def _arm(self, key: Key, pending: _Pending, *, delay_secs: Optional[float] = None) -> None:
+    def _arm(
+        self,
+        key: Key,
+        pending: _Pending,
+        *,
+        delay_secs: Optional[float] = None,
+        window_secs: Optional[float] = None,
+    ) -> None:
         # The deadline is read here, when the delay was measured, not when the task
         # first runs: a host suspended in between would otherwise push it past the
         # resume by the whole delay.
         due = None if delay_secs is None else self._now() + timedelta(seconds=delay_secs)
         task = asyncio.create_task(
-            self._window_then_fire(key, delay_secs=delay_secs, due=due), name="mcp-resource-wake"
+            self._window_then_fire(key, delay_secs=delay_secs, due=due, window_secs=window_secs),
+            name="mcp-resource-wake",
         )
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
@@ -327,10 +342,15 @@ class ResourceWakeDispatcher:
                 return
 
     async def _window_then_fire(
-        self, key: Key, *, delay_secs: Optional[float] = None, due: Optional[datetime] = None
+        self,
+        key: Key,
+        *,
+        delay_secs: Optional[float] = None,
+        due: Optional[datetime] = None,
+        window_secs: Optional[float] = None,
     ) -> None:
         if delay_secs is None or due is None:
-            await self._sleep(self._window)
+            await self._sleep(self._window if window_secs is None else window_secs)
         else:
             await self._sleep_to_wall_clock(delay_secs, due)
         self._firing.add(key)
@@ -370,10 +390,17 @@ class ResourceWakeDispatcher:
                 if newer.task is not None:
                     newer.task.cancel()
                 self._arm(key, newer, delay_secs=delay_secs)
+            elif newer.task is None:
+                # An update that landed mid-fire: arm it here with the floor, or
+                # the fire's finally arms it with a bare (possibly 0) window.
+                self._arm(key, newer, window_secs=self._retry_window)
             return
         owed = _Pending(may_have_changed=previous.may_have_changed)
         self._pending[key] = owed
-        self._arm(key, owed, delay_secs=delay_secs)
+        if delay_secs is None:
+            self._arm(key, owed, window_secs=self._retry_window)
+        else:
+            self._arm(key, owed, delay_secs=delay_secs)
 
     def _delay_until_day_after(self, exhausted_day: str) -> float:
         """Seconds until the UTC day after *exhausted_day* starts; 0 once it has.

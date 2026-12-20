@@ -494,6 +494,16 @@ class McpResourceSubscriptionsConfig:
             "pin one more is refused with a reason. Default 16.",
         ),
     )
+    wake_window_secs: float = field(
+        default=60.0,
+        metadata=_meta(
+            "Wake Coalescing Window",
+            "Seconds a subscription's updates are folded into one wake. 0 delivers "
+            "each update as soon as it arrives. Read when the gateway starts, so a "
+            "change takes effect after a restart. Default 60.",
+            restart=True,
+        ),
+    )
 
 
 @dataclass
