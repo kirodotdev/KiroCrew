@@ -6,6 +6,10 @@ import math
 
 _JEV_ROUTE_MODEL = "auto:jev"
 
+#: The two keys that hold a slug of the profile block a session starts with; neither
+#: declares an enum.
+_PROFILE_SLUG_KEYS = ("dashboard.user_role", "dashboard.user_technical_level")
+
 
 def settings_value_error(key: str, value: object) -> str | None:
     """Why Settings would refuse this write of *key*, or None.
@@ -15,16 +19,19 @@ def settings_value_error(key: str, value: object) -> str | None:
     ``timezone`` to its reader's own check, and ``agents.<name>.approval_mode`` to
     the Bot routes' ``MEMBER_APPROVAL_MODES``, and an effort pin
     (:func:`_is_effort_pin`) to a level the loader keeps, and a name in a role map
-    to the roles its loader reads (:func:`_unread_role_error`). The loader clamps or
-    replaces a number outside the range, falls back to UTC for a zone it cannot load,
-    reads an effort level it does not know as unset and reads no pin under a role it
-    does not know, so a write
-    that stores one reads back as a different setting than the one the command printed
-    (kirodotdev/KiroCrew#48647). A rule with a clamp function stays as it was:
-    Settings stores the clamped value there, and so does the loader. An object
-    value is checked leaf by leaf, and a refusal names the leaf. ``agent.model``,
-    ``agent.role_models.<role>`` and ``agents.<name>.model`` refuse the chat picker's
-    Auto (decision model) entry, which no backend serves as a model id.
+    to the roles its loader reads (:func:`_unread_role_error`), and
+    ``decisions.nudge_wake.provider`` to the names its reader keeps, and the two
+    profile slugs (``_PROFILE_SLUG_KEYS``) to the slugs the profile block matches. The loader
+    clamps or replaces a number outside the range, falls back to UTC for a zone it
+    cannot load, reads an effort level it does not know as unset, reads no pin under a
+    role it does not know and reads a judge provider it does not know as ``auto``, so a
+    write that stores one reads back as a different setting than the one the command
+    printed (kirodotdev/KiroCrew#48647). A profile slug the block does not match is kept
+    as text, and the profile block a session starts with names nothing for it. A rule
+    with a clamp function stays as it was: Settings stores the clamped value there, and
+    so does the loader. An object value is checked leaf by leaf, and a refusal names the leaf.
+    ``agent.model``, ``agent.role_models.<role>`` and ``agents.<name>.model`` refuse the
+    chat picker's Auto (decision model) entry, which no backend serves as a model id.
     """
     return _value_error(key.split("."), value)
 
@@ -65,6 +72,40 @@ def _value_error(parts: list[str], value: object) -> str | None:
         if coerce_effort(value):
             return None
         return "must be one of: " + ", ".join(("(empty)", *EFFORT_LEVELS))
+    if parts == ["decisions", "nudge_wake", "provider"]:
+        # The reader takes a name it does not know as ``auto``, so the wake judge
+        # runs on the lane ``auto`` picks, whatever name the command printed. A name
+        # passes as the reader keeps it (outer spaces and case folded), and the list
+        # is the one Settings offers for this key. Checked before the object walk, so
+        # an object written at this key is refused too. Unset (null or a blank
+        # string) stays writable: it reads as the default.
+        from kiro_crew.config.sections import JUDGE_PROVIDERS
+
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        if isinstance(value, str) and value.strip().lower() in JUDGE_PROVIDERS:
+            return None
+        return "must be one of: " + ", ".join(JUDGE_PROVIDERS)
+    if key in _PROFILE_SLUG_KEYS:
+        # The loader keeps any text here, and the profile block a session starts with
+        # names nothing for a slug it does not know, so the agent is told nothing of
+        # the role or level the command printed. A slug passes as the block matches it:
+        # as written, one its table holds a phrase for, or ``other``, which the block
+        # answers with the person's own words. The tables are read from the block's
+        # own module, so the list is the reader's. Checked before the object walk, so
+        # an object written at this key is refused too. Unset (null or a blank string)
+        # stays writable: the block names nothing for it.
+        from kiro_crew.context_assembly.sections import (
+            _TECHNICAL_LEVEL_DESCRIPTIONS,
+            _USER_ROLE_DESCRIPTIONS,
+        )
+
+        slugs = ("", *_TECHNICAL_LEVEL_DESCRIPTIONS)
+        if key == "dashboard.user_role":
+            slugs = ("", *_USER_ROLE_DESCRIPTIONS, "other")
+        if value is None or (isinstance(value, str) and (value in slugs or not value.strip())):
+            return None
+        return "must be one of: " + ", ".join(slug or "(empty)" for slug in slugs)
     if isinstance(value, dict):
         for name, leaf in value.items():
             path = f"{key}.{name}"
