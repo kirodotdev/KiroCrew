@@ -354,7 +354,8 @@ class TestTerminalReservationOwnership:
         self, opening, stage
     ):
         """A DELETE while the open is still setting up succeeds at once and leaves
-        the reservation with its opener, which ends the shell once published."""
+        the reservation with its opener. Closed during the handshake, the open
+        starts no shell; closed during the spawn, it ends the shell once published."""
         o = opening
         entered, release = asyncio.Event(), asyncio.Event()
         proc = o.spawn.return_value
@@ -375,9 +376,14 @@ class TestTerminalReservationOwnership:
         finally:
             release.set()
             await await_until(task, what="the opening handler finishing")
-        o.spawn.assert_awaited_once()
-        terminal._kill_session.assert_awaited_once()
-        assert terminal._kill_session.await_args.args[0].proc is proc
+        if stage == "prepare":
+            # Closed before the shell started: none is started.
+            o.spawn.assert_not_awaited()
+            terminal._kill_session.assert_not_awaited()
+        else:
+            o.spawn.assert_awaited_once()
+            terminal._kill_session.assert_awaited_once()
+            assert terminal._kill_session.await_args.args[0].proc is proc
         o.ws.close.assert_awaited_once_with()
         assert o.registry == {}
         assert o.request.app["state"]._terminal_close_requested == set()

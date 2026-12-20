@@ -220,6 +220,36 @@ class TestApiTerminalWs:
         return old, busy, registry, req, patches
 
     @pytest.mark.asyncio
+    async def test_a_tab_closed_during_its_cwd_probe_at_the_cap_keeps_the_displaced_shell(
+        self,
+    ):
+        """A DELETE lands while the new tab's directory probe runs at the cap. The
+        open starts no shell and the detached shell it would displace stays."""
+        holder: dict = {}
+
+        async def probe(*_args, **_kwargs):
+            deleted = await terminal.api_terminal_delete(holder["delete"])
+            holder["status"] = deleted.status
+            return "/requested"
+
+        old, busy, registry, req, patches = self._at_the_cap(probe)
+        holder["delete"] = _make_request(registry=registry, session_id="new")
+        holder["delete"].app = req.app
+        spawn = AsyncMock()
+        with patches[0], patches[1], patches[2], patches[3] as close, patches[4]:
+            with (
+                patches[5] as end_evicted,
+                patch.object(terminal.asyncio, "create_subprocess_exec", spawn),
+            ):
+                await terminal.api_terminal_ws(req)
+        assert holder["status"] == 200
+        end_evicted.assert_not_awaited()
+        spawn.assert_not_awaited()
+        close.assert_awaited_once()
+        assert registry == {"old": old, "busy": busy}
+        assert req.app["state"]._terminal_close_requested == set()
+
+    @pytest.mark.asyncio
     async def test_an_unavailable_cwd_at_the_cap_puts_the_displaced_shell_back(self):
         # The open is refused before it goes ahead, so the detached shell and its
         # jobs survive, back under their own id, and no reap is announced.
