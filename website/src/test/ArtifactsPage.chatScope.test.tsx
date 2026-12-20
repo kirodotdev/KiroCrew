@@ -85,13 +85,13 @@ describe('ArtifactsPage chat scopes', () => {
     vi.mocked(api).chatFolders = vi.fn().mockResolvedValue([])
     renderWithProviders(<ArtifactsPage />, { route: '/artifacts?chat_folder=f-gone' })
     expect(await screen.findByText('From chats in a sidebar folder')).toBeInTheDocument()
-    expect(screen.queryByText(/Couldn't load the sidebar folders/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/The folder filter's name did not load/)).not.toBeInTheDocument()
   })
 
   it('reports a folder list that fails to load instead of only falling back', async () => {
     vi.mocked(api).chatFolders = vi.fn().mockRejectedValue(new Error('HTTP 500'))
     renderWithProviders(<ArtifactsPage />, { route: '/artifacts?chat_folder=f-ops' })
-    expect(await screen.findByText(/Couldn't load the sidebar folders/)).toBeInTheDocument()
+    expect(await screen.findByText(/The folder filter's name did not load/)).toBeInTheDocument()
     expect(screen.getByText('From chats in a sidebar folder')).toBeInTheDocument()
     await waitFor(() => expect(listCalls().some(f => f.chatFolder === 'f-ops')).toBe(true))
   })

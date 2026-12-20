@@ -35,6 +35,6 @@ describe('ArtifactDeployPage deployment listing that could not run', () => {
 
     expect(await screen.findByText('deploy features are not supported on Windows')).toBeInTheDocument()
     expect(screen.queryByText(/No deployments yet/)).toBeNull()
-    expect(screen.queryByText(/read live from AWS resource tags/)).toBeNull()
+    expect(screen.queryByText(/can take a couple of minutes to appear/)).toBeNull()
   })
 })

@@ -74,11 +74,11 @@ describe('Settings → Shortcuts: summon-hotkey recorder', () => {
 
     fireEvent.click(recordButton(row))
     fireEvent.keyDown(window, { key: 'j', code: 'KeyJ', ctrlKey: true, altKey: true })
-    expect(await screen.findByText(/so the default is used instead/)).toBeInTheDocument()
+    expect(await screen.findByText(/and the default is used instead/)).toBeInTheDocument()
     expect(recordButton(row)).toHaveTextContent('Alt+Shift+K')
 
     fireEvent.click(within(row).getByRole('button', { name: 'Clear' }))
-    await waitFor(() => expect(screen.queryByText(/so the default is used instead/)).toBeNull())
+    await waitFor(() => expect(screen.queryByText(/and the default is used instead/)).toBeNull())
   })
 
   it('shows an error and keeps the hotkey when the shell refuses the change', async () => {

@@ -36,7 +36,7 @@ describe('historyDeleteRefusalMessage', () => {
     expect(new Set(sentences).size).toBe(3)
     expect(ownership).toContain('cron adopt')
     expect(ownership).toContain('repair the transcript metadata')
-    expect(busy).toContain('Try again')
+    expect(busy).toContain('again in a moment')
     expect(unreadable).toContain('Repair the cron store')
   })
 
@@ -86,8 +86,7 @@ describe('historyDeleteRefusalMessage for Delete all', () => {
   it('keeps the unreadable cron store remedy when the whole request was refused for it', () => {
     const unreadable = historyDeleteRefusalMessage({ ...bulk(null), code: CRON_STORE_UNREADABLE_CODE })
     expect(unreadable).toBe(
-      'Could not delete the older sessions: the cron store could not be read, so their cron jobs '
-      + 'could not be checked. Repair the cron store, then delete again.',
+      'The cron store cannot be read. Repair the cron store, then delete again.',
     )
   })
 

@@ -273,7 +273,7 @@ describe('task dashboard input routing', () => {
     // The submission was rejected, so it surfaces as an error (ErrorNotice), with
     // no agent hand-off: the restored answer now sits in that session's composer.
     // Names the session (the card's title) and the question, so it reads as its own ask.
-    expect(screen.getByRole('alert')).toHaveTextContent('The agent in "Worker" stopped waiting for "Which scope?", so your answers weren\'t sent. They\'re in that session\'s composer')
+    expect(screen.getByRole('alert')).toHaveTextContent('The agent in "Worker" stopped waiting for "Which scope?". Your answers are in that session\'s composer')
     expect(screen.queryByRole('button', { name: /Ask the agent/i })).toBeNull()
     expect(store.getState().chat.slotMessages?.child?.some(m => m.role === 'notice')).not.toBe(true)
     expect(store.getState().chat.slotMessages?.child?.some(m => m.role === 'error' && /^The agent in "Worker" stopped waiting for "Which scope\?"/.test(m.content))).toBe(true)

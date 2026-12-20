@@ -1004,7 +1004,7 @@ describe('ChatInput sub-agent spawn-approval banner', () => {
     // The optimistic terminate fills the same verbatim error slot the WS retire
     // path does, so it must carry the catalog sentence, not the raw token.
     const rejectedCopy = i18nT('hooks.useWebSocket.approval_rejected')
-    expect(rejectedCopy).toBe('The approval was rejected, so the request was denied.')
+    expect(rejectedCopy).toBe('The approval was rejected. The request was denied.')
     expect(store.getState().chat.subagents.a1.error).toBe(rejectedCopy)
     expect(store.getState().chat.subagents.a1.error).not.toBe('rejected')
     // No longer pending -> the banner unmounts.

@@ -1205,7 +1205,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
     'action notifications/endApprovalRow "1790000007"',
     'action chat/resolveApprovalRow {"target":{"origin":"coordinator","id":"spawn:agent-2","slot":"slot-a","instance":"inst-agent-2"},"decision":"stale"}',
     'action chat/sseActivityEvent {"slot":"slot-a","kind":"approval_resolved","text":"","approval_id":"spawn:agent-2","approval_type":"spawn","approval_target":{"origin":"coordinator","id":"spawn:agent-2","slot":"slot-a","instance":"inst-agent-2"}}',
-    'action chat/sseSubagentDone {"slot":"slot-a","id":"agent-2","elapsed":0,"error":"The approval wait expired, so the request was denied."}',
+    'action chat/sseSubagentDone {"slot":"slot-a","id":"agent-2","elapsed":0,"error":"The approval wait expired. The request was denied."}',
   ],
   "approval_resolved without a slot": [
     'query invalidateQueries ["global-approvals"]',

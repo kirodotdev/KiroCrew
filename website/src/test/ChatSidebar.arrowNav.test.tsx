@@ -444,7 +444,7 @@ describe('chat sidebar — session list arrow navigation', () => {
     await findByText('second pin')
     fireEvent.keyDown(row('k1'), { key: 'ArrowDown', altKey: true })
     // It says the rows went back, in the person's words, not the server's.
-    expect(await findByText(/The move wasn't saved, so the last saved order is back/)).toBeInTheDocument()
+    expect(await findByText(/The move was not saved\. Try the move again\./)).toBeInTheDocument()
     expect(queryByText(/gateway unavailable/)).toBeNull()
     // The ranks come from the gateway's answer, not from a client-held copy.
     await waitFor(() => expect(chatSlots).toHaveBeenCalled())
@@ -464,7 +464,7 @@ describe('chat sidebar — session list arrow navigation', () => {
     const { findByText, queryByText } = renderSidebar(pins)
     await findByText('second pin')
     fireEvent.keyDown(row('k1'), { key: 'ArrowDown', altKey: true })
-    expect(await findByText(/Your pinned sessions changed while you were moving one/)).toBeInTheDocument()
+    expect(await findByText(/Your pinned sessions changed during the move/)).toBeInTheDocument()
     expect(queryByText(/no longer pinned/)).toBeNull()
   })
 
@@ -621,7 +621,7 @@ describe('chat sidebar — session list arrow navigation', () => {
     const reopened = remount(pins)
     await reopened.findByText('second pin')
     await act(async () => { fail(new Error('order write failed')) })
-    expect(await reopened.findByText(/The move wasn't saved, so the last saved order is back/)).toBeInTheDocument()
+    expect(await reopened.findByText(/The move was not saved\. Try the move again\./)).toBeInTheDocument()
   })
 
   it('builds on the queued gesture after a remount even when an earlier answer lands', async () => {

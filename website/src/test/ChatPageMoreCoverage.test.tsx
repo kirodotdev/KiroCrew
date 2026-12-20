@@ -486,7 +486,7 @@ describe('ChatPage row callbacks — fork', () => {
     await act(async () => { await assistantProps!.onFork!(1) })
     const notice = await waitFor(() => screen.getByTestId('action-error'))
     const said = notice.textContent ?? ''
-    expect(said).toContain('Fork failed')
+    expect(said).toContain("Couldn't fork this chat")
     // `unwrap()` rejects with a SerializedError (a PLAIN OBJECT), so an `e instanceof
     // Error` test reads false and a `String(e)` fallback renders '[object Object]'.
     expect(said).toContain('network down')
@@ -1491,7 +1491,7 @@ describe('ChatPage run-in-terminal dispatch rollback (#10822)', () => {
       expect(disposeTerminalSessionSpy).toHaveBeenCalledWith(sessionId)
       // Closing a watched tab is the routine outcome, so it must not be silent.
       const said = (await screen.findByTestId('action-error')).textContent ?? ''
-      expect(said).toContain("wasn't sent")
+      expect(said).toContain('did not reach the new terminal')
       expect(said).toContain('was closed')
     } finally {
       stop()
@@ -1575,7 +1575,7 @@ describe('ChatPage run-in-terminal dispatch rollback (#10822)', () => {
       // reaches the user through the required error surface -- while the probe's
       // own transport error stays out of copy the user never asked for.
       const said = (await screen.findByTestId('action-error')).textContent ?? ''
-      expect(said).toContain('left open')
+      expect(said).toContain('The tab stays open')
       expect(said).not.toContain('network unavailable')
     } finally {
       stop()
@@ -1725,7 +1725,7 @@ describe('ChatPage run-in-terminal reuse-current (#11641)', () => {
       expect(results[0]).toMatchObject({ reqId: 're-copy-failed', ok: false, copied: false })
       const notice = await screen.findByTestId('action-error')
       expect(notice).toHaveAttribute('role', 'alert')
-      expect(notice.textContent).toContain("The command couldn't be copied")
+      expect(notice.textContent).toContain('The command could not be copied')
     } finally {
       stop()
     }
@@ -1754,7 +1754,7 @@ describe('ChatPage run-in-terminal reuse-current (#11641)', () => {
       // reuse-on cannot be honoured when the read failed, and that is stated.
       const notice = await screen.findByTestId('action-error')
       expect(notice).toHaveAttribute('role', 'alert')
-      expect(notice.textContent).toContain("terminal settings couldn't be read")
+      expect(notice.textContent).toContain('terminal settings did not load')
     } finally {
       stop()
       const id = dock.result.current.tabs[0]?.id
@@ -1925,7 +1925,7 @@ describe('ChatPage screen capture failures', () => {
     // The notice names the action, not just the transport text: a bare
     // "screenshot timed out" above the composer tells the user nothing about
     // which click failed.
-    expect(await screen.findByText('Screenshot failed: screenshot timed out')).toBeInTheDocument()
+    expect(await screen.findByText("Couldn't take the screenshot. screenshot timed out")).toBeInTheDocument()
   })
 
   it('stays silent when the user cancels, which is not a failure', async () => {
