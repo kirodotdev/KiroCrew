@@ -227,23 +227,52 @@ def test_the_desktop_bundle_restores_no_missing_launcher_but_adopts_the_app(
 
 @pytest.mark.parametrize("restore_allowed", [True, False])
 @pytest.mark.parametrize(
-    ("adopted", "expected"),
+    ("adopted", "restarted", "expected"),
     [
-        (True, ["ensure", "adopt", "restart"]),
-        (False, ["ensure", "adopt"]),
+        (True, True, ["ensure", "adopt", "restart"]),
+        (True, False, ["ensure", "adopt", "restart"]),
+        (False, True, ["ensure", "adopt"]),
     ],
 )
 def test_a_launcher_moved_onto_the_app_restarts_the_job(
-    monkeypatch, adopted, expected, restore_allowed
+    monkeypatch, adopted, restarted, expected, restore_allowed
 ) -> None:
     calls: list[str] = []
     monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
     monkeypatch.setattr(cli_server, "_launchd_launcher_restore_allowed", lambda: restore_allowed)
     monkeypatch.setattr(svc_macos, "ensure_live_program", lambda **kw: calls.append("ensure"))
     monkeypatch.setattr(svc_macos, "adopt_app_launch", lambda: calls.append("adopt") or adopted)
-    monkeypatch.setattr(svc_macos, "restart_into_app_launch", lambda: calls.append("restart"))
+    monkeypatch.setattr(
+        svc_macos, "restart_into_app_launch", lambda: calls.append("restart") or restarted
+    )
     asyncio.run(cli_server._repair_launchd_launcher())
     assert calls == expected
+
+
+def test_a_failed_app_adoption_is_only_logged(monkeypatch, caplog) -> None:
+    monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
+    monkeypatch.setattr(svc_macos, "ensure_live_program", lambda **kw: None)
+
+    def boom() -> bool:
+        raise OSError("read-only Application Support")
+
+    monkeypatch.setattr(svc_macos, "adopt_app_launch", boom)
+    with caplog.at_level("WARNING", logger="kiro_crew.cli_server"):
+        asyncio.run(cli_server._repair_launchd_launcher())
+    assert any("onto the app" in r.getMessage() for r in caplog.records)
+
+
+def test_a_failed_launcher_restore_still_adopts_the_app(monkeypatch) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
+
+    def refuse(**_kwargs: object) -> None:
+        raise OSError("read-only Application Support")
+
+    monkeypatch.setattr(svc_macos, "ensure_live_program", refuse)
+    monkeypatch.setattr(svc_macos, "adopt_app_launch", lambda: calls.append("adopt") or False)
+    asyncio.run(cli_server._repair_launchd_launcher())
+    assert calls == ["adopt"]
 
 
 def test_no_launcher_is_repaired_where_the_gateway_may_not(monkeypatch) -> None:

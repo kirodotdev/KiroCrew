@@ -229,11 +229,20 @@ async def _repair_launchd_launcher() -> None:
         await asyncio.to_thread(
             svc_macos.ensure_live_program, restore_missing=_launchd_launcher_restore_allowed()
         )
-        if await asyncio.to_thread(svc_macos.adopt_app_launch):
-            await asyncio.to_thread(svc_macos.restart_into_app_launch)
     except OSError as exc:
         logging.getLogger(__name__).warning(
             "Could not restore the launchd live-gateway launcher: %s", exc
+        )
+    await asyncio.to_thread(_adopt_app_launch)
+
+
+def _adopt_app_launch() -> None:
+    try:
+        if svc_macos.adopt_app_launch():
+            svc_macos.restart_into_app_launch()
+    except OSError as exc:
+        logging.getLogger(__name__).warning(
+            "Could not move the launchd live-gateway launcher onto the app: %s", exc
         )
 
 

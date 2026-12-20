@@ -366,6 +366,8 @@ def adopt_app_launch() -> bool:
     parsed = _parse_launcher(text)
     if parsed is None:
         return False
+    if not _runs_as_launchd_job(via_app=parsed.app_executable is not None):
+        return False
     target = parsed.target_bin
     app = service_app_executable()
     if app is None or app == parsed.app_executable:
@@ -386,12 +388,18 @@ def adopt_app_launch() -> bool:
     return True
 
 
-def restart_into_app_launch() -> bool:
-    from kiro_crew import platform_compat
+def _runs_as_launchd_job(*, via_app: bool = True) -> bool:
     from kiro_crew.service import gateway_identity
 
+    pids = gateway_identity._launchd_pids()
+    return os.getpid() in pids or (via_app and os.getppid() in pids)
+
+
+def restart_into_app_launch() -> bool:
+    from kiro_crew import platform_compat
+
     launchctl = platform_compat.trusted_system_bin("launchctl")
-    if launchctl is None or os.getpid() not in gateway_identity._launchd_pids():
+    if launchctl is None or not _runs_as_launchd_job():
         return False
     log.warning("Restarting %s so it starts through the app.", LAUNCHD_LABEL)
     try:
