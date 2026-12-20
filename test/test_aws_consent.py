@@ -1747,8 +1747,7 @@ class TestConfirmNeverImportsTheConnectorOnTheLoop:
         assert resp.status == 503
         assert json.loads(resp.text) == {
             "error": (
-                "The existing Bedrock Knowledge Base source could not be "
-                "checked. Try again."
+                "The existing Bedrock Knowledge Base source could not be checked. Try again."
             ),
             "code": "bedrock_kb_conflict_check_failed",
         }

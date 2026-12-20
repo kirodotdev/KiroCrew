@@ -436,7 +436,7 @@ _CONTROLS: tuple[PostureControl, ...] = (
                 "Destructive and credential-exfiltrating shell operations the "
                 "PreToolUse gate can block. Every built-in rule ships off. The owner "
                 "turns each on below, and policy-pinned rules cannot be turned off. The"
-                " count is the shipped catalogue. Only the rules turned on, pinned or "
+                " count is the SHIPPED catalogue. Only the rules turned on, pinned or "
                 "floor-enforced are enforced, and that set is usually smaller."
             )
         ),
