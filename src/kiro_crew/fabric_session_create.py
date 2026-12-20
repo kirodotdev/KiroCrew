@@ -100,7 +100,7 @@ def cap_refusal(
     with arrive:
         live, cap = state.live_slot_count(), live_slot_cap(ceiling)
         if live > cap or (live == cap and not built):
-            return f"slot cap reached ({ceiling})", "slot_cap_reached"
+            return f"slot cap reached ({cap})", "slot_cap_reached"
         if (cap_reason := creator_slot_cap_refusal(state, caller_key)) is not None:
             return cap_reason, "creator_slot_cap_reached"
     return None

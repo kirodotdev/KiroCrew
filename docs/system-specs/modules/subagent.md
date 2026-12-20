@@ -436,7 +436,9 @@ With the runtime fabric off, admission, the run and the turn take main's path. T
 `_FairnessMixin` seams (`resume_ready`, `root_start_ok`, `keep_start_backend`, `floor_lifted_for`, `pressure_for`)
 answer main's value without importing the fabric, and their fabric half lives in
 `subagent_manager/admission/fairness_fabric.py`. A run's agent-budget slot is
-`admission/start_backend.run_held`, which `run_lifecycle._run_impl` enters only with the fabric on.
+`admission/start_backend.run_held`, which `run_lifecycle._run_impl` enters only with the fabric on;
+a start that turns dedicated on KAS raises it to a KAS engine's three slots before it launches
+(`start_backend.dedicated_on_own_engine`, [session.md](session.md), *Agent budget*).
 The turn body's park, retry sleep, shared-slot check and throttle lesson go through `turn_session`
 seams that load `turn_off_cap` only with the fabric on. Off, `run_start` shares a sub-agent on a
 process holding an unconfirmed close, takes no budget weigh before a dedicated start and writes no

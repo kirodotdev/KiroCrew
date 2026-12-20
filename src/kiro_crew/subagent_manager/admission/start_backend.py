@@ -49,6 +49,17 @@ def main_cap(start_backend: str | None) -> int | None:
         return None
 
 
+def dedicated_on_own_engine(info: Any) -> bool:
+    """Whether *info*'s dedicated start takes a KAS engine of its own: its start backend
+    (:func:`spawn_backend`, as :func:`run_held` prices it) is KAS, by positive identity. A
+    sub-agent's origin is never pooled (``chat_runtime_sharing_fabric``), so that session
+    holds the engine alone and weighs ``OWN_ENGINE_WEIGHT`` (``weigh_whole``). Any other
+    backend keeps its price (``main_price``), and an unreadable one, ``None``, one slot."""
+    from kiro_crew.acp_backends import ACP_BACKEND_KAS
+
+    return bool(info.start_backend(spawn_backend) == ACP_BACKEND_KAS)
+
+
 def run_held(
     manager: Any, info: Any, session_key: str, parent_key: str
 ) -> AsyncContextManager[None]:

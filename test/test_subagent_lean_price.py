@@ -20,7 +20,13 @@ import pytest
 from kiro_crew import agent_budget
 from kiro_crew import worker_mcp_selection as sel
 from kiro_crew.acp_backends import ACP_BACKEND_KAS
-from kiro_crew.agent_budget import LEAN_WEIGHT, PERSON_BURST_SLOTS, PRIORITY_CHILD, AgentBudget
+from kiro_crew.agent_budget import (
+    LEAN_WEIGHT,
+    OWN_ENGINE_WEIGHT,
+    PERSON_BURST_SLOTS,
+    PRIORITY_CHILD,
+    AgentBudget,
+)
 from kiro_crew.config import live
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.testing.clock import ManualClock
@@ -267,8 +273,19 @@ async def test_a_borrowers_top_up_is_not_held_by_the_learned_cap(cap, others):
     assert "subagent:g#whole" not in budget._held
 
 
+@pytest.mark.parametrize(
+    "backend, whole",
+    [(ACP_BACKEND_KAS, OWN_ENGINE_WEIGHT), ("claude", 1.0), ("codex", 1.0), (None, 1.0)],
+    ids=["kas-engine-of-its-own", "claude", "codex", "unreadable"],
+)
 @pytest.mark.asyncio
-async def test_the_dedicated_arm_waits_for_a_whole_slot_with_the_clock_paused(monkeypatch):
+async def test_the_dedicated_arm_waits_for_its_whole_price_with_the_clock_paused(
+    monkeypatch, backend, whole
+):
+    """A dedicated start on KAS (positive identity) takes a KAS engine of its own: a
+    sub-agent's origin is never pooled, so it weighs an engine's three slots, as a chat
+    on an engine of its own does. Any other backend keeps the whole slot its own price
+    tops (``main_price`` prices a non-sharing one at its claim)."""
     from kiro_crew.subagent_manager.run_start import _ensure_dedicated_start_priced_impl
 
     budget, _ = _budget()
@@ -282,10 +299,66 @@ async def test_the_dedicated_arm_waits_for_a_whole_slot_with_the_clock_paused(mo
         _gate_wait_mark=lambda info: lambda: calls.append("mark"),
         _gate_exit_reset=lambda info: lambda ms: calls.append("resume"),
     )
-    info = SimpleNamespace(conversation_key=None, id="d", _start_priced_shared=False)
+    info = SimpleNamespace(
+        conversation_key=None,
+        id="d",
+        _start_priced_shared=False,
+        start_backend=lambda resolve: backend,
+    )
     await _ensure_dedicated_start_priced_impl(SimpleNamespace(_manager=manager), info)
-    assert budget.in_use == 1.0 and budget.lean_held == 0
+    assert budget.in_use == whole and budget.lean_held == 0
+    assert budget._held["subagent:d"].weight == whole
     assert calls == ["mark", "resume"]
+    budget.release("subagent:d")
+    assert budget.in_use == 0
+
+
+@pytest.mark.asyncio
+async def test_an_engine_of_its_own_raises_every_held_shape_to_three_slots():
+    """``weigh_whole(own_engine=True)``: a lean slot, a whole one and a borrower each end
+    holding one slot of :data:`OWN_ENGINE_WEIGHT`; a claim already there, or past it, is
+    left as it is; a release gives all of it back."""
+    budget, _ = _budget()
+    await finished(budget.acquire("parent", priority=PRIORITY_CHILD), "parent")
+    await finished(budget.acquire("subagent:l", priority=PRIORITY_CHILD, lean=True), "lean")
+    await finished(budget.acquire("subagent:w", priority=PRIORITY_CHILD), "whole")
+    budget.note_parent("subagent:b", "parent")
+    await finished(budget.acquire("subagent:b", priority=PRIORITY_CHILD), "borrow")
+    assert budget.in_use == 2.0 + LEAN_WEIGHT and budget._held["subagent:b"].slots == 0
+    for key in ("subagent:l", "subagent:w", "subagent:b"):
+        await finished(budget.weigh_whole(key, _no_pause, WAIT, own_engine=True), key)
+        held = budget._held[key]
+        assert (held.slots, held.weight, held.lender) == (1, OWN_ENGINE_WEIGHT, None), key
+    assert budget.in_use == 1.0 + 3 * OWN_ENGINE_WEIGHT
+    assert budget.lean_held == 0 and not budget._lent and not budget._waiters
+    await finished(budget.weigh_whole("subagent:w", _no_pause, WAIT, own_engine=True), "again")
+    await finished(budget.weigh_whole("subagent:w", _no_pause, WAIT), "a whole slot's ask")
+    assert budget.in_use == 1.0 + 3 * OWN_ENGINE_WEIGHT
+    for key in ("subagent:l", "subagent:w", "subagent:b", "parent"):
+        budget.release(key)
+    assert budget.in_use == 0 and not budget._held
+
+
+@pytest.mark.asyncio
+async def test_an_engine_of_its_own_waits_in_line_for_its_three_slots():
+    """The top-up waits for room for the engine's weight, not one slot's: a budget with
+    room for one more whole slot but not three keeps the claim at its old weight until
+    room frees (the bound then takes it over the limit, as for a whole slot)."""
+    budget, reading = _budget(free=2)
+    await finished(budget.acquire("subagent:q", priority=PRIORITY_CHILD), "whole")
+    budget._limit = None  # read again: the held slot, and one free past its warm charge
+    limit = budget.limit()
+    assert budget.in_use + 1.0 <= limit < budget.in_use + OWN_ENGINE_WEIGHT
+    seen: list[bool] = []
+    flip = asyncio.ensure_future(budget.weigh_whole("subagent:q", seen.append, WAIT, True))
+    for _ in range(3):
+        await asyncio.sleep(0)
+    assert not flip.done() and seen == [True] and budget._held["subagent:q"].weight == 1.0
+    reading[0] = 100
+    budget._limit = None
+    budget._wake()
+    await finished(flip, "three slots once they fit")
+    assert seen == [True, False] and budget.in_use == OWN_ENGINE_WEIGHT
 
 
 @pytest.mark.asyncio
@@ -337,8 +410,9 @@ async def test_a_lean_child_weighs_whole_while_chats_do_not_share():
 async def test_a_full_budget_never_ends_an_admitted_run_whose_start_turns_dedicated(monkeypatch):
     """The real path: ``_run_impl`` claims lean, its deadline wraps ``_run_inner``, whose
     dedicated arm calls ``_ensure_dedicated_start_priced``; the budget stays full past the
-    run's timeout. The whole slot is taken over the limit once the top-up's bound is spent
-    (here 0 s), and the run's start goes on."""
+    run's timeout. The engine's whole price (three slots: the run starts on KAS, the
+    default harness) is taken over the limit once the top-up's bound is spent (here 0 s),
+    and the run's start goes on."""
     import kiro_crew.subagent as subagent_module
     from kiro_crew.subagent import SubagentInfo, SubagentManager
     from kiro_crew.subagent_manager import run_start
@@ -369,7 +443,7 @@ async def test_a_full_budget_never_ends_an_admitted_run_whose_start_turns_dedica
         await asyncio.wait_for(manager._run_events._run_impl(info), timeout=30)
     except Exception:  # noqa: BLE001 - the run's tail runs on mocks; only its start is read
         pass
-    assert started == [1.0] and budget.lean_held == 0
+    assert started == [OWN_ENGINE_WEIGHT] and budget.lean_held == 0
 
 
 @pytest.mark.asyncio
@@ -422,8 +496,9 @@ async def test_a_whole_parent_still_lends_its_first_child_and_orphans_it_whole()
 @pytest.mark.asyncio
 async def test_a_borrowing_run_whose_start_turns_dedicated_takes_a_slot_of_its_own(monkeypatch):
     """The real path again, for a run that borrowed its whole parent's slot (a person's
-    chat): its dedicated start gives the parent its slot back and takes one of its own,
-    over the limit once the bound is spent, and the run's start goes on."""
+    chat): its dedicated start gives the parent its slot back and takes one of its own at
+    a KAS engine's three slots, over the limit once the bound is spent, and the run's
+    start goes on."""
     import kiro_crew.subagent as subagent_module
     from kiro_crew.subagent import SubagentInfo, SubagentManager
     from kiro_crew.subagent_manager import run_start
@@ -455,4 +530,4 @@ async def test_a_borrowing_run_whose_start_turns_dedicated_takes_a_slot_of_its_o
         await asyncio.wait_for(manager._run_events._run_impl(info), timeout=30)
     except Exception:  # noqa: BLE001 - the run's tail runs on mocks; only its start is read
         pass
-    assert started == [(2.0, False)]
+    assert started == [(1.0 + OWN_ENGINE_WEIGHT, False)]

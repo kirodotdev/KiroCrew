@@ -58,8 +58,11 @@ MAX_LONG_STRING = 50_000  # task specs, inline content
 # stale cap while the other's refusal code and documentation named a different one.
 #
 # This is main's bound, in force while the runtime fabric is off; with it on the
-# bound is :data:`FABRIC_MAX_BROADCAST_TARGETS`, as the per-creator cap is 256 there.
-# The argument schema is built at import, before the switch is frozen, so it carries
+# bound is :data:`FABRIC_MAX_BROADCAST_TARGETS`, the fabric's per-creator default
+# (``FABRIC_MAX_PER_CREATOR``). Where chats share, the fabric lifts the per-creator
+# cap itself (``limits_off.SESSIONS_PER_CREATOR``), so a creator can then hold more
+# sessions than one broadcast reaches, as with the raised setting above. The
+# argument schema is built at import, before the switch is frozen, so it carries
 # the fabric's number; off, ``fabric_fields.narrowed`` bounds it at this one, as on
 # main. Every verb that handles the call refuses past :func:`max_broadcast_targets`,
 # the bound in force, before it delivers to anyone.
