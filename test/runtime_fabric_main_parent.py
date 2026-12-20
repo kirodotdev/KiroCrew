@@ -6,8 +6,14 @@ main past ``MAIN_BASE`` holds a newer main than the pin. A pin of main's value t
 our last re-pin goes red in each of them whenever main changed that value since, though
 nothing of ours did. So, when ``rf_switch_guards_merge.main_past_pin`` names that main, a
 test compares our off value with main's value read there; otherwise (the tree holds the
-pinned main) it keeps its hard-coded pin. After this PR lands, main holds the guard rows
-file, ``main_parent()`` returns None, and every pin is a plain ratchet again.
+pinned main) it keeps its hard-coded pin.
+
+Landed mode (M1). After this PR lands, main holds the guard rows file and ``main_parent()``
+returns None; off equals main by construction then, so a pin of main's value finds no bug
+and would only fire on a legal later edit of main's. :func:`static_pin` skips a mismatch
+naming the landing (``rf_switch_guards_merge.unnamed_main``), and likewise where the main
+the tree holds cannot be named at all (no main ref). The contract:
+docs/system-specs/modules/platform-context.md#runtime-fabric-switch.
 
 git runs with ``GIT_NO_LAZY_FETCH=1``, so a test never reaches the network. In a
 blobless clone (CI's new-test stability job checks out with ``filter: blob:none``) a
@@ -63,12 +69,6 @@ def main_parent() -> str | None:
     return _merge_module().main_past_pin(REPO, _pinned_main())
 
 
-def pr_head() -> str | None:
-    """The PR head's sha when HEAD is CI's merge of this PR into main (its second
-    parent), else None: a pin of the PR's own side then reads the tree."""
-    return _merge_module().pr_head(REPO)
-
-
 def _shown(ours, pin) -> str:
     if isinstance(ours, dict) and isinstance(pin, dict):
         keys = sorted(k for k in ours.keys() | pin.keys() if ours.get(k) != pin.get(k))
@@ -78,14 +78,27 @@ def _shown(ours, pin) -> str:
 
 
 def static_pin(ours, pin, what: str):
-    """*pin*, the value a test compares *ours* with when :func:`main_parent` is None. At a
-    depth-1 checkout of CI's merge (S16) a mismatch is not judged: it skips, naming
-    *what*, the value and the reason. Everywhere else the caller's assert judges it."""
-    if ours != pin and (why := _merge_module().merge_parent_missing(REPO)) is not None:
+    """*pin*, the value a test compares *ours* with when :func:`main_parent` is None. A
+    mismatch is not judged, and skips naming *what*, the value and the reason, at a
+    depth-1 checkout of CI's merge (S16), once this PR has landed, and where the main the
+    tree holds cannot be named (M1). Everywhere else the caller's assert judges it, and
+    the failing test's captured output names the spec section."""
+    if ours == pin:
+        return pin
+    merge = _merge_module()
+    if (why := merge.merge_parent_missing(REPO)) is not None:
         pytest.skip(
             f"S16: {what} is {_shown(ours, pin)}, not its pin, and {why}: nothing in this "
-            "clone tells main's edit from ours; the depth-2 jobs (Linux, Windows) judge it"
+            "clone tells main's edit from ours; the depth-2 jobs (Linux, Windows) judge it "
+            f"({merge.SPEC})"
         )
+    if (why := merge.unnamed_main(REPO, _pinned_main())) is not None:
+        pytest.skip(
+            f"{what} is {_shown(ours, pin)}, not its pin, and {why}: a pin of main's value "
+            f"is not judged here ({merge.SPEC})"
+        )
+    # The caller's assert fails next; its report shows this captured line.
+    print(f"static pin: {what} is {_shown(ours, pin)}, not its pin ({merge.SPEC})")
     return pin
 
 

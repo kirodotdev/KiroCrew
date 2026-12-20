@@ -1,6 +1,7 @@
 """``runtime_fabric_main_parent`` reads main's tree with lazy fetching off: a blob a
 blobless clone lacks skips the test with that reason; every other failed read is red.
-A pin that does not match skips only at a depth-1 checkout of a merge (S16)."""
+A pin that does not match skips only at a depth-1 checkout of a merge (S16), and where the
+main the tree holds cannot be named or holds this PR (M1, landed mode)."""
 
 from __future__ import annotations
 
@@ -182,12 +183,24 @@ def test_an_equal_pin_at_a_depth_one_merge_is_judged_and_passes(merge_clone, tmp
     assert mp.main_value(tmp_path, "print(1)", "same", ours="same", what="x") == "same"
 
 
-@pytest.mark.parametrize(
-    "branch, depth", [("merged", 2), ("merged", None), ("single", 1), ("single", None)]
-)
-def test_a_stale_pin_anywhere_else_stays_red(merge_clone, branch, depth):
-    merge_clone(branch, depth)
+@pytest.mark.parametrize("branch", ["merged", "single"])
+def test_a_stale_pin_where_main_is_named_stays_red(merge_clone, branch, capsys):
+    merge_clone(branch, None)  # a full clone: origin/main names the main the tree holds
     _judged_red("ours", "pin")
+    # The red test's report carries the captured line naming the spec section (M4).
+    out = capsys.readouterr().out
+    assert "the value is 'ours'" in out and mp._merge_module().SPEC in out, out
+
+
+@pytest.mark.parametrize("branch, depth", [("merged", 2), ("single", 1)])
+def test_a_stale_pin_with_no_main_ref_skips_naming_it(merge_clone, branch, depth):
+    """A single-branch clone with no main ref and no merge of main: nothing tells main's
+    edit from ours, so the mismatch is not judged and the skip says why (M1). CI's merge
+    names main by its first parent, so no CI job is this clone."""
+    merge_clone(branch, depth)
+    with pytest.raises(pytest.skip.Exception, match="not its pin, and no main ref"):
+        mp.static_pin("ours", "pin", "the value")
+    assert mp.static_pin("same", "same", "the value") == "same"
 
 
 def test_a_stale_pin_outside_a_repository_stays_red(tmp_path, monkeypatch):

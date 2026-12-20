@@ -6,8 +6,7 @@ row's ``delta``, Guard 3's main copies) reads :func:`main_in_tree`, never the pi
 the branch merges main past ``MAIN_BASE``, or CI tests the merge of the PR head into
 main's tip, main's own edits since the pin are main's, not the branch's. Where that
 commit cannot be named (a depth-1 merge, no main ref and no merge of main) the check
-skips with the reason. A pin of the PR's own side reads :func:`pr_head` (the PR head
-in CI's merge, else the tree).
+skips with the reason.
 A check of the PIN itself (a row's ``main_digest``, a ``main`` row is main's function)
 reads ``MAIN_BASE``.
 
@@ -21,10 +20,17 @@ row whose absolute digest fails is judged again against main's function there:
   must equal the ones stored at MAIN_BASE (``delta``): equal is main's edit merged, any
   other is red. For a kind main row that delta is empty: "equals main's function".
 
-Once the PR lands, main holds the rows file, :func:`main_past_pin` returns None and Guard
-4 is a plain digest ratchet again. Rows whose ``main_at`` names another function (our
-copy lives elsewhere, so main's edit does not merge into it) store no ``main_digest`` and
-stay absolute-only.
+Rows whose ``main_at`` names another function (our copy lives elsewhere, so main's edit
+does not merge into it) store no ``main_digest`` and stay absolute-only.
+
+Landed mode (M1). Once the PR lands, main holds the rows file and :func:`main_in_tree`
+says so (its reason starts ``landed:``, :data:`LANDED`). Off equals main by construction
+then, so a drift pin finds no bug and only fires on a legal edit: every G4-drift is set
+aside (:func:`drift_aside`), and the checks of the tree against main, of the pins at
+``MAIN_BASE`` and of a static pin skip naming the landing (:func:`landed`,
+:func:`unnamed_main`). Guard 4's structural findings, Guards 1-2 and off-start stay.
+Where the main the tree holds cannot be named at all (no main ref), the drift that needs
+main's side skips with that reason too. The contract: :data:`SPEC`.
 
 At a depth-1 checkout of CI's merge (CI's macOS job) the first parent is not in the
 clone, so main's side cannot be read. Written exception S16: there, and only there
@@ -40,12 +46,17 @@ import copy
 import difflib
 import hashlib
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 from typing import Callable
 
 ROWS_FILE = "test/runtime_fabric_guard4_rows.tsv"
+#: Where the switch contract and every guard are written; each failure message names it.
+SPEC = "docs/system-specs/modules/platform-context.md#runtime-fabric-switch"
+#: How :func:`main_in_tree`'s reason starts once main holds this PR's rows file.
+LANDED = "landed"
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -106,19 +117,22 @@ def _merge_parent(repo: Path) -> tuple[str | None, str]:
     return (None, "") if _holds_rows(repo, first) else (first, "")
 
 
-def pr_head(repo: Path) -> str | None:
-    """The PR head when HEAD is CI's merge of this PR into main: HEAD's second parent,
-    holding the rows file, where the first parent is main without it. None for every
-    other shape, where HEAD's own tree is the branch's: a branch's merge of main (its
-    second parent is main), a merge-queue squash, a plain commit, or a merge whose
-    parents this clone does not hold."""
-    first, _ = _merge_parent(repo)
-    if first is None:
-        return None
+#: GitHub's message for the merge it tests a pull request on: ``Merge <head> into <base>``.
+_GITHUB_MERGE = re.compile(r"Merge ([0-9a-f]{40,64}) into ([0-9a-f]{40,64})")
+
+
+def _github_merge(repo: Path) -> str | None:
+    """The base (first parent) when HEAD is GitHub's test merge of a pull request: two
+    parents, named in that order by GitHub's message. None for any other commit."""
     raw = _git(repo, "cat-file", "-p", "HEAD")
-    parents = [line.split()[1] for line in raw.stdout.splitlines() if line.startswith("parent ")]
-    second = _commit(repo, parents[1]) if len(parents) == 2 else None
-    return second if second is not None and _holds_rows(repo, second) else None
+    if raw.returncode:
+        return None
+    header, _, message = raw.stdout.partition("\n\n")
+    parents = [line.split()[1] for line in header.splitlines() if line.startswith("parent ")]
+    found = _GITHUB_MERGE.fullmatch(message.strip().split("\n", 1)[0]) if message.strip() else None
+    if found is None or parents != [found.group(2), found.group(1)]:
+        return None
+    return parents[0]
 
 
 def _merged_main(repo: Path, since: str | None) -> tuple[str, str] | None:
@@ -154,7 +168,8 @@ def main_in_tree(repo: Path, pinned: str = "") -> tuple[str | None, str]:
     """The main commit the tree at HEAD holds and how it was found, or None and why. In
     order, with no fetch:
 
-    1. :func:`_merge_parent`: HEAD's first parent, main without this PR.
+    1. :func:`_merge_parent`: HEAD's first parent, main without this PR. GitHub's merge
+       into a main that holds the rows file is main with this PR landed: None.
     2. The newest of the merge-base of HEAD with each main ref this clone has
        (:data:`MAIN_REFS`), the main the newest merge of main on HEAD's first-parent
        line took in (:func:`_merged_main`, for a ref that does not reach it) and
@@ -170,6 +185,14 @@ def main_in_tree(repo: Path, pinned: str = "") -> tuple[str | None, str]:
     first, missing = _merge_parent(repo)
     if first is not None:
         return first, f"HEAD's first parent {first[:11]}, main without this PR"
+    base = _github_merge(repo)
+    if base is not None and _commit(repo, base) is not None and _holds_rows(repo, base):
+        # Read before any merge of main: a later PR's head that predates the landing
+        # lacks the rows file, as main did, and must not be read as the main merged in.
+        return None, (
+            f"{LANDED}: HEAD is GitHub's merge into main {base[:11]}, which holds this "
+            "PR's rows file"
+        )
     why = [missing] if missing else []
     shallow = _git(repo, "rev-parse", "--is-shallow-repository").stdout.strip() == "true"
     found: list[tuple[str, str]] = []
@@ -183,7 +206,7 @@ def main_in_tree(repo: Path, pinned: str = "") -> tuple[str | None, str]:
             continue
         sha = base.stdout.strip()
         if _holds_rows(repo, sha):
-            return None, f"main at {sha[:11]} ({ref}) holds this PR's rows file: it has landed"
+            return None, f"{LANDED}: main at {sha[:11]} ({ref}) holds this PR's rows file"
         found.append((sha, f"the merge-base of HEAD and {ref}"))
     # A shallow history cuts ancestry short, so there the pin is neither judged nor used.
     pin = _commit(repo, pinned) if pinned and not shallow else None
@@ -221,6 +244,45 @@ def main_past_pin(repo: Path, pinned: str) -> str | None:
         return first
     held, _ = main_in_tree(repo, pinned)
     return held if held is not None and held != (pinned and _commit(repo, pinned)) else None
+
+
+def unnamed_main(repo: Path, pinned: str = "") -> str | None:
+    """Why a check of the tree against main is not judged in this clone: this PR has
+    landed (the reason starts :data:`LANDED`), or the main the tree holds cannot be named
+    (S16's depth-1 merge, no main ref). None where it is named, and on a git error (a tree
+    outside a repository, a bad pin), so the check runs and is red there."""
+    try:
+        held, why = main_in_tree(repo, pinned)
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        return None
+    return why if held is None else None
+
+
+def landed(repo: Path, pinned: str = "") -> str | None:
+    """:func:`main_in_tree`'s reason when main holds this PR's rows file, else None."""
+    why = unnamed_main(repo, pinned)
+    return why if why is not None and why.startswith(f"{LANDED}:") else None
+
+
+def drift_aside(found: list, rows: dict, repo: Path, pinned: str = "") -> tuple[list, str]:
+    """The Guard 4 findings this clone does not judge, and why ("" when none):
+
+    - S16, a depth-1 checkout of a merge (:func:`merge_parent_missing`): the G4-drift of
+      rows that store a ``main_digest`` (:func:`main_side_findings`);
+    - landed (:func:`landed`): every G4-drift, since off equals main by construction;
+    - the main the tree holds not named (no main ref): as S16.
+
+    Every other finding stays: G4-inexact, G4-stale, G4-unpinned, G4-no-reason."""
+    s16 = merge_parent_missing(repo)
+    if s16 is not None:
+        why = f"S16: {s16}; the depth-2 jobs (Linux, Windows) judge them"
+        return main_side_findings(found, rows), why
+    why = unnamed_main(repo, pinned)
+    if why is None:
+        return [], ""
+    if why.startswith(f"{LANDED}:"):
+        return [f for f in found if f.rule == "G4-drift"], why
+    return main_side_findings(found, rows), why
 
 
 def merge_parent_missing(repo: Path) -> str | None:

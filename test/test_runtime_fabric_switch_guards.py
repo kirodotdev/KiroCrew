@@ -13,7 +13,7 @@ import importlib.util
 import os
 import sys
 import textwrap
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -53,10 +53,21 @@ def _load_settings_guard() -> ModuleType:
 gs = _load_settings_guard()
 
 
+def _red(found: Iterable[object]) -> str:
+    """A real-tree guard's failure text: each finding, then the spec section that says
+    what the guard proves and how to clear it (M4)."""
+    return (
+        "\n".join(map(str, found)) + f"\n(what this guard proves and how to clear it: {g._gm.SPEC})"
+    )
+
+
 def _need_main() -> None:
     """For a check of the PIN (main's side of a row at MAIN_BASE): skip, naming MAIN_BASE,
     when this clone lacks it (CI's depth-2 merge holds it only while it is main's tip). It
-    reads no tree, so any clone that holds MAIN_BASE gives CI's answer."""
+    reads no tree, so any clone that holds MAIN_BASE gives CI's answer. Once this PR has
+    landed the pins at MAIN_BASE guard nothing, so it skips naming the landing (M1)."""
+    if (why := g._gm.landed(REPO, DATA.MAIN_BASE)) is not None:
+        pytest.skip(why)
     if not gs.main_present(DATA.MAIN_BASE, REPO):
         pytest.skip(gs.main_missing(DATA.MAIN_BASE))
 
@@ -254,8 +265,8 @@ def test_every_switch_proxy_in_the_tree_is_listed() -> None:
             e, v = _switch_returners(g.module_of(rel), src, DATA.SWITCH_PROXIES)
             exact.update(e)
             valued |= v
-    assert exact == DATA.SWITCH_PROXIES
-    assert valued == DATA.SWITCH_VALUE_PROXIES
+    assert exact == DATA.SWITCH_PROXIES, _red([f"{exact=}"])
+    assert valued == DATA.SWITCH_VALUE_PROXIES, _red([f"{valued=}"])
 
 
 def test_every_caller_of_a_switch_valued_function_is_pinned() -> None:
@@ -270,7 +281,7 @@ def test_every_caller_of_a_switch_valued_function_is_pinned() -> None:
         for caller in _callers_by_name(fn.rpartition(".")[2], is_fabric)
         if caller not in pinned
     }
-    assert not loose
+    assert not loose, _red(sorted(loose))
 
 
 def test_the_returner_scan_finds_a_method_and_the_boolean_shapes() -> None:
@@ -726,7 +737,7 @@ def test_every_reviewed_id_names_a_test_this_tree_holds() -> None:
             if node is None:
                 missing.append(tid)
                 break
-    assert missing == []
+    assert missing == [], _red(missing)
 
 
 def test_the_module_lists_are_disjoint_and_exist() -> None:
@@ -749,7 +760,7 @@ def test_the_switch_is_read_only_at_listed_seams() -> None:
         for f in g.scan_switch_reads(rel, src, DATA.SWITCH_SEAMS, is_fabric, DATA.SWITCH_PROXIES)
     ]
     found += g.stale_seams(DATA.SWITCH_SEAMS)
-    assert not found, "\n".join(map(str, found))
+    assert not found, _red(found)
 
 
 def test_no_main_module_imports_a_fabric_module_off_the_on_branch() -> None:
@@ -765,7 +776,7 @@ def test_no_main_module_imports_a_fabric_module_off_the_on_branch() -> None:
             DATA.G2_EXCEPTIONS,
         )
     ]
-    assert not found, "\n".join(map(str, found))
+    assert not found, _red(found)
 
 
 def test_a_switch_off_start_loads_no_fabric_module(tmp_path: Path) -> None:
@@ -773,7 +784,7 @@ def test_a_switch_off_start_loads_no_fabric_module(tmp_path: Path) -> None:
     home.mkdir()
     loaded = g.off_start_modules(g.SRC, DATA.OFF_START_ENTRIES, home)
     found = g.judge_off_start(loaded, g.fabric_predicate(DATA))
-    assert not found, "\n".join(map(str, found))
+    assert not found, _red(found)
 
 
 # ── Guard 4: the off projection ──────────────────────────────────────────────────
@@ -908,9 +919,12 @@ def test_an_operand_before_the_switch_still_runs_off() -> None:
     )
 
 
-def test_pin_keeps_a_shaped_reason_and_prints_a_main_row_that_stopped_being_main(
+def test_pin_keeps_a_reason_until_mains_function_changes_and_prints_a_main_row_that_left(
     tmp_path: Path, monkeypatch
 ) -> None:
+    """A shaped row's reason is about our lines against main's function: ``pin`` keeps it
+    while main's function is the one it was read against, and puts ``TODO_REASON`` back
+    once main's function changes, so ``G4-no-reason`` asks a person to read it again (D6)."""
     root = _tree(tmp_path, SEAM_SRC)
     main_now = {"text": MAIN_SRC}
 
@@ -919,19 +933,48 @@ def test_pin_keeps_a_shaped_reason_and_prints_a_main_row_that_stopped_being_main
 
     monkeypatch.setattr(g, "main_projection", fake_main)
     seams = {("kiro_crew.main_mod", "f")}
+    key = ("kiro_crew.main_mod", "f")
     rows, log = g.pin(seams, {}, G4, "m1", root)
-    assert rows[("kiro_crew.main_mod", "f")].kind == "main" and log[0].startswith("new main")
+    assert rows[key].kind == "main" and log[0].startswith("new main")
     main_now["text"] = MAIN_SRC.replace("a + 1", "a + 2")
     rows, log = g.pin(seams, rows, G4, "m2", root)
-    assert rows[("kiro_crew.main_mod", "f")].kind == "shaped"
+    assert rows[key].kind == "shaped"
     assert log == ["main -> shaped kiro_crew.main_mod:f: no longer main's at m2"]
-    rows[("kiro_crew.main_mod", "f")].reason = "a ruled reason"
-    main_now["text"] = MAIN_SRC
+    rows[key].reason = "a ruled reason"
     rows, log = g.pin(seams, rows, G4, "m3", root)
-    assert rows[("kiro_crew.main_mod", "f")].reason == "a ruled reason"
-    assert rows[("kiro_crew.main_mod", "f")].kind == "shaped" and log[0].startswith(
-        "shaped -> main?"
-    )
+    assert rows[key].reason == "a ruled reason" and log == []
+    main_now["text"] = MAIN_SRC
+    rows, log = g.pin(seams, rows, G4, "m4", root)
+    assert rows[key].reason == g.TODO_REASON and rows[key].kind == "shaped"
+    assert log[0] == "reason reset kiro_crew.main_mod:f: main's function changed at m4"
+    assert log[1].startswith("shaped -> main?")
+    assert [r for r, _ in _g4(tmp_path / "b", SEAM_SRC, rows)] == ["G4-no-reason"]
+
+
+def test_pin_resets_an_ungated_reason_once_mains_function_changes(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """An ungated row's reason reads our edit against main's function too: the same reset,
+    and the same ``G4-no-reason`` while it reads ``TODO``."""
+    root = _tree(tmp_path, SEAM_SRC)
+    main_now = {"text": MAIN_SRC.replace("a + 1", "a + 2")}
+
+    def fake_main(rev, module, qual, want=""):
+        return f"{module}:{qual}", g.project(main_now["text"], module, qual)
+
+    monkeypatch.setattr(g, "main_projection", fake_main)
+    seams = {("kiro_crew.main_mod", "f")}
+    key = ("kiro_crew.main_mod", "f")
+    rows, _ = g.pin(seams, {}, G4, "m1", root)
+    rows[key].kind, rows[key].reason = "ungated", "our edit, read"
+    assert _g4(tmp_path / "b", SEAM_SRC, rows) == []
+    rows, log = g.pin(seams, rows, G4, "m2", root)
+    assert rows[key].reason == "our edit, read" and log == []
+    main_now["text"] = MAIN_SRC.replace("a + 1", "a + 3")
+    rows, log = g.pin(seams, rows, G4, "m3", root)
+    assert rows[key].kind == "ungated" and rows[key].reason == g.TODO_REASON
+    assert log == ["reason reset kiro_crew.main_mod:f: main's function changed at m3"]
+    assert [r for r, _ in _g4(tmp_path / "c", SEAM_SRC, rows)] == ["G4-no-reason"]
 
 
 def test_rows_round_trip_through_the_tsv(tmp_path: Path) -> None:
@@ -972,23 +1015,15 @@ def test_a_delta_does_not_move_with_the_printers_quotes() -> None:
 def test_every_seam_keeps_its_pinned_off_projection() -> None:
     """Tree and data only, so it runs at any clone depth: every row, kind main too,
     holds its off projection's digest. On CI's merge (first parent main without this PR)
-    a digest that is only main's edit merged passes; once the PR lands, a plain ratchet.
-    The same holds on a tree that merged main past MAIN_BASE (``main_past_pin``).
-    S16: at a depth-1 checkout of that merge, the G4-drift of rows that store a main
-    digest is set aside and named in the skip; every other finding still fails."""
-    seams = g.guard4_seams(REPO, DATA)
+    a digest that is only main's edit merged passes. The same holds on a tree that merged
+    main past MAIN_BASE (``main_past_pin``). The drift this clone cannot judge is set
+    aside and named in the skip (``drift_aside``): S16's depth-1 merge, and once the PR
+    has landed every G4-drift (M1); every other finding still fails."""
     rows = g.read_rows()
-    merge_rev = g._gm.main_past_pin(REPO, DATA.MAIN_BASE)
-    found = g.check_projection(seams, rows, DATA, REPO, None, merge_rev)
-    why = g._gm.merge_parent_missing(REPO)
-    aside = g._gm.main_side_findings(found, rows) if why else []
-    rest = [f for f in found if f not in aside]
-    assert not rest, "\n".join(map(str, rest))
+    rest, aside, why = g.judge_tree(REPO, DATA, rows, g.guard4_seams(REPO, DATA), DATA.MAIN_BASE)
+    assert not rest, _red(rest)
     if aside:
-        pytest.skip(
-            f"S16: {len(aside)} G4-drift row(s) that need main's side are not judged here: "
-            f"{why}; the depth-2 jobs (Linux, Windows) judge them"
-        )
+        pytest.skip(f"{len(aside)} G4-drift row(s) not judged here: {why}")
 
 
 @_DRAFT
@@ -996,7 +1031,7 @@ def test_every_main_row_is_mains_function_at_main_base() -> None:
     _need_main()
     seams = g.guard4_seams(REPO, DATA)
     found = g.check_projection(seams, g.read_rows(), DATA, REPO, DATA.MAIN_BASE)
-    assert not [f for f in found if f.rule == "G4-not-main"], "\n".join(map(str, found))
+    assert not [f for f in found if f.rule == "G4-not-main"], _red(found)
 
 
 def _main_rows(rev: str, ours_too: bool) -> Iterator[tuple[Any, Any, Any, str | None]]:
@@ -1036,7 +1071,7 @@ def test_every_row_keeps_the_main_digest_pin_writes() -> None:
         for row, main_text, _, where in _main_rows(DATA.MAIN_BASE, ours_too=False)
         if main_text is None or row.main_digest != g.digest_of(main_text)
     ]
-    assert not bad, "\n".join(bad)
+    assert not bad, _red(bad)
 
 
 @_DRAFT
@@ -1052,7 +1087,20 @@ def test_every_row_keeps_its_delta_against_the_main_the_tree_holds() -> None:
         for row, main_text, our_text, where in _main_rows(held, ours_too=True)
         if main_text is None or row.delta != g._gm.delta_digest(main_text, our_text)
     ]
-    assert not bad, "\n".join(bad)
+    assert not bad, _red(bad)
+
+
+def test_a_red_guard_summary_names_the_spec_section(capsys) -> None:
+    """Every guard's red summary line ends with the spec section that says what the
+    guard proves and how to clear it (M4); a green one does not."""
+    data = SimpleNamespace(FILE_LANE={REL: "L1"})
+    assert g._report([g.Finding(REL, 3, "G1-not-a-seam", "x")], data, "Guard 1") == 1
+    red = capsys.readouterr().out.splitlines()[-1]
+    assert red.startswith("Guard 1: 1 finding(s)") and red.endswith(g._gm.SPEC), red
+    assert g._report([], data, "Guard 1") == 0
+    assert g._gm.SPEC not in capsys.readouterr().out
+    assert gs.refuse_without_main("0" * 40, REPO, g._gm.SPEC) == 2
+    assert capsys.readouterr().out.rstrip().endswith(f"({g._gm.SPEC})")
 
 
 def test_off_settings_passes_exactly_the_ruled_extra_path() -> None:
@@ -1123,9 +1171,11 @@ gu = _load_ungated()
 
 def test_every_ungated_row_carries_a_reason() -> None:
     rows = [r for r in g.read_rows().values() if r.kind == gu.UNGATED]
-    assert rows and all(r.reason for r in rows)
+    assert rows and all(r.reason for r in rows), _red(r.function for r in rows if not r.reason)
     # Every row has a reading: "unread" is no class.
-    assert [r.function for r in rows if r.reason.startswith("unread")] == []
+    assert [r.function for r in rows if r.reason.startswith("unread")] == [], _red(
+        r.function for r in rows if r.reason.startswith("unread")
+    )
 
 
 def test_every_main_function_this_branch_edits_is_a_pinned_row() -> None:
@@ -1135,7 +1185,8 @@ def test_every_main_function_this_branch_edits_is_a_pinned_row() -> None:
     own edits merged past MAIN_BASE are main's (``_main_here``)."""
     found = gu.edited_main_functions(g, DATA, REPO, _main_here())
     rows = {k: r.digest for k, r in g.read_rows().items() if r.kind == gu.UNGATED}
-    assert sorted(set(found) - set(rows)) == [] and sorted(set(rows) - set(found)) == []
+    unpinned, gone = sorted(set(found) - set(rows)), sorted(set(rows) - set(found))
+    assert unpinned == [] and gone == [], _red([f"no row: {unpinned}", f"no edit: {gone}"])
 
 
 def test_a_copy_name_id_is_an_artifact_only_with_its_failure_text() -> None:
@@ -1171,7 +1222,7 @@ def test_a_switch_off_start_loads_only_what_mains_start_loads(
     loaded = g.off_start_modules(g.SRC, DATA.OFF_START_ENTRIES, home)
     main = g.off_start_modules(main_src, DATA.OFF_START_ENTRIES, home)
     found = g.judge_off_start(loaded, g.fabric_predicate(DATA), main, DATA.OFF_LOAD_ALLOWED)
-    assert not found, "\n".join(map(str, found))
+    assert not found, _red(found)
 
 
 def test_each_switch_off_process_loads_only_what_mains_loads(
@@ -1188,7 +1239,7 @@ def test_each_switch_off_process_loads_only_what_mains_loads(
         main = g.off_start_modules(main_src, [entry], home)
         judged = g.judge_off_start(loaded, g.fabric_predicate(DATA), main, DATA.OFF_LOAD_ALLOWED)
         found += [f"{entry}: {finding}" for finding in judged]
-    assert not found, "\n".join(found)
+    assert not found, _red(found)
 
 
 def _modules_naming_all(src: Path) -> dict[str, bool]:
@@ -1240,7 +1291,7 @@ def test_off_all_is_mains_plus_the_written_additions(held_main: tuple[Path, Path
         for name in sorted(set(added) | set(DATA.OFF_ALL_ADDED))
         if added.get(name) != DATA.OFF_ALL_ADDED.get(name)
     ]
-    assert not found, "\n".join(found)
+    assert not found, _red(found)
 
 
 def test_off_the_served_settings_are_mains_plus_the_switchs_key(tmp_path: Path) -> None:
@@ -1252,7 +1303,7 @@ def test_off_the_served_settings_are_mains_plus_the_switchs_key(tmp_path: Path) 
     head = gs.off_setting_paths(g.SRC, home)
     main = gs.off_setting_paths(tmp_path / "src", home)
     assert head is not None and main is not None
-    assert gs.judge_off_settings(head, main, DATA.OFF_SETTINGS_EXTRA) == []
+    assert not (off := gs.judge_off_settings(head, main, DATA.OFF_SETTINGS_EXTRA)), _red(off)
 
 
 def test_main_projection_finds_a_byte_moved_function_through_git_grep() -> None:
@@ -1334,4 +1385,4 @@ def test_off_the_gate_tier_table_is_mains_row_by_row() -> None:
     ours = _gate_tiers_off((REPO / "src/kiro_crew/hooks.py").read_text(encoding="utf-8"))
     mains = _gate_tiers_off(found[0])
     assert len(ours) == len(mains), (len(ours), len(mains))
-    assert [i for i, (a, b) in enumerate(zip(ours, mains)) if a != b] == []
+    assert (rows := [i for i, (a, b) in enumerate(zip(ours, mains)) if a != b]) == [], _red(rows)

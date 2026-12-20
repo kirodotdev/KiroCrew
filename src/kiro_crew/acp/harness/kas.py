@@ -238,11 +238,11 @@ PROTOCOL_VERSION_KAS = 1
 KAS_BUNDLE_SPAWN_LABEL = "kas-bundle"
 
 
-def _chat_sharing_on() -> bool:
-    """Whether KAS chats share: chat runtime sharing on (the default) and KAS's switch on.
+def _chat_sharing_preview_on() -> bool:
+    """Whether the ``chat_runtime_sharing`` preview is on with KAS's own switch on.
 
     Blocking; never raises. KAS's switch off means no KAS chat shares, so this
-    reads False exactly as with sharing off.
+    reads False exactly as with the preview off.
     """
     try:
         from kiro_crew.acp.chat_runtime_sharing import (
@@ -458,10 +458,10 @@ class KasHarness(MembershipHarness):
         self.bundle_engine_version = ""
         # Whether the engine this spawn runs may host several chats
         # (``chat_runtime_sharing.engine_shares_chats``), asked only while the
-        # ``runtime_fabric`` preview is on; ``None`` otherwise, which the
+        # ``chat_runtime_sharing`` preview is on; ``None`` otherwise, which the
         # runtime reads as "not a sharing question".
         self.spawn_engine_shares_chats: bool | None = None
-        self._sharing_on = await asyncio.to_thread(_chat_sharing_on)
+        self._sharing_preview_on = await asyncio.to_thread(_chat_sharing_preview_on)
         return await self._bundle_spawn_plan(ctx, kas_route_mod.OWN_ENGINE)
 
     async def _bundle_spawn_plan(
@@ -510,7 +510,7 @@ class KasHarness(MembershipHarness):
         self.session_head_sent = False
         self.untested_version_notice = ""
         self.bundle_engine_version = bundle.version
-        if getattr(self, "_sharing_on", False):
+        if getattr(self, "_sharing_preview_on", False):
             from kiro_crew.acp.chat_runtime_sharing import engine_shares_chats
 
             self.spawn_engine_shares_chats = engine_shares_chats(bundle.version)
