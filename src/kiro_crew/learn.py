@@ -898,8 +898,10 @@ class LessonStore:
                 # Valid JSON is not yet a lesson. A row that is not an object, or
                 # whose rule is not text, would raise at ``data.get`` below or at
                 # ``rule.lower()`` in every later save and remove, taking every
-                # other lesson in the file down with it.
-                if not isinstance(data, dict) or not isinstance(data.get("rule", ""), str):
+                # other lesson in the file down with it. A row with no rule text
+                # (the key missing, or blank) would render as an empty bullet.
+                rule = data.get("rule") if isinstance(data, dict) else None
+                if not isinstance(rule, str) or not rule.strip():
                     unreadable.append((lineno, line))
                     continue
                 raw_scope = data.get("repo_scope")

@@ -205,6 +205,10 @@ async def _extract_lesson(self: TaskRunner, task: Task, run: Project | None = No
         if not result or "rule" not in result:
             return
         rule = result["rule"]
+        if not isinstance(rule, str) or not rule.strip():
+            # An answer with no rule text is no lesson: nothing is stored or announced.
+            logger.info("Lesson from task %d not stored: no rule text", task.index)
+            return
         category = result.get("category", "tool")
         negative = result.get("negative")
         from kiro_crew.memory_provider import chokepoints as _memory_provider

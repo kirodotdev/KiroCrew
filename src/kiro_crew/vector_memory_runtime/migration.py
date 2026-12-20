@@ -34,8 +34,8 @@ def legacy_lessons(path: Path) -> Iterator[tuple[Any, Any, Any, Any, str | None]
     """``(rule, category, negative, repo_scope, applies)`` per ``lessons.jsonl`` line.
 
     Yields :data:`SKIP` for a line that does not decode, for one that is not an
-    object or whose ``rule`` is not text (the same rows ``LessonStore.load_all``
-    skips; either would raise here and abort the whole migration), and for one whose
+    object or whose ``rule`` is missing, not text or blank (the rows ``LessonStore.load_all``
+    skips; a non-text rule would raise here and abort the whole migration), and for one whose
     ``repo_scope`` is PRESENT but unusable: an absent scope means global, but a
     present unusable one means the row wanted a scope and cannot say which, and
     passing it to ``write_lesson`` would normalise it to None and inject the
@@ -73,10 +73,10 @@ def legacy_lessons(path: Path) -> Iterator[tuple[Any, Any, Any, Any, str | None]
             continue
         try:
             data = json.loads(line)
-            if not isinstance(data, dict) or not isinstance(data.get("rule", ""), str):
+            rule = data.get("rule") if isinstance(data, dict) else None
+            if not isinstance(rule, str) or not rule.strip():
                 yield SKIP
                 continue
-            rule = data.get("rule", "")
             negative = data.get("negative")
             raw_scope = data.get("repo_scope")
             if raw_scope is not None and not scope_is_admissible(raw_scope):
