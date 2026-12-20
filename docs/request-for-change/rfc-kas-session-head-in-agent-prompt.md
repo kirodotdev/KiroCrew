@@ -147,7 +147,7 @@ crewmate workers, sub-agent targets, mode and model switches.
 | Re-open where the head is not applied (a Kiro CLI or an engine of Kiro Crew's own below its floor, a build without this change) | **the agent prompt is re-sent in the resume message** (below) |
 | Re-open for a channel's turn (a dashboard chat resumed from Discord, Teams, Telegram or a linked Slack thread) | no head is sent (section 4.2, gate 5), so the same re-send applies, beside that channel's `[CRITICAL RULES]` |
 | An MCP config reload in the middle of a conversation | the session keeps what it holds: a head is sent again, and a session with none gets none |
-| A channel's turn on a live session that already holds a head (no reload) | unchanged: the head stays in the agent prompt, as its blocks stay in the first message on today's path |
+| A channel's turn on a live session that already holds a head (a later turn, or the first turn on a session the dashboard tab prefetched) | not covered: the gate is read when the session starts or loads, so the head stays in the agent prompt until the next load. On today's path a later turn has the same blocks in the chat's first message |
 | Compaction | unchanged: Kiro Crew re-sends `[AGENT SYSTEM PROMPT]` and `[TOOL NAMES]` as today |
 | A host reading or the prompt file changed before a re-open | the engine rebuilds its first message once from the new head (its designed path for a changed client prompt) and caches that |
 
