@@ -272,17 +272,21 @@ denies every harness, KAS stays listed and every KAS spawn is refused.
 KAS always runs Kiro Crew's own engine: the `@kiro/agent` version this Kiro Crew
 release pins, plus its own Node runtime, under
 `<data home>/engines/kas/<version>/`. It never runs kiro-cli, and kiro-cli's
-login is not consulted: Kiro Crew is always the credential owner, so sign in
-from the dashboard (Sign in) or with `kirocrew kas login`. A sign-in or sign-out
-takes effect on the next KAS process. If the engine is not installed yet, the
-gateway downloads it the first time a chat needs it, and the dashboard shows the
-download (and, when it fails, why and the `kirocrew kas install` command to
-retry). `kirocrew kas install` fetches it ahead of time from a sha256-pinned
-manifest (`agent.kas_bundle_url`). Each Kiro Crew release runs exactly one
-engine version, and `kirocrew update` (like the dashboard's Update and the
-automatic update) installs the new release's engine before it switches over; a
-failed engine install fails the update, so no release switches without its
-engine. The previous version stays on disk. On a host the engine cannot run on,
+login is never used. By default the engine signs in with Kiro Crew's own Kiro
+sign-in (the dashboard's Sign in, or `kirocrew kas login`); a Kiro API key
+(`agent.kas_api_key_sign_in`) or machine mode (`agent.kas_auth`) can stand in
+for it, as the rows below describe. A sign-in or sign-out takes effect on the
+next KAS process. If the engine is not installed, the gateway starts
+downloading it in the background when it starts, and a KAS chat that finds it
+still missing installs it then; the dashboard shows the download (and, when it
+fails, why and the `kirocrew kas install` command to retry). `kirocrew kas
+install` fetches it by hand from a sha256-pinned manifest
+(`agent.kas_bundle_url`). Each Kiro Crew release runs exactly one engine
+version, and `kirocrew update` (like the dashboard's Update and the automatic
+update) installs the new release's engine before it switches over. On a host
+the engine supports, a failed engine install fails the update, so the release
+does not switch without its engine; on a host the engine cannot run on, the
+update skips the engine step. The previous version stays on disk. On a host the engine cannot run on,
 the gateway still starts, KAS says it has no Kiro harness there, and a KAS spawn
 is refused: pick another harness in Settings → Agent Harness. The chat model
 picker lists the models the engine serves, with their credit multipliers, once a

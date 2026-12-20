@@ -2,7 +2,7 @@
 
 Kiro Crew does not run kiro-cli. Its default harness, KAS, runs Kiro Crew's own
 pinned copy of the `@kiro/agent` engine (the engine kiro-cli's v3 runs) over the
-Agent Client Protocol, on Kiro Crew's own sign-in. Your agent files, MCP servers
+Agent Client Protocol, on Kiro Crew's own sign-in (or a Kiro API key). Your agent files, MCP servers
 and steering carry over; kiro-cli itself and its login do not, and you do not
 need kiro-cli installed. What Crew adds
 is everything a single terminal session does not keep: chats that persist,
@@ -18,7 +18,7 @@ sessions.
 | MCP servers in `~/.kiro/settings/mcp.json` | Merged into the default `kirocrew` agent. A custom agent keeps its own `mcpServers`, and on KAS it also loads `~/.kiro/settings/mcp.json` and the workspace `.kiro/settings/mcp.json` only when it sets `"includeMcpJson": true` (or `useLegacyMcpJson`). An agent file you already had when this rule reached KAS, and that sets neither key, keeps loading those servers on KAS. Add more on the **MCP Servers** page (`/mcp`, see [Connections](connections.md)). |
 | Steering in `~/.kiro/steering/` and `<project>/.kiro/steering/` | Loaded into each session, as in the terminal ([Steering files](steering-and-hooks.md#steering-files)). Project steering needs the chat to have that project as its folder (see below). |
 | Skills in `~/.kiro/skills/` | Not read by the default agent, whose skills live in `~/.kiro/crew/skills/`. Add `~/.kiro/skills` under **Settings → Skills → Extra skill paths** to use them there ([Skills](skills.md)). |
-| Slash commands | `/agent <name>`, `/compact` and `/clear` work in the chat box on KAS, as do Crew's own `/goal`, `/prompts`, `/side` and `/workflow`; in the dashboard's Chat page, `/fork <prompt>` forks the session and sends the prompt to the fork. kiro-cli's other commands (`/context`, `/mcp`, `/model`, `/tools`, `/usage` and the rest) are not available: KAS answers that the command doesn't work there. Terminal-only ones such as `/quit`, `/chat`, `/paste`, `/editor` and `/tangent` are refused everywhere. |
+| Slash commands | `/agent <name>`, `/compact` and `/clear` work in the chat box on KAS, as do Crew's own `/goal`, `/prompts`, `/side` and `/workflow`; in the dashboard's Chat page, `/fork <prompt>` forks the session and sends the prompt to the fork. Crew answers `/code`, `/context`, `/help`, `/hooks`, `/knowledge`, `/mcp`, `/model`, `/tools` and `/usage` itself on KAS, from the dashboard's own state or KAS's own verb; an argument it does not handle, and kiro-cli's other commands, get a notice that the command doesn't work there. Terminal-only ones such as `/quit`, `/chat`, `/paste`, `/editor` and `/tangent` are refused everywhere. |
 
 ## What Crew adds
 

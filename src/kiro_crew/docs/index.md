@@ -20,9 +20,10 @@ Then start the gateway and open the dashboard:
 kirocrew gateway     # → http://localhost:5476
 ```
 
-No `kiro-cli` is needed: the gateway installs Kiro Crew's own engine the first
-time a chat needs it (`kirocrew kas install` does it ahead of time), and you sign
-in on the dashboard's **Kiro account** page or with `kirocrew kas login` (see
+No `kiro-cli` is needed: the gateway downloads Kiro Crew's own engine when it
+starts (`kirocrew kas install` does it by hand), and you sign in on the
+dashboard's **Kiro account** page or with `kirocrew kas login`, or use a Kiro
+API key (see
 [ACP Backend](configuration.md#acp-backend)). See
 [Getting Started](getting-started.md) for the source install, the pip channel
 index, first-time setup, and connecting messaging channels. Already using

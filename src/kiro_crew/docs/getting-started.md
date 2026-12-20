@@ -109,12 +109,14 @@ kirocrew kas login
 
 On the first dashboard launch, the Set up Kiro page walks through the sign-in.
 
-The gateway installs Kiro Crew's pinned engine and its Node runtime the first time a
-chat needs it; `kirocrew kas install` does it ahead of time, and
+The gateway downloads Kiro Crew's pinned engine and its Node runtime in the
+background when it starts, and a chat that finds it still missing installs it;
+`kirocrew kas install` does it by hand, and
 `kirocrew kas route` prints which program owns the sign-in.
 
 **Where to sign in on the Kiro Agent (KAS) harness.** KAS chats always run on
-Kiro Crew's own engine and use Kiro Crew's own Kiro sign-in, never kiro-cli's.
+Kiro Crew's own engine and use Kiro Crew's own Kiro sign-in by default (or a
+Kiro API key, below), never kiro-cli's.
 Sign in from the dashboard's **Kiro account**
 settings tab (a chat that needs it
 offers the same sign-in above the message box), or in a terminal on the gateway host with
