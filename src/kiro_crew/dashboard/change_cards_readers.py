@@ -461,8 +461,13 @@ def comparable_state(kind: str, state: Any) -> Any:
     if kind == catalog.KIND_CONNECTION_CONNECT and isinstance(state, dict):
         # ``needs_auth`` lives in gateway memory, so a restart or an upgrade reads
         # it False under a waiting Reconnect card; ``grant`` already tells a new
-        # sign-in from the one the preview saw.
-        return {k: v for k, v in state.items() if k != "needs_auth"}
+        # sign-in from the one the preview saw. A card saved by an earlier build has
+        # no ``crew_grant``, which reads the same as no Crew-held grant (``None``).
+        return {
+            k: v
+            for k, v in state.items()
+            if k != "needs_auth" and not (k == "crew_grant" and v is None)
+        }
     if kind == catalog.KIND_HOOK_CREATE:
         # The offered bot's label is what the preview showed: a rename since is no
         # conflict, and a bot deleted since is refused by the create route itself.

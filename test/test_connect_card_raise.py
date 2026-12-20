@@ -374,6 +374,19 @@ async def test_the_card_reads_a_refused_grant_as_needing_a_sign_in(monkeypatch, 
     ) != cards.canonical(cards.comparable_state(catalog.KIND_CONNECTION_CONNECT, dead))
 
 
+def test_a_card_saved_before_crew_grant_existed_still_matches():
+    from kiro_crew.dashboard import change_cards as cards
+
+    kind = catalog.KIND_CONNECTION_CONNECT
+    saved = {"known": True, "granted": False, "grant": None}
+    now = {**saved, "needs_auth": False, "crew_grant": None}
+    same = cards.canonical(cards.comparable_state(kind, saved))
+    assert cards.canonical(cards.comparable_state(kind, now)) == same
+    # A Crew-held grant stored since is still a change.
+    signed_in = {**now, "crew_grant": "rev-1"}
+    assert cards.canonical(cards.comparable_state(kind, signed_in)) != same
+
+
 def test_a_dead_grant_reads_as_a_reconnect_and_a_live_one_as_no_change():
     params = catalog.validate_params(catalog.KIND_CONNECTION_CONNECT, {"slug": "slack"})
     dead = {"known": True, "granted": True, "needs_auth": True, "grant": None}
