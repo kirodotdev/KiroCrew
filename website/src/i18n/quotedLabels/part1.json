@@ -4,14 +4,6 @@
     "label": "components.workspaceTree.folder_listing_retry"
   },
   {
-    "message": "apps.awsControl.console.backup_failed",
-    "label": "apps.awsControl.console.backup_run_now",
-    "exempt": [
-      "hi",
-      "bn"
-    ]
-  },
-  {
     "message": "apps.awsControl.page.error_forbidden_body",
     "label": "apps.awsControl.page.retry",
     "exempt": [

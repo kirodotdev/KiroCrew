@@ -1634,7 +1634,7 @@
       "composer_action_from": "Provided by the {{app}} app",
       "composer_action_footer_host": "{{productName}} checked the draft. {{app}} still can't see it.",
       "composer_action_needs_empty": "{{app}} can only insert into an empty message. Clear the draft first.",
-      "composer_action_would_resolve": "{{app}}'s text starts with /, ! or @, or holds a $skill, a file or an image. It would run as a command instead of being sent as text.",
+      "composer_action_would_resolve": "{{app}}'s text starts with /, ! or @, or holds a $skill, a file or an image, so it would run instead of being sent as text. It was not inserted.",
       "composer_action_footer": "{{app}} can't see your draft. Its text goes in as written, and you choose to send it.",
       "approval_status_approved": "Approved",
       "approval_status_rejected": "Rejected",

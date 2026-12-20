@@ -890,7 +890,7 @@
         "backup_sessions_scope": "Includes the CLI replay logs for every session under this Kiro home, not only chats started in {{productName}}.",
         "backup_run_now": "Back up now",
         "backup_running": "Backing up…",
-        "backup_failed": "The last backup failed: {{reason}}. Press Back up now to run it again.",
+        "backup_failed": "Last run failed: {{reason}}",
         "backup_start_failed": "Could not start the backup.",
         "backup_start_retry": "Could not start the backup. Try again.",
         "backup_start_unavailable": "Backups are not available for this app. Check that the job runtime is registered.",
