@@ -1221,6 +1221,7 @@ class _GateMixin(ManagerComponent):
         adm, sp = self._manager._admission, (parent_session_key if starts_shared else None)
         read = self.floor_verdict(
             min_mem=min_mem,
+            floor_gb=floor_gb if loaded_cfg is not None else None,
             queue_params=queue_params,
             execution=execution,
             backend=backend,

@@ -80,10 +80,11 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
         "(self, parent_session_key: 'str', dedicated_gb: 'float') -> 'float'",
         "gate_execution",
     ),
-    "floor_lifted": ("function", "(self) -> 'bool'", "gate_execution"),
+    "floor_lifted": ("function", "(self, floor_gb: 'float | None') -> 'bool'", "gate_execution"),
     "floor_verdict": (
         "function",
-        "(self, *, min_mem: 'float', queue_params: 'dict[str, Any]', execution: 'Any',"
+        "(self, *, min_mem: 'float', floor_gb: 'float | None',"
+        " queue_params: 'dict[str, Any]', execution: 'Any',"
         " backend: 'str | None', shared_parent: 'str | None', parent_session_key: 'str',"
         " agent_id: 'str', dispatch_now: 'bool', child: 'bool',"
         " memory_reading: 'tuple[float, str] | None', stop_before_read: 'bool')"

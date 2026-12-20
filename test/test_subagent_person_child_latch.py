@@ -183,7 +183,7 @@ async def test_every_entry_path_writes_the_latch_on_the_record(
     ``prepare_spawn``; a persistent one re-enters ``spawn``. Each record has the latch."""
     from kiro_crew.subagent_manager.admission.gate import _GateMixin
 
-    monkeypatch.setattr(_GateMixin, "floor_lifted", lambda self: floor_lifted)
+    monkeypatch.setattr(_GateMixin, "floor_lifted", lambda self, floor_gb: floor_lifted)
     manager, permits = _manager()
     async with _turn(budget, permits, _PARENT, _PERSON):
         with patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):

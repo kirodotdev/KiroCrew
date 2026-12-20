@@ -29,6 +29,7 @@ def floor_verdict(
     self: _GateMixin,
     *,
     min_mem: float,
+    floor_gb: float | None,
     queue_params: dict[str, Any],
     execution: Any,
     backend: str | None,
@@ -44,7 +45,8 @@ def floor_verdict(
     the loop, else ``(floor_off, lane_held, mem_ok, avail_gb, memory_cause)``.
 
     *min_mem* is the bar (the floor plus the startup reserve, or the raw floor when that
-    is not positive); *shared_parent* is the parent's session key of a start that shares
+    is not positive) and *floor_gb* the floor itself as the gate read it, ``None`` from
+    an unreadable config; *shared_parent* is the parent's session key of a start that shares
     its parent's process. *memory_reading* is the worker's reading on the second half
     of an off-loop read; *stop_before_read* asks for that split instead of reading here.
     """
@@ -61,7 +63,7 @@ def floor_verdict(
     # at all, so an unanswered read can never hold back a start it does not
     # gate. ``min_mem`` is still the raw floor here: the reserve is only added
     # to a positive one.
-    floor_off = min_mem <= 0 or adm.floor_lifted_for(execution, backend, shared_parent)
+    floor_off = min_mem <= 0 or adm.floor_lifted_for(execution, backend, shared_parent, floor_gb)
     # The per-lane memory share: while another lane waits for
     # memory below its share, a root start of a lane already at or above its
     # own waits too, whatever the host reads, so the memory goes to the
