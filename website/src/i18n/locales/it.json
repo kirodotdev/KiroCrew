@@ -23349,7 +23349,7 @@
     "setup_status_not_set_up": "Non configurato",
     "refused_crew_active": "Il Crew ha raggiunto il limite. La bozza è conservata. Riprova tra poco.",
     "settings_tab_label": "Persone",
-    "people_unnamed_same_user_body": "Il loro lavoro appare come «Non attribuito» perché Tailscale è eseguito con lo stesso utente di questa Crew. Esegui Tailscale con un altro utente per vedere i loro nomi.",
+    "people_unnamed_same_user_body": "I colleghi nella lista consentita di Tailscale possono usare questo Crew tramite Tailscale Serve, ma Tailscale viene eseguito con lo stesso utente di questo Crew, quindi non può dimostrare chi sono e il loro lavoro appare come Non attribuito. Chi non è nella lista viene rifiutato.",
     "invite_key_connecting": "Collegamento…",
     "setup_kiro_login": "Kiro Login",
     "refused_personal_active_counts": "Hai raggiunto il tuo limite ({{n}} su {{limit}} in esecuzione). La bozza è conservata. Riprova tra poco.",

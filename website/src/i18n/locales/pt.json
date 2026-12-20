@@ -23349,7 +23349,7 @@
     "setup_status_not_set_up": "Não configurado",
     "refused_crew_active": "O Crew atingiu o limite. Seu rascunho foi mantido. Tente de novo em breve.",
     "settings_tab_label": "Pessoas",
-    "people_unnamed_same_user_body": "O trabalho deles aparece como Sem atribuição porque o Tailscale é executado com o mesmo usuário deste Crew. Execute o Tailscale com outro usuário para ver os nomes.",
+    "people_unnamed_same_user_body": "Os colegas na lista de permissões do Tailscale podem usar este Crew pelo Tailscale Serve, mas o Tailscale é executado com o mesmo usuário deste Crew, então não consegue provar quem é cada um e o trabalho deles aparece como Sem atribuição. Quem não está na lista é recusado.",
     "invite_key_connecting": "Conectando…",
     "setup_kiro_login": "Kiro Login",
     "refused_personal_active_counts": "Você atingiu seu limite ({{n}} de {{limit}} em execução). Seu rascunho foi mantido. Tente de novo em breve.",

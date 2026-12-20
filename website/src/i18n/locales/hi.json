@@ -22826,7 +22826,7 @@
     "setup_status_not_set_up": "सेट नहीं है",
     "refused_crew_active": "Crew अपनी सीमा पर है। ड्राफ़्ट सुरक्षित है। थोड़ी देर में फिर कोशिश करो।",
     "settings_tab_label": "लोग",
-    "people_unnamed_same_user_body": "उनका काम अनिर्दिष्ट के रूप में दिखता है, क्योंकि Tailscale इसी Crew वाले उपयोगकर्ता से चलता है। उनके नाम देखने के लिए Tailscale को किसी दूसरे उपयोगकर्ता से चलाओ।",
+    "people_unnamed_same_user_body": "Tailscale अनुमति सूची के साथी Tailscale Serve से इस Crew का उपयोग कर सकते हैं, लेकिन Tailscale इसी Crew वाले उपयोगकर्ता के रूप में चलता है, इसलिए वह साबित नहीं कर सकता कि हर व्यक्ति कौन है और उनका काम अनिर्दिष्ट दिखता है। सूची में न होने वाले लोगों को मना कर दिया जाता है।",
     "invite_key_connecting": "जोड़ रहे हैं…",
     "setup_kiro_login": "Kiro Login",
     "refused_personal_active_counts": "तुम अपनी सीमा पर हो ({{limit}} में से {{n}} चल रहे हैं)। ड्राफ़्ट सुरक्षित है। थोड़ी देर में फिर कोशिश करो।",

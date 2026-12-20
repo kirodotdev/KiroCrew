@@ -10,9 +10,5 @@
   {
     "message": "sharedCrew.people_unnamed_platform_body",
     "label": "sharedCrew.unattributed"
-  },
-  {
-    "message": "sharedCrew.people_unnamed_same_user_body",
-    "label": "sharedCrew.unattributed"
   }
 ]

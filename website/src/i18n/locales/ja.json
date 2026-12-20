@@ -22303,7 +22303,7 @@
     "setup_status_not_set_up": "未設定",
     "refused_crew_active": "Crew は上限に達しています。下書きは残っています。しばらくしてからもう一度お試しください。",
     "settings_tab_label": "ユーザー",
-    "people_unnamed_same_user_body": "Tailscale がこの Crew と同じユーザーで実行されているため、その作業は「帰属なし」と表示されます。名前を表示するには、別のユーザーで Tailscale を実行してください。",
+    "people_unnamed_same_user_body": "Tailscale の許可リストにあるメンバーは Tailscale Serve 経由でこの Crew を使えますが、Tailscale がこの Crew と同じユーザーで動いているため誰かを証明できず、作業は「帰属なし」と表示されます。リストにない人は拒否されます。",
     "invite_key_connecting": "接続中…",
     "setup_kiro_login": "Kiro Login",
     "refused_personal_active_counts": "個人上限に達しました（{{limit}} 件中 {{n}} 件が実行中）。下書きは残っています。しばらくしてからもう一度お試しください。",

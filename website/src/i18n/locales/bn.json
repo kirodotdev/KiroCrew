@@ -22826,7 +22826,7 @@
     "setup_status_not_set_up": "সেট আপ করা নেই",
     "refused_crew_active": "Crew সীমায় পৌঁছেছে। খসড়া রাখা আছে। একটু পরে আবার চেষ্টা করো।",
     "settings_tab_label": "লোকজন",
-    "people_unnamed_same_user_body": "তাদের কাজ অনির্ধারিত হিসেবে দেখায়, কারণ Tailscale এই Crew-এর একই ব্যবহারকারী হিসেবে চলে। তাদের নাম দেখতে Tailscale অন্য ব্যবহারকারী হিসেবে চালাও।",
+    "people_unnamed_same_user_body": "Tailscale অনুমতি তালিকার সহকর্মীরা Tailscale Serve দিয়ে এই Crew ব্যবহার করতে পারেন, কিন্তু Tailscale এই Crew-এর একই ব্যবহারকারী হিসেবে চলে, তাই এটি প্রমাণ করতে পারে না কে কে এবং তাঁদের কাজ অনির্ধারিত হিসেবে দেখায়। তালিকায় না থাকা কাউকে প্রত্যাখ্যান করা হয়।",
     "invite_key_connecting": "যুক্ত হচ্ছে…",
     "setup_kiro_login": "Kiro Login",
     "refused_personal_active_counts": "তুমি তোমার সীমায় পৌঁছেছ ({{limit}}টির মধ্যে {{n}}টি চলছে)। খসড়া রাখা আছে। একটু পরে আবার চেষ্টা করো।",

@@ -22303,7 +22303,7 @@
     "setup_status_not_set_up": "설정 안 됨",
     "refused_crew_active": "Crew가 한도에 도달했습니다. 초안은 유지됩니다. 잠시 후 다시 시도하세요.",
     "settings_tab_label": "사람",
-    "people_unnamed_same_user_body": "Tailscale이 이 Crew와 같은 사용자로 실행되고 있어 이들의 작업은 ‘미지정’으로 표시됩니다. 이름을 보려면 다른 사용자로 Tailscale을 실행하세요.",
+    "people_unnamed_same_user_body": "Tailscale 허용 목록에 있는 팀원은 Tailscale Serve로 이 Crew를 사용할 수 있지만, Tailscale이 이 Crew와 같은 사용자로 실행되어 누구인지 증명할 수 없으므로 작업이 '미지정'으로 표시됩니다. 목록에 없는 사람은 거부됩니다.",
     "invite_key_connecting": "연결 중…",
     "setup_kiro_login": "Kiro Login",
     "refused_personal_active_counts": "개인 한도에 도달했습니다({{limit}}개 중 {{n}}개 실행 중). 초안은 유지됩니다. 잠시 후 다시 시도하세요.",
