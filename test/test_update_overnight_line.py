@@ -125,3 +125,13 @@ def test_a_night_with_nothing_to_restart_onto_names_the_check_that_found_it(
         else f"nothing (no newer version than {running} is offered; last check succeeded)"
     )
     assert update_overnight.look_again_tonight(outcome)
+
+
+@pytest.mark.parametrize("status", ["failed", "unchecked"])
+def test_a_night_after_a_check_that_did_not_succeed_says_so(offer, monkeypatch, status):
+    # No version is known, so the line must not claim that none is offered.
+    monkeypatch.setitem(offer, "check_status", status)
+    monkeypatch.setitem(offer, "update_available", False)
+    monkeypatch.setitem(offer, "latest_version", "")
+    outcome = _night_until(update_overnight._wall() + 3600)
+    assert outcome == f"nothing (the last update check did not succeed ({status}))"

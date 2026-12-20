@@ -459,7 +459,8 @@ def waiting_version(running: str, why: list[str] | None = None) -> str:
     from kiro_crew.service.live_target import read_target
 
     if read_target() is not None:
-        return _nothing(why, "the gateway runs a live-target checkout")
+        # The gateway may still serve the installed build: the pointer picks the next start.
+        return _nothing(why, "the next start is set to run a live-target checkout")
     if not wheel_apply.restart_reaches(note.version):
         return _nothing(why, f"a restart would not reach the staged {note.version}")
     return note.version
@@ -491,6 +492,11 @@ def relaunch_first(running: str, why: list[str] | None = None) -> str:
     version = str(_update_info.get("latest_version") or "")
     checked = _update_info.get("check_status")
     if not version or version == running:
+        from kiro_crew.platform.update_capability import CHECK_SUCCEEDED
+
+        if checked != CHECK_SUCCEEDED:
+            # A failed or unfinished check knows of no version, which is not "none offered".
+            return _nothing(why, f"the last update check did not succeed ({checked})")
         return _nothing(why, f"no newer version than {running} is offered; last check {checked}")
     if not _offered_now(version):
         return _nothing(why, f"{version} is not offered now; last check {checked}")
