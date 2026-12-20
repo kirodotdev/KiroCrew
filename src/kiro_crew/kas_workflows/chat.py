@@ -122,9 +122,10 @@ def _chat_id(session_key: str) -> str:
 async def wants_workflows(session_key: str) -> bool:
     """Whether a KAS session owned by *session_key* asks to start with workflows on.
 
-    A chat it answers no for is forgotten by :func:`has_kas_workflows`. The session
-    start decides whether its agent allows the tools and its runtime can route the
-    runs, and records a yes once KAS accepted the session (:func:`note_workflow_chat`).
+    Asking changes no record: the session start decides whether its agent allows the
+    tools and its runtime can route the runs, and changes the record only once KAS
+    accepted the session (:func:`note_workflow_chat`, :func:`forget_workflow_chat`),
+    so a re-inject that keeps the running session keeps what that session has.
     Async because the config fallback reads disk: the caller is on the event loop,
     inside a session start. A session that starts while the gateway installs the
     router's turn starter waits for that install first (:func:`note_dashboard_wiring`).
@@ -134,17 +135,14 @@ async def wants_workflows(session_key: str) -> bool:
     wiring = _DASHBOARD_WIRING
     if wiring is not None and not wiring.done():
         await asyncio.wait({wiring})
-    enabled = await asyncio.to_thread(chat_workflows_enabled)
-    if not enabled:
-        forget_workflow_chat(session_key)
-    return enabled
+    return await asyncio.to_thread(chat_workflows_enabled)
 
 
 def forget_workflow_chat(session_key: str) -> None:
     """Forget that *session_key*'s chat runs with workflows on.
 
-    Called when the switch is off and by a session start or load that turned them
-    off for the chat's agent, so :func:`has_kas_workflows` answers no for it.
+    Called by a session load KAS accepted with them off for the session the record
+    names, so :func:`has_kas_workflows` answers no for it.
     """
     _ENABLED_CHATS.pop(_chat_id(session_key), None)
 

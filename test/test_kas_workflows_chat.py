@@ -94,7 +94,7 @@ def test_a_chat_has_the_workflow_tools_only_on_the_session_started_with_them(mon
 
 
 @pytest.mark.asyncio
-async def test_a_switched_off_start_forgets_the_chat(monkeypatch):
+async def test_asking_with_the_switch_off_keeps_the_running_session_on_record(monkeypatch):
     # Given: chat-1 recorded on s1 with workflows on, then the switch off
     monkeypatch.setattr(chat, "_ENABLED_CHATS", {})
     chat.note_workflow_chat("chat-1", "s1")
@@ -103,8 +103,9 @@ async def test_a_switched_off_start_forgets_the_chat(monkeypatch):
     # When: the chat's next session start asks
     assert await chat.wants_workflows("dashboard:chat-1") is False
 
-    # Then: the chat is not recorded with them; a worker or channel session never asks
-    assert not chat.has_kas_workflows("chat-1", _live("s1"))
+    # Then: s1 still has the tools until KAS accepts a session without them;
+    # a worker or channel session never asks
+    assert chat.has_kas_workflows("chat-1", _live("s1"))
     assert await chat.wants_workflows("worker:abc") is False
 
 

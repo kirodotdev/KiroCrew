@@ -443,6 +443,39 @@ async def test_the_kept_session_takes_the_composed_snapshot_holds(monkeypatch) -
     provider.reclaim.assert_called_once_with()  # type: ignore[attr-defined]
 
 
+@pytest.mark.asyncio
+async def test_a_refresh_that_keeps_the_session_keeps_its_workflow_tools_on_record(
+    monkeypatch,
+) -> None:
+    """A kept session keeps the workflow tools it was loaded with, so the chat's next
+    turn still sees them and resets the session once the switch is off."""
+    from kiro_crew.dashboard.chat_turn.kas_workflow_turn import _kas_workflows_outlive_the_switch
+    from kiro_crew.kas_workflows import chat as kas_chat
+
+    # Given: a chat loaded on Kiro Agent with the workflow tools, then the switch off
+    monkeypatch.setattr(kas_chat, "_ENABLED_CHATS", {})
+    switch = SimpleNamespace(on=True)
+    monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: switch.on)
+    provider, sent, batch = _session(monkeypatch)
+    batch[0][0]["tools"] = "*"
+    provider._runtime._workflow_sink = MagicMock()
+    await _reinject(provider)
+    assert sent == [METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD]
+    assert kas_chat.started_with_workflows("dashboard:abc", provider._handle.session_id)
+    sent.clear()
+    switch.on = False
+
+    # When: a refresh that changes no tools applies
+    await _reinject(provider)
+
+    # Then: the session is kept, and the chat's next turn finds it has the tools
+    assert sent == []
+    state = SimpleNamespace(
+        sessions=SimpleNamespace(get_provider=lambda _key: SimpleNamespace(client=provider))
+    )
+    assert await _kas_workflows_outlive_the_switch(state, "dashboard:abc") is True  # type: ignore[arg-type]
+
+
 class TestTheFingerprint:
     @staticmethod
     def _params(token: str, *, priority: str | None = None) -> dict[str, Any]:

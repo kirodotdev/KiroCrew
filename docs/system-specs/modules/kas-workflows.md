@@ -168,9 +168,10 @@ agent's tool list check and the sink check (`chat.note_workflow_chat`, which kee
 the session id's digest), and `chat.has_kas_workflows` reads that record for the
 chat's live Kiro Agent session: a chat whose router could not be built at
 its start is recorded without the tools, so Kiro Crew's authoring routes take its
-request and its turns name no chat while the switch is off. Known issue: an MCP
-re-inject that keeps the running session still rewrites the record, so the record
-can say the chat has the tools when its model lacks them, or the reverse. A warm
+request and its turns name no chat while the switch is off. Asking changes no
+record; only a start or load KAS accepted does, so an MCP re-inject that keeps the
+running session keeps the record, and a chat switched off during it is reset by
+its next turn. A warm
 pool session starts under no chat's key, so it gets no tools, and a chat that
 claims one answers no, since the record never names that session.
 A chat's session that starts while the gateway start still installs the turn
