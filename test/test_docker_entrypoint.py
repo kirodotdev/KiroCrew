@@ -339,6 +339,41 @@ def test_the_gateway_names_the_sign_in_only_without_a_key_in_use(
     )
 
 
+def test_a_local_overlay_that_turns_the_key_switch_off_names_the_sign_in(tmp_path: Path) -> None:
+    """Kiro Crew loads config.local.json over config.json, so a base file with the
+    switch on and an overlay with it off leaves the key unused: the start says so
+    and names the sign-in, as the first chat will."""
+    home_dir = tmp_path / ".kiro" / "crew"
+    home_dir.mkdir(parents=True)
+    (home_dir / ".env").write_text("KIRO_API_KEY=test-key\n", encoding="utf-8")
+    (home_dir / "config.json").write_text(
+        '{"agent": {"sandbox": "auto", "sandbox_allow_unsandboxed_exec": false, '
+        '"kas_api_key_sign_in": true}}\n',
+        encoding="utf-8",
+    )
+    (home_dir / "config.local.json").write_text(
+        '{"agent": {"kas_api_key_sign_in": false}}\n', encoding="utf-8"
+    )
+    result = _run_entrypoint(tmp_path, probe_backend_available=True, command="gateway")
+    assert result.returncode == 0, result.stderr
+    assert _KEY_LINE not in result.stdout
+    assert "Chat sessions need Kiro Crew signed in:" in result.stdout
+    assert "agent.kas_api_key_sign_in is not true" in result.stdout
+
+
+def test_first_run_seeds_the_key_switch_for_a_key_the_gateway_reads(tmp_path: Path) -> None:
+    """The gateway's .env parser trims the name, so ``KIRO_API_KEY =<key>`` is a key
+    it hands the engine: a first run seeds the switch for it."""
+    home_dir = tmp_path / ".kiro" / "crew"
+    home_dir.mkdir(parents=True)
+    (home_dir / ".env").write_text("KIRO_API_KEY =test-key\n", encoding="utf-8")
+    result = _run_entrypoint(tmp_path, probe_backend_available=True)
+    assert result.returncode == 0, result.stderr
+    assert json.loads((home_dir / "config.json").read_text(encoding="utf-8")) == {
+        "agent": {"sandbox": "auto", "kas_api_key_sign_in": True}
+    }
+
+
 def test_first_run_without_api_key_seeds_no_engine_key_sign_in(tmp_path: Path) -> None:
     result = _run_entrypoint(tmp_path, probe_backend_available=True)
     assert result.returncode == 0, result.stderr
