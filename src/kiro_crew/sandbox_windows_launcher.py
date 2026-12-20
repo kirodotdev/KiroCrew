@@ -165,7 +165,7 @@ def load_plan(path):
         raise Refusal("the sandbox plan has a version this launcher does not know")
     if not _abs_list(plan.get("hide")) or not plan["hide"]:
         raise Refusal("the sandbox plan hides nothing")
-    for key in ("expose", "write", "grant", "program"):
+    for key in ("expose", "write", "grant", "program", "kiro_cli", "kiro_cli_files"):
         if not _abs_list(plan.get(key, [])):
             raise Refusal(f"the sandbox plan has a malformed {key!r} list")
     for key in ("home", "data_home"):
@@ -281,16 +281,27 @@ def program_folders(plan):
     return list(dict.fromkeys([*(os.path.normpath(p) for p in plan.get("program", [])), *folders]))
 
 
-def project_refusal(project, home, data_home, what="the project folder", program=()):
+def project_refusal(
+    project,
+    home,
+    data_home,
+    what="the project folder",
+    program=(),
+    kiro_cli=(),
+    kiro_cli_files=(),
+):
     """Why *project* cannot be made writable for the harness, or ``""``.
 
     Labelling a folder Low makes everything in it writable from Low integrity. The
     profile and the data home must never be that, so a folder that IS one of them, or
     holds one of them, is refused. So is a volume root, and so is a folder that
-    holds, or sits in, one of *program* (:func:`program_folders`). The rule is the
-    same for every folder the harness is given, and *what* names which one the
-    sentence is about: a state folder comes from a variable (``CODEX_HOME``) that can
-    point anywhere.
+    holds, or sits in, one of *program* (:func:`program_folders`) or one of
+    *kiro_cli*: the hooks, agents and settings folders kiro-cli loads, which the
+    Linux and macOS sandbox seal read-only. A folder that holds one of
+    *kiro_cli_files* (kiro-cli's MCP registry, wherever a link puts it) is refused
+    too; a folder beside such a file is not. The rule is the same for every folder the
+    harness is given, and *what* names which one the sentence is about: a state
+    folder comes from a variable (``CODEX_HOME``) that can point anywhere.
     """
     if not project:
         return ""
@@ -302,6 +313,10 @@ def project_refusal(project, home, data_home, what="the project folder", program
             return f"{what} is, or contains, {name}"
     if any(is_under(part, folder) or is_under(folder, part) for part in program):
         return f"{what} holds, or is inside, the Kiro Crew program this gateway runs"
+    if any(is_under(part, folder) or is_under(folder, part) for part in kiro_cli) or any(
+        is_under(path, folder) for path in kiro_cli_files
+    ):
+        return f"{what} holds, or is inside, a folder kiro-cli loads hooks, agents or settings from"
     return ""
 
 
@@ -733,12 +748,16 @@ class Mask:
     def apply(self, user):
         """Label everything once, before the harness starts. Raises :class:`Refusal`."""
         program = program_folders(self._plan)
+        kiro_cli = [os.path.normpath(p) for p in self._plan.get("kiro_cli", [])]
+        kiro_cli_files = [os.path.normpath(p) for p in self._plan.get("kiro_cli_files", [])]
         project = self._plan.get("project", "")
         reason = project_refusal(
             project and _plain(os.path.realpath(project)),
             self._home,
             self._plan["data_home"],
             program=program,
+            kiro_cli=kiro_cli,
+            kiro_cli_files=kiro_cli_files,
         )
         if reason:
             raise Refusal(
@@ -747,7 +766,13 @@ class Mask:
             )
         for folder in self.write_folders():
             reason = project_refusal(
-                folder, self._home, self._plan["data_home"], "a folder the harness writes", program
+                folder,
+                self._home,
+                self._plan["data_home"],
+                "a folder the harness writes",
+                program,
+                kiro_cli,
+                kiro_cli_files,
             )
             if not reason and any(is_under(folder, hidden) for hidden in self._hide):
                 reason = "a folder the harness writes is on the credential mask"
