@@ -4,8 +4,10 @@
 unchanged, copied only so they bind the fabric's names. A fix on main to one of
 them would leave the copy behind with no test failing. Compared as ASTs, with
 docstrings dropped, main's switch seam dropped (a leading ``if runtime_fabric_on():``
-that hands the call to the fabric), and ``runtime_ownership.table()`` read as
-``RUNTIME_OWNERSHIP`` (the one rewrite the copies carry).
+that hands the call to the fabric), ``runtime_ownership.table()`` read as
+``RUNTIME_OWNERSHIP`` (the one rewrite the copies carry), and a fabric copy's
+``main.<name>`` read as ``<name>``: the copy reads main's helper through main's
+module (``chat_share as main``), the same object main's body names.
 
 Every other fabric function written from a main function (a partial copy, an
 override, a twin that replaces main's call on the switch-on path) is bound to it by
@@ -53,6 +55,14 @@ _COPIES = [
 
 
 class _Normalise(ast.NodeTransformer):
+    def __init__(self, reads_main: bool) -> None:
+        self._reads_main = reads_main
+
+    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
+        if self._reads_main and isinstance(node.value, ast.Name) and node.value.id == "main":
+            return ast.Name(id=node.attr, ctx=node.ctx)
+        return self.generic_visit(node)
+
     def visit_Call(self, node: ast.Call) -> ast.AST:
         func = node.func
         if (
@@ -78,7 +88,7 @@ def _is_seam(stmt: ast.stmt) -> bool:
     )
 
 
-def _body(module: str, dotted: str) -> str:
+def _body(module: str, dotted: str, reads_main: bool = False) -> str:
     path = Path(importlib.import_module(module).__file__ or "")
     scope: list[ast.stmt] = ast.parse(path.read_text(encoding="utf-8")).body
     node: ast.AST | None = None
@@ -98,15 +108,47 @@ def _body(module: str, dotted: str) -> str:
         body = body[1:]  # main's one-line switch seam
     node.body = body
     node.decorator_list = []
-    return ast.dump(_Normalise().visit(node), include_attributes=False)
+    return ast.dump(_Normalise(reads_main).visit(node), include_attributes=False)
 
 
 @pytest.mark.parametrize(("main", "fabric", "name"), _COPIES, ids=[c[2] for c in _COPIES])
 def test_the_fabric_copy_equals_mains_function(main, fabric, name):
-    assert _body(fabric, name) == _body(main, name), (
+    assert _body(fabric, name, reads_main=True) == _body(main, name), (
         f"{fabric}.{name} no longer equals {main}.{name}. Main's function changed (or the "
         "copy did): carry main's change into the fabric's copy, keeping only its "
-        f"runtime_ownership.table() reads. ({_script('rf_switch_guards_merge').SPEC})"
+        "runtime_ownership.table() reads and its main.<name> helper reads. "
+        f"({_script('rf_switch_guards_merge').SPEC})"
+    )
+
+
+def test_the_fabric_reads_mains_helpers_through_mains_module():
+    """``chat_share_fabric`` binds none of ``chat_share``'s functions by name.
+
+    Main's own code and main's tests reach a helper as ``chat_share.<name>``. A name
+    the fabric imported itself is a second binding: a patch of ``chat_share.<name>``
+    (or main rebinding it) would not reach the switch-on path, and that path would
+    run the unpatched helper while main's test reads the patched one.
+    """
+    import inspect
+
+    from kiro_crew.providers import chat_share, chat_share_fabric
+
+    tree = ast.parse(Path(chat_share_fabric.__file__ or "").read_text(encoding="utf-8"))
+    bound = [
+        alias.asname or alias.name
+        for node in tree.body
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("kiro_crew")
+        for alias in node.names
+    ]
+    second = sorted(
+        name
+        for name in bound
+        if inspect.isfunction(getattr(chat_share_fabric, name, None))
+        and getattr(chat_share, name, None) is getattr(chat_share_fabric, name)
+    )
+    assert second == [], (
+        f"read these through chat_share (main.<name>): {second} "
+        f"({_script('rf_switch_guards_merge').SPEC})"
     )
 
 

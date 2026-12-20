@@ -73,6 +73,22 @@ def narrowed_templates() -> frozenset[str]:
     return DEFAULT_TEMPLATES
 
 
+def run_member(execution: Any) -> str | None:
+    """The Bot whose run *execution* is, ``None`` for a run that is no Bot's.
+
+    Its ``member_id``, or for a record that names its Bot by the selection alone (a
+    Bot with no persisted id: ``selection_kind == "member"``, as
+    ``ExecutionContext.with_template`` describes) that ``selection_name``. A crew
+    member is a Bot. The *member* :func:`start_default` takes.
+    """
+    member = getattr(execution, "member_id", None)
+    if member:
+        return str(member)
+    if getattr(execution, "selection_kind", "") != "member":
+        return None
+    return str(getattr(execution, "selection_name", "") or "") or None
+
+
 def start_default(
     kind: str,
     template: str,
@@ -87,8 +103,8 @@ def start_default(
     A worker's default is ``worker_mcp_selection.takes_default``'s, a Bot's own
     worker's (*crew*) included: its kit is what a list or a grant is checked against.
     Any other start for a Bot takes none: *crew* names the Bot whose own worker a child
-    is, *member* the Bot whose run it is (the record's ``member_id``; a crew member is a
-    Bot). With the Runtime Fabric off no start takes one: every server, as on main.
+    is, *member* the Bot whose run it is (:func:`run_member`). With the Runtime Fabric
+    off no start takes one: every server, as on main.
     """
     if not runtime_fabric_on():
         return None
@@ -129,7 +145,7 @@ def child_selection(
     inherited_bare = sel.bare_of(execution)
     if getattr(execution, "mcp_granted", ()):
         execution = replace(execution, mcp_granted=())
-    member = getattr(execution, "member_id", None)
+    member = run_member(execution)
     bare = kind == KIND_STEP and template in narrowed_templates()
     if names is None:
         default = start_default(kind, template, caller_agent=caller_agent, crew=crew, member=member)
@@ -221,7 +237,7 @@ def _step_scope(
     if (
         names is None
         and sel.selection_of(execution) is None
-        and start_default(KIND_STEP, template, member=execution.member_id) is None
+        and start_default(KIND_STEP, template, member=run_member(execution)) is None
     ):
         return execution, {}
     start_backend = subagent_start_backend(KiroCrewConfig.load(), execution, backend)

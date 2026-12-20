@@ -2154,8 +2154,6 @@ gateway start). With it off each is main's:
   - gatewayd's per-session tables hold their bound but drop as described in
     [mcp-gateway-daemon-lifecycle](../system-specs/modules/mcp-gateway-daemon-lifecycle.md):
     gone entries first, so the kept set can differ from main's, and no line is logged.
-  - a server other than `kirocrew-core` that declares `reports_inflight` loses it
-    (`StdioServer.inflight`); on main only core declared it, so no shipped server differs.
   - with `_record_spawn` reporting `True` for a creator with no session id, a withdrawn
     create or fork logs main's "withdrawn after its edge" warning although no edge was
     written (log only).
@@ -8511,8 +8509,8 @@ through the gateway, and on the loop a 1000-session restart wave listed one afte
 another, 133.6 s for the last at a 50 ms gateway, past the engine's connect timeout. The
 per-session policy cache holds `_FABRIC_EXCLUDED_TOOLS_CACHE_MAX` (4096) sessions with the switch on (off, main's
 `_EXCLUDED_TOOLS_CACHE_MAX`, 256), a whole fleet, under one lock, so a list or call of a session that resolved once does not read
-the gateway again; a read that failed or was refused is never cached. With the switch on these servers report their
-parked calls in flight (`StdioServer.inflight`: a server that offloads reports); off, a server reports only when it declares `reports_inflight`, as on main. `kirocrew-work`'s reads wait main's
+the gateway again; a read that failed or was refused is never cached. In either switch position only
+`kirocrew-core` reports its calls in flight, as on main: offloading does not opt a server in (the in-flight report, below). `kirocrew-work`'s reads wait main's
 30 s, on and off; on, a write ends inside `mcp_work_eval.ROUTE_TIMEOUT_SECS` (55 s, under
 `DEFERRED_STEP_STUCK_SECS`).
 The SEL `completed`/`failed` row `call_tool_with_logging` writes for a
@@ -8652,15 +8650,22 @@ loop's FIFO behind the worker: time spent queued is the queue's, so five slow
 synchronous calls back to back do not age the last one past the ceiling. The
 call RUNNING on the worker is never named, so its stamp freezes at about its
 start and the ceiling bounds how long one call runs. The report is opt-in per
-server (`run_mcp_stdio_loop(..., reports_inflight=True)`). With the runtime fabric on
-every shared Crew server opts in (above); with it off only `kirocrew-core` does
-(`StdioServer.inflight`, and `kirocrew-crew-log` and `kirocrew-debug` pass
-`runtime_fabric_on()`), as on main: it is the one server there that parks `DeferredTool` calls,
-while a server whose every tool is synchronous gains nothing from the report and
-would only have its recycle ceiling lowered under its running call. A server that
+server (`run_mcp_stdio_loop(..., reports_inflight=True)`), and in either switch
+position only `kirocrew-core` opts in, as on main: it is the one server there that
+parks `DeferredTool` calls, while a server whose every tool is synchronous gains
+nothing from the report and would only have its recycle ceiling lowered under its
+running call. With the runtime fabric on every shared Crew server runs its calls on
+the step pool (`offload_calls`), and that does not opt it in: a whole call that has
+held its pool thread past `DEFERRED_STEP_STUCK_SECS` is not named, so a reporting
+`kirocrew-cron` or `kirocrew-work` would be recycled about 15 minutes into one stalled
+call, where main holds those servers to the hard ceiling. On `kirocrew-core`, which
+offloads with the fabric on, a whole call still waiting for a pool thread is the
+queue's wait, as a call queued behind main's worker is, and stays named
+(`LoopFabric.service_deferred`); a call holding its thread past the bound is dropped,
+so a call that never ends still recycles the backend, as on main. A server that
 did not opt in neither advertises the key nor sends the frame, even to a client
 that declared it. An opted-in loop advertises the key in its
-`initialize` result on every platform; the relayed one (`mcp_listing_gateway`) reads the same `StdioServer.inflight`. The gateway asks for the report on every `initialize`
+`initialize` result on every platform; the relayed one (`mcp_listing_gateway`) reads the same `StdioServer.reports_inflight`. The gateway asks for the report on every `initialize`
 it forwards (`_inject_inflight_capability`, beside the MCP Apps extension
 injection) and in its own prewarm `send_initialize`; `Backend._apply_inflight_report`
 consumes the frame off the backend's stdout (it names gateway forward ids, so it

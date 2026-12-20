@@ -1819,7 +1819,6 @@ SERVER = StdioServer(
     advertise_caller_identity=True,
     instructions=SESSION_CONTROL,
     # One backend serves every session: each call runs off the tool thread.
-    reports_inflight=True,
     offload_calls=True,
     before_first_request=_redeem_pickup,
 )

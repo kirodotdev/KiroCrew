@@ -35,6 +35,25 @@ def _scoped(raw: object, execution: Any, agent: str, backend: str | None, cwd: s
     )
 
 
+def turn_is_a_persons_own(slot: Any) -> bool:
+    """Whether *slot*'s running turn is one a person typed from the dashboard.
+
+    The owner's or a Shared Crew teammate's alike (``_turn_user_sent``): while roles
+    are off every admitted person holds the owner's rights, so a sub-agent their own
+    typed turn starts keeps every server, as the owner's does and as every spawn does
+    on main. A loop or cron wake, an app or card injection, a ``session_send`` and a
+    sub-agent's completion never set the mark, and a messaging-channel turn or steer
+    narrows it. The owner-only surfaces (override cards, Approve-for-me, the
+    crew-scoped reads) keep ``deny_override.turn_is_owners``.
+    """
+    if getattr(slot, "_turn_user_sent", False) is not True:
+        return False
+    return not (
+        getattr(slot, "_turn_channel_origin", False)
+        or getattr(slot, "_turn_channel_narrowed", False)
+    )
+
+
 def receipt_note(receipt: dict[str, Any]) -> str:
     """The one line a spawn tool prints for *receipt*, ``""`` for none."""
     note = receipt.get("mcp_servers_note")
@@ -74,7 +93,8 @@ async def spawn_mcp_scope(
     if (
         raw is None
         and sel.selection_of(execution) is None
-        and scope.start_default(scope.KIND_SUBAGENT, template, member=execution.member_id) is None
+        and scope.start_default(scope.KIND_SUBAGENT, template, member=scope.run_member(execution))
+        is None
     ):
         return execution, {}, None
     try:

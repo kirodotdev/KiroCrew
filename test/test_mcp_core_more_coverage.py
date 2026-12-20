@@ -1506,32 +1506,33 @@ class TestAdaptiveExecCap:
     "module_name, entry_name, expected",
     [
         ("kiro_crew.mcp_core", "run_mcp_core_server", True),
-        ("kiro_crew.mcp_cron", "run_mcp_server", True),
-        ("kiro_crew.mcp_work", "run_mcp_server", True),
-        ("kiro_crew.mcp_guide", "run_mcp_server", True),
-        ("kiro_crew.mcp_panel", "run_mcp_server", True),
-        ("kiro_crew.mcp_dashboard", "run_mcp_server", True),
-        ("kiro_crew.mcp_mate", "run_mcp_server", True),
-        ("kiro_crew.mcp_crew_log", "run_mcp_server", True),
-        ("kiro_crew.mcp_debug", "run_mcp_server", True),
+        ("kiro_crew.mcp_cron", "run_mcp_server", False),
+        ("kiro_crew.mcp_work", "run_mcp_server", False),
+        ("kiro_crew.mcp_guide", "run_mcp_server", False),
+        ("kiro_crew.mcp_panel", "run_mcp_server", False),
+        ("kiro_crew.mcp_dashboard", "run_mcp_server", False),
+        ("kiro_crew.mcp_mate", "run_mcp_server", False),
+        ("kiro_crew.mcp_crew_log", "run_mcp_server", False),
+        ("kiro_crew.mcp_debug", "run_mcp_server", False),
         ("kiro_crew.mcp_secrets", "run_mcp_server", False),
     ],
 )
 @pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
-def test_a_server_that_parks_its_calls_opts_into_the_inflight_report(
+def test_only_kirocrew_core_reports_inflight_in_either_switch_position(
     module_name: str, entry_name: str, expected: bool, fabric: bool, monkeypatch, request
 ) -> None:
-    """Opting in lowers the gateway's recycle ceiling under a running call, so it is
-    for the servers that park ``DeferredTool`` calls: with the runtime fabric on every
-    shared Crew backend, whose calls all run off the tool thread (``offload_calls``);
-    off, as on main, ``kirocrew-core`` alone."""
+    """Opting in lowers the gateway's recycle ceiling under a running call, from
+    ``HARD_WEDGE_CEILING_SECS`` (about 3 hours) to ``PROGRESS_WEDGE_CEILING_SECS``
+    (900 s). With the runtime fabric on every shared Crew backend runs its calls off
+    the tool thread (``offload_calls``), and still only ``kirocrew-core`` reports, as
+    on main: a server that reported would have a call that stalls on a pool thread
+    recycled after about 15 minutes, where main leaves it the hard ceiling."""
     import importlib
 
     if fabric:
         request.getfixturevalue("runtime_fabric_on")
     else:
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
-        expected = module_name == "kiro_crew.mcp_core"
     module = importlib.import_module(module_name)
     captured: dict[str, Any] = {}
     monkeypatch.setattr(module, "run_mcp_stdio_loop", lambda *a, **k: captured.update(k))
@@ -1543,9 +1544,10 @@ def test_a_server_that_parks_its_calls_opts_into_the_inflight_report(
 def test_the_early_initialize_answer_reports_inflight_as_the_loop_does(
     request, monkeypatch, fabric
 ) -> None:
-    """The answer a server gives before its loop starts (``_answer_early``) reads the
-    same switch: off, only ``kirocrew-core`` advertises the in-flight report."""
-    from kiro_crew import mcp_shared
+    """The answer a server gives before its loop starts (``_answer_early``) says what
+    the loop says: in either switch position only ``kirocrew-core`` advertises the
+    in-flight report, though both servers offload their calls with the fabric on."""
+    from kiro_crew import mcp_core_tool_list, mcp_cron_tool_list, mcp_shared
     from kiro_crew import mcp_shared_listing as listing
     from kiro_crew.mcp_caller import INFLIGHT_CAPABILITY_KEY
 
@@ -1556,15 +1558,12 @@ def test_the_early_initialize_answer_reports_inflight_as_the_loop_does(
     sent: list = []
     monkeypatch.setattr(mcp_shared, "respond", lambda _id, result, error=None: sent.append(result))
     init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
-    for name, want in (("kirocrew-core", True), ("kirocrew-cron", fabric)):
-        # Declared as the shipped servers are: both offload their calls for the fabric.
-        server = listing.StdioServer(
-            name=name, version="1", list_tools=list, reports_inflight=True, offload_calls=True
-        )
+    for server, want in ((mcp_core_tool_list.SERVER, True), (mcp_cron_tool_list.SERVER, False)):
+        assert server.offload_calls, server.name
         sent.clear()
         assert listing._answer_early(server, listing.EarlyFrames(), init)
         experimental = sent[0]["capabilities"].get("experimental", {})
-        assert (INFLIGHT_CAPABILITY_KEY in experimental) is want, name
+        assert (INFLIGHT_CAPABILITY_KEY in experimental) is want, server.name
 
 
 # With the runtime fabric off: main's own test, as main has it.

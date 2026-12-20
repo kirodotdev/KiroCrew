@@ -146,7 +146,7 @@ def test_both_spawn_tools_take_mcp_servers_and_say_to_name_them(name):
 @pytest.mark.parametrize("name", ["spawn_run", "spawn_sub_agents"])
 def test_both_spawn_tools_say_which_child_an_omitted_list_narrows(name):
     """With nothing named, only a default-agent child started on kas is narrowed, and
-    not on the owner's own typed turn (``messaging_api/spawn.py``) or a Bot's run
+    not on a person's own typed turn (``messaging_api/spawn.py``) or a Bot's run
     (``automated_mcp_scope.start_default``); every other child keeps its agent's."""
     from kiro_crew.agent_sdk.backends import backend_to_stored
     from kiro_crew.mcp_tools.spawn_parts.schemas import schemas
@@ -156,7 +156,7 @@ def test_both_spawn_tools_say_which_child_an_omitted_list_narrows(name):
 
     assert f"on {backend_to_stored(ACP_BACKEND_KAS)} a default-agent child gets only" in text
     assert "kirocrew-core (a worker's also kirocrew-work)" in text
-    assert "unless the owner typed this turn in their own dashboard chat" in text
+    assert "unless a person typed this turn in their own dashboard chat" in text
     assert "or it is a Bot's run" in text
     assert "any other child keeps its agent's servers" in text
     assert "Never more than this session has" in text
@@ -191,14 +191,27 @@ def _omitted_list_text(tool: str) -> str:
 )
 def test_the_bots_run_a_text_names_is_the_start_that_carries_a_bots_id(tool, kind):
     """The start each ``mcp_servers`` text says keeps every server as "a Bot's run" is
-    ``start_default``'s *member*: the Bot's id the run's record carries (``member_id``;
-    a crew member is a Bot). The same default-agent start without it is narrowed."""
+    ``start_default``'s *member*: the Bot the run's record names
+    (``automated_mcp_scope.run_member``; a crew member is a Bot). The same
+    default-agent start without it is narrowed."""
     from kiro_crew import automated_mcp_scope as scope
 
     assert kind in (scope.KIND_SUBAGENT, scope.KIND_STEP)
     assert "it is a Bot's run" in _omitted_list_text(tool)
     assert scope.start_default(kind, DEFAULT) is not None
     assert scope.start_default(kind, DEFAULT, member="bot") is None
+
+
+def test_an_older_bots_spawn_with_nothing_named_comes_back_unchanged(monkeypatch):
+    """A Bot's record that names it by its selection alone, with no ``member_id``, is
+    still a Bot's run: the route returns it as it is and reads no spec."""
+    seen: list = []
+    monkeypatch.setattr(route, "_scoped", lambda *a: seen.append(a))
+    run = ExecutionContext(None, MemoryStoreRef("default"), "member", DEFAULT, selection_name="b")
+
+    out = asyncio.run(route.spawn_mcp_scope(None, run, agent="", backend=None, cwd=""))
+
+    assert out == (run, {}, None) and seen == []
 
 
 @pytest.fixture
