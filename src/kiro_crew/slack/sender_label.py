@@ -289,6 +289,23 @@ def _record_workspace(workspace: object, entry_owner: str) -> bool:
     return isinstance(workspace, str) and bool(workspace) and workspace == expected
 
 
+def records_hold(workspace: str) -> bool:
+    """Whether a permissions card may read and write the records for *workspace*.
+
+    Only the built-in Slack's own workspace, while it is connected and validated:
+    the records hold that Slack's member ids, so no other workspace (a Bot's own
+    app included, whatever its entry names) reads or changes them. A gateway with
+    no Slack of its own has no shared list for a card to change.
+    """
+    from kiro_crew.slack import enterprise
+
+    try:
+        own = enterprise.validated_workspace()
+    except Exception:  # noqa: BLE001 - a look-up that fails gives the strict side
+        return False
+    return bool(workspace) and workspace == own
+
+
 def recorded_access(user_id: str, workspace: str, *, entry_owner: str = "") -> bool:
     """Whether the owner's records grant *user_id* more than chat and file reads. Blocking.
 

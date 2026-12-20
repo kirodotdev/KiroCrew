@@ -119,14 +119,16 @@ async def _host(
     allow: tuple[str, ...] = (OWNER, ANA, SAM, ZOE),
     by_session_key: bool = False,
     entry_owner: str | None = None,
+    both_owners: bool = False,
 ) -> AsyncIterator[tuple[Callable[[dict[str, Any]], Awaitable[Any]], Sent]]:
     """The running host's delivery callback for one Bot, and what it handed the session.
 
     *channel_type* is the chat app the server's entry names, *real* whether the entry
     talks to the chat app itself, *allow* the Bot's list of senders. The entry names a
     Bot; *by_session_key* binds it to the chat's session key by hand instead.
-    *entry_owner*, when given, is the owner id the Bot's card wrote on the entry. Each
-    entry of the list is the text and whether the turn follows the chat's grants.
+    *entry_owner*, when given, is the owner id the Bot's card wrote on the entry;
+    with *both_owners* the gateway's check names the built-in Slack's owner in its own
+    workspace as well, as ``_channel_owner`` does. Each entry of the list is the text and whether the turn follows the chat's grants.
     """
     captured: list[Any] = []
     sent: Sent = []
@@ -146,6 +148,9 @@ async def _host(
     async def deliver_to_session(get_state: Any, session: str, text: str, **marks: Any) -> bool:
         # Only the text and the proof are read here; the host's other marks pass by.
         sent.append((text, marks["trusted"]))
+        # A turn of its own started: the host's ``on_turn`` reads the slot.
+        if marks.get("on_turn") is not None:
+            marks["on_turn"](SimpleNamespace(task=None))
         return True
 
     monkeypatch.setattr("kiro_crew.channel_host.host.ChannelHost", FakeHost)
@@ -192,7 +197,10 @@ async def _host(
         lambda member: True,
         lambda member, user, workspace, entry_owner: member == "slack"
         and bool(workspace)
-        and user == (entry_owner or (OWNER if workspace == WORKSPACE else "")),
+        and (
+            user == (entry_owner or (OWNER if workspace == WORKSPACE else ""))
+            or (both_owners and workspace == WORKSPACE and user == OWNER)
+        ),
     )
     host_deliver = captured[2]
 
@@ -543,3 +551,127 @@ async def test_a_message_already_on_the_read_only_path_stays_there_after_a_grant
     async with _host(monkeypatch, tmp_path) as (send, sent):
         assert await send(_message(ANA)) is True
     assert [where for _, where in sent] == [READ_ONLY]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("live", [True, False], ids=["live", "read back"])
+async def test_a_press_on_a_permissions_card_goes_to_the_card_code_and_never_to_the_bot(
+    live: bool, shared: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from kiro_crew.slack import bot_permission_door, permission_cards
+
+    pressed: list[tuple[str, str, str, bool]] = []
+
+    async def take(
+        host: Any, server: str, bot: str, event: dict[str, Any], is_owner: Any, entry_owner: str
+    ) -> None:
+        pressed.append((server, bot, event["data"]["user_id"], is_owner("U0BOTOWNER")))
+
+    monkeypatch.setattr(bot_permission_door, "take_press", take)
+    press = _message(
+        "U0BOTOWNER",
+        kind="interactive",
+        action_id=permission_cards.SAVE_ACTION_ID,
+        value="card-1",
+        workspace="T0BOTAPP",
+        live="true" if live else "false",
+    )
+    hosted = _host(monkeypatch, tmp_path, allow=(ANA, "U0BOTOWNER"), entry_owner="U0BOTOWNER")
+    async with hosted as (send, sent):
+        assert await send(press) == deliver_mod_dropped()
+    # Taken off the queue either way, never a message for the Bot.
+    assert sent == []
+    assert pressed == ([(SERVER, "momo", "U0BOTOWNER", True)] if live else [])
+
+
+@pytest.mark.asyncio
+async def test_on_a_door_naming_its_owner_the_built_in_owner_neither_saves_nor_opens(
+    shared: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The built-in Slack's owner and the Bot's own owner differ, and both are listed:
+    the card names the Bot's owner, so only that owner's press or message counts."""
+    from kiro_crew.slack import bot_permission_door, permission_cards
+
+    checks: list[tuple[bool, bool]] = []
+    noted: list[str] = []
+
+    async def take(
+        host: Any, server: str, bot: str, event: dict[str, Any], is_owner: Any, entry_owner: str
+    ) -> None:
+        checks.append((is_owner(OWNER), is_owner("U0BOTOWNER")))
+
+    def note(slot: Any, host: Any, server: str, bot: str, event: Any, *a: Any) -> None:
+        noted.append(event["data"]["user_id"])
+
+    monkeypatch.setattr(bot_permission_door, "take_press", take)
+    monkeypatch.setattr(bot_permission_door, "note_owner_turn", note)
+    press = _message(
+        OWNER, kind="interactive", action_id=permission_cards.SAVE_ACTION_ID, value="card-1"
+    )
+    hosted = _host(
+        monkeypatch,
+        tmp_path,
+        allow=(OWNER, "U0BOTOWNER"),
+        entry_owner="U0BOTOWNER",
+        both_owners=True,
+    )
+    async with hosted as (send, sent):
+        await send(press)
+        assert await send(_message(OWNER)) is True
+    assert checks == [(False, True)]
+    # The built-in owner's message is still the owner's, in words; it opens no card.
+    assert sent and noted == []
+
+
+def deliver_mod_dropped() -> str:
+    from kiro_crew.channel_host.host import DROPPED
+
+    return DROPPED
+
+
+@pytest.mark.asyncio
+async def test_the_owners_message_on_the_bots_app_records_its_opener(
+    shared: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The owner's own message starts its turn with nothing queued ahead, and the
+    turn it started is recorded as opened by the owner on this door."""
+    from kiro_crew.slack import bot_permission_door
+
+    noted: list[tuple[str, str, str]] = []
+
+    def note(slot: Any, host: Any, server: str, bot: str, event: Any, *a: Any) -> None:
+        noted.append((server, bot, event["data"]["user_id"]))
+
+    monkeypatch.setattr(bot_permission_door, "note_owner_turn", note)
+    # The Bot's app is in the built-in Slack's own workspace, which holds the records.
+    hosted = _host(monkeypatch, tmp_path, allow=(ANA, "U0BOTOWNER"), entry_owner="U0BOTOWNER")
+    async with hosted as (send, sent):
+        assert await send(_message("U0BOTOWNER")) is True
+        # A Member's message opens nothing.
+        assert await send(_message(ANA)) is True
+        # Nor does the owner's while the built-in Slack is not connected.
+        monkeypatch.setattr(enterprise, "_workspace_connected", False)
+        assert await send(_message("U0BOTOWNER", message_id="171.2")) is True
+    assert noted == [(SERVER, "momo", "U0BOTOWNER")]
+
+
+@pytest.mark.asyncio
+async def test_the_owners_message_from_another_workspace_opens_no_permissions_turn(
+    shared: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The built-in Slack holds the records for its own workspace: a card asked for
+    from a Bot's app in another workspace would change records that Bot never reads."""
+    from kiro_crew.slack import bot_permission_door
+
+    noted: list[str] = []
+    monkeypatch.setattr(
+        bot_permission_door,
+        "note_owner_turn",
+        lambda slot, host, server, bot, event, *a: noted.append(server),
+    )
+    # The built-in Slack is connected in WORKSPACE; the Bot's app is in another.
+    hosted = _host(monkeypatch, tmp_path, allow=(ANA, "U0BOTOWNER"), entry_owner="U0BOTOWNER")
+    async with hosted as (send, sent):
+        assert await send(_message("U0BOTOWNER", workspace="T0BOTAPP")) is True
+    assert noted == []
+    assert sent[0][0].startswith("[Channel message, owner]")

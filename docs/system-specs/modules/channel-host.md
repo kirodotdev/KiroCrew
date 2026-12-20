@@ -515,6 +515,21 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   to the Bot's chat. Another chat app's entry has no people record and keeps
   every listed sender's turn as before.
 
+  **The owner's grants in plain words.** On a Slack entry the owner's own message
+  that starts a turn of the Bot's chat is recorded as that turn's opener for the
+  `permissions` tool (`deliver_to_session(on_turn=...)`,
+  `slack/bot_permission_door.note_owner_turn`), so the owner can give a listed
+  person a role or permission lines from the Bot's own app. The opener is
+  recorded only when that message starts a turn of its own; behind waiting work, a
+  sign-in hold or the slot's lock it goes the usual way, queued or drained, with no
+  opener. The card goes out
+  through the bot's server (`ChannelHost.call_as_harness`: `card_post`,
+  `card_update`, `card_notice`, harness-only tools on the bot's events key that ask
+  its posting grant, which `call_as_harness` asks again at each call), and a press on it (`kind` `interactive` with a card's
+  `action_id`) is taken off the queue and never delivered to the Bot: only a live
+  one goes to `permission_cards.handle_bot_press`, with this entry's owner check
+  (slack-gateway.md, "The same flow on a Bot's own Slack app").
+
   In code, `deliver.listed_message` says so: the event is a person's plain
   message (`kind` is `message` and `sender_is_bot` is `false`, both required),
   its `data.live` is `"true"`, its `vouched` call answers yes, and its `user_id`
@@ -647,7 +662,9 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   ids the record holds. While the built-in Slack is not connected, an entry whose
   own `owner_id` is a well-formed member id is the owner's own Slack, so the record
   is read against the workspace that entry's server proved; a connected built-in
-  Slack keeps its own workspace. Such a sender reads `member` or `guest` with the name the
+  Slack keeps its own workspace. A permissions card is stricter: it reads and writes
+  the records only in the built-in Slack's own workspace while it is connected and
+  validated (`sender_label.records_hold`). Such a sender reads `member` or `guest` with the name the
   owner gave. Every other sender reads as a guest with no name, and the record is
   not read: one heard only through `*`, a reaction, a button press or an app's post,
   a message the server did not mark live or no longer vouches for, a test entry,

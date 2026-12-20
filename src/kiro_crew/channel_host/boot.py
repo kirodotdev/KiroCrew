@@ -181,7 +181,11 @@ async def start_channel_host(
     from kiro_crew.channel_host.host import DROPPED, ChannelHost
     from kiro_crew.channel_host.settings import entry_fingerprint, parse_servers
     from kiro_crew.config.paths import data_home
+    from kiro_crew.config.sections_slack import is_slack_user_id
     from kiro_crew.mcp_gateway.secret_uri import resolve_secret_uris
+    from kiro_crew.slack import bot_permission_door as bot_door
+    from kiro_crew.slack.sender_label import records_hold
+    from kiro_crew.slack.shared_access import is_owner_id
 
     global host_entries, host_denied, host_grants
     specs = await asyncio.to_thread(resolve_grants, parse_servers(cfg.servers), root)
@@ -301,13 +305,36 @@ async def start_channel_host(
             # the policy's posture does not list: taken, never delivered.
             logger.info("channel host: %s conversation refused by the policy; dropped", server)
             return DROPPED
+        workspace = str(event.get("data", {}).get("workspace") or "")
+        entry_owner = bots[(server, bot)].owner_id
+
+        def door_owner(user_id: str) -> bool:
+            # Who opens and saves a permissions card on this door: the owner the
+            # entry names, the one the card names; the built-in Slack's owner only
+            # when the entry names none.
+            return is_owner(members[server], user_id, workspace, entry_owner) and (
+                not is_slack_user_id(entry_owner) or is_owner_id(user_id, entry_owner)
+            )
+
+        if members[server] == "slack" and bot_door.is_card_press(event):
+            # A press on a permissions card this gateway posted: never a message
+            # for the Bot. It counts only when the server took it off the app
+            # itself, live, and only from the owner of this door.
+            if server in real and bot_door.live_press(event):
+                await bot_door.take_press(
+                    host,
+                    server,
+                    bot,
+                    event,
+                    door_owner,
+                    entry_owner,
+                )
+            return DROPPED
         # Such a message starts a turn that follows the chat's grants, as a
         # dashboard message does; every other message's turn is untrusted.
         trusted = proven_listed(server, bot, event)
         # The owner's label on the line the model reads, asked per message: an owner
         # id set or changed since the start counts. Words only.
-        workspace = str(event.get("data", {}).get("workspace") or "")
-        entry_owner = bots[(server, bot)].owner_id
         owner = trusted and owner_message(
             event, lambda user_id: is_owner(members[server], user_id, workspace, entry_owner)
         )
@@ -358,6 +385,29 @@ async def start_channel_host(
             # Taken, never a turn of the Bot's chat: a Stop that follows it still
             # reaches the chat's own turn.
             return DROPPED if answered else False
+        # The turn the owner's own message on a Slack entry starts is recorded as
+        # opened by the owner on this door: the ``permissions`` tool's opener. Only
+        # in the workspace the people records hold, so a card saves to that one.
+        opened: Callable[[Any], None] | None = None
+        if (
+            owner
+            and members[server] == "slack"
+            and owner_message(event, door_owner)
+            and await asyncio.to_thread(records_hold, workspace)
+        ):
+
+            def opened_by_owner(slot: Any) -> None:
+                bot_door.note_owner_turn(
+                    slot,
+                    host,
+                    server,
+                    bot,
+                    event,
+                    door_owner,
+                    entry_owner,
+                )
+
+            opened = opened_by_owner
         return await deliver_to_session(
             lambda: orch.dashboard_state,
             session_key,
@@ -366,6 +416,7 @@ async def start_channel_host(
             # An untrusted turn may not start a workflow run under a grant; a turn
             # that follows the grant itself is not held (``deliver_to_session``).
             hold_under_grants=workflows_on(orch),
+            on_turn=opened,
         )
 
     async def conversation_ok(member: str, conversation: str) -> bool:

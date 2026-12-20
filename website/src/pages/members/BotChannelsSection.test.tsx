@@ -77,6 +77,8 @@ describe('BotChannelsSection', () => {
     const manifest = JSON.parse(url.searchParams.get('manifest_json') ?? '{}')
     expect(manifest.display_information.name).toBe('Momo')
     expect(manifest.settings.socket_mode_enabled).toBe(true)
+    // A permission card's Save and Cancel reach the server only with interactivity on.
+    expect(manifest.settings.interactivity).toEqual({ is_enabled: true })
     expect(manifest.oauth_config.scopes.bot).not.toContain('assistant:write')
     // Each token field says where in Slack the token is found.
     expect(screen.getByText(i18nT('pages.settings.slackWizard.bot_token_body'))).toBeTruthy()

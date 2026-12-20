@@ -296,6 +296,7 @@ async def deliver_to_session(
     *,
     trusted: bool = False,
     hold_under_grants: bool = False,
+    on_turn: Callable[[Any], None] | None = None,
 ) -> bool:
     """True when *text* started a turn in the session; False to retry later.
 
@@ -312,6 +313,11 @@ async def deliver_to_session(
     Kiro Workflows can run (``boot``) or in a chat whose session was started with
     the workflow tools. Otherwise a chat message does not: the mark on its turn
     decides what it takes.
+
+    *on_turn*, when given, is called with the slot once *text* started a turn of
+    its own, before anything awaits, so the slot's running task is that turn. Such a
+    message starts only a turn of its own when the slot can start one now; when it
+    cannot, the message is delivered the usual way and *on_turn* is not called.
     """
     from kiro_crew import crew_pause
     from kiro_crew.dashboard import session_deliver
@@ -362,21 +368,28 @@ async def deliver_to_session(
     # by an agent switch, say, a sign-in or Stop hold, or startup memory still
     # being prepared), holds it here, and
     # ``start_only`` never queues it. Nothing awaits between here and the start.
-    if admit is not None and (
-        _waiting_work(slot)
-        or slot._lock.locked()
-        or not _idle_slot_admits_drain(state, slot)
-        or not admit(slot)
-    ):
+    # Asked only for a message that must start a turn of its own.
+    blocked = (on_turn is not None or admit is not None) and (
+        _waiting_work(slot) or slot._lock.locked() or not _idle_slot_admits_drain(state, slot)
+    )
+    if on_turn is not None and admit is None and blocked:
+        # The slot cannot start the turn now (work queued ahead, a sign-in hold, its
+        # lock): the message goes the usual way, queued or started by the drain, with
+        # no opener, rather than waiting on a hold only a later send clears.
+        on_turn = None
+    start_only = admit is not None or on_turn is not None
+    if admit is not None and (blocked or not admit(slot)):
         return False
     outcome = await session_deliver.deliver(
         state,
         slot,
         text,
-        session_deliver.peer(steer=False, untrusted=untrusted, start_only=admit is not None),
+        session_deliver.peer(steer=False, untrusted=untrusted, start_only=start_only),
     )
     if outcome not in (session_deliver.DELIVERED_TURN, session_deliver.DELIVERED_QUEUED):
         return False
+    if on_turn is not None and outcome == session_deliver.DELIVERED_TURN:
+        on_turn(slot)
     # The started turn's user row (or the queue entry) is in memory only until a
     # flush; the source drops the message once this returns, so it goes to disk
     # first. It is in the slot now, so a failed write is retried here, never
