@@ -727,8 +727,10 @@ still reach the PreToolUse gate and POLICY ∩ PROFILE is unchanged.
 
 The `worktree-leftovers/` directory holds the receipts the follow-up card's worktree
 route writes for a destination its failed create could not delete
-(`dashboard/handlers/worktree_leftovers.py`, `learn-cron-dashboard.md`). A receipt is
-what authorizes the next create for that branch to delete the directory at the derived
+(`dashboard/handlers/worktree_leftovers.py`, `learn-cron-dashboard.md`), and those the
+Bot worktree removal writes for a folder `git worktree remove` left half-removed
+(`crewmate_worktree_leftover.py`). A receipt is what authorizes the next create for that
+branch, or the Bot made again at that path, to delete the directory at the derived
 path, so a writable receipt would let a prompt-injected agent name the user's own
 unregistered folder and have the gateway, outside the sandbox, delete it. It is sealed
 the `host-exec-grants/` way: a direct crew-home child that cannot be renamed around,
