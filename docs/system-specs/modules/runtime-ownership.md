@@ -280,7 +280,16 @@ on main without its preview re-sends one. The `spawn_run` sub-agents of those ch
 on the same process (`limits_off.PARENT_PLACES` lifts main's bound of 8 a parent) and die
 with it. A person's start and a background start take engines of separate classes
 ("People and background on their own engines", above), so a worker engine's death does
-not reach a person's chat.
+not reach a person's chat. A person's own engine still holds up to 64 of that person's chats
+(isolated, one person a process; otherwise the gateway's one pool), so its death
+interrupts each of them that has a turn in flight, and each recovers as above. Those
+chats also share the engine's one connection to each remote MCP server, and with it the
+OAuth client that connection registered: when the server has forgotten that client, a
+mid-session re-sign-in from any of them, and from a chat that joins the engine later,
+reuses it and is refused (seen against a stand-in sign-in server; the link's routing is
+acp-client.md's mid-session sign-in). With the fabric off a new chat starts an engine of
+its own, which registers again; a chat whose own engine outlived the server's memory
+meets the same refusal there (read, not run).
 
 Who shares is `isolates_people`. `agent.chat_runtime_sharing_isolate_people` wins
 when the operator wrote `true` or `false`; unset (the default) it follows Shared Crew,

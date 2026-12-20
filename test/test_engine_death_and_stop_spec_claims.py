@@ -1,7 +1,8 @@
 """The numbers three specs give for the runtime fabric's reach are the code's numbers.
 
 - runtime-ownership.md: how far one engine's death reaches with the fabric on, the
-  sessions one engine serves when no number is stored.
+  sessions one engine serves when no number is stored, and that a person's own
+  engine holds that many of the person's chats, with one sign-in client for them.
 - learn-cron-dashboard.md: a Stop of a live bound worker files nothing, so its item
   is left to the stall wake after the quiet window, on the patrol's interval.
 - resource-protection.md, row ``macOS memory (none)``: what the fabric lifts on macOS
@@ -36,6 +37,17 @@ def test_runtime_ownership_states_how_far_one_engine_death_reaches() -> None:
     assert f"`FABRIC_CHAT_RUNTIME_SHARING_MAX_SESSIONS` ({fabric})" in text, hint
     assert f"main's default is {DEFAULT_CHAT_RUNTIME_SHARING_MAX_SESSIONS}" in text, hint
     assert f"re-sends up to {fabric} steps at once" in text, hint
+
+
+def test_runtime_ownership_states_what_a_persons_own_engine_death_reaches() -> None:
+    from kiro_crew.config.sections_defaults import FABRIC_CHAT_RUNTIME_SHARING_MAX_SESSIONS
+
+    fabric = FABRIC_CHAT_RUNTIME_SHARING_MAX_SESSIONS
+    text = _text(_SPECS / "runtime-ownership.md")
+    hint = "update runtime-ownership.md, the paragraph after `chat_runtime_cap` reads"
+    assert f"A person's own engine still holds up to {fabric} of that person's chats" in text, hint
+    assert "interrupts each of them that has a turn in flight" in text, hint
+    assert "the OAuth client that connection registered" in text, hint
 
 
 def test_learn_cron_dashboard_leaves_a_plain_stop_to_the_stall_wake() -> None:
