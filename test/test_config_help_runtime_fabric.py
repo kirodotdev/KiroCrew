@@ -120,3 +120,11 @@ def test_every_key_only_the_fabric_adds_has_a_reader_outside_config():
 )
 def test_only_a_real_read_counts_as_a_reader(source: str, is_read: bool) -> None:
     assert ("planted_key" in _names_read(source)) is is_read
+
+
+def test_the_fabric_admission_gate_help_names_mains_critical_line():
+    """The fabric's help for ``agent.admission_gate`` is main's with clauses added, so it
+    names the same critical line main's does: the GB floor scaled by the percentage."""
+    line = "the critical line (resource_critical_gb, scaled by resource_critical_pct)"
+    assert line in _HELP["agent.admission_gate"], "main's help no longer names the line"
+    assert line in _fabric_help()["agent.admission_gate"]

@@ -20,7 +20,8 @@ HELP: dict[str, str] = {
         "the user cap only."
     ),
     "agent.admission_gate": (
-        "While available memory is at or below resource_critical_gb, defer "
+        "While available memory is at or below the critical line "
+        "(resource_critical_gb, scaled by resource_critical_pct), defer "
         "scheduled cron firings to the next tick, and TaskRunner steps and "
         "workflow ctx.agent() calls by admit_wait_secs, until memory frees. "
         "Background helper turns (titles, labels, summaries, history "
