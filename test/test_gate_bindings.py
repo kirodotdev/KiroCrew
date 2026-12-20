@@ -86,7 +86,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
         "(self, *, min_mem: 'float', floor_gb: 'float | None',"
         " queue_params: 'dict[str, Any]', execution: 'Any',"
         " backend: 'str | None', shared_parent: 'str | None', parent_session_key: 'str',"
-        " agent_id: 'str', dispatch_now: 'bool', child: 'bool',"
+        " agent_id: 'str', dispatch_now: 'bool', child: 'bool', vetted: 'bool',"
         " memory_reading: 'tuple[float, str] | None', stop_before_read: 'bool')"
         " -> 'MemoryReadPoint | tuple[bool, bool, bool, float, str]'",
         "gate_memory_read",

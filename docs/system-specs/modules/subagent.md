@@ -4554,7 +4554,10 @@ Specified in [taskq.md](taskq.md); this section is the manager's side of it.
   row's included), and again when the pump drains a stored row (the re-check
   before dispatch). Only the `_store_accepted` row's first pass skips them,
   straight after `prepare_spawn` ran them: it never starts the run itself, it
-  stops at the memory read or leaves the row queued. The claim await
+  stops at the memory read or leaves the row queued. With the runtime fabric on,
+  a floor lifted by default still stops it at the read
+  (`gate_memory_read.floor_verdict`), so its re-entry vets it again; the lift
+  only leaves the reading unjudged. The claim await
   (`store.run(self.taskq_claim)`) is NOT re-vetted: its second half re-enters
   with `_claimed` set, and the gates do not run again. A refusal of a row that
   already exists -- a committed `_store_accepted` row not yet claimed, or a

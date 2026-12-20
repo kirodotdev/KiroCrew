@@ -1230,6 +1230,7 @@ class _GateMixin(ManagerComponent):
             agent_id=agent_id,
             dispatch_now=_dispatch_now,
             child=_is_child,
+            vetted=_gate,
             memory_reading=_memory_reading,
             stop_before_read=_stop_before_memory_read,
         )

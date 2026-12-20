@@ -38,6 +38,7 @@ def floor_verdict(
     agent_id: str,
     dispatch_now: bool,
     child: bool,
+    vetted: bool,
     memory_reading: tuple[float, str] | None,
     stop_before_read: bool,
 ) -> MemoryReadPoint | tuple[bool, bool, bool, float, str]:
@@ -47,8 +48,9 @@ def floor_verdict(
     *min_mem* is the bar (the floor plus the startup reserve, or the raw floor when that
     is not positive) and *floor_gb* the floor itself as the gate read it, ``None`` from
     an unreadable config; *shared_parent* is the parent's session key of a start that shares
-    its parent's process. *memory_reading* is the worker's reading on the second half
-    of an off-loop read; *stop_before_read* asks for that split instead of reading here.
+    its parent's process. *vetted* says the policy gates ran on this pass (the gate's
+    ``_gate``). *memory_reading* is the worker's reading on the second half of an
+    off-loop read; *stop_before_read* asks for that split instead of reading here.
     """
     from kiro_crew.subagent import (
         MEMORY_CAUSE_READ_UNANSWERED,
@@ -63,7 +65,8 @@ def floor_verdict(
     # at all, so an unanswered read can never hold back a start it does not
     # gate. ``min_mem`` is still the raw floor here: the reserve is only added
     # to a positive one.
-    floor_off = min_mem <= 0 or adm.floor_lifted_for(execution, backend, shared_parent, floor_gb)
+    lifted = min_mem > 0 and adm.floor_lifted_for(execution, backend, shared_parent, floor_gb)
+    floor_off = min_mem <= 0 or lifted
     # The per-lane memory share: while another lane waits for
     # memory below its share, a root start of a lane already at or above its
     # own waits too, whatever the host reads, so the memory goes to the
@@ -78,6 +81,12 @@ def floor_verdict(
     )
     if lane_held:
         return floor_off, lane_held, False, -1.0, self.MEMORY_CAUSE_LANE_SHARE
+    if lifted and stop_before_read and not vetted and not dispatch_now:
+        # A row ``spawn_async`` committed skips the policy gates on this first
+        # pass (``prepare_spawn`` ran them before the commit's awaits) and
+        # relies on the read's re-entry to vet it again. A lifted floor still
+        # stops it here for that; the reading it brings back is not judged.
+        return MemoryReadPoint(min_gb=min_mem, params=dict(queue_params))
     if dispatch_now or floor_off:
         return floor_off, lane_held, True, -1.0, ""
     if memory_reading is not None:
