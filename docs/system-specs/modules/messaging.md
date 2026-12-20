@@ -2433,7 +2433,11 @@ dispatcher also records the user's own words on the live renderer via
 backend echo.
 
 Attachments force the queue path on Discord: `_session/steer` carries text only,
-so a mid-turn message with files would lose them.
+so a mid-turn message with files would lose them. So in a Discord DM, a text message
+that would steer while the person's own earlier message is still queued (a file, or a
+`!queue`) queues behind it, and the drain answers both in one turn in the order sent;
+an explicit `!steer` still steers. A thread's or a `unified` key's queue can hold other
+people's messages, so there the steer is decided as before.
 
 **The dashboard composer makes the same choice per send.** While a web chat
 slot is busy, `useComposerSend` (`website/src/components/chat-input/busySend.tsx`)
