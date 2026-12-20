@@ -6991,7 +6991,7 @@
       "approve_device_title": "Aguardando aprovação do dispositivo",
       "approve_device_body": "Este computador entrou no Tailscale, mas sua rede exige que um administrador aprove novos dispositivos. Quando um administrador aprovar no console de administração do Tailscale, verifique novamente. Entrar de novo não vai resolver.",
       "enable_magicdns_title": "Ative o MagicDNS",
-      "enable_magicdns_body": "Este computador está conectado, mas a rede dele não tem um nome MagicDNS para ele. Ative o MagicDNS no console de administração do Tailscale e pressione Verificar novamente.",
+      "enable_magicdns_body": "Este computador está conectado, mas a rede dele não tem um nome MagicDNS para ele. Ative o MagicDNS no console de administração do Tailscale e pressione Verificar.",
       "enable_https_title": "Ative os certificados HTTPS no Tailscale",
       "enable_https_body": "Antes que o Serve possa fornecer certificados, o Tailscale exige o consentimento único de um administrador da tailnet. Ative o HTTPS no console de administração do Tailscale e verifique novamente.",
       "trust_off_title": "Permitir acesso pelo nome de rede deste computador",
