@@ -19626,7 +19626,7 @@
         "transport_hint_fargate": "Session Manager 経由で AWS Fargate タスクに到達します。ダッシュボードではなくチャット API を提供します。",
         "transport_hint_ssh": "SSH で接続します。",
         "transport_hint_ssm": "AWS Systems Manager Session Manager 経由で接続します。",
-        "transport_locked_note": "{{productName}} は接続 ID によってこのクルーと AWS リソースを対応付けます。接続方法と接続先はここでは変更できません。",
+        "transport_locked_note": "接続方法と接続先はここでは変更できません。",
         "ttl_must_be_hours_or_minutes": "20h や 30m のような有効期間を入力してください。",
         "turn_api": "チャット API",
         "turn_url_note": "接続中は、チャットクライアントやスクリプトの送信先をこの URL に設定してください。開くダッシュボードはありません。",

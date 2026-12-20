@@ -20093,7 +20093,7 @@
         "transport_hint_fargate": "Session Manager-এর মাধ্যমে AWS Fargate টাস্কে পৌঁছায়। এটি চ্যাট API দেয়, ড্যাশবোর্ড নয়।",
         "transport_hint_ssh": "SSH-এর মাধ্যমে সংযোগ করে।",
         "transport_hint_ssm": "AWS Systems Manager Session Manager-এর মাধ্যমে সংযোগ করে।",
-        "transport_locked_note": "{{productName}} এর সংযোগ পরিচয় দিয়ে এই ক্রুকে এর AWS রিসোর্সের সঙ্গে মেলায়। সংযোগ পদ্ধতি ও লক্ষ্য এখানে বদলানো যায় না।",
+        "transport_locked_note": "সংযোগ পদ্ধতি ও লক্ষ্য এখানে বদলানো যায় না।",
         "ttl_must_be_hours_or_minutes": "20h বা 30m এর মতো সময়সীমা দিন।",
         "turn_api": "চ্যাট API",
         "turn_url_note": "সংযুক্ত থাকা অবস্থায় তোমার চ্যাট ক্লায়েন্ট বা স্ক্রিপ্টে এই URL সেট করো। খোলার মতো কোনো ড্যাশবোর্ড নেই।",

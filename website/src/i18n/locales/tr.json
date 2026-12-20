@@ -20187,7 +20187,7 @@
         "transport_hint_fargate": "Bir AWS Fargate görevine Session Manager üzerinden ulaşır. Pano değil, sohbet API'si sunar.",
         "transport_hint_ssh": "SSH üzerinden bağlanır.",
         "transport_hint_ssm": "AWS Systems Manager Session Manager üzerinden bağlanır.",
-        "transport_locked_note": "{{productName}}, bu ekibi bağlantı kimliğine göre AWS kaynaklarıyla eşleştirir. Bağlantı yöntemi ve hedefi burada değiştirilemez.",
+        "transport_locked_note": "Bağlantı yöntemi ve hedefi burada değiştirilemez.",
         "ttl_must_be_hours_or_minutes": "20h veya 30m gibi bir ömür girin.",
         "turn_api": "Sohbet API'si",
         "turn_url_note": "Bağlıyken sohbet istemcinizi veya betiğinizi bu URL'ye yönlendirin. Açılacak bir pano yoktur.",

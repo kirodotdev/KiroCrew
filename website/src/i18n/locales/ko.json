@@ -19626,7 +19626,7 @@
         "transport_hint_fargate": "Session Manager를 통해 AWS Fargate 태스크에 도달합니다. 대시보드가 아닌 채팅 API를 제공합니다.",
         "transport_hint_ssh": "SSH를 통해 연결합니다.",
         "transport_hint_ssm": "AWS Systems Manager Session Manager를 통해 연결합니다.",
-        "transport_locked_note": "{{productName}}은(는) 연결 ID로 이 크루와 AWS 리소스를 연결합니다. 연결 방법과 대상은 여기서 변경할 수 없습니다.",
+        "transport_locked_note": "연결 방법과 대상은 여기서 변경할 수 없습니다.",
         "ttl_must_be_hours_or_minutes": "20h 또는 30m 형식의 유효 기간을 입력하세요.",
         "turn_api": "채팅 API",
         "turn_url_note": "연결되어 있는 동안 채팅 클라이언트나 스크립트가 이 URL을 가리키도록 설정하세요. 열 수 있는 대시보드는 없습니다.",

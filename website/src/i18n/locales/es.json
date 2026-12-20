@@ -20560,7 +20560,7 @@
         "transport_hint_fargate": "Llega a una tarea de AWS Fargate a través de Session Manager. Sirve una API de chat, no un panel.",
         "transport_hint_ssh": "Se conecta mediante SSH.",
         "transport_hint_ssm": "Se conecta a través de AWS Systems Manager Session Manager.",
-        "transport_locked_note": "{{productName}} asocia este equipo con sus recursos de AWS mediante su identidad de conexión. El método y el destino de conexión no se pueden cambiar aquí.",
+        "transport_locked_note": "El método y el destino de conexión no se pueden cambiar aquí.",
         "ttl_must_be_hours_or_minutes": "Introduce una duración como 20h o 30m.",
         "turn_api": "API de chat",
         "turn_url_note": "Apunta tu cliente de chat o tu script a esta URL mientras estés conectado. No hay ningún panel que abrir.",

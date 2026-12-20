@@ -9401,7 +9401,7 @@
         "transport_hint_fargate": "Reaches an AWS Fargate task through Session Manager. It serves a chat API, not a dashboard.",
         "transport_hint_ssh": "Connects over SSH.",
         "transport_hint_ssm": "Connects through AWS Systems Manager Session Manager.",
-        "transport_locked_note": "{{productName}} matches this crew to its AWS resources by its connection identity. The connection method and target can't be changed here.",
+        "transport_locked_note": "The connection method and target can't be changed here.",
         "ttl_must_be_hours_or_minutes": "Enter a lifetime like 20h or 30m.",
         "turn_api": "Chat API",
         "turn_url_note": "Point your chat client or script at this URL while connected. There is no dashboard to open.",

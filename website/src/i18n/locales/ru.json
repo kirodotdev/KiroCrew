@@ -21027,7 +21027,7 @@
         "transport_hint_fargate": "Достигает задачи AWS Fargate через Session Manager. Она обслуживает API чата, а не панель.",
         "transport_hint_ssh": "Подключается по SSH.",
         "transport_hint_ssm": "Подключается через AWS Systems Manager Session Manager.",
-        "transport_locked_note": "{{productName}} сопоставляет эту команду с её ресурсами AWS по идентификатору подключения. Способ и цель подключения здесь изменить нельзя.",
+        "transport_locked_note": "Способ и цель подключения здесь изменить нельзя.",
         "ttl_must_be_hours_or_minutes": "Укажите срок в виде 20h или 30m.",
         "turn_api": "API чата",
         "turn_url_note": "Направьте свой чат-клиент или скрипт на этот URL, пока соединение активно. Панели для открытия нет.",
