@@ -3,7 +3,8 @@
 A dashboard turn whose prompt carries a lesson block writes one receipt line naming the lesson
 keys of that block (:mod:`kiro_crew.injection_receipts`). This module counts, for every lesson a
 store still holds, the lines whose blocks name it and the time of the last one; a recall or
-re-teach line names no block. It reads the shards and the store's file ``mode=ro``, writing nothing.
+re-teach line names no block. A re-teach (``learn_add``) line is counted apart, as the lessons it
+names taught again. It reads the shards and the store's file ``mode=ro``, writing nothing.
 
 Receipts cover dashboard turns only. A channel, cron, heartbeat, hook or CLI turn and an
 incognito or temporary chat write none, so a lesson in no recorded prompt is not proven unused.
@@ -18,7 +19,7 @@ from sqlite3 import Error as StdlibSQLiteError
 from typing import Any, Final
 
 from kiro_crew._sqlite_compat import sqlite3
-from kiro_crew.injection_receipts import FINDINGS, LESSONS, TURN_LESSONS
+from kiro_crew.injection_receipts import FINDINGS, LEARN_ADD, LESSONS, TURN_LESSONS
 from kiro_crew.lesson_value_decode import UNREADABLE, decode_lesson_value
 from kiro_crew.memory_item_identity import TIER_FINDINGS
 from kiro_crew.memory_lesson_dedup import lesson_item
@@ -43,21 +44,34 @@ _LESSONS_SQL: Final = (
 )
 
 
+def _count(found: dict[str, tuple[int, datetime]], keys: set[str], at: datetime) -> None:
+    for key in keys:
+        count, last = found.get(key, (0, at))
+        found[key] = (count + 1, max(last, at))
+
+
 def read_shown(
     receipt_dir: Path, store: str, since: datetime | None
-) -> tuple[int, datetime | None, dict[str, tuple[int, datetime]]]:
-    """``(lines, first line's time, {key: (lines naming it, last time)})`` for *store*.
+) -> tuple[int, datetime | None, dict[str, tuple[int, datetime]], dict[str, tuple[int, datetime]]]:
+    """``(prompt lines, first time, shown, retaught)`` for *store*, in one pass over the shards.
 
-    Every shard is read and each line is judged by its own ``ts``. A line that is not a mapping,
-    has no readable time, names no lesson or belongs to another store is skipped.
+    *shown* and *retaught* map a lesson key to ``(lines naming it, last time)``: the prompt lines
+    whose lesson blocks name it, and the ``learn_add`` outcome lines that name it (a newly taught
+    lesson came within the re-teach bar of it). The first time is that of the earliest line of
+    either kind. Every shard is read and each line is judged by its own ``ts``. A line that is
+    not a mapping, has no readable time, names no lesson or belongs to another store is skipped.
+    A ``learn_add`` line exists only for a person's lesson written while a memory stage observes,
+    within a per-day line budget, and it names a bounded number of keys, so a re-teach count is
+    a floor.
     """
     lines = 0
     first: datetime | None = None
     shown: dict[str, tuple[int, datetime]] = {}
+    retaught: dict[str, tuple[int, datetime]] = {}
     try:
         shards = sorted(receipt_dir.glob("*.jsonl"))
     except OSError:
-        return lines, first, shown
+        return lines, first, shown, retaught
     for shard in shards:
         try:
             text = shard.read_text(encoding="utf-8", errors="replace")
@@ -73,6 +87,9 @@ def read_shown(
             at = _instant(line.get("ts"))
             if at is None or (since is not None and at < since):
                 continue
+            again = line.get(LEARN_ADD)
+            ids = again.get("ids") if isinstance(again, dict) else None
+            named = {k for k in ids if isinstance(k, str)} if isinstance(ids, list) else set()
             keys = {
                 k
                 for b in BLOCKS
@@ -80,14 +97,14 @@ def read_shown(
                 for k in line[b]
                 if isinstance(k, str)
             }
-            if not keys:
+            if not keys and not named:
                 continue
-            lines += 1
             first = at if first is None or at < first else first
-            for key in keys:
-                count, last = shown.get(key, (0, at))
-                shown[key] = (count + 1, max(last, at))
-    return lines, first, shown
+            _count(retaught, named, at)
+            if keys:
+                lines += 1
+                _count(shown, keys, at)
+    return lines, first, shown, retaught
 
 
 def read_lessons(db_path: Path) -> list[dict[str, Any]]:
@@ -124,15 +141,19 @@ def build_report(
     *, store: str, receipt_dir: Path, db_path: Path, since: datetime | None
 ) -> dict[str, Any]:
     """The exposure report for *store*: totals per group and one row per stored lesson."""
-    lines, first, shown = read_shown(receipt_dir, store, since)
+    lines, first, shown, retaught = read_shown(receipt_dir, store, since)
     lessons = read_lessons(db_path)
-    totals = {group: {"stored": 0, "shown": 0} for group in GROUPS}
+    totals = {group: {"stored": 0, "shown": 0, "retaught": 0} for group in GROUPS}
     for lesson in lessons:
         count, last = shown.get(lesson["key"], (0, None))
         lesson["shown"] = count
         lesson["last_shown"] = last.isoformat() if last else None
+        again, last_again = retaught.get(lesson["key"], (0, None))
+        lesson["retaught"] = again
+        lesson["last_retaught"] = last_again.isoformat() if last_again else None
         totals[lesson["group"]]["stored"] += 1
         totals[lesson["group"]]["shown"] += 1 if count else 0
+        totals[lesson["group"]]["retaught"] += 1 if again else 0
     return {
         "store": store,
         "since": since.isoformat() if since else None,
@@ -144,8 +165,11 @@ def build_report(
 
 
 def render_text(report: dict[str, Any], *, limit: int = 20) -> list[str]:
-    """The report as lines: the totals, then up to *limit* lessons no recorded prompt carried."""
-    if not report["receipts"]:
+    """The report as lines: the totals, then up to *limit* lessons of each of its two lists."""
+    again = sorted(
+        (row for row in report["lessons"] if row["retaught"]), key=lambda row: -row["retaught"]
+    )
+    if not report["receipts"] and not again:
         return [
             f"No receipt names a lesson of store {report['store']} in this window: "
             "nothing to count. Receipts are written by dashboard turns only."
@@ -154,12 +178,15 @@ def render_text(report: dict[str, Any], *, limit: int = 20) -> list[str]:
     out = [
         f"Lessons the recorded prompts carried, store {report['store']}, since {window[:10]}: "
         f"{report['receipts']} receipt line(s).",
-        f"  {'':<26}{'stored':>8}{'shown':>8}{'never':>8}",
+        f"  {'':<26}{'stored':>8}{'shown':>8}{'never':>8}{'again':>8}",
     ]
     for group in GROUPS:
         total = report["totals"][group]
         never = total["stored"] - total["shown"]
-        out.append(f"  {LABELS[group]:<26}{total['stored']:>8}{total['shown']:>8}{never:>8}")
+        out.append(
+            f"  {LABELS[group]:<26}{total['stored']:>8}{total['shown']:>8}{never:>8}"
+            f"{total['retaught']:>8}"
+        )
     never_shown = [row for row in report["lessons"] if not row["shown"]]
     never_shown.sort(key=lambda row: GROUPS.index(row["group"]))
     if never_shown:
@@ -167,8 +194,13 @@ def render_text(report: dict[str, Any], *, limit: int = 20) -> list[str]:
         for row in never_shown[:limit]:
             created = str(row["created_at"] or "")[:10]
             out.append(f"  {row['key']}  {row['group']:<8}  {created}  {row['rule'][:80]}")
+    if again:
+        out.append(f"Taught again, {min(limit, len(again))} of {len(again)}:")
+        for row in again[:limit]:
+            out.append(f"  {row['key']}  {row['group']:<8}  {row['retaught']}x  {row['rule'][:80]}")
     out.append(
         "Receipts cover dashboard turns only; a channel, cron or CLI turn and an incognito "
-        "chat write none."
+        "chat write none. A re-teach is recorded only while a memory stage is on, within a "
+        "daily budget, so 'again' is a floor."
     )
     return out

@@ -1285,7 +1285,7 @@ def register_memory_parser(sub: _Commands) -> None:
     mem_shown.add_argument("--since", default=None, help="Start no earlier than YYYY-MM-DD or <n>d")
     mem_shown.add_argument("--store", default=None, help="Store to read (default: default store)")
     mem_shown.add_argument(
-        "--limit", type=positive_int, default=20, help="Never-shown lessons to list (default 20)"
+        "--limit", type=positive_int, default=20, help="Lessons each list shows (default 20)"
     )
     mem_shown.add_argument("--json", action="store_true", help="Print JSON")
 
