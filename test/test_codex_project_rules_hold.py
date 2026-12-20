@@ -247,6 +247,126 @@ async def test_a_refused_codex_start_surfaces_the_card_and_says_why(store, tmp_p
     assert [m for m in cards if m and m.get("project_hooks_tier") == "harness"]
 
 
+def _linked_worktree(repo: Path, wt: Path) -> Path:
+    """*wt* laid out as ``git worktree add`` leaves a linked worktree of *repo*."""
+    admin = repo / ".git" / "worktrees" / wt.name
+    admin.mkdir(parents=True)
+    (admin / "commondir").write_text("../..\n", encoding="utf-8")
+    wt.mkdir(parents=True)
+    (wt / ".git").write_text(f"gitdir: {admin}\n", encoding="utf-8")
+    (wt / ".kiro").symlink_to(repo / ".kiro")
+    return wt
+
+
+def _copy_codex(src: Path, dst: Path) -> None:
+    for p in sorted((src / ".codex").rglob("*")):
+        target = dst / ".codex" / p.relative_to(src / ".codex")
+        if p.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(p.read_bytes())
+
+
+@pytest.mark.parametrize(
+    "files",
+    [{"rules": _ALLOW_TOUCH}, {"config": "model = 'm'\n[mcp_servers.s]\ncommand = 'y'\n"}],
+    ids=["rule", "model+servers"],
+)
+@pytest.mark.asyncio
+async def test_a_run_worktree_of_an_approved_repo_starts(store, stubbed, tmp_path, files):
+    codex_home, work = _repo(tmp_path)
+    if "rules" in files:
+        _rules(work, files["rules"])
+    if "config" in files:
+        (work / ".codex" / "config.toml").write_text(files["config"], encoding="utf-8")
+    _turn_on(work)
+    for name in ("wt1", "wt2"):
+        wt = _linked_worktree(work, tmp_path / "runs" / name)
+        _copy_codex(work, wt)
+        assert gate.project_config_digest(str(wt), ACP_BACKEND_CODEX) == (
+            gate.project_config_digest(str(work), ACP_BACKEND_CODEX)
+        )
+        env = await _start(codex_home, wt, tmp_path)  # no yes of its own
+        assert gate.folder_hold(str(wt), ACP_BACKEND_CODEX) is None
+        servers = json.loads(env.get("CODEX_CONFIG", "{}")).get("mcp_servers", {})
+        assert all(entry.get("enabled") is not False for entry in servers.values())
+    # And the other way: a yes in a worktree covers the main checkout's same bytes.
+    consent.set_choice(str(work), False, tier=consent.TIER_HARNESS, backend="codex")
+    assert gate.project_config_held(str(work), ACP_BACKEND_CODEX)
+    _turn_on(tmp_path / "runs" / "wt1")
+    await _start(codex_home, work, tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_a_worktree_with_edited_codex_files_asks_again(store, stubbed, tmp_path):
+    codex_home, work = _repo(tmp_path)
+    _rules(work)
+    _turn_on(work)
+    wt = _linked_worktree(work, tmp_path / "runs" / "wt1")
+    _copy_codex(work, wt)
+    _rules(wt, 'prefix_rule(pattern=["sh"], decision="allow")\n')
+    with pytest.raises(AcpHeldProjectConfig):
+        await _start(codex_home, wt, tmp_path)
+    _rules(wt)
+    (wt / ".codex" / "rules" / "more.rules").write_text(_ALLOW_TOUCH, encoding="utf-8")
+    with pytest.raises(AcpHeldProjectConfig):
+        await _start(codex_home, wt, tmp_path)
+    await _start(codex_home, work, tmp_path)  # the approved checkout still starts
+
+
+@pytest.mark.asyncio
+async def test_the_same_bytes_in_another_repo_or_no_repo_still_ask(store, stubbed, tmp_path):
+    codex_home, work = _repo(tmp_path)
+    _rules(work)
+    (work / ".codex" / "config.toml").write_text("[mcp_servers.s]\ncommand = 'y'\n", "utf-8")
+    _turn_on(work)
+    other = tmp_path / "other"
+    (other / ".git").mkdir(parents=True)
+    (other / ".kiro").symlink_to(work / ".kiro")
+    _copy_codex(work, other)
+    # A worktree of the OTHER repo, too: its commondir names the other repo.
+    other_wt = _linked_worktree(other, tmp_path / "runs" / "other-wt")
+    _copy_codex(work, other_wt)
+    plain = tmp_path / "plain" / "dir"
+    plain.mkdir(parents=True)
+    (plain / ".kiro").symlink_to(work / ".kiro")
+    _copy_codex(work, plain)
+    digest = gate.project_config_digest(str(work), ACP_BACKEND_CODEX)
+    for folder in (other, other_wt, plain):
+        assert gate.project_config_digest(str(folder), ACP_BACKEND_CODEX) == digest
+        with pytest.raises(AcpHeldProjectConfig):
+            await _start(codex_home, folder, tmp_path)
+    assert gate.codex_repository(str(plain)) is None
+    assert gate.codex_repository(str(other_wt)) == gate.codex_repository(str(other))
+    assert gate.codex_repository(str(other)) != gate.codex_repository(str(work))
+
+
+def test_a_servers_only_worktree_of_an_approved_repo_loads_its_servers(store, tmp_path):
+    _codex_home, work = _repo(tmp_path)
+    (work / ".codex" / "config.toml").write_text("[mcp_servers.s]\ncommand = 'y'\n", "utf-8")
+    assert gate.project_config_held(str(work), ACP_BACKEND_CODEX)
+    _turn_on(work)
+    wt = _linked_worktree(work, tmp_path / "runs" / "wt1")
+    _copy_codex(work, wt)
+    assert not gate.project_config_held(str(wt), ACP_BACKEND_CODEX)
+    (wt / ".codex" / "config.toml").write_text("[mcp_servers.s]\ncommand = 'z'\n", "utf-8")
+    assert gate.project_config_held(str(wt), ACP_BACKEND_CODEX)
+
+
+@pytest.mark.asyncio
+async def test_an_unapprovable_folder_refusal_names_the_real_cause(
+    store, stubbed, tmp_path, monkeypatch
+):
+    codex_home, work = _repo(tmp_path)
+    _rules(work)
+    monkeypatch.setattr(gate, "_file_digest", lambda p: None)  # as for an unreadable file
+    with pytest.raises(AcpHeldProjectConfig) as refused:
+        await _start(codex_home, work, tmp_path)
+    assert "cannot be turned on (cannot read repo.rules fully" in str(refused.value)
+    assert "turn the folder on" not in str(refused.value)
+
+
 @pytest.mark.parametrize(
     ("text", "keys"),
     [

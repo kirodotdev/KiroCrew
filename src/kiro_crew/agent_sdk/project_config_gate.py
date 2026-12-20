@@ -791,6 +791,24 @@ def project_code_dirs(work_dir: str, backend: str) -> list[str]:
     return out
 
 
+def codex_repository(work_dir: str) -> str | None:
+    """The repository *work_dir* is a checkout of, as a trust key, or ``None``.
+
+    The main checkout of the git root the gate's own walk stops at, read from the
+    ``.git`` file as codex reads it (``codex_project_layers._codex_main_checkout``), so
+    every linked worktree of one repository answers the same. ``None`` when the walk
+    reaches no ``.git`` (no repository, past the depth bound, or stopped below home)
+    or the ``.git`` entry cannot be read. Blocking.
+    """
+    from kiro_crew.acp.harness.codex_project_layers import _codex_main_checkout, _codex_trust_key
+
+    dirs, exhausted = _project_dirs(work_dir)
+    if exhausted or not dirs or not (dirs[-1] / ".git").exists():
+        return None
+    main = _codex_main_checkout(dirs[-1])
+    return None if main is None else _codex_trust_key(main)
+
+
 def project_config_consented(work_dir: str, backend: str) -> bool:
     """Whether the owner turned *work_dir* on for *backend* with its current config bytes.
 
@@ -846,12 +864,21 @@ class ProjectConfigConsentRequired(RuntimeError):
     (dashboard, cron, channel, task) stops rather than starting unheld.
     """
 
-    def __init__(self, folder: str, backend: str, work_dir: str | None = None) -> None:
+    def __init__(
+        self, folder: str, backend: str, work_dir: str | None = None, blocked: str = ""
+    ) -> None:
         self.folder = folder
         self.backend = backend
         #: The session work dir, so the dashboard can surface the project-config card for
         #: it on a refused start (the card is otherwise only built after a start succeeds).
         self.work_dir = work_dir or folder
+        if blocked:
+            # Not approvable (:func:`project_config_blocked`): name the real cause.
+            super().__init__(
+                f"this folder's {_backend_label(backend)} project config cannot be turned "
+                f"on ({blocked}), so the session is off: {folder}"
+            )
+            return
         super().__init__(
             f"this folder's {_backend_label(backend)} project config includes "
             f"{consent_required_what(backend)}, so the session is off until you turn the "
@@ -869,7 +896,10 @@ def refuse_unless_consented(work_dir: str | Path | None, backend: str) -> None:
         return
     held = folder_hold(str(work_dir), backend)
     raise ProjectConfigConsentRequired(
-        held.folder if held is not None else str(work_dir), backend, work_dir=str(work_dir)
+        held.folder if held is not None else str(work_dir),
+        backend,
+        work_dir=str(work_dir),
+        blocked=held.blocked if held is not None else "",
     )
 
 

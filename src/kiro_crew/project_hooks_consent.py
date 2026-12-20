@@ -1013,10 +1013,11 @@ def harness_project_consented(
     owner's own Crew choice counts, never kiro-cli's trust: that trust was given to
     kiro-cli, not to a cloned repo's opencode / MiMo Code plugins. Fails closed: an
     unreadable record, no recorded digest, or an ``on`` given to other bytes answers
-    False.
+    False. For Codex, an ``on`` given to the same bytes in another checkout of the same
+    repository also counts (:func:`_same_repo_codex_on`).
     """
     key = folder_key(folder)
-    if key is None:
+    if key is None or not digest:
         return False
     try:
         with _LOCK:
@@ -1026,7 +1027,29 @@ def harness_project_consented(
             "project-hooks consent store is unreadable; harness project config stays off"
         )
         return False
-    return bool(digest) and _harness_prints(doc).get(key, {}).get(backend) == digest
+    harness = _harness_prints(doc)
+    if harness.get(key, {}).get(backend) == digest:
+        return True
+    return backend == _CODEX_BACKEND and _same_repo_codex_on(key, digest, harness)
+
+
+def _same_repo_codex_on(key: str, digest: str, harness: Mapping[str, Mapping[str, str]]) -> bool:
+    """Whether the owner turned on *digest* for another checkout of *key*'s repository.
+
+    A run worktree (subagent, task, crewmate, code channel) is a new folder each time,
+    so a per-folder ``on`` could never reach it. The digest is over paths relative to
+    the folder, so equal digests mean the same ``.codex`` bytes the owner approved;
+    an edit digests differently and asks again. Only a checkout whose repository
+    (``project_config_gate.codex_repository``) is the same counts, so a copy of the
+    files in an unrelated repository still asks.
+    """
+    others = [k for k, by in harness.items() if k != key and by.get(_CODEX_BACKEND) == digest]
+    if not others:
+        return False
+    from kiro_crew.agent_sdk.project_config_gate import codex_repository
+
+    repo = codex_repository(key)
+    return repo is not None and any(codex_repository(k) == repo for k in others)
 
 
 def claude_settings_prints(key: str) -> dict[str, str]:
