@@ -11,7 +11,9 @@ A new arm that ends the turn goes here; one that retries, resets or replays it g
 
 from __future__ import annotations
 
+import asyncio
 import functools
+import json
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_capabilities import CapabilityError
@@ -732,6 +734,83 @@ def _chat_harness_name(session_key: str) -> str:
     return harness_label(backend_to_stored(backend))
 
 
+def _chat_crewmate(session_key: str) -> str:
+    """The bot *session_key* runs as, or ``""`` when it is none or cannot be read."""
+    from kiro_crew.crewmate_harness import crewmate_for_session
+
+    try:
+        return crewmate_for_session(KiroCrewConfig.load(), session_key)
+    except Exception:  # noqa: BLE001 - the row must still be written
+        logger.debug("Reading %s's bot failed", session_key, exc_info=True)
+        return ""
+
+
+def _tool_limits_harnesses(session_key: str, *, bot_setting: bool) -> list[str]:
+    """The stored ids of the harnesses that would carry *session_key*'s tool limits.
+
+    Read from the set its start refused on (``crewmate_harness.tool_limits_harnesses``);
+    empty when none can be read. The dashboard names them and drops the ones its
+    Agent Harness page shows no row for. Blocking.
+    """
+    from kiro_crew.crewmate_harness import tool_limits_harnesses
+    from kiro_crew.members import is_crewmate_worker_session
+
+    try:
+        return tool_limits_harnesses(
+            KiroCrewConfig.load(),
+            worker=is_crewmate_worker_session(session_key),
+            bot_setting=bot_setting,
+        )
+    except Exception:  # noqa: BLE001 - the row must still be written
+        logger.debug("Reading %s's tool-limit harnesses failed", session_key, exc_info=True)
+        return []
+
+
+async def _tool_limits_row(session_key: str, exc: BaseException) -> tuple[str, dict[str, object]]:
+    """The ``capability_tool_limits_unsupported`` row's text and meta for *session_key*.
+
+    A chat that picked its own harness keeps it whatever the bot's setting says
+    (``_chat_harness_name``), and the dashboard starts a new chat on the harness
+    Settings names, so it is sent there; only a bot's chat, which never carries
+    such a pick, gets the bot's setting and the card's button (``member``).
+    ``harnesses`` holds the stored ids of the harnesses that can, as a JSON list
+    the dashboard names and joins in the reader's language; the English text and
+    a row without it give the step without names.
+    """
+    from kiro_crew.dashboard import gateway_notice as gn
+    from kiro_crew.members import session_backend_pick
+
+    harness = await asyncio.to_thread(_chat_harness_name, session_key)
+    # Only a bot's own chat (its DM or worker) follows the bot's harness
+    # setting; any other chat, picked or not, is sent to Settings → Agent
+    # Harness, the harness its next new chat starts on.
+    has_pick = session_backend_pick(session_key) is not None
+    bot = "" if has_pick else await asyncio.to_thread(_chat_crewmate, session_key)
+    picked = has_pick or not bot
+    ids = await asyncio.to_thread(_tool_limits_harnesses, session_key, bot_setting=not picked)
+    step = (
+        "Pick another agent harness, then start a new chat."
+        if picked
+        else "In this bot's settings, pick another agent harness, then send your message again."
+    )
+    text = (
+        f"capability_tool_limits_unsupported: {harness} can't apply this bot's "
+        "tool limits. " + step
+    )
+    args: dict[str, str | int] = {"setting": harness}
+    if picked:
+        args["picked"] = 1
+    if ids:
+        args["harnesses"] = json.dumps(ids)
+    meta: dict[str, object] = dict(_terminal_error_meta(exc) or {})
+    meta.update(
+        gn.gateway_notice_meta(gn.GATEWAY_NOTICE_CAPABILITY_TOOL_LIMITS_UNSUPPORTED, **args)
+    )
+    if bot:
+        meta["member"] = bot
+    return text, meta
+
+
 def _unsent_resend(turn: _ChatTurn) -> tuple[str, dict[str, Any]] | None:
     """The text and queue meta Resume may resend for this failed turn, or None.
 
@@ -859,27 +938,7 @@ async def _on_error(turn: _ChatTurn, exc) -> None:
     elif (
         isinstance(exc, CapabilityStartupError) and str(exc) == "capability_tool_limits_unsupported"
     ):
-        harness = _chat_harness_name(session_key)
-        _err_text = (
-            "capability_tool_limits_unsupported: This Bot's saved "
-            "capabilities turn off single tools on an MCP server. The backend "
-            f"its chats run on ({harness}) cannot turn off single "
-            "tools, so they would be on. On the member's Capabilities page, turn "
-            "the whole server off or turn those tools back on, then start a new "
-            "chat."
-        )
-        # This branch's text is fixed and ours, so it carries a token the
-        # dashboard localizes. The other arms keep ``str(exc)`` / a composed
-        # worker reason and stay English (the text is the exception's own).
-        from kiro_crew.dashboard import gateway_notice as gn
-
-        _err_meta = dict(_terminal_error_meta(exc) or {})
-        _err_meta.update(
-            gn.gateway_notice_meta(
-                gn.GATEWAY_NOTICE_CAPABILITY_TOOL_LIMITS_UNSUPPORTED,
-                setting=harness,
-            )
-        )
+        _err_text, _err_meta = await _tool_limits_row(session_key, exc)
     else:
         # A session start on the SHARED runtime lands here (see the sibling
         # note below), and its ``session_start_failed`` tag is what lets the
