@@ -13496,7 +13496,7 @@
         "decisions_points": "O que o modelo de decisão decide enquanto isto está ligado:",
         "decisions_point_skills_select": "Escolha automática de skill",
         "decisions_point_logged_as": "registrado como",
-        "decisions_config_unavailable": "As configurações não carregaram. Recarregue a página para mostrar esta opção.",
+        "decisions_config_unavailable": "As configurações não carregaram. Recarregue a página para tentar de novo.",
         "decisions_save_failed": "A configuração salva não mudou. Faça a alteração novamente.",
         "decisions_tool_args": "Enviar também os argumentos das chamadas para o modelo de decisão sinalizar as arriscadas",
         "decisions_tool_args_desc": "Numa sessão que aprova as próprias chamadas de ferramenta, isto envia também o nome e os argumentos de cada chamada ao modelo de decisão, que põe uma nota nas que lhe parecem merecer atenção. As palavras-passe e chaves são substituídas antes de qualquer envio. Não muda quais chamadas são permitidas. Fica desligado até você ligá-lo, mesmo que o interruptor acima já esteja ligado.",

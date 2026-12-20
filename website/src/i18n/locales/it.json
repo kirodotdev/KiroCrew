@@ -13496,7 +13496,7 @@
         "decisions_points": "Cosa decide il modello decisionale finché questo è attivo:",
         "decisions_point_skills_select": "Scelta automatica della skill",
         "decisions_point_logged_as": "registrato come",
-        "decisions_config_unavailable": "Le impostazioni non sono state caricate. Ricarica la pagina per mostrare questo interruttore.",
+        "decisions_config_unavailable": "Le impostazioni non sono state caricate. Ricarica la pagina per riprovare.",
         "decisions_save_failed": "L’impostazione salvata è invariata. Ripeti la modifica.",
         "decisions_tool_args": "Invia anche gli argomenti delle chiamate così il modello decisionale segnala quelle rischiose",
         "decisions_tool_args_desc": "In una sessione che approva da sé le proprie chiamate di strumento, questo invia al modello decisionale anche il nome e gli argomenti di ogni chiamata, e il modello segnala quelle che gli sembrano da guardare. Password e chiavi vengono sostituite prima di inviare qualsiasi cosa. Non cambia quali chiamate sono permesse. È spento finché non lo accendi, anche se l'interruttore sopra è già acceso.",

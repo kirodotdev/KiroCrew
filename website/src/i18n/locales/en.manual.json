@@ -11362,7 +11362,7 @@
         "decisions_points": "What the decision model decides while this is on:",
         "decisions_point_skills_select": "Automatic skill choice",
         "decisions_point_logged_as": "logged as",
-        "decisions_config_unavailable": "The settings did not load. Reload the page to show this switch.",
+        "decisions_config_unavailable": "The settings did not load. Reload the page to try again.",
         "decisions_save_failed": "The saved setting is unchanged. Make the change again.",
         "decisions_tool_args": "Also send tool-call arguments so the decision model can flag risky calls",
         "decisions_tool_args_desc": "In a session that approves its own tool calls, this also sends the name and arguments of each call to the decision model, which then puts a note on the ones it thinks are worth a look. Passwords and keys are replaced before anything is sent. It changes nothing about which tool calls are allowed. Off until you turn it on, even if the switch above is already on.",

@@ -13160,7 +13160,7 @@
         "decisions_points": "Was das Entscheidungsmodell entscheidet, solange dies an ist:",
         "decisions_point_skills_select": "Automatische Skill-Auswahl",
         "decisions_point_logged_as": "protokolliert als",
-        "decisions_config_unavailable": "Die Einstellungen wurden nicht geladen. Lade die Seite neu, um diesen Schalter anzuzeigen.",
+        "decisions_config_unavailable": "Die Einstellungen wurden nicht geladen. Lade die Seite neu, um es noch einmal zu versuchen.",
         "decisions_save_failed": "Die gespeicherte Einstellung ist unverändert. Nimm die Änderung erneut vor.",
         "decisions_tool_args": "Auch die Argumente der Aufrufe senden, damit das Entscheidungsmodell riskante markiert",
         "decisions_tool_args_desc": "In einer Sitzung, die ihre Tool-Aufrufe selbst genehmigt, sendet dies zusätzlich Name und Argumente jedes Aufrufs an das Entscheidungsmodell, das die markiert, die es für einen Blick wert hält. Passwörter und Schlüssel werden vor dem Senden ersetzt. Es ändert nichts daran, welche Aufrufe erlaubt sind. Aus, bis du es einschaltest, auch wenn der Schalter darüber schon an ist.",

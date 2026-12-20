@@ -14006,7 +14006,7 @@
         "decisions_bucket_label": "Karar modelinin yanıt verdiği oturumların payı",
         "decisions_compaction": "Karar modelinin sıkıştırmayı puanlayabilmesi için konuşmayı ve araç çağrısı girdilerini de gönder",
         "decisions_compaction_desc": "Bağlam her dolduğunda ve {{productName}} bir oturumu otomatik olarak sıkıştırdığında, bu özellik o konuşmayı ve içindeki araç çağrılarının girdilerini karar modeline gönderir ve hangilerinin saklanmaya değer olacağını sorar. Araç ÇIKTISI asla gönderilmez, yalnızca kaç karakter olduğu gönderilir. Parolalar ve anahtarlar gönderilmeden önce değiştirilir. Bu bir ölçümdür: karar modeli ne yanıt verirse versin sıkıştırma şimdi olduğu gibi gerçekleşir ve yanıt sıkıştırma bildiriminde tek satır olarak görünür. Tek bir araç çağrısının bağımsız değişkenlerinden fazlasını, bir oturumun tüm konuşmasını gönderir. Daha önce neyi kabul etmiş olursanız olun, siz açana kadar kapalı kalır.",
-        "decisions_config_unavailable": "Ayarlar yüklenmedi. Bu anahtarı göstermek için sayfayı yeniden yükleyin.",
+        "decisions_config_unavailable": "Ayarlar yüklenmedi. Yeniden denemek için sayfayı yeniden yükleyin.",
         "decisions_configured_blocked": "Yöneticiniz, ayarlarınızda kayıtlı karar modeline izin vermiyor.",
         "decisions_configured_blocked_consent": "Yöneticiniz, ayarlarınızda kayıtlı karar modeline izin vermiyor. Bu modele gönderim için verdiğiniz onay, bu geçiş düğmesini kapatana kadar kayıtlı kalır.",
         "decisions_custom_loopback_no_key": "Bu adres bu makinede ve ona hiçbir Jev API anahtarı gönderilmez. Barındırılan Jev'e giden yerel bir proxy anahtarı kendisi eklemelidir.",

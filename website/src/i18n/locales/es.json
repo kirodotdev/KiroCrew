@@ -13496,7 +13496,7 @@
         "decisions_points": "Lo que decide el modelo de decisiones mientras esto está activado:",
         "decisions_point_skills_select": "Elección automática de skill",
         "decisions_point_logged_as": "registrado como",
-        "decisions_config_unavailable": "No se cargó la configuración. Recarga la página para mostrar este interruptor.",
+        "decisions_config_unavailable": "No se cargó la configuración. Recarga la página para volver a intentarlo.",
         "decisions_save_failed": "La configuración guardada no cambió. Vuelve a hacer el cambio.",
         "decisions_tool_args": "Enviar también los argumentos de las llamadas para que el modelo de decisiones marque las arriesgadas",
         "decisions_tool_args_desc": "En una sesión que aprueba sus propias llamadas de herramienta, esto envía además el nombre y los argumentos de cada llamada al modelo de decisiones, que pone una nota en las que le parecen dignas de mirar. Las contraseñas y claves se sustituyen antes de enviar nada. No cambia qué llamadas están permitidas. Está apagado hasta que lo enciendas, aunque el interruptor de arriba ya esté encendido.",

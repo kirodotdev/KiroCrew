@@ -13496,7 +13496,7 @@
         "decisions_points": "Ce que le modèle de décision décide tant que ceci est activé :",
         "decisions_point_skills_select": "Choix automatique du skill",
         "decisions_point_logged_as": "consigné sous",
-        "decisions_config_unavailable": "Les paramètres ne se sont pas chargés. Recharge la page pour afficher cet interrupteur.",
+        "decisions_config_unavailable": "Les paramètres ne se sont pas chargés. Recharge la page pour réessayer.",
         "decisions_save_failed": "Le paramètre enregistré n’a pas changé. Refais la modification.",
         "decisions_tool_args": "Envoyer aussi les arguments des appels pour que le modèle de décision signale les appels risqués",
         "decisions_tool_args_desc": "Dans une session qui approuve elle-même ses appels d'outil, cela envoie en plus le nom et les arguments de chaque appel au modèle de décision, qui signale ceux qui lui paraissent mériter un coup d'œil. Les mots de passe et les clés sont remplacés avant tout envoi. Cela ne change rien aux appels autorisés. Désactivé jusqu'à ce que tu l'actives, même si l'interrupteur ci-dessus l'est déjà.",

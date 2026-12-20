@@ -12824,7 +12824,7 @@
         "decisions_points": "이 기능이 켜져 있는 동안 판단 모델이 결정하는 것:",
         "decisions_point_skills_select": "자동 스킬 선택",
         "decisions_point_logged_as": "로그 이름",
-        "decisions_config_unavailable": "설정을 불러오지 못했습니다. 이 스위치를 표시하려면 페이지를 새로 고치세요.",
+        "decisions_config_unavailable": "설정을 불러오지 못했습니다. 다시 시도하려면 페이지를 새로 고치세요.",
         "decisions_save_failed": "저장된 설정은 바뀌지 않았습니다. 다시 변경하세요.",
         "decisions_tool_args": "판단 모델이 위험한 호출을 표시할 수 있도록 호출 인자도 보내기",
         "decisions_tool_args_desc": "도구 호출을 스스로 승인하는 세션에서는 각 호출의 이름과 인자도 판단 모델에 보내고, 판단 모델은 한 번 볼 만하다고 판단한 호출에 표시를 남깁니다. 보내기 전에 비밀번호와 키는 대체됩니다. 어떤 호출이 허용되는지는 바뀌지 않습니다. 위 스위치가 켜져 있어도, 이 항목은 직접 켤 때까지 꺼져 있습니다.",

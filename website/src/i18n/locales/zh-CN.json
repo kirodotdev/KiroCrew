@@ -12824,7 +12824,7 @@
         "decisions_points": "开启期间由决策模型决定的事项：",
         "decisions_point_skills_select": "自动选择技能",
         "decisions_point_logged_as": "日志中记为",
-        "decisions_config_unavailable": "设置未能加载。重新加载页面以显示此开关。",
+        "decisions_config_unavailable": "设置未能加载。重新加载页面以重试。",
         "decisions_save_failed": "已保存的设置没有变化。请重新更改。",
         "decisions_tool_args": "同时发送工具调用的参数，让决策模型标记有风险的调用",
         "decisions_tool_args_desc": "在自动批准工具调用的会话里，每次调用的名称和参数也会发给决策模型；决策模型觉得值得看一眼，就给那次调用加上标记。发送前会替换掉密码和密钥。它不会改变哪些工具调用被允许。你打开它之前一直关着，即使上面那个开关已经打开。",
