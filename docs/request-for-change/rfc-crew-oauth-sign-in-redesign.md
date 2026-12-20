@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Crew-owned MCP sign-in, redesigned for first use, remote gateways and chat
 
-- Status: partial. Accepted 2026-12-09 by the repository owner, the author, with section 1 widened to every card the switch serves and the chat card. That decision settled open question 1. On 2026-12-20 `buluoray`, the repository owner, settled open questions 2, 4 and 6 as recommended, so no open question blocks Phases 7 and 8 any more; each still waits on the phases the migration plan puts before it. Phase 3 (section 2) is built in [#41513](https://github.com/kirodotdev/KiroCrew/pull/41513); nothing else is.
+- Status: partial. Accepted 2026-12-09 by the repository owner, the author, with section 1 widened to every card the switch serves and the chat card. That decision settled open question 1. On 2026-12-20 `buluoray`, the repository owner, settled open questions 2, 4 and 6 as recommended, so no open question blocks Phases 7 and 8 any more; each still waits on the phases the migration plan puts before it. Phase 3 (section 2) is built in [#41513](https://github.com/kirodotdev/KiroCrew/pull/41513). Phase 7's gateway-raised card and Reconnect (section 7.3) are built; its expiry warning is not, and section 7.3 says why. Nothing else is built.
 - Builds on [rfc-crew-owned-oauth.md](rfc-crew-owned-oauth.md) (the gateway runs OAuth and holds the tokens) and its 2026-11-10 Slack amendment, shipped in [#34811](https://github.com/kirodotdev/KiroCrew/pull/34811). It changes how a person reaches and finishes that sign-in. It does not change custody, the bridge or the proxy gate.
 - Per-person Connection tokens in a shared Crew (this RFC's former section 7.4 and Phases 5a and 5b) moved to their own RFC, `rfc-crew-oauth-per-person-connections.md`, proposed in [#39049](https://github.com/kirodotdev/KiroCrew/pull/39049).
 - Measured at `origin/main` `3c9f33cdc80`; re-audited 2026-11-18 at `224959b4ade` and 2026-12-09 at `e894e08989`. Paths are under `src/kiro_crew/` or `website/src/` unless they start with `docs/`.
@@ -525,13 +525,27 @@ agent:
   line: "A Connect card is shown to the user."
 - At most one open card per chat, provider and person. A second refusal
   while one is open does nothing.
-- **Expiry.** Slack refresh tokens die 30 days after consent when PKCE is on.
-  A new optional registry field, `refresh_lifetime_days: 30`, plus the
-  stored consent time, let the gateway warn three days before: that person's
-  Connections card shows "Sign-in ends in 3 days" with **Reconnect**, and a
-  bell notice to that person links to it. After expiry the first
-  `invalid_refresh_token` marks that person's grant `needs_auth`, and their
-  next call raises the card as above.
+- Only a refused `tools/call` raises the card. A session's own `initialize`
+  or `tools/list` is not something the person asked for. Only a turn the
+  person sent in the dashboard gets one, by the rules the card route applies
+  to an agent's own proposal: a sub-agent, a scheduled run, a Bot's worker,
+  an app's session and a turn from a messaging channel raise none.
+- **Reconnect.** The refused grant is remembered by its vault revision, so
+  the card reads "Reconnect" on a grant that is present but dead, rather
+  than refusing it as already connected. A fresh sign-in writes a new
+  revision and reads as connected again. The record is in memory: after a
+  gateway restart the next refused call writes it again.
+- **No expiry warning.** An earlier draft warned three days before a Slack
+  refresh token's 30-day end. That is not built. With PKCE on, "all refresh
+  tokens issued to your app will expire in 30 days"
+  ([Using PKCE](https://docs.slack.dev/authentication/using-pkce)), but
+  every refresh returns a new refresh token
+  ([token rotation](https://docs.slack.dev/authentication/using-token-rotation)),
+  so a grant in use never reaches 30 days. Counting from consent would warn
+  every active user each month for nothing. Counting from the last refresh
+  reaches only a grant left unused for about a month, and when such a grant
+  dies, its next call raises the card above. Dropped 2026-12-20, when
+  Phase 7 was built.
 
 #### 7.4 Per-person tokens moved
 
@@ -555,7 +569,7 @@ default-off and changes nothing for a user who never turns it on.
 | 4 | Remote mode (section 4.1, 4.2): the `/reachable` route on the sign-in listener, `gatewayHeadless` in the status answer, the warning and the open paste box. | On a gateway the browser cannot reach, the paste box is open before **Allow**. On a local gateway it is closed. The route answers 204 only while a sign-in is pending. |
 | 5 | Verified Connected (section 6): the post-grant `tools/list` and granted-scope check, "Checking…", `on_granted` on the card path, the open-chats line. | A grant whose `tools/list` fails, or that lacks a recommended scope, never shows Connected. An open KAS chat can call a Slack tool after Connect with no reload. |
 | 6 | Chat card (section 7.1, 7.2): `connection.connect` reads the Crew's grant, renders the shared waiting body, channel fallback line. | In a dashboard chat the agent's card connects Slack end to end, paste box included. On a channel the reply carries the gateway's line and no card. |
-| 7 | Gateway-raised card and expiry (section 7.3). Open questions 2 and 4 settled 2026-12-20. | A `needs_auth` refusal in a dashboard turn shows one card. A grant 3 days from its refresh lifetime shows the warning. |
+| 7 | Gateway-raised card and Reconnect (section 7.3). Open questions 2 and 4 settled 2026-12-20. Built; the expiry warning is dropped (section 7.3). | A `needs_auth` refusal of a `tools/call` in a dashboard turn shows one card, which reads Reconnect on a dead grant. |
 | 8 | Optional: https return for pre-registered cards (section 4.3). Open question 6 settled 2026-12-20: built after Phases 1 to 7. | With an https `dashboard.url` and the checkbox set, Slack returns to the gateway and the card connects with no paste. |
 
 Phase 1 needs nothing else. Phases 2 to 5 can go in any order after it.
@@ -684,7 +698,8 @@ For the repository owner.
 4. **Expiry warning (section 7.3).** Warn 3 days before Slack's 30-day end,
    on the card and with one bell notice? Recommendation: yes, 3 days.
    Settled 2026-12-20 by `buluoray`, the repository owner: yes, 3 days, as
-   recommended.
+   recommended. Not built: Slack's token rotation keeps a grant in use
+   alive, so the warning would reach no one who needs it (section 7.3).
 5. **Remote probe (section 4.1).** Is a fixed `/reachable` route on the
    sign-in listener acceptable? Recommendation: yes; it lives only while a
    sign-in is pending and returns nothing. Accepted in review, with one
