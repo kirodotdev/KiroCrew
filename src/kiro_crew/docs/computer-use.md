@@ -877,7 +877,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   after you said only its name, or after a reply of its that ended on a question
   has played to its end. Anything else is either taken or ignored by the decision
   model, and only if you turned on **Also send what Kiro Crew hears on the
-  desktop** for **Voice: speech meant for Kiro Crew**, on the Decisions card under
+  desktop so the decision model can tell whether it was meant for it** for **Voice: speech meant for Kiro Crew**, on the Decisions card under
   Settings > Developer > Feature Previews. If you say something else to it while the
   decision model is still judging earlier words, the earlier words are held for
   **Send** instead of going after what you said since. Without that switch, only the speech

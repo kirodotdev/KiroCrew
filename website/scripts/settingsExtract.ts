@@ -35,7 +35,7 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import { fileURLToPath } from 'url'
-import { SETTINGS_MANUAL } from '../src/components/commandPalette/settingsManual'
+import { KEPT_SETTING_IDS, SETTINGS_MANUAL } from '../src/components/commandPalette/settingsManual'
 import { settingsRoute } from '../src/components/commandPalette/settingsRoute'
 import { isLinkGuidableSetting } from '../src/guide/guideLinkRule'
 import type { ManualSettingEntry, SettingEntry, SettingPrimitiveType } from '../src/components/commandPalette/settingsTypes'
@@ -706,7 +706,8 @@ export function extractAll(roots: ExtractRoot[]): { entries: SettingEntry[]; ski
     const base = `${entry.tab}.${toKebab(entry.label)}`
     const count = (idCounts.get(base) ?? 0) + 1
     idCounts.set(base, count)
-    entry.id = count === 1 ? base : `${base}-${count}`
+    const derived = count === 1 ? base : `${base}-${count}`
+    entry.id = KEPT_SETTING_IDS.get(derived) ?? derived
     entry.occurrence = count
   }
 
