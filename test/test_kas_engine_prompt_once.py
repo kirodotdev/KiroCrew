@@ -20,6 +20,7 @@ cases read the spawn plan and the projection, which start none.
 
 from __future__ import annotations
 
+import functools
 import json
 import sys
 from pathlib import Path
@@ -34,6 +35,7 @@ from test_kas_mode_binding import (  # noqa: F401 - fixtures
 )
 from test_session_head import (  # noqa: F401 - fixtures
     AGENT_BLOCK,
+    DASHBOARD,
     KEY,
     RULES_BLOCK,
     TOOLS_BLOCK,
@@ -181,26 +183,31 @@ def _default_agent_on_the_managed_stub(crew_agent) -> None:  # noqa: F811
 
 
 @pytest.mark.parametrize(
-    ("version", "key", "headed"),
+    ("version", "key", "source", "headed"),
     [
-        (KAS_PIN_VERSION, KEY, True),
-        (KAS_PIN_AL2_VERSION, KEY, True),
-        ("0.66.58", KEY, True),
-        ("0.66.57", KEY, False),
-        (DROPPING_ENGINE, KEY, False),
-        ("not-a-version", KEY, False),
-        # The head's own gate holds on this route too: a key that is not a dashboard's.
-        (KAS_PIN_VERSION, "cli:headed", False),
+        (KAS_PIN_VERSION, KEY, DASHBOARD, True),
+        (KAS_PIN_AL2_VERSION, KEY, DASHBOARD, True),
+        ("0.66.58", KEY, DASHBOARD, True),
+        ("0.66.57", KEY, DASHBOARD, False),
+        (DROPPING_ENGINE, KEY, DASHBOARD, False),
+        ("not-a-version", KEY, DASHBOARD, False),
+        # The head's own gate holds on this route too: a key that is not a dashboard's,
+        (KAS_PIN_VERSION, "cli:headed", DASHBOARD, False),
+        # a dashboard chat started or loaded for a channel's turn,
+        (KAS_PIN_VERSION, KEY, "discord", False),
+        # and a start whose claim names no interface.
+        (KAS_PIN_VERSION, KEY, None, False),
     ],
 )
 @pytest.mark.asyncio
 async def test_a_default_chat_on_crews_own_engine_is_sent_its_head_from_the_floor_release(
-    crew_agent, fixed_readings, tmp_path, monkeypatch, version, key, headed  # noqa: F811
+    crew_agent, fixed_readings, tmp_path, monkeypatch, version, key, source, headed  # noqa: F811
 ):
     """An engine that applies a client prompt is sent the session head in the managed
-    stub's place, and the first message of a session that recorded that prompt
-    carries none of its blocks; an older or unreadable release is sent the stub, so
-    the blocks stay in the first message."""
+    stub's place when its session is claimed for a dashboard turn, and the first
+    message of a session that recorded that prompt carries none of its blocks; an
+    older or unreadable release, and a session claimed for any other turn or for
+    none, is sent the stub, so the blocks stay in the message."""
     _default_agent_on_the_managed_stub(crew_agent)
     _crews_own_engine(monkeypatch, tmp_path, version)
     harness = kas_harness.KasHarness()
@@ -209,7 +216,14 @@ async def test_a_default_chat_on_crews_own_engine_is_sent_its_head_from_the_floo
             agent="kirocrew", work_dir=str(tmp_path), model=None, environ={}, home=tmp_path
         )
     )
-    extras = await harness.session_extras("kirocrew", work_dir=str(tmp_path), session_key=key)
+    project = functools.partial(
+        harness.session_extras, "kirocrew", work_dir=str(tmp_path), session_key=key
+    )
+    if source is None:
+        extras = await project()
+    else:
+        with session_head.claimed_for(source):
+            extras = await project()
     (prompt,) = [a["prompt"] for a in extras.custom_agents if a["id"] == "kirocrew"]
     # What the runtime records off the definition it sent, where the engine applies it.
     recorded: dict[str, str] = {}

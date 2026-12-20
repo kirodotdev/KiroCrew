@@ -123,6 +123,26 @@ class TestResumePrefetchWiring:
         assert seen == [True]
 
     @pytest.mark.asyncio
+    async def test_the_prefetch_claims_for_a_dashboard_turn(self):
+        """The tab's next turn is typed in the dashboard, so the start it prefetches
+        may carry the session head (``session_head.claimed_for``)."""
+        from kiro_crew import session_head
+
+        slot = _ChatSlot("t1")
+        state = _mock_state(slot)
+        seen: list[str] = []
+
+        async def get_or_create(*_a, **_kw):
+            seen.append(session_head.claim_source())
+            return MagicMock(), True, False
+
+        state.sessions.get_or_create = AsyncMock(side_effect=get_or_create)
+        with patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)):
+            await chat_runner._eager_spawn(state, slot)
+        assert seen == ["dashboard"]
+        assert session_head.claim_source() == ""
+
+    @pytest.mark.asyncio
     async def test_default_path_does_not_opt_in(self):
         slot = _ChatSlot("t1")
         state = _mock_state(slot)
