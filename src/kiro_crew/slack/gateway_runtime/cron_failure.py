@@ -170,7 +170,7 @@ def _scrubbed(text: str, cap: int | None = None) -> str:
     is entangled with the fallback-story append) and is deliberately not a
     caller.
     """
-    out = redact(text or "")
+    out = redact(text or "", escaped_quotes=True)
     out, _ = redact_exfiltration_urls(out)
     out, _ = redact_credentials(out)
     out = out.strip()
