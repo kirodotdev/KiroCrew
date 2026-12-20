@@ -207,6 +207,7 @@ DECLARED_SITES = frozenset(
         ("history_threads.py", "read_threads"),
         ("hooks.py", "_screen_windows_links"),
         ("image_artifacts.py", "_local_file"),
+        ("kiro_cli_install.py", "create_marker"),
         ("kiro_prerequisite_identity_store.py", "_ensure_auth_staging_parent"),
         ("ledger_wake.py", "_write_rate"),
         ("mcp_gateway/backend_tmp.py", "_discard_owner_marker"),

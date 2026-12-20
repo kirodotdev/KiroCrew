@@ -336,6 +336,7 @@ from kiro_crew.dashboard.server_runtime.listener_claims import (  # noqa: F401
 from kiro_crew.dashboard.server_runtime.maintenance import (  # noqa: F401
     _kick_connections_warm_scavenge,
     _kick_display_verdicts,
+    _kick_kiro_cli_carry_over,
     _kick_knowledge_orphan_reclaim,
     _kick_local_decision_model,
     _kick_otel_crew_log_subscriber,
@@ -1567,6 +1568,7 @@ async def start_dashboard(
     # files the user has accumulated.
     _kick_owner_only_sweep(state)
     _kick_display_verdicts(state)
+    _kick_kiro_cli_carry_over(state)
     # Bind the crew-log push to this loop and register it with the session emitter,
     # once the listener is serving: installing it imports and builds the publisher,
     # which the crew log's default-on flag would otherwise put in front of the bind.

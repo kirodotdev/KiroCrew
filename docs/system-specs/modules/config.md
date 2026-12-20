@@ -2489,9 +2489,15 @@ reader:
   - `agent.kas_bundle` is ignored: every KAS spawn runs Kiro Crew's own engine
     ([acp-client](acp-client.md)). It reads `False` when omitted and the saved
     value otherwise, so `save()` writes back what the user saved and never
-    rewrites it; the loader logs once that a saved value is ignored. `save()`
-    strips both keys while undeclared (`strip_undeclared_resolved_defaults`), so
-    Kiro Crew never writes either one the user did not save.
+    rewrites it; the loader logs once that a saved value is ignored.
+  - `agent.kas_api_key_sign_in` reads `false` when omitted, but where it applies
+    (`auth.bridge.api_key_sign_in_setting`) an omitted key is on for an install
+    that used Kiro CLI ([kas-auth](kas-auth.md)), so a written `false` would change
+    what it means.
+
+  `save()` strips these three keys while undeclared
+  (`strip_undeclared_resolved_defaults`), so Kiro Crew never writes one the user
+  did not save.
   - `session.pool_size` reads `DEFAULT_POOL_SIZE` at call time, a patched seam.
   - An external registry entry that omits `branch` keeps the legacy `mainline`.
   - `dashboard.import_onboarded` and `dashboard.privacy_acked` fall back to

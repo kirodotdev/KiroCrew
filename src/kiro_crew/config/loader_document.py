@@ -154,9 +154,15 @@ def acp_backend_stored_runs_kas() -> bool:
 
 #: The ``agent`` keys ``save()`` must leave off disk while the operator has not
 #: declared them (see :func:`strip_undeclared_resolved_defaults`):
-#: ``sandbox_allow_unsandboxed_exec`` resolves from the host, and the ignored
-#: ``agent.kas_bundle`` is never written by Kiro Crew.
-_RESOLVED_DEFAULT_AGENT_KEYS = ("sandbox_allow_unsandboxed_exec", "kas_bundle")
+#: ``sandbox_allow_unsandboxed_exec`` resolves from the host, the ignored
+#: ``agent.kas_bundle`` is never written by Kiro Crew, and an unset
+#: ``kas_api_key_sign_in`` resolves from whether the install used Kiro CLI
+#: (``auth.bridge.api_key_sign_in_setting``), which a written ``false`` would end.
+_RESOLVED_DEFAULT_AGENT_KEYS = (
+    "sandbox_allow_unsandboxed_exec",
+    "kas_bundle",
+    "kas_api_key_sign_in",
+)
 
 
 def strip_undeclared_resolved_defaults(document: dict) -> None:

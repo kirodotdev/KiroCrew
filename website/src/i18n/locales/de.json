@@ -14764,7 +14764,7 @@
       },
       "kiroCrewCfgTab": {
         "agent_for_pool_processes_empty_uses_default_agent": "Als welcher Bot die wartenden Agenten starten. Leer nutzt den Standard-Bot.",
-        "applies_to_sessions_started_after_the_change": "Gilt für Sitzungen, die nach der Änderung gestartet werden. „auto“ sperrt den Agenten in die Sandbox, Werkzeuge für Anmeldedaten funktionieren aber weiter; „strict“ verbirgt zusätzlich Cloud-, SSH-, Kube- und Registry-Anmeldedaten, sodass diese Werkzeuge im Agenten nicht mehr funktionieren – nur dort, wo die eigene Sandbox von {{productName}} den Prozess einschließt, nicht unter Windows und nicht bei einem macOS-Prozess, der an die interne Sandbox von kiro-cli delegiert wird; „off“ überspringt die Sandbox von {{productName}} (unter macOS gilt die eigene Sandbox von kiro-cli weiterhin, wenn sie aktiviert ist).",
+        "applies_to_sessions_started_after_the_change": "Gilt für Sitzungen, die nach der Änderung gestartet werden. „auto“ sperrt den Agenten in die Sandbox, Werkzeuge für Anmeldedaten funktionieren aber weiter; „strict“ verbirgt zusätzlich Cloud-, SSH-, Kube- und Registry-Anmeldedaten, sodass diese Werkzeuge im Agenten nicht mehr funktionieren – nur dort, wo die eigene Sandbox von {{productName}} den Prozess einschließt, nicht unter Windows und nicht bei einem macOS-Prozess, der an die interne Sandbox von kiro-cli delegiert wird; „off“ überspringt die Sandbox von {{productName}}.",
         "approval_mode": "Genehmigungsmodus",
         "auto": "automatisch",
         "auto_size_max": "Maximale automatische Größe",

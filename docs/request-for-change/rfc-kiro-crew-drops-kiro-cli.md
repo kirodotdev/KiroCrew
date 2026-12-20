@@ -213,10 +213,9 @@ migration notice and the stored-value reader; no subprocess argv names
   to KAS, for `agent.acp_backend`, a Bot's `agents.<name>.acp_backend` and a
   workflow step's `backend=`. The config file is not rewritten. The dashboard
   shows a one-time notice. (Superseded: the one-click save of `kas` was removed in
-  the removal PR. On macOS the confinement carry is now the host rule of the
-  maintainer decision at
-  https://github.com/kirodotdev/KiroCrew/pull/55007#issuecomment-7862587050: an
-  `off` session on a Mac with kiro-cli installed runs at `auto`.)
+  the removal PR. `agent.sandbox` is not carried over from kiro-cli's sandbox
+  either: an `off` session stays `off` on a Mac with kiro-cli installed
+  (`2026-12-19-a-macos-sandbox-off-stays-off-on-kas.md` in `docs/decisions/`).)
 - **kiro-cli sign-in.** It is not copied, as today. A user who only signed in
   to kiro-cli signs in to Kiro Crew once; the sign-in prompt says so.
 - **kiro-cli state.** Kiro Crew stops reading and writing kiro-cli's files
@@ -248,14 +247,32 @@ already name the reason and offer no retry.
 
 A saved config, Bot or workflow that names `"kiro"` keeps starting sessions
 (Migration). What changes for the user: the session runs Kiro Crew's engine
-instead of kiro-cli, a kiro-cli-only sign-in must be redone once, kiro-cli
-`--agent` specs and MCP settings kept only in kiro-cli's own files stop applying,
-and the hosts under Known cost lose Kiro.
+instead of kiro-cli, a Kiro sign-in kept only by kiro-cli must be redone once,
+kiro-cli `--agent` specs and MCP settings kept only in kiro-cli's own files stop
+applying, and the hosts under Known cost lose Kiro.
+
+Two carry-overs keep an install that used Kiro CLI signed in. A `KIRO_API_KEY`
+the gateway starts with signs Kiro Crew's engine in while
+`agent.kas_api_key_sign_in` is not set in `config.json`; a saved value wins
+(`2026-12-19-a-kiro-api-key-signs-in-an-install-that-used-kiro-cli.md` in `docs/decisions/`).
+The remote MCP sign-ins kiro-cli's v2 engine kept are copied once into Kiro
+Crew's MCP sign-in vault, for each configured server it holds no sign-in for: a
+server of the main agent spec, of the global mcp.json files or of an agent spec, not
+one only a workspace's mcp.json names
+(`2026-12-19-kiro-crew-copies-the-mcp-sign-ins-the-kiro-cli-harness-kept.md` in `docs/decisions/`).
+Whether the install used Kiro CLI is the saved `"kiro"` harness choice or Bot
+pin, remembered at the first gateway start in `<data_home>/kas/used-kiro-cli`
+(`src/kiro_crew/kiro_cli_install.py`).
 
 ## Security considerations
 
 One sign-in store instead of two: credentials live only in Kiro Crew's sign-in
-(`kas-auth.md`), and nothing reads kiro-cli's store. The sandbox's `is_kiro_cli`
+(`kas-auth.md`), and nothing reads kiro-cli's store. The one read of kiro-cli's
+files is the once-per-install copy of its MCP sign-ins
+(`src/kiro_crew/mcp_grant_import.py`): the token and registration pair is read
+without following a link, each read is an SEL audit-only read event, the source
+is never changed, no value is logged, and kiro-cli 3.x's `~/.kiro/secrets.json`
+is not read. The sandbox's `is_kiro_cli`
 argv classification in `src/kiro_crew/dashboard/handlers/agents.py` and the
 kiro-cli handling in the `sandbox*.py` modules (for example `sandbox_argv.py`
 and `sandbox_leaves.py`) are removed with the call sites they guard,
