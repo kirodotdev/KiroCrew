@@ -124,6 +124,7 @@ class _ChatTurn:
     _card_origin: "bool"
     _prompt_on_channel: "bool"
     _mirror_reply_only: "bool"
+    _goal_checkin: "bool"
     _slack_voice: "tuple[str, str, bool] | None"
     _turn_actor: "str"
     _sound_automation: "bool | None"
@@ -514,6 +515,7 @@ class _ChatTurn:
         _card_origin: "bool",
         _prompt_on_channel: "bool" = False,
         _mirror_reply_only: "bool" = False,
+        _goal_checkin: "bool" = False,
         _slack_voice: "tuple[str, str, bool] | None" = None,
         _turn_actor: "str",
         _sound_automation: "bool | None",
@@ -566,6 +568,7 @@ class _ChatTurn:
         self._card_origin = _card_origin
         self._prompt_on_channel = _prompt_on_channel
         self._mirror_reply_only = _mirror_reply_only
+        self._goal_checkin = _goal_checkin
         self._slack_voice = _slack_voice
         self._turn_actor = _turn_actor
         self._sound_automation = _sound_automation

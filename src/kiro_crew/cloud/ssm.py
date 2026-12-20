@@ -564,43 +564,55 @@ def _is_aws_pkg_link(path: str) -> bool:
     return path == _AWS_PKG_PLUGIN_LINK and _inside_aws_pkg_tree(path)
 
 
-def _plugin_ownership_remedy(candidate: str, reason: str) -> str:
-    """``sudo chown -R root:<group> <prefix>`` when a third account owns AWS's install tree.
+def _aws_tree_other_owned(candidate: str, reason: str) -> bool:
+    """True when a third account owns part of AWS's install tree that *candidate* resolves into.
 
-    Offered only when *reason* is the provenance check's third-account ownership
-    refusal (code ``other_owner`` in :data:`_REFUSAL_CODES`, the only refusal a
-    root-owned tree clears: a root gateway, the strict policy and a world-writable
-    component are refused for reasons ``chown`` does not touch), the candidate
-    resolves inside :data:`_AWS_PKG_PLUGIN_PREFIX`, and some
-    directory or file on the way from that prefix to the binary is owned by an
-    account that is neither root nor the gateway user: exactly the state a stock
-    AWS ``.pkg`` install leaves, and one that making the tree root-owned clears.
-    Anything else returns "" and the caller shows only the reason, rather than a
-    command that would not fix it.
+    That is: *reason* is the provenance check's third-account ownership refusal
+    (code ``other_owner`` in :data:`_REFUSAL_CODES`, the only refusal a root-owned
+    tree clears: a root gateway, the strict policy and a world-writable component
+    are refused for reasons ``chown`` does not touch), the candidate resolves
+    inside :data:`_AWS_PKG_PLUGIN_PREFIX`, and some directory or file on the way
+    from that prefix to the binary is owned by an account that is neither root
+    nor the gateway user: exactly the state a stock AWS ``.pkg`` install leaves.
     """
     if _classify_refusal(reason)[0] != "other_owner":
-        return ""
+        return False
     geteuid = getattr(os, "geteuid", None)
     if geteuid is None:
-        return ""
+        return False
     try:
         prefix = Path(os.path.realpath(_AWS_PKG_PLUGIN_PREFIX))
         real = Path(os.path.realpath(candidate))
     except OSError:
-        return ""
+        return False
     if prefix not in real.parents:
-        return ""
+        return False
     allowed = {0, geteuid()}
     chain = [prefix, *[p for p in reversed(real.parents) if prefix in p.parents], real]
-    for component in chain:
-        try:
-            owner = component.stat().st_uid
-        except OSError:
+    try:
+        return any(component.stat().st_uid not in allowed for component in chain)
+    except OSError:
+        return False
+
+
+def _plugin_ownership_remedy(candidate: str, reason: str) -> str:
+    """``sudo chown -R root:<group> <prefix>`` when that alone clears the refusal.
+
+    Offered for :func:`_aws_tree_other_owned` only when every file and folder the
+    check refuses on the way (:func:`_refused_components`) is the prefix or inside
+    it, refused for its owner: a folder outside it, such as the ``/usr/local/bin``
+    that holds the link, stays refused after the command. Anything else returns ""
+    and the caller shows the step instead, rather than a command that would not fix it.
+    """
+    if not _aws_tree_other_owned(candidate, reason):
+        return ""
+    prefix = Path(os.path.realpath(_AWS_PKG_PLUGIN_PREFIX))
+    for path, why in _refused_components(candidate, reason):
+        inside = Path(path) == prefix or prefix in Path(path).parents
+        if not inside or _classify_refusal(why)[0] != "other_owner":
             return ""
-        if owner not in allowed:
-            group = "wheel" if platform.system() == "Darwin" else "root"
-            return f"sudo chown -R root:{group} {_AWS_PKG_PLUGIN_PREFIX}"
-    return ""
+    group = "wheel" if platform.system() == "Darwin" else "root"
+    return f"sudo chown -R root:{group} {_AWS_PKG_PLUGIN_PREFIX}"
 
 
 _CLI_CONNECT_RETRY = "rerun `kirocrew cloud connect`"
@@ -700,7 +712,8 @@ def reinstall_cannot_clear_refusal() -> bool:
     version does nothing); and any refusal of :data:`_AWS_PKG_PLUGIN_LINK`, which
     the install puts back in the same folder. A refused copy elsewhere (a
     second account's Homebrew, or its link into AWS's tree) can still be
-    shadowed by a fresh AWS install, so the install offer stays for it.
+    shadowed by a fresh AWS install, so the install offer stays for it, except
+    a link into a tree a third account owns (:func:`_aws_tree_other_owned`).
     """
     refusal = session_manager_plugin_refusal()
     return refusal is not None and _install_cannot_clear(refusal)
@@ -709,6 +722,9 @@ def reinstall_cannot_clear_refusal() -> bool:
 def _install_cannot_clear(refusal: PluginRefusal) -> bool:
     """The rule of :func:`reinstall_cannot_clear_refusal`, for *refusal*."""
     if refusal.remedy_command or _is_aws_pkg_link(refusal.path):
+        return True
+    # Also when the ownership command is held back for a refused folder outside the tree.
+    if _aws_tree_other_owned(refusal.path, refusal.reason):
         return True
     return refusal.code == "world_writable" and _inside_aws_pkg_tree(refusal.path)
 

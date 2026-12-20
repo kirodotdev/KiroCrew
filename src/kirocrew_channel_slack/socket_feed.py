@@ -292,10 +292,11 @@ class SocketFeed:
         #: (channel, thread) -> the title this server last set; Slack echoes our
         #: own rename as agent_session_title_changed, which is not a person's act.
         self.own_titles: dict[tuple[str, str], str] = {}
-        #: Each row this process took off the socket itself, by ``update_id``, with
-        #: its message as it was taken. Kept here only: a row read from the journal,
-        #: or read back from Slack's history, is not one, so a message replayed after
-        #: a restart is never the owner's; nor is a row whose message changed since.
+        #: Each row this process read from Slack itself (:meth:`take`: off the socket,
+        #: an envelope Slack sent again, or Slack's history on a backfill), by
+        #: ``update_id``, with its message as it was taken. Kept here only: a row
+        #: loaded from the journal is not one, so no file can supply it; nor is a row
+        #: whose message changed since.
         self._live: dict[int, str] = {}
         #: Quiet while the journal loads: its old roots are dropped from the thread
         #: set as a matter of course, not lost by this run.
@@ -351,8 +352,11 @@ class SocketFeed:
     def take(self, key: str, message: dict[str, Any], via: str = "socket") -> bool:
         """Journal one message unless its key was seen. True when it was new.
 
-        *via* (socket, retry or backfill) is kept in the journal row, for audits; a
-        row taken with ``socket`` is also live for as long as this process runs.
+        *via* (socket, retry or backfill) is kept in the journal row, for audits.
+        Every row taken is live for as long as this process runs: each caller hands
+        over what it read from Slack itself, over the socket or the Web API, and the
+        key check above keeps a message whose row the journal holds from being
+        taken again.
         """
         with self._lock:
             if key in self._keys:
@@ -365,8 +369,7 @@ class SocketFeed:
                     os.fsync(fh.fileno())
             self.seq += 1
             self._remember(row)
-            if via == "socket":
-                self._live[self.seq] = json.dumps(message, sort_keys=True)  # by update_id
+            self._live[self.seq] = json.dumps(message, sort_keys=True)  # by update_id
             return True
 
     def _on_request(self, client: BaseSocketModeClient, req: SocketModeRequest) -> None:
@@ -388,8 +391,9 @@ class SocketFeed:
                 rows.append(got)
         elif req.type == "interactive":
             rows = interactive_updates(req.payload)
-        # Slack sending an envelope again is not live: were the row of its first
-        # delivery lost, the same message would otherwise count twice.
+        # An envelope Slack sent again is taken like a first delivery: when the ack
+        # of the first never reached Slack, this is the only copy. One whose first
+        # delivery was journaled has a known key and is not taken.
         via = "retry" if req.retry_attempt else "socket"
         for row in rows:
             # Cached names only: the ack below must not wait on a lookup.

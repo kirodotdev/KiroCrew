@@ -239,9 +239,9 @@ def test_a_live_mark_planted_in_the_state_file_is_never_served(tmp_path: Path) -
     assert box._live == []
 
 
-def test_only_a_row_taken_off_the_socket_is_live(tmp_path: Path) -> None:
+def test_a_row_is_live_only_in_the_run_that_read_it_from_slack(tmp_path: Path) -> None:
     journal = tmp_path / "j.jsonl"
-    planted = {**_update(1), "key": "k1", "via": "socket", "live": True}
+    planted = {**_update(1), "key": "k1", "via": "backfill", "live": True}
     journal.write_text(json.dumps(planted) + "\n")
     feed = _feed(tmp_path)
     client = SimpleNamespace(send_socket_mode_response=lambda r: None)
@@ -255,20 +255,106 @@ def test_only_a_row_taken_off_the_socket_is_live(tmp_path: Path) -> None:
     feed._on_request(client, envelope("5.0", 0))  # type: ignore[arg-type]
     assert feed.take("k3", _update(3)["message"], via="backfill")
     feed._on_request(client, envelope("6.0", 1))  # type: ignore[arg-type]
+    # Read again, by any road, a message the journal holds is not taken: the row an
+    # earlier run wrote gains no mark, and a first delivery is not counted twice.
+    assert not feed.take("k1", _update(1)["message"], via="backfill")
+    feed._on_request(client, envelope("5.0", 1))  # type: ignore[arg-type]
     rows = anyio.run(feed.fetch, 1)
-    # Read from the journal, taken off the socket, read back from Slack's history,
-    # and an envelope Slack sent again.
+    # Read from the journal, then three this run read from Slack: off the socket,
+    # from Slack's history, and an envelope Slack sent again.
     assert [(r["update_id"], r["live"]) for r in rows] == [
         (1, False),
         (2, True),
-        (3, False),
-        (4, False),
+        (3, True),
+        (4, True),
     ]
-    # A row whose message changed after it was taken is not what the socket brought.
-    feed._rows[1]["message"]["text"] = "rewritten"
-    assert [r["live"] for r in anyio.run(feed.fetch, 1)] == [False] * 4
+    assert [json.loads(line)["via"] for line in journal.read_text().splitlines()] == [
+        "backfill",
+        "socket",
+        "backfill",
+        "retry",
+    ]
+    # A row whose message changed after it was taken is not what Slack sent.
+    feed._rows[2]["message"]["text"] = "rewritten"
+    assert [r["live"] for r in anyio.run(feed.fetch, 1)] == [False, True, False, True]
     # A restart reads all four from the journal.
     assert [r["live"] for r in anyio.run(_feed(tmp_path).fetch, 1)] == [False] * 4
+
+
+def test_a_listed_senders_backfilled_message_is_live_and_a_journal_row_is_not(
+    tmp_path: Path,
+) -> None:
+    """What the server reads from Slack's history in this run is the sender's own
+    message as a socket message is; a row an earlier run journaled is a file's word."""
+    from kiro_crew.channel_host import shim
+    from kiro_crew.channel_host.deliver import listed_message
+
+    def said(ts: str, **more: Any) -> dict[str, Any]:
+        return {"type": "message", "user": "alice", "ts": ts, "text": f"said at {ts}", **more}
+
+    key, old = message_update({**said("100.0"), "channel": "D1"}, "UBOT")  # type: ignore[misc]
+    earlier_run = {"update_id": 1, "key": key, "via": "socket", "live": True, "message": old}
+    (tmp_path / "j.jsonl").write_text(json.dumps(earlier_run) + "\n")
+    feed = _feed(tmp_path)
+    # A gap an earlier backfill left starts this read before the journaled message,
+    # so Slack returns it again: its key is known and it is not taken.
+    feed.gaps[("D1", "")] = "50.0"
+    # Sent while no socket was open: the sender's message, a reply in its thread, a
+    # post an app made under the sender's id, and one from a sender heard through "*".
+    history = [
+        said("100.0"),
+        said("200.0", thread_ts="200.0", reply_count=1),
+        said("400.0", app_id="A1"),
+        {**said("500.0"), "user": "mallory"},
+    ]
+    feed.web = SimpleNamespace(  # type: ignore[assignment]
+        conversations_history=lambda **kw: {"messages": history},
+        conversations_replies=lambda **kw: (
+            {"messages": [said("300.0", thread_ts="200.0")]} if kw["ts"] == "200.0" else {}
+        ),
+    )
+    feed.backfill(hello_at=1000.0)
+    rows = anyio.run(feed.fetch, 1)
+    assert [(r["message"]["message_id"], r["live"]) for r in rows] == [
+        ("100.0", False),
+        ("200.0", True),
+        ("400.0", True),
+        ("500.0", True),
+        ("300.0", True),
+    ]
+
+    pages = [rows]
+
+    async def fetch(offset: int) -> list[dict[str, Any]]:
+        if pages:
+            return pages.pop(0)
+        raise RuntimeError("end of the test feed")
+
+    box = Inbox("slack", "main", fetch, {"momo": ["alice", "*"]}, tmp_path / "inbox.json")
+    with pytest.raises(RuntimeError, match="end of the test feed"):
+        anyio.run(box.run)
+    handed_on: list[tuple[str, bool]] = []
+
+    async def deliver(e: dict[str, Any]) -> bool:
+        handed_on.append((e["data"]["message_id"], listed_message(e, {"alice"}.__contains__)))
+        return True
+
+    async def poll_and_take() -> None:
+        host = shim.EventsShim(
+            "slack", "momo", lambda: "", "k", shim.CursorStore(tmp_path / "c.json"), deliver
+        )
+        page = json.loads(json.dumps(await box.poll("momo", 0, 0)))
+        assert await host._take({**page, "vouched": lambda: True})
+
+    anyio.run(poll_and_take)
+    # The host's own rule is unchanged: a person's plain message from a listed id.
+    assert handed_on == [
+        ("100.0", False),
+        ("200.0", True),
+        ("400.0", False),
+        ("500.0", False),
+        ("300.0", True),
+    ]
 
 
 def test_ack_keeps_events_another_bot_still_needs(tmp_path: Path) -> None:

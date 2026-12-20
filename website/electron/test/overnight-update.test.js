@@ -36,8 +36,9 @@ function rig({
     pendingVersion: () => pending,
     check: (options) => calls.push(options && options.installedOnly ? "local-check" : "check"),
     install: async () => calls.push("install"),
-    relaunch: () => calls.push("relaunch"),
+    relaunch: (options) => { calls.push("relaunch"); relaunchOptions.push(options); },
   };
+  const relaunchOptions = [];
   const gateway = {
     isOwn: async () => own,
     readSetting: async () => { calls.push("read-setting"); return setting; },
@@ -54,10 +55,16 @@ function rig({
     readSystemZone: () => ZONE,
     log: { info: (m) => logs.push(m), error: (m) => logs.push(m) },
   });
-  return { cycle, calls, store, logs, restarts: () => calls.filter((c) => c === "relaunch").length };
+  return { cycle, calls, store, logs, relaunchOptions, restarts: () => calls.filter((c) => c === "relaunch").length };
 }
 
 beforeEach(() => relaunchIntent.resetForTests());
+
+test("the overnight restart tells the lane it is unattended, so no install window opens", async () => {
+  const r = rig();
+  await r.cycle.step();
+  assert.deepStrictEqual(r.relaunchOptions, [{ unattended: true }]);
+});
 
 test("inside the window it arms and restarts once, as a relaunch (userStop=false)", async () => {
   const r = rig();

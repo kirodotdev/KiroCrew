@@ -17202,7 +17202,14 @@
         "armed_why_host": "Solo chi si trova sull'host del gateway può approvare questo aggiornamento. Dopo l'approvazione, l'avanzamento compare qui.",
         "overnight_update": "Aggiorna di notte",
         "overnight_update_description": "Quando un aggiornamento è pronto, {{productName}} si riavvia con esso poco dopo mezzanotte nel tuo fuso orario. Le chat in corso riprendono da dove si erano fermate e ogni chat mantiene le sue impostazioni. Se disattivato, gli aggiornamenti aspettano che riavvii tu.",
-        "overnight_update_did_not_come_in": "La versione {{version}} non si è installata durante la notte. Viene ritentata la notte successiva, oppure si installa la prossima volta che chiudi {{productName}}."
+        "overnight_update_did_not_come_in": "La versione {{version}} non si è installata durante la notte. Viene ritentata la notte successiva, oppure si installa la prossima volta che chiudi {{productName}}.",
+        "install_stage_checking": "Verifica che {{version}} sia ancora la versione più recente.",
+        "install_stage_stopping": "Arresto del gateway.",
+        "install_stage_preparing": "Preparazione dell'aggiornamento.",
+        "install_stage_closing": "Chiusura per l'installazione.",
+        "install_reopens": "{{productName}} si chiude, installa l'aggiornamento e si riapre da solo.",
+        "install_retry_failed": "L'aggiornamento {{version}} non si è installato.",
+        "install_again": "Installa di nuovo"
       },
       "botChannelPanel": {
         "allowed_user_ids": "ID utente consentiti",
@@ -18913,6 +18920,7 @@
         "gov_scope_social_share": "Condividi come immagine",
         "gov_scope_telemetry": "Telemetria anonima",
         "gov_scope_theme_install": "Installazione dei temi",
+        "gov_scope_bot_self_apply": "I Bot applicano le proprie modifiche agli obiettivi",
         "gov_scope_theme_persona": "Persona del tema",
         "gov_scope_tools": "Strumenti",
         "governance_policy": "Policy di governance",

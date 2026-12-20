@@ -17202,7 +17202,14 @@
         "armed_why_host": "Solo alguien en el host del gateway puede aprobar esta actualización. Una vez aprobada, el progreso aparece aquí.",
         "overnight_update": "Actualizar por la noche",
         "overnight_update_description": "Cuando hay una actualización lista, {{productName}} se reinicia con ella poco después de la medianoche en tu zona horaria. Los chats que estaban en curso continúan donde se quedaron y cada chat conserva su configuración. Si está desactivado, las actualizaciones esperan a que reinicies tú.",
-        "overnight_update_did_not_come_in": "La versión {{version}} no se instaló durante la noche. Se vuelve a intentar la noche siguiente, o se instala la próxima vez que cierres {{productName}}."
+        "overnight_update_did_not_come_in": "La versión {{version}} no se instaló durante la noche. Se vuelve a intentar la noche siguiente, o se instala la próxima vez que cierres {{productName}}.",
+        "install_stage_checking": "Comprobando que {{version}} sigue siendo la versión más reciente.",
+        "install_stage_stopping": "Deteniendo la pasarela.",
+        "install_stage_preparing": "Preparando la actualización.",
+        "install_stage_closing": "Cerrando para instalar.",
+        "install_reopens": "{{productName}} se cierra, instala la actualización y se vuelve a abrir solo.",
+        "install_retry_failed": "La actualización {{version}} no se instaló.",
+        "install_again": "Volver a instalar"
       },
       "botChannelPanel": {
         "allowed_user_ids": "IDs de usuario permitidos",
@@ -18913,6 +18920,7 @@
         "gov_scope_social_share": "Compartir como imagen",
         "gov_scope_telemetry": "Telemetría anónima",
         "gov_scope_theme_install": "Instalación de temas",
+        "gov_scope_bot_self_apply": "Los Bots aplican sus propios cambios de objetivos",
         "gov_scope_theme_persona": "Personalidad del tema",
         "gov_scope_tools": "Herramientas",
         "governance_policy": "Política de gobernanza",
