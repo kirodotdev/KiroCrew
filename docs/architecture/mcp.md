@@ -185,7 +185,11 @@ Onto that base:
    turns tools off declares nothing) has its `command`, `args`, `env`, `url` and
    `headers` projected the same way: deleting the last argument or variable in the
    MCP tab's editor, or switching to another program, to a URL or back to a
-   command, reaches the agent too. A name
+   command, reaches the agent too. Its `disabledTools` is projected the same way
+   unless a scope global's entry for the name holds a `disabledTools` of its own:
+   beside the `{}` stub a tool toggle leaves, a tool switched back on in the MCP
+   tab is on for the agent again, while beside a stub that holds a list the spec
+   keeps the list it had. A name
    with a `/` whose launch was edited is mounted afresh instead (*A raw store
    key adopts its own rendering* below).
    Edition-supplied names are skipped, and so is every name in a pass where a

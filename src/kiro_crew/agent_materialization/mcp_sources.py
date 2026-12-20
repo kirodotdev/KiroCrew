@@ -910,32 +910,32 @@ def merge_mcp_sources(config: dict) -> McpSources:
                 # The store's args/env decide the moved PATH's fallback (see overlay_store).
                 mcp_pin.overlay_store(mcps[name], _replaced, name, spec)
             if name in mcps and isinstance(mcps[name], dict):
-                # An edition-supplied name keeps the edition's invocation, as it
-                # does against a scope global (_merge_source_owned): a store copy
-                # of the user's own entry (often `"args": []`) would otherwise
-                # drop the args that pick its tool surface, e.g. the tool tags
-                # some of its tools need, while the dashboard's probe, which runs
-                # the edition's args, still lists them.
+                # An edition-supplied name keeps the edition's invocation, as it does against a
+                # scope global (_merge_source_owned): a store copy of the user's own entry (often
+                # `"args": []`) would otherwise drop the args that pick its tool surface, e.g. the
+                # tool tags some of its tools need, while the dashboard's probe, which runs the
+                # edition's args, still lists them.
                 own = (
                     {k: v for k, v in spec.items() if k not in _EDITION_INVOCATION_KEYS}
                     if name in edition_names
                     else spec
                 )
                 # A key the store dropped leaves what no source claimed: a modifier (_stale), and,
-                # once every scope was read, a launch key of a server only the store declares.
+                # once every scope was read, the launch and tool list of a store-only server.
                 if name in _stale:
                     _project_modifier_keys(mcps[name], spec)
                 if answered and _declares_server(spec) and name in _unclaimed - edition_names:
-                    for key in {"command", *_COMMAND_UNIT_KEYS, "url", "headers"}.difference(spec):
+                    stubs = (shared_mcp.get(name), extra_shared_mcp.get(name))  # their list stays
+                    lists = {"disabledTools"}.difference(*(e for e in stubs if isinstance(e, dict)))
+                    for key in {*lists, "command", *_COMMAND_UNIT_KEYS, "url", "headers"} - {*spec}:
                         mcps[name].pop(key, None)
                 if name not in edition_names:  # no global url beside a store command, or back
                     adopt_copied_launch(mcps[name], spec)
                 mcps[name].update(own)  # a private copy (globals were copied in above)
-                # An edition-supplied name keeps the env keys the edition ships:
-                # the store's own env keys win, but a same-named store entry
-                # must not drop the keys the server needs to run as shipped.
-                # Merged over the SHIPPED env, not the previous spec's, so a key
-                # the store's env leaves out drops out of the spec.
+                # An edition-supplied name keeps the env keys the edition ships: the store's own
+                # env keys win, but a same-named store entry must not drop the keys the server
+                # needs to run as shipped. Merged over the SHIPPED env, not the previous spec's,
+                # so a key the store's env leaves out drops out of the spec.
                 store_env = spec.get("env")
                 if name in edition_names and isinstance(store_env, dict):
                     shipped_env = edition_servers[name].get("env")
