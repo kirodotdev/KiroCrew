@@ -15915,6 +15915,7 @@
         "held_setting_approval": "режим подтверждения",
         "held_setting_apps": "доверенные приложения",
         "held_setting_browser_origins": "локальные адреса предпросмотра в браузере",
+        "held_setting_confirm_tools": "инструменты, которые всегда сначала спрашивают",
         "held_setting_sandbox": "песочница",
         "held_setting_skip_permissions": "пропуск всех подтверждений",
         "held_setting_slack": "подтверждение в кодовых каналах Slack",

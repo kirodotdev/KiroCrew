@@ -735,7 +735,10 @@ def test_a_skipped_mcp_server_list_is_flagged_for_the_page(tmp_path):
 
 def test_webex_and_every_chat_channel_are_set_again_on_the_channels_tab():
     for key in holdback.HELD_KEYS:
-        if key.split(".", 1)[0] in holdback._CHANNEL_CREDENTIALS:
+        if key == "telegram.accounts":
+            # Deprecated: no control on that tab; it is removed in config.json only.
+            assert holdback.where_to_set(key) == holdback.CONFIG_FILE
+        elif key.split(".", 1)[0] in holdback._CHANNEL_CREDENTIALS:
             assert holdback.where_to_set(key) == holdback.CHANNELS, key
 
 

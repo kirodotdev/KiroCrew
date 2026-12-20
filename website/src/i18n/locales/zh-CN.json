@@ -14763,6 +14763,7 @@
         "held_setting_approval": "审批模式",
         "held_setting_apps": "受信任的应用",
         "held_setting_browser_origins": "浏览器本地预览地址",
+        "held_setting_confirm_tools": "总是先询问的工具",
         "held_setting_sandbox": "沙箱",
         "held_setting_skip_permissions": "跳过所有审批",
         "held_setting_slack": "Slack 代码频道审批",

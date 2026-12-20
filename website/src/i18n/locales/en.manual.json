@@ -8607,6 +8607,7 @@
         "held_setting_approval": "approval mode",
         "held_setting_apps": "trusted apps",
         "held_setting_browser_origins": "browser local preview addresses",
+        "held_setting_confirm_tools": "tools that always ask first",
         "held_setting_sandbox": "sandbox",
         "held_setting_skip_permissions": "skipping every approval",
         "held_setting_slack": "Slack code channel approval",

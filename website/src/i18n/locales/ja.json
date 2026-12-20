@@ -14763,6 +14763,7 @@
         "held_setting_approval": "承認モード",
         "held_setting_apps": "信頼済みアプリ",
         "held_setting_browser_origins": "ブラウザーのローカルプレビューアドレス",
+        "held_setting_confirm_tools": "常に先に確認するツール",
         "held_setting_sandbox": "サンドボックス",
         "held_setting_skip_permissions": "すべての承認の省略",
         "held_setting_slack": "Slack コードチャネルの承認",

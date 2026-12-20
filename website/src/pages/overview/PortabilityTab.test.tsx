@@ -525,14 +525,14 @@ describe('PortabilityTab restoring browser settings', () => {
       items: ['full replace'],
       security_settings_kept: [
         'agent.sandbox', 'agent.dangerously_skip_permissions', 'hooks.auto_approve_tools',
-        'hooks.auto_approve_tool_identity_launches', 'webex.enabled', 'webex.bot_token',
+        'hooks.auto_approve_tool_identity_launches', 'hooks.confirm_tools', 'webex.enabled', 'webex.bot_token',
       ],
       security_settings_kept_files: ['config.local.json', 'elsewhere.json'],
     })
     const [line] = await screen.findAllByTestId('portability-import-warning')
     expect(line.textContent).toBe(
       'This install kept its own security settings, so a backup cannot loosen them: '
-      + 'sandbox, skipping every approval, auto-approved tools, and Webex. '
+      + 'sandbox, skipping every approval, auto-approved tools, tools that always ask first, and Webex. '
       + "To use the archive's values, set them again in Settings, in Settings → Messaging Channels for chat channels, "
       + 'or in config.local.json.',
     )

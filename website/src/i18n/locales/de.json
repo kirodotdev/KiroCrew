@@ -15147,6 +15147,7 @@
         "held_setting_approval": "Freigabemodus",
         "held_setting_apps": "vertrauenswürdige Apps",
         "held_setting_browser_origins": "lokale Vorschauadressen im Browser",
+        "held_setting_confirm_tools": "Tools, die immer zuerst fragen",
         "held_setting_sandbox": "Sandbox",
         "held_setting_skip_permissions": "alle Freigaben überspringen",
         "held_setting_slack": "Freigabe in Slack-Code-Kanälen",

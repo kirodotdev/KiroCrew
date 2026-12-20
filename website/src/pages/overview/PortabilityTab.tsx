@@ -272,6 +272,7 @@ const HELD_SETTING_LABELS: [string, () => string][] = [
   ['agent.approval_mode', () => i18nT('pages.overview.portabilityTab.held_setting_approval')],
   ['dashboard.default_approval_mode', () => i18nT('pages.overview.portabilityTab.held_setting_approval')],
   ['agent.apps_', () => i18nT('pages.overview.portabilityTab.held_setting_apps')],
+  ['hooks.confirm_tools', () => i18nT('pages.overview.portabilityTab.held_setting_confirm_tools')],
   ['hooks.auto_approve_subagent_', () => i18nT('pages.overview.portabilityTab.held_setting_subagents')],
   ['hooks.auto_approve_', () => i18nT('pages.overview.portabilityTab.held_setting_tools')],
   ['dashboard.browser_local_origins', () => i18nT('pages.overview.portabilityTab.held_setting_browser_origins')],

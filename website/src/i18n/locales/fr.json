@@ -15531,6 +15531,7 @@
         "held_setting_approval": "mode d'approbation",
         "held_setting_apps": "applications de confiance",
         "held_setting_browser_origins": "adresses locales d'aperçu du navigateur",
+        "held_setting_confirm_tools": "outils qui demandent toujours avant",
         "held_setting_sandbox": "bac à sable",
         "held_setting_skip_permissions": "ignorer toutes les approbations",
         "held_setting_slack": "approbation des canaux de code Slack",

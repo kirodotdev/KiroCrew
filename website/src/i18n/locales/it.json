@@ -15531,6 +15531,7 @@
         "held_setting_approval": "modalità di approvazione",
         "held_setting_apps": "app attendibili",
         "held_setting_browser_origins": "indirizzi locali di anteprima del browser",
+        "held_setting_confirm_tools": "strumenti che chiedono sempre prima",
         "held_setting_sandbox": "sandbox",
         "held_setting_skip_permissions": "saltare ogni approvazione",
         "held_setting_slack": "approvazione nei canali di codice Slack",

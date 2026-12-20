@@ -14763,6 +14763,7 @@
         "held_setting_approval": "승인 모드",
         "held_setting_apps": "신뢰하는 앱",
         "held_setting_browser_origins": "브라우저 로컬 미리보기 주소",
+        "held_setting_confirm_tools": "항상 먼저 묻는 도구",
         "held_setting_sandbox": "샌드박스",
         "held_setting_skip_permissions": "모든 승인 건너뛰기",
         "held_setting_slack": "Slack 코드 채널 승인",

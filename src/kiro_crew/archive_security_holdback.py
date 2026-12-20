@@ -160,6 +160,9 @@ def where_to_set(key: str) -> str:
     """Where the owner sets *key* again: Settings, its Messaging Channels tab, or config.json."""
     if key in _SET_IN_SETTINGS:
         return SETTINGS
+    if key == "telegram.accounts":
+        # Deprecated: the Messaging Channels tab has no control for it.
+        return CONFIG_FILE
     if key.split(".", 1)[0] in (*_CHANNEL_CREDENTIALS, "slack"):
         return CHANNELS
     return CONFIG_FILE

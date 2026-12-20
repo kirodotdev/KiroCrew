@@ -16946,6 +16946,7 @@
         "held_setting_approval": "onay modu",
         "held_setting_apps": "güvenilen uygulamalar",
         "held_setting_browser_origins": "tarayıcı yerel önizleme adresleri",
+        "held_setting_confirm_tools": "her zaman önce soran araçlar",
         "held_setting_sandbox": "korumalı alan",
         "held_setting_skip_permissions": "tüm onayları atlama",
         "held_setting_slack": "Slack kod kanalı onayı",
