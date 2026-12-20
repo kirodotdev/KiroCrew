@@ -221,6 +221,112 @@ def test_a_pinned_bots_chat_row_names_the_pin_not_the_member_setting(monkeypatch
     assert "this bot's settings" not in picked
 
 
+@pytest.mark.asyncio
+async def test_the_tool_limits_row_sends_a_bot_to_its_harness_setting(monkeypatch):
+    """A bot's chat gets the bot's harness setting, its button and the ids of the
+    harnesses its picker offers that carry the limits; a chat that picked its own
+    harness gets the Settings step and no button. The text names no able harness."""
+    from kiro_crew.crewmate_harness import harness_label
+    from kiro_crew.dashboard.chat_turn import turn_failures
+    from kiro_crew.members_parts import member_sessions
+
+    monkeypatch.setattr(member_sessions, "_SESSION_BACKEND_PICKS", {})
+    _store_pin("")
+    exc = RuntimeError("capability_tool_limits_unsupported")
+
+    text, meta = await turn_failures._tool_limits_row("dashboard:member-pinbot", exc)
+    able = ["claude", "kas"]
+    assert meta["member"] == "pinbot"
+    assert "picked" not in meta["notice_args"]
+    assert json.loads(meta["notice_args"]["harnesses"]) == able
+    assert "In this bot's settings, pick another agent harness, then send" in text
+    assert not any(harness_label(h) in text.split(". ", 1)[1] for h in able)
+
+    member_sessions.note_session_backend_pick("dashboard:chat-7", ACP_BACKEND_CODEX)
+    text, meta = await turn_failures._tool_limits_row("dashboard:chat-7", exc)
+    # The removed Kiro CLI harness is not selectable, so no row names ``kiro``.
+    assert "member" not in meta
+    assert meta["notice_args"]["picked"] == 1
+    assert json.loads(meta["notice_args"]["harnesses"]) == able
+    assert "Pick another agent harness, then start a new chat." in text
+
+    # A chat that is not a bot's own follows no bot setting, pick or not.
+    text, meta = await turn_failures._tool_limits_row("dashboard:chat-8", exc)
+    assert "member" not in meta
+    assert meta["notice_args"]["picked"] == 1
+    assert json.loads(meta["notice_args"]["harnesses"]) == able
+
+
+@pytest.mark.asyncio
+async def test_a_tool_limits_row_with_no_able_harness_carries_no_list(monkeypatch):
+    """When no harness can be read the row carries no ``harnesses``: the card then
+    names none."""
+    from kiro_crew.dashboard.chat_turn import turn_failures
+    from kiro_crew.members_parts import member_sessions
+
+    monkeypatch.setattr(member_sessions, "_SESSION_BACKEND_PICKS", {})
+    _store_pin("")
+    # turn_failures runs on chat_runner's globals (its split keeps that patch seam).
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.chat_runner._tool_limits_harnesses", lambda *_a, **_k: []
+    )
+    _text, meta = await turn_failures._tool_limits_row(
+        "dashboard:chat-8", RuntimeError("capability_tool_limits_unsupported")
+    )
+    assert "harnesses" not in meta["notice_args"]
+
+
+@pytest.mark.asyncio
+async def test_a_workers_tool_limits_row_names_the_worker_set(monkeypatch):
+    """A crewmate's worker is judged on ``ACP_BACKENDS_MATE_WORKER_TOOL_LIMITS``, so
+    its row carries those harnesses (KAS alone here), not the wider member set."""
+    from kiro_crew import members
+    from kiro_crew.dashboard.chat_turn import turn_failures
+    from kiro_crew.members_parts import member_sessions
+
+    monkeypatch.setattr(member_sessions, "_SESSION_BACKEND_PICKS", {})
+    monkeypatch.setattr(members, "_CREWMATE_WORKER_SLOTS", set())
+    monkeypatch.setattr(members, "_CREWMATE_WORKER_MEMBERS", {})
+    _store_pin("")
+    members.note_crewmate_worker_session("dashboard:chat-9", "pinbot")
+    exc = RuntimeError("capability_tool_limits_unsupported")
+
+    _text, meta = await turn_failures._tool_limits_row("dashboard:chat-9", exc)
+    assert json.loads(meta["notice_args"]["harnesses"]) == ["kas"]
+
+
+def _en_notice(key: str, **fill: str) -> str:
+    """The en card's copy for gatewayNotice *key*, filled, with straight apostrophes."""
+    from pathlib import Path
+
+    en = Path(__file__).resolve().parents[1] / "website/src/i18n/locales/en.json"
+    text = json.loads(en.read_text(encoding="utf-8"))["pages"]["chat"]["gatewayNotice"][key]
+    for name, value in fill.items():
+        text = text.replace("{{" + name + "}}", value)
+    return text.replace("\u2019", "'")
+
+
+@pytest.mark.asyncio
+async def test_the_tool_limits_row_text_is_the_en_card(monkeypatch):
+    """The row's English is the en card's copy that names no harness."""
+    from kiro_crew.dashboard.chat_turn import turn_failures
+    from kiro_crew.members_parts import member_sessions
+
+    monkeypatch.setattr(member_sessions, "_SESSION_BACKEND_PICKS", {})
+    _store_pin("")
+    exc = RuntimeError("capability_tool_limits_unsupported")
+    prefix = "capability_tool_limits_unsupported: "
+
+    text, meta = await turn_failures._tool_limits_row("dashboard:chat-8", exc)
+    assert text == prefix + _en_notice(
+        "capability_tool_limits_unsupported_picked", setting=str(meta["notice_args"]["setting"])
+    )
+    text, meta = await turn_failures._tool_limits_row("dashboard:member-pinbot", exc)
+    assert text == prefix + _en_notice(
+        "capability_tool_limits_unsupported", setting=str(meta["notice_args"]["setting"])
+    )
+
+
 def test_the_tool_limits_row_names_the_harness_the_session_runs_on(monkeypatch):
     """The ``capability_tool_limits_unsupported`` row names the harness, not the
     member setting a pin outranks, and a session's own pick outranks the pin."""

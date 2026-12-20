@@ -85,6 +85,18 @@ If Claude models appear in Kiro IDE only when a VPN or proxy
 is enabled, check whether Kiro Crew and its Gateway inherit
 the same proxy configuration.
 
+The desktop app reads a manual proxy set in Windows
+Settings > Network & internet > Proxy and gives it to the
+Gateway as `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` (with
+`localhost`, `127.0.0.1` and `::1` added), unless a proxy
+variable is already set. It reads only the manual proxy. With
+a setup script alone, a SOCKS-only proxy, or a bypass list
+`NO_PROXY` cannot express ("Don't use the proxy server for
+local (intranet) addresses", `*`, a wildcard such as `10.*`,
+or a name listed without its `*.` form, such as `example.com`
+without `*.example.com` or the reverse), it sets nothing; use
+the workaround below.
+
 For an HTTP-compatible local proxy, try this workaround:
 
 1. Enable your proxy and identify its local HTTP port.

@@ -127,6 +127,9 @@ class TestTheRules:
             f"Example:\n\n```text\n{marked()}\n```\n",
             f"Example:\n\n~~~~\n{marked()}\n~~~~\n",
             f"See `Agent sign-off on behalf of @{OWNER}.` in the docs.",
+            # A comment opener inside the span is code, so it opens no comment.
+            "The marker starts `<!-- agent-signoff on_behalf_of=` on its own line.",
+            "See `<!-- agent-signoff` above.\n\n<!-- a note -->",
         ],
     )
     def test_a_marker_quoted_in_code_is_neither_accepted_nor_refused(self, body: str) -> None:
@@ -588,9 +591,21 @@ class TestTheRerunStep:
             tmp_path, agent=True, created_at="2026-12-01T00:00:00Z", rerun_ok=False
         )
         assert proc.returncode == 0, _proc_log(proc)
-        assert "could not be re-run automatically" in notices
-        assert "a manual re-run would pass on this record with a" in notices
+        # GitHub refuses a re-run past its window, so no manual re-run is suggested:
+        # the old-run notice names the push that works.
+        assert "could not be re-run automatically" not in notices
+        assert notices.count("\n--\n") == 1, notices
+        assert "they could not be re-run" in notices
         assert "A new push starts fresh runs" in notices
+
+    def test_a_current_run_that_cannot_be_re_run_still_names_a_manual_re_run(
+        self, tmp_path: Path
+    ) -> None:
+        proc, notices, _ = self._run(
+            tmp_path, agent=True, created_at="2026-12-20T00:00:00Z", rerun_ok=False
+        )
+        assert proc.returncode == 0, _proc_log(proc)
+        assert "could not be re-run automatically: **GPT 6.1**" in notices
 
 
 class TestFootersNameTheSignOff:

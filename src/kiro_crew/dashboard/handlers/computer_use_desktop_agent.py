@@ -1,7 +1,7 @@
 """``/api/computer-use/desktop-agent``: the owner's desktop agent panel, on macOS.
 
 The desktop agent is a chat the owner starts from a small panel over the app they are
-using. The panel reads and moves its state through seven routes, and the macOS app's
+using. The panel reads and moves its state through eight routes, and the macOS app's
 permission guide reads one more:
 
 * ``GET  /api/computer-use/desktop-agent`` (``desktop_agent.read``): the ``State``;
@@ -20,6 +20,12 @@ permission guide reads one more:
 * ``POST .../panel-input`` (``desktop_agent.panel_input``): a click or key down on the
   panel, so the hold's takeover check does not read it as the person taking the
   target app back. It takes no body and answers ``{"ok": true}``;
+* ``POST .../addressed`` (``desktop_agent.addressed``): whether an utterance the
+  hands-free voice session heard was meant for the agent, when the panel's own rules
+  leave it open. The body is ``{"text", "last_line", "spoke_recently"}`` and the
+  answer is ``{"answer": "act" | "reply" | "none"}``
+  (:mod:`kiro_crew.computer_use.desktop_agent.addressed`). Nothing of the text is
+  logged or audited, and every failure answers ``none``;
 * ``GET .../settings-window`` (``desktop_agent.settings_window``): System Settings'
   window frame for the permission guide, in
   :mod:`kiro_crew.dashboard.handlers.computer_use_settings_window`.
@@ -62,6 +68,7 @@ OP_STOP = "desktop_agent.stop"
 OP_PAUSE = "desktop_agent.pause"
 OP_RESUME = "desktop_agent.resume"
 OP_PANEL_INPUT = "desktop_agent.panel_input"
+OP_ADDRESSED = "desktop_agent.addressed"
 
 STATE_EVENT = "desktop_agent_state"
 REASON_NOT_MACOS = "not_macos"
@@ -86,6 +93,16 @@ SCREEN_SCREENSHOTS_ON = "screenshots on"
 
 #: The ask body is ``{"new": bool}`` at most.
 MAX_BODY_BYTES = 4 * 1024
+
+#: The panel clips the addressed body's ``text`` and ``last_line`` to this many
+#: characters each before it sends (``desktopAgentAddressed`` in the dashboard's
+#: client), so the two texts and the front app's name fit the gate's unclipped
+#: scan (``gate.MAX_UNCLIPPED_SCAN_CHARS``) whole.
+ADDRESSED_TEXT_MAX_CHARS = 2000
+#: The addressed body: both clipped texts at JSON's widest spelling of one
+#: character (``\u0000``, 6 bytes), and room for the keys and the flag. A longer
+#: body comes from no panel and is refused before it is parsed.
+ADDRESSED_MAX_BODY_BYTES = 2 * ADDRESSED_TEXT_MAX_CHARS * 6 + 1024
 
 SUBAGENT_PREFIX = "subagent:"
 DASHBOARD_PREFIX = "dashboard:"
@@ -258,15 +275,35 @@ def _session_key(slot: Any) -> str:
         return ""
 
 
+def _live_config() -> Any:
+    """The live config snapshot, else the file on disk; ``None`` when neither reads."""
+    try:
+        from kiro_crew.config import live as config_live
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        return config_live.snapshot() or KiroCrewConfig.load()
+    except Exception:
+        logger.debug("desktop agent config read failed", exc_info=True)
+        return None
+
+
+def _text_limit() -> int:
+    """``computer_use.text_limit``, clamped as every render clamps it."""
+    from kiro_crew.computer_use.types_tools import DEFAULT_TEXT_LIMIT, MAX_TEXT_LIMIT
+
+    cfg = _live_config()
+    value = getattr(getattr(cfg, "computer_use", None), "text_limit", None)
+    if isinstance(value, bool) or not isinstance(value, int):
+        value = DEFAULT_TEXT_LIMIT
+    return max(1, min(MAX_TEXT_LIMIT, value))
+
+
 def _speak_replies() -> bool:
     """``computer_use.desktop_agent.speak_replies``, off when unreadable."""
     from kiro_crew.config.sections_computer_use import ComputerUseDesktopAgentConfig
 
     try:
-        from kiro_crew.config import live as config_live
-        from kiro_crew.config.loader import KiroCrewConfig
-
-        cfg = config_live.snapshot() or KiroCrewConfig.load()
+        cfg = _live_config()
         section = getattr(getattr(cfg, "computer_use", None), "desktop_agent", None)
         if isinstance(section, ComputerUseDesktopAgentConfig):
             return section.speak_replies is True
@@ -534,6 +571,47 @@ async def api_desktop_agent_panel_input(request: web.Request) -> web.Response:
         return refused or _error("not_found", 404)
     agent.hold.note_panel_input()
     return web.json_response({"ok": True})
+
+
+async def api_desktop_agent_addressed(request: web.Request) -> web.Response:
+    """POST .../addressed: was this utterance meant for the agent? ``{"answer": ...}``.
+
+    Not audited when it succeeds, and nothing of the text is logged: an utterance
+    judged none may be other people's talk, and leaves no trace. An empty ``text``
+    answers ``none``. A refusal is audited by the gate.
+    """
+    agent, refused = await _gate(request, OP_ADDRESSED)
+    if refused is not None or agent is None:
+        return refused or _error("not_found", 404)
+    body, err = await read_bounded_json(
+        request, max_bytes=ADDRESSED_MAX_BODY_BYTES, allow_absent=True
+    )
+    if err is not None or body is None:
+        return err if err is not None else _error("invalid_json", 400)
+    text = body.get("text", "")
+    last_line = body.get("last_line", "")
+    spoke_recently = body.get("spoke_recently", False)
+    if not isinstance(text, str):
+        return _error("invalid_text", 400)
+    if not isinstance(last_line, str):
+        return _error("invalid_last_line", 400)
+    if not isinstance(spoke_recently, bool):
+        return _error("invalid_spoke_recently", 400)
+    facts = await asyncio.to_thread(agent.read_facts)
+    if not facts.computer_use_on:
+        return _error(ERR_COMPUTER_USE_OFF, 409)
+    from kiro_crew.computer_use.desktop_agent import addressed
+
+    slot = agent.current_slot()
+    answer = await addressed.judge(
+        text,
+        last_line=last_line,
+        spoke_recently=spoke_recently,
+        front_app=agent.front.name if agent.front is not None else "",
+        session_key=_session_key(slot) if slot is not None else "",
+        text_limit=await asyncio.to_thread(_text_limit),
+    )
+    return web.json_response({"answer": answer})
 
 
 # ── helpers ──

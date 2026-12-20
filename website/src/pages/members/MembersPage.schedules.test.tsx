@@ -145,6 +145,7 @@ vi.mock('../../components/ChatPane', async () => {
       slotKey,
       onSessionOpen,
       onOpenCrewWorkLog,
+      onOpenCapabilities,
       openSideChat,
       onFileOpen,
       threads,
@@ -152,6 +153,7 @@ vi.mock('../../components/ChatPane', async () => {
       slotKey: string
       onSessionOpen?: (k: string) => void
       onOpenCrewWorkLog?: () => void
+      onOpenCapabilities?: (member: string, fix: 'capabilities' | 'member' | 'profile' | 'harness') => void
       openSideChat?: (slot: string) => boolean
       onFileOpen?: (path: string) => void
       threads?: { onOpen?: (mid: string) => void }
@@ -161,6 +163,10 @@ vi.mock('../../components/ChatPane', async () => {
         <button onClick={() => onSessionOpen?.('chat-77')}>Open driving session</button>
         <ClosedSessionProbe />
         <button onClick={onOpenCrewWorkLog}>Open quiet sessions</button>
+        {/* An error card's fixes: this bot's harness, another member's Capabilities. */}
+        <button onClick={() => onOpenCapabilities?.(slotKey.replace('member-', ''), 'profile')}>Open bot harness</button>
+        <button onClick={() => onOpenCapabilities?.('reviewer', 'capabilities')}>Open other capabilities</button>
+        <button onClick={() => onOpenCapabilities?.('', 'harness')}>Open agent harness setting</button>
         <button onClick={() => openSideChat?.(slotKey)}>Open side chat</button>
         <button onClick={() => onFileOpen?.('/tmp/readme.md')}>Open file</button>
         {/* A reply's thread footer, offered only while reply threads are on. */}
@@ -464,6 +470,22 @@ describe('MembersPage Profile card Schedules tab', () => {
     navigateSpy.mockClear()
     fireEvent.click(screen.getByTestId('crew-schedule-open-all'))
     await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith('/schedule'))
+  })
+
+  it('an error card\'s harness fix opens this bot\'s Profile tab in place; another fix leaves', async () => {
+    await openCrewmate()
+    navigateSpy.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Open bot harness' }))
+    const card = await screen.findByTestId('crew-profile-panel')
+    expect(within(card).getByRole('tab', { name: 'Profile' })).toHaveAttribute('aria-selected', 'true')
+    // The Profile tab's settings load lazily, then open the harness page; wait for
+    // that page so every lazy resolution lands inside the test.
+    await within(card).findByTestId('crew-profile-setting-page-acp_backend', {}, { timeout: 5000 })
+    expect(navigateSpy).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Open other capabilities' }))
+    await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith('/capabilities?tab=crews&crew=reviewer&pane=capabilities', { state: undefined }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open agent harness setting' }))
+    await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith('/settings/agent', { state: undefined }))
   })
 
   it('reopens Sessions when its quiet-chat link is used again from another card tab', async () => {

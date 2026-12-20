@@ -175,7 +175,8 @@ use:
   `memory.*` switches), `history_consolidation_lease.py` (the cross-process
   consolidation lease and the fence every durable write of a pass takes on
   it), `history_consolidation_selection.py` (which rows of an over-cap
-  semantic table a pass shows, under `memory.consolidation_selection`),
+  semantic table a pass shows, under `memory.consolidation_selection`, and
+  what each pool added),
   `history_consolidation_memory.py` (the semantic snapshot and the
   unseen-delete fence, lesson and structured-memory writers, the embed budget),
   `history_consolidation_skills.py` (auto-skill eligibility, detection,
@@ -322,7 +323,9 @@ takes positions from the yielded offsets.
 
 `ConversationLog.read_messages_chained_tail(key, limit)` answers the newest *limit*
 rows of `read_messages_chained` without building that index: it reads the end of
-the chain's newest file (the geometric tail read `recent` uses) and falls back to
+the chain's newest file (the geometric tail read `recent` uses, whose last growth
+reads the whole file when it is within the rotation budget, so a role-filtered
+`recent` never answers fewer rows than such a file holds) and falls back to
 the chained page read only when that file holds fewer than *limit* rows and the
 chain has other members. The open-tab restore reads a sidebar row's tail through
 it, so a row's boot cost follows the tail rather than the transcript.

@@ -47,7 +47,6 @@
     "pages.artifactDeployPage.only_profile_name_is_stored",
     "pages.chat.crewLog.unaddressable_body",
     "pages.chat.gatewayNotice.background_turn_abandoned",
-    "pages.chat.gatewayNotice.capability_tool_limits_unsupported",
     "pages.chat.gatewayNotice.crew_turn_no_permit",
     "pages.chat.gatewayNotice.mcp_organization_sign_in_needed_several",
     "pages.chat.gatewayNotice.mcp_organization_sign_in_needed_several_idp",

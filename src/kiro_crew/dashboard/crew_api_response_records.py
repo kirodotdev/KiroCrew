@@ -156,9 +156,15 @@ _ROLES_SENT: Final = ("user", "assistant", "developer", "system")
 _ITEM_STATUSES: Final = ("in_progress", "completed", "incomplete")
 #: How a turn can have ended, and so every status a kept ``Response`` can have.
 _ENDED: Final = ("completed", "failed", "cancelled", "incomplete")
-#: The one error code and the one cut-short reason ``POST /v1/responses`` gives.
+#: The key of a running turn's entry in ``ResponseStore.live`` that says a stop was
+#: asked for it (``crew_api_response_cancel``): a ``json_schema`` turn reads it
+#: between its attempts (``crew_api_responses._answer_turn``).
+STOP_ASKED: Final = "stop_asked"
+#: The one error code and the cut-short reasons ``POST /v1/responses`` gives: a turn
+#: out of time, and a ``json_schema`` turn with no result that matches its schema
+#: (``crew_api_structured_output.MISMATCH``).
 _ERROR_CODE: Final = "server_error"
-_CUT_REASONS: Final = ("turn_time_limit",)
+_CUT_REASONS: Final = ("turn_time_limit", "output_schema_mismatch")
 _RESPONSE_KEYS: Final = frozenset(
     {
         "id",

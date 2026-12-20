@@ -1290,6 +1290,10 @@ CHAT_BOT = "bot"
 #: A messaging channel's own session (``slack:``, ``discord:``, ...): its turns do not
 #: run on a dashboard slot, so nothing reads a wake there.
 CHAT_CHANNEL = "channel"
+#: A native Slack thread's own session (``slack:<thread ts>``) that its last typed turn
+#: ran with no Bot binding (:func:`slack_thread_unbound`), on no worker or conductor
+#: agent: the Slack handler reads its wake (``slack.wake_turns``).
+CHAT_SLACK_THREAD = "slack_thread"
 #: A cron run (``cron:<job>``): its session ends with the run.
 CHAT_CRON = "cron"
 #: A ``spawn_run`` sub-agent (``subagent:<id>``): its session ends with its task.
@@ -1297,9 +1301,9 @@ CHAT_SUBAGENT = "subagent"
 #: Any other key shape: off, as every shape not named is.
 CHAT_OTHER = "other"
 
-#: The kinds whose sessions get jobs: each runs its turns on a dashboard slot, which
-#: reads the turn a job's end starts.
-JOB_CHAT_KINDS = frozenset({CHAT_PLAIN, CHAT_WORKER, CHAT_CONDUCTOR})
+#: The kinds whose sessions get jobs: each has a reader of the turn a job's end starts
+#: (a dashboard slot, or the Slack handler for a native thread).
+JOB_CHAT_KINDS = frozenset({CHAT_PLAIN, CHAT_WORKER, CHAT_CONDUCTOR, CHAT_SLACK_THREAD})
 
 
 def chat_kind(session_key: str, agent: str) -> str:
@@ -1307,12 +1311,18 @@ def chat_kind(session_key: str, agent: str) -> str:
 
     A positive test per kind: only a key the owner's gateway minted
     (``is_owner_minted_session_key``) can be a plain chat, a worker or a conductor, and
-    every other key shape is a kind that stays off.
+    only ``slack:<thread ts>`` (``messaging.link.is_legacy_slack_key`` on its thread)
+    a native Slack thread. Every other key shape is a kind that stays off.
     """
-    from kiro_crew.constants import CHANNEL_SESSION_NAMESPACES, is_owner_minted_session_key
+    from kiro_crew.constants import (
+        CHANNEL_SESSION_NAMESPACES,
+        SLACK_NAMESPACE,
+        is_owner_minted_session_key,
+    )
     from kiro_crew.crew_mode import conductor_agents
     from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
     from kiro_crew.members import is_member_app_turn_key, is_member_session_key
+    from kiro_crew.messaging.link import is_legacy_slack_key
     from kiro_crew.worker_guidance import WORKER_AGENT
 
     key = session_key or ""
@@ -1323,7 +1333,17 @@ def chat_kind(session_key: str, agent: str) -> str:
     ):
         return CHAT_BOT
     if not is_owner_minted_session_key(key):
-        namespace = key.split(":", 1)[0] if ":" in key else ""
+        namespace, _, thread = key.partition(":")
+        if (
+            namespace == SLACK_NAMESPACE
+            and is_legacy_slack_key(thread)
+            # A worker or conductor in a thread, and a thread a Bot or a Crew agent
+            # record ran (or no typed turn recorded), stay a channel's session.
+            and agent != WORKER_AGENT
+            and agent not in conductor_agents()
+            and slack_thread_unbound(key)
+        ):
+            return CHAT_SLACK_THREAD
         if namespace == "cron":
             return CHAT_CRON
         if namespace == "subagent":
@@ -1417,13 +1437,6 @@ def slack_thread_unbound(session_key: str) -> bool:
         return _SLACK_BINDINGS.get(session_key) is False
 
 
-def native_slack_gets_jobs(session_key: str, agent: str) -> bool:
-    """Whether a chat of *session_key* on *agent* is a native Slack thread jobs are for."""
-    from kiro_crew.acp.kas_background_jobs import is_native_slack_chat
-
-    return is_native_slack_chat(session_key, agent)
-
-
 def jobs_need_cold_start(session_key: str, agent: str | None) -> bool:
     """Whether a new KAS session for *session_key* must skip the warm pool.
 
@@ -1431,16 +1444,12 @@ def jobs_need_cold_start(session_key: str, agent: str | None) -> bool:
     queue reads no wake; a chat that gets jobs cold-starts instead. False while the
     preview is off, so the pool is used as on main. Blocking (config reads).
     """
-    from kiro_crew.acp.kas_background_jobs import (
-        chat_type_gets_jobs,
-        run_reads_jobs,
-        started_turns_on,
-    )
+    from kiro_crew.acp.kas_background_jobs import run_reads_jobs, started_turns_on
 
     return (
         preview_on()
         and started_turns_on()
-        and (chat_type_gets_jobs(session_key, agent or "") or run_reads_jobs(session_key))
+        and (chat_gets_jobs(session_key, agent or "") or run_reads_jobs(session_key))
     )
 
 
@@ -1511,13 +1520,13 @@ __all__ = [
     "CHAT_CRON",
     "CHAT_OTHER",
     "CHAT_PLAIN",
+    "CHAT_SLACK_THREAD",
     "CHAT_SUBAGENT",
     "CHAT_WORKER",
     "JOB_CHAT_KINDS",
     "chat_gets_jobs",
     "chat_kind",
     "is_bot_thread",
-    "native_slack_gets_jobs",
     "note_slack_binding",
     "slack_thread_unbound",
     "contract_jobs_on",

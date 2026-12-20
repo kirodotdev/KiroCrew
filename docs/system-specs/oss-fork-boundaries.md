@@ -31,7 +31,8 @@ security-path spelling. This file is a standing boundary.
   (`handlers_system.api_sso_ttl`) answers the identity seam's status, which is
   unavailable in the public build, and no public frontend calls it.
 - **Other providers.** Kiro Crew is KiroACP-only: `agent.provider` is fixed to `acp`
-  (`enum=["acp"]`) and kiro-cli is REQUIRED. A second harness is selected at
+  (`enum=["acp"]`) and KAS, Kiro Crew's own engine, is the default and the
+  floor; kiro-cli is not needed. A second harness is selected at
   `agent.acp_backend` and adapted, never added as a second `agent.provider` value,
   because a second provider would route around every harness-parity invariant.
   Amending this rule is what

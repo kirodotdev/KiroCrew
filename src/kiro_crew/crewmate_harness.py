@@ -1014,6 +1014,24 @@ def worker_harnesses(config: Any) -> list[str]:
     return _harnesses_whose_runtime_is_in(config, frozenset(_backends.ACP_BACKENDS_MATE_WORKER_KIT))
 
 
+def tool_limits_harnesses(config: Any, *, worker: bool, bot_setting: bool) -> list[str]:
+    """The selectable harnesses that carry single-tool limits, stored spelling, sorted.
+
+    A crewmate's worker is judged on ``ACP_BACKENDS_MATE_WORKER_TOOL_LIMITS``, any
+    other chat on ``ACP_BACKENDS_MEMBER_TOOL_LIMITS``: the sets its start refuses on
+    (``capability_tool_limits_unsupported``). With *bot_setting* only the harnesses
+    the bot's own harness picker offers (:func:`crewmate_harnesses`) are kept.
+    """
+    runtimes = frozenset(
+        _backends.ACP_BACKENDS_MATE_WORKER_TOOL_LIMITS
+        if worker
+        else _backends.ACP_BACKENDS_MEMBER_TOOL_LIMITS
+    )
+    if bot_setting:
+        runtimes &= frozenset(CREWMATE_CAPABLE_BACKENDS)
+    return _harnesses_whose_runtime_is_in(config, runtimes)
+
+
 def pin_remedy(pin: CrewBackendPin, harnesses: list[str], *, clearing_helps: bool) -> str:
     """The fix for a session refused for what its crewmate's pinned harness lacks.
 

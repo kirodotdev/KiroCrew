@@ -431,6 +431,8 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
         ("openai_compat.py", "api_completions"),
         # One request's turn, started as the dashboard send starts one.
         ("crew_api_responses.py", "_run"),
+        # A json_schema turn's one retry on the same session, started as _run starts it.
+        ("crew_api_responses.py", "_start_nudge"),
         # One schedule run's turn, started as a POST /v1/responses turn is.
         ("crew_api_schedule_runs.py", "_turn"),
         # One wake's turn, started as a grant's POST /v1/responses turn is.

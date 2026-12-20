@@ -21,7 +21,7 @@
  * use are in src/test/decisionsCardTestUtils.tsx.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { act, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
+import { act, screen, cleanup, fireEvent, waitFor, within } from '@testing-library/react'
 
 import { api } from '../../api/client'
 import { modelsQueryKey } from '../../hooks/useAvailableModels'
@@ -458,6 +458,7 @@ describe('Decisions preview card', () => {
       expect.stringContaining('Which recalled memories reach the prompt'),
       expect.stringContaining('Quiet check-ins: wake or skip'),
       expect.stringContaining('Browser steps: pick and check'),
+      expect.stringContaining('Voice: speech meant for Kiro Crew'),
     ])
     expect(screen.getByText(/what the decision model decides while this is on/i)).toBeInTheDocument()
   })
@@ -521,6 +522,20 @@ describe('Decisions preview card', () => {
     // the main switch they already turned on.
     expect(pointRow('Risky tool-call notes').textContent).toContain('Needs your OK')
     expect(pointRow('Risky tool-call notes').getAttribute('aria-current')).toBeNull()
+  })
+
+  it('says the selected model is too slow on a point it cannot answer in time, in the needs-attention colour', async () => {
+    const points = pointsOf(true, false, false, false, 'auto', false, true, true).map(row =>
+      row.id === 'voice.addressed' ? { ...row, status: 'too_slow' } : row,
+    )
+    stubGateway({ enabled: true, desktop_text: true, points })
+    renderSection()
+    const row = await waitFor(() => pointRow('Voice: speech meant for Kiro Crew'))
+    expect(row.textContent).toContain('Model too slow')
+    expect(row.textContent).not.toContain('Switched on')
+    // Not running, so not marked as one of the running rows.
+    expect(row.getAttribute('aria-current')).toBeNull()
+    expect(within(row).getByText('Model too slow').className).toContain('text-warn')
   })
 
   it('reads each point\'s hidden status as its own paragraph, worded by one catalog message', async () => {
@@ -589,7 +604,9 @@ describe('Decisions preview card', () => {
     })
     // The first row's panel, unasked: one panel is always rendered.
     expect(screen.getByRole('tabpanel').textContent).toContain('which one of your skills')
-    expect(screen.getByRole('tabpanel').textContent).toContain('skills.select')
+    expect(within(screen.getByRole('tabpanel')).getByTitle('logged as skills.select')).toBeInTheDocument()
+    // The id is in the tip, not the panel's copy.
+    expect(screen.getByRole('tabpanel').textContent).not.toContain('logged as')
     openPoint('Mid-turn message handling')
     await waitFor(() => {
       expect(screen.getByRole('tabpanel').textContent).toContain('steers that turn')
@@ -611,7 +628,8 @@ describe('Decisions preview card', () => {
     stubGateway({ enabled: true })
     renderSection()
     const first = await waitFor(() => pointRow('Automatic skill choice'))
-    const panel = () => screen.getByRole('tabpanel').textContent ?? ''
+    // The point the panel is for, by the id its tip names.
+    const panel = () => within(screen.getByRole('tabpanel')).queryByTitle(/^logged as /)?.getAttribute('title') ?? ''
     // The panel rides a chunk boundary, so its first paint is awaited like any other.
     await waitFor(() => expect(panel()).toContain('skills.select'))
 
@@ -622,8 +640,8 @@ describe('Decisions preview card', () => {
 
     // End and Home are the ends of the PROJECTED list, whatever the gateway sent.
     fireEvent.keyDown(pointRow('Automatic skill choice'), { key: 'End' })
-    await waitFor(() => expect(panel()).toContain('browser.step'))
-    fireEvent.keyDown(pointRow('Browser steps: pick and check'), {
+    await waitFor(() => expect(panel()).toContain('voice.addressed'))
+    fireEvent.keyDown(pointRow('Voice: speech meant for Kiro Crew'), {
       key: 'Home',
     })
     await waitFor(() => expect(panel()).toContain('skills.select'))
@@ -655,7 +673,9 @@ describe('Decisions preview card', () => {
     stubHostedProvider()
     renderSection()
     const field = await waitFor(() => screen.getByLabelText('Jev API key'), HOSTED_KEY_DRAWS)
-    expect(screen.getByRole('button', { name: 'Save key' })).toBeDisabled()
+    // Save draws once the vault's read has answered, which can be a frame after the field.
+    const saveKey = await waitFor(() => screen.getByRole('button', { name: 'Save key' }), HOSTED_KEY_DRAWS)
+    expect(saveKey).toBeDisabled()
     fireEvent.change(field, { target: { value: 'sk-live-not-a-real-key' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save key' }))
     await waitFor(() => {
@@ -675,8 +695,10 @@ describe('Decisions preview card', () => {
     stubHostedProvider()
     renderSection()
     const field = await waitFor(() => screen.getByLabelText('Jev API key'), HOSTED_KEY_DRAWS)
+    // Save draws once the vault's read has answered, which can be a frame after the field.
+    const saveKey = await waitFor(() => screen.getByRole('button', { name: 'Save key' }), HOSTED_KEY_DRAWS)
     fireEvent.change(field, { target: { value: 'sk-first-not-a-real-key' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Save key' }))
+    fireEvent.click(saveKey)
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1), HOSTED_KEY_DRAWS)
     fireEvent.change(screen.getByLabelText('Jev API key'), { target: { value: 'sk-second-not-a-real-key' } })
     vi.spyOn(api, 'secretsList').mockResolvedValue({ names: ['TYPESAFE_API_KEY'] } as never)
