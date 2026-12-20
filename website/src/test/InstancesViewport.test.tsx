@@ -756,6 +756,8 @@ describe('InstancesViewport', () => {
     act(() => { store.dispatch(setWarm({ id: 'cd-1', conn: { port: 7778, token: 'tok' } })) })
     await waitFor(() => expect(post.mock.calls.at(-1)?.[0]).toMatchObject({
       type: 'mc-host-model', tabs: [{ id: 'cd-1', sshHost: 'i-0abc123def4567890' }],
+      // The pane mounts its startup modules only under a host that says so.
+      paneStartup: true,
     }))
   })
 

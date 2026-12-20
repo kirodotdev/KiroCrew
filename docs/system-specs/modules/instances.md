@@ -361,7 +361,12 @@ fixed in DIP, so a static 138 CSS px would reach over Minimize below 100% zoom; 
    The browser loads
    `http://<dashboard-hostname>:<local>/?token=...` in an iframe, deliberately
    reusing the parent's own hostname so the pane is same-site with the parent and
-   `SameSite=Lax` auth cookies are not withheld.
+   `SameSite=Lax` auth cookies are not withheld. When the parent page is a safe
+   reload (`?safe=1`, `lib/safeReload.ts`), every pane URL it builds, direct or
+   relayed, carries `safe=1` too (`utils/instancePaneRelayUrl.ts`), so a pane
+   restored after a crash does not reopen the startup module or chat that froze it.
+   The host model says so with `paneStartup: true`, and a pane mounts app startup
+   modules only under a host that sends it (`StartupModules.tsx`).
 
    **Non-loopback dashboard origin.** The pane can embed only when the dashboard
    is itself open on an origin the CSP `frame-src` admits — the loopback set

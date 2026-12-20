@@ -17,8 +17,10 @@
  * an app's box beside send exists only for its startup component.
  *
  * Nothing mounts on a `?safe=1` load. An embedded instance pane is that remote crew's
- * own dashboard in a frame: it mounts what its gateway admits, as in a top-level tab,
- * because the host's own startup modules cannot reach into the frame.
+ * own dashboard in a cross-origin frame, signed in as its owner, so it mounts what its
+ * gateway admits, as a top-level tab there does, once its host's model advertises
+ * `paneStartup`. An older host sends no such field and never passes `safe=1` to the
+ * pane, so a pane under it mounts nothing.
  */
 import { useRef, useState } from 'react'
 import type { MouseEvent } from 'react'
@@ -26,6 +28,8 @@ import { Link, useNavigate } from 'react-router-dom'
 import { useInstalledAppsWhen } from '../hooks/panelTabRegistry'
 import { i18nT } from '../i18n/t'
 import { isSafeReload } from '../lib/safeReload'
+import { isEmbeddedPane } from '../lib/embedded'
+import { useAppSelector } from '../store'
 import { ComposerSpotCallerContext } from '../app-sdk/composerSpots'
 import AppHost, { type AppHostProps } from './AppHost'
 import { appDisplayName } from './appstore/appManifest'
@@ -44,6 +48,8 @@ export default function StartupModules() {
   const [failedApps, setFailedApps] = useState(() => new Map<string, true>())
   // Dismissing a notice must not let a later failure show it again before reload.
   const reportedApps = useRef(new Set<string>())
+  // A pane mounts only under a host that carries its safe reload into the pane URL.
+  const hostAllowsPaneStartup = useAppSelector(s => s.instances.host?.paneStartup === true)
 
   function logFailure(name: string) {
     return (error: unknown) => {
@@ -55,7 +61,7 @@ export default function StartupModules() {
     }
   }
 
-  if (isSafeReload()) return null
+  if (isSafeReload() || (isEmbeddedPane() && !hostAllowsPaneStartup)) return null
   return (
     <>
       {apps

@@ -8,7 +8,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { useEffect, type ReactNode } from 'react'
-import { renderWithProviders } from './helpers'
+import { createTestStore, renderWithProviders } from './helpers'
+import { setHostModel } from '../store/instancesSlice'
+import { parseHostModel } from '../components/EmbeddedHostBridge'
+import { SAFE_RELOAD_PARAM, _resetSafeReloadForTests, captureSafeReload } from '../lib/safeReload'
 import type { InstalledApp } from '../components/appstore/types'
 
 vi.mock('../app-sdk', () => ({
@@ -28,7 +31,12 @@ const state = vi.hoisted(() => ({
 vi.mock('../hooks/panelTabRegistry', () => ({
   useInstalledAppsWhen: () => ({ apps: state.apps, loadError: null, retry: vi.fn() }),
 }))
-vi.mock('../lib/safeReload', () => ({ isSafeReload: () => state.safe }))
+vi.mock('../lib/safeReload', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../lib/safeReload')>()
+  // `state.safe` forces a safe load; otherwise the real flag decides, so a test can
+  // capture it from a real `?safe=1` address.
+  return { ...actual, isSafeReload: () => state.safe || actual.isSafeReload() }
+})
 vi.mock('../lib/embedded', () => ({ isEmbeddedPane: () => state.embedded }))
 vi.mock('../components/appBundleImport', () => ({
   importAppBundle: (path: string) => {
@@ -257,23 +265,78 @@ describe('StartupModules', () => {
     expect(state.cleanups).toEqual(['ghost'])
   })
 
-  it('mounts nothing on a safe reload', async () => {
+  it.each([
+    ['a top-level tab', false],
+    ['an embedded instance pane', true],
+  ])('mounts nothing on a safe reload in %s', async (_label, embedded) => {
+    // The pane case runs under a host that advertises paneStartup and loaded it
+    // with safe=1, so only the safe reload can be what keeps it from mounting.
     state.safe = true
+    state.embedded = embedded
     state.apps = [app('ghost', {})]
-    renderWithProviders(<StartupModules />)
+    renderWithProviders(<StartupModules />, { store: paneStore({ paneStartup: true }) })
     await settle()
     expect(state.imports).toEqual([])
   })
+
+  /** A store holding the host model a pane received, as EmbeddedHostBridge parses it. */
+  function paneStore(model: Record<string, unknown> | null) {
+    const store = createTestStore()
+    if (model) store.dispatch(setHostModel(parseHostModel({ type: 'mc-host-model', v: 1, ...model })))
+    return store
+  }
 
   it('mounts admitted apps inside an embedded instance pane, as in a top-level tab', async () => {
     // A pane is the remote crew's own dashboard in a frame; the host's startup
     // modules cannot reach into it, so the pane mounts what its gateway admits.
     state.embedded = true
     state.apps = [app('ghost', {})]
-    renderWithProviders(<StartupModules />)
+    renderWithProviders(<StartupModules />, { store: paneStore({ paneStartup: true }) })
     await settle()
     expect(state.imports).toEqual(['/apps/ghost/ui/startup.mjs'])
     expect(screen.getByTestId('startup-ghost')).toBeInTheDocument()
+  })
+
+  it('mounts nothing in a pane loaded with safe=1, even under a host that advertises paneStartup', async () => {
+    // The pane URL a current host builds on its own safe reload (instancePaneRelayUrl).
+    const before = window.location.href
+    window.history.replaceState(null, '', `/?token=t&lastSid=s1&${SAFE_RELOAD_PARAM}=1`)
+    try {
+      expect(captureSafeReload()).toBe(true)
+      state.embedded = true
+      state.apps = [app('ghost', {})]
+      renderWithProviders(<StartupModules />, { store: paneStore({ paneStartup: true }) })
+      await settle()
+      expect(state.imports).toEqual([])
+    } finally {
+      _resetSafeReloadForTests()
+      window.history.replaceState(null, '', before)
+    }
+  })
+
+  it('mounts in a pane once its host model arrives, as a real pane receives it', async () => {
+    state.embedded = true
+    state.apps = [app('ghost', {})]
+    const store = paneStore(null)
+    renderWithProviders(<StartupModules />, { store })
+    await settle()
+    expect(state.imports).toEqual([])
+    act(() => { store.dispatch(setHostModel(parseHostModel({ type: 'mc-host-model', v: 1, paneStartup: true }))) })
+    await settle()
+    expect(state.imports).toEqual(['/apps/ghost/ui/startup.mjs'])
+  })
+
+  it.each([
+    ['no host model yet', null],
+    ['an older host that does not advertise paneStartup', {}],
+  ])('mounts nothing in a pane with %s', async (_label, model) => {
+    // An older host never carries its safe reload into the pane URL, so a module
+    // that froze the pane would be imported again on that host's recovery reload.
+    state.embedded = true
+    state.apps = [app('ghost', {})]
+    renderWithProviders(<StartupModules />, { store: paneStore(model) })
+    await settle()
+    expect(state.imports).toEqual([])
   })
 
   it('asks the leave guard before the failed-app notice link navigates away', async () => {

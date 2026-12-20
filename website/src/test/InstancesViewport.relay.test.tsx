@@ -20,6 +20,12 @@ vi.mock('../lib/electron', async (importOriginal) => ({
 }))
 vi.mock('../lib/embedded', () => ({ isEmbeddedPane: vi.fn(() => false) }))
 
+const safeReload = vi.hoisted(() => ({ on: false }))
+vi.mock('../lib/safeReload', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/safeReload')>()),
+  isSafeReload: () => safeReload.on,
+}))
+
 vi.mock('../api/client', () => ({
   ApiError: class ApiError extends Error {
     status: number
@@ -78,6 +84,7 @@ const origLocation = window.location
 
 beforeEach(() => {
   vi.clearAllMocks()
+  safeReload.on = false
   // A reset, not a clear: a one-shot answer a test left queued must not reach the next.
   vi.mocked(api.mintPaneRelayCapability).mockReset()
   vi.mocked(api.mintPaneRelayCapability).mockResolvedValue({
@@ -165,6 +172,19 @@ describe('InstancesViewport pane relay consumer', () => {
     // No loopback URL and no token: the hub holds the remote session.
     expect(src).not.toContain('http://')
     expect(src).not.toContain('token=')
+  })
+
+  it('loads a relayed pane safe when this page is a safe reload', async () => {
+    safeReload.on = true
+    setHostname(TUNNEL_HOST)
+    vi.mocked(api.listInstances).mockResolvedValue(LIST_WITH_RELAY(true))
+    renderWithProviders(<InstancesViewport />, { store: storeWithWarmCd1() })
+    const src = await waitFor(() => {
+      const value = document.querySelector('iframe')?.getAttribute('src') || ''
+      expect(value.startsWith('/instance-pane/cap-test/')).toBe(true)
+      return value
+    }, MINT_WAIT)
+    expect(new URLSearchParams(src.split('?')[1] ?? '').get('safe')).toBe('1')
   })
 
   it('repairs an auth denial from a relayed pane with a token refresh, never a reload', async () => {

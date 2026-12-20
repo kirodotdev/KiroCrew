@@ -20,6 +20,13 @@ describe('loopbackPaneUrl', () => {
       'http://localhost:7778/?token=t&lastSid=s1',
     )
   })
+
+  it.each([
+    [undefined, 'http://localhost:7778/?token=t&safe=1'],
+    ['s1', 'http://localhost:7778/?token=t&lastSid=s1&safe=1'],
+  ])('carries a safe reload into the pane (slot %s)', (slot, url) => {
+    expect(loopbackPaneUrl('localhost', { port: 7778, token: 't', slot, safe: true })).toBe(url)
+  })
 })
 
 describe('relayPaneUrl', () => {
@@ -31,6 +38,13 @@ describe('relayPaneUrl', () => {
     const url = relayPaneUrl({ capability: 'CAP123', slot: 's1' })
     expect(url).toBe('/instance-pane/CAP123/?lastSid=s1')
     expect(url).not.toContain('token')
+  })
+
+  it.each([
+    [undefined, '/instance-pane/CAP123/?safe=1'],
+    ['s1', '/instance-pane/CAP123/?lastSid=s1&safe=1'],
+  ])('carries a safe reload into the pane (slot %s)', (slot, url) => {
+    expect(relayPaneUrl({ capability: 'CAP123', slot, safe: true })).toBe(url)
   })
 
   it('percent-encodes the capability so it cannot split the path', () => {

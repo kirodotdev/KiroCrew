@@ -16,6 +16,7 @@
  */
 
 import { PANE_SLOT_HINT_PARAM } from '../lib/paneLastSlot'
+import { SAFE_RELOAD_PARAM } from '../lib/safeReload'
 
 export interface PaneLoad {
   /** The loopback forward port the gateway holds for this crew. */
@@ -25,6 +26,9 @@ export interface PaneLoad {
   token: string
   /** The pane slot hint, or '' for none. */
   slot?: string
+  /** The host page is a safe reload: the pane loads safe too, so a startup module
+   *  or remembered chat that froze it is not opened again. */
+  safe?: boolean
 }
 
 export interface RelayPaneLoad {
@@ -32,10 +36,16 @@ export interface RelayPaneLoad {
   capability: string
   /** The pane slot hint, or '' for none. */
   slot?: string
+  /** As {@link PaneLoad.safe}. */
+  safe?: boolean
 }
 
 function slotSuffix(slot: string | undefined, sep: '?' | '&'): string {
   return slot ? `${sep}${PANE_SLOT_HINT_PARAM}=${encodeURIComponent(slot)}` : ''
+}
+
+function safeSuffix(safe: boolean | undefined, sep: '?' | '&'): string {
+  return safe ? `${sep}${SAFE_RELOAD_PARAM}=1` : ''
 }
 
 /**
@@ -47,6 +57,7 @@ export function loopbackPaneUrl(hostname: string, load: PaneLoad): string {
   return (
     `http://${hostname}:${load.port}/?token=${encodeURIComponent(load.token)}`
     + slotSuffix(load.slot, '&')
+    + safeSuffix(load.safe, '&')
   )
 }
 
@@ -66,5 +77,6 @@ export const RELAY_PANE_SANDBOX = 'allow-scripts allow-forms allow-popups allow-
  * path (``token_urlsafe`` never emits those, but encoding is the safe contract).
  */
 export function relayPaneUrl(load: RelayPaneLoad): string {
-  return `/instance-pane/${encodeURIComponent(load.capability)}/${slotSuffix(load.slot, '?')}`
+  const slot = slotSuffix(load.slot, '?')
+  return `/instance-pane/${encodeURIComponent(load.capability)}/${slot}${safeSuffix(load.safe, slot ? '&' : '?')}`
 }

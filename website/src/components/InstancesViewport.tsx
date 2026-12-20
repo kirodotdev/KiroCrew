@@ -45,6 +45,7 @@ import {
   readChainedCrewNotice,
 } from '../lib/chainAnnounce'
 import { tokenTtlTotalSeconds } from '../lib/tokenTtl'
+import { isSafeReload } from '../lib/safeReload'
 import { WARM_SET_CAP_AUTO_CEILING, usesSsmTransport } from '../utils/remoteCrew'
 import { SettingsLink } from './SettingsLink'
 import { useAppDispatch, useAppSelector, useAppStore } from '../store'
@@ -1459,9 +1460,12 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
       // pane loads from the hub's OWN origin under the capability prefix (no token;
       // the hub holds the remote session itself). Otherwise it loads from the
       // loopback forward port exactly as before -- byte-identical on loopback.
+      // A safe reload of this page reaches its panes too: a pane restored from the
+      // tab strip must not reopen the startup module or chat that froze it.
+      const safe = isSafeReload()
       const src = paneRelayAvailable && w.relayCapability
-        ? relayPaneUrl({ capability: w.relayCapability, slot: hint || undefined })
-        : loopbackPaneUrl(window.location.hostname, { port: w.port, token: w.token, slot: hint || undefined })
+        ? relayPaneUrl({ capability: w.relayCapability, slot: hint || undefined, safe })
+        : loopbackPaneUrl(window.location.hostname, { port: w.port, token: w.token, slot: hint || undefined, safe })
       srcCacheRef.current[id] = { load, src }
       return src
     },
@@ -1526,6 +1530,8 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         clipboardRelay: PANE_CLIPBOARD_VERSION,
         // This host serves /popout/crew, the window a desktop pane's pop-out opens.
         crewPopout: CREW_POPOUT_VERSION,
+        // This host carries its safe reload into the pane URL (srcFor), so the pane may mount startup modules.
+        paneStartup: true,
       }
     },
     [instancesQuery.data, warm, unread, activeId, macInset, winInset, linuxInset, winCaptionReserve, focusMode, pinnedCrews, crewIcons, relayCrews, relayCrewsFailed, relayTabs, relayActive, stableOrder, chatCompleteNotify],
