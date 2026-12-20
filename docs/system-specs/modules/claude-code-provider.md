@@ -1689,7 +1689,9 @@ counts only when git's back-link holds: it names `<common>/worktrees/<name>`, wh
 `commondir` is `<common>` and whose `gitdir` points at this folder's own `.git` path (a
 `.git` symlink to another worktree's `.git` does not pass). A hand-made `.git` file, the
 same bytes in another repository, a non-git folder and an edit all still ask. A folder
-whose own record is `off` never takes a carried yes. An `off` (the card or `kirocrew
+whose own record is `off` never takes a carried yes, nor does one turned off and since
+turned on only for KAS hooks: it is listed under the top-level `claude_project_off`
+(`[folder]`, ignored and kept by an older Crew) until its own Claude `on`. An `off` (the card or `kirocrew
 project-settings hold`) also pops, from every other checkout of the same repository, the
 Claude digest equal to this folder's current one for that name, so Off covers every
 checkout On covered; the turned-on row and the CLI hold line say so.
@@ -1698,7 +1700,9 @@ same way, through the same `checkout_of`, per backend
 (`_same_repo_harness_keys`): an opencode repo with a plugin dir no longer refuses its
 run worktrees. Its record has no per-folder `off`, so a folder turned off for a backend
 is listed under the top-level `harness_project_off` (`{folder: [backend]}`, ignored and
-kept by an older Crew) and takes no carried yes until its own.
+kept by an older Crew) and takes no carried yes until its own. That list never drops
+an entry: a new folder's `off` at the folder cap is refused with `StoreFull`, as
+`folders` is.
 
 `_claude_session_meta` then sends `settingSources` without the held tiers
 (`["user", "local"]` or `["user", "project"]`), carries the held files'

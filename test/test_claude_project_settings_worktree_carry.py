@@ -23,6 +23,7 @@ from acp_seed_provenance_helpers import isolated_records  # noqa: F401
 from acp_seed_provenance_helpers import _client
 
 import kiro_crew.project_hooks_consent as consent
+from conftest import requires_symlinks
 from kiro_crew import model_registry as mr
 from kiro_crew.acp import client_claude_seed
 from kiro_crew.agent_sdk.claude_project_settings_gate import folder_hold
@@ -240,8 +241,8 @@ def _forged(tmp_path: Path, repo: Path, wt: Path, layout: str) -> Path:
         "rel-commondir",
         "real-admin",
         "repo-dot-git",
-        "symlink-to-worktree",
-        "symlink-to-repo",
+        pytest.param("symlink-to-worktree", marks=requires_symlinks),
+        pytest.param("symlink-to-repo", marks=requires_symlinks),
     ],
 )
 def test_a_hand_made_git_layout_does_not_borrow_the_yes(tmp_path, layout):
@@ -281,8 +282,23 @@ def test_off_in_a_worktree_turns_every_carried_checkout_off(tmp_path, tier):
     assert _held(wt1) == {"settings.local.json", "settings.json"}
 
 
+def test_a_kas_only_on_does_not_undo_a_claude_off(tmp_path):
+    """Turning a worktree's KAS hooks back on gives it no carried Claude yes."""
+    repo = _repo(tmp_path)
+    wt = _worktree(repo, tmp_path / "wt")
+    consent.set_choice(wt, False, tier=consent.TIER_CLAUDE)
+    consent.set_choice(repo, True)
+    assert _held(repo) == set()
+
+    consent.set_choice(wt, True, tier=consent.TIER_KAS)
+
+    assert _held(wt) == {"settings.local.json", "settings.json"}
+    consent.set_choice(wt, True, tier=consent.TIER_CLAUDE)
+    assert _held(wt) == set()
+
+
 def test_the_record_keeps_the_shape_an_older_crew_reads(tmp_path):
-    """The carry is read from the record; no new name or key is written for it."""
+    """The carry is read from the record; only a new top-level off list is written."""
     repo = _repo(tmp_path)
     consent.set_choice(repo, True)
     path = consent.project_hooks_consent_path()
@@ -292,7 +308,8 @@ def test_the_record_keeps_the_shape_an_older_crew_reads(tmp_path):
     consent.set_choice(wt, False)
 
     doc = json.loads(path.read_text(encoding="utf-8"))
-    assert set(doc) == before
+    assert set(doc) == before | {"claude_project_off"}
+    assert doc["claude_project_off"] == [os.path.realpath(wt)]
     claude = doc["claude_settings_fingerprints"]
     # An older Crew refuses the record on any other name here.
     assert all(set(v) <= {"settings.json", "settings.local.json"} for v in claude.values())

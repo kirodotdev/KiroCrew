@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 import kiro_crew.project_hooks_consent as consent
+from conftest import requires_symlinks
 from kiro_crew.agent_sdk import project_config_gate as gate
 
 _GIT = [
@@ -36,10 +37,10 @@ _MCP = json.dumps({"mcp": {"srv": {"type": "local", "command": ["/bin/echo", "x"
 
 
 @pytest.fixture(autouse=True)
-def _store(monkeypatch, tmp_path):
+def _store(_floor_monkeypatch, tmp_path):
     store = tmp_path / "crew-home" / "project_hooks_consent.json"
     store.parent.mkdir()
-    monkeypatch.setattr(consent, "project_hooks_consent_path", lambda: store)
+    _floor_monkeypatch.setattr(consent, "project_hooks_consent_path", lambda: store)
     return store
 
 
@@ -220,8 +221,8 @@ def _forged(tmp_path: Path, repo: Path, wt: Path, layout: str) -> Path:
         "rel-commondir",
         "real-admin",
         "repo-dot-git",
-        "symlink-to-worktree",
-        "symlink-to-repo",
+        pytest.param("symlink-to-worktree", marks=requires_symlinks),
+        pytest.param("symlink-to-repo", marks=requires_symlinks),
     ],
 )
 def test_a_hand_made_git_layout_does_not_borrow_the_yes(tmp_path, layout):
@@ -306,6 +307,32 @@ def test_a_bad_off_entry_makes_the_record_unreadable(tmp_path, _store):
     doc["harness_project_off"] = {str(repo): ["codexx"]}
     _store.write_text(json.dumps(doc), encoding="utf-8")
     assert _held(repo), "an unknown backend in the off list fails closed"
+
+
+def test_a_malformed_off_entry_is_unreadable_not_a_crash(tmp_path, _store):
+    repo = _repo(tmp_path)
+    _approve(repo)
+    doc = json.loads(_store.read_text(encoding="utf-8"))
+    doc["harness_project_off"] = {str(repo): [{"x": 1}]}
+    _store.write_text(json.dumps(doc), encoding="utf-8")
+    assert _held(repo)
+    with pytest.raises(consent.StoreUnreadable):
+        consent.set_choice(repo, False, tier=consent.TIER_HARNESS, backend="opencode")
+
+
+def test_a_full_off_list_refuses_instead_of_dropping_an_off(tmp_path, _store, monkeypatch):
+    repo = _repo(tmp_path)
+    _approve(repo)
+    wt1 = _worktree(repo, tmp_path / "wt1")
+    wt2 = _worktree(repo, tmp_path / "wt2")
+    monkeypatch.setattr(consent, "_MAX_FOLDERS", 1)
+    consent.set_choice(wt1, False, tier=consent.TIER_HARNESS, backend="opencode")
+
+    with pytest.raises(consent.StoreFull):
+        consent.set_choice(wt2, False, tier=consent.TIER_HARNESS, backend="opencode")
+
+    doc = json.loads(_store.read_text(encoding="utf-8"))
+    assert doc["harness_project_off"] == {consent.folder_key(wt1): ["opencode"]}
 
 
 def test_the_turned_on_text_says_off_covers_every_worktree(tmp_path):
