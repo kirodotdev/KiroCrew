@@ -65,7 +65,7 @@ describe('McpTab: a server the agent rebuild dropped', () => {
     renderTab()
     const note = await screen.findByTestId('mcp-agent-dropped', undefined, ROW_WAIT)
     expect(note).toHaveTextContent(
-      "The program 'example-mcp-program' wasn't found on this computer, so your agent can't use this server's tools.",
+      "The program 'example-mcp-program' was not found on this computer. Your agent can't use this server's tools.",
     )
     expect(note).toHaveTextContent('set the full path to the program')
     expect(note).toHaveTextContent('in MCP Servers.')

@@ -277,7 +277,7 @@ describe('PortabilityTab template warnings', () => {
     const lines = screen.getAllByTestId('portability-import-warning').map(w => w.textContent)
     expect(lines).toEqual([
       "These apps from the other machine aren't set up here: Notes. Install them again or turn them on; the archive doesn't include any app data.",
-      "Apps from the other machine that the archive doesn't list, so they weren't checked here: 1,234.",
+      "Apps on the other machine that the archive doesn't list: 1,234. They were not checked here.",
     ])
   })
 
@@ -550,7 +550,7 @@ describe('PortabilityTab chat history', () => {
     const box = screen.getByRole('checkbox', { name: 'Include chat history' })
     // The privacy warning stays on screen, tied to the box.
     const hint = document.getElementById(box.getAttribute('aria-describedby') ?? '')
-    expect(hint?.textContent).toContain('keep this archive private')
+    expect(hint?.textContent).toContain('Keep this archive private')
     // What the box adds sits in the info button beside it.
     const tip = box.closest('div')?.querySelector('button[aria-label="More information"]')
     expect(tip?.getAttribute('title')).toContain('Adds every chat in your Sessions list.')

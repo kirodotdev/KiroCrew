@@ -75,7 +75,7 @@ describe('UsageTab refused-transcript warning (#6733)', () => {
     await waitFor(() => {
       expect(screen.getByText(/couldn't load/i)).toBeInTheDocument()
     })
-    expect(screen.getByText(/incomplete/i)).toBeInTheDocument()
+    expect(screen.getByText(/leave out/i)).toBeInTheDocument()
     // The count is interpolated into the message.
     expect(screen.getByText(/\b7\b/)).toBeInTheDocument()
   })
@@ -97,8 +97,7 @@ describe('UsageTab refused-transcript warning (#6733)', () => {
     current = usage(0, 2)
     mount()
     const notice = await screen.findByTestId('usage-unreadable-session-dirs')
-    expect(notice).toHaveTextContent(/couldn't read your chat history/i)
-    expect(notice).toHaveTextContent(/incomplete/i)
+    expect(notice).toHaveTextContent(/leave out chat history .* couldn't read/i)
     expect(notice.textContent).not.toMatch(/\d/)
     expect(screen.queryByText(/couldn't load/i)).toBeNull()
   })

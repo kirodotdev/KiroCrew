@@ -95,7 +95,7 @@ describe('DefaultSessionFolderSetting', () => {
       return calls === 1 ? Promise.reject(new Error('down')) : Promise.resolve(original)
     }
     renderSetting()
-    expect(await screen.findByText('Your sidebar folders could not be loaded, so they are not listed here.')).toBeTruthy()
+    expect(await screen.findByText('Your sidebar folders could not be loaded. Press Retry to load them again.')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     const el = await select()
     await waitFor(() => expect(optionTexts(el)).toContain('Work › Inbox'))
@@ -131,6 +131,6 @@ describe('DefaultSessionFolderSetting', () => {
     const el = await select()
     await waitFor(() => expect(optionTexts(el)).toContain('Deleted folder'))
     expect(el.value).toBe('gone')
-    expect(screen.getByText(/was deleted, so new chats are unfiled/)).toBeTruthy()
+    expect(screen.getByText(/was deleted\. New chats are unfiled/)).toBeTruthy()
   })
 })

@@ -130,7 +130,7 @@ describe('McpTab: a slack row and its Connections card', () => {
 
     await waitFor(() => expect(screen.getByTestId('mcp-probe-error')).toBeInTheDocument())
     expect(screen.getByText(/HTTP 401/)).toBeInTheDocument()
-    expect(screen.getByText(/static Authorization header cannot satisfy it/)).toBeInTheDocument()
+    expect(screen.getByText(/an Authorization header can't replace that sign-in/)).toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Open Kiro Crew sign-in setting' })).toBeNull()
   })
 

@@ -221,10 +221,10 @@ describe('McpTab needs_auth status', () => {
     expect(badge).not.toHaveAttribute('title')
 
     const trigger = within(badge.parentElement!).getByRole('button', { name: 'More information' })
-    expect(trigger.getAttribute('title') || '').toMatch(/cannot confirm the sign-in is still valid/)
+    expect(trigger.getAttribute('title') || '').toMatch(/can't confirm the sign-in is still valid/)
 
     fireEvent.click(trigger)
-    expect(await screen.findByText(/cannot confirm the sign-in is still valid/i)).toBeInTheDocument()
+    expect(await screen.findByText(/can't confirm the sign-in is still valid/i)).toBeInTheDocument()
   })
 
   it('keeps the not-verified wording when the gateway sent no authorization evidence', async () => {
@@ -528,12 +528,12 @@ describe('McpTab needs_auth status', () => {
     renderTab()
 
     await waitFor(() => expect(screen.getByText('HTTP 401')).toBeInTheDocument())
-    expect(screen.getByText(/static Authorization header cannot satisfy it/)).toBeInTheDocument()
+    expect(screen.getByText(/an Authorization header can't replace that sign-in/)).toBeInTheDocument()
     // Stored header values are deliberately preserve-only in the editor, so the
     // recovery step must name the supported remove/re-add flow rather than an
     // edit the API will silently restore from disk.
     expect(
-      screen.getByText(/Remove and re-add this server without the header, enable it, then start a new chat session/),
+      screen.getByText(/Remove this server, add it again without the header and turn it on, then start a new chat/),
     ).toBeInTheDocument()
   })
 
@@ -647,7 +647,7 @@ describe('outdated status hint (#15516)', () => {
     const badge = await screen.findByText('Quarantined')
     fireEvent.click(within(badge.parentElement!).getByRole('button', { name: 'More information' }))
     const text = (await screen.findByRole('tooltip')).textContent ?? ''
-    expect(text).toContain('3 probes in a row failed')
+    expect(text).toContain('after 3 failed probes in a row')
     expect(text).toMatch(/stopped probing/)
     // The reporter could not tell the quarantine outlives a gateway restart.
     expect(text).toMatch(/restart/)

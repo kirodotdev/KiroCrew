@@ -504,7 +504,7 @@ describe('Settings > Developer > Feature Previews', () => {
       screen.getByRole('switch', { name: /webhooks/i }).click()
     })
     await waitFor(() => expect(screen.getByTestId('feature-previews-save-error').textContent)
-      .toMatch(/only the owner of this Kiro Crew can change feature previews, so “Webhooks” was switched back/i))
+      .toMatch(/only the owner of this Kiro Crew can change feature previews\. “Webhooks” was switched back/i))
     act(() => { __resetPreviewFlagServerSyncForTests() })
   })
 
