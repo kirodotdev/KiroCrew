@@ -67,7 +67,7 @@ import logging
 import math
 import os
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 
@@ -109,6 +109,7 @@ from kiro_crew.agent_sdk.spec_hooks_reproject import (  # noqa: E402,F401
     close_reprojection_gap,
     live_session_entry,
     make_claim_token,
+    replace_stale_shared_session,
     reproject_claimed_session,
     reproject_unattended_claim,
 )
@@ -1969,35 +1970,3 @@ async def invalidate_stale_kas_session(sessions: Any, session_key: str, agent_id
         logger.warning("re-projection reset for %s failed", session_key, exc_info=True)
         return PROJECTION_BUSY
     return PROJECTION_RESET if reset else PROJECTION_BUSY
-
-
-async def replace_stale_shared_session(
-    provider: Any,
-    agent_id: str,
-    recreate: Callable[[], Awaitable[Any]],
-) -> Any:
-    """*provider*, or a replacement for it when its batch is already stale.
-
-    For a session a run creates and owns outright (a subagent's session on its
-    parent's shared runtime), where no other turn can hold it: a stale one is shut
-    down and *recreate* registers a fresh batch. Raises
-    :class:`StaleProjectionError` when it is still stale after
-    :data:`_MAX_REPROJECTIONS` replacements.
-    """
-    for _ in range(_MAX_REPROJECTIONS):
-        if not await hook_projection_stale(provider, agent_id):
-            return provider
-        logger.info(
-            "agent %r: the new shared session auto-approves a capability a "
-            "PreToolUse hook now covers; replacing it before the run",
-            agent_id,
-        )
-        await provider.shutdown()
-        provider = await recreate()
-    if await hook_projection_stale(provider, agent_id):
-        await provider.shutdown()
-        raise StaleProjectionError(
-            f"agent {agent_id!r}: the shared session could not be re-projected for "
-            "the PreToolUse hooks now in place; the run was not started"
-        )
-    return provider
