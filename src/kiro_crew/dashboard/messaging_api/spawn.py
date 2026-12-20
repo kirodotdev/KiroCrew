@@ -890,13 +890,13 @@ async def api_spawn(request: web.Request) -> web.Response:
     if fabric:
         from kiro_crew.agent_sdk.kas_subagent_runs import own_agents_keep_their_servers as own
         from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
-        from kiro_crew.dashboard.spawn_mcp_scope import spawn_mcp_scope
+        from kiro_crew.dashboard.spawn_mcp_scope import spawn_mcp_scope, turn_is_a_persons_own
 
-        # The owner's own turn in their own unnarrowed chat: every server, as on main.
+        # A person's own typed turn in their own unnarrowed chat: every server, as on main.
         held = arrived_under is not None and parent_session == caller_session
         held = held and state.sessions.turn_token(caller_session) == arrived_under
         slot = state.get_slot(dashboard_slot_key(caller_session)) if held else None
-        wide = slot is not None and deny_override.turn_is_owners(slot)
+        wide = slot is not None and turn_is_a_persons_own(slot)
         wide = wide and body.get("mcp_servers") is None and admitted_execution.mcp_selection is None
         wide = wide and await asyncio.to_thread(own, admitted_execution.template_id, caller_session)
         if not wide:

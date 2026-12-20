@@ -177,7 +177,7 @@ _CHILD_MCP_SERVERS_PROPERTY = {
     "maxItems": 64,
     "description": (
         "Name them on this first call. Omitted, on kas a default-agent child gets only "
-        "kirocrew-core (a worker's also kirocrew-work) unless the owner typed this turn "
+        "kirocrew-core (a worker's also kirocrew-work) unless a person typed this turn "
         "in their own dashboard chat or it is a Bot's run; any other child keeps its "
         "agent's servers. Never more than this session has."
     ),

@@ -1,11 +1,12 @@
-"""With the Runtime Fabric on, a sub-agent the owner spawns from their own chat, in a
-turn they sent, keeps every MCP server, as on main (owner review 3, P1). Every other
+"""With the Runtime Fabric on, a sub-agent a person spawns from their own chat, in a
+turn they typed, keeps every MCP server, as on main (owner review 3, P1). Every other
 spawn goes through ``spawn_mcp_scope`` and is narrowed as before.
 
 The rule (``POST /api/spawn``): the parent is the attested calling session, the turn
-the spawn arrived under still holds and the owner sent it
-(``deny_override.turn_is_owners``), the call names no ``mcp_servers``, the record
-carries no selection, and main's ``own_agents_keep_their_servers`` passes.
+the spawn arrived under still holds and a person typed it from the dashboard, the
+owner or a Shared Crew teammate alike (``spawn_mcp_scope.turn_is_a_persons_own``),
+the call names no ``mcp_servers``, the record carries no selection, and main's
+``own_agents_keep_their_servers`` passes.
 """
 
 from __future__ import annotations
@@ -27,7 +28,9 @@ def _spawn(
     *,
     caller=OWN,
     parent=OWN,
+    user_sent=True,
     owner_sent=True,
+    channel=False,
     now=TOKEN,
     arrived=TOKEN,
     body=None,
@@ -47,7 +50,11 @@ def _spawn(
     state = cov._state(subagents=mgr)
     state.sessions.get_agent_selection.return_value = ("template", "")
     state.sessions.turn_token.return_value = now
-    state.get_slot.return_value = SimpleNamespace(_turn_owner_sent=owner_sent)
+    state.get_slot.return_value = SimpleNamespace(
+        _turn_user_sent=user_sent,
+        _turn_owner_sent=owner_sent and user_sent,
+        _turn_channel_narrowed=channel,
+    )
     req = cov._Req(state, {"parent_session": parent, "task": "x", **(body or {})})
     req.headers["X-Session-Key"] = caller
     with patch(
@@ -63,10 +70,18 @@ def test_the_owner_typing_in_their_own_chat_keeps_every_server(monkeypatch):
     assert _spawn(monkeypatch) == []
 
 
+def test_a_teammate_typing_in_their_own_chat_keeps_every_server(monkeypatch):
+    # Every admitted person holds the owner's rights while roles are off: a Shared
+    # Crew teammate's own typed turn is not the machine owner's, and is not narrowed.
+    assert _spawn(monkeypatch, owner_sent=False) == []
+
+
 @pytest.mark.parametrize(
     "kw",
     [
-        {"owner_sent": False},  # a worker's turn (a conductor's send), a patrol or cron wake
+        # a worker's turn (a conductor's send), a patrol or cron wake
+        {"user_sent": False, "owner_sent": False},
+        {"channel": True},  # a messaging-channel steer was admitted into the turn
         {"arrived": None},  # no turn the spawn arrived under, or its owner cannot be read
         {"arrived": None, "now": None},  # no turn holds the chat at all
         {"now": ("attempt", 2, 1)},  # the turn it arrived under has ended
@@ -75,7 +90,8 @@ def test_the_owner_typing_in_their_own_chat_keeps_every_server(monkeypatch):
         {"body": {"mcp_servers": ["slack"]}},  # a named list is scoped as before
     ],
     ids=[
-        "not-owner-turn",
+        "not-a-persons-turn",
+        "channel-steered",
         "no-turn",
         "no-turn-at-all",
         "turn-ended",

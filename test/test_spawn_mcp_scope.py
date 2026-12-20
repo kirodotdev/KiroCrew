@@ -146,7 +146,7 @@ def test_both_spawn_tools_take_mcp_servers_and_say_to_name_them(name):
 @pytest.mark.parametrize("name", ["spawn_run", "spawn_sub_agents"])
 def test_both_spawn_tools_say_which_child_an_omitted_list_narrows(name):
     """With nothing named, only a default-agent child started on kas is narrowed, and
-    not on the owner's own typed turn (``messaging_api/spawn.py``) or a Bot's run
+    not on a person's own typed turn (``messaging_api/spawn.py``) or a Bot's run
     (``automated_mcp_scope.start_default``); every other child keeps its agent's."""
     from kiro_crew.agent_sdk.backends import backend_to_stored
     from kiro_crew.mcp_tools.spawn_parts.schemas import schemas
@@ -156,7 +156,7 @@ def test_both_spawn_tools_say_which_child_an_omitted_list_narrows(name):
 
     assert f"on {backend_to_stored(ACP_BACKEND_KAS)} a default-agent child gets only" in text
     assert "kirocrew-core (a worker's also kirocrew-work)" in text
-    assert "unless the owner typed this turn in their own dashboard chat" in text
+    assert "unless a person typed this turn in their own dashboard chat" in text
     assert "or it is a Bot's run" in text
     assert "any other child keeps its agent's servers" in text
     assert "Never more than this session has" in text
