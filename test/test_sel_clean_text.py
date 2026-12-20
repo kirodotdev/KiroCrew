@@ -28,7 +28,7 @@ from kiro_crew.sel import SecurityEventLog
 from kiro_crew.testing import synthetic_credentials
 
 SURFACE = "chat-clean-text"
-POINT = "tool.risk"
+POINT = "memory.recall"
 MODEL = "jev-latest"
 #: The fields that differ between any two rows by construction.
 _VOLATILE = ("event_id", "timestamp", "prev_hash", "entry_hash")
@@ -162,8 +162,8 @@ class TestWhatIsRemembered:
         assert sel_clean_text.size() == 0
 
     def test_a_clean_string_is_scanned_once(self, passes):
-        assert sel_mod._redact_text("points:tool.risk") == "points:tool.risk"
-        assert sel_mod._redact_text("points:tool.risk") == "points:tool.risk"
+        assert sel_mod._redact_text("points:memory.recall") == "points:memory.recall"
+        assert sel_mod._redact_text("points:memory.recall") == "points:memory.recall"
         assert passes.calls == 1
 
     @pytest.mark.parametrize(
@@ -218,9 +218,9 @@ def test_an_unloaded_detector_module_takes_the_full_pass(monkeypatch):
         calls.append(text)
         return text
 
-    assert sel_clean_text.redact("points:tool.risk", full) == "points:tool.risk"
-    assert sel_clean_text.redact("points:tool.risk", full) == "points:tool.risk"
-    assert calls == ["points:tool.risk", "points:tool.risk"]
+    assert sel_clean_text.redact("points:memory.recall", full) == "points:memory.recall"
+    assert sel_clean_text.redact("points:memory.recall", full) == "points:memory.recall"
+    assert calls == ["points:memory.recall", "points:memory.recall"]
     assert sel_clean_text.size() == 0
 
 
@@ -237,6 +237,6 @@ def test_the_pass_that_loads_the_detectors_seeds_the_memo(monkeypatch):
         sys.modules[name] = loaded
         return text
 
-    assert sel_clean_text.redact("points:tool.risk", full) == "points:tool.risk"
-    assert sel_clean_text.redact("points:tool.risk", full) == "points:tool.risk"
-    assert calls == ["points:tool.risk"]
+    assert sel_clean_text.redact("points:memory.recall", full) == "points:memory.recall"
+    assert sel_clean_text.redact("points:memory.recall", full) == "points:memory.recall"
+    assert calls == ["points:memory.recall"]

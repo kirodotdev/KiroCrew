@@ -153,9 +153,9 @@ async def _deny_non_owner(request: web.Request, operation: str) -> web.Response 
 #: per row.
 _POINT_ACTIVE = "active"
 #: Consent is given and the endpoint holds, but this point sends a category the
-#: owner has not agreed to (``tool.risk`` and the keystone's ``tool_args``). Its own
-#: value rather than ``off``, because the fix is a switch on the point's own panel
-#: and ``off`` would send the reader to the main switch that is already on.
+#: owner has not agreed to (``compaction.keep`` and the keystone's ``compaction``).
+#: Its own value rather than ``off``, because the fix is a switch on the point's own
+#: panel and ``off`` would send the reader to the main switch that is already on.
 _POINT_NEEDS_SCOPE = "needs_scope"
 #: Everything is granted, but the selected provider answers slower than the point's
 #: realtime wait, so the point never asks it (``addressed.qualifies``). Its own value
@@ -606,11 +606,12 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
     address nobody reviewed.
 
     ``tool_args`` records whether the owner consented to sending TOOL-CALL
-    ARGUMENTS, the category ``tool.risk`` needs. Absent PRESERVES the recorded scope
-    and disabling clears it, exactly as the ceiling below behaves, so an ordinary
-    switch flip cannot grant or erase it by omission. Absent on a keystone that never
-    had it reads as false, which is what keeps a consent given before this scope
-    existed meaning only what its owner reviewed.
+    ARGUMENTS, the category a sub-agent start's ``model.route`` question carries.
+    Absent PRESERVES the recorded scope and disabling clears it, exactly as the
+    ceiling below behaves, so an ordinary switch flip cannot grant or erase it by
+    omission. Absent on a keystone that never had it reads as false, which is what
+    keeps a consent given before this scope existed meaning only what its owner
+    reviewed.
 
     ``compaction`` records the same thing for a WHOLE SLOT TRANSCRIPT -- the
     conversation text and every tool-call input in it -- which is what
@@ -618,11 +619,11 @@ async def api_decisions_consent_put(request: web.Request) -> web.Response:
     identically: absent preserves, disabling clears, a non-boolean is a ``400``, and
     absent on a keystone that never had it reads as false. It is a field of its own
     rather than a wider reading of ``tool_args`` because the owner reviewed that one
-    as the arguments of the one call about to run.
+    as one tool-call argument.
 
     ``memory_text`` records the same answer for the TEXT OF RECALLED MEMORIES, the
     category ``memory.recall`` needs, on identical terms. Independent fields because
-    they are independent decisions: an owner may want risky tool calls flagged without
+    they are independent decisions: an owner may want sub-agent starts routed without
     the contents of their memory store leaving the machine, and any order of those
     answers has to be recordable.
 
