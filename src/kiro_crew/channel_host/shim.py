@@ -142,12 +142,19 @@ class EventsShim:
         *,
         timeout_ms: int = POLL_TIMEOUT_MS,
         proof: Callable[[], tuple[int, bytes]] = lambda: (0, b""),
+        running_turn: Callable[[], asyncio.Future[Any] | None] = lambda: None,
     ):
         self.server, self.bot, self.url, self.key = server, bot, url, events_key
         self.cursors, self.deliver, self.timeout_ms = cursors, deliver, timeout_ms
         #: The running server's start number, and the secret that start handed the
         #: host (empty for none): see ``_vouched``.
         self.proof = proof
+        #: The turn running in the bot's session now, or None: a held message is
+        #: tried again as soon as it ends (``_wait_held``).
+        self.running_turn = running_turn
+        #: Set by ``_take`` once a message was taken, so the wait for the next one
+        #: starts again from the first.
+        self._took_message = False
         #: The event ``run`` polls for.
         self.event_name = _EVENT_NAME
         # Read from the store when ``run`` starts, off the event loop.
@@ -265,6 +272,7 @@ class EventsShim:
                 return False
             # A dropped message started no turn, so a Stop after it may still mean one.
             delivered_message = delivered_message or (not is_stop and taken is not DROPPED)
+            self._took_message = self._took_message or (not is_stop and taken is not DROPPED)
             self._remember(event["eventId"])
             self.cursor = event["cursor"]
             await self._save_cursor()
@@ -275,18 +283,36 @@ class EventsShim:
             await self._save_cursor()
         return True
 
-    async def _wait_held(self, client: Any, held_for: float) -> None:
+    async def _wait_held(self, client: Any, held_for: float) -> bool:
         """Wait *held_for* seconds before the held message is tried again, answering
         this bot's Stop presses on the short timer meanwhile: the turn a Stop ends
-        may be what holds the message."""
+        may be what holds the message.
+
+        The wait ends early when the turn running in the session as it starts
+        ends, so the message starts right after it; True then. With no running
+        turn (a closed or paused session, a live grant) it is the timer alone.
+        """
         loop = asyncio.get_running_loop()
         end = loop.time() + held_for
+        try:
+            turn = self.running_turn()
+        except Exception:  # noqa: BLE001 - the timer alone still retries the message
+            logger.exception(
+                "channel host: %s/%s could not read the running turn", self.server, self.bot
+            )
+            turn = None
         while True:
             await self._answer_held_stops(client)
+            if turn is not None and turn.done():
+                return True
             left = end - loop.time()
             if left <= 0:
-                return
-            await asyncio.sleep(min(RETRY_FIRST_SECS, left))
+                return False
+            if turn is None:
+                await asyncio.sleep(min(RETRY_FIRST_SECS, left))
+            else:
+                # Waits on the turn without cancelling it on the timeout.
+                await asyncio.wait({turn}, timeout=min(RETRY_FIRST_SECS, left))
 
     def _connect(self) -> Any:
         """The connection ``run`` polls on, as an async context manager."""
@@ -327,6 +353,7 @@ class EventsShim:
         self.cursor = await asyncio.to_thread(self.cursors.load, self.bot)
         delay = RETRY_FIRST_SECS
         held_for = 0.0
+        holding = False
         while True:
             try:
                 async with self._connect() as client:
@@ -340,22 +367,30 @@ class EventsShim:
                             out = await self._poll(
                                 client, self.event_name, self.cursor, self.timeout_ms
                             )
+                        self._took_message = False
                         if not await self._take(out):
                             # A held message is tried again on a growing wait, so a
                             # long hold (a closed session, a live YOLO grant) costs
                             # little; a Stop press past it is answered
-                            # on the short timer meanwhile.
-                            if not held_for:
+                            # on the short timer meanwhile. The wait grows per held
+                            # message: one taken ahead of it starts it again.
+                            if not holding:
                                 logger.info(
                                     "channel host: %s/%s holds a message the session "
                                     "cannot take yet",
                                     self.server,
                                     self.bot,
                                 )
+                                holding = True
+                            if self._took_message:
+                                held_for = 0.0
                             held_for = min(max(held_for * 2, RETRY_FIRST_SECS), RETRY_CAP_SECS)
-                            await self._wait_held(client, held_for)
+                            if await self._wait_held(client, held_for):
+                                # The turn that held it ended: a refusal now has
+                                # another cause, waited on from the first wait.
+                                held_for = 0.0
                             continue
-                        held_for = 0.0
+                        held_for, holding = 0.0, False
                         delay = RETRY_FIRST_SECS
             except (ChannelServerError, OSError) as exc:
                 logger.info(

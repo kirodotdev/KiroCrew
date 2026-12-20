@@ -424,7 +424,14 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   nextPollMs}` out, the SEP-3415 `events/poll` shape) with a 20 s wait. It stores
   the bot's cursor in `<data home>/channel-host/cursors/<server>.json` only after
   the session took the event, and drops a re-delivered `eventId`. A gateway
-  restart resumes from that cursor. When a harness speaks MCP Events the shim is
+  restart resumes from that cursor. A message the session cannot take yet is
+  tried again on a wait that doubles from 0.5 s to 30 s, answering Stop presses
+  every 0.5 s meanwhile (`EventsShim._wait_held`). The wait starts again from
+  0.5 s after each message the session took, and ends at once when the turn
+  running in the Bot's chat ends (`boot.start_channel_host` hands the shim that
+  turn), so waiting messages start one after another as each turn ends (#56221).
+  With no running turn (a closed or paused session, a live grant) only the timer
+  ends it. When a harness speaks MCP Events the shim is
   the piece to remove; the server interface stays.
 - **Whose message.** In plain words: while the Bot's chat is on Trust or YOLO,
   anyone on the Bot's allowed senders list can run tools with no approval, as

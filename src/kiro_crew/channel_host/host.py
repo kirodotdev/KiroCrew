@@ -606,12 +606,16 @@ class ChannelHost:
         stop: Callable[[str, str, str, str], Awaitable[None]] | None = None,
         routed: dict[str, Routes] | None = None,
         pre_route: Callable[[str, dict[str, Any]], Awaitable[bool | str]] | None = None,
+        running_turn: Callable[[str], asyncio.Future[Any] | None] | None = None,
     ):
         """*routed* names the servers whose events are routed per session, each with its routes.
 
         *pre_route(bot, event)* asks before a routed event is given a session (the
         policy, and whether *bot* may have it now): True routes it, ``DROPPED``
         takes it with no session, anything else holds it.
+
+        *running_turn(session_key)* answers the turn running in that session now, or
+        None: a message it holds is tried again as soon as that turn ends.
         """
         self.state_root = state_root
         self.deliver = deliver
@@ -623,6 +627,7 @@ class ChannelHost:
         ]
         self.routed = dict(routed or {})
         self.pre_route = pre_route
+        self.running_turn = running_turn
         self.deliveries = {
             name: Delivery(queue_file(state_root, name), self._deliver_for(name))
             for name in self.routed
@@ -712,6 +717,12 @@ class ChannelHost:
             # it started no turn.
             return DROPPED if taken is DROPPED else bool(taken)
 
+        def running_turn() -> asyncio.Future[Any] | None:
+            # A routed event waits for a session, not for a turn in one.
+            if routes is not None or self.running_turn is None:
+                return None
+            return self.running_turn(session_key)
+
         return EventsShim(
             server.spec.name,
             bot,
@@ -720,6 +731,7 @@ class ChannelHost:
             self._cursor_store(server.spec.name),
             take,
             proof=lambda: (server.start, server.secret),
+            running_turn=running_turn,
         )
 
     def _cursor_store(self, server: str) -> CursorStore:

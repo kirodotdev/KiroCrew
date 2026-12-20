@@ -103,6 +103,19 @@ async def admit(
     return True
 
 
+def running_turn(orch: Any, session_key: str) -> asyncio.Future[Any] | None:
+    """The turn running in *session_key*'s chat now, or None: one the shim holds a
+    message behind is waited on, so the message starts once it ends."""
+    # Deferred like this module's other imports: importing boot loads no
+    # dashboard code.
+    from kiro_crew.dashboard.resource_wakes import slot_key_for
+
+    state = getattr(orch, "dashboard_state", None)
+    slot = state.get_slot(slot_key_for(session_key)) if state is not None else None
+    task = getattr(slot, "task", None)
+    return task if isinstance(task, asyncio.Future) and not task.done() else None
+
+
 async def bot_permitted(session: str, member: str) -> bool:
     """Whether one bot session may post through chat app *member* now.
 
@@ -304,6 +317,7 @@ async def start_channel_host(
         permitted_now,
         bot_permitted,
         stop,
+        running_turn=lambda session_key: running_turn(orch, session_key),
     )
 
     async def _run() -> None:
