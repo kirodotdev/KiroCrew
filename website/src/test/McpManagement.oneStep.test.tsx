@@ -768,7 +768,7 @@ describe('the launch a share approves', () => {
   })
 
   it.each([
-    ['a row with Share on while sharing is off', server({ stub: true, in_allowlist: true }), false, 'runs through the gateway, which MCP Apps need'],
+    ['a row with Share on while sharing is off', server({ stub: true, in_allowlist: true }), false, 'runs through the gateway as MCP Apps need'],
     ['a row with Share off', server(), true, 'Any MCP Apps it has show as plain text until Share is on'],
   ])('says in Details what %s does with its MCP Apps', async (_label, row, enabled, phrase) => {
     vi.spyOn(api, 'mcpGatewayStatus').mockResolvedValue(status({ enabled }) as never)

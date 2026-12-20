@@ -794,7 +794,7 @@ describe('MembersPage thread', () => {
     try {
       await renderPage([row()])
       expect(await screen.findByTestId('member-roster-owner-check-error')).toHaveTextContent(
-        "Couldn't check whether you can import bots here, so Import from file is hidden.",
+        'Import from file is hidden because the check of whether you can import bots here did not finish.',
       )
       fireEvent.pointerDown(await screen.findByTestId('member-add'), { button: 0, ctrlKey: false, pointerType: 'mouse' })
       const menu = await screen.findByTestId('member-add-menu')
@@ -835,7 +835,7 @@ describe('MembersPage thread', () => {
     try {
       await renderPage([row()], 'kirocrew', { route: '/members?member=oncall' })
       expect(await screen.findByTestId('member-thread-owner-check-error', undefined, PANE_READY)).toHaveTextContent(
-        "Couldn't check whether you can import bots here, so Import from file is hidden.",
+        'Import from file is hidden because the check of whether you can import bots here did not finish.',
       )
     } finally {
       vi.mocked(api.viewerOwnerOk).mockResolvedValue(true)

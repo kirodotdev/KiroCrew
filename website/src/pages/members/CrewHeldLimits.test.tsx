@@ -96,7 +96,7 @@ describe('CrewHeldLimits (the "Asks you first" section)', () => {
     const dialog = await screen.findByRole('dialog')
     expect(dialog).toHaveTextContent('Stop asking for these limits?')
     const body = within(dialog).getByText(
-      'After you confirm, nothing is left of your old settings below: the approval settings of “Helper” decide these actions, so a setting or a schedule that approves on its own may run them without asking you.',
+      'After you confirm, your old settings below are gone and the approval settings of “Helper” decide these actions. A setting or a schedule that approves on its own may then run them without asking you.',
     )
     const modeLine = within(dialog).getByTestId('crew-held-limits-confirm-mode')
     expect(modeLine.textContent).toBe(

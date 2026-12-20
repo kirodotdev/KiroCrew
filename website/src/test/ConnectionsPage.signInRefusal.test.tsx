@@ -116,7 +116,7 @@ describe('a sign-in the provider refused', () => {
     ['crew_oauth_callback_refused', GENERIC],
   ])('explains %s without claiming the user declined', async (reason, expected) => {
     const alert = await refuse('notion', reason)
-    await waitFor(() => expect(alert).toHaveTextContent(`Action failed: ${expected}`))
+    await waitFor(() => expect(alert).toHaveTextContent(`Couldn't finish this action. ${expected}`))
     // No org admin guide in Notion's registry entry, so no checklist link.
     expect(card('notion').querySelector('a[href*="connections.md#"]')).toBeNull()
   })
@@ -153,7 +153,7 @@ describe('a sign-in whose callback port is in use', () => {
   it('names the port and what to check instead of the generic setup failure', async () => {
     const alert = await refuse('notion', 'crew_oauth_callback_port_busy', { port: 48100 })
     await waitFor(() => expect(alert).toHaveTextContent(
-      'Action failed: Sign-in could not open local port 48100. Another program is using it, or Windows has reserved it. Close that program, or on Windows check the reserved ranges with netsh interface ipv4 show excludedportrange protocol=tcp (and ipv6). Then connect again.',
+      "Couldn't finish this action. Sign-in could not open local port 48100. Another program is using it, or Windows has reserved it. Close that program, or on Windows check the reserved ranges with netsh interface ipv4 show excludedportrange protocol=tcp (and ipv6). Then connect again.",
     ))
   })
 })
@@ -197,7 +197,7 @@ describe('the redirect address an org admin allows', () => {
     await waitFor(() => within(card('atlassian')).getByRole('button', { name: 'Connect' }))
     const tip = await waitFor(() => {
       const t = openTip()
-      expect(t).toHaveTextContent('so allow these redirect addresses on any port.')
+      expect(t).toHaveTextContent('Allow these redirect addresses on any port.')
       return t
     })
     await act(async () => {
