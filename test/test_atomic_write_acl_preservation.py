@@ -28,6 +28,7 @@ from __future__ import annotations
 import errno
 import os
 import stat
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -195,6 +196,70 @@ def test_happy_path_reproduces_the_source_attribute_on_the_replacement(tmp_path,
 
     assert target.read_text(encoding="utf-8") == "new body"
     assert ("system.posix_acl_access", b"captured-acl") in recorded
+
+
+def test_the_access_acl_is_on_the_replacement_before_any_content(tmp_path, monkeypatch):
+    """Content written first would sit under the mode bits alone, its ACL mask as group bits."""
+    _needs_xattr()
+    target = tmp_path / "doc.md"
+    target.write_text("ORIGINAL", encoding="utf-8")
+    sizes: list[int] = []
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "listxattr", lambda *a, **k: ["system.posix_acl_access"], raising=False)
+        mp.setattr(os, "getxattr", lambda *a, **k: b"captured-acl", raising=False)
+        mp.setattr(os, "setxattr", lambda fd, *a, **k: sizes.append(os.fstat(fd).st_size))
+
+        src_fd = _open_source(target)
+        try:
+            atomic_write(target, "new body", preserve_access_control_from=src_fd)
+        finally:
+            os.close(src_fd)
+
+    assert sizes == [0]
+    assert target.read_text(encoding="utf-8") == "new body"
+
+
+#: ``system.posix_acl_*`` value tags and the id an entry without a qualifier carries.
+_ACL_USER_OBJ, _ACL_USER, _ACL_GROUP_OBJ, _ACL_MASK, _ACL_OTHER = 0x01, 0x02, 0x04, 0x10, 0x20
+_ACL_UNDEFINED_ID = 0xFFFFFFFF
+
+
+def _acl_value(*entries: tuple[int, int, int]) -> bytes:
+    """A ``system.posix_acl_*`` value (version 2) holding *entries* of (tag, perm, id)."""
+    return struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in entries)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="POSIX ACLs as xattrs")
+def test_a_source_without_an_acl_drops_the_one_its_folder_hands_down(tmp_path):
+    """The replacement keeps the access the replaced file gave, not what a default ACL adds."""
+    target = tmp_path / "doc.md"
+    target.write_text("ORIGINAL", encoding="utf-8")
+    default = _acl_value(
+        (_ACL_USER_OBJ, 6, _ACL_UNDEFINED_ID),
+        (_ACL_USER, 4, os.getuid()),
+        (_ACL_GROUP_OBJ, 0, _ACL_UNDEFINED_ID),
+        (_ACL_MASK, 4, _ACL_UNDEFINED_ID),
+        (_ACL_OTHER, 0, _ACL_UNDEFINED_ID),
+    )
+    try:
+        os.setxattr(tmp_path, "system.posix_acl_default", default)
+    except OSError as exc:
+        pytest.skip(f"this filesystem takes no default ACL ({exc})")
+    fresh = tmp_path / "fresh.md"
+    atomic_write(fresh, "new")
+    assert os.getxattr(fresh, "system.posix_acl_access")  # a new file takes the entries
+
+    src_fd = _open_source(target)
+    try:
+        atomic_write(target, "new body", preserve_access_control_from=src_fd)
+    finally:
+        os.close(src_fd)
+
+    assert target.read_text(encoding="utf-8") == "new body"
+    with pytest.raises(OSError) as raised:
+        os.getxattr(target, "system.posix_acl_access")
+    assert raised.value.errno == errno.ENODATA
 
 
 def test_no_source_descriptor_is_opened_where_xattrs_do_not_exist(tmp_path, monkeypatch):

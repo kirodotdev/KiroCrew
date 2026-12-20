@@ -1860,14 +1860,61 @@ After each message, checks `provider.context_usage_pct()`:
 
 CLI compaction is blocking (single-user, acceptable).
 
+### Work directory
+
+`kirocrew chat` (interactive and `-m`) passes the provider factory the directory
+the command was started in, resolved as `Path.cwd().resolve()`
+(`cli_chat_work_dir.chat_work_dir`, run off the event loop), as `kiro-cli chat`
+does. Which fallbacks below apply depends on the run's backend, read with the
+factory's own selection call (`cli_chat_work_dir.chat_backend`). The agent's
+commands run there and the harness reads that directory's project agents and
+workspace settings, so a file the person asks for "in this project" lands in that
+project. A Bot run's own `cli_chat:<id>` key does not move it. The REPL prints
+`Working in <dir>` under the banner, a character stdout's codec cannot encode shown
+as an ASCII escape (`cli_chat_work_dir.working_in_line`); `-m` prints nothing extra
+on stdout, which carries the reply. As in a dashboard session with a project, a
+kiro-cli session merges Kiro Crew's Tool Search and effort keys into that
+directory's `.kiro/settings/cli.json` before it spawns (`providers/acp_cli_overlay.py`;
+see [providers](providers.md), MCP Tool Search, for what the writers leave as it is
+and what a replacement keeps).
+
+These starts fall back to the shared terminal-chat workspace,
+`_session_work_dir("cli_chat")`, with one `⚠` line on stderr naming why and where
+the chat works instead. Each is a start directory a spawn would refuse:
+
+- a start directory that cannot be read (removed under the shell), on any backend;
+- on a backend in `ACP_BACKENDS_TOOL_SEARCH_OVERLAY` or `ACP_BACKENDS_EFFORT_OVERLAY`,
+  one whose `.kiro` is the kiro home (`config.paths.kiro_home()`) or `~/.kiro`: its
+  `cli.json` is the person's own kiro-cli defaults. The paths are compared resolved,
+  so this holds before `~/.kiro` exists, and an existing alias is caught by identity;
+- on a backend in `ACP_BACKENDS_INTERNAL_SANDBOX`, one that
+  `sandbox_delegation.delegated_workspace_exposes_sealed_target` refuses (it is,
+  holds or sits inside a sealed target where the spawn is delegated), which the
+  backend would refuse at start;
+- on a backend in `ACP_BACKENDS_RELAY_INTERNAL_SANDBOX` (KAS), on macOS, the same
+  check: the relay route runs under kiro-cli's sandbox there while its switch is on
+  (`acp.harness.kas`), and the route is picked at spawn; off macOS the start
+  directory is kept;
+- on native Windows, on a backend the harness mask covers
+  (`WINDOWS_MASK_STATE_FOLDERS`: codex, copilot, opencode), one the mask's launcher
+  refuses (`sandbox_windows_launcher.project_refusal`): one that is, or holds, the
+  user folder or the data home, a drive root, or one that holds or sits in the
+  program folders the spawn's plan names (`cli_chat_work_dir._program_folders`),
+  such as a project whose own `.venv` runs Kiro Crew.
+
+The home folder, where a terminal opens, is one these refuse wherever they apply. A
+start directory the backend's other project checks refuse (a project agent that
+replaces one Kiro Crew installs) is not a fallback: the start fails with that
+check's message, as a dashboard session with that project does.
+
 ### Recorded terminal chats
 
 `cli_chat_runs.py` keeps `<data home>/cli_chat_runs.json`, the list `--list` prints
 and `--continue` and `--resume` choose from; nothing else reads it, and the dashboard
 History does not list these chats. A run writes its entry after each turn that completes: the
 session id (`provider.session_id`), the resolved directory the command was started in
-(every CLI chat's backend runs in the same workspace directory, so the session cannot
-answer it), the time, the first prompt line, the `--agent` name, and the run's pid
+(the directory the chat works in, unless it fell back to the shared workspace; see
+[Work directory](#work-directory)), the time, the first prompt line, the `--agent` name, and the run's pid
 with its reboot-unique process token (`platform_compat.own_process_start_time`). A new
 chat that sends nothing writes nothing; `--continue` and `--resume` rewrite the pid and
 token of the entry they pick before its first turn, so a second one sees that chat as
@@ -1884,7 +1931,9 @@ session is loaded (a plain id token: letters, digits, `-`, `_`, with its first p
 line no longer than a run keeps and its other text no longer than the longest Windows
 path; any other entry is ignored), refuse it as still open, and set the time and first
 prompt line the restore prints. It never chooses the agent: a continued chat's agent
-always comes from its own command line. `--continue` and `--resume` set the entry's id
+always comes from its own command line. It never chooses the directory either: a
+continued chat works in the directory its own command was started in, so `--resume`
+from another directory works there. `--continue` and `--resume` set the entry's id
 as the provider's resume id before `start()` and then require `provider.client.resumed`
 and `provider.session_id` to name that session: a load that fails falls through to a fresh
 session, which must not be handed to the person as their earlier chat.

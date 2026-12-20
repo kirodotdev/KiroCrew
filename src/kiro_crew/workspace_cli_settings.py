@@ -4,10 +4,12 @@ kiro-cli reads workspace settings only from ``.kiro/settings/cli.json`` in the
 folder it starts in, so the overlay must live in the work dir. When that work
 dir is inside a user's git repository, the overlay and its lock would show up in
 ``git status`` as changes the user never made. When the work dir is a git
-work-tree top, :func:`_exclude_from_git` keeps them out by adding both paths to
-the repository's local ``info/exclude`` -- git's per-clone ignore list, which is
-never committed. A file the repository already TRACKS is not hidden by that
-list; that case is a known limit.
+work-tree top, :func:`_exclude_from_git` keeps them out by adding them to the
+repository's local ``info/exclude`` -- git's per-clone ignore list, which is
+never committed. The overlay is added only when it was created under the lock: a
+``cli.json`` that was already there can be the person's own, and an entry would
+hide it in every worktree of the repository. A file the repository already
+TRACKS is not hidden by that list; that case is a known limit.
 """
 
 from __future__ import annotations
@@ -29,10 +31,9 @@ CLI_SETTINGS_LOCK_NAME = ".kirocrew-cli-settings.lock"
 _INTO_KIRO_HOME = "workspace CLI settings folder is a link into the global kiro settings"
 _EXCLUDE_COMMENT = "# Kiro Crew session settings (local only)"
 _READ_LIMIT = 1 << 20
-_EXCLUDE_LINES = (
-    "/.kiro/settings/cli.json",
-    f"/.kiro/settings/{CLI_SETTINGS_LOCK_NAME}",
-)
+_EXCLUDE_LINES = (f"/.kiro/settings/{CLI_SETTINGS_LOCK_NAME}",)
+#: Added only for an overlay created under the lock (:func:`workspace_cli_settings_lock`).
+_CREATED_EXCLUDE_LINES = ("/.kiro/settings/cli.json",)
 #: The STARTUP ceiling. A native launch cannot wait long for this file, and a
 #: launch that loses the lock has a safe fallback (authored agents).
 CLI_SETTINGS_LOCK_TIMEOUT_SECS = 2.0
@@ -95,8 +96,8 @@ def _git_common_dir(work_dir: Path) -> Path | None:
     return common if common.is_absolute() else git_dir / common
 
 
-def _exclude_from_git(work_dir: Path) -> None:
-    """Add the overlay and its lock to the work tree's ``info/exclude``.
+def _exclude_from_git(work_dir: Path, lines: tuple[str, ...] = _EXCLUDE_LINES) -> None:
+    """Add *lines* (by default the lock's) to the work tree's ``info/exclude``.
 
     Appends only the lines that are missing and never rewrites the user's own
     lines. Does nothing unless *work_dir* is a git work-tree top.
@@ -122,11 +123,12 @@ def _exclude_from_git(work_dir: Path) -> None:
     except FileNotFoundError:
         existing = ""
     present = {line.strip() for line in existing.splitlines()}
-    missing = [line for line in _EXCLUDE_LINES if line not in present]
+    missing = [line for line in lines if line not in present]
     if not missing:
         return
     lead = "\n" if existing and not existing.endswith("\n") else ""
-    text = lead + "\n".join([_EXCLUDE_COMMENT, *missing]) + "\n"
+    header = [] if _EXCLUDE_COMMENT in present else [_EXCLUDE_COMMENT]
+    text = lead + "\n".join([*header, *missing]) + "\n"
     # Both opens keep append positioning in the kernel: POSIX uses ``O_APPEND``
     # and Windows uses append-only access, so a line another writer appends
     # between this process's open and write is never overwritten. Neither open
@@ -181,7 +183,9 @@ def workspace_cli_settings_lock(
     """Yield a workspace ``cli.json`` path while its verified lock is held.
 
     Refused, before anything is created, when ``.kiro`` or ``.kiro/settings`` is a
-    link into the global kiro settings.
+    link into the global kiro settings. A ``cli.json`` that was absent when the lock
+    was taken and is there when the caller's block ends was written under it, and is
+    added to the repository's ``info/exclude`` (:func:`_exclude_from_git`).
     """
     stack = ExitStack()
     try:
@@ -217,11 +221,19 @@ def workspace_cli_settings_lock(
             or (current.st_dev, current.st_ino) != (opened.st_dev, opened.st_ino)
         ):
             raise OSError("workspace CLI settings lock changed while it was acquired")
-        try:
-            _exclude_from_git(work_dir)
-        except OSError as exc:
-            # Best effort: a failed exclude must never block the overlay itself.
-            logger.debug("could not add CLI settings overlay to git exclude: %s", exc)
-        yield settings_dir / "cli.json"
+        cli_json = settings_dir / "cli.json"
+        absent = not os.path.lexists(cli_json)
+        _exclude_quietly(work_dir, _EXCLUDE_LINES)
+        yield cli_json
+        if absent and os.path.lexists(cli_json):
+            _exclude_quietly(work_dir, _CREATED_EXCLUDE_LINES)
     finally:
         stack.close()
+
+
+def _exclude_quietly(work_dir: Path, lines: tuple[str, ...]) -> None:
+    """:func:`_exclude_from_git`, best effort: a failed exclude never blocks the overlay."""
+    try:
+        _exclude_from_git(work_dir, lines)
+    except OSError as exc:
+        logger.debug("could not add CLI settings files to git exclude: %s", exc)

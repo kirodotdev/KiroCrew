@@ -363,9 +363,10 @@ class AcpProvider(LLMProvider):
         # this model's level from that file (``_clear_default_overlay_entry``).
         self._effort_overlay_clear_pending = bool(clear_effort_overlay)
         # An effort overlay write was refused because the file, or its rewrite,
-        # passes the size ceiling, and no write has landed since. The file was
-        # left as it was and does not hold the level, so it is pushed live
-        # instead (``change_effort``, ``_apply_initial_effort``).
+        # passes the size ceiling, or because the file does not parse as a JSON
+        # object, and no write has landed since. The file was left as it was and
+        # does not hold the level, so it is pushed live instead
+        # (``change_effort``, ``_apply_initial_effort``).
         self._effort_overlay_too_large = False
 
     @property

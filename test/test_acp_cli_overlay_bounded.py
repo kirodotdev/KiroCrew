@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import stat
 import threading
 import tracemalloc
 from pathlib import Path
@@ -20,17 +21,22 @@ from unittest.mock import AsyncMock, call, patch
 
 import pytest
 
+from kiro_crew import pinned_fs, platform_compat
 from kiro_crew.acp.types import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+from kiro_crew.atomic_write import pinned_parent_replace_supported
+from kiro_crew.providers import acp as acp_mod
 from kiro_crew.providers import acp_cli_overlay
 from kiro_crew.providers.acp import AcpProvider
 from kiro_crew.providers.acp_cli_overlay import (
     _CLI_JSON_MAX_BYTES,
     _clear_cli_overlay_effort,
     _OverlayTooLarge,
+    _OverlayUnmergeable,
     _read_cli_overlay,
     _write_cli_overlay,
     _write_tool_search_overlay,
 )
+from kiro_crew.testing.links import make_dir_link
 
 MODEL = "claude-opus-4.7"
 HUGE = 256 * 1024 * 1024
@@ -162,10 +168,22 @@ class TestWritersLeaveAnOversizedFileUnchanged:
                 write()
             assert path.read_bytes() == before
 
-    def test_a_malformed_small_file_is_still_replaced(self, tmp_path):
+    @pytest.mark.parametrize("text", ["{ not json", '{"keep": "me",}', "[1, 2]", '"text"'])
+    def test_a_file_that_is_not_a_json_object_is_left_unchanged(self, tmp_path, text):
+        # It can be the person's own settings with a typo: a merge into {} would
+        # publish only Kiro Crew's keys and drop everything the file held.
         path = _overlay(tmp_path)
         path.parent.mkdir(parents=True)
-        path.write_text("{ not json", encoding="utf-8")
+        path.write_text(text, encoding="utf-8")
+        for write in (
+            lambda: _write_cli_overlay(tmp_path, MODEL, "max"),
+            lambda: _write_tool_search_overlay(tmp_path, True),
+        ):
+            with pytest.raises(_OverlayUnmergeable):
+                write()
+            assert path.read_text(encoding="utf-8") == text
+
+    def test_an_absent_file_is_still_created(self, tmp_path):
         _write_cli_overlay(tmp_path, MODEL, "max")
         assert _read_cli_overlay(tmp_path) == {MODEL: "max"}
 
@@ -190,6 +208,217 @@ class TestProviderLeavesAnOversizedFileAlone:
         _sparse(tmp_path, HUGE)
         provider = _provider(tmp_path)
         await provider._recover_effort_overlay()
+        assert provider._effort_per_model == {}
+
+
+#: A settings file with a trailing comma, and one saved as UTF-16, which does not decode.
+_BROKEN = '{"chat.defaultModel": "claude-opus-5",}'.encode()
+_UTF16 = '{"chat.defaultModel": "claude-opus-5"}'.encode("utf-16")
+
+
+class TestProviderLeavesAFileThatDoesNotParseAlone:
+    """A start leaves the person's broken settings for them to repair."""
+
+    @pytest.fixture(params=[_BROKEN, _UTF16], ids=["trailing-comma", "utf-16"])
+    def broken(self, request, tmp_path) -> tuple[Path, bytes]:
+        path = _overlay(tmp_path)
+        path.parent.mkdir(parents=True)
+        path.write_bytes(request.param)
+        return path, request.param
+
+    def test_the_effort_apply_answers_false_and_marks_the_level_live_only(self, tmp_path, broken):
+        path, before = broken
+        provider = _provider(tmp_path, effort_per_model={MODEL: "max"})
+        assert provider._apply_effort_overlay() is False
+        assert provider._effort_overlay_too_large is True
+        assert path.read_bytes() == before
+
+    def test_the_tool_search_apply_never_raises(self, tmp_path, broken):
+        path, before = broken
+        provider = _provider(tmp_path, tool_search=True)
+        provider._apply_tool_search_overlay()
+        assert path.read_bytes() == before
+
+    @pytest.mark.asyncio
+    async def test_a_level_changed_live_goes_live_and_the_file_is_kept(self, tmp_path, broken):
+        path, before = broken
+        provider = AcpProvider(acp_backend=ACP_BACKEND_KIRO, work_dir=tmp_path, model=MODEL)
+        provider._client.send_command = AsyncMock()
+        assert await provider.change_effort("high") is True
+        provider._client.send_command.assert_awaited_once_with("/effort", args={"level": "high"})
+        assert path.read_bytes() == before
+
+    def test_the_readers_read_it_as_naming_no_level(self, tmp_path, broken):
+        path, before = broken
+        assert _read_cli_overlay(tmp_path) == {}
+        assert _clear_cli_overlay_effort(tmp_path, MODEL) is True
+        assert path.read_bytes() == before
+
+
+class TestTheReplacementKeepsTheFileItReplaces:
+    """A writer replaces the person's own settings file without widening or detaching it."""
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits only")
+    @pytest.mark.parametrize("mode", [0o600, 0o640])
+    def test_the_permission_bits_of_the_replaced_file_are_kept(self, tmp_path, mode):
+        path = _overlay(tmp_path)
+        path.parent.mkdir(parents=True)
+        path.write_text('{"keep": "me"}', encoding="utf-8")
+        path.chmod(mode)
+        _write_tool_search_overlay(tmp_path, True)
+        _write_cli_overlay(tmp_path, MODEL, "max")
+        assert stat.S_IMODE(path.stat().st_mode) == mode
+        assert json.loads(path.read_text(encoding="utf-8"))["keep"] == "me"
+        assert _clear_cli_overlay_effort(tmp_path, MODEL) is True
+        assert stat.S_IMODE(path.stat().st_mode) == mode
+
+    def test_a_file_symlink_and_its_target_are_left_unchanged(self, tmp_path):
+        target = tmp_path / "dotfiles-cli.json"
+        level = {MODEL: {"reasoning": {"effort": "high"}}}
+        text = json.dumps({"keep": "me", "chat.modelDefaults": level})
+        target.write_text(text, encoding="utf-8")
+        path = _overlay(tmp_path)
+        path.parent.mkdir(parents=True)
+        path.symlink_to(target)
+        for write in (
+            lambda: _write_cli_overlay(tmp_path, MODEL, "max"),
+            lambda: _write_tool_search_overlay(tmp_path, True),
+        ):
+            with pytest.raises(_OverlayUnmergeable):
+                write()
+        # The target names a level for the model, so the clear has one to remove,
+        # reaches the publish and is refused too.
+        assert _clear_cli_overlay_effort(tmp_path, MODEL) is False
+        assert path.is_symlink()
+        assert target.read_text(encoding="utf-8") == text
+
+    @pytest.mark.parametrize(
+        "document",
+        [
+            {"keep": "me"},
+            {"chat.modelDefaults": {"other-model": {"reasoning": {"effort": "high"}}}},
+            {"chat.modelDefaults": {MODEL: {"reasoning": {}}}},
+        ],
+        ids=["no-defaults", "other-model-only", "empty-entry"],
+    )
+    def test_a_clear_over_a_link_that_names_no_level_succeeds(self, tmp_path, document):
+        """Nothing to remove is a success: no write, so the link does not refuse Default."""
+        target = tmp_path / "dotfiles-cli.json"
+        text = json.dumps(document)
+        target.write_text(text, encoding="utf-8")
+        path = _overlay(tmp_path)
+        path.parent.mkdir(parents=True)
+        path.symlink_to(target)
+
+        assert _clear_cli_overlay_effort(tmp_path, MODEL) is True
+        assert path.is_symlink()
+        assert target.read_text(encoding="utf-8") == text
+
+    def test_a_replacement_carries_from_the_file_in_its_pinned_folder(self, tmp_path, monkeypatch):
+        """The mode and ACL carry reads a descriptor of the replaced file (macOS ACLs need one)."""
+        path = _overlay(tmp_path)
+        path.parent.mkdir(parents=True)
+        path.write_text('{"keep": "me"}', encoding="utf-8")
+        seen: list[dict] = []
+        real = acp_mod.atomic_write
+
+        def _spy(target, content, **kwargs):
+            seen.append(kwargs)
+            return real(target, content, **kwargs)
+
+        monkeypatch.setattr(acp_mod, "atomic_write", _spy)
+        _write_tool_search_overlay(tmp_path, True)
+
+        (kwargs,) = seen
+        pinned = pinned_fs.supports_pinned_walk() and pinned_parent_replace_supported()
+        if pinned:
+            assert isinstance(kwargs["parent_dir_fd"], int)
+            assert isinstance(kwargs["preserve_access_control_from"], int)
+        else:
+            assert kwargs["parent_dir_fd"] is None
+            assert kwargs["preserve_windows_dacl"] is True
+        assert json.loads(path.read_text(encoding="utf-8"))["keep"] == "me"
+
+    def test_a_directory_link_at_the_name_is_left_unchanged(self, tmp_path):
+        """The Windows counterpart: a junction needs no privilege to make."""
+        target = tmp_path / "elsewhere"
+        target.mkdir()
+        path = _overlay(tmp_path)
+        path.parent.mkdir(parents=True)
+        make_dir_link(path, target)
+        for write in (
+            lambda: _write_cli_overlay(tmp_path, MODEL, "max"),
+            lambda: _write_tool_search_overlay(tmp_path, True),
+        ):
+            with pytest.raises((OSError, _OverlayUnmergeable)):
+                write()
+        assert platform_compat.is_link_or_junction(path)
+        assert list(target.iterdir()) == []
+
+    def test_a_link_makes_the_effort_go_live_only(self, tmp_path):
+        target = tmp_path / "dotfiles-cli.json"
+        target.write_text("{}", encoding="utf-8")
+        path = _overlay(tmp_path)
+        path.parent.mkdir(parents=True)
+        path.symlink_to(target)
+        provider = _provider(tmp_path, effort_per_model={MODEL: "max"})
+        assert provider._apply_effort_overlay() is False
+        assert provider._effort_overlay_too_large is True
+        assert target.read_text(encoding="utf-8") == "{}"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="a platform with FIFOs")
+class TestAFifoAtTheNameNeverBlocks:
+    """A FIFO with no writer at ``cli.json`` is refused before any read, so a start never stalls."""
+
+    @staticmethod
+    def _promptly(fifo: Path, call):
+        done = threading.Event()
+        outcome: dict = {}
+
+        def _run():
+            try:
+                outcome["value"] = call()
+            except BaseException as exc:  # handed back to the test thread below
+                outcome["error"] = exc
+            done.set()
+
+        worker = threading.Thread(target=_run, daemon=True)
+        worker.start()
+        if not done.wait(10):
+            # Open a writer so the blocked open returns, then fail.
+            writer = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+            os.close(writer)
+            worker.join(5)
+            pytest.fail("opening the FIFO blocked")
+        if "error" in outcome:
+            raise outcome["error"]
+        return outcome["value"]
+
+    @pytest.fixture
+    def fifo(self, tmp_path) -> Path:
+        path = _overlay(tmp_path)
+        path.parent.mkdir(parents=True)
+        os.mkfifo(path)
+        return path
+
+    def test_the_readers_read_it_as_naming_no_level(self, tmp_path, fifo):
+        assert self._promptly(fifo, lambda: _read_cli_overlay(tmp_path)) == {}
+        assert self._promptly(fifo, lambda: _clear_cli_overlay_effort(tmp_path, MODEL)) is True
+
+    def test_the_writers_leave_it_as_it_is(self, tmp_path, fifo):
+        for write in (
+            lambda: _write_cli_overlay(tmp_path, MODEL, "max"),
+            lambda: _write_tool_search_overlay(tmp_path, True),
+        ):
+            with pytest.raises(_OverlayUnmergeable):
+                self._promptly(fifo, write)
+        assert stat.S_ISFIFO(os.lstat(fifo).st_mode)
+
+    @pytest.mark.asyncio
+    async def test_a_start_recovers_no_level_from_it(self, tmp_path, fifo):
+        provider = _provider(tmp_path)
+        await asyncio.wait_for(provider._recover_effort_overlay(), 30)
         assert provider._effort_per_model == {}
 
 

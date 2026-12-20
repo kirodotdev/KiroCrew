@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from kiro_crew import workspace_cli_publish
 from kiro_crew.providers import acp as acp_mod
 from kiro_crew.providers.acp import _write_cli_overlay, _write_tool_search_overlay
 
@@ -68,15 +69,15 @@ def test_overlay_that_fails_to_read_is_left_whole(tmp_path, write):
     data["chat.defaultModel"] = "claude-opus-5"
     cli.write_text(json.dumps(data), encoding="utf-8")
     before = cli.read_bytes()
-    real_open = Path.open
+    real_read = workspace_cli_publish.read_settings
 
-    def _unreadable(self, *args, **kwargs):
-        if self.name == "cli.json":
+    def _unreadable(path, limit):
+        if Path(path).name == "cli.json":
             raise PermissionError("cli.json is unreadable")
-        return real_open(self, *args, **kwargs)
+        return real_read(path, limit)
 
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(Path, "open", _unreadable)
+        mp.setattr(workspace_cli_publish, "read_settings", _unreadable)
         with pytest.raises(PermissionError):
             write(tmp_path)
     assert cli.read_bytes() == before

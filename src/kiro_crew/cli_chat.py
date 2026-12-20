@@ -27,12 +27,12 @@ from kiro_crew.cli_chat_result import BACKEND, SANDBOX, TIMEOUT, ChatResult, Cha
 from kiro_crew.cli_chat_run_session import CLI_SESSION_KEY as _CLI_SESSION_KEY
 from kiro_crew.cli_chat_run_session import bind_run_session, release_run_session, run_session_key
 from kiro_crew.cli_chat_runs import ChatRun, note_turn, start_run
+from kiro_crew.cli_chat_work_dir import chat_backend, chat_work_dir, working_in_line
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.config.loader import (
     CONTEXT_WARN_MARGIN_PCT,
     DEFAULT_MODEL,
     ConfigReadError,
-    _session_work_dir,
     build_provider_factory,
     config_path,
     crew_autocompact_pct,
@@ -438,14 +438,18 @@ async def _chat(
                 raise result.fail(BACKEND, str(exc)) from None
             sys.exit(1)
     session_key = run_session_key(crew_agent, memory_store)
+    # Named, not derived from the key: a Bot run's own key would otherwise move the
+    # chat into a new directory per run. It is the directory the command was started
+    # in (``cli_chat_work_dir``), so the agent works on the project it was asked about;
+    # which fallbacks apply depends on the backend the factory selects for the key.
+    backend = await asyncio.to_thread(chat_backend, cfg, session_key)
+    work_dir = str(await asyncio.to_thread(chat_work_dir, backend))
     provider: LLMProvider = build_provider_factory(cfg)(
         session_key,
         agent=kiro_agent,
         crew_agent=crew_agent,
         channel_id=channel_id,
-        # Named, not derived from the key: a Bot run's own key would otherwise move
-        # the chat into a new directory per run. Every run shares this one.
-        cwd=str(_session_work_dir(_CLI_SESSION_KEY)),
+        cwd=work_dir,
         # A member's session takes ``--model`` first, then the member's pin, as a
         # dashboard session does; a plain kiro agent keeps the global model path.
         model_override=(model or member_model or None) if crew_agent else None,
@@ -539,7 +543,15 @@ async def _chat(
             )
             await note_turn(run, provider, message)
         else:
-            await _interactive(provider, cfg, gate=gate, agent=agent_name, context=context, run=run)
+            await _interactive(
+                provider,
+                cfg,
+                gate=gate,
+                agent=agent_name,
+                context=context,
+                run=run,
+                work_dir=work_dir,
+            )
     finally:
         try:
             await provider.shutdown()
@@ -1739,6 +1751,7 @@ async def _interactive(
     agent: str = "",
     context: CliSessionContext | None = None,
     run: ChatRun | None = None,
+    work_dir: str = "",
 ) -> None:
     """REPL loop — read user input, stream responses, auto-compact at configured threshold.
 
@@ -1750,9 +1763,14 @@ async def _interactive(
     kiro-cli and KAS: the first turn's, the first after a compaction restart or a
     history-clearing command, and the first after the provider's
     ``context_incarnation`` changed, since each of those sessions holds none of it.
+
+    *work_dir* is the directory the backend works in, named under the banner so the
+    person knows where a command they approve runs.
     """
     print(BANNER)
     print()
+    if work_dir:
+        print(working_in_line(work_dir, sys.stdout))
 
     print("Type your message (Ctrl+D or 'exit' to quit)\n")
 

@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from kiro_crew import workspace_cli_publish
 from kiro_crew.atomic_write import atomic_write, on_event_loop
 from kiro_crew.config.paths import kiro_home
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes
@@ -197,8 +198,17 @@ def inherits_default_resources(work_dir: str | os.PathLike[str] | None) -> bool:
     return default_resources_opt_out(work_dir) is None
 
 
-def _restore_inheritance(path: Path, local: dict[str, Any]) -> None:
-    """Undo only our overlay; a changed or removed native setting wins."""
+def _restore_inheritance(
+    path: Path, local: dict[str, Any], *, expected: workspace_cli_publish.Identity | None
+) -> None:
+    """Undo only our overlay; a changed or removed native setting wins.
+
+    *expected* is the snapshot taken before *local* was read; the file is replaced as
+    :func:`workspace_cli_publish.publish` replaces it, which raises an ``OSError``
+    (:class:`workspace_cli_publish.CliJsonNotReplaceable`,
+    :class:`workspace_cli_publish.CliJsonChanged`) for a link, a file whose owner or
+    group would change, or one saved after the read, and leaves it as it is.
+    """
     inherited = local.get(_MANAGED_SETTING)
     source = local.get(_INHERIT_SOURCE)
     if not isinstance(inherited, bool) or source not in ("local", "global"):
@@ -217,4 +227,7 @@ def _restore_inheritance(path: Path, local: dict[str, Any]) -> None:
             local.pop(_INHERIT_SETTING, None)
     for key in (_MANAGED_SETTING, _INHERIT_SOURCE, _PREVIOUS_INHERITANCE):
         local.pop(key, None)
-    atomic_write(path, json.dumps(local, indent=2))
+    # ``atomic_write`` read at call time, so a patch through the facade holds.
+    workspace_cli_publish.publish(
+        path, json.dumps(local, indent=2), expected=expected, write=atomic_write
+    )

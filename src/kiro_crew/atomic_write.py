@@ -1313,9 +1313,21 @@ def _carry_xattrs(dest_fd: int, xattrs: list[tuple[str, bytes]], path: Path) -> 
     * an informational ``user.*`` attribute is best effort, because failing
       closed there would break every save on a filesystem that simply cannot
       store xattrs, which is worse than losing a tag.
+
+    A source with no access ACL gets a replacement with none: entries a default
+    ACL on the folder handed the new inode would grant what the replaced file did
+    not, so they are removed, and a removal that fails refuses the write too.
     """
     if not ACCESS_CONTROL_XATTRS_SUPPORTED:
         return
+    if "system.posix_acl_access" not in {attr for attr, _ in xattrs}:
+        try:
+            os.removexattr(dest_fd, "system.posix_acl_access")
+        except OSError as exc:
+            if exc.errno not in _XATTR_UNSUPPORTED_ERRNOS | {errno.ENODATA}:
+                raise OSError(
+                    exc.errno, f"refusing to write {path}: could not drop an inherited ACL"
+                ) from exc
     for attr, value in xattrs:
         try:
             os.setxattr(dest_fd, attr, value)
@@ -1692,13 +1704,13 @@ def _stage_temp(
             windows_acl.apply_carried_dacl(tmp, src_dacl)
         # No-op on Windows (no POSIX permission bits / os.fchmod).
         platform_compat.fchmod_safe(fd, mode)
-        _write_all(fd, _encode(content, newline=newline), path)
         # Carry the source's access-control xattrs onto the replacement inode
-        # before the rename, so the file is never briefly visible without them.
+        # before any content, so the bytes never sit under the mode bits alone.
         # A refusal raises out to the except below, which reclaims the temp file
         # and leaves the original in place.
-        if src_xattrs:
+        if acl_source is not None:
             _carry_xattrs(fd, src_xattrs, path)
+        _write_all(fd, _encode(content, newline=newline), path)
         if fsync:
             os.fsync(fd)
         if on_staged is not None:

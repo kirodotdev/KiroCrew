@@ -21,7 +21,6 @@ from kiro_crew import cli_chat, context
 from kiro_crew import members as members_mod
 from kiro_crew.apps.session_check_sdk import session_is_restricted
 from kiro_crew.config import KiroCrewConfig
-from kiro_crew.config.loader import _session_work_dir
 from kiro_crew.dashboard.handlers import (
     agent_panel_publish,
     cron,
@@ -212,13 +211,19 @@ async def test_each_bot_run_gets_a_key_of_its_own(stores, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_bot_run_shares_the_chat_work_directory(stores, monkeypatch):
+async def test_a_bot_run_works_in_the_directory_the_chat_was_started_in(
+    stores, monkeypatch, tmp_path
+):
+    """Its own key does not move a Bot run's work: both runs work in the start directory."""
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+
     _plain_key, plain = await _run_chat(monkeypatch, None)
     _bot_key, bot = await _run_chat(monkeypatch, BOT)
 
-    shared = str(_session_work_dir(cli_chat._CLI_SESSION_KEY))
-    assert plain.get("cwd") == shared
-    assert bot.get("cwd") == shared
+    assert plain.get("cwd") == str(project.resolve())
+    assert bot.get("cwd") == str(project.resolve())
 
 
 @pytest.mark.asyncio

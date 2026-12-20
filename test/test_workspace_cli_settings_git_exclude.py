@@ -92,6 +92,7 @@ def test_exclude_is_appended_once_and_keeps_user_lines(tmp_path: Path) -> None:
     assert lines[:2] == ["# mine", "*.log"]
     assert lines.count("/.kiro/settings/cli.json") == 1
     assert lines.count(f"/.kiro/settings/{CLI_SETTINGS_LOCK_NAME}") == 1
+    assert lines.count(_EXCLUDE_COMMENT) == 1  # two appends, one header
     assert _status(repo) == ""
 
 
@@ -143,9 +144,13 @@ def test_a_line_appended_meanwhile_survives_the_exclude_write(
         def __getattr__(self, name: str):
             return getattr(self._handle, name)
 
+    wrapped: list[int] = []
+
     def append_before_write(fd: int, mode: str = "r", *args, **kwargs):
         handle = real_fdopen(fd, mode, *args, **kwargs)
-        if ("w" in mode or "+" in mode) and os.path.samestat(os.fstat(fd), exclude_id):
+        writes = "w" in mode or "+" in mode
+        if writes and not wrapped and os.path.samestat(os.fstat(fd), exclude_id):
+            wrapped.append(fd)  # the first of the lock's two appends
             return AppendBeforeWrite(handle)
         return handle
 
@@ -159,6 +164,20 @@ def test_a_line_appended_meanwhile_survives_the_exclude_write(
     assert "/.kiro/settings/cli.json" in lines
     assert lines.index("*.appended-meanwhile") < lines.index(_EXCLUDE_COMMENT)
     assert (repo / ".kiro/settings/cli.json").is_file()
+
+
+def test_an_authored_settings_file_stays_in_git_status(tmp_path: Path) -> None:
+    """Only a cli.json created under the lock is excluded: a person's own one is not."""
+    repo = _repo(tmp_path / "repo")
+    (repo / ".kiro/settings").mkdir(parents=True)
+    (repo / ".kiro/settings/cli.json").write_text('{"mine": true}', encoding="utf-8")
+
+    _write_tool_search_overlay(repo, True)
+
+    assert _status(repo) == "?? .kiro/settings/cli.json\n"
+    assert _git(repo, "add", "--dry-run", ".") == "add '.kiro/settings/cli.json'\n"
+    lines = (repo / ".git/info/exclude").read_text(encoding="utf-8").splitlines()
+    assert "/.kiro/settings/cli.json" not in lines
 
 
 def test_linked_worktree_status_stays_clean(tmp_path: Path) -> None:

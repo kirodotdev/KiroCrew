@@ -2,9 +2,9 @@
 
 ``<work_dir>/.kiro/settings/cli.json`` can be a person's own workspace settings
 file, and Windows editors save UTF-8 "with BOM" by default. ``json.loads`` on
-the decoded text refuses that mark, and the two overlay writers treat a refused
-file as empty, so a reader that kept the mark would replace a BOM-saved file
-with one holding only Kiro Crew's keys on the next spawn.
+the decoded text refuses that mark, and the two overlay writers leave a refused
+file as it is, so a reader that kept the mark would never write Kiro Crew's keys
+into a BOM-saved file.
 """
 
 from __future__ import annotations

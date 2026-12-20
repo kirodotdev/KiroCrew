@@ -260,7 +260,11 @@ kirocrew chat --list                     # your recent terminal chats
 ```
 
 Lightweight mode: no messaging channels, no dashboard, just a terminal
-conversation.
+conversation. The chat works in the folder you start it in: start it inside a
+project and the agent's commands and files land in that project. Started in a
+folder it cannot use (on the Kiro CLI backend your home folder is one, because it
+holds your own kiro-cli settings), it works in Kiro Crew's own workspace instead
+and says so. The line under the banner names the folder.
 
 ## Verifying Your Setup
 
