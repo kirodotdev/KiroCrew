@@ -61,18 +61,35 @@ so the earlier connection's held call waits for its own attempt to end; a turn e
 by Crew without the engine's answer (a cancel never acknowledged, a stalled tool, the
 turn ceiling) still reads as running.
 
+A sign-in that did not finish closes the engine to new chats
+(:func:`close_after_failed_sign_in`, asked by ``settle_mid_session_sign_in`` for every
+``_kiro/mcp/oauthCompleted`` without ``success: true``). An engine keeps the client it
+registered at the authorization server (dynamic client registration) for its whole life;
+once the server forgets that client (a restart that drops its registrations), every
+re-sign-in link the engine opens is refused at the server with 400
+``unauthorized_client``, in the person's browser, where Crew never sees it, and the
+engine's held call waits out its 300 s. Off, each chat has its own engine and a new chat's
+engine registers again; on, a new chat would join the same engine and fail the same way.
+So the closest thing Crew sees, the engine reporting that a sign-in it opened by itself
+ended without success, retires the engine for new chats: a new chat founds its own engine,
+which registers again. The chats already there stay, so each of their calls to that server
+meets the same refused link until they leave. Crew cannot tell that case from a person who
+did not finish a sign-in in time or stopped the turn, so those retire the engine too; that
+costs the next new chat one engine start, and the old engine drains and ends with its last
+chat (a closed engine is never kept as the warm spare).
+
 Each function here whose first parameter is ``self`` takes an ``AcpRuntime``.
 
 Instance fields read: ``_mcp_consent_hooks``, ``_mcp_lazy_sign_in_flows``,
 ``_mcp_reports``, ``_prompt_request_ids``, ``_routed_requests``, ``_session_queues``,
-``session_prompt_unanswered``.
+``pid``, ``session_prompt_unanswered``.
 """
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Hashable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.acp.mcp_session_report import NAME_CAP, sanitize_sink_text
 
@@ -168,6 +185,31 @@ def _flow_session(self: AcpRuntime, server_name: str, flow_id: str) -> str:
     return str(flow.session_id)
 
 
+def close_after_failed_sign_in(self: AcpRuntime, params: dict[str, Any]) -> None:
+    """Close this engine to new chats: a sign-in it opened by itself did not finish.
+
+    *params* is the ``_kiro/mcp/oauthCompleted`` notification's; its ``success`` was not
+    ``True``. Every live lease on this runtime keeps it, and the release of the last one
+    ends it (``RuntimeOwnership.close_runtimes_to_joins``). Never raises: a close that
+    fails leaves the sign-in's end to main's handling.
+    """
+    from kiro_crew import runtime_ownership
+
+    try:
+        closed = runtime_ownership.table().close_runtimes_to_joins(lambda runtime: runtime is self)
+    except Exception:  # noqa: BLE001 - the sign-in's end still reaches its chat
+        logger.debug("Closing an engine after a failed MCP sign-in failed", exc_info=True)
+        return
+    if closed:
+        server = params.get("serverName")
+        logger.warning(
+            "Mid-session MCP sign-in for %s did not finish on runtime PID %s: closed to "
+            "new chats, so a new chat starts its own engine, which registers again",
+            sanitize_sink_text(server, NAME_CAP) if isinstance(server, str) else "?",
+            self.pid,
+        )
+
+
 def one_person(self: AcpRuntime) -> bool:
     """Whether every live lease on this runtime is one person's (see the module docstring)."""
     from kiro_crew import runtime_ownership
@@ -201,4 +243,4 @@ def _others_may_reach() -> bool:
         return True
 
 
-__all__ = ["one_person", "turn_holder"]
+__all__ = ["close_after_failed_sign_in", "one_person", "turn_holder"]

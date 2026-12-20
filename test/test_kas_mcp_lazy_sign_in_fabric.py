@@ -31,6 +31,7 @@ from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
     METHOD_KAS_MCP_STATUS,
     METHOD_MCP_OAUTH_REQUEST,
+    METHOD_MCP_SERVER_INIT_FAILURE,
     METHOD_MCP_SERVER_INITIALIZED,
     JsonRpcMessage,
 )
@@ -104,7 +105,9 @@ def _key(person: str = "alice") -> ChatRuntimeKey:
     )
 
 
-async def _place(monkeypatch, runtime: AcpRuntime, *placements: tuple[object, str]) -> None:
+async def _place(
+    monkeypatch, runtime: AcpRuntime, *placements: tuple[object, str]
+) -> FabricRuntimeOwnership:
     """Take one lease per (key, session key) on *runtime* in a fresh fabric table."""
     table = FabricRuntimeOwnership()
     monkeypatch.setattr(runtime_ownership, "table", lambda: table)
@@ -115,6 +118,19 @@ async def _place(monkeypatch, runtime: AcpRuntime, *placements: tuple[object, st
     for key, session_key in placements:
         placed = await table.acquire(key, session_key, spawn, cap=8)
         assert placed.runtime is runtime
+    return table
+
+
+async def _new_chat(table: runtime_ownership.RuntimeOwnership, key: object) -> tuple[bool, object]:
+    """Place a new chat with *key*: (whether it joined a live engine, the engine it got)."""
+    fresh = AcpRuntime(acp_backend=ACP_BACKEND_KAS)
+    fresh._process = SimpleNamespace(returncode=None, pid=525252)
+
+    async def spawn() -> AcpRuntime:
+        return fresh
+
+    placed = await table.acquire(key, "dashboard:chat-3", spawn, cap=8)
+    return placed.joined, placed.runtime
 
 
 def _answers(runtime: AcpRuntime, monkeypatch) -> list[tuple]:
@@ -572,6 +588,124 @@ async def test_a_lone_holder_is_still_found_by_mains_rule(runtime_fabric_on, mon
     assert [f.params["sessionId"] for f in _frames(runtime, "s2")] == ["s2"]
 
 
+# ── a re-sign-in that did not finish (N1b) ──────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_an_engine_whose_re_sign_in_did_not_finish_takes_no_new_chat(
+    runtime_fabric_on, monkeypatch
+):
+    """The real-machine failure: the AS restarted and forgot the client the engine
+    registered, so the link chat-2 was shown is refused at the AS and the engine's wait
+    ends without a sign-in. The engine keeps that client, so a new chat placed there
+    would be shown the same refused link: it founds its own engine, which registers
+    again. Both chats already there stay."""
+    _shared_crew(monkeypatch, False)
+    runtime = _runtime(("s1", ["remote"]), ("s2", ["remote"]))
+    key = _key()
+    table = await _place(monkeypatch, runtime, (key, "dashboard:chat-1"), (key, "dashboard:chat-2"))
+    _turn_running(runtime, "s2", 41)
+    replies = _answers(runtime, monkeypatch)
+    await runtime._answer_open_external_url(5, _lazy())
+    assert replies == [("result", 5, {"success": True})]
+    _frames(runtime, "s2")
+
+    await settle_mid_session_sign_in(
+        runtime, {"serverName": "remote", "success": False, "oauthFlowId": "flow-1"}
+    )
+
+    [ended] = _frames(runtime, "s2")
+    assert ended.method == METHOD_MCP_SERVER_INIT_FAILURE
+    assert ended.params == {
+        "sessionId": "s2",
+        "serverName": "remote",
+        "error": "sign-in did not finish",
+    }
+    assert table.leases_on_runtime(runtime) == 2
+    joined, placed = await _new_chat(table, key)
+    assert joined is False and placed is not runtime
+
+
+@pytest.mark.asyncio
+async def test_a_finished_re_sign_in_keeps_the_engine_open_to_new_chats(
+    runtime_fabric_on, monkeypatch
+):
+    """The sign-in finished: the engine's connection works, so a new chat joins it."""
+    _shared_crew(monkeypatch, False)
+    runtime = await _two_chats_one_running(monkeypatch)
+    table = runtime_ownership.table()
+    _answers(runtime, monkeypatch)
+    await runtime._answer_open_external_url(5, _lazy())
+
+    await settle_mid_session_sign_in(
+        runtime, {"serverName": "remote", "success": True, "oauthFlowId": "flow-1"}
+    )
+
+    assert await _new_chat(table, _key()) == (True, runtime)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ended",
+    [
+        {"serverName": "remote", "success": False, "oauthFlowId": "flow-unknown"},
+        {"serverName": "remote", "oauthFlowId": "flow-1"},
+        {"serverName": "remote"},
+    ],
+    ids=["no-flow-matches", "no-success-field", "no-id"],
+)
+async def test_any_sign_in_end_without_success_closes_the_engine(
+    runtime_fabric_on, monkeypatch, ended
+):
+    """Crew never sees why a sign-in did not finish (the refusal reaches the person's
+    browser, not Crew), so every end without ``success: true`` counts, one that matches
+    no link this runtime delivered (refused, its session left) included."""
+    _shared_crew(monkeypatch, False)
+    runtime = await _two_chats_one_running(monkeypatch)
+    table = runtime_ownership.table()
+
+    await settle_mid_session_sign_in(runtime, ended)
+
+    assert table.leases_on_runtime(runtime) == 2
+    joined, placed = await _new_chat(table, _key())
+    assert joined is False and placed is not runtime
+
+
+@pytest.mark.asyncio
+async def test_a_failed_sign_in_end_closes_only_the_engine_that_sent_it(
+    runtime_fabric_on, monkeypatch
+):
+    """Another engine of the same key stays open: only this one kept the stale client."""
+    _shared_crew(monkeypatch, False)
+    runtime = await _two_chats_one_running(monkeypatch)
+    table = runtime_ownership.table()
+    other = AcpRuntime(acp_backend=ACP_BACKEND_KAS)
+    other._process = SimpleNamespace(returncode=None, pid=434343)
+
+    async def spawn_other() -> AcpRuntime:
+        return other
+
+    # The same session key twice may not share one engine, so this founds a second one.
+    second = await table.acquire(_key(), "dashboard:chat-2", spawn_other, cap=8)
+    assert second.runtime is other and second.joined is False
+
+    await settle_mid_session_sign_in(other, {"serverName": "remote", "success": False})
+
+    assert await _new_chat(table, _key()) == (True, runtime)
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_sign_in_end_changes_nothing(runtime_fabric_on, monkeypatch):
+    """Params that are not an object end no sign-in and close nothing."""
+    _shared_crew(monkeypatch, False)
+    runtime = await _two_chats_one_running(monkeypatch)
+    table = runtime_ownership.table()
+
+    await settle_mid_session_sign_in(runtime, ["remote", False])
+
+    assert await _new_chat(table, _key()) == (True, runtime)
+
+
 # ── switch off ──────────────────────────────────────────────────────────────
 
 
@@ -628,3 +762,41 @@ async def test_off_the_unseen_and_child_session_refusals_stand_as_on_main(monkey
 
     assert replies == [("error", 5, words)]
     assert _frames(runtime, "s1") == [] and _frames(runtime, "s2") == []
+
+
+@pytest.mark.asyncio
+async def test_off_a_sign_in_that_did_not_finish_leaves_the_engine_open_as_on_main(monkeypatch):
+    """Off, the end only closes the chat's card (main's frame): the engine stays open to
+    joins in main's own table, and the fabric is never asked."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    assert runtime_fabric_on() is False
+    stub = ModuleType(_FABRIC)
+
+    def asked(*_args, **_kwargs):
+        raise AssertionError("the fabric was asked with the switch off")
+
+    stub.turn_holder = asked  # type: ignore[attr-defined]
+    stub.close_after_failed_sign_in = asked  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, _FABRIC, stub)
+    runtime = _runtime(("s1", ["other"]), ("s2", ["remote"]))
+    table = runtime_ownership.RuntimeOwnership()
+    monkeypatch.setattr(runtime_ownership, "table", lambda: table)
+
+    async def spawn() -> AcpRuntime:
+        return runtime
+
+    for session_key in ("dashboard:chat-1", "dashboard:chat-2"):
+        await table.acquire(_key(), session_key, spawn, cap=8)
+    replies = _answers(runtime, monkeypatch)
+    await runtime._answer_open_external_url(5, _lazy())
+    assert replies == [("result", 5, {"success": True})]
+    _frames(runtime, "s2")
+
+    await settle_mid_session_sign_in(
+        runtime, {"serverName": "remote", "success": False, "oauthFlowId": "flow-1"}
+    )
+
+    assert [f.method for f in _frames(runtime, "s2")] == [METHOD_MCP_SERVER_INIT_FAILURE]
+    assert await _new_chat(table, _key()) == (True, runtime)

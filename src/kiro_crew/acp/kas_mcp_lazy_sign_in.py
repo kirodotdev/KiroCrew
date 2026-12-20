@@ -277,6 +277,13 @@ async def settle_mid_session_sign_in(self: AcpRuntime, params: Any) -> None:
     """
     if not isinstance(params, dict):
         return
+    if runtime_fabric_on() and params.get("success") is not True:
+        # Chats share one engine by default with the fabric on, and an engine keeps the
+        # client it registered: one whose sign-in did not finish takes no new chat, so a
+        # new chat's own engine registers again.
+        from kiro_crew.acp import kas_mcp_lazy_sign_in_fabric
+
+        kas_mcp_lazy_sign_in_fabric.close_after_failed_sign_in(self, params)
     server_name = params.get("serverName")
     flows = _flows(self)
     flow_id = _flow_id(params)
