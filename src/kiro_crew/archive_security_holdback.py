@@ -178,8 +178,9 @@ def where_to_set(key: str) -> str:
         return SETTINGS
     if key == "dashboard.default_approval_mode":
         return CHAT_APPROVAL
-    if key == "telegram.accounts":
-        # Deprecated: the Messaging Channels tab has no control for it.
+    if key == "telegram.accounts" or key in _ENDPOINTS:
+        # Deprecated, or a channel's service URL: the Messaging Channels tab has no
+        # control for it.
         return CONFIG_FILE
     if key.split(".", 1)[0] in (*_CHANNEL_CREDENTIALS, "slack"):
         return CHANNELS

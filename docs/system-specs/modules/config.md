@@ -2048,7 +2048,7 @@ a config-file-only key is sent to the file that holds it after the import
 (`archive_security_holdback.config_files`: `config.local.json` when the installed
 overlay sets it), listed in `security_settings_kept_files`. The dashboard shows one
 warning line (`import_security_settings_kept`) that names each setting in plain words
-(`held_setting_*`, a chat channel by its Services-tab name, `heldSettingNames`), the
+(`held_setting_*`, a chat channel by its Services-tab name, a channel service URL (`webex.wdm_base`, `weixin.base_url`, `wecom.ws_url`) by its key and sent to the config file, `heldSettingNames`), the
 channels tab by its own label (`settings.tabs.channels.label`) for chat channels, and
 those files. A skipped `mcp.json` sets `mcp_server_list_skipped`, which the dashboard
 shows as its own warning line (`import_mcp_server_list_skipped`). Channel allow-lists

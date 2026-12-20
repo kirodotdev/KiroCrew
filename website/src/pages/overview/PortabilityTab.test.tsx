@@ -529,6 +529,10 @@ describe('PortabilityTab restoring browser settings', () => {
     ])
   })
 
+  it('names a held channel endpoint by its key, not by the channel', () => {
+    expect(heldSettingNames(['webex.enabled', 'webex.wdm_base'])).toEqual(['Webex', 'webex.wdm_base'])
+  })
+
   it('shows a plain import as a green success', async () => {
     await importWith({ items: ['full replace'] })
     expect(screen.getByTestId('portability-import-status').className).toContain('text-ok')

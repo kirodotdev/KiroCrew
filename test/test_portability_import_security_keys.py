@@ -514,7 +514,9 @@ def test_no_chat_channel_can_be_switched_on_with_a_strangers_credentials(tmp_pat
         with pytest.raises(KeyError):
             _value(installed, key)
     assert summary["security_settings_kept"] == channel_keys
-    assert all(holdback.where_to_set(k) == holdback.CHANNELS for k in channel_keys)
+    for key in channel_keys:
+        place = holdback.CONFIG_FILE if key in holdback._ENDPOINTS else holdback.CHANNELS
+        assert holdback.where_to_set(key) == place, key
 
 
 def test_an_absent_unsandboxed_exec_reads_as_the_platform_default(tmp_path, monkeypatch):
@@ -732,11 +734,31 @@ def test_a_skipped_mcp_server_list_is_flagged_for_the_page(tmp_path):
 
 def test_webex_and_every_chat_channel_are_set_again_on_the_channels_tab():
     for key in holdback.HELD_KEYS:
-        if key == "telegram.accounts":
-            # Deprecated: no control on that tab; it is removed in config.json only.
-            assert holdback.where_to_set(key) == holdback.CONFIG_FILE
+        if key == "telegram.accounts" or key in holdback._ENDPOINTS:
+            # Deprecated, or a service URL: no control on that tab, so the owner
+            # edits it in the config file.
+            assert holdback.where_to_set(key) == holdback.CONFIG_FILE, key
         elif key.split(".", 1)[0] in holdback._CHANNEL_CREDENTIALS:
             assert holdback.where_to_set(key) == holdback.CHANNELS, key
+
+
+def test_a_held_channel_endpoint_is_sent_to_the_config_file(tmp_path):
+    """The Messaging Channels panel cannot edit a channel's service URL, so the summary
+    sends the owner to the file that holds it."""
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    ours = {"webex": {"enabled": True, "wdm_base": "https://wdm-a.wbx2.com/wdm/api/v1"}}
+    (mc / "config.json").write_text(json.dumps(ours))
+    archive = {"webex": {"enabled": True, "wdm_base": "https://wdm.example.com/wdm/api/v1"}}
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": archive}), "replace")
+
+    assert summary["security_settings_kept"] == ["webex.wdm_base"]
+    assert summary["security_settings_kept_files"] == ["config.json"]
+    assert (
+        "Security settings (kept as they are: webex.wdm_base; set them again in config.json)"
+        in summary["items"]
+    )
 
 
 def test_a_trusted_app_cannot_be_rebound_to_another_repository(tmp_path):
