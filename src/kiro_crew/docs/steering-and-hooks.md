@@ -711,27 +711,13 @@ gets past it. It names a command wherever it appears, so a Hooks-page hook or
 another event's hook with the same command runs too; add an `events` list
 beside it to keep it to the events you mean.
 
-**On kiro-cli's v2 engine a `userPromptSubmit` hook reads the whole prompt.** A
-session runs on that older engine when a Kiro CLI choice meets a kiro-cli without
-its v3 engine (the gateway log then says Kiro Crew "keeps running kiro-cli's v2
-engine"), and on the other paths where Kiro Crew falls back to kiro-cli. There
-kiro-cli runs the agent spec's `userPromptSubmit` hooks itself, on the text Kiro
-Crew sends the model, with your message inside it. A session's first message
-carries the full session-start context: the agent prompt, the critical rules,
-memory and session context. The first message after a compaction carries part of
-it again (the agent prompt, the critical rules, the memory index, skills and
-lessons), and later messages carry Kiro Crew's per-turn context instead. A room or
-guest conversation
-gets less at both points, without the rules or memory. In every case that hook's
-stdin `prompt` is not the message you typed, and a hook that checks `prompt` for
-words also checks text you did not write. A Hooks-tab `UserPromptSubmit` hook
-never gets the agent prompt, rules or memory, wherever it runs. Nor does the agent
-spec's hook on KAS, as a Kiro CLI choice runs after `kiro-cli update` and a
-restart of Kiro Crew, in a dashboard chat and on a channel turn that runs the
-Hooks page's hooks (your own conversation, such as a Slack 1:1 DM). On the other
-channel turns it reads the prompt the backend receives, on KAS too; see
-[What a hook runs](#what-a-hook-runs). kiro-cli is removing its v2 engine, and
-until then this is how that engine behaves, not something Kiro Crew changes.
+**No session runs on kiro-cli's v2 engine any more.** A Kiro CLI choice runs on
+KAS, Kiro Crew's own engine. There the agent spec's `userPromptSubmit` hook gets
+the message you typed in a dashboard chat and on a channel turn that runs the
+Hooks page's hooks (your own conversation, such as a Slack 1:1 DM), and the prompt
+the backend receives on the other channel turns; see
+[What a hook runs](#what-a-hook-runs). A Hooks-tab `UserPromptSubmit` hook never
+gets the agent prompt, rules or memory, wherever it runs.
 
 `enabled` and `confirm` are the two that change what runs, so they are not
 dropped. `enabled: false` means the hook is off, and `confirm: true` asks you

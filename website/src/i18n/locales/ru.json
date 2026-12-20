@@ -4643,6 +4643,7 @@
       "other_agents_list_label": "Агенты-разработчики",
       "agent_installed": "Установлен",
       "agent_not_installed": "Не установлен",
+      "agent_policy_denied": "Заблокировано политикой",
       "agent_restart_needed": "Установлен, пока не активен",
       "agent_unverified": "Проверка не удалась",
       "agent_wrong_version": "Неверная версия",
@@ -5137,8 +5138,6 @@
         "skill_set_aside_body": "Она не совпала со встроенным навыком «{{name}}», поэтому это имя заняла встроенная версия. Твоя копия перемещена в {{path}} и больше не загружается. Чтобы снова её использовать, переименуй эту папку так, чтобы имя не совпадало ни с одним встроенным навыком, и убери точку в начале.",
         "kas_telemetry_unconfirmed_title": "{{productName}} попросил KAS отключить телеметрию",
         "kas_telemetry_unconfirmed_body": "Телеметрия kiro-cli у тебя отключена, поэтому {{productName}} попросил движок KAS тоже отключить свою телеметрию. KAS этого не подтверждает, поэтому {{productName}} не может проверить, сработало ли это.",
-        "kiro_cli_on_kas_title": "Kiro CLI теперь работает на Kiro Agent",
-        "kiro_cli_on_kas_body": "Kiro CLI теперь работает на Kiro Agent, поэтому новые сеансы уже используют Kiro Agent. Открой раздел «Оболочка агента», чтобы сохранить Kiro Agent в своих настройках.",
         "bots_follow_settings_harness_title": "Bots теперь используют {{harness}}",
         "bots_follow_settings_harness_body": "Bots теперь используют агента, выбранного в разделе «Настройки → Оболочка агента» ({{harness}}), а не Kiro Agent, если у бота не задан свой агент. Следующее сообщение бота начнёт новый разговор. Чтобы оставить бота на Kiro Agent, задай «Оболочка агента» в его разделе «Профиль → Настройки» на странице Bot.",
         "terminal_exited_title": "Терминал завершился аварийно",
@@ -8253,6 +8252,16 @@
       "retry": "Повторить",
       "retry_failed": "Повторная попытка не началась ({{reason}})."
     },
+    "kiroCliRemovedNotice": {
+      "title": "{{productName}} больше не использует Kiro CLI",
+      "engine": "Теперь в {{productName}} есть собственный движок Kiro Agent, поэтому Kiro CLI больше не нужен и не используется.",
+      "setup": "В этой версии твоя настройка меняется: сохранённый выбор Kiro CLI теперь работает на Kiro Agent.",
+      "windows": "В Windows сохранённый выбор Kiro CLI теперь работает без песочницы ОС, как и любой чат Kiro Agent там.",
+      "open_settings": "Открыть Agent Harness",
+      "got_it": "Понятно",
+      "dismiss_failed": "Не удалось сохранить, что ты прочитал это уведомление. Убедись, что {{productName}} запущен, и повтори попытку.",
+      "retry": "Повторить"
+    },
     "kiroSignInNotice": {
       "sign_in_expired": "Вход истёк.",
       "expired_detail": "Войди снова, чтобы возобновить сеансы и работу агентов.",
@@ -8815,13 +8824,9 @@
     "firstRunHarnessSetup": {
       "aside_headline": "Настрой своего агента",
       "aside_body": "Войди в Kiro или используй свою оболочку. Изменить можно в настройках.",
-      "signed_in": "Вход выполнен",
-      "not_signed_in": "Вход не выполнен",
       "set_up_later": "Настроить позже",
       "continue": "Продолжить",
       "back": "Назад",
-      "kiro_cli_sign_in_title": "Вход в Kiro CLI",
-      "kiro_cli_sign_in_body": "Выполни одну из этих команд в терминале, затем нажми «Снова проверить вход».",
       "ready_title": "Всё готово",
       "one_more_step": "Ещё один шаг",
       "ready_body": "Новые чаты используют {{name}}.",
@@ -8835,8 +8840,8 @@
       "bring_your_harness": "Своя оболочка",
       "without_sign_in": "Без входа в Kiro не будет встроенной оболочки и моделей Kiro.",
       "sign_in_save_failed": "Не удалось завершить настройку. Нажми «{{button}}», чтобы попробовать снова.",
-      "continue_with_kiro": "Продолжить с Kiro",
-      "continue_with_kiro_cli": "Продолжить с Kiro CLI"
+      "signs_in_with_api_key": "Чаты входят с KIRO_API_KEY, заданным на этом шлюзе.",
+      "continue_with_kiro": "Продолжить с Kiro"
     },
     "guideLinkNotice": {
       "unknown": "В этой версии нет такого места.",
@@ -13731,9 +13736,7 @@
         "claude_code_description": "Claude Code работает на этом компьютере. Он использует твой вход в Claude, а не аккаунт Kiro.",
         "kiro_account_not_signed_in": "Вход не выполнен",
         "kiro_account_signed_in_as": "Вход выполнен как {{name}}",
-        "kiro_runs_on_kas": "Твой Kiro CLI теперь запускает Kiro Agent, поэтому новые сеансы уже используют его. Сохрани Kiro Agent, чтобы настройка совпадала.",
-        "kiro_runs_on_kas_save": "Сохранить Kiro Agent как мою настройку",
-        "kiro_runs_on_kas_saved": "Сохранено: Kiro Agent.",
+        "kiro_runs_on_kas": "Твой Kiro CLI теперь запускает Kiro Agent, поэтому новые сеансы уже используют его.",
         "kiro_runs_on_kas_states": "Твоя настройка: {{saved}} · Новые сеансы используют: {{running}}",
         "loading_configuration": "Загрузка конфигурации…",
         "mcp_concern_auto_approve": "Правила автоодобрения, заданные в файле конфигурации агента — {{name}} их не применяет",
@@ -14152,7 +14155,7 @@
         "stop_confirm_body": "Агенты перестанут использовать ключ. Включить его снова можно через «Использовать ключ API Kiro».",
         "sign_in_kept": "Твой вход в Kiro сохранён, но не используется.",
         "saved_not_used": "На этом компьютере сохранён ключ API, но он не используется.",
-      "sign_in_expired_body": "Чаты по-прежнему используют твой ключ API. Войди снова, чтобы использовать свой аккаунт Kiro.",
+        "sign_in_expired_body": "Чаты по-прежнему используют твой ключ API. Войди снова, чтобы использовать свой аккаунт Kiro.",
         "use_sign_in_instead": "Использовать мой вход",
         "could_not_change": "Не удалось изменить ключ"
       },

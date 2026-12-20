@@ -4558,6 +4558,7 @@
       "other_agents_list_label": "Agents de codage",
       "agent_installed": "Installé",
       "agent_not_installed": "Non installé",
+      "agent_policy_denied": "Bloqué par une stratégie",
       "agent_restart_needed": "Installé, pas encore actif",
       "agent_unverified": "Vérification échouée",
       "agent_wrong_version": "Mauvaise version",
@@ -5049,8 +5050,6 @@
         "skill_set_aside_body": "Elle ne correspondait pas à la compétence intégrée « {{name}} », la version intégrée a donc pris ce nom. Ta copie a été déplacée vers {{path}} et n’est plus chargée. Pour l’utiliser à nouveau, renomme ce dossier avec un nom qu’aucune compétence intégrée n’utilise, sans le point initial.",
         "kas_telemetry_unconfirmed_title": "{{productName}} a demandé à KAS de désactiver la télémétrie",
         "kas_telemetry_unconfirmed_body": "Ta télémétrie kiro-cli est désactivée, {{productName}} a donc demandé au moteur KAS de désactiver aussi sa télémétrie. KAS ne le confirme pas, {{productName}} ne peut donc pas vérifier que la désactivation a pris effet.",
-        "kiro_cli_on_kas_title": "Kiro CLI tourne désormais sur Kiro Agent",
-        "kiro_cli_on_kas_body": "Kiro CLI tourne désormais sur Kiro Agent, donc les nouvelles sessions utilisent déjà Kiro Agent. Ouvre Harness de l’agent pour enregistrer Kiro Agent comme ton réglage.",
         "bots_follow_settings_harness_title": "Les Bots utilisent désormais {{harness}}",
         "bots_follow_settings_harness_body": "Les Bots utilisent désormais l’agent choisi dans Paramètres → Harness de l’agent ({{harness}}), et non Kiro Agent, sauf si un bot a son propre agent. Le prochain message d’un bot démarre une nouvelle conversation. Pour garder un bot sur Kiro Agent, règle Harness de l’agent dans son Profil → Réglages sur la page Bots.",
         "terminal_exited_title": "Le terminal s’est arrêté anormalement",
@@ -8107,6 +8106,16 @@
       "retry": "Réessayer",
       "retry_failed": "La nouvelle tentative n'a pas démarré ({{reason}})."
     },
+    "kiroCliRemovedNotice": {
+      "title": "{{productName}} n'utilise plus Kiro CLI",
+      "engine": "{{productName}} intègre désormais son propre moteur Kiro Agent : il n’a plus besoin de Kiro CLI et ne l’utilise plus.",
+      "setup": "Ta configuration change dans cette version : un choix Kiro CLI enregistré s’exécute désormais sur Kiro Agent.",
+      "windows": "Sous Windows, un choix Kiro CLI enregistré s’exécute désormais sans sandbox du système, comme chaque chat Kiro Agent.",
+      "open_settings": "Ouvrir Agent Harness",
+      "got_it": "J'ai compris",
+      "dismiss_failed": "Impossible d’enregistrer que tu as lu cet avis. Vérifie que {{productName}} est en cours d’exécution, puis réessaie.",
+      "retry": "Réessayer"
+    },
     "kiroSignInNotice": {
       "sign_in_expired": "Connexion expirée.",
       "expired_detail": "Reconnecte-toi pour reprendre les sessions et le travail des agents.",
@@ -8654,13 +8663,9 @@
     "firstRunHarnessSetup": {
       "aside_headline": "Configure ton agent",
       "aside_body": "Connecte-toi à Kiro ou utilise ton harness. Modifiable dans les Paramètres.",
-      "signed_in": "Connecté",
-      "not_signed_in": "Non connecté",
       "set_up_later": "Configurer plus tard",
       "continue": "Continuer",
       "back": "Retour",
-      "kiro_cli_sign_in_title": "Se connecter à Kiro CLI",
-      "kiro_cli_sign_in_body": "Exécute l’une de ces commandes dans un terminal, puis appuie sur « Revérifier la connexion ».",
       "ready_title": "Tout est prêt",
       "one_more_step": "Encore une étape",
       "ready_body": "Les nouveaux chats utilisent {{name}}.",
@@ -8674,8 +8679,8 @@
       "bring_your_harness": "Utilise ton propre harness",
       "without_sign_in": "Sans connexion à Kiro, tu n’auras ni le harness intégré ni les modèles Kiro.",
       "sign_in_save_failed": "Impossible de terminer la configuration. Appuie sur « {{button}} » pour réessayer.",
-      "continue_with_kiro": "Continuer avec Kiro",
-      "continue_with_kiro_cli": "Continuer avec Kiro CLI"
+      "signs_in_with_api_key": "Les discussions se connectent avec la KIRO_API_KEY définie sur cette passerelle.",
+      "continue_with_kiro": "Continuer avec Kiro"
     },
     "guideLinkNotice": {
       "unknown": "Cet endroit n’existe pas dans cette version.",
@@ -13396,9 +13401,7 @@
         "claude_code_description": "Claude Code tourne sur cette machine. Il utilise ta connexion Claude, pas ton compte Kiro.",
         "kiro_account_not_signed_in": "Non connecté",
         "kiro_account_signed_in_as": "Connecté en tant que {{name}}",
-        "kiro_runs_on_kas": "Ton Kiro CLI exécute désormais Kiro Agent, les nouvelles sessions l’utilisent donc déjà. Enregistre Kiro Agent pour aligner le réglage.",
-        "kiro_runs_on_kas_save": "Enregistrer Kiro Agent comme mon réglage",
-        "kiro_runs_on_kas_saved": "Enregistré : Kiro Agent.",
+        "kiro_runs_on_kas": "Ton Kiro CLI exécute désormais Kiro Agent, les nouvelles sessions l’utilisent donc déjà.",
         "kiro_runs_on_kas_states": "Ton réglage : {{saved}} · Les nouvelles sessions utilisent : {{running}}",
         "loading_configuration": "Chargement de la configuration…",
         "mcp_concern_auto_approve": "Les règles d'approbation automatique définies par votre fichier de configuration d'agent — {{name}} ne les applique pas",
@@ -13816,7 +13819,7 @@
         "stop_confirm_body": "Les agents cessent d’utiliser la clé. Réactive-la avec « Utiliser une clé d’API Kiro ».",
         "sign_in_kept": "Ta connexion Kiro est conservée, mais n’est pas utilisée.",
         "saved_not_used": "Une clé d’API est enregistrée sur cette machine, mais n’est pas utilisée.",
-      "sign_in_expired_body": "Les chats utilisent toujours ta clé d’API. Reconnecte-toi pour utiliser ton compte Kiro.",
+        "sign_in_expired_body": "Les chats utilisent toujours ta clé d’API. Reconnecte-toi pour utiliser ton compte Kiro.",
         "use_sign_in_instead": "Utiliser ma connexion à la place",
         "could_not_change": "Impossible de modifier la clé"
       },

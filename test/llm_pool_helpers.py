@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 import pytest
 
 from kiro_crew.acp.client import AcpClient
+from kiro_crew.acp.client_claude import ClaudeAcpClient
 from kiro_crew.knowledge.llm_pool import LLMPool, Worker
 
 
@@ -63,9 +64,12 @@ def _real_client_without_io() -> Iterator[None]:
 
     The worker's choices (backend, sandbox mode, model pin) land on the client it
     built, so a test reads them there instead of from the constructor's call record.
+    The Claude client binds its own ``ensure_ready``, so it is stubbed on that
+    class too: otherwise the start looks up ``claude-agent-acp`` on the host.
     """
     with (
         patch.object(AcpClient, "ensure_ready", AsyncMock()),
+        patch.object(ClaudeAcpClient, "ensure_ready", AsyncMock()),
         patch.object(AcpClient, "shutdown", AsyncMock()),
         patch.object(AcpClient, "authored_spec_declares_zero_tools", return_value=True),
         patch.object(AcpClient, "effective_spec_declares_zero_tools", return_value=True),

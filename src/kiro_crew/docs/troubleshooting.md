@@ -116,29 +116,22 @@ installation with Kiro Pro. It does not establish the
 underlying root cause and may not resolve every model
 entitlement issue.
 
-### kiro-cli is not on PATH
+### Kiro is not signed in, or the engine does not start
 
 `agent.provider` is fixed to ACP, while `agent.acp_backend` selects the ACP
-harness. With the default blank backend, the gateway runs the KAS harness
-through `kiro-cli`'s ACP relay when `kiro-cli` is installed and can sign in, and
-through Kiro Crew's own bundled KAS engine otherwise (the `route:` line under
-KAS backend in `kirocrew doctor` names which). A stored `kiro` pick needs `kiro-cli`: it uses the relay when `kiro-cli`
-offers v3, and `kiro-cli acp --agent <name>` when it does not. If you selected
-another ACP backend,
-`kirocrew doctor` reports that backend's executable and setup instead.
+harness. The default KAS harness, and a saved `kiro` pick, always run Kiro
+Crew's own bundled engine with Kiro Crew's own sign-in, so no `kiro-cli` is
+needed (the `route:` line under KAS backend in `kirocrew doctor` names the
+engine). If you selected another ACP backend, `kirocrew doctor` reports that
+backend's executable and setup instead.
 
 ```bash
-which kiro-cli   # should print a path; empty means it is not on PATH
+kirocrew kas whoami   # who Kiro Crew is signed in as
+kirocrew kas login    # sign in with a device code
+kirocrew kas install  # install the engine this release pins
 ```
 
-If that prints nothing, install `kiro-cli` per its docs and add its install
-location to your `PATH`. Then log in, which is separate from being installed:
-
-```bash
-kiro-cli login
-```
-
-`kirocrew doctor` reports the binary and the login state on separate lines, so
+`kirocrew doctor` reports the engine and the sign-in on separate lines, so
 check both.
 
 **macOS desktop app:** if a command resolves in Terminal but not inside the
@@ -150,15 +143,14 @@ for the recipe and how to persist it across reboots.
 To add only a few directories, a `PATH=` line in `~/.kiro/crew/.env` does it
 without touching launchd; see [Credentials](configuration.md#credentials).
 
-### Dashboard asks for sign-in but `kiro-cli` is already authenticated
+### Dashboard asks for sign-in on a host that signs in with an API key
 
-Typical on a headless host that authenticates `kiro-cli` with an API key rather
-than `kiro-cli login`. `kirocrew doctor` prints a signed-in state while the
+Typical on a headless host that signs in with `KIRO_API_KEY` rather than a
+device login. `kirocrew doctor` prints a signed-in state while the
 dashboard's setup gate still asks for a device login, and `/api/models` plus
 usage polling answer 503.
 
-The readiness probe forwards `KIRO_API_KEY` to `kiro-cli whoami`, but only from
-the **gateway's own** environment. Exporting it in a shell after the gateway is
+The engine reads `KIRO_API_KEY` only from the **gateway's own** environment. Exporting it in a shell after the gateway is
 running does not reach it, and neither launchd nor systemd passes the installing
 shell's environment to the service. Put it where the gateway reads it at boot:
 
@@ -181,8 +173,7 @@ skipped. Do not put the key in the systemd unit or in
 `kirocrew service install` warns when it sees a key in your shell that the
 service will not inherit.
 
-Kiro Agent's built-in engine (`agent.kas_bundle`, or the route taken when
-`kiro-cli` cannot run) ignores the key unless `agent.kas_api_key_sign_in` is on
+Kiro Agent's built-in engine ignores the key unless `agent.kas_api_key_sign_in` is on
 and no Kiro Crew sign-in is stored, and the Kiro account tab in Settings says so:
 turn it on with `kirocrew config set agent.kas_api_key_sign_in true` and restart
 the gateway. A stored Kiro Crew sign-in is used first, even an expired one. When
