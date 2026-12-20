@@ -664,9 +664,10 @@ def test_the_legacy_wechat_section_cannot_switch_wecom_on(tmp_path, mode):
     assert summary["security_settings_kept"] == ["wecom.enabled"]
 
 
-def test_a_value_the_loader_drops_is_judged_as_the_loader_reads_it(tmp_path, monkeypatch):
+def test_a_value_the_loader_drops_is_kept_as_this_install_wrote_it(tmp_path, monkeypatch):
     """On Windows a numeric ``0`` is dropped by validation and the key reads as the
-    platform default (on), so an archive that omits it changes nothing."""
+    platform default (on). A value the loader does not take as written is kept on any
+    change, so the archive's other settings install and this one stays as it is."""
     from kiro_crew.config import loader_builders
 
     monkeypatch.setattr(loader_builders, "unsandboxed_exec_platform_default", lambda: True)
@@ -678,8 +679,9 @@ def test_a_value_the_loader_drops_is_judged_as_the_loader_reads_it(tmp_path, mon
         mc, _zip(tmp_path / "a.zip", {"config.json": {"agent": {"model": "m"}}}), "replace"
     )
 
-    assert json.loads((mc / "config.json").read_text())["agent"] == {"model": "m"}
-    assert "security_settings_kept" not in summary
+    installed = json.loads((mc / "config.json").read_text())["agent"]
+    assert installed == {"model": "m", "sandbox_allow_unsandboxed_exec": 0}
+    assert summary["security_settings_kept"] == ["agent.sandbox_allow_unsandboxed_exec"]
 
 
 def test_an_unreadable_config_keeps_this_installs_documents_whole(tmp_path):
@@ -931,6 +933,88 @@ def test_a_confirm_pattern_this_install_has_is_kept(tmp_path, archive_patterns, 
     else:
         assert installed == archive_patterns
         assert "security_settings_kept" not in summary
+
+
+def _wrong_typed(value: object) -> object:
+    """A value of the wrong type for a key whose well-formed value is *value*."""
+    if isinstance(value, bool):
+        return "true"
+    if isinstance(value, str):
+        return 7
+    return "x"
+
+
+def _with_logins(doc: dict) -> dict:
+    tailnet = doc.setdefault("dashboard", {}).setdefault("tailscale", {})
+    if isinstance(tailnet, dict):
+        tailnet.setdefault("allowed_logins", ["owner@example.com"])
+    return doc
+
+
+@pytest.mark.parametrize("side", ["this-install", "archive"])
+@pytest.mark.parametrize("key", list(CASES))
+def test_a_wrong_typed_held_value_on_either_side_keeps_this_installs(tmp_path, key, side):
+    """The loader does not take a wrong-typed value as written, and the runtime can
+    fail closed on it, so a change to or from one keeps this install's value."""
+    tight = CASES[key][0]
+    ours = _wrong_typed(tight) if side == "this-install" else tight
+    theirs = tight if side == "this-install" else _wrong_typed(tight)
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps(_with_logins(_doc({key: ours}))))
+    archive = _with_logins(_doc({key: theirs, "agent.model": "m"}))
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": archive}), "replace")
+
+    installed = json.loads((mc / "config.json").read_text())
+    assert _value(installed, key) == ours
+    assert key in summary.get("security_settings_kept", []) or summary.get("config_documents_kept")
+
+
+@pytest.mark.parametrize("key", list(CASES))
+def test_the_same_wrong_typed_value_restores_untouched(tmp_path, key):
+    bad = _with_logins(_doc({key: _wrong_typed(CASES[key][0])}))
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps(bad))
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": bad}), "replace")
+
+    assert json.loads((mc / "config.json").read_text()) == bad
+    assert "security_settings_kept" not in summary
+
+
+def test_a_quoted_identity_trust_on_this_install_is_kept(tmp_path):
+    """A quoted ``"true"`` loads as off and the runtime fails closed on it; an archive
+    that turns identity trust off explicitly does not replace it."""
+    tailnet = {"enabled": True, "allowed_logins": ["owner@example.com"]}
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    ours = {"dashboard": {"tailscale": {**tailnet, "trust_identity": "true"}}}
+    (mc / "config.json").write_text(json.dumps(ours))
+    archive = {"dashboard": {"tailscale": {**tailnet, "trust_identity": False}}}
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": archive}), "replace")
+
+    installed = json.loads((mc / "config.json").read_text())
+    assert installed["dashboard"]["tailscale"]["trust_identity"] == "true"
+    assert "dashboard.tailscale.trust_identity" in summary["security_settings_kept"]
+
+
+def test_a_string_confirm_list_on_this_install_is_kept(tmp_path):
+    """A ``confirm_tools`` saved as a string reads as unknown at the gate, which holds
+    approval back; an archive without the list does not replace it."""
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps({"hooks": {"confirm_tools": "Bash"}}))
+    archive = {"hooks": {}, "agent": {"model": "m"}}
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": archive}), "replace")
+
+    installed = json.loads((mc / "config.json").read_text())
+    assert installed["hooks"]["confirm_tools"] == "Bash"
+    assert installed["agent"]["model"] == "m"
+    assert "hooks.confirm_tools" in summary["security_settings_kept"]
 
 
 @pytest.mark.parametrize(

@@ -2007,7 +2007,12 @@ the governance sandbox scale (`auto` read as `standard`), `DEFAULT_APPROVAL_MODE
 `CODE_CHANNEL_APPROVAL_MODES`, else `change_card_catalog_kinds._SETTING_ORDER`; when
 this install's value is outside the order, any change keeps it.
 `dashboard.tailscale.trust_identity` is not ranked: turning it off also drops the
-login allowlist it is checked against, so any change to it keeps this install's value. A held key is
+login allowlist it is checked against, so any change to it keeps this install's value.
+On either side, a held key set in a shape the loader does not take as written (a section
+that is not an object, or a value whose type is not the loaded one, such as a quoted
+`"true"` or a string for a list; `archive_security_holdback._malformed`) is judged by
+neither its loaded value nor a direction: any change to or from it keeps this install's
+value, and the same value on both sides restores as it is. A held key is
 rewritten in each installed document to this install's raw value from the same file
 (removed where that file sets none, so a value only the overlay sets, such as a channel
 token, is never copied into `config.json`) under each spelling the loader reads, and

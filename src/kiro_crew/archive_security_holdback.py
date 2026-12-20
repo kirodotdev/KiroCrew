@@ -270,6 +270,30 @@ def _loaded_value(loaded: tuple[Any, Any], key: str) -> Any:
     return node
 
 
+def _typed(key: str, loaded: Any) -> Any:
+    """*loaded*, with a ranked key's ``None`` read as the default it stands for."""
+    return _ranked_value(key, loaded) if key in _RANKED else loaded
+
+
+def _malformed(raw: dict, path: list[str], loaded: Any) -> bool:
+    """Whether *raw* sets the key at *path*, or a section above it, in a shape the loader
+    does not take as written: a section that is not an object, or a value whose type is
+    not the loaded value's (a quoted ``"true"`` for a flag, a string for a list)."""
+    node: Any = raw
+    for part in path[:-1]:
+        if not isinstance(node, dict) or part not in node:
+            return False
+        node = node[part]
+        if node is not None and not isinstance(node, dict):
+            return True
+    if not isinstance(node, dict) or node.get(path[-1]) is None:
+        return False
+    value = node[path[-1]]
+    if isinstance(value, list) and isinstance(loaded, (list, tuple, set, frozenset)):
+        return False
+    return type(value) is not type(loaded)
+
+
 def _ranked_value(key: str, value: Any) -> Any:
     if value is None or value == "":
         value = _RANKED[key][1]
@@ -351,11 +375,22 @@ def hold_back(installed: dict[str, dict], live: dict[str, dict]) -> list[str]:
         theirs_raw = _deep_merge(copy.deepcopy(base), copy.deepcopy(overlay))
         found = []
         for key in HELD_KEYS:
+            path = key.split(".")
             if _KINDS.get(key) == ANY:
-                path = key.split(".")
                 if _looser(key, _get(theirs_raw, path), _get(ours_raw, path)):
                     found.append(key)
-            elif _looser(key, _loaded_value(theirs, key), _loaded_value(ours, key)):
+                continue
+            theirs_value, ours_value = _loaded_value(theirs, key), _loaded_value(ours, key)
+            if _looser(key, theirs_value, ours_value):
+                found.append(key)
+            elif _canon(_get(theirs_raw, path)) != _canon(_get(ours_raw, path)) and (
+                _malformed(theirs_raw, path, _typed(key, theirs_value))
+                or _malformed(ours_raw, path, _typed(key, ours_value))
+            ):
+                # A value the loader does not take as written, on either side, is
+                # judged by what the runtime does with it, which a loaded value does
+                # not show (a wrong-typed value can fail closed): any change keeps
+                # this install's.
                 found.append(key)
         return found
 
