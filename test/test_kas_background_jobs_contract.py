@@ -156,6 +156,18 @@ def test_the_job_text_says_what_still_holds():
     assert "end your turn" in sections.JOBS_WAIT_SENTENCE
 
 
+def test_the_job_text_says_what_to_do_with_a_command_known_to_be_slow():
+    rule = sections.JOBS_RUNTIME_PROCESS_RULE
+    # The wait is the shell tool's own, so the rule names no number that could drift from it.
+    assert "the wait the shell tool's own description names" in rule
+    assert "stops waiting for it" not in rule
+    # A known-slow command goes to the background at once only where the tool offers it.
+    assert "longer than that wait" in rule and "use that way at once" in rule
+    assert "otherwise run it as a plain command" in rule
+    # The person sees nothing while a call runs, so one line comes first.
+    assert "write one line saying so" in rule
+
+
 @pytest.mark.parametrize(
     ("agent", "key"),
     [
