@@ -47,7 +47,10 @@
 // while the app in front when the link arrived is still in front
 // (front-app.js), and only for the latest ask's panel, still shown and not
 // listening. Settings opens the Ask app itself
-// (`desktop-agent:open-ask-app`, ask-app.js).
+// (`desktop-agent:open-ask-app`, ask-app.js). The Ask app's Quit opens
+// `kirocrew://ask/quit`, which is `askAppQuit()`: the panel's document ends
+// its listening as a hidden window tells it to, and nothing shows, hides or
+// stops a run.
 
 const { createDesktopAgentHotkey, SUGGESTED_HOTKEY } = require("./hotkey");
 const { createPanelWindow } = require("./panel-window");
@@ -89,7 +92,7 @@ const HOTKEY_KEY = "desktopAgent.hotkey";
  * @param {(line: string) => void} [deps.log]
  * @returns {{ refresh: () => Promise<void>, trayItems: () => object[],
  *   isPanelContents: (webContents: object) => boolean, ask: (request?: object) => boolean,
- *   whenAskSettled: () => Promise<void>,
+ *   askAppQuit: () => void, whenAskSettled: () => Promise<void>,
  *   whenStopSettled: () => Promise<void>, dispose: () => void }}
  */
 function init({
@@ -477,6 +480,20 @@ function init({
         panel.show({ focus: true });
       });
       return true;
+    },
+    /**
+     * `kirocrew://ask/quit`, the Ask app's Quit: the panel's document ends its
+     * listening as a hidden window or a locked screen tells it to, so a
+     * hands-free session closes, its reply stops and the microphone and the
+     * gateway's stream close with it; a press still waiting for the document
+     * is dropped. Any program can open the link, so it does nothing else, as
+     * the screen lock any program can start does nothing else: the panel stays
+     * as it is, and a run goes on with its Stop. Every time, whether the agent
+     * is usable or not.
+     */
+    askAppQuit() {
+      if (disposed) return;
+      tellHidden();
     },
     /** Resolves once the last ask's front check has acted (tests await it). */
     whenAskSettled: () => asking || Promise.resolve(),
