@@ -22,7 +22,7 @@ import logging
 import os
 import subprocess
 import time
-from typing import Any, Coroutine
+from typing import Any, Coroutine, Sequence
 
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.platform_compat_descendants import pinned_descendants
@@ -380,6 +380,38 @@ def kill_pid_pinned(pid: int, expected_start_time: str, sig: int = SIGTERM) -> b
         _close_process_handle(handle)
 
 
+def _pidfd_signal_pinned(pid: int, start_id: str, sig: int) -> bool | None:
+    """Send *sig* to *pid* through a pidfd held across the check that it is *start_id*.
+
+    True when *sig* was delivered, None when the target is gone, False when refused or
+    when the host has no pidfd (every host but Linux).
+    """
+    if not IS_LINUX:
+        return False
+    # Imported here: a module-level binding would become a name the facade serves.
+    from kiro_crew import _process_group_supervisor
+
+    try:
+        fd = _process_group_supervisor._pidfd_open(pid)
+    except ProcessLookupError:
+        return None
+    except OSError:
+        return False
+    try:
+        if get_process_start_id(pid) != start_id:
+            return None
+        try:
+            _process_group_supervisor._pidfd_send_signal(fd, sig)
+        except ProcessLookupError:
+            return None
+        except OSError:
+            return False
+        return True
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+
+
 def terminate_pids_pinned(
     targets: list[tuple[int, str]],
     *,
@@ -421,35 +453,8 @@ def terminate_pids_pinned(
     term_sent: set[tuple[int, str]] = set()
     terminated: set[tuple[int, str]] = set()
 
-    def signal_matching(pid: int, start_id: str, sig: int) -> bool | None:
-        """True when *sig* was delivered, None when the target is gone, False when refused."""
-        if not IS_LINUX:
-            return False
-        # Imported here: a module-level binding would become a name the facade serves.
-        from kiro_crew import _process_group_supervisor
-
-        try:
-            fd = _process_group_supervisor._pidfd_open(pid)
-        except ProcessLookupError:
-            return None
-        except OSError:
-            return False
-        try:
-            if get_process_start_id(pid) != start_id:
-                return None
-            try:
-                _process_group_supervisor._pidfd_send_signal(fd, sig)
-            except ProcessLookupError:
-                return None
-            except OSError:
-                return False
-            return True
-        finally:
-            with contextlib.suppress(OSError):
-                os.close(fd)
-
     for pid, start_id in ordered:
-        if signal_matching(pid, start_id, SIGTERM) is True:
+        if _pidfd_signal_pinned(pid, start_id, SIGTERM) is True:
             term_sent.add((pid, start_id))
     if not term_sent:
         return 0
@@ -468,7 +473,7 @@ def terminate_pids_pinned(
             continue
         # An exited target its parent has not reaped yet still reads as alive
         # above; the SIGKILL then finds it gone, which counts as ended after a SIGTERM.
-        killed = signal_matching(pid, start_id, SIGKILL)
+        killed = _pidfd_signal_pinned(pid, start_id, SIGKILL)
         if killed or (killed is None and identity in term_sent):
             terminated.add(identity)
     return len(terminated)
@@ -886,7 +891,11 @@ async def _discard_output_until_exit(proc: asyncio.subprocess.Process) -> None:
 
 
 async def terminate_and_reap(
-    proc: asyncio.subprocess.Process, *, grace: float, reap_timeout: float | None = None
+    proc: asyncio.subprocess.Process,
+    *,
+    grace: float,
+    reap_timeout: float | None = None,
+    pinned: Sequence[tuple[int, str]] = (),
 ) -> None:
     """Stop *proc*'s process group gracefully: SIGTERM, up to *grace*, then SIGKILL.
 
@@ -896,16 +905,23 @@ async def terminate_and_reap(
 
     POSIX, for a live child that leads its own group (see
     :func:`_isolated_group_of_live_child`): the group gets SIGTERM, its pipes
-    are drained (and discarded), and the GROUP is waited on until it empties or
+    are drained (and discarded) while the GROUP is waited on until it empties or
     *grace* runs out. Pipe EOF alone is not the end of the trap: a member that
     holds neither pipe (``cmd >log 2>&1``, ``cmd | tee``) can still be rolling
     back. Whatever is left then gets SIGKILL, addressed to the group id read
     at the start, which cannot name another group while any member of this
-    one is alive. The leader is then reaped without resolving anything from
-    its pid again, bounded by *reap_timeout* (default
-    :data:`REAP_TIMEOUT_SECS`). A descendant that ``setsid()``-ed into a session
-    of its own is outside the group and is not signalled; the trap of the
-    process that started it is what stops it.
+    one is alive; once the group has read empty it is never signalled again. The
+    leader is then reaped without resolving anything from its pid again, bounded
+    by *reap_timeout* (default :data:`REAP_TIMEOUT_SECS`). A descendant that
+    ``setsid()``-ed into a session of its own is outside the group and is
+    reached only as a pinned one, by SIGKILL.
+
+    *pinned* is the child's descendants, walked by the caller before the stop, as
+    leaf-first ``(pid, start id)`` pairs (:func:`pinned_descendants`): after the
+    group's SIGKILL each one still running gets SIGKILL by identity (through a held
+    pidfd on Linux where one opens), so one outside the group, or one that left it
+    during the grace, still ends; when the stop falls back to :func:`kill_and_reap`
+    (below) they get it first.
 
     Otherwise (Windows, a child already reaped, or one that does not lead its
     own group) this is :func:`kill_and_reap`. Shielded like it: a cancellation
@@ -913,24 +929,49 @@ async def terminate_and_reap(
     """
     reap = REAP_TIMEOUT_SECS if reap_timeout is None else reap_timeout
 
+    def _signal_each(targets: list[tuple[int, str]], sig: int) -> None:
+        for pid, start_id in targets:
+            if _pidfd_signal_pinned(pid, start_id, sig) is False:
+                _signal_pinned_pid(pid, start_id, sig)
+
+    async def _sigkill_pinned() -> None:
+        # Each one reads the process table, so the batch runs off the loop.
+        if pinned:
+            with contextlib.suppress(Exception):
+                await asyncio.get_running_loop().run_in_executor(
+                    subprocess_executor(), _signal_each, list(pinned), SIGKILL
+                )
+
     async def _cleanup() -> None:
         pgid = _isolated_group_of_live_child(proc.pid, reaped=proc.returncode is not None)
         if pgid is None:
+            await _sigkill_pinned()
             await kill_and_reap(proc, timeout=reap)
             return
         loop = asyncio.get_running_loop()
         deadline = loop.time() + grace
         with contextlib.suppress(Exception):
             kill_process_group(pgid, SIGTERM)
-        with contextlib.suppress(Exception):
-            await asyncio.wait_for(_discard_output_until_exit(proc), timeout=grace)
-        while pgroup_exists(pgid) and loop.time() < deadline:
+        # False from the first read that finds the group empty: its number may name
+        # another group after that.
+        held = True
+        drain = asyncio.ensure_future(_discard_output_until_exit(proc))
+        while loop.time() < deadline:
+            held = held and pgroup_exists(pgid)
+            if drain.done() and not held:
+                break
             await asyncio.sleep(0.05)
-        if pgroup_exists(pgid):
+        if held and pgroup_exists(pgid):
             with contextlib.suppress(Exception):
                 kill_process_group(pgid, SIGKILL)
+        # By identity, so a descendant outside the group, or one that left it, still ends.
+        await _sigkill_pinned()
         with contextlib.suppress(Exception):
-            await asyncio.wait_for(_discard_output_until_exit(proc), timeout=reap)
+            async with asyncio.timeout(reap):
+                # The drain fails at once on a pipe another task is already reading.
+                with contextlib.suppress(Exception):
+                    await drain
+                await proc.wait()
 
     await _run_cleanup_shielded(_cleanup())
 
