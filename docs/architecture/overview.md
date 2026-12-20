@@ -35,10 +35,15 @@ Three layers sit beneath Kiro Crew, and the distinction matters:
 
 Kiro Crew is **ACP-provider-only**: `agent.provider` is fixed to `acp`.
 `agent.acp_backend` selects the harness. Absent or `""` it holds no choice and
-runs KAS (`DEFAULT_ACP_BACKEND` = `kas` in `agent_sdk/backends.py`). KAS is
-also the floor (harness-parity H1). The Kiro CLI harness is removed: a stored
-`"kiro"` loads as KAS (`KIRO_SELECTION_BACKEND`), the file is never
-rewritten, and the dashboard says once that Kiro CLI is removed. The authoritative backend inventory and capability matrix are in
+runs KAS by default (`DEFAULT_ACP_BACKEND` = `kas` in `agent_sdk/backends.py`).
+KAS is also the floor (harness-parity H1). The Kiro CLI harness is removed: a
+stored `"kiro"` maps to KAS (`KIRO_SELECTION_BACKEND`), the file is never
+rewritten, and the dashboard says once that Kiro CLI is removed. Both the unset choice and a
+stored `"kiro"` start KAS only while KAS is selectable: when deployment policy
+denies KAS and leaves another harness selectable, both land on the first of
+those in sorted order (`_fallback_backend`). When the policy denies every
+harness, KAS stays listed but refuses every spawn
+(`policy_denies_every_harness`), so no session starts. The authoritative backend inventory and capability matrix are in
 [`../system-specs/modules/providers.md`](../system-specs/modules/providers.md).
 
 | Capability | kiro-cli alone | With Kiro Crew |
@@ -634,32 +639,28 @@ graph LR
     end
 
     subgraph "Required"
-        KIRO[KAS engine<br/><i>default and floor</i>]
+        HARN[Selected ACP harness<br/><i>KAS by default</i>]
         LLM2[LLM Provider<br/><i>via selected harness auth</i>]
     end
 
     subgraph "Optional"
-        ACP_ALT[Alternative ACP harness]
         CHAN_API[Messaging APIs<br/><i>Slack, Discord, …</i>]
         MCP_EXT[External MCP Servers<br/><i>user-configured</i>]
         AWS[AWS<br/><i>cloud launcher, artifact deploy, cloud STT</i>]
     end
 
-    GW2 --> KIRO
-    GW2 -.-> ACP_ALT
-    KIRO --> LLM2
-    ACP_ALT -.-> LLM2
+    GW2 --> HARN
+    HARN --> LLM2
     GW2 -.-> CHAN_API
-    KIRO -.-> MCP_EXT
-    ACP_ALT -.-> MCP_EXT
+    HARN -.-> MCP_EXT
     GW2 -.-> AWS
 ```
 
 | Dependency | Required | Purpose |
 |---|---|---|
-| **KAS engine** | Yes | Kiro Crew's own pinned engine; serves the default and floor KAS backend. Kiro Crew installs it into the data home (`kirocrew kas install`); no kiro-cli is needed |
+| **Selected ACP harness** | Yes | The runtime `agent.acp_backend` selects: KAS by default, or another harness; see the provider spec |
+| **KAS engine** | For KAS sessions | Kiro Crew's own pinned engine; serves the default and floor KAS backend. Kiro Crew installs it into the data home (`kirocrew kas install`); no kiro-cli is needed. On a host the engine cannot run on, `kirocrew kas install --if-in-use` exits 0 without installing it and does not switch harnesses, so KAS sessions there do not start until the operator selects a harness the host supports |
 | **LLM provider** | Yes | Reached through the selected ACP harness's authenticated connection |
-| **Alternative ACP harness** | No | Optional runtime selected by `agent.acp_backend`; see the provider spec |
 | **Messaging APIs** | No | Slack, Discord, Telegram, Webex, WeCom, Teams, Weixin gateways (the dashboard works without any) |
 | **AWS** | No | Cloud launcher, artifact deploy, optional cloud STT |
 | **External MCP servers** | No | Additional tools, user-configured |
@@ -705,7 +706,10 @@ entries:
 Generated Kiro agent JSON does **not** live here: it is written to
 `~/.kiro/agents/` (`kiro_home()/agents`), because Kiro Crew resolves the spec it
 hands KAS from there (`acp/harness/kas_spec_projection.py`). That directory stays
-the only *write* target; a project's own `<project>/.kiro/agents/` is
+the only *write* target for ordinary user-level specs. The Bot conductor and
+worker service specs are written to `~/.kiro/mates/agents/` instead
+(`mate_agents_dir()`, `_write_mate_service_spec`), and KAS checks that directory
+first for those two agents. A project's own `<project>/.kiro/agents/` is
 additionally *read* for sessions bound to a project (a user-level spec of the
 same name still wins, and the project's spec adds only its switch-off keys; a
 name only the project declares is read from there).
