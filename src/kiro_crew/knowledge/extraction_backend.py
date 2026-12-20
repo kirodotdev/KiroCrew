@@ -20,6 +20,8 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_KAS,
     backend_from_stored,
     backend_to_stored,
+    fallback_backend,
+    selectable_backends,
     selectable_stored_backend_values,
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_for
@@ -65,6 +67,29 @@ def own_runtime_runs(pick: object, resolved: str, sessions: Any) -> bool:
     """
     del pick
     return sessions is not None and resolved == ACP_BACKEND_KAS
+
+
+def runs_on(pick: str) -> str | None:
+    """The harness the gateway's extraction pool runs a stored *pick* on, or ``None``.
+
+    ``llm_pool._get_acp_backend``'s answer for a pick in the gateway, from memory
+    and without its fallback and refusal warnings: the gate's landing (an unselectable pick takes
+    ``fallback_backend``), then the zero-tool ban and the pool's client, where KAS
+    runs on a process of the pool's own (:func:`own_runtime_runs`). ``None`` where
+    the pool refuses the pick. For the readers of which roles run what
+    (``crewmate_harness.configured_harness_choices``).
+    """
+    chosen = selection(pick, {}, None)
+    resolved = (
+        chosen
+        if isinstance(chosen, str) and chosen in selectable_backends()
+        else fallback_backend()
+    )
+    if capabilities_for(resolved).honors_zero_tool_ban and (
+        capabilities_for(resolved).acp_client_spawnable or resolved == ACP_BACKEND_KAS
+    ):
+        return resolved
+    return None
 
 
 def worker_model(key: Optional[str]) -> str | None:

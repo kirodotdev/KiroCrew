@@ -105,7 +105,8 @@ Both operator-facing surfaces read that one verdict:
 - `kirocrew doctor` prints Claude Code's row — present, absent with the missing
   components named, or uncheckable. When a configured role selects `claude`
   (`crewmate_harness.configured_harness_choices`: `agent.acp_backend`,
-  `agent.member_acp_backend`, a Bot's pin or an enabled failover member), a missing
+  `agent.member_acp_backend`, the harness a Bot runs on, or the knowledge extraction
+  pool's pick where it runs; an enabled failover member is optional), a missing
   component is a ❌ row and an issue (doctor exits 1), because every session on
   that role fails to spawn.
   Otherwise it is an optional backend and never a hard failure; kiro-cli is the

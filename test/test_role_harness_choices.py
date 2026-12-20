@@ -1,10 +1,10 @@
 """Which roles run what: one read, and no new reader keyed on the main harness alone.
 
 ``crewmate_harness.configured_harness_choices`` is the one read of every role's
-harness (main, crewmate, a Bot's pin, an enabled failover member). The readers that
-ask whether kiro-cli or KAS is part of this installation go through it, so a Claude
-main beside KAS crewmates (or a KAS main beside a Claude Bot) is judged by every
-role. The scan below pins the config reads that still key on the MAIN harness being
+harness (main, crewmate, where each Bot runs, the knowledge extraction pool's pick,
+an enabled failover member). The readers that ask whether kiro-cli or KAS is part of
+this installation go through it, so a Claude main beside KAS crewmates (or a KAS main
+beside a Claude Bot) is judged by every role. The scan below pins the config reads that still key on the MAIN harness being
 KAS, each with the reason the main harness is the right question there; a new one
 fails until it is either routed through the shared read or listed with its reason.
 """
@@ -246,28 +246,31 @@ def test_a_selectable_kas_still_takes_the_bot(_floor_monkeypatch) -> None:
     assert CrewBackendPin("nova", "goose").checked().backend == "kas"
 
 
-def test_a_bot_pin_is_read_as_stored_issue_55131(_floor_monkeypatch) -> None:
-    """Pinned known limit, tracked as a follow-up: a Bot pinned to a harness Bots
-    cannot run on starts on KAS, but the role read counts the stored pin. The fix
-    flips the first assertion."""
+def test_a_bot_pin_counts_the_harness_it_lands_on_issue_55131(_floor_monkeypatch) -> None:
+    """A Bot pinned to a harness Bots cannot run on starts on KAS, so every reader
+    sees KAS, and KAS for both fields leaves no role on PATH's Node; a pin that
+    cannot start here counts nothing."""
     from kiro_crew.agent_sdk import kas_bundle
     from kiro_crew.config.loader import KiroCrewConfig
-    from kiro_crew.crewmate_harness import CrewBackendPin
+    from kiro_crew.crewmate_harness import CrewBackendPin, configured_harness_choices
 
     _floor_monkeypatch.setattr(registry, "_baseline", {"kas", "claude", "goose"})
     _floor_monkeypatch.setattr(registry, "_selectable", {"kas", "claude", "goose"})
     cfg = _cfg("bot_pin", "goose")
     _floor_monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
-    assert kas_bundle.kas_selected_for_a_role() is False
+    assert kas_bundle.kas_selected_for_a_role() is True
     assert CrewBackendPin("nova", "goose").checked().backend == "kas"
+    cfg = _cfg("bot_pin", "goose", other="kas")
+    assert kas_bundle.kas_selected_for_every_role() is True
+    _floor_monkeypatch.setattr(registry, "_selectable", {"kas", "claude"})
+    assert configured_harness_choices(_cfg("bot_pin", "goose")) == ["claude", "claude"]
 
 
-def test_an_unpinned_bot_kept_on_kas_by_its_worker_spec_is_not_counted_issue_55131(
+def test_an_unpinned_bot_kept_on_kas_by_its_worker_spec_is_counted_issue_55131(
     _floor_monkeypatch,
 ) -> None:
-    """Pinned known limit, tracked as a follow-up: an unpinned Bot whose worker spec
-    only KAS carries runs on KAS, but the role read does not count it. The fix
-    flips the last assertion."""
+    """An unpinned Bot whose worker spec only KAS carries runs on KAS, so the role
+    read counts KAS for it."""
     from kiro_crew import crewmate_harness
     from kiro_crew.agent_sdk import kas_bundle
     from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
@@ -280,4 +283,24 @@ def test_an_unpinned_bot_kept_on_kas_by_its_worker_spec_is_not_counted_issue_551
     )
     _floor_monkeypatch.setattr(crewmate_harness, "_fallback_logged", set())
     assert crewmate_harness.inherited_falls_back(cfg, "nova") is True
-    assert kas_bundle.kas_selected_for_a_role() is False
+    assert kas_bundle.kas_selected_for_a_role() is True
+
+
+def test_the_extraction_pool_counts_the_harness_it_runs_on_issue_55131(
+    _floor_monkeypatch,
+) -> None:
+    """Claude roles and ``knowledge.extraction_backend: "kiro"``: the pool reads the
+    pick as KAS and runs it on its own KAS process, so the role read counts KAS. A
+    pick the pool refuses (Codex does not honor the zero-tool spec) counts nothing."""
+    from kiro_crew.agent_sdk import kas_bundle
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.crewmate_harness import configured_harness_choices
+
+    _floor_monkeypatch.setattr(registry, "_baseline", {"kas", "claude", "codex"})
+    _floor_monkeypatch.setattr(registry, "_selectable", {"kas", "claude", "codex"})
+    cfg = _cfg("main", "claude")
+    cfg.knowledge = SimpleNamespace(extraction_backend="kiro")
+    _floor_monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
+    assert kas_bundle.kas_selected_for_a_role() is True
+    cfg.knowledge = SimpleNamespace(extraction_backend="codex")
+    assert configured_harness_choices(cfg) == ["claude", "claude"]
