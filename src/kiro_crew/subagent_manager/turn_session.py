@@ -592,7 +592,7 @@ async def _codex_folder_held(
 
     # The folder the shared session would open in (``_create_shared_session_impl``).
     cwd = info.cwd or str(getattr(self._manager._sessions, "_pool_cwd", ""))
-    if host != ACP_BACKEND_CODEX or not cwd:
+    if not (host == ACP_BACKEND_CODEX and cwd):
         return False
     try:
         return await asyncio.to_thread(gate.folder_hold, cwd, ACP_BACKEND_CODEX) is not None
