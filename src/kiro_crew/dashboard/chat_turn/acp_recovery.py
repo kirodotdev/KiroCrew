@@ -1001,8 +1001,11 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
             )
         with retry_wait(slot, _delay):
             await _recovery_delay(_delay)
+        # Read the gate again after the backoff: an operator who turned it off
+        # during the wait gets the re-send of main, not the gate's throttle row.
         if (
             _paced
+            and request_limit_gate.paces(exc)
             and not (_should_suppress_requeue(slot) or _stop_pressed(turn))
             and not request_limit_gate.recovery_open(
                 exc, slot._transient_ladder_started, delay=request_limit_gate.cool_remaining()
