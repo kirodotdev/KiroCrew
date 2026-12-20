@@ -299,6 +299,20 @@ ledger write: the next `work_brief` or `work_report` call that gets through
 clears it. A conductor that sees it checks the worker's session and pull request
 and tells you what it finds, rather than calling the worker stalled.
 
+**What still waits on the conductor comes back every turn.** Each report and
+each stall wakes the conductor once, so a conductor busy with other work when
+one landed hears of the item again while it waits. Every patrol turn, and
+every heartbeat of a Bot with a work ledger, carries a `[needs you]` list:
+each open item that is `stale` or has a `blocked`, `question` or `done` report
+the conductor has not answered (no `decide` or person's steer after it, as on
+the Board; no verdict on a `done`;
+no `ask` relayed to you since that report), oldest first, eight rows at most:
+`- it_1a2b3c4d stale 3h status=progress worker=idle pr=#123`. The patrol's
+rows carry no titles; the heartbeat's do. A `done` whose worker still watches
+its pull request is the ordinary wait for the merge and is not listed; one whose
+worker's loop only holds for a person is listed. A thread whose loop skips its
+heartbeat gets the list on that loop's turns.
+
 **A change of the host's posture wakes it too.** The host posture is the worse
 of memory (`ample`, `tight`, `critical`, as `resource_status` reads it) and disk
 (a temp root low on space or inodes is `tight`, under 3% space or 200 inodes

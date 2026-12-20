@@ -379,6 +379,26 @@ def test_a_wake_is_one_hidden_turn_whose_handoff_follows_the_session_tools(
         assert word not in prompt.lower()
 
 
+@pytest.mark.parametrize("ledger", [True, False])
+def test_a_ledger_bots_heartbeat_carries_its_needs_you_list(
+    _floor_monkeypatch, ledger: bool
+) -> None:
+    from kiro_crew import member_mate_tools
+
+    state = FakeState()
+    slug, _slot = _armed(state)
+    sent: list[tuple] = []
+    _floor_monkeypatch.setattr(
+        mate_welcome, "dispatch_hidden_turn", lambda *a, **k: sent.append((a, k))
+    )
+    _floor_monkeypatch.setattr(goal_reminder, "member_has_session_tools", lambda _m: True)
+    _floor_monkeypatch.setattr(member_mate_tools, "member_has_ledger_tools", lambda _m: ledger)
+    _floor_monkeypatch.setattr(goal_reminder, "needs_you_for", lambda _k: "[needs you] LIST")
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "started"
+    ((args, _kwargs),) = sent
+    assert ("[needs you] LIST" in args[2]) is ledger
+
+
 def test_with_the_ledger_a_heartbeat_handoff_is_a_tracked_item() -> None:
     rec = {"goals": [{"id": "g1", "text": "Keep docs current"}], "key_results": [], "schedules": {}}
     plain = goal_reminder.heartbeat_prompt(rec, has_session_tools=True)
