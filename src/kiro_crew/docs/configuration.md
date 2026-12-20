@@ -222,7 +222,7 @@ provider.
 
 | Value | Harness | Notes |
 |-------|---------|-------|
-| absent or `""` | Kiro Agent (KAS) | No choice: the default. On a host the engine cannot run on, a KAS spawn is refused; pick another harness in Settings → Agent Harness. |
+| absent or `""` | Kiro Agent (KAS) | No choice: the default. On a host the engine cannot run on, a KAS spawn is refused; pick another harness in Settings → Agent Harness (an LTS build refuses to start there instead; see below). |
 | `kas` | Kiro Agent (KAS) | Runs Kiro Crew's own bundled engine with Kiro Crew's own sign-in; a saved `kiro` runs on it too. |
 | `kiro` | kiro-cli | The removed Kiro CLI choice. A saved `kiro` runs on KAS, Kiro Crew's own engine, and needs no kiro-cli. The value is kept as written, and the Agent Harness panel says which harness new sessions use. |
 | `strands` | Strands | Runs the Strands CLI (`strands --agent <project> --acp-server`) on Kiro Crew's bundled Python project, or on yours from `agent.strands_project`; Kiro Crew adds a gate that asks before every tool call. The project runs with the Python environment `<crew home>/pi-gate/strands/.venv`: in Settings > Agent Harness, the Strands row's details hold a **Python environment** card whose **Set up Python environment** button creates it with the gateway's own Python and installs the pinned Strands packages, from PyPI or from one optional `https` package index (a mirror), and whose **Upgrade Python environment** button moves it to newer pins. The button shows only while the environment is missing, too old or behind the pins, or the last run failed; the card is hidden from a Shared Crew teammate. The Strands CLI itself is installed with the `npm i -g` command the Strands card prints. Provider keys come from `agent.strands_env`. |
@@ -290,12 +290,16 @@ own: with `KIROCREW_KAS_VERSION` naming another version, nothing downloads it
 and a KAS chat is refused until you run
 `kirocrew kas install --version <version> --unpinned` or remove the override. Each Kiro Crew release runs exactly one engine
 version, and `kirocrew update` (like the dashboard's Update and the automatic
-update) installs the new release's engine before it switches over. On a host
-the engine supports, a failed engine install fails the update, so the release
-does not switch without its engine; on a host the engine cannot run on, the
-update skips the engine step. The previous version stays on disk. On a host the engine cannot run on,
-the gateway still starts, KAS says it has no Kiro harness there, and a KAS spawn
-is refused: pick another harness in Settings → Agent Harness. The chat model
+update) installs the new release's engine as part of the update, and on a host
+the engine supports a failed engine install fails the update. A wheel update
+then does not switch to the new release. A source (git) checkout has already
+moved to the new code by that step, so run `kirocrew kas install` before you
+restart. On a host the engine cannot run on, the update skips the engine step.
+The previous version stays on disk. On such a host, outside an LTS build, the
+gateway still starts, KAS says it has no Kiro harness there, and a KAS spawn is
+refused: pick another harness in Settings → Agent Harness. An LTS build whose
+main harness is KAS refuses to start there instead, so it needs a host that can
+run KAS. The chat model
 picker lists the models the engine serves, with their credit multipliers, once a
 chat has started (the engine reports them when a session opens; before that the
 picker offers `auto`). `kirocrew kas status` shows what is installed;
