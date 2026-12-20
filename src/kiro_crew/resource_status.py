@@ -35,6 +35,12 @@ and free of any import cycle (``context`` imports this; ``subagent`` is heavy),
 and every sub-agent name here is read through :mod:`kiro_crew.subagent_standalone`,
 so a tool server that answers ``resource_status`` never loads the manager.
 
+The tight and critical lines that figure is held against scale with the
+machine (:func:`resolve_memory_lines`): at their shipped defaults the GB
+settings are floors under ``agent.resource_pressure_pct`` /
+``agent.resource_critical_pct`` percent of the memory agents can use, the total
+behind that same free figure. Every reader takes its lines from there.
+
 Alongside memory the probe reads one more ceiling: the agent slice's TASK count
 against its ``pids.max`` (see :func:`_read_agent_slice_tasks`). The slice's
 memory headroom already reaches the posture through the cgroup-clamped memory
@@ -83,10 +89,29 @@ POSTURE_TIGHT = "tight"
 POSTURE_CRITICAL = "critical"
 POSTURE_UNKNOWN = "unknown"
 
-# Fallback thresholds (GB) when config is unavailable. Mirror the AgentConfig
-# defaults (``resource_pressure_gb`` / ``resource_critical_gb``).
+# Shipped thresholds. Mirror the AgentConfig defaults (``resource_pressure_gb`` /
+# ``resource_critical_gb`` and their ``_pct`` pair). A GB value equal to its
+# shipped default is the floor of the percentage line; see resolve_memory_lines.
 _DEFAULT_PRESSURE_GB = 4.0
 _DEFAULT_CRITICAL_GB = 2.0
+_DEFAULT_PRESSURE_PCT = 15
+_DEFAULT_CRITICAL_PCT = 5
+_MAX_PCT = 50
+
+
+def _read_agent_total_gb() -> float:
+    """The memory agents can use in total (GB), or ``-1.0`` when unreadable.
+
+    The total behind :func:`_read_available_gb`'s free figure
+    (``subagent_parts.host_memory.agent_memory_total_gb``). Never raises.
+    """
+    try:
+        from kiro_crew.subagent_standalone import agent_memory_total_gb
+
+        return agent_memory_total_gb()
+    except Exception:  # pragma: no cover - defensive; probe must never raise
+        logger.debug("agent memory total probe failed", exc_info=True)
+        return -1.0
 
 
 def _read_available_gb() -> float:
@@ -450,7 +475,7 @@ class ResourceStatus:
     cpu_count: int
     load_per_cpu: float | None  # 1-min loadavg / cpu_count, None if unavailable
     posture: str  # one of the POSTURE_* constants
-    pressure_gb: float  # tight threshold in effect
+    pressure_gb: float  # resolved tight threshold for agent posture
     critical_gb: float  # critical threshold in effect
     # Agent-slice task ceiling (see _read_agent_slice_tasks). Defaulted so every
     # existing construction stays valid and a caller that cannot measure tasks
@@ -472,11 +497,19 @@ class ResourceStatus:
     # A limit on this gateway process alone (resource_status_gateway_cap): it is
     # reported and alerted on, never part of ``available_gb``.
     gateway_cap: GatewayCap | None = None
+    # The configured GB line for limits outside the agent memory pool.
+    configured_pressure_gb: float | None = None
+
+    @property
+    def _unscaled_pressure_gb(self) -> float:
+        if self.configured_pressure_gb is None:
+            return self.pressure_gb
+        return self.configured_pressure_gb
 
     @property
     def gateway_cap_low(self) -> bool:
-        """Whether the gateway's own cap is low; the line and its own alert read it."""
-        return self.gateway_cap is not None and self.gateway_cap.low(self.pressure_gb)
+        """Whether the gateway's own cap is low under the configured GB line."""
+        return self.gateway_cap is not None and self.gateway_cap.low(self._unscaled_pressure_gb)
 
     def _gateway_clause(self) -> str:
         return self.gateway_cap.clause() if self.gateway_cap and self.gateway_cap_low else ""
@@ -662,10 +695,10 @@ class ResourceStatus:
         if workspace_memory is not None:
             available, total = workspace_memory
             ws_gb = available / 1024**3
-            # Judged on the workspace's own size: the gateway's floor alone would
-            # call an idle 4 GB workspace tight on every turn.
-            ws_tight = ws_gb <= min(self.pressure_gb, total / 1024**3 / 4)
             ws_total_gb = total / 1024**3
+            # Bound the configured GB line by the workspace's own size so a
+            # small idle workspace does not read as tight.
+            ws_tight = ws_gb <= min(self._unscaled_pressure_gb, ws_total_gb / 4)
             # One decimal below 10 GB, so a 512 MiB container is not "of 0 GB".
             total_text = f"{ws_total_gb:.0f}" if ws_total_gb >= 10 else f"{ws_total_gb:.1f}"
             ws_text = f"~{ws_gb:.1f} of {total_text} GB free"
@@ -779,7 +812,7 @@ class ResourceStatus:
             if ceiling.shmem_notable:
                 lines.append(f"  {ceiling.shmem_sentence()}")
         if self.gateway_cap is not None:
-            lines.append(self.gateway_cap.summary_line(self.pressure_gb))
+            lines.append(self.gateway_cap.summary_line(self._unscaled_pressure_gb))
         load = f"{self.load_per_cpu}/core" if self.load_per_cpu is not None else "unknown"
         lines.append(f"  CPU cores: {self.cpu_count}   1-min load: {load}")
         lines.append(f"  Posture: {self.posture.upper()}")
@@ -1131,16 +1164,64 @@ def _health_lines(health: object, last_sample: object) -> list[str]:
     ]
 
 
-def _resolve_thresholds(cfg: object | None) -> tuple[float, float]:
-    """Return (pressure_gb, critical_gb) from config, falling back to defaults."""
-    agent = getattr(cfg, "agent", None)
-    pressure = getattr(agent, "resource_pressure_gb", _DEFAULT_PRESSURE_GB)
-    critical = getattr(agent, "resource_critical_gb", _DEFAULT_CRITICAL_GB)
+def _gb_setting(agent: object, name: str, default: float) -> float:
     try:
-        pressure = float(pressure)
-        critical = float(critical)
+        value = float(getattr(agent, name, default))
     except (TypeError, ValueError):
-        pressure, critical = _DEFAULT_PRESSURE_GB, _DEFAULT_CRITICAL_GB
+        return default
+    return value if math.isfinite(value) else default
+
+
+def _pct_setting(agent: object, name: str, default: int) -> int:
+    try:
+        return min(_MAX_PCT, max(0, int(getattr(agent, name, default))))
+    except (TypeError, ValueError):
+        return default
+
+
+def _memory_line(gb: float, default_gb: float, pct: int, total_gb: float) -> float:
+    """One memory line: *gb* exactly, unless it is the shipped default and a percentage applies."""
+    if gb <= 0 or gb != default_gb or pct <= 0 or total_gb <= 0:
+        return gb
+    return max(gb, pct / 100 * total_gb)
+
+
+def resolve_memory_lines(cfg: object | None, total_gb: float | None = None) -> tuple[float, float]:
+    """Return the (tight, critical) memory lines in GB, critical NOT clamped to tight.
+
+    Per line: ``0`` stays off; a GB value other than its shipped default
+    (4.0 / 2.0) is a hand-set figure, used exactly; the shipped default is a
+    floor, raised to ``*_pct`` percent of the memory agents can use
+    (*total_gb*, read with :func:`_read_agent_total_gb` when omitted) when that
+    is higher. ``*_pct: 0`` or an unreadable total (``<= 0``) leaves the floor.
+
+    Equality with the default stands for "not set by hand" because the config
+    file is written as a full copy of every setting: key presence cannot tell
+    the two apart. A user who means exactly the default pins it with
+    ``*_pct: 0``.
+
+    The adaptive spawn gate and the container-limit warning read this raw form;
+    :func:`_resolve_thresholds` adds the clamp the posture needs.
+    """
+    agent = getattr(cfg, "agent", None)
+    pressure = _gb_setting(agent, "resource_pressure_gb", _DEFAULT_PRESSURE_GB)
+    critical = _gb_setting(agent, "resource_critical_gb", _DEFAULT_CRITICAL_GB)
+    pressure_pct = _pct_setting(agent, "resource_pressure_pct", _DEFAULT_PRESSURE_PCT)
+    critical_pct = _pct_setting(agent, "resource_critical_pct", _DEFAULT_CRITICAL_PCT)
+    scales = (pressure == _DEFAULT_PRESSURE_GB and pressure_pct > 0) or (
+        critical == _DEFAULT_CRITICAL_GB and critical_pct > 0
+    )
+    if total_gb is None:
+        total_gb = _read_agent_total_gb() if scales else -1.0
+    return (
+        _memory_line(pressure, _DEFAULT_PRESSURE_GB, pressure_pct, total_gb),
+        _memory_line(critical, _DEFAULT_CRITICAL_GB, critical_pct, total_gb),
+    )
+
+
+def _resolve_thresholds(cfg: object | None, total_gb: float | None = None) -> tuple[float, float]:
+    """Return (pressure_gb, critical_gb): :func:`resolve_memory_lines`, critical clamped."""
+    pressure, critical = resolve_memory_lines(cfg, total_gb)
     # Invariant: critical must not exceed pressure. `_classify` tests critical
     # first, so an inverted config (e.g. critical=8, pressure=4) would make the
     # `tight` tier unreachable and report CRITICAL at high free memory. Clamp
@@ -1396,6 +1477,7 @@ def probe(cfg: object | None = None) -> ResourceStatus:
     if cfg is None:
         cfg = _load_config()
     pressure_gb, critical_gb = _resolve_thresholds(cfg)
+    configured_pressure_gb, _ = resolve_memory_lines(cfg, -1.0)
     available_gb = _read_posture_available_gb(pressure_gb, critical_gb)
     cpu_count = os.cpu_count() or 1
     load_per_cpu = _read_load_per_cpu(cpu_count)
@@ -1423,7 +1505,8 @@ def probe(cfg: object | None = None) -> ResourceStatus:
         memory_pressure_level=read_memory_pressure_level(),
         agent_ceiling=agent_ceiling,
         memory_limit_out_of_view=memory_limit_out_of_view,
-        gateway_cap=_read_gateway_cap(pressure_gb),
+        gateway_cap=_read_gateway_cap(configured_pressure_gb),
+        configured_pressure_gb=configured_pressure_gb,
     )
 
 

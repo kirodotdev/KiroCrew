@@ -11,6 +11,7 @@ import logging
 import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 from crewmate_worktree_helpers import (  # noqa: F401 - fixtures
@@ -121,3 +122,68 @@ def test_removal_without_a_pinned_walk_only_rmdirs_what_git_left(
     assert (removed, kept) == ([], [found.path])
     assert os.listdir(found.path)  # nothing below the folder was walked or deleted
     assert any(f"kept: {left.PARTLY_REMOVED}: " in line for line in _kept_lines(caplog))
+
+
+@pytest.mark.parametrize("planted", ["", "while git removes", "after the record", "parent moved"])
+def test_a_bot_made_again_clears_the_folder_git_left_once_nothing_holds_it(
+    repo, tmp_path, monkeypatch, planted
+):
+    """Without a pinned walk (Windows) the folder git left files in is recorded, and
+    the Bot made again under that name gets its worktree there; a file saved after
+    the removal was checked, a link planted after the record, or a link left where
+    its moved parent was, keeps the folder and stays."""
+    from kiro_crew import pinned_fs
+    from kiro_crew.dashboard.handlers import worktree as wt
+    from kiro_crew.testing.links import make_dir_link
+
+    # A filesystem with no directory birth time writes no receipt; pin one from the inode.
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers.worktree_leftovers.birth_time",
+        lambda info, **_kw: float(info.st_ino),
+    )
+    ws = str(tmp_path / "ws-atlas")
+    found = cw.ensure("atlas", ws, repo)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "mine.txt").write_text("mine\n", encoding="utf-8")
+    real = wt._run_git
+    half = _half_removing_git(real)
+
+    def run_git(args, cwd, **kw):
+        if planted == "while git removes" and args[:2] == ["worktree", "remove"]:
+            (Path(args[-1]) / "recovery.txt").write_text("unsaved\n", encoding="utf-8")
+        return half(args, cwd, **kw)
+
+    monkeypatch.setattr(wt, "_run_git", run_git)
+    monkeypatch.setattr(pinned_fs, "supports_pinned_tree_walk", lambda: False)
+    assert cw.remove_crewmate_worktrees(ws, "atlas") == ([], [found.path])
+    assert os.listdir(found.path)  # git left the checked-out files: the folder stays
+    monkeypatch.setattr(wt, "_run_git", real)
+    if planted == "after the record":
+        make_dir_link(Path(found.path) / "link", outside)
+        with pytest.raises(cw.WorktreeRefused, match="is not a worktree of"):
+            cw.ensure("atlas", ws, repo)
+        assert os.path.lexists(os.path.join(found.path, "link"))
+    elif planted == "parent moved":
+        old_parent = Path(found.path).parent
+        moved_parent = tmp_path / "moved"
+        old_parent.rename(moved_parent)  # rename-ok: a stand-in for another process moving it
+        make_dir_link(old_parent, moved_parent)
+        moved = moved_parent / Path(found.path).name
+        entries = sorted(os.listdir(moved))
+        with pytest.raises(cw.WorktreeRefused, match="is not a worktree of"):
+            cw.ensure("atlas", ws, repo)
+        assert moved.is_dir() and sorted(os.listdir(moved)) == entries
+    elif planted == "while git removes":
+        with pytest.raises(cw.WorktreeRefused, match="is not a worktree of"):
+            cw.ensure("atlas", ws, repo)
+        recovery = Path(found.path) / "recovery.txt"
+        assert recovery.read_text(encoding="utf-8") == "unsaved\n"
+    else:
+        try:
+            again = cw.ensure("atlas", ws, repo)
+        except cw.WorktreeRefused as refused:
+            pytest.fail(f"the Bot made again was refused its worktree: {refused}")
+        assert again.path == found.path
+        assert os.path.isfile(os.path.join(again.path, ".git"))
+    assert (outside / "mine.txt").read_text(encoding="utf-8") == "mine\n"

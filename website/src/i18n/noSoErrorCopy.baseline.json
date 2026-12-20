@@ -87,6 +87,7 @@
   "pages.chatSidebar.pinned_order_move_failed",
   "pages.kiroCrewAgentsPage.harness_models_failed",
   "pages.mcpManagement.stub_error_cwd_roots",
+  "pages.membersPage.import_refused_text",
   "pages.membersPage.profile_harness_unavailable",
   "pages.overview.agentTemplatesTab.enroll_roster_failed",
   "pages.overview.embedModel.err_memory_unavailable",

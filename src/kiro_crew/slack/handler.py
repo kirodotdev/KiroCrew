@@ -358,6 +358,7 @@ from kiro_crew.slack.handler_runtime.commands import (  # noqa: F401
     _bang_channel,
     _bang_conductor,
     _bang_dashboard,
+    _bang_jobs,
     _bang_link_to_dashboard,
     _bang_project,
     _bang_stop,
@@ -370,7 +371,9 @@ from kiro_crew.slack.handler_runtime.commands import (  # noqa: F401
     _handle_run_command,
     _handle_slash_command,
     _handle_spawn_command,
+    _is_jobs_command,
     _is_sessions_keyword,
+    _jobs_command_on,
     _route_bang_command,
 )
 from kiro_crew.slack.handler_runtime.commands_yolo import _bang_yolo  # noqa: F401

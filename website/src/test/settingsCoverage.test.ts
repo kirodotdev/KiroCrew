@@ -547,12 +547,13 @@ const EXPECTED_DYNAMIC_SKIPS: Record<string, { count: number; reason: string }> 
       'mounting wrapper); the static-label primitives in the same file fan out per channel',
   },
   'DecisionsPointPanel.tsx': {
-    count: 2,
+    count: 3,
     reason:
-      "the per-point scope switch and model.route's tier pickers take their label " +
-      'from a Record keyed by the SERVER id (the scope name, the tier), which is what ' +
-      'lets a gateway ship another point or scope with no edit here — the same ' +
-      'arrangement AgentBackendTab uses for capability labels. Both are one level ' +
+      "the per-point scope switch, the sub-agent task switch on model.route's panel and " +
+      "model.route's tier pickers take their label from the card's Record keyed by the " +
+      'SERVER id (the scope name, the tier), which is what lets a gateway ship another ' +
+      'point or scope with no edit here — the same arrangement AgentBackendTab uses for ' +
+      'capability labels. All are one level ' +
       'inside the card the developer.decisions entry deep-links to, and a manual ' +
       'entry would advertise a row the capabilities.decisions ceiling can withdraw',
   },

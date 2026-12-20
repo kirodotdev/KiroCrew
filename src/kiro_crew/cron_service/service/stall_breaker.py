@@ -411,7 +411,7 @@ def _file_cut_run(self: CronService, marker: cron_inflight.RunningMarker) -> boo
                 self._save()
             except (OSError, CronStoreUnreadable) as exc:
                 # The pair ``_save`` raises for a store it could not write
-                # (see ``_pause_for_loop_stall``).
+                # (see ``_save_auto_pause``).
                 job.last_run_ts = previous
                 logger.warning("cut cron run not filed: %s", exc)
                 return False

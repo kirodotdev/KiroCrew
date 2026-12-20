@@ -864,23 +864,31 @@ def _agents_slice_binding() -> tuple[Path | None, float]:
     unwrapped spawn enters none of them, and the shared slice alone is read for
     it, as before.
     """
+    measured = [
+        (level, gb)
+        for level in _agents_slice_levels()
+        if (gb := _slice_dir_headroom_gb(level)) >= 0
+    ]
+    if not measured:
+        return None, -1.0
+    return min(measured, key=lambda reading: reading[1])
+
+
+def _agents_slice_levels() -> list[Path]:
+    """The agents-slice levels that bound agent memory (:func:`_agents_slice_binding`), or ``[]``."""
     wrapped = _agent_spawns_wrapped()
     slice_dir = _agents_slice_cgroup_dir()
     if slice_dir is None and wrapped:
         # Before the first scope brings the slice up, the next spawn still lands there.
         slice_dir = _agents_slice_expected_cgroup_dir()
     if slice_dir is None:
-        return None, -1.0
-    levels = [slice_dir]
+        return []
     if wrapped or any(
         v2 and leaf.is_relative_to(PurePosixPath(slice_dir))
         for leaf, _mount, v2 in _cgroup_memory_roots()
     ):
-        levels = [slice_dir / _agents_slice_name(), slice_dir, slice_dir.parent]
-    measured = [(level, gb) for level in levels if (gb := _slice_dir_headroom_gb(level)) >= 0]
-    if not measured:
-        return None, -1.0
-    return min(measured, key=lambda reading: reading[1])
+        return [slice_dir / _agents_slice_name(), slice_dir, slice_dir.parent]
+    return [slice_dir]
 
 
 def _slice_dir_headroom_gb(slice_dir: Path) -> float:
@@ -897,6 +905,68 @@ def _slice_dir_headroom_gb(slice_dir: Path) -> float:
         return -1.0
     current = _read_int_file(str(slice_dir / "memory.current")) or 0
     return max(0.0, (min(ceilings) - _working_set(slice_dir, True, current)) / (1024**3))
+
+
+def agent_memory_total_gb() -> float:
+    """The memory agents can use in total (GB), or ``-1.0`` when none of it can be read.
+
+    The total behind :func:`_available_memory_gb`'s free figure: the smallest
+    readable of host RAM, the agents-scope container memory limit and the
+    smallest agents-slice ceiling. The posture's percentage
+    lines (``resource_status.resolve_memory_lines``) are taken of it. On macOS
+    and Windows only host RAM counts. The gateway-only cap is left out: it does
+    not bound agents.
+
+    Each call reads the limits again so changes to the slice or container limit
+    affect the percentage lines on the next sample.
+    """
+    return _read_agent_memory_total_gb()
+
+
+def _read_agent_memory_total_gb() -> float:
+    totals: list[float] = []
+    try:
+        host_mib = platform_compat.host_total_mib()
+    except Exception:
+        logger.debug("host total memory unreadable", exc_info=True)
+        host_mib = 0
+    if host_mib > 0:
+        totals.append(host_mib / 1024)
+    if platform_compat.IS_LINUX:
+        # The container reading records a cause for the spawn gate to read; this
+        # read decides nothing about a spawn, so leave the thread's cause as it was.
+        cause = getattr(_memory_check_cause, "value", "")
+        try:
+            limit_bytes, _ = _container_cgroup_reading(scope=CGROUP_SCOPE_AGENTS)
+            if limit_bytes is not None and limit_bytes > 0:
+                totals.append(limit_bytes / (1024**3))
+            slice_gb = _agents_slice_ceiling_gb()
+            if slice_gb > 0:
+                totals.append(slice_gb)
+        except Exception:
+            logger.debug("agent memory limits unreadable", exc_info=True)
+        finally:
+            _memory_check_cause.value = cause
+    return min(totals) if totals else -1.0
+
+
+def _agents_slice_ceiling_gb() -> float:
+    """The smallest ``min(memory.high, memory.max)`` over the agents-slice levels (GB), or -1.0.
+
+    The smallest ceiling, not the ceiling of the level with the least headroom: a
+    pod's 32 GB child slice bounds its agents even while a 96 GB shared slice above
+    it has less room left.
+    """
+    ceilings = [
+        limit
+        for level in _agents_slice_levels()
+        for limit in (
+            _read_int_file(str(level / "memory.high")),
+            _read_int_file(str(level / "memory.max")),
+        )
+        if limit is not None and limit < _CGROUP_UNLIMITED
+    ]
+    return min(ceilings) / (1024**3) if ceilings else -1.0
 
 
 def _auto_ceiling(cfg: KiroCrewConfig) -> int:

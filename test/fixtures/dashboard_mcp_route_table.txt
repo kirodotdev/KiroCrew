@@ -90,6 +90,12 @@ POST /api/chat/slots/{slot}/background-tasks/move api_background_task_move
 POST /api/chat/slots/{slot}/background-tasks/{task_id}/cancel api_background_task_cancel
 HEAD /api/chat/slots/{slot}/background-tasks/{task_id}/output api_background_task_output
 GET /api/chat/slots/{slot}/background-tasks/{task_id}/output api_background_task_output
+HEAD /api/crons/{job_id}/background-jobs api_cron_background_jobs
+GET /api/crons/{job_id}/background-jobs api_cron_background_jobs
+POST /api/crons/{job_id}/background-jobs/{task_id}/stop api_cron_background_job_stop
+HEAD /api/spawn/{agent_id}/background-jobs api_spawn_background_jobs
+GET /api/spawn/{agent_id}/background-jobs api_spawn_background_jobs
+POST /api/spawn/{agent_id}/background-jobs/{task_id}/stop api_spawn_background_job_stop
 HEAD /api/members/{slug}/dashboard api_member_dashboard
 GET /api/members/{slug}/dashboard api_member_dashboard
 POST /api/members/{slug}/dashboard/refetch api_member_dashboard_refetch
