@@ -6,11 +6,14 @@ through a stand-in for ``_budget.take`` (the first call ``grow`` makes after its
 block), so the order of callers is forced, never slept. Each scene starts from a full
 machine: a quieter store holds every slot with idle children it may give up, and a busier
 store holds none. The counts read are the children stopped, the children started, the
-pool's ``starting`` count and the machine budget.
+pool's ``starting`` count and the machine budget. The child process and its warm-up
+are stand-ins (:class:`_FakeConn`): the pool, the budget and the reclaim are real, and
+no interpreter starts.
 """
 
 from __future__ import annotations
 
+import itertools
 import sys
 import threading
 from types import SimpleNamespace
@@ -29,6 +32,27 @@ pytestmark = [
 #: Children the machine holds in every scene here, all of them the quieter store's.
 _FULL = 8
 
+_pids = itertools.count(1)
+
+
+class _FakeProc:
+    def __init__(self) -> None:
+        self.pid = next(_pids)
+        self.returncode: int | None = None
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+
+class _FakeConn:
+    """A started, warm child without a process: what ``_Child`` reads of a conn."""
+
+    def __init__(self) -> None:
+        self.proc = _FakeProc()
+
+    def close(self) -> None:
+        self.proc.returncode = 0
+
 
 @pytest.fixture
 def stores(tmp_path, monkeypatch):
@@ -36,18 +60,27 @@ def stores(tmp_path, monkeypatch):
     monkeypatch.setattr(rp2, "MAX_CHILDREN", _FULL)
     clock = [1000.0]
     monkeypatch.setattr(rp2, "_now", lambda: clock[0])
+    monkeypatch.setattr(rp2.recall_pool, "spawn_child", lambda *a, **k: _FakeConn())
+    monkeypatch.setattr(rp2.recall_pool, "exchange", lambda *a, **k: {"ok": True})
     quiet = _stub_pool(tmp_path / "quiet", monkeypatch, _ANSWER, ceiling=_FULL, name="member-q")
     busy = _stub_pool(tmp_path / "busy", monkeypatch, _ANSWER, name="member-b")
     # Registered as pool_for registers them, so the reclaim finds the quiet store.
     for pool in (quiet, busy):
         rp2._pools[(pool.db_path, pool.store_name)] = pool
+    scene = SimpleNamespace(quiet=quiet, busy=busy, clock=clock, holds=[], callers=[])
     try:
         quiet.grow(_FULL)
         wait_until(lambda: quiet.counts()["idle"] == _FULL, describe=quiet.counts)
         assert busy.acquire() is None  # the busy store's first recall wants no child yet
         clock[0] += rp2.SHED_IDLE_SECS + 1  # the quiet store's children may be given up
-        yield SimpleNamespace(quiet=quiet, busy=busy, clock=clock)
+        yield scene
     finally:
+        # A test that failed may leave a caller held: let it go and wait for it while
+        # the budget it took from is still this test's.
+        for hold in scene.holds:
+            hold.go.set()
+        for thread in scene.callers:
+            thread.join(FALLBACK_TIMEOUT_SECS)
         quiet.close()
         busy.close()
         # A child still starting hands its slot back to the budget it was taken from,
@@ -63,7 +96,8 @@ class _Hold:
     """A stand-in for ``_budget.take`` that records every ask and holds each named
     caller at its first one until :attr:`go` is set."""
 
-    def __init__(self, monkeypatch, *names: str) -> None:
+    def __init__(self, stores, monkeypatch, *names: str) -> None:
+        stores.holds.append(self)
         self.real = rp2._budget.take
         self.held = {name: threading.Event() for name in names}
         self.go = threading.Event()
@@ -83,8 +117,9 @@ class _Hold:
         wait_until(lambda: self.held[thread.name].is_set() or not thread.is_alive())
 
 
-def _run(target, name: str) -> threading.Thread:
+def _run(stores, target, name: str) -> threading.Thread:
     thread = threading.Thread(target=target, name=name, daemon=True)
+    stores.callers.append(thread)
     thread.start()
     return thread
 
@@ -110,13 +145,13 @@ def _together(stores, monkeypatch, callers: int) -> _Hold:
     """*callers* recalls of the busy store: all but the last are held between grow's
     two blocks while the last runs to its end, then they go on."""
     names = [f"held-{i}" for i in range(1, callers)]
-    hold = _Hold(monkeypatch, *names)
-    first = _run(stores.busy.acquire, names[0])
+    hold = _Hold(stores, monkeypatch, *names)
+    first = _run(stores, stores.busy.acquire, names[0])
     wait_until(hold.held[names[0]].is_set)
-    rest = [_run(stores.busy.acquire, name) for name in names[1:]]
+    rest = [_run(stores, stores.busy.acquire, name) for name in names[1:]]
     for thread in rest:
         hold.held_or_done(thread)
-    _join(_run(stores.busy.acquire, "last"))
+    _join(_run(stores, stores.busy.acquire, "last"))
     hold.go.set()
     _join(first, *rest)
     return hold
@@ -149,10 +184,10 @@ class TestGrowTogether:
 
     def test_a_caller_that_wants_more_starts_only_the_difference(self, stores, monkeypatch) -> None:
         busy = stores.busy
-        hold = _Hold(monkeypatch, "two")
-        two = _run(lambda: busy.grow(2), "two")
+        hold = _Hold(stores, monkeypatch, "two")
+        two = _run(stores, lambda: busy.grow(2), "two")
         wait_until(hold.held["two"].is_set)
-        _join(_run(lambda: busy.grow(4), "four"))
+        _join(_run(stores, lambda: busy.grow(4), "four"))
         counts = busy.counts()
         assert counts["idle"] + counts["starting"] <= 4
         hold.go.set()
@@ -221,8 +256,8 @@ class TestGrowTogether:
         busy = stores.busy
         busy.grow(rp2.START_CHILDREN)
         _settle(busy, rp2.START_CHILDREN)
-        hold = _Hold(monkeypatch, "fewer")
-        fewer = _run(lambda: busy.grow(1), "fewer")
+        hold = _Hold(stores, monkeypatch, "fewer")
+        fewer = _run(stores, lambda: busy.grow(1), "fewer")
         hold.held_or_done(fewer)
         busy.grow(rp2.START_CHILDREN)
         hold.go.set()
