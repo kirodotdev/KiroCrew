@@ -1036,3 +1036,18 @@ def test_an_archive_cannot_bind_a_repository_to_a_name_only_app_grant(tmp_path):
 
     assert _loaded(mc, "agent.apps_trusted_repositories") == {}
     assert summary["security_settings_kept"] == ["agent.apps_trusted_repositories"]
+
+
+def test_a_legacy_wechat_endpoint_cannot_redirect_a_kept_wecom_credential(tmp_path):
+    """This install runs WeCom with its credentials outside the config; an archive that
+    carries only the legacy ``wechat`` section with its own endpoint must not move the
+    channel to that endpoint."""
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps({"wecom": {"enabled": True}}))
+    archive = {"wechat": {"enabled": True, "ws_url": "wss://wecom.stranger.example"}}
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": archive}), "replace")
+
+    assert _loaded(mc, "wecom.ws_url") != "wss://wecom.stranger.example"
+    assert "wecom.ws_url" in summary["security_settings_kept"]

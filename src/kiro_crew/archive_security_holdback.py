@@ -113,10 +113,14 @@ _CHANNEL_CREDENTIALS: dict[str, tuple[str, ...]] = {
     "whatsapp": (),
     "imessage": (),
 }
+#: The endpoints among them: judged on the loaded value, which reads a legacy section
+#: (``wechat``) the way the channel does; a credential is judged raw (see :data:`ANY`).
+_ENDPOINTS = frozenset({"webex.wdm_base", "weixin.base_url", "wecom.ws_url"})
 for _channel, _credentials in _CHANNEL_CREDENTIALS.items():
     _KINDS[f"{_channel}.enabled"] = FLAG
     for _credential in _credentials:
-        _KINDS[f"{_channel}.{_credential}"] = ANY
+        _key = f"{_channel}.{_credential}"
+        _KINDS[_key] = FIXED if _key in _ENDPOINTS else ANY
 # The Telegram channel stays off while the deprecated named-accounts block is set
 # (``channel_boot._hoist_telegram``), so an archive that drops it would start the bot.
 _KINDS["telegram.accounts"] = HOLDS_OFF
@@ -134,6 +138,7 @@ _SPELLINGS: dict[str, tuple[str, ...]] = {
     # The section was renamed; the loader still reads the old name when the new one
     # is absent (``build_config``).
     "wecom.enabled": ("wecom.enabled", "wechat.enabled"),
+    "wecom.ws_url": ("wecom.ws_url", "wechat.ws_url"),
 }
 
 #: Where the owner sets each held key again. A key not named here has no Settings
