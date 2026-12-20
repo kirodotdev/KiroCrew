@@ -3629,8 +3629,9 @@ stat fails, never changes its ownership answer) and the frame-sources scan's
 first read of each record (it skips a disabled app, which costs no manifest
 read). The scan reads an enabled app's record again as `list_apps` does, with a
 reader of the manifest. A third, the app-loop disabled check
-(`_slot_app_disabled`), reads only `enabled` and passes it too. The owner's
-disable still applies. No reachable answer of `staged_app_grants` depends on
+(`_slot_app_disabled`), reads only `enabled` and passes it too, and so does the
+skills catalog's disabled-app read (`_disabled_app_names`), which also reads the
+record's `name`. The owner's disable still applies. No reachable answer of `staged_app_grants` depends on
 the flag either: the protected store alone decides what is approved
 (`_effective_approved_grants` drops the record). It hands both its record reads
 a reader that only stats `app.json` where the consent check would parse it, so
