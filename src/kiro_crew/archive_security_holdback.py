@@ -41,6 +41,11 @@ BINDS = "binds"
 #: A loaded value an archive may not add to or change at all (a grant's launch
 #: bindings): any difference keeps this install's.
 FIXED = "fixed"
+#: A list whose entry this install has may not go (a pattern that asks first).
+SHRINKS = "shrinks"
+#: A value whose presence keeps something off (a deprecated block a channel stays off
+#: for): an archive may not empty it.
+HOLDS_OFF = "holds_off"
 #: A key whose every change can loosen (a channel's credential). Judged on the raw
 #: documents: the loader may fill a credential from the environment on both sides.
 ANY = "any"
@@ -84,6 +89,8 @@ _KINDS: dict[str, str] = {
     # The server launch each identity grant is bound to: dropping or moving a binding
     # lets a launch the owner never approved run under the grant.
     "hooks.auto_approve_tool_identity_launches": FIXED,
+    # Tool patterns that always ask first: dropping one lets that tool run unasked.
+    "hooks.confirm_tools": SHRINKS,
     # Auto-approve every subagent tool call or ``spawn_run``, or a source's calls: the
     # same effect ``auto_approve_tools: ["*"]`` has, through another key.
     "hooks.auto_approve_subagent_tools": FLAG,
@@ -110,6 +117,9 @@ for _channel, _credentials in _CHANNEL_CREDENTIALS.items():
     _KINDS[f"{_channel}.enabled"] = FLAG
     for _credential in _credentials:
         _KINDS[f"{_channel}.{_credential}"] = ANY
+# The Telegram channel stays off while the deprecated named-accounts block is set
+# (``channel_boot._hoist_telegram``), so an archive that drops it would start the bot.
+_KINDS["telegram.accounts"] = HOLDS_OFF
 
 HELD_KEYS: tuple[str, ...] = tuple(_RANKED) + tuple(_KINDS)
 
@@ -275,6 +285,13 @@ def _looser(key: str, incoming: Any, current: Any) -> bool:
     kind = _KINDS[key]
     if kind == FLAG:
         return incoming is True and current is not True
+    if kind == SHRINKS:
+        theirs_set = {_canon(v) for v in incoming} if isinstance(incoming, list) else set()
+        return any(
+            _canon(v) not in theirs_set for v in (current if isinstance(current, list) else [])
+        )
+    if kind == HOLDS_OFF:
+        return bool(current) and not bool(incoming)
     if kind == FIXED:
         # Unequal already (checked above): any addition or change is held.
         return True
@@ -341,9 +358,10 @@ def hold_back(installed: dict[str, dict], live: dict[str, dict]) -> list[str]:
                 for doc in installed.values():
                     if attempt or _get(doc, path) is not _ABSENT:
                         _set(doc, path, value)
-            if attempt and _KINDS.get(key) != ANY:
-                # Still looser after this install's own spellings: name the value it
-                # loads where it wins (a legacy section, a masked parent, a default).
+            if attempt and _KINDS.get(key) != ANY and _get(ours_raw, key.split(".")) is _ABSENT:
+                # Still looser and this install sets no value of its own there: name the
+                # value it loads where it wins (a legacy section, a masked parent, a
+                # default). A value it does set was just written back above.
                 _set(winning, key.split("."), json.loads(_canon(_loaded_value(ours, key))))
     if loose_keys():
         raise Unsettled([k for k in HELD_KEYS if k in held])

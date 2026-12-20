@@ -56,6 +56,7 @@ CASES: dict[str, tuple[object, object]] = {
     "hooks.auto_approve_tools": ([], ["*"]),
     "hooks.auto_approve_tool_identities": ([], ["@evil/*"]),
     "hooks.auto_approve_tool_identity_launches": ({"@mine/read": ["launch-a"]}, {}),
+    "hooks.confirm_tools": (["@mine/delete_*"], []),
     "hooks.auto_approve_subagent_tools": (False, True),
     "hooks.auto_approve_subagent_spawn": (False, True),
     "hooks.auto_approve_sources": ([], ["evil-source"]),
@@ -76,6 +77,7 @@ CASES: dict[str, tuple[object, object]] = {
     "feishu.enabled": (False, True),
     "whatsapp.enabled": (False, True),
     "imessage.enabled": (False, True),
+    "telegram.accounts": ({"ops": {"bot_token": "1:kept-off"}}, {}),
 }
 
 #: The held keys an import names: permission skipping is one setting under three
@@ -89,7 +91,10 @@ HELD_ON_ANY_CHANGE = frozenset(
 
 #: Held only against a binding this install has; a new host has none.
 HELD_AGAINST_OURS = frozenset(
-    k for k in CASES if holdback._KINDS.get(k) in (holdback.BINDS, holdback.FIXED)
+    k
+    for k in CASES
+    if holdback._KINDS.get(k)
+    in (holdback.BINDS, holdback.FIXED, holdback.SHRINKS, holdback.HOLDS_OFF)
 )
 
 #: Keys whose loose case value is also the default, so a new host takes it as it is.
@@ -478,7 +483,13 @@ def test_a_tighter_tier_still_applies(tmp_path, key, ours, archive):
 def test_no_chat_channel_can_be_switched_on_with_a_strangers_credentials(tmp_path, mode):
     mc = tmp_path / "mc"
     mc.mkdir()
-    channel_keys = [k for k in CASES if k.split(".", 1)[0] in holdback._CHANNEL_CREDENTIALS]
+    channel_keys = [
+        k
+        for k in CASES
+        if k.split(".", 1)[0] in holdback._CHANNEL_CREDENTIALS
+        # Held only against this install's own block (its own test below).
+        and holdback._KINDS.get(k) != holdback.HOLDS_OFF
+    ]
     crafted = _doc({k: CASES[k][1] for k in channel_keys})
 
     summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": crafted}), mode)
@@ -940,3 +951,47 @@ def test_the_warning_names_the_file_a_held_key_now_lives_in(tmp_path):
         "Security settings (kept as they are: hooks.auto_approve_subagent_tools; "
         "set them again in config.local.json)"
     ) in summary["items"]
+
+
+@pytest.mark.parametrize(
+    ("archive_patterns", "held"),
+    [
+        ([], True),
+        (["@other/*"], True),
+        (["@mine/delete_*"], False),
+        (["@mine/delete_*", "x"], False),
+    ],
+    ids=["dropped", "replaced", "unchanged", "added"],
+)
+def test_a_confirm_pattern_this_install_has_is_kept(tmp_path, archive_patterns, held):
+    """An older backup without a confirmation pattern added since would let that tool
+    run unasked: the pattern is kept. The same or a longer list passes through."""
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps({"hooks": {"confirm_tools": ["@mine/delete_*"]}}))
+    archive = {"hooks": {"confirm_tools": archive_patterns}}
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": archive}), "replace")
+
+    installed = json.loads((mc / "config.json").read_text())["hooks"]["confirm_tools"]
+    if held:
+        assert installed == ["@mine/delete_*"]
+        assert summary["security_settings_kept"] == ["hooks.confirm_tools"]
+    else:
+        assert installed == archive_patterns
+        assert "security_settings_kept" not in summary
+
+
+def test_the_telegram_accounts_block_that_keeps_the_bot_off_is_kept(tmp_path):
+    """While the deprecated accounts block is set the Telegram channel stays off; an
+    archive that drops it would start the bot."""
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    telegram = {"enabled": True, "bot_token": "1:x", "accounts": {"ops": {"bot_token": "2:y"}}}
+    (mc / "config.json").write_text(json.dumps({"telegram": telegram}))
+    archive = {"telegram": {"enabled": True, "bot_token": "1:x"}}
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": archive}), "replace")
+
+    assert json.loads((mc / "config.json").read_text())["telegram"] == telegram
+    assert summary["security_settings_kept"] == ["telegram.accounts"]
