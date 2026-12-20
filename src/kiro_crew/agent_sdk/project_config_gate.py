@@ -1048,7 +1048,8 @@ def held_notice_text(hold: HeldHarnessConfig) -> str:
     return (
         f"ℹ This folder's {label} project config is off in this session. {files} can run "
         "plugins on this computer or mount MCP servers without asking you. Open Show "
-        "commands to read them first, then Turn on to load them from your next session."
+        "commands to read them first, then Turn on to load them from your next session, "
+        "in this folder and in other worktrees of this repository with the same files."
     )
 
 

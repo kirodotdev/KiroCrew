@@ -374,6 +374,16 @@ def test_a_full_off_list_frees_the_marks_of_deleted_folders(tmp_path, _store, mo
     assert gone_key not in doc["harness_project_off"]
 
 
+@pytest.mark.parametrize("backend", ["opencode", "mimocode"])
+def test_the_turn_on_card_names_its_worktree_scope_before_the_yes(tmp_path, backend):
+    hold = gate.folder_hold(str(_repo(tmp_path, backend=backend)), backend)
+    assert hold is not None
+    assert (
+        "Turn on to load them from your next session, in this folder and in other "
+        "worktrees of this repository with the same files."
+    ) in gate.held_notice_text(hold)
+
+
 def test_the_turned_on_text_says_off_covers_every_worktree(tmp_path):
     repo = _repo(tmp_path)
     hold = gate.folder_hold(str(repo), "opencode")
