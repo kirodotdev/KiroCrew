@@ -1491,7 +1491,7 @@ describe('ChatPage run-in-terminal dispatch rollback (#10822)', () => {
       expect(disposeTerminalSessionSpy).toHaveBeenCalledWith(sessionId)
       // Closing a watched tab is the routine outcome, so it must not be silent.
       const said = (await screen.findByTestId('action-error')).textContent ?? ''
-      expect(said).toContain('did not reach the new terminal')
+      expect(said).toContain("wasn't sent")
       expect(said).toContain('was closed')
     } finally {
       stop()

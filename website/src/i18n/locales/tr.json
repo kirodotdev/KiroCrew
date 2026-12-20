@@ -12602,7 +12602,7 @@
       }
     },
     "chatPage": {
-      "address_started_by_other": "“{{title}}” başka bir kişi tarafından başlatıldı.",
+      "address_started_by_other": "“{{title}}” başka bir kişi tarafından başlatıldığı için bu adres onu açmadı.",
       "agent_command_not_run": "/agent komutu çalıştırılmadı. Mesajınız hâlâ mesaj kutusunda.",
       "agent_list": "Ajan listesi",
       "agent_locked_command": "Bu sohbet her zaman {{agent}} adlı ajanı kullanır. Mesajınız hâlâ mesaj kutusunda.",
@@ -12766,7 +12766,7 @@
       "run_in_terminal_config_read_failed_error": "Terminal ayarlarınız yüklenmedi ve komut yeni bir terminalde açıldı. Yeniden denemek için sayfayı yeniden yükleyin.",
       "run_in_terminal_copy_failed_error": "Komut kopyalanamadı. Kod bloğunda seçin, kopyalayın ve terminale yapıştırın.",
       "run_in_terminal_cwd_pending_error": "Komut çalıştırılamadı: bu sohbetin çalışma dizini henüz yüklenmedi. Birazdan yeniden deneyin.",
-      "run_in_terminal_dispatch_rolled_back_error": "Komut yeni terminale ulaşmadı ve o terminal kapatıldı. Kod bloğundaki Terminalde çalıştır'a yeniden basın.",
+      "run_in_terminal_dispatch_rolled_back_error": "Komut yeni terminale gönderilmedi, bu nedenle o terminal kapatıldı.",
       "run_in_terminal_liveness_probe_failed_error": "Komut yeni terminale ulaşmadı. Kabuğu hâlâ çalışıyor olabileceği için sekme açık kalır.",
       "run_in_terminal_no_tab_error": "Komut çalıştırılamadı: zaten çok fazla terminal açık olduğu için yeni bir terminal açılamadı. Birini kapatıp yeniden deneyin.",
       "run_in_terminal_placement_pending_error": "Komut çalıştırılmadı: bu sohbetin nerede çalıştığı bilgisi henüz yüklenmedi. Birazdan yeniden deneyin.",
