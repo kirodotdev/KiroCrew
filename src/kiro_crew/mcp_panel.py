@@ -242,10 +242,9 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
                 )
             page[key] = part
         # Optional fourth: forwarded only when sent, so a save without it keeps the
-        # stored widgets exactly as it did before widgets existed. Sent means
-        # present, null included, as the save route counts it.
-        if "widgets" in args:
-            widgets = args["widgets"]
+        # stored widgets exactly as it did before widgets existed. A null is not
+        # sent: an MCP client fills an unset optional argument with it.
+        if (widgets := args.get("widgets")) is not None:
             from kiro_crew.widgets_preview import mcp_refusal
 
             # Behind the `widgets` feature preview: refused before the gateway is
@@ -814,6 +813,13 @@ def _render_fields(payload: dict[str, Any], names: list[str] | None = None) -> s
         )
         if unknown_line:
             lines.append(unknown_line)
+        # The roster and the left-out line come before any value: a reply cut at the
+        # response limit keeps every name the agent may write and the overflow note.
+        roster = [str(r.get("field")) for r in payload.get("fields") or [] if isinstance(r, dict)]
+        if roster:
+            lines.append(f"Field names ({len(roster)}): {', '.join(roster)}")
+        if left_out_line := _left_out_line(payload):
+            lines.append(left_out_line)
         note = payload.get("upkeep_note")
         if isinstance(note, str) and note:
             lines.append(note)
@@ -861,10 +867,6 @@ def _render_fields(payload: dict[str, Any], names: list[str] | None = None) -> s
                         f"{row.get('fold')} fold at {row.get('path')}"
                         + (f"; now: {summary}" if summary else "")
                     )
-    left_out_line = _left_out_line(payload)
-    if left_out_line:
-        lines.append("")
-        lines.append(left_out_line)
     mistakes = payload.get("mistakes")
     if isinstance(mistakes, list) and mistakes:
         lines.append("")

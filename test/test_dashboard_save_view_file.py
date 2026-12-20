@@ -489,17 +489,24 @@ def test_the_tool_refuses_both_page_keys_when_one_is_null(monkeypatch, body):
     assert out == "Error: send the page as `view` or as `view_file`, not both"
 
 
-def test_the_tool_treats_null_widgets_as_sent(monkeypatch):
-    # The route refuses `"widgets": null`; the tool must not drop it and save.
+@pytest.mark.parametrize("enabled", [True, False], ids=["preview-on", "preview-off"])
+def test_the_tool_saves_with_null_widgets_and_keeps_the_stored_ones(monkeypatch, enabled):
+    # An MCP client fills an unset optional argument with null, so null is not sent.
     from kiro_crew import widgets_preview
 
-    monkeypatch.setattr(widgets_preview, "widgets_enabled", lambda: True)
+    sent: dict[str, Any] = {}
+    monkeypatch.setattr(widgets_preview, "widgets_enabled", lambda: enabled)
     monkeypatch.setattr(mcp_panel, "_strict_session_key", lambda: ("sk", ""))
-    monkeypatch.setattr(mcp_panel, "_post", lambda *_a, **_k: pytest.fail("posted"))
 
+    def _post(path: str, payload: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+        sent["payload"] = payload
+        return {"saved": {"package": "p", "package_version": 1, "fields": 2}}
+
+    monkeypatch.setattr(mcp_panel, "_post", _post)
     out = mcp_panel._call_tool_inner("dashboard_save", {**_package_body(), "widgets": None})
 
-    assert out.startswith("Error: `widgets` must be a list of widgets")
+    assert not out.startswith("Error"), out
+    assert "widgets" not in sent["payload"]
 
 
 # A template past the ceiling keeps its card
@@ -591,6 +598,29 @@ def test_a_template_far_past_the_ceiling_keeps_a_count_and_a_bounded_sample():
     assert "2 times: wrong_type on `f000`" in asked
     # A filtered read asking for none of them prints no left-out line at all.
     assert "Left out" not in mcp_panel._render_fields(payload, ["f000"])
+
+
+def test_a_cut_fields_reply_still_names_every_field_and_the_left_out_ones():
+    """Large values come after the roster, so the response limit cannot cut a name."""
+    from kiro_crew.validation_parts.wire_envelopes import MAX_RESPONSE_LEN, build_tool_response
+
+    big = "x" * 3000
+    rows = [
+        {"field": f"f{i:03d}", "type": "string", "source": "agentic"}
+        | ({"written": True, "value": big} if i < 39 else {})
+        for i in range(MAX_FIELDS)
+    ]
+    payload = {
+        "template": {"id": "demo", "version": 1},
+        "fields": rows,
+        "left_out": ["f064"],
+        "left_out_count": 1,
+    }
+    text = mcp_panel._render_fields(payload)
+    assert len(text) > MAX_RESPONSE_LEN
+    sent = build_tool_response(text)["content"][0]["text"]
+    assert "Left out (1 past the 64-field limit" in sent and "`f064`" in sent
+    assert f"f{MAX_FIELDS - 1:03d}" in sent
 
 
 def test_a_page_binding_a_name_no_manifest_declares_is_still_refused_past_the_ceiling():
