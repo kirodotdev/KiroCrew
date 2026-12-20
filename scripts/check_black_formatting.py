@@ -294,8 +294,12 @@ def _rescope_pyproject(changed: set[str], scope_label: str) -> tuple[set[str], s
     if old is None:
         return changed, "pyproject.toml at the base could not be read"
     head = ROOT / PYPROJECT_REL
+    try:
+        text = head.read_text(encoding="utf-8") if head.is_file() else None
+    except (OSError, UnicodeError):
+        return changed, "pyproject.toml could not be read"
     before = _black_settings(old)
-    after = _black_settings(head.read_text(encoding="utf-8")) if head.is_file() else None
+    after = _black_settings(text) if text is not None else None
     if before is None or before != after or not before[1]:
         return changed, "the black pin or [tool.black] changed"
     return changed - {PYPROJECT_REL}, None

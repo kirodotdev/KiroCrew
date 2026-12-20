@@ -611,6 +611,24 @@ def test_a_pyproject_edit_to_black_settings_measures_the_whole_tree(
     assert f"whole tree, {reason}" in capsys.readouterr().out
 
 
+def test_an_unreadable_head_pyproject_measures_the_whole_tree(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls, argv = _scoped_gate(
+        monkeypatch,
+        tmp_path,
+        changed={"src/a.py", "pyproject.toml"},
+        unformatted=set(),
+        baseline=[],
+        files=["src/a.py"],
+    )
+    (tmp_path / "pyproject.toml").write_bytes(b"\xff\xfe[tool.black]\n")
+    monkeypatch.setattr(gate, "_base_pyproject", lambda label: _pyproject())
+    gate.main(argv)
+    assert calls == [gate.DEFAULT_TARGETS]
+    assert "whole tree, pyproject.toml could not be read" in capsys.readouterr().out
+
+
 def test_a_pyproject_edit_outside_black_settings_stays_scoped(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
