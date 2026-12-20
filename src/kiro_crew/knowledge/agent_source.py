@@ -139,7 +139,9 @@ def ensure_agent_source(store: KnowledgeStore, member_id: str | None = None) -> 
 
     A bot (``member_id``) gets a row of its own, for that bot alone
     (``agent_source_uri``): what a bot adds is found by that bot and no other.
-    A chat that is not a bot's adds to the Global row, as before.
+    A chat that is not a bot's adds to the Global row, as before. The switch
+    gates only the Global row: a bot's own row, like the bot's own memory, has no
+    stop control, and deleting it clears what it holds.
     """
     uri = agent_source_uri(member_id)
     existing = store.get_source_by_uri(uri)

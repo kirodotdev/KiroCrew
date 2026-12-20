@@ -213,6 +213,25 @@ async def search_for_context(request: web.Request) -> web.Response:
     )
 
 
+async def _session_keeps_nothing(request: web.Request) -> bool:
+    """Whether the calling session is incognito or temporary.
+
+    Read from the session's attested execution record (a worker or a sub-agent
+    carries the mode of the chat that started it), then from the live session
+    the dashboard tracks, the test every memory write takes.
+    """
+    from kiro_crew.dashboard.handlers._shared import _is_restricted_session, member_request_scope
+
+    scope = await member_request_scope(request)
+    execution = scope.execution if scope.verified else None
+    if execution is not None and getattr(execution, "memory_mode", "persistent") != "persistent":
+        return True
+    state = request.app.get("state")
+    if state is None:
+        return False
+    return await asyncio.to_thread(_is_restricted_session, state, request)
+
+
 async def add_agent_document_route(request: web.Request) -> web.Response:
     """POST /api/knowledge/agent-document -- the agent adds one document.
 
@@ -233,6 +252,15 @@ async def add_agent_document_route(request: web.Request) -> web.Response:
     member_id, unproven = await knowledge_writer(request)
     if unproven is not None:
         return unproven
+    # An incognito or temporary chat, and a worker or child it started, keeps
+    # nothing past its session: a document outlives it, so none is added.
+    if await _session_keeps_nothing(request):
+        return refusal(
+            "agent_document.add",
+            "restricted_session",
+            "This chat keeps nothing after it ends. Add the document from a chat "
+            "that keeps memory.",
+        )
     if member_id is None and not KiroCrewConfig.load().knowledge.auto_add_documents:
         return web.json_response(
             {

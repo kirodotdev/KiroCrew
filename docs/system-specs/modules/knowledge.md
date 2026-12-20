@@ -351,7 +351,12 @@ gated off by default on `knowledge.auto_add_documents`, which keeps the shared
 library to what the owner asked it to hold; a bot's document goes to that bot's own
 row (§ Audience) whatever the switch says, since only that bot, its workers and the
 owner read it, as with the bot's own memory (`add_agent_document_route` asks
-`knowledge_writer` first, then the switch only for a caller that is no bot). **Nothing registers a file or folder on its own.**
+`knowledge_writer` first, so a session it cannot vouch for gets 409
+`member_identity_unavailable` before the switch is read; then refuses an incognito
+or temporary session, a worker or child it started included, with 403
+`restricted_session`, read from the attested execution's `memory_mode` and the live
+`_is_restricted_session` test; then the switch only for a caller that is no bot).
+**Nothing registers a file or folder on its own.**
 
 **No auto-registration of any kind.** There is no workspace drop folder, no
 per-project document discovery, and no config key that turns either on. Such a path

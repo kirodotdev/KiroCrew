@@ -233,7 +233,7 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
     "dashboard.tailscale.pin_scope": ("node", "login"),
     "instances.enabled": (False, True),
     # On, an agent may add documents to the knowledge library
-    # (``knowledge_add_document``); off, that tool refuses.
+    # (``knowledge_add_document``); off, only a bot's own library takes one.
     "knowledge.auto_add_documents": (False, True),
     # On, a personal KAS chat may read the memories other Kiro clients saved.
     "agent.orchestrator_memory": (False, True),

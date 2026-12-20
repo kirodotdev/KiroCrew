@@ -95,16 +95,17 @@ def schemas() -> list[dict[str, Any]]:
                 "Pass the document TEXT you already have as `content` -- this tool "
                 "never opens files, so read the document with your own tools first, "
                 "then hand over the text. Also pass where it came from as "
-                "`source_uri` (the path or URL you read it from): that is what tells "
+                "`source_uri` (the path or URL you read it from, or for a bot's own "
+                "text a stable handle such as `sop/<topic>`): that is what tells "
                 'two documents apart, so a second "README" does not silently '
                 "replace the first. Adding the same document twice is harmless: "
                 "identical content is refused, not duplicated.\n\n"
                 "Do NOT add: source code, agent instruction files (AGENTS.md, "
                 "SKILL.md), generated or machine-readable files, chat transcripts, "
-                "outside a bot your own notes and summaries, or a page you only "
-                "skimmed. When in "
-                "doubt, skip it -- a polluted library makes every future search "
-                "worse."
+                "or a page you only skimmed. Outside a bot, also not your own notes "
+                "and summaries; a bot's SOPs, write-ups, research and retros are "
+                "what its library is for. When in doubt, skip it -- a polluted "
+                "library makes every future search worse."
             ),
             "inputSchema": {
                 "type": "object",
