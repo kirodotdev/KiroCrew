@@ -1076,8 +1076,21 @@ nothing and releases what it holds. It then exits with status 69 for the gateway
 own listener, and raises `EntryPortError` for an entry listener, as it does when the
 entry port cannot be bound. The port the gateway publishes and reports
 under `--port auto` is the port of the socket it reserved (`served_port`), not the
-first address of the runner, so another listener on the runner does not change it. A restart
-on Windows right after the entry port served requests may fail to bind it (#42255).
+first address of the runner, so another listener on the runner does not change it.
+
+On Windows `_bind_once` binds with `SO_EXCLUSIVEADDRUSE`, which can refuse the entry
+port with `EADDRINUSE` while connections of the previous run are still in TIME_WAIT,
+so a restart right after the entry port served requests could fail to bind it. There,
+when the first bind is refused that way and the listener lookup
+(`platform_compat.probe_port_listeners`) completes and finds no process listening on
+the port, `entry_gate.start` closes what it bound and tries both addresses again every
+`_TIME_WAIT_RETRY_SECS` (half a second) for up to `_TIME_WAIT_BUDGET_SECS` (240
+seconds), the budget of the gateway's own port; the start waits for it, and a WARNING
+log line says so. A port a process listens on, a lookup that cannot tell (no
+`netstat`, a nonzero exit, an error, or no answer in 10 seconds), any other error, and
+every refusal on Linux and macOS stop the start at once. Nothing stays bound
+between two tries, so the lookup never finds this gateway's own entry listener (pinned
+by `test/test_entry_gate_time_wait.py`).
 
 The values below stop the regular and the headless
 `kirocrew gateway` only: the API-only server (`--slack-only`) does not check the
@@ -1093,7 +1106,8 @@ listener and no gate behind:
   listener off, an equal number is accepted;
 - a port that cannot be bound on `127.0.0.1`, or on `::1` for any reason other
   than a missing IPv6 loopback. `EADDRINUSE` on `::1`, another process holding
-  `[::1]:<port>`, is one of these.
+  `[::1]:<port>`, is one of these, and so, on Windows, is a port still refused when
+  the TIME_WAIT wait above runs out.
 
 `start_dashboard` checks the value (`entry_gate.configured_port`, the Windows rule
 and the first three items) as soon as the config, the gateway's own port and the

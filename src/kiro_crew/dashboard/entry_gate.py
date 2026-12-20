@@ -48,6 +48,7 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew import platform_compat
 from kiro_crew.dashboard.crew_api_auth import SECRET_EXCHANGE_ROUTES, bearer_credential
 from kiro_crew.dashboard.crew_api_errors import (
     contract_error,
@@ -58,6 +59,7 @@ from kiro_crew.dashboard.crew_api_errors import (
 from kiro_crew.dashboard.kiro_relay.limits import LOCAL_CREDENTIAL_HEADERS
 from kiro_crew.dashboard.listener_guard import release_site
 from kiro_crew.dashboard.origin import ENTRY_REQUEST_KEY, _split_authority, is_proxied_request
+from kiro_crew.executors import subprocess_executor
 from kiro_crew.notifications.bus import NotificationPayload
 
 logger = logging.getLogger(__name__)
@@ -90,6 +92,13 @@ CLOSED_BODY = (
 #: (EAFNOSUPPORT, EPROTONOSUPPORT). EADDRINUSE, another process holding
 #: ``[::1]:<port>``, is not among them, and neither is any other error.
 _NO_IPV6_ERRNOS = frozenset({errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT, errno.EPROTONOSUPPORT})
+#: How often a Windows start tries the entry port again while it waits out the
+#: previous run's closed connections (:func:`_bind_loopback`), the pace of the
+#: gateway's own port (``_reserve_dashboard_port``).
+_TIME_WAIT_RETRY_SECS = 0.5
+#: How long the lookup of the processes listening on the entry port may take
+#: before the start reads it as unknown and does not wait.
+_HOLDER_LOOKUP_TIMEOUT_SECS = 10.0
 
 _Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
 
@@ -261,6 +270,98 @@ def _release(sites: list[web.SockSite], socks: list[socket.socket]) -> None:
             sock.close()
 
 
+async def _bind_both(
+    bind_once: Callable[[str, int], socket.socket], port: int
+) -> list[socket.socket]:
+    """``127.0.0.1:<port>`` and, unless this machine has no IPv6 loopback, ``[::1]:<port>``.
+
+    Both are bound and listening. When either bind raises, the socket already
+    bound is closed before the error goes on, so nothing is left bound.
+    """
+    socks: list[socket.socket] = []
+    try:
+        socks.append(await asyncio.to_thread(bind_once, BIND_ADDRESS, port))
+        ipv6 = await _bind_ipv6_loopback(bind_once, port)
+        if ipv6 is not None:
+            socks.append(ipv6)
+    except BaseException:
+        _release([], socks)
+        raise
+    return socks
+
+
+async def _nobody_listens(port: int) -> bool:
+    """Whether a lookup that completed finds no process listening on *port*.
+
+    ``False`` when a process listens, and when the lookup cannot tell: no
+    ``netstat``, a nonzero exit (``probe_port_listeners`` then reports it did not
+    complete), an error, or no answer within :data:`_HOLDER_LOOKUP_TIMEOUT_SECS`.
+    """
+    try:
+        # The subprocess pool, as the registry loopback site's lookup: a wedged
+        # netstat holds one of its threads, never a default-pool one.
+        listeners, completed = await asyncio.wait_for(
+            asyncio.get_running_loop().run_in_executor(
+                subprocess_executor(), platform_compat.probe_port_listeners, port
+            ),
+            _HOLDER_LOOKUP_TIMEOUT_SECS,
+        )
+    except Exception:  # noqa: BLE001 - a lookup that fails only means no wait
+        logger.debug("entry port %d: the listener lookup failed", port, exc_info=True)
+        return False
+    if not completed:
+        logger.debug("entry port %d: the listener lookup did not complete", port)
+        return False
+    return not listeners
+
+
+async def _bind_loopback(
+    bind_once: Callable[[str, int], socket.socket], port: int, budget_secs: float
+) -> list[socket.socket]:
+    """Bind the entry port on both loopback addresses (:func:`_bind_both`).
+
+    On Windows ``_bind_once`` binds with ``SO_EXCLUSIVEADDRUSE``, which can refuse
+    the port with ``EADDRINUSE`` while connections of the previous run are still
+    in TIME_WAIT. So on Windows, when the first bind is refused that way and no
+    process listens on the port, the binds are tried again every
+    :data:`_TIME_WAIT_RETRY_SECS` for up to *budget_secs*, as the gateway's own
+    port does (``_reserve_dashboard_port``). A port a process listens on, a lookup
+    that cannot tell, any other error, and every error on Linux and macOS raise at
+    once. Nothing stays bound between two tries, so the lookup never finds this
+    gateway's own entry listener. Raises the last :class:`OSError` when the budget
+    runs out.
+    """
+    tries = 1
+    attempt = 0
+    while True:
+        try:
+            return await _bind_both(bind_once, port)
+        except OSError as exc:
+            if exc.errno != errno.EADDRINUSE or not platform_compat.IS_WINDOWS:
+                raise
+            if attempt == 0:
+                if not await _nobody_listens(port):
+                    raise
+                tries = max(1, int(budget_secs / _TIME_WAIT_RETRY_SECS))
+                logger.warning(
+                    "entry port %d is in use and no process listens on it: on Windows "
+                    "closed connections of the previous run can hold it; waiting up to "
+                    "%.0fs for it to be released",
+                    port,
+                    tries * _TIME_WAIT_RETRY_SECS,
+                )
+            attempt += 1
+            if attempt >= tries:
+                if tries > 1:
+                    logger.warning(
+                        "entry port %d still in use after %.0fs",
+                        port,
+                        tries * _TIME_WAIT_RETRY_SECS,
+                    )
+                raise
+        await asyncio.sleep(_TIME_WAIT_RETRY_SECS)
+
+
 async def start(
     ref: GateRef,
     runner: web.AppRunner,
@@ -271,7 +372,9 @@ async def start(
     """Bind the entry port on both loopback addresses on *runner*. ``[]`` when it is off.
 
     ``127.0.0.1:<port>`` is always bound; ``[::1]:<port>`` too unless this machine
-    has no IPv6 loopback. Raises :class:`EntryPortError` when the validated value
+    has no IPv6 loopback. On Windows a port refused with ``EADDRINUSE`` that no
+    process listens on is waited for, up to the gateway's ``_TIME_WAIT_BUDGET_SECS``
+    (:func:`_bind_loopback`). Raises :class:`EntryPortError` when the validated value
     fails :func:`configured_port` or either address cannot be bound, and then
     leaves no listener and no gate behind. A wrong-typed config value becomes the
     default ``0`` in shared validation, so it binds nothing. The gate is set before
@@ -289,11 +392,9 @@ async def start(
     try:
         # _bind_once sets SO_REUSEADDR on POSIX: without it the port cannot be rebound
         # for a while after a restart and the gateway would not start. The SSM listener
-        # binds the same way (reuse_address on POSIX).
-        socks.append(await asyncio.to_thread(server._bind_once, BIND_ADDRESS, port))
-        ipv6 = await _bind_ipv6_loopback(server._bind_once, port)
-        if ipv6 is not None:
-            socks.append(ipv6)
+        # binds the same way (reuse_address on POSIX). On Windows it binds
+        # SO_EXCLUSIVEADDRUSE, so _bind_loopback waits out TIME_WAIT there.
+        socks = await _bind_loopback(server._bind_once, port, server._TIME_WAIT_BUDGET_SECS)
         ref.gate = EntryGate(port=port)
         for sock in socks:
             site = web.SockSite(runner, sock)
