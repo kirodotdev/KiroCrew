@@ -53,6 +53,8 @@ test("a remote-crew window gets no local-only bridge; a local window keeps them"
   assert.equal(local.wakatimeConnectAPI.openInBrowser.length, 0, "openInBrowser takes no argument");
   assert.equal("clearPaneHttpCache" in remote.electronAPI, false);
   assert.equal(typeof local.electronAPI.clearPaneHttpCache, "function");
+  assert.equal("clearShellHttpCache" in remote.electronAPI, false);
+  assert.equal(typeof local.electronAPI.clearShellHttpCache, "function");
   assert.equal("notifyPolicyGoverned" in remote.updateAPI, false);
   assert.equal(typeof local.updateAPI.notifyPolicyGoverned, "function");
   // Bridges about the window itself are unaffected.

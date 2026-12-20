@@ -164,6 +164,42 @@ describe('installStaleShellHeal (boot wiring)', () => {
     Object.defineProperty(window, 'location', { configurable: true, value: origLocation })
   })
 
+  it("in the desktop shell, evicts the origin's HTTP cache before its reload", async () => {
+    // The heal's reload reads the HTTP cache, which the page cannot bypass: a
+    // stale entry there would land it back on the old build. The shell's purge
+    // is what Force Reload does by hand.
+    plantRunningScript('/assets/index-OLD.js')
+    Object.defineProperty(window.navigator, 'serviceWorker', { configurable: true, value: undefined })
+    Object.defineProperty(window, 'caches', { configurable: true, value: undefined })
+    const order: string[] = []
+    const clearShellHttpCache = vi.fn(async () => { order.push('purge'); return true })
+    ;(window as unknown as { electronAPI?: unknown }).electronAPI = { clearShellHttpCache }
+    const reload = vi.fn(() => { order.push('reload') })
+    const origLocation = window.location
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...origLocation, origin: origLocation.origin, reload },
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        text: () =>
+          Promise.resolve('<script type="module" src="/assets/index-NEW.js"></script>'),
+      }),
+    )
+
+    try {
+      installStaleShellHeal()
+      await vi.advanceTimersByTimeAsync(HEAL_PROBE_DELAY_MS + 10)
+      expect(clearShellHttpCache).toHaveBeenCalledTimes(1)
+      expect(order).toEqual(['purge', 'reload'])
+    } finally {
+      delete (window as unknown as { electronAPI?: unknown }).electronAPI
+      Object.defineProperty(window, 'location', { configurable: true, value: origLocation })
+    }
+  })
+
   it('does nothing when the document carries no hashed entry script', async () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)

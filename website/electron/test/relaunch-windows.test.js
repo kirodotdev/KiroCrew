@@ -116,9 +116,11 @@ test("every connection window is tracked, and the app remembers and restores the
     /windows\.connectionWindows\.rememberOnQuit\(isRelaunching\(\)\)/,
   );
   // Restored only once the main gateway is connected, and that connect clears the
-  // upgrade cache before its dashboard navigation.
-  const connectAt = MAIN.indexOf("await gateway.connect(mainWindow, BACKEND_URL, {");
-  const clearAt = MAIN.indexOf("beforeNavigate: async () => {\n      const cleared = await clearCacheOnUpgrade(");
+  // upgrade cache before its dashboard navigation: the supervisor runs its
+  // beforeDashboardLoad, which main.js names, before every load of its gateway.
+  const hookAt = MAIN.indexOf("async function prepareDashboardLoad() {\n  const cleared = await clearCacheOnUpgrade(");
+  const wiredAt = MAIN.indexOf("beforeDashboardLoad: prepareDashboardLoad,");
+  const connectAt = MAIN.indexOf("await gateway.connect(mainWindow, BACKEND_URL, { hidden: askLaunch });");
   const restoreAt = MAIN.indexOf("windows.connectionWindows.restore();");
-  assert.ok(connectAt !== -1 && clearAt > connectAt && restoreAt > clearAt);
+  assert.ok(hookAt !== -1 && wiredAt > hookAt && connectAt > wiredAt && restoreAt > connectAt);
 });

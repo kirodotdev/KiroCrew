@@ -110,3 +110,39 @@ for (const [outcome, hook] of [
     assert.strictEqual(built.logs.includes("before navigate: clear failed"), outcome === "throws");
   });
 }
+
+// The supervisor's beforeDashboardLoad (main.js's upgrade cache clear) runs for
+// every load of its own gateway, a reconnect included, so a gateway that updated
+// while the window stayed open has the old build's cache dropped too. Another
+// gateway's window never runs it, and a connect that names its own hook runs
+// that one instead.
+test("beforeDashboardLoad runs before each load of the supervisor's own gateway only", { timeout: 10_000 }, async () => {
+  const window = splashWindow();
+  const ran = [];
+  const built = harness({
+    port: 5999,
+    backendUrl: TARGET,
+    httpMod: answeringHttp,
+    beforeDashboardLoad: async () => { ran.push(["hook", window.sent.some(([channel]) => channel === "loadURL")]); },
+  });
+  const connectOnce = async (url, options) => {
+    window.sent.length = 0;
+    const connecting = built.supervisor.connect(window, url, options);
+    for (let i = 0; i < 5; i += 1) await flush();
+    window.loads.at(-1).resolve();
+    await connecting;
+  };
+
+  await connectOnce(TARGET);
+  await connectOnce(TARGET, { reconnect: true });
+  assert.deepStrictEqual(ran, [["hook", false], ["hook", false]], "before the navigation, on each load");
+  assert.deepStrictEqual(window.sent.at(-1), ["loadURL", `${TARGET}/`]);
+
+  await connectOnce("http://localhost:6001");
+  assert.strictEqual(ran.length, 2, "another gateway's window does not run it");
+
+  let own = 0;
+  await connectOnce(TARGET, { beforeNavigate: async () => { own += 1; } });
+  assert.strictEqual(own, 1);
+  assert.strictEqual(ran.length, 2, "a connect's own hook replaces it");
+});

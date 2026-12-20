@@ -801,6 +801,36 @@ function registerShell(deps) {
       }
     });
 
+    // Purge the HTTP cache of the local dashboard's OWN origin, before a reload
+    // the page makes for itself onto a newer build: the stale-shell heal and the
+    // reload on a new gateway version or bundle (lib/shellHttpCache.ts). A page
+    // reload reads the HTTP cache, so an entry the old build left there (a hashed
+    // asset cached `immutable`, with the headers it was served with) is used
+    // again and the window can stay blank until the user picks Force Reload,
+    // which ignores the cache. The page cannot reload past that cache itself.
+    // The origin is this shell's own backendUrl, never one the renderer names,
+    // and only the `cache` data type: cookies, storage and the service worker are
+    // untouched (the page drops its own worker and CacheStorage). Gated like the
+    // pane purge above; after the gate it resolves to whether a purge ran and
+    // never throws, since the reload goes ahead either way.
+    deps.ipcMain.handle("dashboard:clear-http-cache", async (event) => {
+      await (0, deps.assertLocalDashboard)(event, "dashboard:clear-http-cache");
+      const target = deps.backendUrl;
+      const ses = event && event.sender && event.sender.session;
+      if (!ses || typeof ses.clearData !== "function") {
+        (0, deps.log)(`dashboard:clear-http-cache unavailable origin=${target}`);
+        return false;
+      }
+      try {
+        await ses.clearData({ origins: [target], dataTypes: ["cache"] });
+        (0, deps.log)(`dashboard:clear-http-cache origin=${target} cleared`);
+        return true;
+      } catch (e) {
+        (0, deps.log)(`dashboard:clear-http-cache origin=${target} failed: ${e && e.message}`);
+        return false;
+      }
+    });
+
     // What the remote Crews loaded in the asking window cost this machine, for
     // Settings -> Remote Crew. Read-only, and gated like the purge above: only
     // the local dashboard shell frames panes. `origins` are the SSH panes'

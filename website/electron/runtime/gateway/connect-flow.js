@@ -20,10 +20,15 @@ async function showLoadingThenConnect(deps,
         watchSpawn: targetBackendUrl === deps.BACKEND_URL,
       });
       if (window.isDestroyed()) return;
-      // The gateway answers and nothing has navigated yet. A failing hook never
-      // blocks the connect.
-      if (beforeNavigate) {
-        try { await beforeNavigate(); }
+      // The gateway answers and nothing has navigated yet. A load of this app's
+      // own gateway runs the supervisor's beforeDashboardLoad (the upgrade cache
+      // clear) unless the caller names its own hook, so a reconnect to a gateway
+      // that updated while the window stayed open clears it too. A failing hook
+      // never blocks the connect.
+      const hook = beforeNavigate
+        || (targetBackendUrl === deps.BACKEND_URL ? deps.beforeDashboardLoad : null);
+      if (typeof hook === "function") {
+        try { await hook(); }
         catch (error) { (0, deps.glog)(`before navigate: ${error && error.message}`); }
         if (window.isDestroyed()) return;
       }

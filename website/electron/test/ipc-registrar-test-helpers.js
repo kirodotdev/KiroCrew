@@ -547,6 +547,7 @@ const SHELL_HANDLES = [
   "crash-reports:get",
   "crash-reports:reveal",
   "dashboard:can-pick-folder",
+  "dashboard:clear-http-cache",
   "dashboard:open-file",
   "dashboard:pick-folder",
   "external-terminal:detect",

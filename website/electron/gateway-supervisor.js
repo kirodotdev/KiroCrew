@@ -174,6 +174,11 @@ function createGatewaySupervisor({
   // port. A fresh spawn is announced before it listens, so a check that needs
   // this app's child to hold the port (the desktop agent's shortcut) runs here.
   onOwnGatewayServing = () => {},
+  // main.js's upgrade cache clear. Runs once the gateway answers and before each
+  // navigation of a window to this app's own gateway (backendUrl), at launch and
+  // on every reconnect, unless the connect names its own beforeNavigate, so a
+  // gateway that updated while the window stayed open is covered too.
+  beforeDashboardLoad = null,
   // The active theme pack's splash art as a file: URL, "" for none
   // (themeSplashUrl in theme-splash.js); every loading.html paint carries it.
   currentThemeSplash = () => "",
@@ -1413,6 +1418,7 @@ function createGatewaySupervisor({
     return require("./runtime/gateway/connect-flow").showLoadingThenConnect({
       get appImageBundledCliPath() { return appImageBundledCliPath; },
       get BACKEND_URL() { return BACKEND_URL; },
+      get beforeDashboardLoad() { return beforeDashboardLoad; },
       get canOfferLocalStart() { return canOfferLocalStart; },
       get classifyAuthBlock() { return classifyAuthBlock; },
       get classifyStartFailure() { return classifyStartFailure; },

@@ -615,6 +615,32 @@ const shellBundleWatch = createShellBundleWatch({
   log: glog,
   onPruned: () => promptRestartForPrunedBundle({ dialog, requestQuit, log: glog }),
 });
+/**
+ * Before each load of this app's gateway's dashboard: drop the old build's
+ * cached copies once per app+gateway version pair (upgrade-cache.js). The
+ * supervisor runs it for the launch's first load and again for every reconnect
+ * after (liveness recovery, Settings' restart, a sign-in restart), so a gateway
+ * that updated while the window stayed open is covered too, not only an app
+ * launch. A clear marks a first or upgraded gateway, which can answer before it
+ * can serve the dashboard, so that one load also waits while it is starting.
+ */
+async function prepareDashboardLoad() {
+  const cleared = await clearCacheOnUpgrade({
+    session: session.defaultSession,
+    store,
+    appVersion: app.getVersion(),
+    probe: () => fetch(BACKEND_URL + "/api/health", { signal: AbortSignal.timeout(2000) })
+      .then((response) => (response.ok ? response.json() : null)).catch(() => null),
+    log: glog,
+  });
+  if (!cleared) return;
+  const { readiness, waitedMs } = await waitWhileGatewayStarts({
+    readiness: () => fetch(BACKEND_URL + "/api/ready", { signal: AbortSignal.timeout(2000) })
+      .then(async (response) => classifyGatewayReadiness(response.status, await response.json().catch(() => null)))
+      .catch(() => "unknown"),
+  });
+  glog(`dashboard load: gateway ${readiness} after ${waitedMs} ms`);
+}
 const gateway = createGatewaySupervisor({
   app,
   store,
@@ -655,6 +681,8 @@ const gateway = createGatewaySupervisor({
   // which a spawn does not yet when it is announced: re-check once it serves,
   // at boot and after every respawn.
   onOwnGatewayServing: () => { void desktopAgent?.refresh(); },
+  // Every load of this port's dashboard, the launch's and each reconnect's.
+  beforeDashboardLoad: prepareDashboardLoad,
   currentThemeSplash: () => themeSplashUrl(app.getPath("userData")),
   readInternalSecret,
   onConnectedComputersState: (state) => {
@@ -1139,30 +1167,10 @@ app.whenReady().then(async () => {
   ipcRegistrar.registerUpdater();
 
   await gateway.start();
-  // After an upgrade, drop the old build's cached copies once the gateway
-  // answers and before the dashboard first loads, so it loads once. A clear
-  // marks a first or upgraded launch, whose gateway can answer before it can
-  // serve the dashboard, so that one load also waits while it is starting.
-  await gateway.connect(mainWindow, BACKEND_URL, {
-    hidden: askLaunch,
-    beforeNavigate: async () => {
-      const cleared = await clearCacheOnUpgrade({
-        session: session.defaultSession,
-        store,
-        appVersion: app.getVersion(),
-        probe: () => fetch(BACKEND_URL + "/api/health", { signal: AbortSignal.timeout(2000) })
-          .then((response) => (response.ok ? response.json() : null)).catch(() => null),
-        log: glog,
-      });
-      if (!cleared) return;
-      const { readiness, waitedMs } = await waitWhileGatewayStarts({
-        readiness: () => fetch(BACKEND_URL + "/api/ready", { signal: AbortSignal.timeout(2000) })
-          .then(async (response) => classifyGatewayReadiness(response.status, await response.json().catch(() => null)))
-          .catch(() => "unknown"),
-      });
-      glog(`first load: gateway ${readiness} after ${waitedMs} ms`);
-    },
-  });
+  // After an upgrade, the supervisor drops the old build's cached copies once
+  // the gateway answers and before the dashboard first loads, so it loads once
+  // (prepareDashboardLoad, its beforeDashboardLoad).
+  await gateway.connect(mainWindow, BACKEND_URL, { hidden: askLaunch });
   // Whether the desktop agent is offered is known once this app's gateway
   // serves: only then does a held `kirocrew://ask` show the panel, or open
   // the agent's setup page.

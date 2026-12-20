@@ -834,10 +834,10 @@ test("waitWhileGatewayStarts stops at its deadline when the gateway stays starti
   assert.strictEqual(seen.length, FIRST_LOAD_READY_WAIT_MS / 250 + 1);
 });
 
-test("the launch waits for readiness only after an upgrade cache clear", () => {
+test("a dashboard load waits for readiness only after an upgrade cache clear", () => {
   const main = fs.readFileSync(path.join(__dirname, "..", "main.js"), "utf8");
   assert.match(
     main,
-    /const cleared = await clearCacheOnUpgrade\(\{[\s\S]*?\n      \}\);\n      if \(!cleared\) return;\n      const \{ readiness, waitedMs \} = await waitWhileGatewayStarts\(\{\n        readiness: \(\) => fetch\(BACKEND_URL \+ "\/api\/ready"/,
+    /async function prepareDashboardLoad\(\) \{\n  const cleared = await clearCacheOnUpgrade\(\{[\s\S]*?\n  \}\);\n  if \(!cleared\) return;\n  const \{ readiness, waitedMs \} = await waitWhileGatewayStarts\(\{\n    readiness: \(\) => fetch\(BACKEND_URL \+ "\/api\/ready"/,
   );
 });

@@ -15,6 +15,7 @@ import { noteSignInCommand } from '../../api/signInCommand'
 import type { StatusData } from '../../types'
 import type { FrameData } from './frames'
 import { reprobeStaleShellOnFirstFrame } from '../../lib/staleShellHeal'
+import { clearShellHttpCache } from '../../lib/shellHttpCache'
 import { UPDATE_RESTART_LATCH_TTL_MS, clearGatewayRestart, noteGatewayRestart, takeRestartKeepsTab } from '../../lib/gatewayRestart'
 
 /** sessionStorage key latched when an in-app update, or a plain restart the
@@ -107,6 +108,28 @@ function stableStatusKey(data: StatusData): string {
   return JSON.stringify(data, (key, value) => (VOLATILE_STATUS_KEYS.has(key) ? undefined : value))
 }
 
+/** Reload this tab onto the gateway's new build. In the desktop shell the
+ *  dashboard origin's HTTP cache is evicted first (lib/shellHttpCache): a
+ *  reload reads that cache, and an entry the old build left there can bring
+ *  the window back blank. A browser reloads at once, as before. `pending` is
+ *  set while the shell purges, so the frames that arrive meanwhile change
+ *  nothing on a page that is about to leave. It is cleared once the purge
+ *  settles, before the reload: a `beforeunload` guard (an unsaved editor) can
+ *  cancel that reload and keep the page open, and its later frames must then
+ *  flow again, as they did when a cancelled reload had no purge before it. */
+function reloadOntoNewBuild(pending: { current: boolean }): void {
+  const cleared = clearShellHttpCache()
+  if (!cleared) {
+    window.location.reload()
+    return
+  }
+  pending.current = true
+  void cleared.then(() => {
+    pending.current = false
+    window.location.reload()
+  })
+}
+
 export interface BundleReload {
   /** A `dashboard` status frame: reload on a new version or bundle, else
    *  store the status. */
@@ -132,12 +155,15 @@ export function useBundleReload(
   // still describe the store: no other writer (an `/api/status` reply) has
   // replaced the status.
   const lastStoredRef = useRef<{ key: string; status: StatusData | null } | null>(null)
+  // Set while a reload onto a new build waits for the shell's cache purge.
+  const reloadingRef = useRef(false)
 
   return useMemo<BundleReload>(() => ({
     onDashboardStatus(data) {
       // Every frame, ahead of the skip below: the sign-in sentences read it
       // outside the store.
       noteSignInCommand(data.sign_in_command)
+      if (reloadingRef.current) return
       // Detect server version change → full reload (actual update)
       const prev = lastVersionRef.current
       const next = data.version
@@ -150,7 +176,7 @@ export function useBundleReload(
       if (nextBundle) lastBundleIdRef.current = nextBundle
       if ((prev && next && prev !== next)
           || (prevBundle && nextBundle && prevBundle !== nextBundle)) {
-        window.location.reload()
+        reloadOntoNewBuild(reloadingRef)
         return
       }
       // This frame is the baseline, so the comparison above cannot tell a

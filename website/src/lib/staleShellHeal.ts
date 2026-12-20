@@ -17,9 +17,16 @@
 // CacheStorage, and reload once. A sessionStorage stamp caps the heal at one
 // automatic reload per window per interval, so a misbehaving server can never
 // put the page into a reload loop.
+//
+// The reload itself reads the HTTP cache, which the page cannot bypass, so a
+// stale entry there would be served again and the heal would land back on the
+// old build. In the desktop shell the heal first asks the main process to
+// evict the HTTP cache of this origin (shellHttpCache.ts), which is what the
+// menu's Force Reload does by hand.
 
 import { runningEntryScript } from './preloadReloadBudget'
 import { reloadKeepingSafe } from './safeReload'
+import { clearShellHttpCache } from './shellHttpCache'
 
 /** Minimum spacing between automatic heal reloads for one tab. */
 export const HEAL_RELOAD_MIN_INTERVAL_MS = 10 * 60_000
@@ -97,6 +104,8 @@ function probeShell(): void {
         const keys = await window.caches?.keys?.() ?? []
         await Promise.all(keys.map((k) => window.caches.delete(k)))
       } catch { /* CacheStorage unavailable */ }
+      // Desktop shell only; null (nothing to wait for) in a browser.
+      await clearShellHttpCache()
     },
     // A crash-recovery (`?safe=1`) load that heals here must stay safe, or
     // the healed load reopens the chat that crashed the renderer (#12907).

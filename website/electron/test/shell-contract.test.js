@@ -187,6 +187,19 @@ test("the folder-pick preload invokes pass no more than a start folder", () => {
   );
 });
 
+test("the dashboard cache purge takes no renderer argument: the shell purges its own origin only", () => {
+  assert.match(
+    PRELOAD_SOURCE,
+    /clearShellHttpCache:\s*\(\)\s*=>\s*ipcRenderer\.invoke\("dashboard:clear-http-cache"\)/,
+    "window.electronAPI.clearShellHttpCache must invoke the channel with no arguments",
+  );
+  assert.match(
+    IPC_REGISTRAR_SOURCE,
+    /ipcMain\.handle\("dashboard:clear-http-cache",\s*async\s*\(event\)\s*=>/,
+    "the handler must read nothing but the event",
+  );
+});
+
 test("the WakaTime connect preload invoke takes no renderer argument and is withheld from remote windows", () => {
   assert.match(
     PRELOAD_SOURCE,
@@ -253,6 +266,7 @@ test("the local-dashboard gate has exactly one spelling", () => {
     "crash-reports:get",
     "crash-reports:reveal",
     "pane:clear-http-cache",
+    "dashboard:clear-http-cache",
     "dashboard:pick-folder",
     "dashboard:can-pick-folder",
     "first-run:use-remote-crew",

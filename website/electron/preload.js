@@ -74,6 +74,12 @@ contextBridge.exposeInMainWorld("electronAPI", {
   ...(REMOTE_GATEWAY ? {} : {
     clearPaneHttpCache: (origin) =>
       ipcRenderer.invoke("pane:clear-http-cache", String(origin || "")),
+    // Evict the HTTP cache of this dashboard's own origin before the page
+    // reloads itself onto a newer build (lib/shellHttpCache.ts): a reload reads
+    // that cache and can land back on the old build. Takes no argument: the
+    // shell purges its own origin only. Resolves to whether a purge ran; the
+    // caller reloads regardless.
+    clearShellHttpCache: () => ipcRenderer.invoke("dashboard:clear-http-cache"),
     // A remote-crew pane failed to load a document; `cb` gets its URL.
     onPaneLoadFailed: (cb) => {
       const handler = (_e, url) => { if (typeof url === "string") cb(url); };

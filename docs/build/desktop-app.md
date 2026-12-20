@@ -1226,12 +1226,13 @@ load the preload asks the shell `dashboard:is-remote-gateway`, answered by the
 same `isGatewayLocalForWindow` the gate reads, and then withholds every bridge
 whose channels that gate refuses: `remoteCrewSetupAPI`,
 `gatewayRestartAPI`, `crashReportsAPI`, `wslAPI`, `fileOpenAPI`, `folderPickAPI`,
-`wakatimeConnectAPI`, `externalTerminalAPI`, `electronAPI.clearPaneHttpCache` and
-`updateAPI.notifyPolicyGoverned`. The SPA treats a missing bridge as it does in
-a browser tab, so the crash notice, the Host runtime card, **Open in editor**,
-the native folder and terminal controls and first-run's link to a crew on
-another machine are absent there, a failed pane reloads without a cache purge,
-and that window's gateway never governs this install's updates. A crew
+`wakatimeConnectAPI`, `externalTerminalAPI`, `electronAPI.clearPaneHttpCache`,
+`electronAPI.clearShellHttpCache` and `updateAPI.notifyPolicyGoverned`. The SPA
+treats a missing bridge as it does in a browser tab, so the crash notice, the
+Host runtime card, **Open in editor**, the native folder and terminal controls
+and first-run's link to a crew on another machine are absent there, a failed
+pane and a reload onto a new build go ahead without a cache purge, and that
+window's gateway never governs this install's updates. A crew
 configured or cleared for the port after the window opened applies from that
 window's next load. The ask is synchronous, so its listener sits on the
 dashboard view's own WebContents before anything loads there and answers on
@@ -1991,12 +1992,28 @@ this snapshot.
 - After the gateway answers and before the dashboard first loads,
   `upgrade-cache.js` (`clearCacheOnUpgrade`) clears the renderer's HTTP cache,
   service workers and cache storage once per app+gateway version pair (store key
-  `lastCacheVersion`). The launch's connect runs it as its `beforeNavigate` hook,
-  so the dashboard loads once. A failed clear leaves the pair unrecorded, so the
-  next launch retries. A clear marks a first or upgraded launch, and `/api/live`
-  answers before a new gateway can serve the dashboard. So after a clear, the
-  hook also waits while `/api/ready` reports the gateway is still starting, for
-  up to 15 seconds (`waitWhileGatewayStarts` in `gateway-wait.js`).
+  `lastCacheVersion`). The supervisor runs it (`prepareDashboardLoad` in
+  `main.js`, its `beforeDashboardLoad`) before every load of its own gateway's
+  dashboard: the launch's first load, so the dashboard loads once, and every
+  reconnect after (liveness recovery, Settings' restart), so a gateway that
+  updated while the window stayed open is covered too. A connect that names its
+  own `beforeNavigate` runs that hook instead. A failed clear leaves the pair
+  unrecorded, so the next load retries. A clear marks a first or upgraded
+  gateway, and `/api/live` answers before a new gateway can serve the
+  dashboard. So after a clear, the hook also waits while `/api/ready` reports
+  the gateway is still starting, for up to 15 seconds (`waitWhileGatewayStarts`
+  in `gateway-wait.js`).
+- The page's own reloads onto a newer build read the HTTP cache, and a page
+  cannot reload past it: the stale-shell heal (`website/src/lib/staleShellHeal.ts`)
+  and the reload on a new gateway version or bundle in an open window
+  (`website/src/hooks/websocket/bundleReload.ts`). A stale entry there could
+  bring the window back blank until **Force Reload** (Ctrl+Shift+R /
+  Cmd+Shift+R), which ignores the cache. So in the desktop app both first ask
+  the shell, through `electronAPI.clearShellHttpCache` (`dashboard:clear-http-cache`,
+  behind the local-dashboard gate), to evict the HTTP cache of the dashboard's
+  own origin, then reload. The renderer names no origin, and only the `cache`
+  data type is cleared. The reload waits at most 2 seconds for the answer and
+  goes ahead whether or not a purge ran.
 - A renderer-recovery reload
   ([`renderer-recovery.js`](../../website/electron/renderer-recovery.js)) adds
   `?safe=1` to the dashboard URL, and the token retry keeps it. The SPA strips it
