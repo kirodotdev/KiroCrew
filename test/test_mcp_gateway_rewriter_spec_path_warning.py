@@ -28,6 +28,10 @@ def test_a_spec_path_with_a_newline_stays_on_one_warning_line(tmp_path: Path, ca
             stub_servers=frozenset({"ghost"}),
             spec_path=spec_path,
         )
-    msgs = [r.getMessage() for r in caplog.records if repr(str(command)) in r.getMessage()]
+    msgs = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.mcp_gateway.rewriter" and repr(str(command)) in r.getMessage()
+    ]
     assert len(msgs) == 1, msgs
     assert "\n" not in msgs[0] and repr(str(spec_path)) in msgs[0]
