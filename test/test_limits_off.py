@@ -456,8 +456,10 @@ _OFF = {"chat_runtime_sharing_harnesses": {"kas": False}}
         ({}, None, True),
         ({"acp_backend": ""}, None, True),
         ({"acp_backend": "kas"}, None, True),
-        ({"acp_backend": "kiro"}, None, False),
-        ({"acp_backend": "no-such-harness"}, None, False),
+        # Main's loader reads a stored "kiro", an unknown pick and a malformed one as
+        # KAS (``config.loader_builders``, the floor), so each such home's chats share.
+        ({"acp_backend": "kiro"}, None, True),
+        ({"acp_backend": "no-such-harness"}, None, True),
         ({"acp_backend": "claude"}, None, False),
         (
             {"acp_backend": "codex", "chat_runtime_sharing_harnesses": {"codex": True}},
@@ -465,9 +467,9 @@ _OFF = {"chat_runtime_sharing_harnesses": {"kas": False}}
             False,
         ),
         (_OFF, None, False),
-        ({"acp_backend": []}, None, False),
-        ({"acp_backend": {}}, None, False),
-        ({"acp_backend": 5}, None, False),
+        ({"acp_backend": []}, None, True),
+        ({"acp_backend": {}}, None, True),
+        ({"acp_backend": 5}, None, True),
         ({"acp_backend": "claude"}, {"agent": {"acp_backend": "kas"}}, True),
         ({"acp_backend": "kas"}, {"agent": {"acp_backend": "claude"}}, False),
         (_OFF, {"agent": {"chat_runtime_sharing_harnesses": {"kas": True}}}, True),
