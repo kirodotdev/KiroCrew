@@ -96,9 +96,6 @@ if TYPE_CHECKING:
         warn_unreadable_tracked_channels,
     )
 
-    # The facade's KAS floor task (``process_entry._start_kas_cli_floor``); read only.
-    _KAS_CLI_FLOOR_TASK: asyncio.Task[None] | None
-
 
 async def _auto_open_dashboard(
     self: GatewayOrchestrator, dashboard_url: str, *, print_link: bool
@@ -853,10 +850,6 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
 
         restart_admission.wire(self.dashboard_state, self)
     if self.dashboard_state and not self._test_mode:
-        # Told once, after the KAS floor answers: a Kiro CLI pick now runs on KAS.
-        from kiro_crew import kiro_on_kas_notice
-
-        kiro_on_kas_notice.schedule(self.dashboard_state, _KAS_CLI_FLOOR_TASK)
         # Told when Crew bots cannot follow the Settings harness and run on KAS.
         from kiro_crew import crewmate_harness_notice
 
@@ -1146,13 +1139,19 @@ async def run(self: GatewayOrchestrator) -> None:
 
     # The MCP gateway broker starts after the socket binds, from the auto-share
     # task below (no-new-work-on-gateway-boot-path): its rewrite and daemon start
-    # took about 4 s on a heavy home. A chat that starts before it lands runs
-    # its servers per chat until it is reset. Last run's overlays are moved aside
-    # first, in one rename (deleted after the bind): they name last run's stubs,
-    # so such a chat would start a server since removed.
+    # took about 4 s on a heavy home, and 2 min on a loaded host after a restart.
+    # A chat that starts before it lands runs its servers per chat until it is
+    # reset, so the hold taken here makes the chats the dashboard starts on its
+    # own (resumed after a restart, pre-started) wait for it, at most
+    # ``live_manager.BOOT_APPLY_WAIT_SECS`` from now; the auto-share task
+    # releases it. A turn a person sends does not wait. Last run's overlays are
+    # moved aside first, in one rename (deleted after the bind): they name last
+    # run's stubs, so such a chat would start a server since removed.
+    from kiro_crew.mcp_gateway.live_manager import hold_starts_until_boot_apply
     from kiro_crew.mcp_gateway.overlay_prune import set_aside_overlays
     from kiro_crew.mcp_gateway.rewriter import resolve_overlay_dir
 
+    hold_starts_until_boot_apply()
     await asyncio.to_thread(
         set_aside_overlays, resolve_overlay_dir(self._cfg.mcp_gateway.overlay_dir)
     )
@@ -1353,6 +1352,13 @@ async def run(self: GatewayOrchestrator) -> None:
         _syntax_task = asyncio.create_task(_report_config_syntax_errors())
         self._background_tasks.add(_syntax_task)
         _syntax_task.add_done_callback(self._background_tasks.discard)
+
+    # A scheduled job whose MCP servers or sign-ins are missing, as after an
+    # update, is named in one bell note before its next run. It reads and writes
+    # only this data home, so it runs in test mode too.
+    from kiro_crew.notifications import cron_mcp_check_note
+
+    cron_mcp_check_note.schedule_at_start(self)
 
     # Disable and mark pending any app whose sessionApproval grant was never
     # consented to. Past KIROCREW_READY (no-new-work-on-gateway-boot-path):

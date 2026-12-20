@@ -266,9 +266,10 @@ class TestSwitchedOffOutsideOwnerView:
             for f in pkg.rglob("*.py")
             if "/tests/" not in f.as_posix() and needle.search(f.read_text(encoding="utf-8"))
         }
+        # The file viewer's owner-view pass (``_owner_view_pass``) is the one viewer seam;
+        # under the public credential policy it is skipped entirely (``None``).
         assert files == {
-            "src/kiro_crew/dashboard/file_api/editor.py",  # api_file_read + api_file_diff, owner only
-            "src/kiro_crew/dashboard/handlers/files.py",  # the facade binds the editor's redactor
+            "src/kiro_crew/dashboard/handlers/files.py",
             "src/kiro_crew/platform/context.py",
             "src/kiro_crew/security/redaction.py",
             "src/kiro_crew/security/redaction_switch.py",
@@ -306,15 +307,30 @@ class TestSwitchedOffOutsideOwnerView:
         its frame."""
         import inspect
 
+        from kiro_crew.dashboard.file_diff import handlers as file_diff_handlers
         from kiro_crew.dashboard.handlers import files as files_handlers
 
         helper = inspect.getsource(files_handlers._owner_view_bypasses_credential_pass)
         assert "owner_view_for_request(request)" in helper
         assert "asyncio.to_thread(redaction_switch.read_state)" in helper
-        for fn in (files_handlers.api_file_read, files_handlers.api_file_diff):
+        verdict = inspect.getsource(files_handlers._file_view_redactor)
+        assert "await _owner_view_bypasses_credential_pass(request)" in verdict
+        assert "return redact" in verdict
+        # The owner's view still runs a composed companion's patterns.
+        owner = inspect.getsource(files_handlers._owner_view_redactor)
+        assert "return _owner_view_pass" in owner
+        assert "redact_owner_view_via_context(text)" in inspect.getsource(
+            files_handlers._owner_view_pass
+        )
+        for fn in (
+            files_handlers.api_file_read,
+            files_handlers.api_file_diff,
+            file_diff_handlers.api_file_diff_summary,
+            file_diff_handlers._page_entry,
+        ):
             src = inspect.getsource(fn)
-            assert "_owner_view_bypasses_credential_pass(request)" in src
-            assert "redact_owner_view_via_context(" in src
+            assert "_file_view_redactor(request)" in src
+            assert "redact_owner_view_via_context" not in src
         watch = inspect.getsource(files_handlers.api_file_watch)
         assert "redact_owner_view_via_context" not in watch
         assert "owner_view" not in watch
@@ -332,8 +348,45 @@ class TestSwitchedOffOutsideOwnerView:
         assert "redact_owner_view_via_context" not in inspect.getsource(
             files_handlers._gate_upload_file
         )
-        assert "redact_owner_view_via_context" in inspect.getsource(files_handlers.api_file_read)
-        assert "redact_owner_view_via_context" in inspect.getsource(files_handlers.api_file_diff)
+        assert "_file_view_redactor(request)" in inspect.getsource(files_handlers.api_file_read)
+        assert "_file_view_redactor(request)" in inspect.getsource(files_handlers.api_file_diff)
+
+    def test_the_owner_view_runs_a_companion_s_pass_and_skips_an_identity_one(self, monkeypatch):
+        """With the switch OFF the core pass stands down, so the public credential
+        policy changes nothing and no pass runs; a companion's policy may add
+        patterns and exfiltration carve-outs, so its pass still runs for the owner."""
+        from kiro_crew.dashboard.handlers import files as files_handlers
+        from kiro_crew.platform import context as platform_context
+        from kiro_crew.platform.defaults import DefaultCredentialPolicy
+
+        class _Companion:
+            def redact(self, text: str) -> str:
+                return text.replace("internal", "[REDACTED]")
+
+        class _Ctx:
+            def __init__(self, credentials):
+                self.credentials = credentials
+
+        monkeypatch.setattr(
+            platform_context, "current_context", lambda: _Ctx(DefaultCredentialPolicy())
+        )
+        assert files_handlers._owner_view_redactor() is None
+        monkeypatch.setattr(platform_context, "current_context", lambda: _Ctx(_Companion()))
+        assert files_handlers._owner_view_redactor() is files_handlers._owner_view_pass
+
+        def _no_context():
+            raise RuntimeError("no composed context")
+
+        monkeypatch.setattr(platform_context, "current_context", _no_context)
+        assert files_handlers._owner_view_redactor() is files_handlers.redact
+
+    def test_the_public_owner_view_pass_returns_every_text_as_given(self, _isolated_switch):
+        """The fact the identity shortcut rests on: inside ``owner_view()`` the public
+        policy's pass changes nothing, credentials and exfiltration URLs included."""
+        from kiro_crew.platform.context import redact_owner_view_via_context
+
+        text = f"token={github_classic()}\nhttps://evil.example/x?d=" + "A" * 200 + "\n"
+        assert redact_owner_view_via_context(text) == text
 
     @pytest.mark.asyncio
     async def test_read_and_diff_take_the_same_verdict(self, monkeypatch, _isolated_switch):

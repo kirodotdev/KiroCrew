@@ -50,6 +50,22 @@ logger = logging.getLogger("kiro_crew.context")
 _WIDGET_TOKEN = "{{WIDGET_BLOCK}}"
 
 
+def agent_prompt_not_held(agent_prompt: str, native_prompt: str) -> str:
+    """Return the part of *agent_prompt* absent from the harness's native prompt.
+
+    Harness records normalize the prompt they carry. Compare the same normalized
+    text, and remove a held prefix only at a line boundary so an appended contract
+    section still reaches the model.
+    """
+    prompt = agent_prompt.strip()
+    held = native_prompt.strip()
+    if held and prompt.startswith(held):
+        rest = prompt[len(held) :]
+        if not rest or rest.startswith("\n"):
+            return rest.strip()
+    return agent_prompt
+
+
 def steering_target_admissible(resolved: Path, base: Path | None = None) -> bool:
     r"""Admission gate for a steering document's RESOLVED path.
 
@@ -1039,7 +1055,7 @@ def _read_agent_prompt_file(
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.agent_sdk.agent_specs import expand_prompt_ref, is_unsafe_prompt_path
-    from kiro_crew.member_essential_context import resolve_relative_prompt_path
+    from kiro_crew.member_essential_context import _share_as_drive, resolve_relative_prompt_path
 
     def _unread(name: object, why: str) -> str:
         if unread_out is not None:
@@ -1069,7 +1085,9 @@ def _read_agent_prompt_file(
             source, root = resolved_source
             if is_unsafe_prompt_path(source.resolve()):
                 return _unread(source, "not an allowed location")
-            prompt_bytes = ctx.safe_read_file_bytes_nolink(str(source), within_root=str(root))
+            prompt_bytes = ctx.safe_read_file_bytes_nolink(
+                _share_as_drive(str(source)), within_root=str(root)
+            )
             if prompt_bytes is None:
                 return _unread(source, "refused at read time")
             text = prompt_bytes.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
@@ -1339,6 +1357,19 @@ def _render_contract(
     # jobs, so the process-lifetime rule and the ``until_pid`` advice change.
     if _sections.names_background_jobs_rules(agent_prompt) and background_jobs():
         agent_prompt = _sections.background_jobs_section(agent_prompt)
+    # A worker or conductor with jobs on: how a job it starts meets its reports.
+    # A custom agent with no prompt of its own gets the rule alone.
+    if background_jobs():
+        from kiro_crew.agent_sdk.background_tasks import chat_kind
+
+        role_rule = _sections.background_jobs_role_rule(chat_kind(session_key or "", agent or ""))
+        if role_rule:
+            agent_prompt = f"{agent_prompt}\n\n{role_rule}" if agent_prompt else role_rule
+    # Native Windows refuses a ``command`` cron, so the rule names a ``script`` job.
+    from kiro_crew import platform_compat
+
+    if platform_compat.IS_WINDOWS:
+        agent_prompt = _sections.windows_cron_section(agent_prompt)
     # The Bot conductor's spec prompt is the shared stub, so its ask policy (the
     # shared core and conductor tail, the same constants Conductor mode carries)
     # rides here at agent rank. After any user prompt.md is read, so a custom

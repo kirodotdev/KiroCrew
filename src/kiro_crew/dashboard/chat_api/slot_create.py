@@ -32,9 +32,11 @@ if TYPE_CHECKING:
         _birth_spawn_backend,
         _bump_slot_tags_revision,
         _ChatSlot,
+        _check_new_slot_assignment,
         _coerce_requested_mode,
         _history_key_for,
         _loading_refusal,
+        _nest_parent_refusal,
         _normalize_slot_key,
         _persisted_tag_write,
         _previous_chat_carry,
@@ -43,6 +45,7 @@ if TYPE_CHECKING:
         _rebase_rehydrated_refresh_mark,
         _record_explicit_agent_selection,
         _rehydrate_slot_title,
+        _requested_nest_parent,
         _slot_switch_session_lock,
         _sync_dashboard_slots,
         _tag_vocabulary,
@@ -150,58 +153,6 @@ def _retract_failed_newborn(state: DashboardState, slot: _ChatSlot) -> bool:
     return True
 
 
-async def _check_new_slot_assignment(
-    cfg: KiroCrewConfig, agent: str, agent_kind: str, project: str, memory_mode: str
-) -> None:
-    """Raise where the owner's member assignment of a new slot would refuse it.
-
-    The same questions the assignment asks after the mint, with no write: the
-    member's private store must still be the member's own (the
-    ``member_store_ownership_holds`` check the pin makes), the agent must
-    resolve, and the member identity check ``_record_explicit_agent_selection``
-    makes must pass. A refusal here means the create mints, builds and files
-    nothing.
-    """
-    from kiro_crew.dashboard.chat_persistence import (
-        _member_private_selection,
-        _missing_member_database_repair,
-        member_store_ownership_holds,
-    )
-    from kiro_crew.execution_context import resolve_member_execution
-    from kiro_crew.memory_stores import UnknownMemoryStore
-
-    if agent_kind != "template":
-        selected, store = _member_private_selection(agent, cfg)
-        # A deleted memory.db the assignment's pin repairs is not a refusal here.
-        if (
-            store
-            and not await asyncio.to_thread(member_store_ownership_holds, cfg, selected, store)
-            and await asyncio.to_thread(_missing_member_database_repair, cfg, selected, store)
-            is None
-        ):
-            raise UnknownMemoryStore(
-                f"Bot {selected!r} does not own its private memory store; " "no session was created"
-            )
-
-    chosen = await asyncio.to_thread(
-        resolve_agent_bindings,
-        cfg,
-        agent,
-        project or None,
-        validate_memory_files=False,
-        selection_kind=agent_kind,
-    )
-    if chosen.selection_kind == "member":
-        await asyncio.to_thread(
-            resolve_member_execution,
-            cfg,
-            agent or chosen.resolved_alias,
-            memory_mode=memory_mode,
-            app="",
-            validate_memory_files=False,
-        )
-
-
 async def _app_hides_own_mode(request: web.Request, body: dict[str, Any], mode: Any) -> bool:
     """Whether *mode* is the creating app's own id and that app may hide its chats.
 
@@ -281,6 +232,9 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
     title_error = string_field_error("title", raw_title)
     if title_error is not None:
         return title_error
+    nest_parent, nest_refusal = _requested_nest_parent(request, body)  # display-only parent
+    if nest_refusal is not None:
+        return nest_refusal
     # An app's page opening a person's chat it declares (`permissions.chatLaunch`):
     # held to that declaration before anything else is read.
     if "app_launch" in body:
@@ -798,6 +752,11 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                 {"error": "this session is being deleted; try again", "code": "delete_in_flight"},
                 status=409,
             )
+        # No await between this and the mint, so the parent cannot close in between.
+        if nest_parent:
+            refused = _nest_parent_refusal(state, nest_parent, _requested_key, cron_creator)
+            if refused is not None:
+                return refused
         # Charge only a new allocation, with no await between the check and mint.
         if is_new_slot:
             _rate = _service.check_session_create(admission_gate.actor_budget(request))
@@ -885,6 +844,8 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             # Same attribution as the send auto-create: a cron-opened slot
             # carries its creator and never reads as a person's own tab.
             slot._created_by = cron_creator_stamp(state, cron_creator)
+        if nest_parent and is_new_slot:  # before the coalesced broadcast, so it nests at once
+            slot._nest_parent, slot._nest_minted = nest_parent, True
         if is_new_slot:
             # Shared Crew creator: the actor the auth middleware published,
             # write-once. Function-local: this module runs on the facade globals.
@@ -1165,7 +1126,12 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                         ""
                         if agent_kind == "template"
                         else await pin_private_agent_store(
-                            state, assignment_key, agent, cfg, memory_mode=slot.memory_mode
+                            state,
+                            assignment_key,
+                            agent,
+                            cfg,
+                            memory_mode=slot.memory_mode,
+                            created_at=slot.created_at_for_new_record,
                         )
                     )
                     chosen = await asyncio.to_thread(
@@ -1188,6 +1154,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                         config=cfg,
                         memory_mode=slot.memory_mode,
                         app=slot._app or "",
+                        created_at=slot.created_at_for_new_record,
                     )
                 except Exception as exc:
                     from kiro_crew.dashboard.handlers.memory import _store_unavailable_response

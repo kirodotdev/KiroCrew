@@ -480,6 +480,10 @@ def _apply_session_hold(
             params.get("mcpServers", []), hold.pending, agent or "", work_dir
         )
         return {**params, "mcpServers": servers}
+    # Whether the caller's own envelope named the stdin delivery for its settings.
+    from kiro_crew.acp.harness.claude import CLAUDE_SETTINGS_STDIN_DELIVERY
+
+    over_stdin = options.get("settingsDelivery") == CLAUDE_SETTINGS_STDIN_DELIVERY
     meta = dict(params.get("_meta") or {})
     claude = dict(meta.get("claudeCode") or {})
     options = dict(claude.get("options") or {})
@@ -493,9 +497,10 @@ def _apply_session_hold(
     if not (hold.pending or hold.unreadable):
         return params
     if "settings" in options:
-        # A probe or a parking load builds no session envelope of its own, so the
-        # settings this hold sends name their delivery here.
+        # An envelope that named stdin keeps it. Any other request's settings go in the
+        # flag, measured again with what this hold adds, as on every release before: a
+        # probe, a parking load or a fork names no delivery of its own.
         from kiro_crew.acp.harness.claude import name_settings_delivery
 
-        name_settings_delivery(options)
+        name_settings_delivery(options, over_stdin=over_stdin)
     return {**params, "_meta": {**meta, "claudeCode": {**claude, "options": options}}}

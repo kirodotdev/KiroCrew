@@ -309,6 +309,7 @@ class TestResolutionMatchesLegacy:
         monkeypatch.setattr(gate_mod, "_capability_denied", lambda *_a, **_k: False)
         scopes = {"tool_args": True, "compaction": True, "memory_text": True}
         scopes["nudge_evidence"] = True
+        scopes["desktop_text"] = True
         keystone(
             {"enabled": True, "endpoint": DECISION_PROVIDER_ENDPOINT_DEFAULT, **scopes}
             if consented

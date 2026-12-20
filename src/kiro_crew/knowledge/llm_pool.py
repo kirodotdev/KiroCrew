@@ -14,7 +14,7 @@ import os
 import shutil
 import time
 from abc import ABC, abstractmethod
-from typing import Any, Callable, Optional
+from typing import Any, Callable, NoReturn, Optional
 
 from kiro_crew import platform_compat
 from kiro_crew.agent_sdk.backends import (
@@ -26,7 +26,6 @@ from kiro_crew.agent_sdk.backends import (
     effort_config_option_value,
     resolve_selected_backend,
     routing_for,
-    selectable_backends,
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.agent_sdk.provider_identity import is_claude_code
@@ -207,28 +206,23 @@ def _get_harness_sandbox(config: Optional[dict] = None) -> object:
 
 
 class KnowledgeHarnessUnavailable(RuntimeError):
-    """An LTS knowledge pool would fall back to the Kiro CLI harness.
+    """The knowledge pool has no harness it can run here.
 
-    LTS only (RFC D6): KAS is the floor and the Kiro CLI harness is being
-    retired, so an LTS build never falls back to it. The pool runs on KAS through
-    the gateway's background runtime (:class:`SessionWorker`) or, on a ``"kas"``
-    pick, its own KAS process, and on Kiro CLI only when the user picked Kiro CLI
-    (``agent.acp_backend`` ``"kiro"``) and the remote ``agent_backend`` policy
-    allows it. Otherwise (a backend no path can run, or no session manager to
-    reach KAS through) it refuses before any process.
+    The pool runs on a harness that honours its zero-tool spec and that it can
+    reach: a client it spawns itself, the gateway's background runtime
+    (:class:`SessionWorker`), or, in the gateway, a KAS process of its own. There is
+    no Kiro CLI harness to fall back to any more, in any build. Otherwise (a backend
+    no path can run, or KAS with no session manager to reach it through) it refuses
+    before any process.
     """
 
     code = "knowledge_harness_unavailable"
 
     def __init__(self, reason: str) -> None:
         super().__init__(
-            f"{self.code}: knowledge extraction cannot run here ({reason}). Kiro Crew "
-            "does not fall back to the Kiro CLI harness in an LTS build. Run "
-            "`kiro-cli update` to get a kiro-cli that supports `--agent-engine v3`, "
-            "and to run knowledge extraction on the Kiro CLI harness, pick it "
-            '(agent.acp_backend "kiro") and ask your administrator to allow `kiro` '
-            "in the agent_backend policy, then restart Kiro Crew. Nothing runs on "
-            "another harness in its place."
+            f"{self.code}: knowledge extraction cannot run here ({reason}). Run it "
+            "from the gateway, or pick a harness for it (knowledge.extraction_backend) "
+            "that can run here. Nothing runs on another harness in its place."
         )
 
 
@@ -433,33 +427,24 @@ def _unconfirmed_spec_detail(client: Any) -> str:
     return "; ".join(parts)
 
 
-def _kiro_fallback(reason: str) -> str:
-    """``ACP_BACKEND_KIRO`` as the pool's FALLBACK harness: ``oss`` only.
+def _kiro_fallback(reason: str) -> NoReturn:
+    """Where the pool once fell back to Kiro CLI: now always a named refusal.
 
-    Every automatic move to Kiro CLI in this module goes through here. In an ``oss``
-    build it returns Kiro CLI, as before. In an LTS build it always raises
-    :class:`KnowledgeHarnessUnavailable`: there is no automatic fallback to Kiro CLI
-    there (RFC D6), and an explicit Kiro CLI pick never reaches this function.
+    Every automatic move to Kiro CLI in this module goes through here. The Kiro CLI
+    harness is removed (the docs/decisions entry that drops kiro-cli), so there is no
+    harness to fall back to in any build: it raises
+    :class:`KnowledgeHarnessUnavailable` with *reason*, as an LTS build always did.
     """
-    from kiro_crew import edition
-
-    if edition.is_lts():
-        raise KnowledgeHarnessUnavailable(reason)
-    return ACP_BACKEND_KIRO
+    raise KnowledgeHarnessUnavailable(reason)
 
 
-def _kiro_pick_allowed() -> str:
-    """``ACP_BACKEND_KIRO`` for a worker that STARTS on Kiro CLI again (a restart).
+def _kiro_pick_allowed() -> NoReturn:
+    """A worker that would start on Kiro CLI again (a restart): always refused.
 
-    Kiro CLI reaches a worker only as an explicit pick (``_get_acp_backend``), so a
-    restart repeats that pick. In an LTS build the pick must still be one the
-    governed selection allows (``selectable_backends()``); otherwise it refuses.
+    No selection reaches Kiro CLI any more (a stored ``"kiro"`` reads as KAS), so a
+    worker that holds that id is left over from before, and nothing starts it.
     """
-    from kiro_crew import edition
-
-    if edition.is_lts() and ACP_BACKEND_KIRO not in selectable_backends():
-        raise KnowledgeHarnessUnavailable("the agent_backend policy does not allow `kiro`")
-    return ACP_BACKEND_KIRO
+    raise KnowledgeHarnessUnavailable("the Kiro CLI harness was removed; it runs on KAS")
 
 
 def _get_acp_backend(
@@ -489,14 +474,15 @@ def _get_acp_backend(
     In the gateway a ``"kas"`` pick also runs on a KAS process the pool owns.
 
     The pool reads raw ``config.json``, which never passed the loader's
-    normalizer, so the stored vocabulary is translated first (``"kiro"`` is Kiro
-    CLI, absent or ``""`` is the default) and an unselectable or malformed value
-    degrades to Kiro here --
-    and so does a resolved value that fails either capability check above.
+    normalizer, so the stored vocabulary is translated first (``"kiro"`` reads as
+    KAS, absent or ``""`` is the default) and an unselectable or malformed value
+    degrades through the gate. A resolved value that fails either capability
+    check above is refused (:func:`_kiro_fallback`): there is no Kiro CLI harness
+    to fall back to.
 
-    The capability fallback warns only when the user declared a backend. With
-    none declared the default (KAS) is not something they chose, so the pool
-    falls back to Kiro silently instead of warning every process about it.
+    The refusal is logged at WARNING only when the user declared a backend. With
+    none declared the default (KAS) is not something they chose, so it is a debug
+    line instead of a warning in every process.
     """
     data = _read_config() if config is None else config
     pick = _extraction_pick.stored_pick(data, pick_key)
@@ -505,11 +491,7 @@ def _get_acp_backend(
     else:
         selection = _extraction_pick.selection(pick, data, sessions)
     resolved = resolve_selected_backend(selection)
-    # A Kiro CLI pick resolves to KAS while kiro-cli offers v3, and landing back on
-    # Kiro here is landing on what the user picked, so it is not worth a warning.
     declared = selection is not None
-    if selection == ACP_BACKEND_KIRO:
-        declared = False
     if not capabilities_for(resolved).honors_zero_tool_ban:
         _log_capability_fallback(
             resolved,
@@ -555,24 +537,22 @@ def _label(backend: str) -> str:
 
 
 def _log_capability_fallback(resolved: str, declared: bool, reason: str) -> None:
-    """Log the Kiro fallback: a once-per-backend WARNING for a declared backend,
+    """Log a refused pool backend: a once-per-backend WARNING for a declared backend,
     a debug line for the undeclared default."""
     if not declared:
         logger.debug(
-            "Knowledge pool: default acp_backend=%s %s; using %s",
+            "Knowledge pool: default acp_backend=%s %s; the pool does not run here",
             resolved,
             reason,
-            ACP_BACKEND_KIRO,
         )
         return
     if resolved in _WARNED_UNSAFE_BACKENDS:
         return
     _WARNED_UNSAFE_BACKENDS.add(resolved)
     logger.warning(
-        "Knowledge pool: configured acp_backend=%s %s; falling back to %s",
+        "Knowledge pool: configured acp_backend=%s %s; the pool does not run here",
         resolved,
         reason,
-        ACP_BACKEND_KIRO,
     )
 
 
@@ -884,27 +864,20 @@ class AcpWorker(Worker):
         # routed through Routing.AGENT_SPEC relies on the session's consumed
         # projection (spec_zero_tools: the mirror's, or pi's mirror-less parse). If the spec was missing, malformed, or
         # shadowed by a project-level spec, that signal is false and every native
-        # tool request would auto-approve, so this worker restarts on Kiro before
-        # any prompt is sent.
+        # tool request would auto-approve, so this worker is shut down and refuses
+        # before any prompt is sent: there is no harness to restart it on.
         if not (routing_for(acp_backend) is Routing.AGENT_SPEC or self._client.spec_zero_tools):
             logger.warning(
                 "AcpWorker: backend=%s session did not confirm the zero-tool spec "
-                '("tools": [] missing, malformed, or shadowed); restarting worker on %s',
+                '("tools": [] missing, malformed, or shadowed); refusing to start the worker',
                 _label(acp_backend),
-                ACP_BACKEND_KIRO,
             )
             try:
                 await self._client.shutdown()
             except Exception:
                 logger.debug("AcpWorker: unsafe-backend client shutdown failed", exc_info=True)
             self._client = None
-            acp_backend = _kiro_fallback(
-                f"{_label(acp_backend)} did not confirm the zero-tool spec"
-            )
-            self._acp_backend = acp_backend
-            self._client, authored_before_spawn = await self._spawn_client(
-                acp_backend, sandbox_mode
-            )
+            _kiro_fallback(f"{_label(acp_backend)} did not confirm the zero-tool spec")
         # A backend routed through Routing.AGENT_SPEC (kiro) enforces "tools": []
         # natively but has no mirror, so spec_zero_tools cannot confirm it. The
         # harness resolves --agent against <cwd>/.kiro/agents before the global

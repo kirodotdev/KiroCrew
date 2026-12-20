@@ -18,7 +18,14 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew import agent, sandbox, sandbox_seatbelt, sandbox_tiers
+from kiro_crew import (
+    agent,
+    sandbox,
+    sandbox_seals,
+    sandbox_seatbelt,
+    sandbox_tiers,
+    terminal_safe,
+)
 from kiro_crew.config import config_path
 from kiro_crew.sandbox_plan import (
     BACKEND_NAMESPACE,
@@ -117,7 +124,7 @@ def test_a_hook_linked_to_dev_null_seals_nothing(hooks: Path) -> None:
 
 
 @_POSIX_ONLY
-@pytest.mark.parametrize("kind", ["fifo", "socket", "folder"])
+@pytest.mark.parametrize("kind", ["fifo", "socket"])
 def test_a_hook_linked_to_a_non_regular_file_seals_nothing(
     hooks: Path, kind: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -126,12 +133,10 @@ def test_a_hook_linked_to_a_non_regular_file_seals_nothing(
     listener = None
     if kind == "fifo":
         os.mkfifo(target)
-    elif kind == "socket":
+    else:
         monkeypatch.chdir(target.parent)  # a short relative name fits the socket path limit
         listener = socket.socket(socket.AF_UNIX)
         listener.bind(target.name)
-    else:
-        target.mkdir()
     try:
         (hooks / "gate.sh").symlink_to(target)
         plan, _, profile = _plans()
@@ -213,13 +218,11 @@ def test_a_loop_through_the_hook_link_itself_denies_its_outside_name(
     outside.parent.mkdir()
     (hooks / "gate.json").symlink_to(outside)
     outside.symlink_to(hooks / "gate.json")
-    plan, host, profile = _plans()
+    with caplog.at_level(logging.WARNING):
+        plan, host, profile = _plans()
     assert f'(deny file-write* (literal "{outside}"))' in profile
     assert str(outside) not in plan.readonly
     assert str(outside) in host.project_ancestor_guards  # Linux: pinned, not sealed
-    caplog.clear()
-    with caplog.at_level(logging.WARNING):
-        _namespace_plan()
     assert any("loops" in r.getMessage() for r in caplog.records)
 
 
@@ -243,16 +246,14 @@ def test_a_link_on_the_way_to_dev_null_is_denied_and_dev_null_stays_writable(
     middle.parent.mkdir()
     middle.symlink_to("/dev/null")
     (hooks / "gate.json").symlink_to(middle)
-    plan, host, profile = _plans()
+    with caplog.at_level(logging.WARNING):
+        plan, host, profile = _plans()
     assert f'(deny file-write* (literal "{middle}"))' in profile
     assert "/dev/null" not in plan.readonly
     assert '"/dev/null"' not in profile
     # Linux pins the link itself, so binding it never seals /dev/null.
     assert str(middle) in host.project_ancestor_guards
     assert str(middle) not in plan.readonly
-    caplog.clear()
-    with caplog.at_level(logging.WARNING):
-        _namespace_plan()
     assert any("not a file" in r.getMessage() for r in caplog.records)
 
 
@@ -570,3 +571,325 @@ def test_a_linked_file_inside_an_operator_write_exception_keeps_the_exception(
     plan = sandbox._spawn_plan(BACKEND_NAMESPACE, "standard")
     assert plan.operator_writable == (os.path.realpath(mine),)
     assert str(target) in plan.readonly
+
+
+def _dotfiles_lib(hooks: Path) -> Path:
+    """A scripts folder outside the hooks folder, as a dotfiles repo keeps it."""
+    lib = hooks.parents[1] / "dotfiles" / "lib"
+    (lib / "sub").mkdir(parents=True)
+    (lib / "gate.sh").write_text("exit 0\n", encoding="utf-8")
+    (lib / "sub" / "deeper.py").write_text("pass\n", encoding="utf-8")
+    return lib
+
+
+def _sealed_under(host: object, root: Path) -> list[str]:
+    """The names the plan seals for links (``PlanHost.project_mcp_targets``) in *root*."""
+    return [
+        t for t in host.project_mcp_targets if t == str(root) or t.startswith(f"{root}{os.sep}")
+    ]
+
+
+@_POSIX_ONLY
+def test_a_folder_link_seals_every_file_a_hook_command_runs_through_it(hooks: Path) -> None:
+    """``hooks/lib -> ~/dotfiles/lib``: a hook command runs ``~/.kiro/hooks/lib/gate.sh``."""
+    lib = _dotfiles_lib(hooks)
+    (hooks / "lib").symlink_to(lib)
+    plan, host, profile = _plans()
+    # The whole folder is sealed, so the agent can neither change a script nor add one.
+    assert str(lib) in plan.readonly  # Linux seal
+    assert f'(deny file-write* (subpath "{lib}"))' in profile  # Seatbelt seal
+    # It cannot be moved aside to free the sealed name for a planted folder.
+    assert str(lib.parent) in host.project_ancestor_guards
+
+
+@_POSIX_ONLY
+def test_a_folder_link_under_a_subfolder_of_the_hooks_folder_is_followed(hooks: Path) -> None:
+    lib = _dotfiles_lib(hooks)
+    (hooks / "team").mkdir()
+    (hooks / "team" / "lib").symlink_to(lib)
+    (hooks / "team" / "gate.sh").symlink_to(lib / "gate.sh")
+    plan, host, profile = _plans()
+    # The folder is sealed whole, which seals the file the other link reaches in it.
+    assert _sealed_under(host, hooks.parents[1]) == [str(lib)]
+    assert str(lib) in plan.readonly
+    assert f'(deny file-write* (subpath "{lib}"))' in profile
+
+
+@_POSIX_ONLY
+def test_a_link_inside_a_linked_folder_is_followed_and_pinned(hooks: Path) -> None:
+    home = hooks.parents[1]
+    lib = _dotfiles_lib(hooks)
+    shared = home / "shared"
+    shared.mkdir()
+    (shared / "common.sh").write_text("exit 0\n", encoding="utf-8")
+    (lib / "common").symlink_to(shared)
+    (hooks / "lib").symlink_to(lib)
+    plan, host, profile = _plans()
+    assert set(_sealed_under(host, home)) == {str(lib), str(shared)}
+    # ``lib/common`` is a name in the sealed ``lib``, so the agent cannot re-point it.
+    for folder in (lib, shared):
+        assert str(folder) in plan.readonly
+        assert f'(deny file-write* (subpath "{folder}"))' in profile
+
+
+@_POSIX_ONLY
+def test_a_file_link_inside_a_linked_folder_seals_the_file_it_reaches(hooks: Path) -> None:
+    home = hooks.parents[1]
+    lib = _dotfiles_lib(hooks)
+    target = home / "elsewhere" / "common.sh"
+    target.parent.mkdir()
+    target.write_text("exit 0\n", encoding="utf-8")
+    (lib / "common.sh").symlink_to(target)
+    (hooks / "lib").symlink_to(lib)
+    plan, host, profile = _plans()
+    assert set(_sealed_under(host, home)) == {str(lib), str(target)}
+    assert str(target) in plan.readonly
+    assert f'(deny file-write* (literal "{target}"))' in profile
+
+
+@_POSIX_ONLY
+def test_a_folder_link_loop_ends_and_seals_what_it_reaches(hooks: Path) -> None:
+    lib = _dotfiles_lib(hooks)
+    (lib / "again").symlink_to(lib)
+    (lib / "sub" / "up").symlink_to(lib)
+    (hooks / "lib").symlink_to(lib)
+    plan, host, profile = _plans()
+    assert _sealed_under(host, hooks.parents[1]) == [str(lib)]
+    # Both loop links are names in the sealed ``lib``, so neither can be re-pointed.
+    assert str(lib) in plan.readonly
+    assert f'(deny file-write* (subpath "{lib}"))' in profile
+
+
+@_POSIX_ONLY
+def test_a_folder_link_to_a_folder_the_hooks_folder_is_in_is_logged_not_sealed(
+    hooks: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Sealing every file under the home would break the person's own sandboxed work."""
+    home = hooks.parents[1]
+    (home / "notes.txt").write_text("x", encoding="utf-8")
+    (hooks / "home").symlink_to(home)
+    with caplog.at_level(logging.WARNING):
+        plan, host, profile = _plans()
+    assert _sealed_under(host, home) == []
+    assert str(home) not in plan.readonly
+    assert f'(deny file-write* (subpath "{home}"))' not in profile
+    assert any(
+        "holds a hooks folder" in r.getMessage() and "nothing in it" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+@_POSIX_ONLY
+def test_a_dangling_folder_link_is_logged_and_its_missing_target_denied(
+    hooks: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    missing = hooks.parents[1] / "dotfiles" / "gone"
+    missing.parent.mkdir()
+    (hooks / "lib").symlink_to(missing)
+    with caplog.at_level(logging.WARNING):
+        _, _, profile = _plans()
+    assert f'(deny file-write* (literal "{missing}"))' in profile
+    assert any(
+        "does not exist" in r.getMessage() and str(missing) in r.getMessage()
+        for r in caplog.records
+    )
+    assert not missing.exists()
+
+
+@_POSIX_ONLY
+def test_a_plain_script_in_a_subfolder_of_the_hooks_folder_adds_nothing(hooks: Path) -> None:
+    """The folder's own seal covers it: nothing is listed, so nothing more is sealed."""
+    (hooks / "gate.json").write_text("{}", encoding="utf-8")
+    _, before, _ = _plans()
+    (hooks / "lib").mkdir()
+    (hooks / "lib" / "gate.sh").write_text("exit 0\n", encoding="utf-8")
+    _, host, _ = _plans()
+    assert _sealed_under(host, hooks.parents[1]) == []
+    assert host.project_ancestor_guards == before.project_ancestor_guards
+
+
+@_POSIX_ONLY
+def test_a_folder_link_to_a_shared_system_folder_is_logged_not_sealed(
+    hooks: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder the agent cannot rename, such as ``/tmp``, is every process's to write."""
+    shared = hooks.parents[2] / "shared-tmp"
+    shared.mkdir()
+    (hooks / "tmp").symlink_to(shared)
+    can_rename = sandbox._caller_can_rename
+    # As if root owned the folder ``shared-tmp`` sits in.
+    monkeypatch.setattr(
+        sandbox,
+        "_caller_can_rename",
+        lambda path, uid: path != str(shared) and can_rename(path, uid),
+    )
+    with caplog.at_level(logging.WARNING):
+        plan, host, profile = _plans()
+    assert _sealed_under(host, hooks.parents[2]) == []
+    assert str(shared) not in plan.readonly
+    assert f'(deny file-write* (subpath "{shared}"))' not in profile
+    assert any("shared system folder" in r.getMessage() for r in caplog.records)
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize("reached", ["crew data home", "other hooks folder"])
+def test_a_folder_link_to_a_folder_holding_crew_state_is_logged_not_sealed(
+    hooks: Path, reached: str, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sealing the crew data home, or a KIRO_HOME holding hooks, would break the session."""
+    kiro_home = hooks.parents[1] / "kiro-home"
+    (kiro_home / "hooks").mkdir(parents=True)
+    # kiro-cli reads the hooks folder beside its agents tree, as under ``KIRO_HOME``.
+    monkeypatch.setattr(sandbox, "kiro_agents_dir", lambda: kiro_home / "agents")
+    crew = hooks.parent / "crew"
+    target = crew if reached == "crew data home" else kiro_home
+    (hooks / "c").symlink_to(target)
+    with caplog.at_level(logging.WARNING):
+        _, host, profile = _plans()
+    assert _sealed_under(host, target) == []
+    assert f'(deny file-write* (subpath "{target}"))' not in profile
+    assert any("crew data home" in r.getMessage() for r in caplog.records)
+
+
+@_POSIX_ONLY
+def test_an_unchanged_dangling_hook_link_warns_once_across_plan_builds(
+    hooks: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Every chat, cron and subagent spawn builds a plan; the person reads one warning."""
+    missing = hooks.parents[2] / "gone" / "gate.json"
+    missing.parent.mkdir()
+    (hooks / "gate.json").symlink_to(missing)
+    with caplog.at_level(logging.DEBUG, logger="kiro_crew.sandbox"):
+        for _ in range(3):
+            _namespace_plan()
+    said = [r for r in caplog.records if "does not exist" in r.getMessage()]
+    assert [r.levelno for r in said] == [logging.WARNING, logging.DEBUG, logging.DEBUG]
+
+
+@_POSIX_ONLY
+def test_a_second_dangling_hook_link_still_warns(
+    hooks: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    gone = hooks.parents[2] / "gone"
+    gone.mkdir()
+    (hooks / "a.json").symlink_to(gone / "a.json")
+    _namespace_plan()
+    (hooks / "b.json").symlink_to(gone / "b.json")
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        _namespace_plan()
+    warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any(str(gone / "b.json") in m for m in warned)
+    assert not any(str(gone / "a.json") in m for m in warned)
+
+
+@_POSIX_ONLY
+@pytest.mark.parametrize(
+    ("cause", "says"),
+    [("missing", "does not exist"), ("loop", "loops"), ("device", "not a file")],
+)
+def test_a_hook_link_warning_names_its_own_cause(
+    hooks: Path, cause: str, says: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    home = hooks.parents[1]
+    end = {"missing": home / "gone.json", "device": Path("/dev/null")}
+    if cause == "loop":
+        _hook_loop(hooks)
+    else:
+        middle = home / "dotfiles" / "gate.json"
+        middle.parent.mkdir()
+        middle.symlink_to(end[cause])
+        (hooks / "gate.json").symlink_to(middle)
+    with caplog.at_level(logging.WARNING):
+        _namespace_plan()
+    warned = [r.getMessage() for r in caplog.records if " links to " in r.getMessage()]
+    assert warned
+    assert all(says in m for m in warned)
+    others = {"does not exist", "loops", "not a file"} - {says}
+    assert not any(other in m for m in warned for other in others)
+
+
+@_POSIX_ONLY
+def test_a_skipped_hook_link_target_is_not_logged_as_a_project_mcp_file(
+    hooks: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    (hooks / "gate.json").symlink_to("/dev/null")
+    with caplog.at_level(logging.INFO):
+        _namespace_plan()
+    skipped = [r.getMessage() for r in caplog.records if "skipping" in r.getMessage()]
+    assert skipped
+    assert not any("project MCP" in m for m in skipped)
+
+
+@_POSIX_ONLY
+def test_a_hook_link_through_a_file_on_the_way_says_so(
+    hooks: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``current/../gate.json`` after ``current`` became a file: the target exists."""
+    dotfiles = hooks.parents[1] / "dotfiles"
+    dotfiles.mkdir()
+    (dotfiles / "current").write_text("not a folder", encoding="utf-8")
+    (dotfiles / "gate.json").write_text("{}", encoding="utf-8")
+    (hooks / "gate.json").symlink_to(f"{dotfiles}/current/../gate.json")
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+        _namespace_plan()
+    warned = [r.getMessage() for r in caplog.records if " links to " in r.getMessage()]
+    assert warned
+    assert all("not a folder" in m for m in warned)
+    assert not any("does not exist" in m for m in warned)
+
+
+@_POSIX_ONLY
+def test_a_hook_link_warning_the_log_level_hid_is_shown_once_it_allows(
+    hooks: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    missing = hooks.parents[2] / "gone" / "gate.json"
+    missing.parent.mkdir()
+    (hooks / "gate.json").symlink_to(missing)
+    with caplog.at_level(logging.ERROR, logger="kiro_crew.sandbox"):
+        _namespace_plan()
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+        _namespace_plan()
+    assert any(
+        r.levelno == logging.WARNING and "does not exist" in r.getMessage() for r in caplog.records
+    )
+
+
+@_POSIX_ONLY
+def test_two_links_the_display_cuts_to_one_text_warn_apart(
+    hooks: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The log cuts a long path; two targets that share the shown prefix still warn apart."""
+    # Cut at 40 characters so short test paths share the shown prefix, as two paths past
+    # the real 2,000-character cut do (such a path cannot exist on macOS).
+    monkeypatch.setattr(terminal_safe, "_TERMINAL_TEXT_MAX", 40)
+    deep = hooks.parents[2] / "dotfiles" / ("d" * 60)
+    deep.mkdir(parents=True)
+    for name in ("a.json", "b.json"):
+        target = deep / name
+        target.write_text("{}", encoding="utf-8")
+        os.link(target, hooks.parents[2] / f"second-{name}")
+        (hooks / name).symlink_to(target)
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+        _namespace_plan()
+    hard = [
+        r
+        for r in caplog.records
+        if r.name == "kiro_crew.sandbox" and "another hard link" in r.getMessage()
+    ]
+    assert len(hard) == 2
+    assert hard[0].getMessage() == hard[1].getMessage()  # the display alone cannot tell
+
+
+def test_the_link_warning_record_keeps_only_the_most_recent(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A link repointed on every update cannot grow the record without bound."""
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+        for n in range(sandbox_seals._LINK_WARNED_MAX + 1):
+            sandbox._warn_link_once("%s links to a gone revision", f"/home/me/rev{n}")
+        assert len(sandbox_seals._LINK_WARNED) == sandbox_seals._LINK_WARNED_MAX
+        caplog.clear()
+        sandbox._warn_link_once("%s links to a gone revision", "/home/me/rev0")
+    assert [r.levelno for r in caplog.records if r.name == "kiro_crew.sandbox"] == [logging.WARNING]

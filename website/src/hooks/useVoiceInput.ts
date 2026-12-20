@@ -126,8 +126,9 @@ export interface KeptRecording {
 interface Opts {
   streaming?: boolean
   onPartial?: (text: string, sessionId: string | null, parts: TranscriptParts) => void
-  /** Fired when streaming semantic endpointing judges the utterance complete. */
-  onEndpoint?: () => void
+  /** Fired when streaming endpointing judges the utterance complete, with
+   *  whether the next utterance had already begun. */
+  onEndpoint?: (nextBegan: boolean) => void
   /** Streaming capture stopped; final corrections may still arrive while typing. */
   onCaptureStop?: () => void
   /** Id of the session/slot that currently owns the mic. Snapshotted the
@@ -241,6 +242,8 @@ export function useVoiceInput(
    */
   const startingRef = useRef(false)
   const startGenRef = useRef(0)
+  // The current stream was started `duplex`; read by `follows`.
+  const duplexRef = useRef(false)
   // Set by cancel() to tell the pending MediaRecorder.onstop to DROP its audio
   // instead of transcribing it — how Esc discards a batch dictation. A ref (not
   // state) because onstop reads it synchronously at fire time, after cancel()
@@ -280,6 +283,7 @@ export function useVoiceInput(
   // Live active-session id, mirrored every render so start() can snapshot the
   // slot that owns a recording at the exact moment capture begins.
   const sessionIdRef = useRef<string | null>(opts.sessionId ?? null)
+  const sessionBefore = sessionIdRef.current
   sessionIdRef.current = opts.sessionId ?? null
   // The session captured when the CURRENT streaming run started, so its
   // partials + final are attributed to the originating slot. (The batch path
@@ -337,7 +341,7 @@ export function useVoiceInput(
   )
   const optsEndpoint = opts.onEndpoint
   const streamOnEndpoint = useCallback(
-    () => { optsEndpoint?.() },
+    (nextBegan: boolean) => { optsEndpoint?.(nextBegan) },
     [optsEndpoint],
   )
   const streamOnDevice = useCallback(
@@ -347,7 +351,7 @@ export function useVoiceInput(
   // Destructure individual members so downstream useCallback deps track
   // stable references (start/stop/recording) instead of the hook's
   // always-new return object literal, preventing memoization churn.
-  const { recording: streamRecording, draining: streamDraining, muted: streamMuted, setMuted: streamSetMuted, start: streamStart, stop: streamStop, switchDevice: streamSwitchDevice, cancel: streamCancel } = useStreamingStt({
+  const { recording: streamRecording, draining: streamDraining, muted: streamMuted, setMuted: streamSetMuted, start: streamStart, stop: streamStop, switchDevice: streamSwitchDevice, cancel: streamCancel, cut: streamCut } = useStreamingStt({
     onPartial: streamOnPartial,
     onFinal: streamOnFinal,
     onCaptureStop: opts.onCaptureStop,
@@ -409,6 +413,21 @@ export function useVoiceInput(
    * and there is nothing to clear.
    */
   const startupTransportRef = useRef<TranscriptOrigin | null>(null)
+  /**
+   * Whether this hook's stream follows its host from one session to the next: a
+   * duplex one (the desktop agent's hands-free session), starting, recording or
+   * draining. Its host keeps one field whichever chat it asks, so the chat its
+   * first ask makes takes the stream over instead of ending it: the words heard
+   * from then on are that chat's, and so is the capture. Any other capture
+   * belongs to the session it started in.
+   */
+  const follows = duplexRef.current
+    && (ownTransport === 'stream' || (startingRef.current && startupTransportRef.current === 'stream'))
+  if (follows && sessionBefore !== sessionIdRef.current) {
+    streamSessionRef.current = sessionIdRef.current
+    // A startup takes its owner when it opens, from `streamSessionRef`.
+    if (ownTransport === 'stream') setSessionOwner(sessionIdRef.current)
+  }
 
   const stopStream = useCallback(() => {
     if (warmTimerRef.current) { clearTimeout(warmTimerRef.current); warmTimerRef.current = null }
@@ -597,8 +616,17 @@ export function useVoiceInput(
    * Start a capture. `holdReports` keeps its failure (the error and the stopped
    * sound) back until `releaseReports()`, and `cancel()` drops it: for a key
    * press opened before anyone knows whether it is dictation or a shortcut.
+   * `duplex` leaves a reply being read aloud playing: the desktop agent's
+   * hands-free session listens while it speaks, and its echo canceller and
+   * self-echo guard keep the reply out of what it hears. A duplex stream also
+   * asks the server to end each utterance on silence, with no model. `wanted`
+   * is asked after each wait of the start, before anything more is built (a
+   * stream's waits are the microphone, its audio module and the context's
+   * resume, `useStreamingStt.start`; a batch start waits for the microphone
+   * alone): false releases what the start opened and starts nothing, on either
+   * transport.
    */
-  const start = useCallback(async (opts?: { holdReports?: boolean }) => {
+  const start = useCallback(async (opts?: { holdReports?: boolean; duplex?: boolean; wanted?: () => boolean }) => {
     setError(null)
     if (streamEnabled) {
       // Re-entrancy guard for the async startup window (mirrors the batch path
@@ -612,16 +640,18 @@ export function useVoiceInput(
       startupTransportRef.current = 'stream'
       startingRef.current = true
       // Stop spoken replies before capture can feed them back into dictation.
-      window.dispatchEvent(new CustomEvent('voice-stop'))
+      if (!opts?.duplex) window.dispatchEvent(new CustomEvent('voice-stop'))
       const gen = ++startGenRef.current
-      const streamSession = sessionIdRef.current
-      streamSessionRef.current = streamSession
+      duplexRef.current = !!opts?.duplex
+      streamSessionRef.current = sessionIdRef.current
       try {
-        const started = await streamStart()
+        const streamOpts = { ...(opts?.duplex ? { endpoint: 'vad' as const } : {}), ...(opts?.wanted ? { wanted: opts.wanted } : {}) }
+        const started = await streamStart(Object.keys(streamOpts).length ? streamOpts : undefined)
         if (started === false) return
         // Aborted by a slot switch during startup — stop the stream rather than
-        // capture invisibly for a slot that is no longer on screen.
-        if (streamSession !== sessionIdRef.current) { streamStop(); return }
+        // capture invisibly for a slot that is no longer on screen. A stream that
+        // `follows` its host moved to the new slot with it.
+        if (streamSessionRef.current !== sessionIdRef.current) { streamStop(); return }
         // Cancelled mid-startup: `cancel()` already released the latch and
         // `useStreamingStt.start()` bailed without building a socket, so there is
         // no session to own. Claiming ownership here would advertise a stream
@@ -631,7 +661,7 @@ export function useVoiceInput(
         // now, not on the press: a start that fails or is cancelled leaves the
         // user with no new audio, so the kept one must still be reachable.
         discardFailedCapture()
-        setSessionOwner(streamSession)
+        setSessionOwner(streamSessionRef.current)
       } finally {
         // Only if still ours: a cancel (or a later start) has already moved the
         // generation on, and clearing here would unlatch THAT startup.
@@ -643,7 +673,7 @@ export function useVoiceInput(
     heldRef.current = opts?.holdReports ? { error: null, stopped: false } : null
     startupTransportRef.current = 'batch'
     startingRef.current = true
-    window.dispatchEvent(new CustomEvent('voice-stop'))
+    if (!opts?.duplex) window.dispatchEvent(new CustomEvent('voice-stop'))
     const gen = ++startGenRef.current
     // Attribute this recording's transcript to the slot that owns the mic RIGHT
     // NOW. Captured as a local (not the ref) so a second recording started in
@@ -662,8 +692,9 @@ export function useVoiceInput(
       // of starting a recording the now-active slot can neither see nor stop —
       // it would capture invisibly until the user returned to the originating
       // slot. (sessionAtStart is this recording's slot; sessionIdRef.current is
-      // the live active slot.)
-      if (sessionAtStart !== sessionIdRef.current) {
+      // the live active slot.) A start its asker no longer wants is released the
+      // same way.
+      if (sessionAtStart !== sessionIdRef.current || opts?.wanted?.() === false) {
         stream.getTracks().forEach(t => t.stop())
         levelStopRef.current?.()
         levelStopRef.current = null
@@ -745,6 +776,18 @@ export function useVoiceInput(
     }
     if (gen === startGenRef.current) startingRef.current = false
   }, [streamEnabled, streamStart, streamStop, acquireWarm])
+
+  /**
+   * End the current utterance of a live stream and start the next on the same
+   * socket. False when no stream of this hook's is recording, so the caller
+   * knows nothing was cut.
+   */
+  const cut = useCallback((): boolean => {
+    if (ownTransportRef.current !== 'stream' || !streamRecording) return false
+    streamCut()
+    setPartial('')
+    return true
+  }, [streamCut, streamRecording])
 
   /** Report what a `holdReports` capture held back, and stop holding: it was dictation. */
   const releaseReports = useCallback(() => {
@@ -976,5 +1019,5 @@ export function useVoiceInput(
   const shownError = error ?? kept?.message ?? null
   const shownKept = error ? null : keptRecording
 
-  return { recording: isRecording, muted, setMuted, transcribing: transcribing || !!streamDraining, transport: ownTransport, drainCancellable, sessionOwner, streamEnabled, toggle, start, stop, cancel, releaseReports, prewarm, error: shownError, keptRecording: shownKept, level, deviceLabel, deviceId, clearError, partial, download, sampleRef, switchDevice, deviceSwitchIsLive }
+  return { recording: isRecording, muted, setMuted, transcribing: transcribing || !!streamDraining, transport: ownTransport, drainCancellable, sessionOwner, follows, streamEnabled, toggle, start, stop, cancel, cut, releaseReports, prewarm, error: shownError, keptRecording: shownKept, level, deviceLabel, deviceId, clearError, partial, download, sampleRef, switchDevice, deviceSwitchIsLive }
 }

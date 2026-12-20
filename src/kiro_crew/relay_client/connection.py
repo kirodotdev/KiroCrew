@@ -16,10 +16,8 @@ import asyncio
 import logging
 import math
 import time
-import urllib.request
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Optional, Set, Tuple, Union
-from urllib.parse import urlsplit
 
 import aiohttp
 
@@ -54,9 +52,9 @@ from kiro_crew.relay_client.protocol import (
     build_hello,
     encode,
     frame_stream_id,
-    is_loopback_host,
     parse_inbound,
 )
+from kiro_crew.relay_client.proxy_env import env_proxy_for
 from kiro_crew.relay_client.services import note_host_credential, service_feature
 from kiro_crew.relay_client.streams import (
     BufferBudget,
@@ -72,34 +70,6 @@ logger = logging.getLogger(__name__)
 
 #: How long one dial may take, the TLS and WebSocket handshakes included.
 DIAL_TIMEOUT_SECONDS = 30.0
-
-_PROXY_SCHEME = {"wss": "https", "ws": "http", "https": "https", "http": "http"}
-
-
-def env_proxy_for(url: str) -> Optional[str]:
-    """The proxy the environment names for *url*, or ``None`` to dial directly.
-
-    Reads only the proxy environment variables: ``HTTPS_PROXY`` for the relay's
-    ``wss://`` and the lease service's ``https://``, ``HTTP_PROXY`` for a
-    ``ws://`` one, ``ALL_PROXY`` when that one is unset, and ``NO_PROXY``. Never netrc, so no stored password can reach the
-    relay, and never the operating system's proxy settings: on macOS reading
-    those can block on a DNS lookup, and this runs on the event loop. So a proxy
-    set only in macOS System Settings is not used. A loopback relay, which only
-    a local test runs, is never proxied.
-    """
-    try:
-        parts = urlsplit(url)
-        host = parts.hostname
-    except ValueError:
-        return None
-    if not host or is_loopback_host(host):
-        return None
-    # The stdlib's environment-only NO_PROXY check, which typeshed doesn't list.
-    if urllib.request.proxy_bypass_environment(host):  # type: ignore[attr-defined]
-        return None
-    proxies = urllib.request.getproxies_environment()
-    proxy = proxies.get(_PROXY_SCHEME.get(parts.scheme, "")) or proxies.get("all")
-    return proxy or None
 
 
 @dataclass(frozen=True)

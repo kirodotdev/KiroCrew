@@ -43,6 +43,10 @@ from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 class ClaudeSharedSession(ClaudeAcpClient):
     """The state of one claude session on a shared claude-agent-acp process."""
 
+    #: The shared runtime does not start a session again when Claude Code refuses its
+    #: settings over stdin, so its envelopes name the ``--settings`` flag.
+    _claude_restarts_on_stdin_refusal = False
+
     # The three overrides below carry ``type: ignore[override]``: the base members are
     # owner functions whose ``self`` is annotated with the base class, which mypy reads
     # as a narrower receiver than a method's. The signatures are the same.

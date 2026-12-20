@@ -67,7 +67,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "_read_image_asset_bytes": ("function", "28ad0b76c969", "artifacts_disk"),
     "_read_meta_file": ("function", "201a7da6e6c3", "artifacts_disk"),
     "_read_text": ("function", "cb1683d46405", "artifacts_disk"),
-    "_refuse_write_outside_root": ("function", "63c8b896d7a8", "artifacts_disk"),
+    "_refuse_outside_root": ("function", "9b3068c46583", "artifacts_disk"),
     "_rescan_comment_anchors_locked": ("function", "62dd383602a3", "artifacts_comments"),
     "_rmtree": ("staticmethod", "826b485bf8d1", "artifacts_disk"),
     "_rotate_content_token_locked": ("function", "4ee404357605", "artifacts_disk"),

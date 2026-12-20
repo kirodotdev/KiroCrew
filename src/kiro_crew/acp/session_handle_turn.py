@@ -79,7 +79,7 @@ from kiro_crew.acp.prompt_blocks import (
     command_drops_pictures,
     summarize_prompt_structure,
 )
-from kiro_crew.acp.session_handle_agent_turns import AGENT_STARTED_REQUEST_ID
+from kiro_crew.acp.session_handle_agent_turns import AGENT_STARTED_REQUEST_ID, KasJobsFrameQueue
 from kiro_crew.acp.session_handle_lifecycle import _CANCEL_GRACE_SECS
 from kiro_crew.acp.session_handle_mcp import hold_untold_first_turn
 from kiro_crew.acp.session_handle_native_children import (
@@ -771,6 +771,9 @@ async def _run_turn(
     # The frames of a turn the agent started that no turn has read yet: this
     # turn reads them as its own (``_take_agent_turn_frames``).
     _agent_frames: list[JsonRpcMessage | None] = []
+    # On a KAS jobs queue, each frame this drain discards is reported: a job's wake
+    # whose end is among them reaches no turn (``kas_background_jobs.note_drained``).
+    _jobs_queue = isinstance(self._queue, KasJobsFrameQueue)
     _sign_in_holds = getattr(self._runtime, "mcp_sign_in_holds", None)
     # An observed turn drains nothing: the frames already queued are the
     # engine's turn this call exists to read (see observe_turn).
@@ -987,6 +990,10 @@ async def _run_turn(
             # reader: a truthy non-str here would raise on the set membership
             # below, and this arm runs OUTSIDE the _turn_done restoration
             # guard — an escape would wedge the handle permanently.
+            if _jobs_queue and stale is not None:
+                from kiro_crew.acp import kas_background_jobs
+
+                kas_background_jobs.note_drained(self._session_id, [stale])
             if _is_between_turn_state(stale):
                 # KAS re-advertises its commands after each prompt's answer, read here.
                 self._note_kas_advertised_commands(stale)

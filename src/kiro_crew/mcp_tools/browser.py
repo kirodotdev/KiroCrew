@@ -790,6 +790,8 @@ _ASK_REFUSAL_HINT = {
     "bad_summary": f"confirm needs summary: what the click does, one line (<= "
     f"{qa.SUMMARY_MAX} chars).",
     "busy": "another ask is still open in this session: wait for its outcome first.",
+    "no_asker": "this turn was started by a background job in a Bot's chat, and such a "
+    "turn asks nobody: say in your reply what you need from the user instead.",
     "no_live_view": "there is no live card to answer on (live view is off, or this tab is "
     "another chat's): tell the user in chat what you need instead.",
     "not_web_page": "the page is not an http(s) page: navigate to a public one first. If the "

@@ -21,7 +21,6 @@ import kiro_crew.config.resolution as _resolution
 from kiro_crew.config.loader import (
     MAX_SUBAGENTS_FIXED_FLOOR,
     SUBAGENT_AUTO_MAX_CEILING,
-    SUBAGENT_MAX_TURNS_CEILING,
     KiroCrewConfig,
 )
 from kiro_crew.dashboard.handlers._shared import (
@@ -226,13 +225,21 @@ def _masked_config_dict(cfg: KiroCrewConfig) -> dict:
 
     _walk(masked, JSON_SCHEMA)
 
-    # ``agent.strands_providers[].key`` holds a ``secret://`` reference, which the
-    # card reads to show the key as saved. A hand-edited plain-text key is masked:
-    # the list is not a sensitive field as a whole, because its URLs and models are not.
+    # ``agent.strands_providers[].key`` and each ``headers`` value hold a
+    # ``secret://`` reference, which the card reads to show the value as saved. A
+    # hand-edited plain-text value is masked: the list is not a sensitive field as a
+    # whole, because its URLs, models and header names are not.
     for entry in (masked.get("agent") or {}).get("strands_providers") or []:
-        key = entry.get("key") if isinstance(entry, dict) else None
+        if not isinstance(entry, dict):
+            continue
+        key = entry.get("key")
         if isinstance(key, str) and key and not key.startswith("secret://"):
             entry["key"] = _SENSITIVE_MASK
+        headers = entry.get("headers")
+        if isinstance(headers, dict):
+            for name, value in list(headers.items()):
+                if not (isinstance(value, str) and value.startswith("secret://")):
+                    headers[name] = _SENSITIVE_MASK
 
     # ``hooks`` is a free-form dict outside the schema, so the walk above cannot
     # see the legacy bearer token kept there. Masked the same way. No write path
@@ -288,8 +295,8 @@ def _masked_config_dict(cfg: KiroCrewConfig) -> dict:
 
 
 # ── Kiro Crew Config API ──
-# The security-relevant ceilings (SUBAGENT_AUTO_MAX_CEILING,
-# SUBAGENT_MAX_TURNS_CEILING) are imported from ``config.loader`` — the single
+# The security-relevant ceiling (SUBAGENT_AUTO_MAX_CEILING) is imported from
+# ``config.loader`` — the single
 # source of truth shared by this API-write gate and the loader's load-time
 # clamp, so the two cannot drift apart. subagent_auto_max is the security cap
 # that bounds max_subagents, so it needs its own hard upper bound to stop a
@@ -400,18 +407,7 @@ async def api_kirocrew_config(request: web.Request) -> web.Response:
             # "was changed" — see the no-op-save comments in messaging.py.
             before = dict(agent)
 
-            limits = {"subagent_max_turns": SUBAGENT_MAX_TURNS_CEILING}
             applied: list[str] = []
-            for key, upper in limits.items():
-                if key in agent_settings:
-                    val = agent_settings[key]
-                    if isinstance(val, bool) or not isinstance(val, int) or val < 1 or val > upper:
-                        _validation_error.append(
-                            (f"{key} must be an integer between 1 and {upper}", 400)
-                        )
-                        return None
-                    agent[key] = val
-                    applied.append(key)
 
             # Capture the hard cap from the *persisted* config BEFORE applying any
             # subagent_auto_max from this request — deny-by-default prevents a

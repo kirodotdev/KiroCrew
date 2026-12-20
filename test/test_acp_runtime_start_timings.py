@@ -1,8 +1,8 @@
 """Where a runtime start's time went.
 
 The ``acp_cold_start stage=spawn`` line breaks its span into the steps of the
-start (``steps=``), and a new session logs how long each of its MCP servers took
-to report (``acp_session_mcp_init``). The spawn test drives a real child (the
+start (``steps=``), and a new or resumed session logs how long each of its MCP
+servers took to report (``acp_session_mcp_init``). The spawn test drives a real child (the
 packaged fake ACP backend) through the real ``initialize`` handshake, with the
 spawn plan, the native skill projection and the post-handshake spec check
 replaced; the session test feeds the real reader loop.
@@ -27,7 +27,7 @@ from kiro_crew.acp import runtime_session_create, skill_projection
 from kiro_crew.acp.harness.base import SpawnPlan
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.runtime import AcpRuntime, AcpSessionHandle
-from kiro_crew.acp.types import METHOD_SESSION_NEW, JsonRpcMessage
+from kiro_crew.acp.types import METHOD_SESSION_LOAD, METHOD_SESSION_NEW, JsonRpcMessage
 from kiro_crew.testing import fake_acp_backend
 from kiro_crew.testing.wait import async_wait_until
 
@@ -197,6 +197,68 @@ async def test_a_new_session_logs_each_mcp_servers_time_to_report(caplog):
     # that reported before the gap are a gap earlier (each entry rounded to a ms).
     gap = slowest["slow"] - max(slowest["fast"], slowest["broken"])
     assert gap >= _SLOW_SERVER_SECS * 1000 - _TICK_MS - 1
+
+
+async def _resume_with_frames(caplog, frames: list[dict], declared: tuple[str, ...] = ()):
+    """``load_session`` of ``sid-mcp`` while *frames* arrive, its *declared* servers set.
+
+    The frames are fed while ``session/load`` is in flight, so they are staged and
+    folded once the session's report opens, as on a real resume. *declared* stands
+    for the spec servers the start waits for (``record_declared``), set during the
+    readiness drain.
+    """
+    rt, reader, _ = _make_runtime()
+    rt._can_load_session = True
+    task = asyncio.create_task(rt._reader_loop())
+
+    async def _fake_send(method, params, timeout=None):
+        if method != METHOD_SESSION_LOAD:
+            return {}
+        for frame in frames:
+            _feed(reader, frame)
+        await async_wait_until(
+            lambda: len(rt._pending_init_notifications) == len(frames),
+            describe=lambda: f"staged frames: {list(rt._pending_init_notifications)}",
+        )
+        return {"modes": {"currentModeId": "kirocrew"}, "models": []}
+
+    async def _drain(*_args, **_kwargs):
+        rt._mcp_reports()["sid-mcp"].declared = declared
+
+    try:
+        with patch.object(rt, "_send_and_await", _fake_send):
+            with patch.object(AcpSessionHandle, "drain_init", _drain):
+                with caplog.at_level("INFO", logger=_RUNTIME_LOGGER):
+                    await rt.load_session("/s/sid-mcp.json", "sid-mcp", cwd="/w", agent="kirocrew")
+    finally:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+    return _mcp_lines(caplog)
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_session_logs_the_same_mcp_line_as_a_new_one(caplog):
+    frames = [_mcp_frame("fast"), _mcp_frame("broken", failed=True)]
+    lines = await _resume_with_frames(caplog, frames)
+    assert len(lines) == 1, lines
+    assert re.fullmatch(
+        rf"acp_session_mcp_init ready_ms=\d+ servers={len(frames)} starting=0 slowest=\S+",
+        lines[0],
+    ), lines[0]
+    field = re.search(r"slowest=(\S+)", lines[0]).group(1)
+    assert {entry.split(":")[0] for entry in field.split(",")} == {"fast", "broken"}
+    assert "sid-mcp" not in lines[0]
+
+
+@pytest.mark.asyncio
+async def test_a_resume_none_of_whose_servers_reported_says_so(caplog):
+    declared = ("kirocrew-core", "kirocrew-cron")
+    lines = await _resume_with_frames(caplog, [], declared=declared)
+    assert len(lines) == 1, lines
+    assert f" servers=0 starting={len(declared)} slowest=" in lines[0]
 
 
 def test_the_mcp_line_counts_the_declared_servers_still_starting(caplog):

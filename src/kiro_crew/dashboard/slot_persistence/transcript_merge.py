@@ -48,11 +48,14 @@ FILE_CHANGES_OLDER_TURN = "older_turn"
 FILE_CHANGES_ARCHIVE_REASON = "file-changes"
 
 # A row carrying a non-empty ``file_changes`` list, and a non-empty before/after
-# string anywhere in it. Both match only an unescaped JSON key, never the same
+# string (an inline copy, or the id of a whole copy in the snapshot store)
+# anywhere in it. Both match only an unescaped JSON key, never the same
 # words inside a string value (whose quotes are escaped), so they are cheap byte
 # pre-filters ahead of the one ``json.loads`` that decides.
 _FILE_CHANGES_ROW = re.compile(r'"file_changes"\s*:\s*\[\s*\{')
-_FILE_CHANGE_COPY = re.compile(r'"(?:before|after)"\s*:\s*"(?!")')
+_FILE_CHANGE_COPY = re.compile(r'"(?:before|after)(?:_blob)?"\s*:\s*"(?!")')
+# The keys naming an entry's whole sides in the snapshot store.
+_FILE_CHANGE_BLOB_KEYS = ("before_blob", "after_blob")
 _FILE_CHANGES_ROW_BYTES = re.compile(_FILE_CHANGES_ROW.pattern.encode())
 _FILE_CHANGE_COPY_BYTES = re.compile(_FILE_CHANGE_COPY.pattern.encode())
 # Bytes the full read folds or splits on besides ``\n`` (``\r`` and the other
@@ -82,7 +85,8 @@ def _is_file_change_row(entry: object) -> bool:
 def _without_file_change_copies(line: str) -> str | None:
     """*line* with its file-change copies dropped, or None to keep it as it is.
 
-    Each entry that still holds a before or after copy takes the shape the turn
+    Each entry that still holds a before or after copy, inline or as a
+    snapshot-store id (``before_blob`` / ``after_blob``), takes the shape the turn
     budget already gives a path-only entry (``content_omitted``), plus
     ``omitted_reason`` naming why. Its path and every other field stay. A line
     that does not parse, or has no copy left to drop, is kept unchanged.
@@ -95,8 +99,14 @@ def _without_file_change_copies(line: str) -> str | None:
         return None
     dropped = False
     for entry in row["meta"]["file_changes"]:
-        if not isinstance(entry, dict) or not (entry.get("before") or entry.get("after")):
+        if not isinstance(entry, dict) or not any(
+            entry.get(key) for key in ("before", "after", *_FILE_CHANGE_BLOB_KEYS)
+        ):
             continue
+        # The ids go with the copies: the turn keeps neither, and the store's
+        # budget reclaims a copy no newer turn names.
+        for key in _FILE_CHANGE_BLOB_KEYS:
+            entry.pop(key, None)
         entry.update(
             before="",
             after="",

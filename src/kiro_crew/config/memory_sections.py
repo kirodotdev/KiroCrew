@@ -411,9 +411,11 @@ class MemoryConfig:
         metadata=_meta(
             "Repack Embedding Model Weights",
             "Keep a CPU-optimised second copy of the embedding model's weights, which "
-            "makes background embedding faster. Turning it off saves about 450 MB while "
-            "the model is loaded; background embedding gets slower, and new vectors differ "
-            "very slightly from ones already stored. Applies the next time the model loads.",
+            "makes background embedding faster. Where that copy is made, as on Apple "
+            "Silicon Macs, turning it off saves about 450 MB while the model is loaded; "
+            "background embedding gets slower, and new vectors differ very slightly from "
+            "ones already stored. On x86_64 Linux the shipped model gets no second copy, "
+            "so this changes nothing there. Applies the next time the model loads.",
         ),
     )
     embedding_child_process: bool = field(
@@ -898,8 +900,8 @@ class MemoryConfig:
         default="off",
         metadata=_meta(
             "Lessons Per Message",
-            "On each follow-up message, add up to three stored lessons that match it "
-            "and have not been shown in the session yet. The session-start block "
+            "On each message, a new session's first included, add up to three stored lessons "
+            "that match it and have not been shown in the session yet. The session-start block "
             "holds only what fits its budget; this adds the rest as the topic "
             "reaches them. 'off' (default) adds nothing. 'shadow' adds nothing "
             "either and records, in the local injection receipts, which lessons "
@@ -1641,7 +1643,7 @@ class SkillsConfig:
             "Extra Skill Paths",
             "Additional directories to scan for skills. Supports ~ expansion. "
             "Skills from extra_paths are read-only (trigger matching + loading). "
-            "Local ~/.kiro/crew/skills/ takes precedence for duplicate names. "
+            "Local skills (~/.kiro/crew/skills/ by default) take precedence on a duplicate name. "
             "A skill folder linked into the skills directory from an outside "
             "location is not followed through the link; to load it, add the "
             "target's parent directory here. Otherwise it is skipped and a "

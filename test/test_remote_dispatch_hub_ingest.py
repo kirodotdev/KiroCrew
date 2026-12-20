@@ -564,6 +564,32 @@ def test_a_peer_that_ignores_work_item_has_its_slot_closed_and_is_refused(record
     asyncio.run(go())
 
 
+def test_a_work_item_create_with_no_title_sends_the_items_title_in_the_create(recorded, peer):
+    """The item's scrubbed title rides the create; no rename follows it."""
+
+    async def go() -> None:
+        await _record(CONDUCTOR, {"action": "goal", "goal": "ship it", "round": 1})
+        _s, body = await _record(
+            CONDUCTOR,
+            {"action": "create", "title": f"port {PLANTED}", "acceptance": ACCEPTANCE},
+        )
+        item_id = body["item"]["item_id"]
+        state = _state(peer)
+        result = await crew_routes._create(
+            state, peer, CONDUCTOR, CREW, {"work_item": item_id}, board=CONDUCTOR
+        )
+        crew_routes._DISPATCHED.pop(state, None)
+        creates = [c for c in peer.calls if c["method"] == "POST"]
+        assert [c["path"] for c in creates] == ["api/chat/slots"]
+        sent = creates[0]["body"]
+        assert PLANTED not in sent["title"] and sent["title"].startswith("port ")
+        assert sent["title"] == sent["work_item"]["title"]
+        assert not [c for c in peer.calls if c["path"].endswith("/title")]
+        assert result["title"] == work_ledger.read_work_item(CONDUCTOR, item_id).title
+
+    asyncio.run(go())
+
+
 def test_a_bound_create_refuses_an_item_already_bound(recorded, peer):
     async def go() -> None:
         item_id = await _remote_item(peer)

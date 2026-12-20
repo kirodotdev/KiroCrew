@@ -184,6 +184,7 @@ def test_privilege_transition_only_goes_down_and_temp_stays_root_owned(action):
     assert 'test "$(stat -f -c %T /dev/shm)" = tmpfs' in code
     assert "ldconfig" in code and "--no-install-recommends lsof" in code
     assert code.count("sha256sum -c -") == code.count("curl ") == 1
+    assert "curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors" in code
     assert action[0]["env"]["JQ_VERSION"] == "1.7.1"
     assert (
         action[0]["env"]["JQ_SHA256"]

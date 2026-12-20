@@ -1,7 +1,11 @@
-"""A chat's Trust or Trust reads kept across a gateway exit the user did not choose.
+"""A chat's approval mode kept across a gateway exit the user did not choose.
 
-An owner's Trust and Trust reads on a chat (``_ChatSlot._trust`` / ``._trust_reads``)
-stay on across every exit the user did not choose: the in-place re-exec behind the
+An owner's Trust, Trust reads and Approve for me on a chat (``_ChatSlot._trust`` /
+``._trust_reads`` / ``approve_for_me.approve_for_me_keys``), whether a Trust is the
+owner's own (``_trust_owner_set``, which lets it answer override cards), and whether
+the chat's mode is its own pick rather than the All chats default
+(``_mode_own_pick``, recorded for a Normal pick too) stay on across every exit the
+user did not choose: the in-place re-exec behind the
 dashboard Restart button and an applied update, ``kirocrew restart``, a supervisor
 relaunch after a crash or kill, and a host reboot. A stop the user chose ends them
 (``kept_grants.boot_verdict``). A chat that comes back without its mode is told why,
@@ -16,6 +20,9 @@ prompt nobody is watching.
 * :func:`arm` runs at boot before the restore: it takes the previous process's record
   and only then lets this process write.
 * :func:`restore_or_report` runs after the restore. A kept chat gets its mode back
+  (Approve for me goes back into the keys and its idle session is started again, so
+  the engine switch is set when it next starts; it and a kept Normal pick come back
+  with no note)
   through the picker's own writes, audited as ``mode_change:<mode>``, its workers
   follow it the way a picker pick makes them, and the chat gets one note and one row
   saying the mode was kept. A recorded chat that came back without its mode gets the
@@ -46,7 +53,7 @@ import threading
 import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from kiro_crew import kept_grants
 from kiro_crew.config.loader import config_dir
@@ -67,6 +74,9 @@ _MAX_RECORD_BYTES = 256 * 1024
 #: The per-state writer :func:`arm` attaches; its absence is what keeps
 #: :func:`record` from writing before the previous record was taken.
 _WRITER_ATTR = "_chat_trust_record"
+#: Set by the booting gateway before it serves (:func:`expect_record`): until
+#: :func:`arm` attaches the writer, a widening pick cannot be saved and is refused.
+_EXPECTED_ATTR = "_chat_trust_expected"
 #: The sessions an explicit pick touched since boot (:func:`note_mode_pick`).
 _PICKS_ATTR = "_chat_trust_picks"
 _ALL_SESSIONS = "*"
@@ -86,6 +96,10 @@ KEPT_ROW_KIND = TRUST_KEPT_NOTICE_KIND
 
 #: The modes a chat can hold, with the name the chat's approval picker shows.
 _MODE_LABELS = {"trust": "Trust", "trust_reads": "Read"}
+#: Kept with no note or row: Approve for me, and a Normal the owner picked on the
+#: chat itself (so All chats does not move it).
+_QUIET_MODES = ("approve_for_me", "normal")
+_RECORDED_MODES = (*_MODE_LABELS, *_QUIET_MODES)
 
 #: How long a burst of mode changes settles before one record write.
 _PROMPT_WRITE_SETTLE_S = 0.05
@@ -115,6 +129,8 @@ class HeldMode:
     mode: str
     session: str = ""
     keep: bool = False
+    owner_set: bool = False
+    own_pick: bool = False
 
 
 @dataclass
@@ -133,6 +149,9 @@ class _Writer:
     # count as held, so a flush or a mode change in the boot window cannot drop a
     # grant a crash would then lose. An explicit pick or the restore's end clears it.
     pending: frozenset[HeldMode] = frozenset()
+    # A widening pick's entries, saved before the pick takes effect (:func:`propose`)
+    # and held in every write until it took effect or was refused.
+    proposed: dict[str, HeldMode] = field(default_factory=dict)
 
 
 def _held_mode(slot: Any) -> str:
@@ -141,6 +160,18 @@ def _held_mode(slot: Any) -> str:
     if getattr(slot, "_trust_reads", False) is True:
         return "trust_reads"
     return ""
+
+
+def _recorded_mode(state: Any, slot: Any) -> str:
+    """What the record keeps for *slot*: its held mode, Approve for me, or an own Normal."""
+    mode = _held_mode(slot)
+    if mode:
+        return mode
+    from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
+
+    if _session_of(slot) in approve_for_me_keys(state):
+        return "approve_for_me"
+    return "normal" if getattr(slot, "_mode_own_pick", False) is True else ""
 
 
 def _keepable(slot: Any) -> bool:
@@ -173,19 +204,33 @@ def _held_now(state: Any) -> frozenset[HeldMode]:
         # An app sets its own chat's mode again after a restart.
         if getattr(slot, "_app", ""):
             continue
-        mode = _held_mode(slot)
+        mode = _recorded_mode(state, slot)
         if mode:
-            held.add(HeldMode(key, mode, _session_of(slot), _keepable(slot)))
+            held.add(
+                HeldMode(
+                    key,
+                    mode,
+                    _session_of(slot),
+                    _keepable(slot),
+                    owner_set=mode == "trust" and getattr(slot, "_trust_owner_set", False) is True,
+                    own_pick=getattr(slot, "_mode_own_pick", False) is True,
+                )
+            )
     return frozenset(held)
 
 
 def _held_or_pending(state: Any, writer: _Writer) -> frozenset[HeldMode]:
-    """What the record must hold: the live modes, plus each unresolved kept entry.
+    """What the record must hold: the live modes, each saved pick, each unresolved kept entry.
 
     Call with ``writer.commit`` held. A chat that holds a mode now is recorded as it
-    is; a pending entry fills in only for a chat that holds none yet.
+    is, unless a pick saved before it took effect (:func:`propose`) replaces it; a
+    pending entry fills in only for a chat that holds none yet.
     """
     held = _held_now(state)
+    if writer.proposed:
+        held = frozenset(h for h in held if h.key not in writer.proposed) | frozenset(
+            writer.proposed.values()
+        )
     if not writer.pending:
         return held
     keys = {h.key for h in held}
@@ -229,10 +274,19 @@ def _drop_record_if_narrowed(target: _PromptTarget) -> None:
             return
         with writer.commit:
             writer.gen += 1
-            now = {(h.key, h.mode) for h in _held_or_pending(state, writer)}
-            if any((h.key, h.mode) not in now for h in writer.written):
-                kept_grants.remove_record(kept_grants.CHATS_RECORD)
-                writer.written = frozenset()
+            held = list(_held_or_pending(state, writer))
+            now = {(h.key, h.mode) for h in held}
+            # Losing the owner's marker narrows too: a kept owner Trust answers
+            # cards a Trust someone else set does not.
+            owned = {(h.key, h.mode) for h in held if h.owner_set}
+            if any(
+                (h.key, h.mode) not in now or (h.owner_set and (h.key, h.mode) not in owned)
+                for h in writer.written
+            ):
+                # A refused unlink keeps what is on disk known, so the next
+                # write tries again and an acknowledged change says not saved.
+                if kept_grants.remove_record(kept_grants.CHATS_RECORD):
+                    writer.written = frozenset()
     except Exception:
         logger.debug("Could not drop the chats record after a mode change", exc_info=True)
 
@@ -252,15 +306,42 @@ def _launch_prompt_write(target: _PromptTarget) -> None:
     target.loop.run_in_executor(None, record, state)
 
 
-def record(state: Any) -> None:
-    """Write which open chats hold an approval mode, when that set changed.
+def record_acknowledged(state: Any) -> bool:
+    """:func:`record` for a change about to be answered. Returns whether it is on disk.
 
-    Writes nothing before :func:`arm` ran on *state*, so this process cannot
-    overwrite the previous process's record before it is read. Never raises.
+    A write sampled before a newer mode change is refused at commit; it is tried
+    again with a fresh sample for as long as each refusal follows a newer change,
+    so the answered change is on disk before the answer. Each retry needs another
+    mode change during the write, and mode changes are finite, so it ends. A write
+    that fails with no newer change (no signing key, a full disk) returns False:
+    trying again would fail the same way. Before :func:`arm` ran there is no record
+    to keep yet, which is True. Never raises.
     """
     writer = getattr(state, _WRITER_ATTR, None)
     if not isinstance(writer, _Writer):
-        return
+        return True
+    while True:
+        with writer.commit:
+            gen = writer.gen
+        if record(state):
+            return True
+        with writer.commit:
+            if writer.gen == gen:
+                logger.warning("Could not record the chats holding an approval mode")
+                return False
+
+
+def record(state: Any) -> bool:
+    """Write which open chats hold an approval mode, when that set changed.
+
+    Writes nothing before :func:`arm` ran on *state*, so this process cannot
+    overwrite the previous process's record before it is read. Returns whether
+    the record on disk now holds this sample (False: refused, failed or not
+    armed). Never raises.
+    """
+    writer = getattr(state, _WRITER_ATTR, None)
+    if not isinstance(writer, _Writer):
+        return False
     try:
         # The flush thread, the shutdown thread and the prompt writer take turns, and
         # each commits only while no mode changed since its sample, so an older
@@ -270,32 +351,166 @@ def record(state: Any) -> None:
                 gen = writer.gen
                 held = _held_or_pending(state, writer)
                 if held == writer.written:
-                    return
+                    return True
 
             # What the writer knows is on disk changes under the same lock as the
             # file, so a mode change that follows sees the record it must remove.
             def _committed() -> None:
                 writer.written = held
 
-            if held:
-                chats = [
-                    {"key": h.key, "mode": h.mode, "session": h.session, "keep": h.keep}
-                    for h in sorted(held)
-                ]
-                kept_grants.write_record(
-                    kept_grants.CHATS_RECORD,
-                    _RECORD_KIND,
-                    {"chats": chats},
-                    commit=(writer.commit, lambda: writer.gen == gen),
-                    on_commit=_committed,
-                )
-            else:
+            outcome = kept_grants.commit_then_publish(
+                kept_grants.CHATS_RECORD,
+                _RECORD_KIND,
+                lambda: _chats_body(held),
+                lock=writer.commit,
+                still=lambda: writer.gen == gen,
+                on_rename=_committed,
+            )
+            if outcome is False:
                 with writer.commit:
-                    if writer.gen == gen:
-                        kept_grants.remove_record(kept_grants.CHATS_RECORD)
-                        _committed()
+                    if writer.written is held:
+                        # Renamed, then its sync failed and the record was removed:
+                        # nothing is on disk, so the next write writes again.
+                        writer.written = frozenset()
+            return outcome is True
     except Exception:
         logger.debug("Could not record the chats holding an approval mode", exc_info=True)
+        return False
+
+
+def _chats_body(held: frozenset[HeldMode]) -> dict[str, Any] | None:
+    """The record body for *held*; ``None`` (no record) when no chat holds a mode."""
+    if not held:
+        return None
+    return {
+        "chats": [
+            {
+                "key": h.key,
+                "mode": h.mode,
+                "session": h.session,
+                "keep": h.keep,
+                "owner_set": h.owner_set,
+                "own_pick": h.own_pick,
+            }
+            for h in sorted(held)
+        ]
+    }
+
+
+def expect_record(state: Any) -> None:
+    """Mark *state* as one whose boot keeps the chats record. Call before it serves."""
+    setattr(state, _EXPECTED_ATTR, True)
+
+
+def drop_proposals(state: Any, session: str) -> None:
+    """A newer pick began in chat *session*: an older pick's saved entries for it go.
+
+    Called by ``mode_scope.begin_pick`` before the newer pick writes anything, so its
+    own record write (a Normal included) never keeps an older Trust it overtook.
+    The older pick is refused at its own apply (``still_live``). Never raises.
+    """
+    writer = getattr(state, _WRITER_ATTR, None)
+    if not isinstance(writer, _Writer):
+        return
+    try:
+        keys = {
+            key
+            for key, slot in list(getattr(state, "_slots", {}).items())
+            if _session_of(slot) == session
+        }
+        # Always under the lock, even with nothing proposed yet: a save that read its
+        # fence just before this pick moved the count is then ordered against it.
+        with writer.commit:
+            for key in keys & set(writer.proposed):
+                del writer.proposed[key]
+            writer.gen += 1
+    except Exception:
+        logger.debug("Could not drop an overtaken pick's saved entries", exc_info=True)
+
+
+def propose(
+    state: Any,
+    slots: list[Any],
+    mode: str,
+    *,
+    owner_set: bool,
+    own_pick: bool | None = None,
+    still: Callable[[], bool] | None = None,
+) -> Callable[[], None] | None:
+    """Save a pick that widens a chat's mode before it takes effect.
+
+    *slots* are about to take *mode* (Trust, Trust reads or Approve for me), with
+    *own_pick* the own-pick bit each will hold (``None``: the owner's pick is the
+    chat's own, any other keeps the chat's bit; All chats passes False). *still*,
+    asked under the writer's lock before the entries go in and after the write,
+    says no newer pick began in those chats since the caller read them
+    (``mode_scope.begin_pick`` moves the count before it drops older entries). Their
+    entries go into the chats record first, durably (:func:`record_acknowledged`,
+    through ``kept_grants.commit_then_publish``), and stay in every later write until
+    the returned release runs, once the pick took effect or was refused. Returns
+    ``None`` when the record could not be saved (no signing key, a full disk, a boot
+    that has not run :func:`arm` yet): the caller then refuses the pick with a
+    retryable error and changes nothing. A state no boot keeps a record for (no
+    :func:`expect_record`) has nothing to save first.
+    MAY BLOCK (one write and two syncs): call it off the event loop.
+    """
+    writer = getattr(state, _WRITER_ATTR, None)
+    building = getattr(state, "_slots_under_construction", ())
+    entries = {
+        slot.key: HeldMode(
+            slot.key,
+            mode,
+            _session_of(slot),
+            _keepable(slot),
+            owner_set=mode == "trust" and owner_set,
+            own_pick=(
+                (owner_set or getattr(slot, "_mode_own_pick", False) is True)
+                if own_pick is None
+                else own_pick
+            ),
+        )
+        for slot in slots
+        if getattr(slot, "memory_mode", "persistent") == "persistent"
+        and slot.key not in building
+        and not getattr(slot, "_app", "")
+    }
+    if not entries:
+        return lambda: None
+    if not isinstance(writer, _Writer):
+        # Before the boot's arm nothing can be saved yet; a state no boot runs for
+        # keeps no record at all.
+        return None if getattr(state, _EXPECTED_ATTR, False) is True else (lambda: None)
+
+    def _release() -> None:
+        with writer.commit:
+            for key, entry in entries.items():
+                if writer.proposed.get(key) is entry:
+                    del writer.proposed[key]
+            writer.gen += 1
+        note_trust_changed()
+
+    with writer.commit:
+        if still is not None and not still():
+            # A newer pick began in one of these chats since the caller read them:
+            # nothing of this pick is put in the record over it.
+            return None
+        if not getattr(state, _RESTORED_ATTR, False):
+            # A pick drops the kept entries the boot has not applied yet, as
+            # :func:`note_mode_pick` does, here before the record that holds this
+            # pick is written, so that drop never removes it again.
+            writer.pending = frozenset()
+        writer.proposed.update(entries)
+        writer.gen += 1
+    if record_acknowledged(state):
+        with writer.commit:
+            # A newer pick of the same chat replaced an entry while this one wrote:
+            # its write is not this pick's, so this pick is refused.
+            ours = all(writer.proposed.get(key) is entry for key, entry in entries.items())
+            ours = ours and (still is None or still())
+        if ours:
+            return _release
+    _release()
+    return None
 
 
 def start_prompt_writer(state: Any) -> None:
@@ -345,12 +560,24 @@ def _parse_chats(chats: Any, *, signed: bool) -> tuple[HeldMode, ...]:
         if not isinstance(chat, dict):
             continue
         key, mode = chat.get("key"), chat.get("mode")
-        if not (isinstance(key, str) and key and mode in _MODE_LABELS):
+        # An unsigned legacy record only ever names Trust or Reads.
+        if not (
+            isinstance(key, str) and key and mode in (_RECORDED_MODES if signed else _MODE_LABELS)
+        ):
             continue
         raw_session = chat.get("session") if signed else ""
         session = raw_session if isinstance(raw_session, str) else ""
         keep = signed and chat.get("keep") is True and bool(session)
-        held[HeldMode(key, mode, session if keep else "", keep)] = None
+        held[
+            HeldMode(
+                key,
+                str(mode),
+                session if keep else "",
+                keep,
+                owner_set=keep and mode == "trust" and chat.get("owner_set") is True,
+                own_pick=keep and chat.get("own_pick") is True,
+            )
+        ] = None
     return tuple(held)
 
 
@@ -435,9 +662,13 @@ def note_mode_pick(state: Any, slot: Any) -> None:
             if isinstance(writer, _Writer):
                 with writer.commit:
                     writer.gen += 1
-                    writer.written = frozenset()
-                    writer.pending = frozenset()
-                    kept_grants.remove_record(kept_grants.CHATS_RECORD)
+                    # Once the unapplied entries are gone no later write holds them
+                    # (each is fenced by the bump above), so only the first pick, or a
+                    # widening pick's save (:func:`propose`), drops the record.
+                    if writer.pending:
+                        writer.pending = frozenset()
+                        if kept_grants.remove_record(kept_grants.CHATS_RECORD):
+                            writer.written = frozenset()
             else:
                 kept_grants.remove_record(kept_grants.CHATS_RECORD)
     except Exception:
@@ -609,7 +840,7 @@ def _restore_kept(state: Any, slot: Any, entry: HeldMode) -> bool:
     if getattr(slot, "_app", "") or effective_session_key(slot) != entry.session:
         _audit(f"mode_change:{entry.mode}", "denied", f"{entry.key}, reason:session_changed")
         return False
-    if not session_mode_permitted(entry.mode):
+    if entry.mode != "normal" and not session_mode_permitted(entry.mode):
         _audit(f"mode_change:{entry.mode}", "denied", f"{entry.key}, reason:policy")
         return False
     picked: set[str] = getattr(state, _PICKS_ATTR, set())
@@ -617,10 +848,24 @@ def _restore_kept(state: Any, slot: Any, entry: HeldMode) -> bool:
         _audit(f"mode_change:{entry.mode}", "denied", f"{entry.key}, reason:picked_since_boot")
         return False
     sharing = [s for s in list(state._slots.values()) if effective_session_key(s) == entry.session]
+    if entry.mode in _QUIET_MODES:
+        # A Normal holds nothing; Approve for me lives in the keys, which a slot's
+        # creation cleared (``slot_directory``), so it goes back after the restore.
+        if entry.mode == "approve_for_me":
+            from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
+
+            approve_for_me_keys(state).add(entry.session)
+        for other in sharing:
+            other._mode_own_pick = entry.own_pick
+        _audit(f"mode_change:{entry.mode}", "enabled", f"{entry.key}, kept_after_restart")
+        return True
     for other in sharing:
+        other._mode_own_pick = entry.own_pick
         if entry.mode == "trust":
             other._trust = True
-            other._trust_owner_set = False
+            # The owner's own Trust stays theirs: a kept one answers the same
+            # override cards it answered before the exit.
+            other._trust_owner_set = entry.owner_set
             other._trust_card_scoped = False
         else:
             other._trust = False
@@ -690,6 +935,32 @@ async def restore_or_report(state: Any, held: tuple[HeldMode, ...]) -> None:
         setattr(state, _RESTORED_ATTR, True)
 
 
+async def _restart_for_approve_for_me(state: Any, slot: Any, entry: HeldMode) -> None:
+    """Start a kept Approve for me chat's session again, so the engine switch is set.
+
+    A restored session that already started read the keys before they were back.
+    Its slot is idle at boot; one that is not keeps the key, and the owner check
+    holds the option off until its next start. Never raises.
+    """
+    try:
+        from kiro_crew.dashboard.chat_handlers import _restart_for_approve_for_me as restart
+
+        await restart(state, slot, entry.session)
+    except Exception:
+        logger.warning(
+            "Could not restart the Approve for me session of %s", entry.key, exc_info=True
+        )
+
+
+def _drop_approve_for_me(state: Any, entry: HeldMode) -> None:
+    """Take back the key :func:`_restore_kept` put back when its restart then failed."""
+    if entry.mode != "approve_for_me" or not entry.session:
+        return
+    from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
+
+    approve_for_me_keys(state).discard(entry.session)
+
+
 async def _restore_or_report(state: Any, held: tuple[HeldMode, ...]) -> None:
     if not held:
         return
@@ -698,12 +969,22 @@ async def _restore_or_report(state: Any, held: tuple[HeldMode, ...]) -> None:
         slot = state.get_slot(entry.key)
         if slot is None:
             continue
+        kept = False
         try:
-            if entry.keep and _restore_kept(state, slot, entry):
-                await _post(state, slot, entry, kept=True)
+            kept = entry.keep and _restore_kept(state, slot, entry)
+            if kept:
+                if entry.mode == "approve_for_me":
+                    await _restart_for_approve_for_me(state, slot, entry)
+                elif entry.mode not in _QUIET_MODES:
+                    await _post(state, slot, entry, kept=True)
                 continue
         except Exception:
             logger.warning("Could not keep the approval mode of chat %s", entry.key, exc_info=True)
+            if kept:
+                # Only the key this restore put back: one a newer pick added stays.
+                _drop_approve_for_me(state, entry)
+        if entry.mode in _QUIET_MODES:
+            continue
         if _owed(state, slot, entry.mode):
             lost.append((entry, slot))
     if not lost:

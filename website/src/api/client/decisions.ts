@@ -51,6 +51,13 @@ export interface DecisionsConsentData {
    */
   nudge_evidence?: boolean
   /**
+   * Whether the owner consented to sending WHAT IS SAID NEAR THE DESKTOP AGENT -- an
+   * utterance its hands-free session heard, the agent's last line and the name of the
+   * app in front -- which `voice.addressed` judges. Absent reads as not consented: the
+   * talk may be between people, so none of the yeses above stands for it.
+   */
+  desktop_text?: boolean
+  /**
    * The two `browser.step` scopes, page outlines and screenshots. Both are reported
    * true when the keystone does not mention them -- on by default once consent
    * stands -- and false only for an explicit no.

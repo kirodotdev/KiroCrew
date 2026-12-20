@@ -202,6 +202,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A mode change ends approve-for-me but never resets a session a
                 # turn holds or that waits on a person; the restart waits for idle.
                 ("chat_api/slot_effort.py", "_restart_for_approve_for_me"),
+                # All chats' Approve for me re-pick skips a chat a send holds, as
+                # the approve-for-me route refuses one.
+                ("mode_scope.py", "approve_for_me_eligible"),
                 # Reload refuses a reserved slot or sibling alias through
                 # _switch_target_busy, as the session_reload verb does.
                 ("chat_api/session_relaunch.py", "api_chat_slot_reload"),
@@ -378,14 +381,20 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("session_control_parts/session_status.py", "created_session_status"),
                 ("session_control_parts/session_status.py", "read_messages"),
                 ("session_control_parts/session_status.py", "read_summary"),
-                # The same snapshot supplies the worker list, board and keyed
-                # work-ledger probes. Even a turn-only answer reads both facts
-                # while constructing that shared snapshot.
+                # The same snapshot supplies the worker list, its timeline lanes,
+                # the board and keyed work-ledger probes. Even a turn-only answer
+                # reads both facts while constructing that shared snapshot.
                 ("handlers/crew_workers.py", "api_crew_workers"),
+                ("handlers/crew_workers.py", "_lane_head"),
+                # A Bot thread's list reads its app wake turns' live rows the same way.
+                ("handlers/crew_workers.py", "_wake_rows"),
                 ("handlers/work_ledger_board.py", "_build_board"),
                 ("handlers/work_ledger_read.py", "_slot_running"),
                 ("handlers/work_ledger_read.py", "_slot_pending"),
                 ("handlers/work_ledger_read.py", "_slot_turn_running"),
+                # A worker's report asks whether a background job's turn runs now,
+                # through the same snapshot's `turn` kind.
+                ("handlers/work_ledger_worker.py", "_in_job_wake_turn"),
                 ("session_activity.py", "session_activity_for_key"),
                 # The side panel's steer into a Crew Mode worker: a RUNNING turn takes
                 # it as a steer, and only an unreserved slot has its queued text
@@ -422,6 +431,10 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
         ("openai_compat.py", "api_completions"),
         # One request's turn, started as the dashboard send starts one.
         ("crew_api_responses.py", "_run"),
+        # A json_schema turn's one retry on the same session, started as _run starts it.
+        ("crew_api_responses.py", "_start_nudge"),
+        # One schedule run's turn, started as a POST /v1/responses turn is.
+        ("crew_api_schedule_runs.py", "_turn"),
         # One wake's turn, started as a grant's POST /v1/responses turn is.
         ("crew_api_bot_wake.py", "_run_turn"),
         ("state_parts/slot_turns.py", "enqueue_or_run_prompt"),

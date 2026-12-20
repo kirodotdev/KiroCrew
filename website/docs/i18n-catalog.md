@@ -590,6 +590,15 @@ comma-joined in de, and joined with NOTHING in zh. `Intl.DurationFormat` would d
 all of this in one call and is deliberately unused: it is `undefined` on the
 Node 22 floor.
 
+zh-CN's style guide asks for one space between a digit and a Chinese character,
+and CLDR's zh-CN `short` and `long` unit forms do not have one (`6小时`). So in
+zh-CN, `fmtUnit` puts a U+00A0 between the number and the unit for those two
+widths (`6 小时`), and `fmtDuration` puts a plain space at each joint between
+parts (`1 小时 30 分钟`). `narrow`, the tight-chrome width, keeps CLDR's closed
+`6分钟38秒`, and no other locale is changed. A zh-CN catalog line that takes a
+sentence-width duration spaces it from an adjacent Chinese character itself
+(`超过 {{duration}}`).
+
 `fmtCompact` changes rendered WIDTH per locale (zh abbreviates on 万, de has no
 short form at these magnitudes), so a caller in tight chrome should confirm the
 container tolerates it.

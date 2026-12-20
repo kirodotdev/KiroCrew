@@ -19,7 +19,10 @@ user is on decides everything below:
 - **wheel / cli.sh** — fetch the release feed, compare versions, re-run the
   installer.
 - **externally managed (desktop app, Docker)** — prints guidance and returns
-  without updating. The desktop app updates itself over its own OTA channel.
+  without updating. The desktop app updates through its own updater: with
+  Update overnight on (off by default) it downloads a release and installs it
+  overnight or at the next quit; otherwise it shows each release on Settings -> About to download
+  on a click.
 
 There is no separate "check" subcommand.
 

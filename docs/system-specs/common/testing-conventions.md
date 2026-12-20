@@ -4686,6 +4686,16 @@ or through a list bound to a name first in the same function
 its count at the merge base, so the sites already on main (about 440 when the
 widening landed) block nothing until their file is touched, and a new one is refused.
 
+The same leftover worker fires a SIGNAL as well as a log record. A test that wraps a
+process-wide function to learn when its subject got there
+(`monkeypatch.setattr(stuck_windows, "leave", leave)` with a `cleared.set()` inside)
+hears every caller of that function, and an earlier test's hung capture, released at
+that test's teardown and never awaited, calls it too. On macOS shard 4 window 0x20's
+late return set `cleared` during the next test, which then found its own window 0x22
+still held (`assert 34 not in {34: [...]}`, run 50338807016). Set the event only for
+the subject's own key or id (`if entry.key == 0x22: cleared.set()`), the way a log
+count names the subject's id in the message.
+
 The other member of this class is a **module-level asyncio primitive** in production
 code — a `Lock`, `Event`, `Future`, or an in-flight `dict` of tasks created at import.
 `pytest-asyncio` gives every test a fresh loop, the primitive stays bound to the loop
@@ -6334,8 +6344,12 @@ file drifts as the Linux one does: on 10 green
 `main` runs of 2026-11-19 and 2026-11-20, the file generated on 2026-11-19 left the
 heaviest Windows shard at a median 1.18x the mean test seconds, and a file planned
 from 9 of those runs and replayed on the one held out at 1.06x (#39955); no file
-outside the 800 took more than 30 s in any of them. macOS and release keep pure
-hash ownership.
+outside the 800 took more than 30 s in any of them. The macOS run has no pin
+file made for its own 16 shards: it passes `--file-shard-weights
+scripts/ci_file_shard_weights.txt` with no targets list, and the plugin places
+every measured file by the rule a targets list gets (below), with the Linux
+weights standing in until that lane measures its own. Release keeps pure hash
+ownership.
 
 A `--file-shard-targets` list (the reduced scope, the leaf corpus gates, the docs
 contract readers) is placed by neither hash nor pins: both are made for the whole
@@ -6394,7 +6408,8 @@ job. `test/test_ci_rewrite_prewarm.py` owns the proof that pytest reads those
 pycs; a change to the cache root in `test/conftest_floor_configure.py` must keep
 `ci_rewrite_prewarm.pycache_prefix` equal to it.
 
-macOS assigns whole files like the other platforms, in eight shards. The shard
+macOS assigns whole files like the other platforms, in sixteen shards placed from
+the Linux weights (above). The shard
 count is the knob to reach for when the suite grows, not the 60-minute cap,
 because that cap is a spend guard as much as a hang guard on a lane billed at ten
 times Linux: a higher cap bounds a runaway more loosely, while a higher count is
@@ -6447,7 +6462,8 @@ passed review.
 3. **Open the PR.**
 4. **While CI runs, verify the PR head** on the same machine with the same command. A
    flaky fix shows the forced condition green on the head and the same repeats.
-   Re-verify when a later push changes what runs.
+   Re-verify when a later push changes what runs, and move the After line to that
+   head's sha; a push of tests or docs only may keep the older one.
 5. **Clean up** (below) and record the result.
 6. **Write the section**:
 

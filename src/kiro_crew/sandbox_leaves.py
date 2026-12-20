@@ -173,6 +173,15 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # that one child. A TOP-LEVEL leaf: a mask covers the leaf, not its ancestors, and an
     # agent-writable ancestor could be renamed out from under it mid-transfer.
     "transfer-staging",
+    # The file viewer's diff cache and whole-file snapshot store
+    # (``dashboard/file_diff/cache.CACHE_DIR_LEAF``, ``blob_store.STORE_DIR_LEAF``):
+    # the gateway stages both sides of a diff here, reads them back and serves them,
+    # outside any sandbox. Masked so a same-UID agent cannot swap a staged file for a
+    # link the gateway then writes through or publishes, nor read a side copied
+    # unredacted for the owner's own view. TOP-LEVEL leaves, for the
+    # ``transfer-staging`` reason.
+    "file-diff-cache",
+    "file-snapshots",
     # The staging leaf the AWS Control app's own copies stage under, with exactly the
     # disposition above, so a host that holds files there keeps them masked. It stays
     # until a later change confirms no host still holds data under it.
@@ -1013,6 +1022,15 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # ``extra_writable_dirs`` carve-out (``sandbox_plan.writable_carveouts``), so
     # the other checkouts stay sealed while it runs.
     "app-sources",
+    # The channel host's state (``channel_host.boot.STATE_DIRNAME``): each bot's key
+    # file, the events cursors and each channel server's inbox, journal and log. A
+    # sandboxed writer could plant an event a server delivers after its next restart,
+    # move a cursor back or replace a key file. Read-only, not hidden: a bot's facade
+    # (``channel_host connect``) runs inside the sandbox and reads its own key file.
+    # Every writer (the gateway's host and auto events, the channel servers it starts)
+    # runs outside the sandbox. Pre-created and no-follow: the gateway creates it only
+    # once the preview runs, and a link at the name would leave the name replaceable.
+    "channel-host",
 )
 
 #: Crew-home leaves that MUST stay read-write for a sandboxed process. Every entry is
@@ -1368,6 +1386,11 @@ _CREW_CHILD_READABLE_LEAVES: tuple[str, ...] = (
     # read-only seal. Off the read-gate floor, so the mask never covered it, and this
     # classification keeps what a child could already open.
     "connections-tool-aliases.json",
+    # The channel host's state. Each key file is a bearer capability, but the facade
+    # a bot's harness starts must read its own, as ``crew-oauth-bridge``'s tokens are
+    # read. Off the read-gate floor, so the mask never covered it, and this keeps what
+    # a child could already open.
+    "channel-host",
 )
 
 

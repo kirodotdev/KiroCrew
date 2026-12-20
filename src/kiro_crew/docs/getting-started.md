@@ -98,18 +98,17 @@ The dashboard has to be built before the backend install, because the built
 `website/dist` is staged into the package and served by the gateway. `make
 build` does both steps plus a `.venv`.
 
-### Agent backend: `kiro-cli`
+### Agent backend: KAS
 
-The default harness is KAS (`agent.acp_backend: kas`), reached through
-kiro-cli's ACP relay; `kiro` selects kiro-cli's own engine. Install kiro-cli
-per its own docs, make sure the binary resolves on your `PATH`, and log in:
+The default harness is KAS (`agent.acp_backend: kas`), which runs Kiro Crew's
+own bundled engine; a saved `kiro` runs on it too, so no `kiro-cli` is needed.
+Sign in to Kiro on the dashboard's **Kiro account** page, or run:
 
 ```bash
-kiro-cli login
+kirocrew kas login
 ```
 
-On the first dashboard launch, the Set up Kiro page walks through installing the
-CLI and completing sign-in.
+On the first dashboard launch, the Set up Kiro page walks through the sign-in.
 
 To run without kiro-cli, `kirocrew kas install` downloads Kiro Crew's own
 pinned engine and Node runtime, and `agent.kas_bundle: true` makes the `kas`
@@ -129,6 +128,34 @@ with when it is offered, else the first, and names the one it used. To switch
 later, press **Change Kiro profile** on the **Kiro account** tab: no new sign-in
 is needed, and a chat on this sign-in starts a new agent on the new profile
 before its next turn.
+
+**Signing in with a Kiro API key.** To set a key up, the machine owner can press
+**Use a Kiro API key** on the **Kiro account** tab instead of signing in. **Save key** writes it as
+`KIRO_API_KEY` to the data home's `.env` and turns on `agent.kas_bundle`,
+`agent.kas_api_key_sign_in` and the Kiro Agent harness; the key is never shown
+again. When the gateway's own environment already sets `KIRO_API_KEY`, the form
+has no key field: its **Use this key** button turns the same settings on for that
+key and writes nothing to `.env`. The form opens for such a key only when neither
+machine mode nor a workload identity is in use. While you are signed in and neither machine mode nor a workload identity is in
+use, the form's **Use this key instead of my sign-in** box (`agent.kas_api_key_first`) puts the key ahead of your sign-in, which is kept
+for later. While the key comes first and your sign-in is still valid, **Use my
+sign-in instead** puts the sign-in first again and keeps the key saved. With the
+key not first, a stored sign-in wins even once it expires: the key takes over only
+after **Sign out** or `kirocrew kas logout` removes it.
+A saved key shows **Replace key** and **Remove key**, even while unused. A saved
+key that is not in use also shows **Use this key**, unless machine mode or a
+workload identity is in use: it puts the key ahead of your sign-in
+(`agent.kas_api_key_first`) without replacing the key or signing you out.
+**Remove key** takes it out of `.env` and turns both key settings off. A key set
+in the gateway's own environment cannot be replaced or removed here: in place of
+**Remove key** it shows **Stop using key** while the engine uses it, which turns
+both key settings off and leaves the key set. A save that moves the engine between
+your sign-in and the key lets a running turn finish and starts agents on the new
+sign-in at their next turn; that next turn ends any background job still running
+on the old sign-in. A save that leaves your sign-in first changes nothing for them. **Remove key** and **Stop using key** act like **Sign out**: the
+running sub-agents of an idle Kiro chat are cancelled, even ones that ran on your
+sign-in and never used the key. A teammate and a
+relayed remote pane do not see the form.
 
 **Changing the Kiro sign-in while work is running.** Kiro Crew's own sign-in
 holds one Kiro account at a time, and every chat, sub-agent and cron job on the
@@ -158,9 +185,7 @@ do before you confirm. What happens next:
   the next account check that sweeps after that cancels the rest. Then nothing
   more runs on the Kiro Agent until you sign in again, except: Kiro Crew's own helper prompts
   (such as chat titles) can still use a helper process from before the sign-out
-  until it is retired; when the Kiro Agent goes through kiro-cli (`kirocrew kas
-  route` now prints `kiro-cli`), new work runs on kiro-cli's own sign-in if it
-  has one; when Kiro Crew runs its own engine with `agent.kas_api_key_sign_in`
+  until it is retired; when Kiro Crew runs its own engine with `agent.kas_api_key_sign_in`
   on and `KIRO_API_KEY` set, new work runs on the key's account; and an agent in
   a container that runs Kiro Crew's own engine and borrows its host's Kiro
   sign-in uses the host's.

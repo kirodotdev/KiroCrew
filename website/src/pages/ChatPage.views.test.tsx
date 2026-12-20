@@ -19,7 +19,25 @@ const seen = vi.hoisted(() => ({
   pinnedPrompt: null as null | { onToggleExpanded: () => void; onJump: () => void },
   toolGroups: [] as Array<{ onApprove: (a: string) => Promise<void>; pendingPermCount: number; count: number }>,
   welcome: null as null | { agentWelcome?: string },
+  thinkingTurnId: undefined as string | null | undefined,
+  thinkingOnChange: null as null | ((next: unknown) => void),
+  footerThinkingRow: undefined as undefined | null | ((statusRow: ReactNode) => ReactNode),
 }))
+
+vi.mock('../components/lazyRetry', async importOriginal => {
+  const real = await importOriginal<typeof import('../components/lazyRetry')>()
+  const lazyRetry = ((loader: never, options?: { scope?: string }) => {
+    if (options?.scope === 'thinking-tip-controller') {
+      return (p: { turnId: string | null; onChange: (next: unknown) => void }) => {
+        seen.thinkingTurnId = p.turnId
+        seen.thinkingOnChange = p.onChange
+        return null
+      }
+    }
+    return real.lazyRetry(loader, options)
+  }) as typeof real.lazyRetry
+  return { ...real, lazyRetry }
+})
 
 vi.mock('./chat/crew-window/CrewChatWindow', () => ({
   default: (p: { onClose?: () => void; target: unknown }) => { seen.crewWindow = p; return <div data-testid="crew-window" /> },
@@ -47,7 +65,10 @@ vi.mock('../components/crew/CrewWorkerBreadcrumb', () => ({ CrewWorkerBreadcrumb
 vi.mock('./chat', async (orig) => ({
   ...(await orig<typeof import('./chat')>()),
   PinnedPrompt: (p: { onToggleExpanded: () => void; onJump: () => void }) => { seen.pinnedPrompt = p; return null },
-  ChatFooter: () => null,
+  ChatFooter: (p: { thinkingTipRow?: null | ((statusRow: ReactNode) => ReactNode) }) => {
+    seen.footerThinkingRow = p.thinkingTipRow
+    return <>{p.thinkingTipRow?.(<span data-testid="mock-thinking-status">Thinking…</span>)}</>
+  },
 }))
 vi.mock('./chat/TranscriptScrollShell', () => ({ default: ({ children, belowRows }: { children: ReactNode; belowRows?: ReactNode }) => <div data-testid="shell">{children}{belowRows}</div> }))
 vi.mock('./chat/CollapsibleToolGroup', () => ({
@@ -103,6 +124,9 @@ beforeEach(() => {
   seen.pinnedPrompt = null
   seen.toolGroups = []
   seen.welcome = null
+  seen.thinkingTurnId = undefined
+  seen.thinkingOnChange = null
+  seen.footerThinkingRow = undefined
 })
 
 describe('ChatPaneChrome', () => {
@@ -193,6 +217,20 @@ describe('ChatTitleOverlay', () => {
     act(() => { seen.headerMenu!.onReveal!() })
     expect(openSidebar).toHaveBeenCalled()
     expect(phone.setSidebarPinned).not.toHaveBeenCalled()
+  })
+
+  it('puts a waiting jump\'s spinner in its own spot after the title, apart from the trailing controls, and nothing when none is handed in', () => {
+    const { unmount } = render(<ChatTitleOverlay {...base({})} />)
+    expect(screen.queryByTestId('header-jump-spinner')).toBeNull()
+    unmount()
+    render(<ChatTitleOverlay {...base({ headerSpinner: <span data-testid="the-spinner" /> })} />)
+    const slot = screen.getByTestId('header-jump-spinner')
+    expect(slot.contains(screen.getByTestId('the-spinner'))).toBe(true)
+    // Set apart from the trailing group by the row's free space (the grow
+    // area pushes it left with mr-auto), so the row's action groups stay two wide.
+    expect(slot.className).toContain('mr-auto')
+    expect(slot.parentElement!.className).toContain('grow')
+    expect(slot.closest('.ml-auto')).toBeNull()
   })
 
   it('names the split chord the keyboard has in the enter-split hover text', () => {
@@ -372,6 +410,58 @@ describe('ChatTranscriptView', () => {
   it('draws nothing for a permissions-only tool group', () => {
     renderView(<ChatTranscriptView {...base([{ kind: 'group', startIdx: 0, msgs: [msg('permission', 'p1')] }])} />)
     expect(seen.toolGroups).toHaveLength(0)
+  })
+
+  it('hands the shared raw-turn scope to the thinking placement', async () => {
+    renderView(<ChatTranscriptView {...base([], { tipTurnId: 'generation-a:7' })} />)
+    await waitFor(() => expect(seen.thinkingTurnId).toBe('generation-a:7'))
+  })
+
+  it('rejects the prior scoped row in the same commit when slot or turn identity changes', () => {
+    const rawTurnId = ':1'
+    const { rerender } = renderView(<ChatTranscriptView {...base([], {
+      activeSlot: 'slot-a', tipTurnId: rawTurnId, slotRunning: true,
+    })} />)
+    act(() => {
+      seen.thinkingOnChange!({
+        slotKey: 'slot-a',
+        scope: rawTurnId,
+        row: () => <span data-testid="stale-thinking-tip">old A tip</span>,
+      })
+    })
+    expect(screen.getByTestId('stale-thinking-tip')).toBeInTheDocument()
+
+    rerender(<ChatTranscriptView {...base([], {
+      activeSlot: 'slot-b', tipTurnId: rawTurnId, slotRunning: true,
+    })} />)
+    expect(screen.queryByTestId('stale-thinking-tip')).toBeNull()
+    expect(seen.footerThinkingRow).toBeNull()
+
+    rerender(<ChatTranscriptView {...base([], {
+      activeSlot: 'slot-b', tipTurnId: null, slotRunning: true,
+    })} />)
+    expect(screen.queryByTestId('stale-thinking-tip')).toBeNull()
+    expect(seen.footerThinkingRow).toBeNull()
+  })
+
+  it('rejects a prior load-error row when two slots both lack turn identity', () => {
+    const { rerender } = renderView(<ChatTranscriptView {...base([], {
+      activeSlot: 'slot-a', tipTurnId: null, slotRunning: true,
+    })} />)
+    act(() => {
+      seen.thinkingOnChange!({
+        slotKey: 'slot-a',
+        scope: null,
+        row: () => <span data-testid="stale-thinking-error">old A error</span>,
+      })
+    })
+    expect(screen.getByTestId('stale-thinking-error')).toBeInTheDocument()
+
+    rerender(<ChatTranscriptView {...base([], {
+      activeSlot: 'slot-b', tipTurnId: null, slotRunning: true,
+    })} />)
+    expect(screen.queryByTestId('stale-thinking-error')).toBeNull()
+    expect(seen.footerThinkingRow).toBeNull()
   })
 
   it("names what the warm catch-up checks inside a reply bubble while the gateway prepares it, and nothing once it is done", async () => {

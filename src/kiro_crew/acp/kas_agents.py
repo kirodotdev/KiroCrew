@@ -1447,6 +1447,7 @@ def pre_tool_hook_matchers(
     *,
     session_key: str = "",
     checkout: str | None = None,
+    store_hooks: bool = True,
 ) -> tuple[str, ...]:
     """The matchers of every PreToolUse hook a KAS session's calls meet.
 
@@ -1475,6 +1476,9 @@ def pre_tool_hook_matchers(
     withholding costs a permission prompt, and the gate then decides from the
     claiming session. So does a *session_key* whose bot or folder lookup failed
     (:func:`kiro_crew.hook_scope.gating_scope_of`).
+
+    *store_hooks* False leaves the Hooks page's store out, for a turn on which
+    its hooks never refuse (a cron turn).
     """
     from kiro_crew.hook_scope import gating_scope_of, in_scope, is_scoped
 
@@ -1482,8 +1486,9 @@ def pre_tool_hook_matchers(
         # A process that registers no store (``kirocrew run``) still has the
         # saved hooks on disk, and they still gate its calls; a saved file that
         # cannot be read raises, which withholds every auto-approval below.
-        store = get_global_hook_store() or persisted_hook_store()
-        hooks = [*spec_script_hooks(agent_id, spec), *store.list_all()]
+        hooks = [*spec_script_hooks(agent_id, spec)]
+        if store_hooks:
+            hooks += (get_global_hook_store() or persisted_hook_store()).list_all()
         file_hooks = [*user_hook_files(), *project_hook_files_for_gating(checkout)]
         hooks += file_hooks
     except Exception:  # noqa: BLE001 - fail toward gating, see the docstring

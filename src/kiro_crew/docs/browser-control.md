@@ -222,7 +222,10 @@ public web address as plain HTTP, without the browser's cookies, and returns the
 page (a redirect comes back as its new address, which takes another step). Each one asks you on its own card in the chat with
 **Allow** and **Deny**, even on the default agent, which runs other browser steps
 without asking. All three run without a card when you trust all tools or YOLO
-is on. Otherwise `cdp` and `http_get` ask every time, whatever site you trusted,
+is on. A sub-agent run (started with `spawn_run`, `spawn_sub_agents` or by an
+app) can never run `js`, `cdp`, `http_get` or `upload`, whatever mode the chat
+that started it is in: the step is refused, and the run is told not to retry it
+and to report it to whoever started the run. Otherwise `cdp` and `http_get` ask every time, whatever site you trusted,
 and `js` also runs without a card in the agent's current tab on a site you trusted
 for reading, clicking, typing and uploading; a page that tells the agent to run a
 script or a DevTools command can then make it run one without asking. A `js` card

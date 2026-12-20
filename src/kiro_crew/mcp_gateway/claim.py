@@ -216,7 +216,12 @@ async def _send_claim_frame(socket_path: str, frame: dict) -> bool:
         resp = json.loads(raw.decode("utf-8")) if raw else {}
         kind = resp.get("type") if isinstance(resp, dict) else None
         if kind == "claimed":
-            logger.info(
+            # The per-turn reclaim() re-sends a binding gatewayd already holds,
+            # so most acks retarget nothing (updated=0). Those go to DEBUG, so
+            # a steady session writes no INFO line per turn; gatewayd logs its
+            # own retargets and skips.
+            logger.log(
+                logging.INFO if resp.get("updated") else logging.DEBUG,
                 "claim-push acknowledged: pid=%d session_key=%s updated=%s",
                 pid,
                 session_key,
@@ -547,9 +552,11 @@ def stub_entry_agents(params: Any) -> frozenset[str]:
     from the ``--server`` / ``--agent`` flags the rewriter packs into the
     ``--stub-flags-b64`` envelope. An unrelated agent-spec server that happens to
     pass ``--server`` / ``--agent`` CLI flags of its own is not a stub and binds no
-    agent. Read from the ``session/new`` / ``session/load`` params the gateway
-    itself built, so the answer is the agents whose stubs this session is about to
-    start.
+    agent. Neither does a ``--refuse`` stub (``rewriter_spec._refusing_stub_entry``):
+    it opens no connection to gatewayd, so no stub of it is ever served an agent's
+    env, and gatewayd waits on no stub of it. Read from the ``session/new`` /
+    ``session/load`` params the gateway itself built, so the answer is the agents
+    whose stubs this session is about to start.
     """
     # Local: every Kiro Crew MCP server imports this module, and only the gateway
     # process calls this function.
@@ -579,7 +586,7 @@ def stub_entry_agents(params: Any) -> frozenset[str]:
                     args = expand_stub_flags(args)
                 except ValueError:
                     args = []
-                if "--server" in args:
+                if "--server" in args and "--refuse" not in args:
                     for flag, value in zip(args, args[1:]):
                         if flag == "--agent" and isinstance(value, str) and value:
                             found.add(value)

@@ -38,6 +38,9 @@ WORKFLOW_PATH = ".github/workflows/kas-node-watch.yml"
 GUIDE_PATH = "docs/guides/harness-auto-update.md"
 #: The account the workflow's token files issues as. Only its issues are closed.
 WATCH_LOGIN = "github-actions[bot]"
+#: In the title of every issue harness-smoke-weekly.yml files under a row's label.
+#: Those are the smoke's, not this watch's, so the close list leaves them alone.
+SMOKE_MARK = "weekly smoke red on latest"
 #: A release counts once it has been out this long, the wait Dependabot is given.
 AGED_DAYS = 7
 NPM = "https://registry.npmjs.org/"
@@ -82,11 +85,11 @@ PINS: tuple[Pin, ...] = (
     Pin("node", "node", PIN_PATH, PIN_NAME, url=_NODEJS),
     Pin("ec2-node", "node", _EC2, "NODE_V", url=_NODEJS),
     Pin("claude", _CLAUDE, _ACP + "client_claude_session.py", "CLAUDE_ACP_TESTED_VERSION", "bot"),
-    Pin("codex", "@agentclientprotocol/codex-acp", _TURN, "CODEX_ACP_TESTED_VERSION", "bot"),
+    Pin("codex", "@agentclientprotocol/codex-acp", _LAUNCH, "CODEX_ACP_TESTED_VERSION", "bot"),
     Pin("opencode", "opencode-ai", _LANE, "opencode-ai", "bot"),
-    Pin("pi", "pi-acp", _TURN, "PI_ACP_TESTED_VERSION", "bot"),
+    Pin("pi", "pi-acp", _LAUNCH, "PI_ACP_TESTED_VERSION", "bot"),
     Pin("pi", _PI, _LANE, _PI, "bot"),
-    Pin("goose", "aaif-goose/goose", _TURN, "GOOSE_TESTED_VERSION", "lane", _GOOSE),
+    Pin("goose", "aaif-goose/goose", _LAUNCH, "GOOSE_TESTED_VERSION", "lane", _GOOSE),
     Pin("deepseek", "@deepseek-ai/dsh", _TURN, "DEEPSEEK_DSH_TESTED_VERSION", "bot"),
     Pin("copilot", "@github/copilot", _LAUNCH, "COPILOT_VERIFIED_VERSION"),
     Pin("strands", "@strands-agents/cli", _LAUNCH, "STRANDS_VERIFIED_VERSION", "bot"),
@@ -121,7 +124,6 @@ _MOVES = {
     "goose": ("test/real_adapters/goose.json", _ACP + "client_goose_session.py"),
     "deepseek": (_LAUNCH,),
     "strands": (_STRANDS_LOCK + ".in", _STRANDS_LOCK + ".txt"),
-    "kiro-cli": ("packaging/kiro-cli-sha256", "src/kiro_crew/cloud/templates/kirocrew-ec2.yaml"),
 }
 
 _BODY = """{pins}
@@ -324,6 +326,11 @@ def newer_release(pinned: str, listed: dict[str, str] | str, cutoff: str) -> str
     return max(newer, key=rank, default="")
 
 
+def aged_cutoff(now: datetime) -> str:
+    """The publish time a release must be at or before to count: `AGED_DAYS` before `now`."""
+    return (now - timedelta(days=AGED_DAYS)).strftime("%Y-%m-%dT%H:%M:%S")
+
+
 def harness_title(row: str, root: Path) -> str:
     """The title of the issue that tracks a harness row behind at the pins `root` holds."""
     pinned = " and ".join(read_pin(root, pin) for pin in ROWS[row])
@@ -335,7 +342,7 @@ def harness_due(
 ) -> tuple[str, str] | None:
     """`(title, body)` of the issue that tracks a harness row that is behind, else None."""
     pins = ROWS[row]
-    cutoff = (now - timedelta(days=AGED_DAYS)).strftime("%Y-%m-%dT%H:%M:%S")
+    cutoff = aged_cutoff(now)
     lines, behind = [], False
     for pin, doc in zip(pins, docs, strict=True):
         pinned, listed = read_pin(root, pin), listed_releases(pin, doc)
@@ -401,12 +408,16 @@ def bumps(root: Path, issues: list[dict[str, Any]], heads: set[str]) -> list[tup
 
 def plan(title: str, issues: list[dict[str, Any]]) -> tuple[bool, list[int]]:
     """Whether to file `title` (never one filed before, open or closed), and the open
-    issues to close: the watch's own under another title, never one a person filed."""
+    issues to close: the watch's own under another title, never one a person filed
+    and never the weekly smoke's (`SMOKE_MARK`), which shares the label."""
     file = bool(title) and all(issue["title"] != title for issue in issues)
     close = [
         issue["number"]
         for issue in issues
-        if issue["state"] == "open" and issue["login"] == WATCH_LOGIN and issue["title"] != title
+        if issue["state"] == "open"
+        and issue["login"] == WATCH_LOGIN
+        and issue["title"] != title
+        and SMOKE_MARK not in issue["title"]
     ]
     return file, close
 

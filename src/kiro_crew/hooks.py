@@ -225,6 +225,7 @@ from kiro_crew.hook_runtime.search_targets import (  # noqa: F401
     _is_search_shaped,
     _normalize_search_path,
     _search_deny_target,
+    _search_deny_targets,
 )
 from kiro_crew.hook_runtime.stream_caps import (  # noqa: F401
     _communicate_capped,
@@ -908,6 +909,12 @@ _TITLE_ONLY_GRANT_NOTED_CAP = 512
 _TOOL_REGEX_CACHE_MAX = 1024
 _tool_regex_cache: OrderedDict[tuple[str, str], bool] = OrderedDict()
 _tool_regex_cache_lock = threading.Lock()
+#: While a dashboard chat fires a call's hooks, each regex tool matcher that could not
+#: be evaluated for the call, so the chat can name the hooks that did not run. Unset
+#: everywhere else, where the log line is the only record.
+_unevaluated_tool_regexes: ContextVar[list[str] | None] = ContextVar(
+    "kirocrew_unevaluated_tool_regexes", default=None
+)
 
 
 _unc_data_home_root_cache: tuple[tuple[object, ...], Path | None] | None = None

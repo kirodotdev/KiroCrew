@@ -27,7 +27,6 @@ DECLARED_SITES = frozenset(
     {
         ("acp/harness/pi.py", "_pi_gate_artifact_dir"),
         ("acp/harness/strands_project_pin.py", "_collect"),
-        ("acp/kas_build_default.py", "remember_engine_ran"),
         ("acp/kas_bundle.py", "sweep_stale_staging"),
         ("acp/kas_extract_repair.py", "repair"),
         ("acp/node_compile_cache.py", "_is_real_dir"),
@@ -259,6 +258,7 @@ DECLARED_SITES = frozenset(
         ("sandbox_launcher_parts/mask_stages.py", "seal_operator_readonly"),
         ("sandbox_run_later.py", "_link_to_hold"),
         ("sandbox_run_later.py", "_seal_in_the_way"),
+        ("sandbox_run_later.py", "link_folder_walk"),
         ("sandbox_run_later.py", "run_later_link_folders"),
         ("sandbox_seals.py", "_refuse_if_dangling_symlink"),
         ("seed.py", "_held_home_inside"),

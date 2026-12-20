@@ -503,8 +503,11 @@ async def api_kiro_hooks(request: web.Request) -> web.Response:
         bundled = {}
     # Compare against the shipped form and the form the spec build writes: on
     # Windows the bundled audit hook is rewritten for ``cmd /c``, and a spec not
-    # yet re-synced still holds the shipped POSIX one. Either is Crew's own hook.
-    bundled_forms = (bundled, platform_spec_hooks(bundled))
+    # yet re-synced still holds the shipped POSIX one, or the Windows form the
+    # previous version built. Each is Crew's own hook.
+    from kiro_crew.shell_audit_log import previous_platform_spec_hooks
+
+    bundled_forms = (bundled, platform_spec_hooks(bundled), previous_platform_spec_hooks(bundled))
 
     def _hook_row_key(event: str, entry: object) -> tuple[str, str, str] | None:
         """``(event, command, matcher)`` for one hook row, or ``None`` to skip it.

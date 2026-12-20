@@ -36,7 +36,29 @@ def trust_reaches_subagents(slot: Any) -> bool:
     again, and one already running loses its ``parent_policy=auto`` grant on its next
     tool request (``subagent_manager.turn_session.parent_trust_revoked``).
     """
-    return bool(getattr(slot, "_trust", False))
+    if not getattr(slot, "_trust", False):
+        return False
+    # A Bot's job turn asks nobody, so its Trust reaches no sub-agent it starts either;
+    # an idle Bot's standing Trust carries as before.
+    from kiro_crew.dashboard.background_tasks import running_asks_nobody
+
+    return not running_asks_nobody(slot)
+
+
+def session_trust_writes_auto(state: Any, session: str) -> bool:
+    """Whether a slot on *session* holds a Trust that writes its stored ``"auto"``.
+
+    The Trust half of what ``sync_session_policies`` writes for *session*
+    (:func:`trust_reaches_subagents`), read by ``chat_yolo.refuses_auto``, so a mask
+    on the chat's own YOLO does not refuse the ``"auto"`` its Trust also wrote.
+    """
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+    return any(
+        trust_reaches_subagents(slot)
+        for slot in list(state._slots.values())
+        if effective_session_key(slot) == session
+    )
 
 
 def trust_carries(slot: Any) -> bool:

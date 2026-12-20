@@ -83,7 +83,8 @@ function skillUsage(s: Skill): { id: string; text: string; title: string } | nul
 const canEditSkill = (s: Skill) => s.source === 'kirocrew' && s.owned !== false
 
 /** The skill-detail query's value: SKILL.md text and its sha256, the edit base. */
-type SkillDetail = { content: string; hash: string }
+/** `eol` is the file's line ending on disk; `content` arrives newline-folded. */
+type SkillDetail = { content: string; hash: string; eol?: 'crlf' | 'lf' }
 
 /** Short, human label for a skill's provenance — drives the source badge. */
 function sourceLabel(source: Skill['source']): string | null {
@@ -166,7 +167,7 @@ export default function SkillsTab() {
   // Edit and conflict recovery fetch the current text and hash on demand.
   // The directory browser fetches its own copy for display.
   const fetchSkillDetail = (key: string): Promise<SkillDetail> =>
-    api.skill(key).then(d => ({ content: d.content || '', hash: d.hash }))
+    api.skill(key).then(d => ({ content: d.content || '', hash: d.hash, eol: d.eol }))
   // The live selection, for beginEdit's await: a row clicked while the read
   // runs must not open an editor on the skill the user just left.
   const selectedKeyRef = useRef(selectedKey)
@@ -273,7 +274,7 @@ export default function SkillsTab() {
     setEditReadError('')
     setDiskConflict(null)
     setEditBase(detail.hash)
-    setFormData(seedEdit(parseSkillContent(detail.content, key)))
+    setFormData(seedEdit(parseSkillContent(detail.content, key, detail.eol)))
     setDetailEditing(true)
   }
 
@@ -286,7 +287,7 @@ export default function SkillsTab() {
     setDiskConflict(null)
     setEditBase(current.hash)
     if (discard) {
-      setFormData(seedEdit(parseSkillContent(current.content, key)))
+      setFormData(seedEdit(parseSkillContent(current.content, key, current.eol)))
       // Remount the form: its raw/structured mode is initialized from the
       // data it mounts with, so a raw-mode editor would otherwise keep
       // showing an empty raw textarea over the reseeded structured fields.

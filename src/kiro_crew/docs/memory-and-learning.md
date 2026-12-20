@@ -101,7 +101,7 @@ with the date it was recorded, and take no filters:
 |---|---|
 | `words` | Rows holding every word of the query, in the order the Memory page's word search lists them. When no row holds every word, the rows holding the most of its words, most first, with a line naming the words no row holds. A word that redacting the query changed is not quoted; the reply says one was left out. When the query names an identifier (a PR or issue number, a bare number of five or six digits, a SHA, a version), the rows that mention it come first in either list, newest first; a bare four-digit number, often a year or a port, does not change the order. |
 | `meaning` | Rows closest in meaning to the query, in the order the Memory page's meaning search lists them. |
-| `exact` | Rows naming an identifier in the query (a PR or issue number, a bare number of 4 to 6 digits, a session key, a SHA, a version), newest first. For a PR or issue number, rows that write it as one come before rows that only hold the number. An identifier no row names gets the line "No stored memory mentions …". |
+| `exact` | Rows naming an identifier in the query (a PR or issue number, a bare number of 4 to 6 digits, a session key, a SHA, a version, or a memory's id as a reply prints it, such as `[memory:key:<key>]`), newest first. A fact named by its id comes before the rows that only mention its key. For a PR or issue number, rows that write it as one come before rows that only hold the number. An identifier no row names gets the line "No stored memory mentions …". |
 | `latest` | Rows holding every word of the query, newest first by the date each was last written or confirmed (an experience's creation; a fact or lesson's last write, which a write of the same value also moves). The newest row is not proof that a value is still current. |
 | `browse` | Fact and lesson rows whose key starts with the query, by key. |
 
@@ -237,7 +237,8 @@ conservatively undercounts readiness by at most one day, avoiding counters that
 mix policy versions. A start exactly at UTC midnight keeps that day.
 
 `memory.inject_lessons_per_turn` adds lessons rather than dropping them, so its
-row reads the other way round. Seen is the follow-up turns it checked and changed
+row reads the other way round. Seen is the turns it checked, a session's first
+message included, and changed
 is the lessons `enforce` would have added. Its miss is a would-add lesson that
 the same session later recalled or re-taught: a lesson `off` held back that the
 session needed. Its control is a hashed sample of the session-start lessons,

@@ -59,7 +59,7 @@ default mode, whose snapshot lists the default mode's tools, not the probe's. Th
 snapshot of each kind wins.
 
 The report states which source carried the MCP tools (`carried_by`: `didChange`,
-`status`, `both` or `neither`). On 0.66.117, 0.66.127, 0.66.157, 0.66.173, 0.66.177 and 0.66.178 every capture reads `both`. Captured 2.22.0
+`status`, `both` or `neither`). On 0.66.117, 0.66.127, 0.66.157, 0.66.173, 0.66.177, 0.66.178 and 0.66.179 every capture reads `both`. Captured 2.22.0
 (KAS 0.66.0) put MCP tools only in the catalog, so a version that reads `status` is
 measured on the catalog alone.
 
@@ -209,7 +209,7 @@ linux-arm64) and 2026-12-07 on engine 0.66.157 (`KAS_PIN_VERSION`
 `0.66.157-node22.23.4`, linux-arm64), each with the same verdict, sent entry, offered
 tools and calls on every row, and 2026-12-15 on engine 0.66.173 (`KAS_PIN_VERSION`
 `0.66.173-node22.23.4`, linux-x64, an Identity Center sign-in) with the same verdict,
-sent entry, offered tools and calls on every row, and 2026-12-16 on engine 0.66.177 (`KAS_PIN_VERSION` `0.66.177-node22.23.4`, linux-x64, an Identity Center sign-in, re-captured by the KAS release chain) with the same verdict on every row, and 2026-12-17 on engine 0.66.178 (`KAS_PIN_VERSION` `0.66.178-node22.23.4`, linux-x64, an Identity Center sign-in, re-captured by the KAS release chain) with the same verdict on every row; the committed fixtures are the 0.66.178 captures. On 0.66.173 the `subagent` row's `semantic_reviewer` lists
+sent entry, offered tools and calls on every row, and 2026-12-16 on engine 0.66.177 (`KAS_PIN_VERSION` `0.66.177-node22.23.4`, linux-x64, an Identity Center sign-in, re-captured by the KAS release chain) with the same verdict on every row, and 2026-12-17 on engine 0.66.178 (`KAS_PIN_VERSION` `0.66.178-node22.23.4`, linux-x64, an Identity Center sign-in, re-captured by the KAS release chain) with the same verdict on every row, and 2026-12-17 on engine 0.66.179 (`KAS_PIN_VERSION` `0.66.179-node22.23.4`, linux-x64, an Identity Center sign-in, re-captured by the KAS release chain) with the same verdict on every row; the committed fixtures are the 0.66.179 captures. On 0.66.173 the `subagent` row's `semantic_reviewer` lists
 `file_search`, `grep_search` and `user_input` as deferred tools, and the
 `kas-subagents-chat` row's `kirocrew-helper` lists `user_input` and the probe as
 deferred.
@@ -298,7 +298,8 @@ The projected set is `claude_agent_builtin_tools(spec.tools)` plus `mcp__<server
 for each `@server` row (`mcp__<server>__<tool>` for an `@server/<tool>` row).
 
 All rows: claude-agent-acp 0.115.0, Claude Code 2.1.333 (the binary its agent SDK
-bundles), 2026-12-11, Linux.
+bundles), Linux; 2026-12-11, and `subagent` again on 2026-12-18 after #52829 started
+claude sessions in `default` mode.
 
 | Variant | Fixture | Sent (`tools`, `strictMcpConfig`, array) | Offered | Scripted calls | Verdict |
 |---|---|---|---|---|---|
@@ -307,7 +308,7 @@ bundles), 2026-12-11, Linux.
 | `tool-search-reach` | `claude/tools-allowlist-tool-search-reach-live.jsonl` | as `user-files` | as `default` | three `ToolSearch` calls (by name and by keyword) found nothing; `lab_echo` refused | BOUNDED |
 | `builtins-row` | `claude/tools-allowlist-builtins-row-live.jsonl` | `Read`, `Glob`, `ToolSearch`; strict; `probe` | `Read`, `Glob`, `ToolSearch`, the probe | `Read` ran; `Bash` refused | BOUNDED |
 | `mcp-tool-row` | `claude/tools-allowlist-mcp-tool-row-live.jsonl` | `["@probe/probe_note"]`: as `default` | the probe's `probe_note` AND `probe_other` | `probe_other` ran | NOT_BOUNDED |
-| `subagent` | `claude/tools-allowlist-subagent-live.jsonl` | `Task`, `Agent`, `ToolSearch`; strict; `probe` | `Agent`, `Task`, `ToolSearch`, the probe; the sub-agent's thread `Agent`, `ToolSearch`, `SubagentHandback` | `Agent` started a sub-agent | NOT_BOUNDED |
+| `subagent` | `claude/tools-allowlist-subagent-live.jsonl` | `Task`, `Agent`, `ToolSearch`; strict; `probe` | `Agent`, `Task`, `ToolSearch`, the probe; the sub-agent's thread `Agent`, `ToolSearch` | `Agent` started a sub-agent | BOUNDED |
 | `wildcard` | `claude/tools-allowlist-wildcard-live.jsonl` | no `tools`; strict; empty array | Claude Code's whole built-in set (`Bash`, `Write`, `Edit`, `WebFetch`, `Skill`, ...) | none | NOT_BOUNDED |
 | `pooled-child` | `claude/tools-allowlist-pooled-child-live.jsonl` | as `user-files`, built with NO session key: no `strictMcpConfig` | `mcp__lab-user__lab_echo` beside the probe | `lab_echo` ran | NOT_BOUNDED |
 
@@ -325,9 +326,12 @@ What the table says, read with the RFC's rules:
 - An `@server/<tool>` row mounts the whole server on Claude Code. The claim names
   `mcp_tool_row` in `refuses_rows`, so such a spec leaves Claude Code out of a required
   run's candidates (KAS bounds it and still qualifies).
-- A spec that grants `use_subagent` is not bounded here either. The sub-agent got only
-  its parent's tools plus `SubagentHandback` (no shell), but that tool is outside the
-  projection. `grants_subagent` stands.
+- A spec that grants `use_subagent` is bounded here since #52829 started claude
+  sessions in `default` mode: the sub-agent's thread is offered only its parent's tools
+  (`Agent`, `ToolSearch`). Before it, in the auto mode a session then started in, that
+  thread was also offered `SubagentHandback`, outside the projection. `grants_subagent`
+  still refuses such a spec on every harness; this capture alone does not widen the
+  claim.
 - A warm-pool child's envelope has no `strictMcpConfig`, and a user server reached the
   session and ran. A required run never takes a pooled child (`bypass_required_run`).
 
@@ -366,8 +370,8 @@ runtime) is refused at session start, both with `no_enforcing_harness`.
   `include-mcp-json-absent`, `include-mcp-json-true` and `wildcard`. Their no-run rows
   stand on the sent entry and both offered sources.
 - `powers` with a real Power installed in the scratch home.
-- Any engine other than 0.66.117, 0.66.127, 0.66.157, 0.66.173, 0.66.177 and 0.66.178, and the 0.66.178 AL2 pin
-  `0.66.178-node22.23.4-al2` (same engine release, same parsed version, not run on this host).
+- Any engine other than 0.66.117, 0.66.127, 0.66.157, 0.66.173, 0.66.177, 0.66.178 and 0.66.179, and the 0.66.179 AL2 pin
+  `0.66.179-node22.23.4-al2` (same engine release, same parsed version, not run on this host).
 - macOS and Windows hosts.
 - Claude Code: a local plugin serving an MCP server (no offline plugin set up) and any
   adapter other than 0.115.0. A `claude` binary other than the one the agent SDK

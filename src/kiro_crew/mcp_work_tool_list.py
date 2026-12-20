@@ -398,6 +398,7 @@ def _ledger_tool_definitions() -> list[dict[str, Any]]:
                     },
                     "decision": {
                         "type": "string",
+                        "maxLength": 2000,
                         "description": (
                             "decide / close: what you decided and why, <= 2000 chars. The "
                             "worker reads this as an instruction."
@@ -418,6 +419,7 @@ def _ledger_tool_definitions() -> list[dict[str, Any]]:
                     },
                     "goal": {
                         "type": "string",
+                        "maxLength": 2000,
                         "description": "goal: the goal this ledger serves, <= 2000 chars.",
                     },
                     "round": {

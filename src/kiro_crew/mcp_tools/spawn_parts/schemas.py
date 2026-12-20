@@ -34,8 +34,6 @@ from kiro_crew.agent_discovery import (
     spec_is_toolless,
 )
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.config.sections import SUBAGENT_MAX_TURNS_CEILING
-from kiro_crew.constants import DEFAULT_SUBAGENT_MAX_TURNS
 from kiro_crew.execution_context import read_session_execution
 from kiro_crew.mcp_core_parts.identity import _resolve_session_key
 from kiro_crew.mcp_listing_relay import built_for_a_tool_server
@@ -391,9 +389,6 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 + _cap_hint
                 + " Validate all results before declaring the user task complete."
                 " Follow the returned parent-work boundary; do not poll or duplicate child work."
-                " If result batches from a previous spawn are still arriving,"
-                " do not start a new spawn until all of them have been"
-                " delivered and processed."
                 " A shared-session spawn costs about 200ms and little memory; a per-spawn"
                 " model or reasoning_effort can run each subagent in its own process"
                 " (~3-5s, ~0.55 GB), so check resource_status before a wide wave."
@@ -487,11 +482,9 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     "max_turns": {
                         "type": "integer",
                         "minimum": 0,
-                        "maximum": SUBAGENT_MAX_TURNS_CEILING,
                         "description": (
-                            "Override tool-call budget for this spawn "
-                            f"(0-{SUBAGENT_MAX_TURNS_CEILING}; 0 or omitted uses the "
-                            f"config default, {DEFAULT_SUBAGENT_MAX_TURNS} when unset)"
+                            "Tool-call limit for this spawn; its partial result is kept "
+                            "(0 or more; 0 or omitted is no limit)"
                         ),
                     },
                     "cwd": {
@@ -645,11 +638,9 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                     "max_turns": {
                         "type": "integer",
                         "minimum": 0,
-                        "maximum": SUBAGENT_MAX_TURNS_CEILING,
                         "description": (
-                            "Override tool-call budget for this turn "
-                            f"(0-{SUBAGENT_MAX_TURNS_CEILING}; 0 or omitted uses the "
-                            "config default)"
+                            "Tool-call limit for this turn; its partial result is kept "
+                            "(0 or more; 0 or omitted is no limit)"
                         ),
                     },
                     "model": {"type": "string", "description": "Model override"},

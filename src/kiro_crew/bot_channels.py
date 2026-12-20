@@ -17,6 +17,9 @@ The entry this writes, for Bot ``Momo`` (slug ``momo``) on Slack::
       "bots": {"momo": {"bot": "Momo", "allow_senders": ["W0177"]}}
     }
 
+A Bot limited to some conversations also holds ``"allow_conversations": ["C0123"]``
+beside ``allow_senders``; without it the Bot listens in every conversation.
+
 Tokens live in the vault only, each save's under its own ``<rev>``; the entry holds
 ``secret://`` references, and a read never returns a token, only whether one is
 stored. Pure functions: the route
@@ -33,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew.channel_host.settings import (
+    MAX_ALLOW_CONVERSATIONS,
     MAX_ALLOW_SENDERS,
     entry_fingerprint,
     parse_server,
@@ -73,6 +77,8 @@ class ChannelType:
     #: A chat user id, for each allowed sender. The server reads the Bot's own id
     #: from the chat app (Slack's ``auth.test``), so the page never asks for it.
     user_id: re.Pattern[str]
+    #: A conversation id, for each conversation the Bot listens in.
+    conversation_id: re.Pattern[str]
     #: Set on every entry of this type.
     fixed_env: tuple[tuple[str, str], ...] = ()
 
@@ -86,6 +92,7 @@ CHANNEL_TYPES: dict[str, ChannelType] = {
             SecretField("app_token", "SLACK_APP_TOKEN", "xapp-"),
         ),
         user_id=re.compile(r"^[UWB][A-Z0-9]{2,30}$"),
+        conversation_id=re.compile(r"^[CGD][A-Z0-9]{2,30}$"),
         fixed_env=(("CHANNEL_REAL", "1"),),
     ),
 }
@@ -124,11 +131,29 @@ def secret_ref(name: str) -> str:
     return f"{SECRET_PREFIX}{name}"
 
 
-def parse_request(kind: str, body: dict[str, Any], *, creating: bool) -> dict[str, Any]:
-    """Validate a PUT body into ``{tokens, allow_senders}``.
+def _ids(values: list[Any], shape: re.Pattern[str], field: str, cap: int) -> list[str]:
+    """*values* as trimmed ids of *shape*, each once, or a refusal naming *field*."""
+    clean: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        if not isinstance(value, str) or not shape.match(value.strip()):
+            raise ChannelRequestError(f"invalid_{field}", f"{field} holds a bad id")
+        value = value.strip()
+        if value not in seen:
+            if len(clean) >= cap:
+                raise ChannelRequestError(f"too_many_{field}", f"{field} holds more than {cap} ids")
+            seen.add(value)
+            clean.append(value)
+    return clean
 
-    A token left out keeps the stored one; creating needs every token. Raises
-    :class:`ChannelRequestError` naming the field, never echoing a value.
+
+def parse_request(kind: str, body: dict[str, Any], *, creating: bool) -> dict[str, Any]:
+    """Validate a PUT body into ``{tokens, allow_senders, allow_conversations}``.
+
+    A token left out keeps the stored one; creating needs every token.
+    ``allow_conversations`` left out reads as ``None`` (keep the stored list); an
+    empty list is every conversation. Raises :class:`ChannelRequestError` naming
+    the field, never echoing a value.
     """
     ct = channel_type(kind)
     raw_tokens = body.get("tokens", {})
@@ -159,17 +184,23 @@ def parse_request(kind: str, body: dict[str, Any], *, creating: bool) -> dict[st
     senders = body.get("allow_senders")
     if not isinstance(senders, list) or not senders:
         raise ChannelRequestError("missing_allow_senders", "allow_senders needs at least one id")
-    clean: list[str] = []
-    for sender in senders:
-        if not isinstance(sender, str) or not ct.user_id.match(sender.strip()):
-            raise ChannelRequestError("invalid_allow_senders", "allow_senders holds a bad id")
-        if sender.strip() not in clean:
-            clean.append(sender.strip())
-    if len(clean) > MAX_ALLOW_SENDERS:
+    # Only a missing key is "left out": a null is refused like any other non-list.
+    conversations = body.get("allow_conversations")
+    if "allow_conversations" in body and not isinstance(conversations, list):
         raise ChannelRequestError(
-            "too_many_allow_senders", f"allow_senders holds more than {MAX_ALLOW_SENDERS} ids"
+            "invalid_allow_conversations", "allow_conversations must be a list"
         )
-    return {"tokens": tokens, "allow_senders": clean}
+    return {
+        "tokens": tokens,
+        "allow_senders": _ids(senders, ct.user_id, "allow_senders", MAX_ALLOW_SENDERS),
+        "allow_conversations": (
+            None
+            if conversations is None
+            else _ids(
+                conversations, ct.conversation_id, "allow_conversations", MAX_ALLOW_CONVERSATIONS
+            )
+        ),
+    }
 
 
 def build_entry(
@@ -211,6 +242,25 @@ def build_entry(
     found = importlib.util.find_spec(ct.module)
     if found is not None and found.origin:
         env["PYTHONPATH"] = str(Path(found.origin).parent.parent)
+    grant: dict[str, Any] = {"bot": bot, "allow_senders": list(request["allow_senders"])}
+    conversations = request.get("allow_conversations")
+    if conversations is None:
+        # Keep an omitted list only from the single grant this module writes.
+        # A bots map edited by hand has no list this save can vouch for.
+        # Copy the value unchanged so the host refuses an unreadable list below.
+        if isinstance(current, dict):
+            raw_bots = current.get("bots")
+            if (
+                not isinstance(raw_bots, dict)
+                or set(raw_bots) != {slug}
+                or not isinstance(raw_bots[slug], dict)
+                or raw_bots[slug].get("bot") != bot
+            ):
+                raise ChannelRequestError("invalid_entry", "the channel entry did not validate")
+            if "allow_conversations" in raw_bots[slug]:
+                grant["allow_conversations"] = raw_bots[slug]["allow_conversations"]
+    elif conversations:
+        grant["allow_conversations"] = conversations
     entry = {
         "command": [python or sys.executable, "-P", "-m", ct.module],
         "env": env,
@@ -218,9 +268,12 @@ def build_entry(
         "channel_type": ct.name,
         "managed_by": MANAGED_BY,
         "updated_at": now,
-        "bots": {slug: {"bot": bot, "allow_senders": list(request["allow_senders"])}},
+        "bots": {slug: grant},
     }
-    if parse_server(server, entry) is None:  # pragma: no cover - a catalog bug, never input
+    # A catalog bug, or a kept conversation list a hand edit left unreadable: the
+    # host's parser skips such a bot and still answers a server with none.
+    spec = parse_server(server, entry)
+    if spec is None or not spec.bots:
         raise ChannelRequestError("invalid_entry", "the channel entry did not validate")
     return entry
 
@@ -272,13 +325,17 @@ def connections_for(
             spec = parse_server(name, raw)
             raw_senders = b.get("allow_senders")
             senders: list[Any] = raw_senders if isinstance(raw_senders, list) else []
+            valid = spec is not None and any(sb.name == key for sb in spec.bots)
             row: dict[str, Any] = {
                 "server": name,
                 "channel_type": kind,
                 "managed": managed,
-                "valid": spec is not None and any(sb.name == key for sb in spec.bots),
+                "valid": valid,
                 # A hand-written entry may hold anything here; the host skips it.
                 "allow_senders": [s for s in senders if isinstance(s, str)],
+                # The conversations the Bot listens in; empty is every conversation.
+                # Only a list the host took is returned: that one is within its bounds.
+                "allow_conversations": b.get("allow_conversations", []) if valid else [],
                 "denied": name in denied,
                 "restart_needed": name not in denied
                 and (

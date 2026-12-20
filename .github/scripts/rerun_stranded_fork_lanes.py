@@ -159,9 +159,11 @@ def rerun_stranded(repo: str, pr: str, head: str) -> int:
         if runs is None:
             print(f"PR #{pr}: could not list the {workflow} runs; the next sweep retries.")
             continue
-        # The lane's run for this Fast Gate run and attempt: its name is exactly
-        # the workflow name followed by the tag.
-        named = [r for r in runs if r.get("display_title") == f"{r.get('name')} {tag}"]
+        # The lane's run for this Fast Gate run and attempt: its run name ends
+        # with the tag. The Actions API returns the run name in BOTH `name` and
+        # `display_title`, so the workflow name cannot be read back from `name`;
+        # the listing is already this one workflow's runs.
+        named = [r for r in runs if (r.get("display_title") or "").endswith(f" {tag}")]
         run = max(named, key=lambda r: r.get("id") or 0) if named else None
         if run is None:
             print(

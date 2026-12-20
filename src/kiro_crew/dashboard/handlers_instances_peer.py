@@ -36,6 +36,7 @@ from kiro_crew.dashboard.handlers_instances_gate import (
     _manager_unavailable_response,
     _registry,
 )
+from kiro_crew.dashboard.nest_parent import NEST_VIA
 from kiro_crew.dashboard.peer_redaction import redact_peer_text
 from kiro_crew.dashboard.state import MAX_LIVE_SLOTS
 from kiro_crew.instances.constants import (
@@ -186,7 +187,7 @@ def _proxy_canonical_path(raw: str) -> tuple[str, str]:
             return "", "empty path segment"
         if not seg.strip("."):
             return "", "path traversal"
-        if not _PROXY_SEGMENT_RE.match(seg):
+        if not _PROXY_SEGMENT_RE.fullmatch(seg):
             return "", "illegal character in path segment"
     for prefix in _PROXY_ALLOWED_PREFIXES:
         # A malformed row must fail CLOSED: an empty row would prefix-match
@@ -686,8 +687,8 @@ def _clean_peer_parent(value: object) -> dict[str, str] | None:
     A citation is a dict with a string ``key`` or a string ``slot``; one that has
     neither nests nothing and names nobody, so it is treated as no citation at all
     rather than forwarded as an empty object. Anything else -- ``None``, a string,
-    a list -- is not a citation.
-
+    a list -- is not a citation. ``via`` crosses only as the literal ``"nest"``:
+    without it the sidebar reads an owner-named parent as the tab's creator.
     """
     if not isinstance(value, dict):
         return None
@@ -696,6 +697,8 @@ def _clean_peer_parent(value: object) -> dict[str, str] | None:
         shaped = _cap_str(value.get(field), limit)
         if shaped:
             out[field] = shaped
+    if out and value.get("via") == NEST_VIA:
+        out["via"] = NEST_VIA
     return out or None
 
 
