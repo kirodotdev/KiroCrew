@@ -4876,7 +4876,10 @@ asked for a style, with a missing fact recorded as a new crew-log event type;
 the Kiro Crew docs search (`search_docs`, `find_ui` on `kirocrew-guide`, which
 both the conductor's fixed servers and the worker's base config mount);
 `work_ledger_record` / `work_ledger_read`, `save_goal_report`, `save_notes`;
-the worker's kit, the capability card that adds to it, the Profile's
+the Bot's own knowledge library (`knowledge_add_document`, `local_knowledge_search`)
+for the text it or its workers will want again (an SOP or runbook, a long write-up,
+a research result, a retro), searched before that work is done again, beside memory
+for short facts and rules and the notes for work in flight; the worker's kit, the capability card that adds to it, the Profile's
 Permissions reaching its sessions, and its own worktree under the crew/
 prefix. `test_every_crewmate_only_tool_is_named_in_the_assembled_conductor_prompt`
 reads the tool names from the `kirocrew-mate`, `kirocrew-panel`,
@@ -4887,7 +4890,10 @@ exempt list (`panel_templates`, `work_brief`, `work_report`,
 because its per-turn note names it (`dashboard/page_offer.py`), and its tool
 description says to call it only when that note does. The worker's principles add one line: facts the
 Bot's Dashboard depends on are recorded as crew-log events, through the
-tools that record them. It also says its project directory is the Bot's
+tools that record them. It keeps text the Bot will want again in the Bot's
+knowledge with `knowledge_add_document`, names its `source_uri` in the report's
+`artifacts`, and searches `local_knowledge_search` before it does that work again.
+It also says its project directory is the Bot's
 own worktree on `<prefix><crewmate>/<repo>` (`crew/` unless another prefix
 is set, shown by `git branch --show-current`), to commit there and name further
 branches under that prefix, to rebase onto the default branch itself when it

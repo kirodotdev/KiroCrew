@@ -734,6 +734,34 @@ def test_how_you_work_tells_the_bot_not_to_wait_in_its_own_thread() -> None:
     assert "Hand the wait to a worker or a babysit loop" in words
 
 
+@pytest.mark.parametrize("key", ["conductor.crew_log_section", "worker.principles"])
+def test_the_bot_and_its_worker_keep_lasting_text_in_the_bots_knowledge(key: str) -> None:
+    """A Bot redid research and lost its SOPs and retros to compaction because no
+    prompt it read named its own knowledge library. Both the Bot and its worker
+    are told what goes there, to search it before redoing work, and what stays
+    in memory instead."""
+    words = " ".join(crewmate_prompts.text(key).split())
+    assert "knowledge_add_document" in words
+    assert "local_knowledge_search" in words
+    for kind in ("SOP or runbook", "long write-up", "research result", "retro"):
+        assert kind in words, kind
+    assert "Before you research or write something again" in words
+    assert "learn_add" in words
+
+
+def test_the_knowledge_tools_carry_the_bots_exception() -> None:
+    """The search tool's description and the base prompt limit the search to an
+    explicit docs signal; both must also say a bot searches before it redoes
+    work, or the narrower text beside the call wins over the bot's prompt."""
+    from kiro_crew.mcp_tools.catalog.knowledge import schemas
+
+    search = next(s for s in schemas() if s["name"] == "local_knowledge_search")
+    assert "A bot or its worker also calls it before it redoes research" in search["description"]
+    base = (ROOT / "src" / "kiro_crew" / "config" / "prompt.md").read_text(encoding="utf-8")
+    assert "a bot or its worker also searches before it redoes research" in base
+    assert "a bot or its worker also saves its own SOPs" in base
+
+
 # A Bot whose user named a skill it could not find wrote its own version of that
 # skill into the brief. The rule below sends it to the lookup that answers for the
 # worker's skills, in the prompt of every Bot chat and in the goal-conductor skill.

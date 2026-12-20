@@ -23,7 +23,9 @@ def schemas() -> list[dict[str, Any]]:
                 "- Asks a factual question AND mentions a topic you know is in "
                 "their knowledge base\n\n"
                 "Do NOT call for: general coding questions, file operations, "
-                "debugging, or any task you can answer from context alone."
+                "debugging, or any task you can answer from context alone.\n\n"
+                "A bot or its worker also calls it before it redoes research or "
+                "rewrites an SOP, write-up or retro, to find the bot's own copy."
             ),
             "inputSchema": {
                 "type": "object",
