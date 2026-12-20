@@ -18020,7 +18020,7 @@
     },
     "settings": {
       "aboutPanel": {
-        "a_new_version": "Yeni bir sürüm",
+        "a_new_version_is_available": "Yeni bir sürüm mevcut.",
         "a_newer_version_is_available": "Daha yeni bir sürüm mevcut.",
         "agent_request_body_latest": "Bir ajan ({{who}}) en son sürüme güncelleme istedi.",
         "agent_request_body_version": "Bir ajan ({{who}}) v{{version}} sürümüne güncelleme istedi.",
@@ -18109,7 +18109,6 @@
         "insider": "Insider",
         "install_failed_reason": "Güncelleme yüklenemedi: {{reason}}",
         "installing_version": "v{{version}} yükleniyor…",
-        "is_available": "kullanılabilir.",
         "last_checked_ago": "Son kontrol: {{ago}}",
         "loading_changelog": "Değişiklik günlüğü yükleniyor…",
         "lts": "LTS (uzun süreli destek)",
