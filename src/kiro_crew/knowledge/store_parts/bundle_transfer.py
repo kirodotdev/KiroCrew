@@ -214,8 +214,8 @@ def _text_writer_rows(db, entity_ids: set[str] | None = None) -> list[dict]:
 def _bundle_text_writers(bundle: dict) -> dict[str, set[str]]:
     """The writer audiences a bundle records per entity id.
 
-    A bundle is untrusted input: an audience that is not text this store can
-    bind reads as :data:`UNKNOWN_WRITER`, which no bot or app may read.
+    A bundle is untrusted input: a row whose audience is not text this store can
+    bind is no record, and the entity falls back to :func:`_mention_writers`.
     """
     out: dict[str, set[str]] = {}
     rows = bundle.get("entity_text_writers")
@@ -223,14 +223,48 @@ def _bundle_text_writers(bundle: dict) -> dict[str, set[str]]:
         if not isinstance(row, dict) or not isinstance(row.get("entity_id"), str):
             continue
         value = row.get("audience")
-        writer = UNKNOWN_WRITER
-        if isinstance(value, str):
-            try:
-                value.encode("utf-8")
-                writer = value if value == UNKNOWN_WRITER else normalize_audience(value) or ""
-            except UnicodeEncodeError:
-                pass
+        if not isinstance(value, str):
+            continue
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            continue
+        writer = value if value == UNKNOWN_WRITER else normalize_audience(value) or ""
         out.setdefault(row["entity_id"], set()).add(writer)
+    return out
+
+
+def _mention_writers(bundle: dict) -> dict[str, str]:
+    """Per entity id, the writer audience its text gets from the bundle's own mentions.
+
+    For a bundle that records no writer: ``''`` (Global) when every bundle source
+    holding a document that mentions the entity is Global, else
+    :data:`UNKNOWN_WRITER` (a bot-only holder, or a holder the bundle cannot name).
+    An entity no mention names is absent, and reads as unknown too.
+    """
+
+    def _rows(key: str) -> list[dict]:
+        rows = bundle.get(key)
+        return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+    audiences = {s.get("id"): normalize_audience(s.get("audience")) for s in _rows("sources")}
+    holders: dict[object, list[object]] = {}
+    for item in _rows("items"):
+        holders[item.get("id")] = [item["source_id"]] if item.get("source_id") else []
+    for loc in _rows("source_locations"):
+        if loc.get("item_id") in holders:
+            holders[loc["item_id"]].append(loc.get("source_id"))
+    out: dict[str, str] = {}
+    for m in _rows("mentions"):
+        entity_id = m.get("entity_id")
+        if not isinstance(entity_id, str):
+            continue
+        sources = holders.get(m.get("item_id")) or [None]
+        globals_only = all(sid in audiences and audiences[sid] is None for sid in sources)
+        if not globals_only or out.get(entity_id) == UNKNOWN_WRITER:
+            out[entity_id] = UNKNOWN_WRITER
+        else:
+            out[entity_id] = ""
     return out
 
 
@@ -880,12 +914,13 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
             )
         # An entity this import made gets the writer audiences its bundle recorded
         # (knowledge/audience.py). Text with no record, from a bundle made before
-        # the record travelled, is read by the owner alone: never by Global.
+        # the record travelled, takes them from the bundle's own mentions.
         bundle_writers = _bundle_text_writers(bundle)
+        mention_writers = _mention_writers(bundle)
         for entity_id in sorted(inserted_entities):
             writers = bundle_writers.get(entity_id, set())
             if not writers and entity_id in entities_with_text:
-                writers = {UNKNOWN_WRITER}
+                writers = {mention_writers.get(entity_id, UNKNOWN_WRITER)}
             for writer in sorted(writers):
                 self.db.execute(
                     "INSERT OR IGNORE INTO entity_text_writers (entity_id, audience) VALUES (?, ?)",

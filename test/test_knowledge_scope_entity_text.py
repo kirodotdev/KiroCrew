@@ -282,24 +282,45 @@ def test_a_restored_owner_backup_keeps_bot_written_text_hidden(tmp_path, kind):
         origin._close_all_for_tests()
 
 
-@pytest.mark.parametrize("writers", ["absent", "audience not text"])
-def test_a_bundle_without_writer_audiences_restores_text_for_the_owner_only(tmp_path, writers):
-    """A bundle made before writer audiences travelled, even of a Global-only library."""
-    origin, _ids, _items = _library(tmp_path, None)
-    bundle = origin.export_all()
-    if writers == "absent":
+def _strip_writers(bundle: dict, how: str) -> dict:
+    """*bundle* as a backup made before writer audiences travelled."""
+    if how == "absent":
         bundle.pop("entity_text_writers", None)
     else:
-        bundle["entity_text_writers"] = [
-            {**w, "audience": None} for w in bundle.get("entity_text_writers", [])
-        ]
-    target = _restore(tmp_path, bundle)
+        rows = bundle.get("entity_text_writers", [])
+        bundle["entity_text_writers"] = [{**w, "audience": None} for w in rows]
+    return bundle
+
+
+@pytest.mark.parametrize("writers", ["absent", "audience not text"])
+def test_an_old_backup_of_global_documents_restores_text_for_every_reader(tmp_path, writers):
+    origin, _ids, _items = _library(tmp_path, None)
+    target = _restore(tmp_path, _strip_writers(origin.export_all(), writers))
     try:
         entity = target.find_entity("Driftwood")
         assert entity["description"] == SECRETS[0]
+        assert audience.visible_entities(target.db, APP) == {entity["id"]: True}
+        assert audience.visible_entities(target.db, BOT_A) == {entity["id"]: True}
+        assert target.find_entity(SECRETS[1], scope=APP)["id"] == entity["id"]
+    finally:
+        target._close_all_for_tests()
+        origin._close_all_for_tests()
+
+
+@pytest.mark.parametrize("writers", ["absent", "audience not text"])
+def test_an_old_backup_with_a_bot_only_mention_restores_text_for_the_owner_only(tmp_path, writers):
+    origin, ids, _items = _library(tmp_path, "member-a")
+    target = _restore(tmp_path, _strip_writers(origin.export_all(), writers))
+    try:
+        entity = target.find_entity("Driftwood")
+        assert entity["description"] == SECRETS[0]
+        assert target.find_entity(SECRETS[1])["id"] == entity["id"]
+        assert audience.visible_entities(target.db, APP) == {entity["id"]: False}
+        # The bot's source goes too: only the Global mention is left.
+        writer = target.db.execute("SELECT id FROM sources WHERE name = 'Writer docs'").fetchone()
+        target.delete_source_cascade(writer[0])
         assert audience.visible_entities(target.db, APP) == {entity["id"]: False}
         assert audience.visible_entities(target.db, BOT_A) == {entity["id"]: False}
-        assert target.find_entity(SECRETS[1])["id"] == entity["id"]
     finally:
         target._close_all_for_tests()
         origin._close_all_for_tests()
