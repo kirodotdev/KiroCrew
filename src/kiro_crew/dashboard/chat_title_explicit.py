@@ -16,6 +16,7 @@ module-level value; nothing but ``chat_title`` imports it.
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
@@ -125,7 +126,19 @@ async def apply_regenerated_title(
     already ran) or when the slot left its key, so a successor opened under the
     same key never shows this session's title. Returns whether the save landed.
     """
-    saved, epoch = await save_regenerated_title(state, slot, title, still_current=still_current)
+    slot.title = title
+    slot._titled = True
+    # Still an LLM-generated name, so it stays refreshable ("auto"). The
+    # epoch bump makes any in-flight background attempt stand down instead
+    # of clobbering the title the user just asked for.
+    slot._title_origin = _TITLE_ORIGIN_AUTO
+    # Generated from the recent conversational tail, so it is not a
+    # first-message echo — the early low-signal refresh must not re-fire.
+    slot._title_low_signal = False
+    slot._title_epoch += 1
+    epoch = slot._title_epoch
+    await drop_title_notice(state, slot)
+    saved = await _persist_title(state, slot, still_current=still_current)
     # RE-CHECK after the persist await, mirroring the refresh path: a rename
     # landing during the write has already pushed ITS name, so pushing our
     # now-stale local ``title`` would overwrite it in the sidebar (the disk
@@ -142,19 +155,45 @@ async def save_regenerated_title(
     *,
     still_current: Callable[[], bool] | None = None,
 ) -> tuple[bool, int]:
-    slot.title = title
-    slot._titled = True
-    # Still an LLM-generated name, so it stays refreshable ("auto"). The
-    # epoch bump makes any in-flight background attempt stand down instead
-    # of clobbering the title the user just asked for.
-    slot._title_origin = _TITLE_ORIGIN_AUTO
-    # Generated from the recent conversational tail, so it is not a
-    # first-message echo — the early low-signal refresh must not re-fire.
-    slot._title_low_signal = False
     slot._title_epoch += 1
     epoch = slot._title_epoch
     await drop_title_notice(state, slot)
-    saved = await _persist_title(state, slot, still_current=still_current)
+    if slot._title_epoch != epoch:
+        return False, epoch
+    staged = (
+        epoch,
+        {"title": title, "title_origin": _TITLE_ORIGIN_AUTO, "title_low_signal": False},
+    )
+    slot._title_staged = staged
+    cancelled = False
+    assigned = False
+    try:
+        persist = asyncio.ensure_future(_persist_title(state, slot, still_current=still_current))
+        while True:
+            try:
+                saved = await asyncio.shield(persist)
+                break
+            except asyncio.CancelledError:
+                if persist.cancelled():
+                    raise
+                cancelled = True
+            except Exception:
+                if cancelled:
+                    raise asyncio.CancelledError from None
+                raise
+        if saved and slot._title_epoch == epoch and (still_current is None or still_current()):
+            slot.title = title
+            slot._titled = True
+            slot._title_origin = _TITLE_ORIGIN_AUTO
+            slot._title_low_signal = False
+            assigned = True
+    finally:
+        if slot._title_staged is staged:
+            slot._title_staged = None
+            if slot._title_epoch == epoch and not assigned:
+                slot._dirty = True
+    if cancelled:
+        raise asyncio.CancelledError
     return saved, epoch
 
 

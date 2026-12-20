@@ -12507,7 +12507,7 @@
       "bulk_titles_skipped_empty": "まだ会話がないためそのまま: {{n}}",
       "bulk_titles_include_renamed": "自分で名前を変えたセッションも含める: {{n}}",
       "bulk_titles_confirm": "タイトルを再生成",
-      "bulk_titles_started_other": "{{count}} 件のセッションで開始しました。各タイトルは準備ができるとサイドバーで更新されます。",
+      "bulk_titles_started_other": "{{count}} 件のセッションで開始しました。",
       "bulk_titles_progress": "完了: {{done}} / {{total}}",
       "bulk_titles_finished": "完了しました。新しいタイトル: {{n}}",
       "bulk_titles_unchanged": "変更なし: {{n}}",

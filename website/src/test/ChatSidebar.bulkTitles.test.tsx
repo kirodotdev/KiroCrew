@@ -7,6 +7,8 @@ import { createTestStore } from './helpers'
 import { ThemeProvider } from '../hooks/useTheme'
 import type { RootState } from '../store'
 import { ApiError } from '../api/apiError'
+import { MORE_BELOW_MASK } from '../components/ModelEffortDropdown'
+import { installInitialResizeObserver } from './initialResizeObserver'
 
 vi.mock('framer-motion', async () => {
   const React = await import('react')
@@ -148,6 +150,7 @@ beforeEach(() => {
   mocks.chatSlotsGenerateTitlesStatus.mockResolvedValue({ ok: true, run: null })
 })
 afterEach(() => {
+  vi.useRealTimers()
   vi.clearAllMocks()
 })
 
@@ -182,12 +185,10 @@ describe('ChatSidebar — Regenerate All Titles', () => {
     renderSidebar()
     await openPanel()
     await screen.findByTestId('bulk-titles-counts', {}, PREVIEW_CHAIN)
-    mocks.chatSlotsGenerateTitlesStatus.mockResolvedValue({
-      ok: true, run: { id: 7, total: 2, done: 0, retitled: 0, unchanged: 0, failed: 0, failed_sessions: [], finished: false },
-    })
+    mocks.chatSlotsGenerateTitlesStatus.mockReturnValue(new Promise(() => {}))
     fireEvent.click(screen.getByTestId('bulk-titles-confirm'))
     const started = await screen.findByTestId('bulk-titles-started', {}, CONFIRM_CHAIN)
-    expect(started.textContent).toContain('Started on 2 sessions')
+    expect(started.textContent).toBe('Started on 2 sessions.')
     expect(mocks.chatSlotsGenerateTitles).toHaveBeenLastCalledWith({ includeRenamed: false, dryRun: false })
     fireEvent.click(screen.getByText('Close'))
     expect(screen.queryByTestId('bulk-titles-panel')).toBeNull()
@@ -201,12 +202,30 @@ describe('ChatSidebar — Regenerate All Titles', () => {
     renderSidebar()
     await openPanel()
     await screen.findByTestId('bulk-titles-counts', {}, PREVIEW_CHAIN)
-    mocks.chatSlotsGenerateTitlesStatus.mockResolvedValue({
-      ok: true, run: { id: 8, total: 1, done: 0, retitled: 0, unchanged: 0, failed: 0, failed_sessions: [], finished: false },
-    })
+    mocks.chatSlotsGenerateTitlesStatus.mockReturnValue(new Promise(() => {}))
     fireEvent.click(screen.getByTestId('bulk-titles-confirm'))
     const started = await screen.findByTestId('bulk-titles-started', {}, CONFIRM_CHAIN)
-    expect(started.textContent).toContain('Started on 1 session.')
+    expect(started.textContent).toBe('Started on 1 session.')
+  })
+
+  it('shows only the counter once the run reports progress', async () => {
+    mocks.chatSlotsGenerateTitles.mockImplementation(({ dryRun }: { dryRun: boolean }) =>
+      Promise.resolve(dryRun ? PLAN : { ...PLAN, dry_run: false, run_id: 7 }),
+    )
+    renderSidebar()
+    await openPanel()
+    await screen.findByTestId('bulk-titles-counts', {}, PREVIEW_CHAIN)
+    let release: (v: unknown) => void = () => {}
+    mocks.chatSlotsGenerateTitlesStatus.mockReturnValue(new Promise(r => { release = r }))
+    fireEvent.click(screen.getByTestId('bulk-titles-confirm'))
+    const started = await screen.findByTestId('bulk-titles-started', {}, CONFIRM_CHAIN)
+    expect(started.textContent).toBe('Started on 2 sessions.')
+    mocks.chatSlotsGenerateTitlesStatus.mockResolvedValue({
+      ok: true, run: { id: 7, total: 2, done: 1, retitled: 1, unchanged: 0, failed: 0, failed_sessions: [], finished: false },
+    })
+    release({ ok: true, run: { id: 7, total: 2, done: 1, retitled: 1, unchanged: 0, failed: 0, failed_sessions: [], finished: false } })
+    await screen.findByTestId('bulk-titles-progress', {}, CONFIRM_CHAIN)
+    expect(screen.getByTestId('bulk-titles-started').textContent).toBe('Done: 1 of 2')
   })
 
   it('counts the run down and reports how it ended', async () => {
@@ -446,5 +465,89 @@ describe('ChatSidebar — Regenerate All Titles', () => {
     await openPanel()
     const notice = await screen.findByTestId('bulk-titles-status-error')
     expect(notice.textContent).toContain("Couldn't read the title progress.")
+  })
+
+  it('keeps polling after a transient progress failure', async () => {
+    mocks.chatSlotsGenerateTitles.mockResolvedValue(PLAN)
+    mocks.chatSlotsGenerateTitlesStatus.mockRejectedValue(new Error('500'))
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    renderSidebar()
+    await openPanel()
+    await screen.findByTestId('bulk-titles-status-error')
+    const calls = mocks.chatSlotsGenerateTitlesStatus.mock.calls.length
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(mocks.chatSlotsGenerateTitlesStatus.mock.calls.length).toBeGreaterThan(calls)
+  })
+
+  it('stops polling once the progress read is refused as owner-only', async () => {
+    mocks.chatSlotsGenerateTitles.mockResolvedValue(PLAN)
+    mocks.chatSlotsGenerateTitlesStatus.mockRejectedValue(
+      new ApiError(403, 'owner only', JSON.stringify({ ok: false, code: 'owner_only' })),
+    )
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    renderSidebar()
+    await openPanel()
+    await screen.findByTestId('bulk-titles-status-error')
+    const calls = mocks.chatSlotsGenerateTitlesStatus.mock.calls.length
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(mocks.chatSlotsGenerateTitlesStatus.mock.calls.length).toBe(calls)
+  })
+})
+
+describe('ChatSidebar — Regenerate All Titles failure list scroll cue', () => {
+  const MASK_CLASS = MORE_BELOW_MASK.split(' ')[0]
+  const proto = HTMLElement.prototype
+  const saved = {
+    scrollHeight: Object.getOwnPropertyDescriptor(proto, 'scrollHeight'),
+    clientHeight: Object.getOwnPropertyDescriptor(proto, 'clientHeight'),
+  }
+  let hiddenBelow = 0
+
+  beforeEach(() => {
+    hiddenBelow = 0
+    installInitialResizeObserver()
+    Object.defineProperty(proto, 'clientHeight', { configurable: true, get() { return 128 } })
+    Object.defineProperty(proto, 'scrollHeight', {
+      configurable: true,
+      get(this: HTMLElement) { return 128 + (this.dataset.testid === 'bulk-titles-failed-sessions' ? hiddenBelow : 0) },
+    })
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    for (const [k, d] of Object.entries(saved)) {
+      if (d) Object.defineProperty(proto, k, d)
+      else delete (proto as unknown as Record<string, unknown>)[k]
+    }
+  })
+
+  async function showFailures(count: number) {
+    const failed_sessions = Array.from({ length: count }, (_, i) => ({ key: `k-${i}`, title: `Session ${i}` }))
+    mocks.chatSlotsGenerateTitlesStatus.mockResolvedValue({
+      ok: true,
+      run: { id: 5, total: count, done: count, retitled: 0, unchanged: 0, failed: count, failed_sessions, finished: true },
+    })
+    mocks.chatSlotsGenerateTitles.mockImplementation(({ dryRun }: { dryRun: boolean }) =>
+      Promise.resolve(dryRun ? PLAN : { ...PLAN, dry_run: false, run_id: 5 }),
+    )
+    renderSidebar()
+    await openPanel()
+    await screen.findByTestId('bulk-titles-counts', {}, PREVIEW_CHAIN)
+    fireEvent.click(screen.getByTestId('bulk-titles-confirm'))
+    return screen.findByTestId('bulk-titles-failed-sessions', {}, { timeout: 3000 })
+  }
+
+  it('fades the bottom while failed sessions sit below the fold', async () => {
+    hiddenBelow = 200
+    const names = await showFailures(30)
+    await waitFor(() => expect(names.className).toContain(MASK_CLASS))
+  })
+
+  it('drops the fade once the last failed session is in view', async () => {
+    hiddenBelow = 200
+    const names = await showFailures(30)
+    await waitFor(() => expect(names.className).toContain(MASK_CLASS))
+    hiddenBelow = 0
+    fireEvent.scroll(names)
+    await waitFor(() => expect(names.className).not.toContain(MASK_CLASS))
   })
 })

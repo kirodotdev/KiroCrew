@@ -12507,7 +12507,7 @@
       "bulk_titles_skipped_empty": "还没有对话，保持不变：{{n}}",
       "bulk_titles_include_renamed": "包括你手动重命名的会话：{{n}}",
       "bulk_titles_confirm": "重新生成标题",
-      "bulk_titles_started_other": "已在 {{count}} 个会话上开始。每个标题准备好后会在侧边栏中更新。",
+      "bulk_titles_started_other": "已在 {{count}} 个会话上开始。",
       "bulk_titles_progress": "已完成：{{done}} / {{total}}",
       "bulk_titles_finished": "已结束。已重新命名：{{n}}",
       "bulk_titles_unchanged": "保持原样：{{n}}",

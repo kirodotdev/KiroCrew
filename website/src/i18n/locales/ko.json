@@ -12507,7 +12507,7 @@
       "bulk_titles_skipped_empty": "아직 대화가 없어 그대로 둠: {{n}}",
       "bulk_titles_include_renamed": "직접 이름을 바꾼 세션 포함: {{n}}",
       "bulk_titles_confirm": "제목 다시 생성",
-      "bulk_titles_started_other": "세션 {{count}}개에서 시작했습니다. 각 제목은 준비되면 사이드바에서 바뀝니다.",
+      "bulk_titles_started_other": "세션 {{count}}개에서 시작했습니다.",
       "bulk_titles_progress": "완료: {{total}}개 중 {{done}}개",
       "bulk_titles_finished": "끝났습니다. 새 제목: {{n}}",
       "bulk_titles_unchanged": "그대로 둠: {{n}}",

@@ -739,6 +739,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_title_origin": ("value", "''"),
     "_title_refresh_mark": ("value", "0"),
     "_title_retry_pending": ("value", "False"),
+    "_title_staged": ("value", "None"),
     "_title_task": ("value", "None"),
     "_titled": ("value", "False"),
     "_todo": ("value", "None"),

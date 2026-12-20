@@ -4,8 +4,10 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tansta
 import ErrorNotice from '../../components/ErrorNotice'
 import { api } from '../../api/client'
 import type { BulkTitleRun } from '../../api/client/chatSlotSettings'
-import { ApiError, apiErrorCode } from '../../api/apiError'
+import { ApiError, apiErrorCode, isPermissionRefusal } from '../../api/apiError'
 import { Btn } from '../../components/ui'
+import { MORE_BELOW_MASK } from '../../components/ModelEffortDropdown'
+import { useScrollEdgesY } from '../../hooks/useScrollEdges'
 import { i18nT } from '../../i18n/t'
 import { switchSlot } from '../../store/chatSlice'
 import type { SidebarScope } from './scope'
@@ -30,6 +32,7 @@ export function useBulkTitles() {
   const [appliedAt, setAppliedAt] = useState(0)
   const [runLost, setRunLost] = useState(false)
   const includeRenamedLabelId = useId()
+  const [attachFailedList, failedListEdges] = useScrollEdgesY<HTMLUListElement>()
   const queryClient = useQueryClient()
   const status = useQuery({
     queryKey: ['bulk-titles-status'],
@@ -39,6 +42,7 @@ export function useBulkTitles() {
     gcTime: 0,
     retry: false,
     refetchInterval: q => {
+      if (isPermissionRefusal(q.state.error)) return false
       const latest = q.state.data?.run
       const waiting = runId !== null && latest?.id !== runId && q.state.dataUpdatedAt < appliedAt
       return q.state.status === 'error' || waiting || (latest != null && !latest.finished) ? BULK_TITLES_POLL_MS : false
@@ -100,11 +104,11 @@ export function useBulkTitles() {
     setBulkTitlesOpen(true)
   }
   const closeBulkTitles = () => setBulkTitlesOpen(false)
-  return { bulkTitlesOpen, openBulkTitles, closeBulkTitles, includeRenamed, setIncludeRenamed, includeRenamedLabelId, preview, apply, started, run, statusFailed: status.isError || runLost }
+  return { bulkTitlesOpen, openBulkTitles, closeBulkTitles, includeRenamed, setIncludeRenamed, includeRenamedLabelId, preview, apply, started, run, statusFailed: status.isError || runLost, attachFailedList, failedListEdges }
 }
 
 export function renderBulkTitlesPanel(shell: SidebarScope): React.ReactNode {
-  const { apply, closeBulkTitles, includeRenamed, includeRenamedLabelId, preview, run, setIncludeRenamed, started, statusFailed } = shell.bulkTitles
+  const { apply, attachFailedList, closeBulkTitles, failedListEdges, includeRenamed, includeRenamedLabelId, preview, run, setIncludeRenamed, started, statusFailed } = shell.bulkTitles
   const plan = preview.data
   const queued = plan?.queued.length ?? 0
   const inProgress = started !== null || run !== null
@@ -114,7 +118,7 @@ export function renderBulkTitlesPanel(shell: SidebarScope): React.ReactNode {
       <ErrorNotice message={statusFailed ? i18nT('pages.chatSidebar.bulk_titles_status_failed') : ''} askAgent actionPlacement="below" className="mb-2" testId="bulk-titles-status-error" />
       {inProgress ? (
         <div data-testid="bulk-titles-started" role="status" className="text-[12px] text-muted mb-2 space-y-0.5">
-          {!run?.finished && <div>{i18nT('pages.chatSidebar.bulk_titles_started', { count: run?.total ?? started ?? 0 })}</div>}
+          {!run && <div>{i18nT('pages.chatSidebar.bulk_titles_started', { count: started ?? 0 })}</div>}
           {run && !run.finished && (
             <div data-testid="bulk-titles-progress">{i18nT('pages.chatSidebar.bulk_titles_progress', { done: run.done, total: run.total })}</div>
           )}
@@ -134,7 +138,7 @@ export function renderBulkTitlesPanel(shell: SidebarScope): React.ReactNode {
           className="mb-2"
           testId="bulk-titles-failed-count"
           footer={run?.failed_sessions.length ? (
-            <ul data-testid="bulk-titles-failed-sessions" className="max-h-32 overflow-y-auto space-y-0.5">
+            <ul ref={attachFailedList} data-testid="bulk-titles-failed-sessions" className={`max-h-32 overflow-y-auto space-y-0.5 ${failedListEdges.bottom ? MORE_BELOW_MASK : ''}`}>
               {run.failed_sessions.map(s => (
                 <li key={s.key}>
                   <Btn

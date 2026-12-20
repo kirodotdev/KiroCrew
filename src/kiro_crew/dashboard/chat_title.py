@@ -888,6 +888,7 @@ async def _persist_title(
         # A one-element list so the lock-held fold can move the epoch this
         # write is checked against when it re-snapshots the title.
         epoch = [slot._title_epoch]
+        snapshot_stage: list[Any] = [None]
         fields: dict[str, Any] = {}
 
         def _snapshot_title_fields() -> None:
@@ -905,6 +906,10 @@ async def _persist_title(
             # goes True -> False when the early refresh consumes it, and a stale
             # True on disk would re-arm the early milestone on every restart.
             fields["title_low_signal"] = slot._title_low_signal
+            staged = slot._title_staged
+            snapshot_stage[0] = staged
+            if staged is not None and staged[0] == epoch[0]:
+                fields.update(staged[1])
 
         _snapshot_title_fields()
         # An upsert can be the FIRST write of this session's line: the on-send
@@ -924,7 +929,7 @@ async def _persist_title(
             # two racing writes, the one the lock lets through last then always
             # carries the newest title, so the disk is right even when the
             # loop's corrective re-write below fails.
-            if slot._title_epoch != epoch[0]:
+            if slot._title_epoch != epoch[0] or slot._title_staged is not snapshot_stage[0]:
                 epoch[0] = slot._title_epoch
                 _snapshot_title_fields()
             retained_mode = stricter_memory_mode(
@@ -958,7 +963,7 @@ async def _persist_title(
                 )
                 return False
             apply_pending_slot_memory_mode(state, pending_mode_slot)
-            logger.debug("Persisted title %r for slot %s", slot.title, slot.key)
+            logger.debug("Persisted title %r for slot %s", fields["title"], slot.key)
         except Exception:
             logger.debug("Failed to persist title for slot %s", slot.key)
             slot._dirty = True
