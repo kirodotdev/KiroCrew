@@ -118,10 +118,10 @@ describe('AutoImprovementPage ruler card', () => {
     expect(screen.getByText(/3%/)).toBeTruthy()
   })
 
-  it('says the ruler is not calibrated yet and no cycle will run', async () => {
+  it('says improvement cycles wait for the ruler to be calibrated', async () => {
     ruler = { status: 'uncalibrated' }
     mountPage()
-    expect(await screen.findByText(/not calibrated yet/)).toBeTruthy()
+    expect(await screen.findByText(/Improvement cycles wait for calibration/)).toBeTruthy()
   })
 
   it('opens a ruler session carrying the repository and the ruler state', async () => {

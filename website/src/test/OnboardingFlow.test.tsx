@@ -297,7 +297,7 @@ describe('OnboardingFlow — About You step', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
     const notice = await screen.findByTestId('onboarding-profile-save-error')
     expect(notice.querySelector('span.whitespace-pre-wrap')?.textContent).toBe(
-      "config.json can't be read, so your answers weren't saved. Press Continue to retry, or Skip all to continue without saving. Open the note in Notifications",
+      "config.json can't be read. Fix it, then press Continue, or press Skip all to go on without saving. Open the note in Notifications",
     )
     expect(screen.getByRole('link', { name: 'Open the note in Notifications' })).toHaveAttribute('href', CONFIG_UNREADABLE_URL)
     expect(screen.getByRole('link', { name: 'Open the note in Notifications' })).toHaveAttribute('target', '_blank')

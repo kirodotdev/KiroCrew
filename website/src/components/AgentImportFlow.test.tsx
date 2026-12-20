@@ -742,7 +742,7 @@ describe('AgentImportFlow', () => {
   })
 
   it.each([
-    ['config_unreadable', unreadable, "config.json can't be read, so setup couldn't be marked done.", 'Open the note in Notifications', CONFIG_UNREADABLE_URL],
+    ['config_unreadable', unreadable, "config.json can't be read. Setup was not marked done.", 'Open the note in Notifications', CONFIG_UNREADABLE_URL],
     ['file_pending_review', pendingReview, null, 'Review the change', FILE_PENDING_REVIEW_URL],
   ] as const)('a %s refusal of Skip import says why and links the place to fix it, in a new tab', async (_code, refusal, sentence, linkName, href) => {
     mockSuccessfulRequests()
@@ -771,7 +771,7 @@ describe('AgentImportFlow', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
 
     const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent("config.json can't be read, so setup couldn't be marked done.")
+    expect(alert).toHaveTextContent("config.json can't be read. Setup was not marked done.")
     expect(alert).toHaveTextContent('Your imported items are kept.')
     // Not the settings line: the import was written, so "nothing was saved" is false.
     expect(alert).not.toHaveTextContent('nothing was saved')
@@ -980,7 +980,7 @@ describe('AgentImportFlow', () => {
 
     expect(screen.getByText('Over a size or count limit')).toHaveAttribute('data-reason', 'row_count_limit')
     expect(screen.getByText('Not supported yet')).toHaveAttribute('data-reason', 'unsupported_schedule_schema')
-    expect(screen.getByText('Holds credentials, so it stays with its source')).toHaveAttribute('data-reason', 'credential_bearing_server')
+    expect(screen.getByText('Holds credentials and stays with its source')).toHaveAttribute('data-reason', 'credential_bearing_server')
     expect(screen.getByText('Skipped')).toHaveAttribute('data-reason', 'a_code_no_one_knows_yet')
     expect(screen.getByText('Secrets are never imported')).toBeInTheDocument()
     expect(screen.queryByText('row_count_limit')).toBeNull()
@@ -1006,7 +1006,7 @@ describe('AgentImportFlow', () => {
     expect(failures).toHaveLength(1)
     expect(failures[0]).toHaveAttribute('role', 'alert')
     expect(failures[0]).toHaveTextContent('Could not be read as valid settings')
-    expect(screen.getByText('Holds credentials, so it stays with its source').closest('[role="alert"]')).toBeNull()
+    expect(screen.getByText('Holds credentials and stays with its source').closest('[role="alert"]')).toBeNull()
   })
 
   it('reads a skip code by its kind, not by a suffix another kind shares', () => {

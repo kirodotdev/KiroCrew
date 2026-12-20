@@ -141,7 +141,7 @@ describe('KiroAccountModal sign-out link', () => {
     renderModal(READING)
     const dialog = await screen.findByRole('dialog', { name: 'Kiro Account' })
     expect(await within(dialog).findByTestId('kiro-account-sign-in-settings-error', {}, QUERY_CHAIN)).toHaveTextContent(
-      'Could not load settings, so the sign-out link can’t be shown.',
+      'Could not load settings, and the sign-out link can’t be shown.',
     )
     expect(within(dialog).queryByTestId('kiro-account-sign-in-settings')).toBeNull()
   })
@@ -245,7 +245,7 @@ describe('KiroAccountModal with no usable Kiro sign-in', () => {
     const onClose = renderModal('signin-required')
     const dialog = await screen.findByRole('dialog', { name: 'Kiro Account' })
     // Both reads (the harness, then Crew's sign-in) must land before this state shows.
-    const LAPSED = 'Your Kiro sign-in is no longer valid, so your account and credits can’t be shown. Sign in again to see them.'
+    const LAPSED = 'Your Kiro sign-in is no longer valid. Sign in again to see your account and credits.'
     await within(dialog).findByText(LAPSED, {}, QUERY_CHAIN)
     expect(within(dialog).getByRole('alert')).toHaveTextContent(LAPSED)
     expect(within(dialog).queryByRole('button', { name: /Ask the agent/i })).toBeNull()
@@ -265,7 +265,7 @@ describe('KiroAccountModal with no usable Kiro sign-in', () => {
     await within(dialog).findByRole('button', SIGN_IN_LINK, QUERY_CHAIN)
     // The notice waits on Crew's sign-in read, which lands after the link's config read.
     const alert = await within(dialog).findByRole('alert', {}, QUERY_CHAIN)
-    expect(alert).toHaveTextContent('Your Kiro sign-in is no longer valid, so your account and credits can’t be shown. Sign in again to see them.')
+    expect(alert).toHaveTextContent('Your Kiro sign-in is no longer valid. Sign in again to see your account and credits.')
     expect(within(dialog).getByRole('button', { name: /Ask the agent/i })).toBeInTheDocument()
     expect(within(dialog).queryByText(/No active Kiro sign-in/)).toBeNull()
   })
@@ -319,7 +319,7 @@ describe('KiroAccountModal with no usable Kiro sign-in', () => {
     )
     const dialog = await screen.findByRole('dialog', { name: 'Kiro Account' })
     await waitFor(() => expect(screen.getByTestId('harness').textContent).toBe(backend), QUERY_CHAIN)
-    expect(within(dialog).getByRole('alert')).toHaveTextContent('Sign in to Kiro again — for example by running kiro-cli login')
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('Sign in to Kiro again, for example with kiro-cli login')
     expect(within(dialog).queryByRole('button', SIGN_IN_LINK)).toBeNull()
   })
 
@@ -333,7 +333,7 @@ describe('KiroAccountModal with no usable Kiro sign-in', () => {
     )
     const dialog = await screen.findByRole('dialog', { name: 'Kiro Account' })
     await waitFor(() => expect(screen.getByTestId('harness').textContent).toBe('kiro'), QUERY_CHAIN)
-    expect(within(dialog).getByRole('alert')).toHaveTextContent('Sign in to Kiro again — for example by running kiro-cli login')
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('Sign in to Kiro again, for example with kiro-cli login')
     expect(within(dialog).getByRole('button', { name: /Ask the agent/i })).toBeInTheDocument()
   })
 })

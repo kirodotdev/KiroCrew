@@ -70,8 +70,8 @@ describe('the chat-folder picker', () => {
     // the "Hide in chat" toggle directly above it, in the DEFAULT state -- a blind
     // reader could not tell the two apart while it only appeared after checking
     // the box.
-    expect(await screen.findByText(/Filing does not hide anything/)).toBeVisible()
-    expect(screen.getByText(/notifications and Slack delivery are unchanged/)).toBeVisible()
+    expect(await screen.findByText(/Filing hides nothing/)).toBeVisible()
+    expect(screen.getByText(/Notifications and Slack delivery stay the same/)).toBeVisible()
   })
 
   it('sends the picked folder on create', async () => {
@@ -175,7 +175,7 @@ describe('the chat-folder picker', () => {
     expect(picker).toBeEnabled()
 
     await userEvent.click(screen.getByLabelText('Hide in chat'))
-    expect(await screen.findByText(/nothing to file/)).toBeVisible()
+    expect(await screen.findByText(/no chat session to file/)).toBeVisible()
     expect(screen.getByLabelText('Chat folder')).toBeDisabled()
   })
 
@@ -187,7 +187,7 @@ describe('the chat-folder picker', () => {
       <JobForm layout="vertical" agents={[]} onSaved={() => {}} job={makeJob({ persistent_session: false })} />,
     )
     expect(await screen.findByLabelText('Chat folder')).toBeDisabled()
-    const hint = screen.getByText(/opens no chat tab, so there is nothing to file/)
+    const hint = screen.getByText(/opens no chat tab to file/)
     expect(hint).toBeVisible()
     // It names what a job needs to be filed, without promising this job can get it.
     expect(hint).toHaveTextContent(/keeps one conversation, or starts each run in a new chat/)
@@ -293,7 +293,7 @@ describe('the chat-folder picker', () => {
     const notice = await screen.findByText(/Could not load your chat folders/)
     expect(notice).toBeVisible()
     expect(notice.textContent).not.toMatch(/reload/i)
-    expect(notice.textContent).toMatch(/Everything else on this form still saves/)
+    expect(notice.textContent).toMatch(/save the rest of the form/)
   })
 
   it('offers a retry that refetches the list in place, keeping the draft', async () => {

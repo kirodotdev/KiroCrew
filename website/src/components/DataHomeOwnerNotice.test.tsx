@@ -26,7 +26,7 @@ describe('DataHomeOwnerStatusNotice', () => {
     vi.mocked(api.status).mockResolvedValue(access('root'))
     renderWithProviders(<DataHomeOwnerStatusNotice />)
     const notice = await screen.findByTestId('settings-data-home-owner')
-    expect(notice).toHaveTextContent("Some Kiro Crew files in /srv/crew-data belong to root, so Kiro Crew can't read them.")
+    expect(notice).toHaveTextContent("Some Kiro Crew files in /srv/crew-data belong to root, and Kiro Crew can't read them.")
     expect(notice).toHaveTextContent('Kiro Crew was probably started as root once, for example with sudo. Stop running it as root')
     const link = screen.getByTestId('data-home-owner-help-link')
     expect(link).toHaveAttribute('href', HELP)
@@ -38,7 +38,7 @@ describe('DataHomeOwnerStatusNotice', () => {
     vi.mocked(api.status).mockResolvedValue(access(''))
     renderWithProviders(<DataHomeOwnerStatusNotice />)
     expect(await screen.findByTestId('settings-data-home-owner'))
-      .toHaveTextContent("Some Kiro Crew files in /srv/crew-data can't be used by this account, so Kiro Crew can't read them.")
+      .toHaveTextContent("Some Kiro Crew files in /srv/crew-data are closed to this account, and Kiro Crew can't read them.")
   })
 
   it.each([
