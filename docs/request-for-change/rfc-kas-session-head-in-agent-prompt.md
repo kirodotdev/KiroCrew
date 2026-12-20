@@ -99,7 +99,7 @@ not have had. The three blocks above qualify. These stay in the first message:
 
 ### 4.2 When it applies (a positive gate)
 
-All four hold, each a positive test (harness-parity H5, H6):
+All five hold, each a positive test (harness-parity H5, H6):
 
 1. The harness is KAS and `KasHarness.agent_prompt_applied` is true: the relay
    at or above `KAS_AGENT_PROMPT_MIN_KIRO_CLI`, or Kiro Crew's own engine at or
@@ -111,6 +111,15 @@ All four hold, each a positive test (harness-parity H5, H6):
 4. The session key is a dashboard key. Cron, heartbeat, sub-agent, task-runner
    and channel sessions keep today's path (a minimal cron start sends no
    `[CRITICAL RULES]`, so a head there would add text).
+5. The session is started or loaded for a dashboard turn (added 2026-12-20,
+   #55609). The claim names the interface that carries its turn
+   (`session_head.claimed_for`): the dashboard's own turn and the tab's prefetch
+   name the dashboard. A dashboard chat resumed from Discord, Teams, Telegram or a
+   linked Slack thread, a pre-warmed session, and any start that names no
+   interface keep today's path. The head's `[CRITICAL RULES]` are the dashboard
+   variant, which tells the model not to repeat a built-in file edit as a diff
+   block; a channel renders no diff cards and its turn's message asks for the
+   diff, so a head there would put the opposite rule ahead of it.
 
 Everything else is unchanged: every other harness, custom agents, conductors,
 crewmate workers, sub-agent targets, mode and model switches.
@@ -136,6 +145,9 @@ crewmate workers, sub-agent targets, mode and model switches.
 |---|---|
 | Re-open on the same route | the head is sent again; same bytes, the engine replays its first message from the cache |
 | Re-open where the head is not applied (a Kiro CLI or an engine of Kiro Crew's own below its floor, a build without this change) | **the agent prompt is re-sent in the resume message** (below) |
+| Re-open for a channel's turn (a dashboard chat resumed from Discord, Teams, Telegram or a linked Slack thread) | no head is sent (section 4.2, gate 5), so the same re-send applies, beside that channel's `[CRITICAL RULES]` |
+| An MCP config reload in the middle of a conversation | the session keeps what it holds: a head is sent again, and a session with none gets none |
+| A channel's turn on a live session that already holds a head (no reload) | unchanged: the head stays in the agent prompt, as its blocks stay in the first message on today's path |
 | Compaction | unchanged: Kiro Crew re-sends `[AGENT SYSTEM PROMPT]` and `[TOOL NAMES]` as today |
 | A host reading or the prompt file changed before a re-open | the engine rebuilds its first message once from the new head (its designed path for a changed client prompt) and caches that |
 

@@ -791,7 +791,8 @@ agent whose persona carries Crew's placeholders is sent it as the block renders 
 (`acp/kas_prompt.py`), so the block is left out unless a reading such as the
 delegation cap moved before the first turn; a Bot's own session keeps the raw text
 its essentials compare. And on Crew's bundled engine at KAS 0.66.58 or later, a
-dashboard chat on the default agent sends its session head in place of the stub
+dashboard chat on the default agent, started or re-opened for a turn typed in the
+dashboard, sends its session head in place of the stub
 (`[AGENT SYSTEM PROMPT]`, the dashboard
 `[CRITICAL RULES]` and `[TOOL NAMES]`), so the engine's prompt cache serves them on
 later chats (`session_head.py`); a remote-workspace notice after the head does not
