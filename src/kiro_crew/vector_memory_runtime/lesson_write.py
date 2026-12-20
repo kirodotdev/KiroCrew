@@ -514,7 +514,12 @@ def write_lesson(
         # is still stored, the promotion ``tier_permissions`` allows.
         outranks = _outranks_write(existing, source, confidence)
         may_retire_existing = may_retire_existing and not outranks
-        declines_on_match = outranks and not covering_row_arrives_less_often
+        # The legacy ``lessons.jsonl`` import carries rows the user already has (an
+        # exception to a blanket rule, say), so it is stored beside the row it
+        # matches, never declined; ``outranks`` above still keeps it from retiring one.
+        declines_on_match = (
+            outranks and not covering_row_arrives_less_often and source != "migration"
+        )
 
         # Substring dedup
         if rule_lower in existing_lower and not covering_row_arrives_less_often:

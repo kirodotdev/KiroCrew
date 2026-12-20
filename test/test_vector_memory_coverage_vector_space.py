@@ -482,6 +482,26 @@ class TestLessonDedupPaths:
         ],
         ids=["contains", "keyword-overlap"],
     )
+    def test_a_migrated_lesson_matching_a_user_rule_is_stored_beside_it(
+        self, tmp_path: Path, taught: str, submitted: str
+    ) -> None:
+        """The legacy import keeps the user's exception and never retires the user's rule."""
+        store = _store(tmp_path)
+        store.embed_fn = _TableEmbedder({taught: _unit(0), submitted: _unit(1)})
+        assert store.write_lesson(taught)  # user_explicit
+        result = store.write_lesson(submitted, source="migration")
+        assert result.outcome is LessonWriteOutcome.INSERTED
+        assert result.superseded == ()
+        assert sorted(_lesson_texts(store)) == sorted([taught, submitted])
+
+    @pytest.mark.parametrize(
+        "taught, submitted",
+        [
+            ("Zebra crossings need beacons", "Zebra crossings need beacons after dusk"),
+            ("Quokkas patrol the deck", "Quokkas patrol the western observation deck at dawn"),
+        ],
+        ids=["contains", "keyword-overlap"],
+    )
     def test_a_standing_write_over_a_user_finding_is_still_stored(
         self, tmp_path: Path, taught: str, submitted: str
     ) -> None:
