@@ -12673,10 +12673,22 @@ credential-free, so it cannot serve a private repository the operator can read.
   or Windows' `list2cmdline`), so a data home with a space still pastes as one
   argument. Nothing registers, builds or runs app code here, and uninstall leaves
   the checkout in place.
+- **An update from a checkout nobody pulled.** An update copies the checkout and
+  never fetches. When the version is the same and the staged copy holds exactly the
+  app files already installed, `update_app` answers `<name> v<version>: nothing
+  changed, the installed files already match its source`, and for a source inside
+  `app-git-checkouts` adds the `git -C` command that brings newer files: the pull,
+  or on a detached HEAD the tag commands above. `update_unchanged.same_app_files`
+  compares names, kinds, permission bits, link targets and contents. It skips what
+  no copy could have installed (the names the copy leaves out at any depth, and
+  `data`, `.app_secret` and `app-crons.json` at the root) and counts a tree it
+  cannot read as changed. Only the message depends on the answer: the swap, the
+  record and the re-registration run either way.
 
-Writers: `apps/git_install.py`, `cli_commands_app.py` (`_resolve_install_source`,
-`_print_git_update_hint`), `cli_parser_agent.py` (`--ref`, `--subdirectory`).
-Pinned by `test/test_app_install_git.py`. Its two git spawns are not sandboxed,
+Writers: `apps/git_install.py`, `apps/update_unchanged.py`, `cli_commands_app.py`
+(`_resolve_install_source`, `_print_git_update_hint`), `cli_parser_agent.py` (`--ref`,
+`--subdirectory`). Pinned by `test/test_app_install_git.py` and
+`test/test_app_update_unchanged.py`. Its two git spawns are not sandboxed,
 since the clone needs the operator's SSH agent, `~/.ssh` and credential helpers,
 and are listed with that justification in `test/spawn_audit_helpers.py`.
 

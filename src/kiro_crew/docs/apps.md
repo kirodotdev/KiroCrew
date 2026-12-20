@@ -253,7 +253,8 @@ Each install keeps its clone in a new folder under `~/.kiro/crew/app-git-checkou
 prints where. To update the app, run `git -C <that folder> pull`, then
 `kirocrew app update <app>`, or on native Windows press **Update** (or **Sync**) on the app's
 page in the dashboard (after a `--ref <tag>` install, the command prints how to move to
-another tag). Old clones are never deleted for you: remove one once its app is uninstalled. A URL with a password
+another tag). Without the pull, `update` finds nothing new and says so, with the command to
+run. Old clones are never deleted for you: remove one once its app is uninstalled. A URL with a password
 or token in it, or a plaintext `http://` or `git://` URL, is refused: use an SSH key or a
 git credential helper instead.
 

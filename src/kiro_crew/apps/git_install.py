@@ -45,8 +45,10 @@ from kiro_crew.apps.registry import (
     _strip_git_target_userinfo,
 )
 from kiro_crew.config.loader import config_dir
+from kiro_crew.jsonl_util import open_regular_nofollow
 from kiro_crew.owner_only_files import ensure_directory
 from kiro_crew.platform_compat import kill_popen_tree, rmtree_force
+from kiro_crew.shell_quoting import shell_quoted
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.user_json import loads_user_json
 
@@ -62,6 +64,8 @@ _CLONE_EXIT_WAIT_S = 10
 #: Seconds the ``rev-parse`` that reads the cloned commit may take.
 _REV_PARSE_TIMEOUT_S = 30
 MAX_URL_LEN = 2048
+#: The largest ``.git/HEAD`` read: one ref name or one commit id.
+_HEAD_MAX_BYTES = 4096
 
 #: A branch or tag name ``git clone --branch`` accepts, with no ``..`` and no
 #: leading ``-`` (``fullmatch``, so a trailing newline does not pass).
@@ -223,6 +227,34 @@ def validate_subdirectory(subdirectory: str | None) -> tuple[str, ...]:
 def git_checkouts_root() -> Path:
     """``<data home>/app-git-checkouts``: one checkout per git URL install attempt."""
     return config_dir() / GIT_CHECKOUTS_DIRNAME
+
+
+def checkout_holding(source: Path) -> Path | None:
+    """The clone made here that holds the resolved folder *source*, or ``None``."""
+    try:
+        inside = source.relative_to(git_checkouts_root().resolve())
+    except (OSError, ValueError):
+        return None
+    return git_checkouts_root() / inside.parts[0] if inside.parts else None
+
+
+def on_a_branch(checkout: Path) -> bool | None:
+    """Whether *checkout* follows a branch (one on a tag does not), or ``None`` if unreadable."""
+    try:
+        with open_regular_nofollow(checkout / ".git" / "HEAD", max_bytes=_HEAD_MAX_BYTES) as head:
+            return head.read().startswith(b"ref: ")
+    except OSError:
+        return None
+
+
+def newer_commits_command(checkout: Path, *, branch: bool) -> str:
+    """What the operator runs to bring newer files into *checkout*, quoted for their shell."""
+    # Quoted, so a data home with a space in its path still pastes as one argument.
+    folder = shell_quoted(checkout)
+    if branch:
+        return f"git -C {folder} pull"
+    # A tag clone fetches only that tag, so a pull would never move it.
+    return f"git -C {folder} fetch --depth 1 origin tag <tag>, git -C {folder} checkout <tag>"
 
 
 def _git_on_path() -> bool:

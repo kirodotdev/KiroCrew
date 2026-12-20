@@ -33,7 +33,13 @@ from kiro_crew.apps.git_install import (
     validate_ref,
     validate_subdirectory,
 )
-from kiro_crew.apps.manager import APP_MANIFEST_FILENAME, _read_installed
+from kiro_crew.apps.manager import (
+    APP_MANIFEST_FILENAME,
+    _read_installed,
+    app_dir,
+    install_app,
+    update_app,
+)
 from kiro_crew.cli_commands import _handle_app, _print_git_update_hint
 from kiro_crew.cli_parser_agent import register_app_parser
 from kiro_crew.testing.links import make_dir_link
@@ -530,6 +536,24 @@ class TestRealGit:
         assert (fetched.app_dir / APP_MANIFEST_FILENAME).is_file()
         assert len(fetched.commit) == 40
         assert fetched.branch == branch
+
+    def test_an_update_says_when_the_clone_brought_nothing_new(self, repo, home) -> None:
+        """#56126: a commit that keeps the version reaches the app only after a pull."""
+        fetched = fetch_app_from_git(repo.as_uri())
+        assert install_app(fetched.app_dir).ok
+        (repo / "app" / "notes.txt").write_text("merged", encoding="utf-8")
+        self._git("add", ".", cwd=repo)
+        self._git("commit", "-q", "-m", "same version, new file", cwd=repo)
+
+        stale = update_app(fetched.app_dir)
+        assert stale.ok
+        assert stale.message.startswith(f"{APP} v1.0.0: nothing changed")
+        assert f"run git -C {_shell_quoted(fetched.checkout)} pull, then" in stale.message
+        assert not (app_dir(APP) / "notes.txt").exists()
+
+        self._git("-c", "protocol.file.allow=always", "pull", "-q", cwd=fetched.checkout)
+        assert update_app(fetched.app_dir).message == f"updated {APP} v1.0.0 -> v1.0.0"
+        assert (app_dir(APP) / "notes.txt").read_text(encoding="utf-8") == "merged"
 
     def test_a_missing_ref_fails_and_leaves_nothing(self, repo, home) -> None:
         with pytest.raises(GitInstallError, match="git clone failed"):

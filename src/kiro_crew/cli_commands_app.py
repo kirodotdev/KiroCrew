@@ -135,10 +135,9 @@ def _print_git_update_hint(fetched: FetchedApp | None) -> None:
     # facade serves this module's names and does not own this one.
     import socket
 
-    from kiro_crew.shell_quoting import shell_quoted
+    from kiro_crew.apps.git_install import newer_commits_command
 
-    # Quoted, so a data home with a space in its path still pastes as one argument.
-    checkout = shell_quoted(str(fetched.checkout))
+    newer = newer_commits_command(fetched.checkout, branch=bool(fetched.branch))
     # The same test as the `app update` refusal, so the hint never names a
     # command that refuses on this platform.
     if hasattr(socket, "AF_UNIX"):
@@ -146,14 +145,9 @@ def _print_git_update_hint(fetched: FetchedApp | None) -> None:
     else:
         then = "then press Update (or Sync) on the app's page in the dashboard"
     if fetched.branch:
-        print(f"   To update it later: git -C {checkout} pull, {then}")
+        print(f"   To update it later: {newer}, {then}")
         return
-    # A tag clone fetches only that tag, so a pull would never move it.
-    print(
-        f"   It is pinned to a tag. To move it to another one: "
-        f"git -C {checkout} fetch --depth 1 origin tag <tag>, "
-        f"git -C {checkout} checkout <tag>, {then}"
-    )
+    print(f"   It is pinned to a tag. To move it to another one: {newer}, {then}")
 
 
 def _install_app_through_gateway(source: str) -> bool:

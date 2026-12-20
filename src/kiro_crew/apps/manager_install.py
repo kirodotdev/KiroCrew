@@ -704,6 +704,7 @@ def update_app(
     # Imported here, not at module level: the MCP listing imports this module and
     # its import budget has no room (test_mcp_listing_import_budget).
     from kiro_crew.apps import protected_app_ui
+    from kiro_crew.apps.update_unchanged import same_app_files, unchanged_message
 
     try:
         source = Path(source).expanduser().resolve()
@@ -1100,6 +1101,7 @@ def update_app(
         return AppResult(ok=False, name=name, error=f"failed to update app files: {exc}")
     new_pin: _PinnedDir | None = None
     out_pin: _PinnedDir | None = None
+    unchanged = False
     pins = contextlib.ExitStack()
     pins.callback(dest_pin.close)
     with pins, _tree_swap(name), update_marker:
@@ -1122,6 +1124,13 @@ def update_app(
             copy_app_tree_as_installed(source, staging, data_preserved=preserved_data_awaits(name))
             new_pin = pins.enter_context(contextlib.closing(_pin(staging)))
             _remove_in(new_pin, INSTALLED_META_FILENAME)
+            # Before any file moves, so both trees are whole. An adoption runs while the
+            # gateway boots, and nobody reads its message.
+            unchanged = (
+                _adoption is None
+                and manifest.version == old_version
+                and same_app_files(dest_pin.path, new_pin.path)
+            )
             out_pin = pins.enter_context(contextlib.closing(_new_pinned_dir(moving_out)))
             _move_out_old_entries(dest_pin, out_pin)
             _rename_pinned(out_pin, retired)
@@ -1213,6 +1222,11 @@ def update_app(
         if prior_startup_text is not None and not manifest.ui.startup
         else ""
     )
+    headline = (
+        unchanged_message(name, manifest.version, source)
+        if unchanged
+        else f"updated {name} v{old_version} -> v{manifest.version}"
+    )
     if session_control_widening is not None:
         sel().log_api_access(
             caller="app_update",
@@ -1225,7 +1239,7 @@ def update_app(
             ok=True,
             name=name,
             message=(
-                f"updated {name} v{old_version} -> v{manifest.version}; "
+                f"{headline}; "
                 f"disabled because this version newly requests {session_control_widening.words}"
                 " -- review it on the app page and enable again" + startup_notice
             ),
@@ -1243,7 +1257,7 @@ def update_app(
             ok=True,
             name=name,
             message=(
-                f"updated {name} v{old_version} -> v{manifest.version}; "
+                f"{headline}; "
                 "this version requests new permissions, which stay off until you "
                 "approve them on the app page" + startup_notice
             ),
@@ -1251,5 +1265,5 @@ def update_app(
     return AppResult(
         ok=True,
         name=name,
-        message=f"updated {name} v{old_version} -> v{manifest.version}" + startup_notice,
+        message=headline + startup_notice,
     )
