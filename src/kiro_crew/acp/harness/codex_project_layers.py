@@ -22,6 +22,7 @@ __all__ = [
     "_codex_main_checkout",
     "_codex_project_config_files",
     "_codex_trust_key",
+    "_linked_main_checkout",
     "refuse_unconsented_folder",
 ]
 
@@ -81,6 +82,36 @@ def _codex_main_checkout(project_root: Path) -> Path | None:
         if admin.parent.name != "worktrees":
             return None
         common = (admin / (admin / "commondir").read_text(encoding="utf-8").strip()).resolve()
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return common.parent
+
+
+def _linked_main_checkout(project_root: Path) -> Path | None:
+    """:func:`_codex_main_checkout`, but a ``.git`` file counts only when git's back-link holds.
+
+    A linked worktree's ``.git`` file names ``<common>/worktrees/<name>``, and git writes
+    that admin folder's ``gitdir`` file back at the worktree's ``.git``. A folder that
+    only carries a ``.git`` file and ``commondir`` of its own (an unpacked archive) cannot
+    write inside another repository's ``.git``, so it is its own repository here, never
+    the one it names. ``None`` when the ``.git`` file or admin folder cannot be read.
+    Blocking.
+    """
+    dot_git = project_root / ".git"
+    try:
+        if dot_git.is_dir():
+            return project_root
+        line = dot_git.read_text(encoding="utf-8").strip()
+        if not line.startswith("gitdir:"):
+            return None
+        admin = (project_root / line[len("gitdir:") :].strip()).resolve()
+        common = (admin / (admin / "commondir").read_text(encoding="utf-8").strip()).resolve()
+        if admin.parent != common / "worktrees" or not common.is_dir():
+            return None
+        # Absolute by default; relative to the admin folder with worktree.useRelativePaths.
+        back = (admin / (admin / "gitdir").read_text(encoding="utf-8").strip()).resolve()
+        if back != dot_git.resolve():
+            return None
     except (OSError, ValueError, RuntimeError):
         return None
     return common.parent

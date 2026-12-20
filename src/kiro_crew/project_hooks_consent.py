@@ -1030,26 +1030,45 @@ def harness_project_consented(
     harness = _harness_prints(doc)
     if harness.get(key, {}).get(backend) == digest:
         return True
-    return backend == _CODEX_BACKEND and _same_repo_codex_on(key, digest, harness)
+    return backend == _CODEX_BACKEND and bool(_same_repo_codex_keys(key, digest, harness))
 
 
-def _same_repo_codex_on(key: str, digest: str, harness: Mapping[str, Mapping[str, str]]) -> bool:
-    """Whether the owner turned on *digest* for another checkout of *key*'s repository.
+def _same_repo_codex_keys(
+    key: str, digest: str, harness: Mapping[str, Mapping[str, str]]
+) -> list[str]:
+    """The other folders whose Codex ``on`` for *digest* also covers *key*.
 
     A run worktree (subagent, task, crewmate, code channel) is a new folder each time,
     so a per-folder ``on`` could never reach it. The digest is over paths relative to
     the folder, so equal digests mean the same ``.codex`` bytes the owner approved;
     an edit digests differently and asks again. Only a checkout whose repository
     (``project_config_gate.codex_repository``) is the same counts, so a copy of the
-    files in an unrelated repository still asks.
+    files in an unrelated repository still asks. A Turn off pops these too
+    (:func:`set_choice`), so Off covers what On covered.
     """
     others = [k for k, by in harness.items() if k != key and by.get(_CODEX_BACKEND) == digest]
-    if not others:
-        return False
+    if not others or not digest:
+        return []
     from kiro_crew.agent_sdk.project_config_gate import codex_repository
 
     repo = codex_repository(key)
-    return repo is not None and any(codex_repository(k) == repo for k in others)
+    return [] if repo is None else [k for k in others if codex_repository(k) == repo]
+
+
+def _drop_carried_codex_on(key: str, harness: dict[str, dict[str, str]]) -> None:
+    """Pop the Codex ``on`` of every other checkout whose yes carries to *key*.
+
+    A Turn off of *key* must stop its Codex config, and a carried yes would otherwise
+    keep it on. Blocking: digests *key*'s files and reads the ``.git`` entries.
+    """
+    digest = _harness_project_prints(key, only=_CODEX_BACKEND).get(_CODEX_BACKEND, "")
+    for other in _same_repo_codex_keys(key, digest, harness):
+        cur = dict(harness[other])
+        cur.pop(_CODEX_BACKEND, None)
+        if cur:
+            harness[other] = cur
+        else:
+            harness.pop(other, None)
 
 
 def claude_settings_prints(key: str) -> dict[str, str]:
@@ -1142,6 +1161,8 @@ def set_choice(
       (:func:`claude_settings_consented`).
     * :data:`TIER_HARNESS` -- the opencode / MiMo project config
       (:func:`harness_project_consented`); with *backend*, only that backend's digest.
+      A Codex ``off`` also pops the Codex ``on`` of each other checkout of the same
+      repository whose yes carries to *folder*, so it is off in all of them.
     * ``None`` -- every tier (``kirocrew project-settings hold`` and in-process
       callers). No HTTP caller reaches it: the PUT maps an absent tier to ``kas``.
 
@@ -1247,6 +1268,8 @@ def set_choice(
                 else:
                     harness[key] = _harness_project_prints(key)
             elif one_backend is not None:
+                if one_backend == _CODEX_BACKEND:
+                    _drop_carried_codex_on(key, harness)
                 cur = dict(harness.get(key, {}))
                 cur.pop(one_backend, None)
                 if cur:
@@ -1254,6 +1277,7 @@ def set_choice(
                 else:
                     harness.pop(key, None)
             else:
+                _drop_carried_codex_on(key, harness)
                 harness.pop(key, None)
         doc["folders"] = folders
         doc["hook_fingerprints"] = prints

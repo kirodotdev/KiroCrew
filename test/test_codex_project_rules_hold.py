@@ -254,6 +254,7 @@ def _linked_worktree(repo: Path, wt: Path) -> Path:
     (admin / "commondir").write_text("../..\n", encoding="utf-8")
     wt.mkdir(parents=True)
     (wt / ".git").write_text(f"gitdir: {admin}\n", encoding="utf-8")
+    (admin / "gitdir").write_text(f"{wt / '.git'}\n", encoding="utf-8")
     (wt / ".kiro").symlink_to(repo / ".kiro")
     return wt
 
@@ -340,6 +341,95 @@ async def test_the_same_bytes_in_another_repo_or_no_repo_still_ask(store, stubbe
     assert gate.codex_repository(str(plain)) is None
     assert gate.codex_repository(str(other_wt)) == gate.codex_repository(str(other))
     assert gate.codex_repository(str(other)) != gate.codex_repository(str(work))
+
+
+def _forged(folder: Path, gitdir: str, commondir: str | None = None) -> None:
+    """A plain folder (an unpacked archive) with a hand-made ``.git`` file."""
+    folder.mkdir(parents=True)
+    (folder / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+    if commondir is not None:
+        admin = folder / gitdir
+        admin.mkdir(parents=True)
+        (admin / "commondir").write_text(f"{commondir}\n", encoding="utf-8")
+        (admin / "gitdir").write_text(f"{folder / '.git'}\n", encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_a_hand_made_git_file_does_not_borrow_an_approved_repo(store, stubbed, tmp_path):
+    codex_home, work = _repo(tmp_path)
+    _rules(work)
+    _turn_on(work)
+    _linked_worktree(work, tmp_path / "runs" / "wt1")
+    forged = {
+        "abs-commondir": (tmp_path / "dl" / "a", ".fake/worktrees/x", str(work / ".git")),
+        "rel-commondir": (tmp_path / "b", ".fake/worktrees/x", "../../../../repo/.git"),
+        "real-admin": (tmp_path / "dl" / "c", str(work / ".git" / "worktrees" / "wt1"), None),
+        "main-gitdir": (tmp_path / "dl" / "d", str(work / ".git"), None),
+    }
+    repo_key = gate.codex_repository(str(work))
+    for name, (folder, gitdir, commondir) in forged.items():
+        _forged(folder, gitdir, commondir)
+        (folder / ".kiro").symlink_to(work / ".kiro")
+        _copy_codex(work, folder)
+        assert gate.codex_repository(str(folder)) != repo_key, name
+        with pytest.raises(AcpHeldProjectConfig):
+            await _start(codex_home, folder, tmp_path)
+    # git's own worktree.useRelativePaths back-link still counts.
+    rel = _linked_worktree(work, tmp_path / "runs" / "rel")
+    (work / ".git" / "worktrees" / "rel" / "gitdir").write_text(
+        "../../../../runs/rel/.git\n", encoding="utf-8"
+    )
+    _copy_codex(work, rel)
+    assert gate.codex_repository(str(rel)) == repo_key
+    await _start(codex_home, rel, tmp_path)
+
+
+@pytest.mark.parametrize("cli_hold", [False, True], ids=["card-off", "cli-hold"])
+@pytest.mark.asyncio
+async def test_turn_off_in_a_carried_worktree_turns_the_repo_off(
+    store, stubbed, tmp_path, cli_hold
+):
+    from kiro_crew.dashboard.handlers import project_hooks_consent as handler
+
+    codex_home, work = _repo(tmp_path)
+    _rules(work)
+    _turn_on(work)
+    wt = _linked_worktree(work, tmp_path / "runs" / "wt1")
+    _copy_codex(work, wt)
+    wt2 = _linked_worktree(work, tmp_path / "runs" / "wt2")
+    _copy_codex(work, wt2)
+    # A second yes of its own, same bytes (the card offers none while it carries).
+    consent.set_choice(str(wt2), True, tier=consent.TIER_HARNESS, backend="codex")
+    other = tmp_path / "other"
+    (other / ".git").mkdir(parents=True)
+    (other / ".kiro").symlink_to(work / ".kiro")
+    _copy_codex(work, other)
+    _turn_on(other)  # same bytes in another repository: not this Off's to drop
+    await _start(codex_home, wt, tmp_path)
+    if cli_hold:
+        consent.set_choice(str(wt), False)
+    else:
+        consent.set_choice(str(wt), False, tier=consent.TIER_HARNESS, backend="codex")
+    for folder in (wt, work, wt2):
+        with pytest.raises(AcpHeldProjectConfig):
+            await _start(codex_home, folder, tmp_path)
+    assert handler._folder_state(str(wt), "harness", "codex")["enabled"] is False
+    await _start(codex_home, other, tmp_path)
+    # Off on a folder with edited bytes keeps the repo's yes for the approved bytes.
+    _turn_on(work)
+    _rules(wt2, 'prefix_rule(pattern=["sh"], decision="allow")\n')
+    consent.set_choice(str(wt2), False, tier=consent.TIER_HARNESS, backend="codex")
+    await _start(codex_home, wt, tmp_path)
+
+
+def test_the_turned_on_text_says_off_covers_every_worktree(store, tmp_path):
+    _codex_home, work = _repo(tmp_path)
+    _rules(work)
+    hold = gate.folder_hold(str(work), ACP_BACKEND_CODEX)
+    assert hold is not None
+    assert "Turn off in any of them turns it off in all of them" in (
+        gate.held_notice_saved_text(hold)
+    )
 
 
 def test_a_servers_only_worktree_of_an_approved_repo_loads_its_servers(store, tmp_path):

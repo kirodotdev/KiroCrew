@@ -794,18 +794,22 @@ def project_code_dirs(work_dir: str, backend: str) -> list[str]:
 def codex_repository(work_dir: str) -> str | None:
     """The repository *work_dir* is a checkout of, as a trust key, or ``None``.
 
-    The main checkout of the git root the gate's own walk stops at, read from the
-    ``.git`` file as codex reads it (``codex_project_layers._codex_main_checkout``), so
-    every linked worktree of one repository answers the same. ``None`` when the walk
-    reaches no ``.git`` (no repository, past the depth bound, or stopped below home)
-    or the ``.git`` entry cannot be read. Blocking.
+    The main checkout of the git root the gate's own walk stops at, so every linked
+    worktree of one repository answers the same. A ``.git`` file counts only when the
+    repository it names links back to it (``codex_project_layers._linked_main_checkout``),
+    so a folder with a hand-made ``.git`` file is not that repository. ``None`` when the
+    walk reaches no ``.git`` (no repository, past the depth bound, or stopped below home)
+    or the ``.git`` entry or its back-link cannot be read. Blocking.
     """
-    from kiro_crew.acp.harness.codex_project_layers import _codex_main_checkout, _codex_trust_key
+    from kiro_crew.acp.harness.codex_project_layers import (
+        _codex_trust_key,
+        _linked_main_checkout,
+    )
 
     dirs, exhausted = _project_dirs(work_dir)
     if exhausted or not dirs or not (dirs[-1] / ".git").exists():
         return None
-    main = _codex_main_checkout(dirs[-1])
+    main = _linked_main_checkout(dirs[-1])
     return None if main is None else _codex_trust_key(main)
 
 
@@ -1279,7 +1283,14 @@ def held_notice_text(hold: HeldHarnessConfig) -> str:
 def held_notice_saved_text(hold: HeldHarnessConfig) -> str:
     """The sentence shown once the owner turns the folder on."""
     label = _backend_label(hold.backend)
-    return (
+    text = (
         f"ℹ This folder's {label} project config is turned on. It loads from your next "
         "session, until the files change."
     )
+    if hold.backend == ACP_BACKEND_CODEX:
+        # The yes carries to other worktrees of the repository (project_hooks_consent).
+        text += (
+            " It also loads in other worktrees of this repository with the same files, and "
+            "Turn off in any of them turns it off in all of them."
+        )
+    return text
