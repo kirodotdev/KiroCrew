@@ -654,6 +654,14 @@ function createFeedLane({
     };
     const timer = setTimeout(() => {
       log.error(`[update] installer did not take over within ${STAGING_QUIT_HOLD_MAX_MS}ms (${reason}) — no longer holding quits`);
+      // A quit-time install (Restart now, or the start-time retry behind the
+      // install window) is waiting on a quit it prevented, with the gateway
+      // stopped. End it as a failed install: the quit goes on, and a Restart
+      // now comes back on this version instead of leaving the window up.
+      if (deferredInstalling) {
+        reportUpdaterFailure(new Error(`the installer did not take over within ${STAGING_QUIT_HOLD_MAX_MS}ms`), "install");
+        return;
+      }
       const held = releaseStagingHold();
       if (held) app.quit();
     }, STAGING_QUIT_HOLD_MAX_MS);
@@ -698,6 +706,14 @@ function createFeedLane({
    * quit-time install that does); with nothing armed it is app.relaunch().
    */
   function relaunch({ unattended = false } = {}) {
+    // The overnight restart owns its own retry: an earlier Restart now's
+    // start-time record is dropped first, whichever way this restart ends, so
+    // the start after it never opens the install window at night.
+    if (unattended === true && osPlatform === "darwin") {
+      try { onInstallStarting({ unattended: true }); } catch (err) {
+        log.error("[update] could not drop the start-time retry record", err);
+      }
+    }
     if (updateReady && stagedArmed) {
       relaunchAfterInstall = true;
       // The overnight restart: nobody is at the machine, and no update window
@@ -997,7 +1013,7 @@ function createFeedLane({
       deferredInstalling = true;
       // An overnight install that does not land stays with the overnight
       // scheduler (one try a night, no window): it records nothing for the
-      // start-time retry.
+      // start-time retry (relaunch() already dropped any older record).
       if (osPlatform === "darwin" && !unattendedInstall) {
         try { onInstallStarting({ from: app.getVersion(), to: stagedVersion, file: stagedFile }); } catch (err) {
           log.error("[update] could not record the install for a retry at start", err);
@@ -1510,6 +1526,9 @@ function createFeedLane({
     isReady: () => updateReady,
     // The staged build the next quit installs, or null; the overnight restart reads it.
     pendingVersion: () => (updateReady && !installing && !quitHandled ? stagedVersion : null),
+    // The version the last check found and offered, or null; the start-time
+    // retry reads it before it downloads anything (install-retry.js).
+    offeredVersion: () => foundVersion,
     // The lane's phase flags, read and never written: auto-update.lane-phases.test.js
     // pins each combination the lane reaches to the enum values that will hold it.
     flags: () => ({

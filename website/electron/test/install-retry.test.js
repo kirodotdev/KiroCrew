@@ -108,6 +108,15 @@ test("a new install to another version starts its own count and clears the old n
   assert.strictEqual(failedTarget(store, "0.16.1"), "");
 });
 
+test("an overnight install drops an earlier Restart now's record, so nothing retries at night", () => {
+  const store = memoryStore();
+  noteInstall(store, { from: "0.16.1", to: "0.16.2", file: "/cache/update.zip" });
+  noteInstall(store, { from: "0.16.1", to: "0.16.2", file: "/cache/update.zip", unattended: true });
+  assert.strictEqual(store.data[RECORD_KEY], null);
+  // The start after a night install that did not land: no install window.
+  assert.deepStrictEqual(planAtStart({ store, currentVersion: "0.16.1", fileExists: exists, log: quiet }), { action: "none" });
+});
+
 test("noteInstall ignores a record with no versions or the same version", () => {
   const store = memoryStore();
   noteInstall(store, { from: "", to: "0.16.2" });
@@ -116,7 +125,7 @@ test("noteInstall ignores a record with no versions or the same version", () => 
 });
 
 /** A feed lane whose check finds `offered`, whose download stages it, and which logs each call. */
-function fakeLane({ offered = "0.16.2", checkNever = false, autoDownloadMs = 0 } = {}) {
+function fakeLane({ offered = "0.16.2", checkNever = false, autoDownloadMs = 0, noOffered = false, stagedOnCheck = false } = {}) {
   const calls = [];
   let found = null;
   let staged = null;
@@ -127,6 +136,8 @@ function fakeLane({ offered = "0.16.2", checkNever = false, autoDownloadMs = 0 }
       calls.push("check");
       if (checkNever) return new Promise(() => {});
       found = offered;
+      // The "staged" verdict: the offered build is the one already in the cache.
+      if (stagedOnCheck) staged = found;
       if (autoDownloadMs && found) {
         downloading = true;
         setTimeout(() => { downloading = false; staged = found; }, autoDownloadMs);
@@ -139,6 +150,7 @@ function fakeLane({ offered = "0.16.2", checkNever = false, autoDownloadMs = 0 }
       if (found) staged = found;
     },
     pendingVersion: () => staged,
+    ...(noOffered ? {} : { offeredVersion: () => found }),
     flags: () => ({ downloading }),
     install: async () => { calls.push("install"); },
     relaunch: () => { calls.push("relaunch"); },
@@ -153,6 +165,37 @@ test("the retry checks, downloads, arms and restarts through the lane", async ()
   assert.strictEqual(outcome, "relaunching");
   assert.deepStrictEqual(lane.calls, ["check", "download", "install", "relaunch"]);
   assert.strictEqual(failedTarget(store, "0.16.1"), "");
+});
+
+test("a feed that has moved past the approved version installs nothing at start", async () => {
+  const store = memoryStore();
+  noteInstall(store, { from: "0.16.1", to: "0.16.2", file: "/cache/update.zip" });
+  const lane = fakeLane({ offered: "0.16.3" });
+  const outcome = await retryAtStart({ lane, store, to: "0.16.2", log: quiet });
+  assert.strictEqual(outcome, "superseded");
+  // No download either: an explicit download would count as consent, and the
+  // next ordinary quit would install 0.16.3.
+  assert.deepStrictEqual(lane.calls, ["check"], "0.16.3 is never downloaded, armed or installed without the person");
+  assert.strictEqual(store.data[RECORD_KEY], null, "the retry is dropped");
+  assert.strictEqual(failedTarget(store, "0.16.1"), "", "nothing failed, so About shows no failure notice");
+});
+
+test("a lane that cannot say what it offers does not install another version at start", async () => {
+  const store = memoryStore();
+  noteInstall(store, { from: "0.16.1", to: "0.16.2", file: "/cache/update.zip" });
+  const lane = fakeLane({ offered: "0.16.3", noOffered: true });
+  const outcome = await retryAtStart({ lane, store, to: "0.16.2", log: quiet });
+  assert.strictEqual(outcome, "superseded");
+  assert.ok(!lane.calls.includes("install") && !lane.calls.includes("relaunch"));
+});
+
+test("the approved build still in the cache is installed with no new download", async () => {
+  const store = memoryStore();
+  noteInstall(store, { from: "0.16.1", to: "0.16.2", file: "/cache/update.zip" });
+  const lane = fakeLane({ stagedOnCheck: true });
+  const outcome = await retryAtStart({ lane, store, to: "0.16.2", log: quiet });
+  assert.strictEqual(outcome, "relaunching");
+  assert.deepStrictEqual(lane.calls, ["check", "install", "relaunch"]);
 });
 
 test("the retry waits for an automatic download the check started", async () => {

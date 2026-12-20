@@ -45,9 +45,15 @@ function readRecord(store) {
 /**
  * Record the install the feed lane is about to hand to Squirrel. A record for
  * the same from/to keeps its retry count, so a retry that is itself cut short
- * still counts toward the cap.
+ * still counts toward the cap. An overnight (unattended) install records
+ * nothing and drops any earlier record: the overnight scheduler owns its own
+ * retry, and an old record must not open the install window at night.
  */
-function noteInstall(store, { from, to, file = null }) {
+function noteInstall(store, { from, to, file = null, unattended = false }) {
+  if (unattended === true) {
+    store.set(RECORD_KEY, null);
+    return;
+  }
   if (typeof from !== "string" || !from || typeof to !== "string" || !to || from === to) return;
   const prev = readRecord(store);
   const tries = prev && prev.from === from && prev.to === to && Number.isInteger(prev.tries) ? prev.tries : 0;
@@ -102,7 +108,8 @@ function planAtStart({ store, currentVersion, fileExists, governance = "ungovern
  *
  * Never rejects. "relaunching" means the quit is under way and the caller must
  * not start the rest of the app; "failed" means the old version starts and the
- * failure is recorded for About.
+ * failure is recorded for About; "superseded" means the feed now offers another
+ * version, so the old version starts and that one waits for the person.
  */
 async function retryAtStart({
   lane,
@@ -129,11 +136,30 @@ async function retryAtStart({
     new Promise((resolve) => { sleep(left()).then(() => resolve("timeout")); }),
   ]);
   try {
+    // The person approved `to`. A feed that has moved on is neither downloaded
+    // nor installed here: an explicit download would count as their consent,
+    // and the next quit would install it. The retry is dropped, this version
+    // starts, and the newer build is offered the normal way (no failure
+    // notice: nothing failed).
+    const superseded = (offered) => {
+      log.info(`[update] not installing ${to} again at start: the feed now offers ${offered}, which waits for the person`);
+      store.set(RECORD_KEY, null);
+      return "superseded";
+    };
     if (await bounded(lane.check()) === "timeout") return fail("the update check did not answer");
-    if (await bounded(lane.download()) === "timeout") return fail("the download did not finish");
+    const offered = typeof lane.offeredVersion === "function" ? lane.offeredVersion() : null;
+    if (offered && offered !== to) return superseded(offered);
+    // The usual case: the check found the approved build still staged in the
+    // cache, so nothing is downloaded (a download re-checks the feed, and a
+    // build published in between would be fetched as if the person asked).
+    // shortcut: a build published between the two checks of a cold download is
+    // still fetched explicitly; upgrade by giving the lane a download pinned to `to`.
+    if (lane.pendingVersion() !== to && await bounded(lane.download()) === "timeout") return fail("the download did not finish");
     // An automatic download the check started answers download() at once.
     while (!lane.pendingVersion() && lane.flags().downloading && left() > 0) await sleep(DOWNLOAD_POLL_MS);
-    if (!lane.pendingVersion()) return fail("the feed did not offer an update to install");
+    const staged = lane.pendingVersion();
+    if (!staged) return fail("the feed did not offer an update to install");
+    if (staged !== to) return superseded(staged);
     if (await bounded(lane.install()) === "timeout") return fail("arming the update did not finish");
     lane.relaunch();
     return "relaunching";
