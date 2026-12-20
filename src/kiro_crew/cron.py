@@ -802,6 +802,7 @@ class CronService:
     finish_session_key = _run_registry.finish_session_key
     _run_session_keys = _run_registry._run_session_keys
     active_session_keys = _run_registry.active_session_keys
+    job_session_keys = _run_registry.job_session_keys
     get_history = _run_registry.get_history
     is_running = _run_registry.is_running
     claimed_run_count = _run_registry.claimed_run_count

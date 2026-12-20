@@ -41,6 +41,7 @@ if TYPE_CHECKING:
         _is_slack_restricted,
         _list_all_agent_names,
         _mark_titled,
+        _message_command_text,
         _persist_channel_config,
         _read_thread_overrides,
         _reload_orch_cfg,
@@ -127,6 +128,10 @@ async def _handle_slash_command(
         "!title": _bang_title,
         "!trust": _bang_trust,
     }.get(cmd)
+    # Behind the preview: while it is off, ``!jobs`` is the unknown command it was. Read
+    # only for ``!jobs``, so no other command reads the config.
+    if handler is None and cmd == "!jobs" and _jobs_command_on():
+        handler = _bang_jobs
     if handler is not None:
         return await handler(
             cmd_text,
@@ -181,6 +186,44 @@ async def _bang_trust(
         user=user_id,
         shared=not is_owner(user_id),
         sessions=sessions,
+    )
+    await slack.post_message(channel, reply, reply_ts)
+    return ""
+
+
+# ── !jobs / !jobs stop <id> / !jobs stop all (kas_background_jobs preview) ──
+async def _bang_jobs(
+    cmd_text: str,
+    slack: SlackClientOps,
+    sessions: SessionManager,
+    channel: str,
+    reply_ts: str,
+    msg_ts: str,
+    session_key: str,
+    user_id: str,
+    conversation_log: ConversationLog | None,
+) -> str:
+    """List or stop this thread's background jobs; the router admits ``!stop``'s people."""
+    from kiro_crew.slack import thread_jobs
+
+    # A thread a dashboard chat was sent to runs on that chat's session, whose jobs
+    # are that chat's: pointed there, as ``!trust`` is.
+    owner = sessions.get_session_for_thread(reply_ts)
+    linked = isinstance(owner, str) and bool(owner) and owner != canonical_key(reply_ts)
+    parts = cmd_text.split(maxsplit=1)
+    reply, outcome = await thread_jobs.handle(
+        parts[1] if len(parts) > 1 else "",
+        sessions=sessions,
+        session_key=session_key,
+        linked=linked,
+    )
+    sel().log_tool_invocation(
+        session_key=session_key,
+        source="slack",
+        tool_name="!jobs",
+        tool_kind="command",
+        outcome=outcome,
+        metadata={"user": user_id, "channel": channel},
     )
     await slack.post_message(channel, reply, reply_ts)
     return ""
@@ -1694,6 +1737,19 @@ async def _handle_run_command(
     return await task_command_reply(text, runner, session_key=session_key)
 
 
+def _jobs_command_on() -> bool:
+    """Whether ``!jobs`` is a command: only while the ``kas_background_jobs`` preview is on."""
+    from kiro_crew.agent_sdk import background_tasks as _bt
+
+    return _bt.preview_on()
+
+
+def _is_jobs_command(text: str) -> bool:
+    """Whether *text* is ``!jobs`` (after an optional leading bot mention) while it is on."""
+    word = _message_command_text(text).split()[:1]
+    return [w.lower() for w in word] == ["!jobs"] and _jobs_command_on()
+
+
 async def _route_bang_command(
     cmd_text: str,
     slack: SlackClientOps,
@@ -1718,10 +1774,14 @@ async def _route_bang_command(
     # a code channel's (slack.shared_access). Judged on the key the command acts on
     # and the thread's owner, and dropped if the owner changes while judging.
     _word = cmd_text.split()[:1]
+    # ``!jobs`` stops what the thread's turns started, so it is judged as ``!stop``. The
+    # preview is read only for ``!jobs``, so no other command reads the config.
+    _jobs_on = [w.lower() for w in _word] == ["!jobs"] and _jobs_command_on()
     if is_shared_listed(user_id) and [w.lower() for w in _word] in (
         ["!compact"],
         ["!stop"],
         ["!title"],
+        *([["!jobs"]] if _jobs_on else []),
     ):
         _owner = sessions.get_session_for_thread(reply_ts) if sessions is not None else None
         for _key in {session_key, str(_owner or "")}:
@@ -1793,7 +1853,9 @@ async def _route_bang_command(
         from kiro_crew.slack import shared_channel_agent
 
         _cmd_word = cmd_text.split()[0].lower()
-        if _cmd_word in ("!dashboard", "!stop", "!title", "!bot", "!conductor", "!trust"):
+        if _cmd_word in ("!dashboard", "!stop", "!title", "!bot", "!conductor", "!trust") or (
+            _cmd_word == "!jobs" and _jobs_on
+        ):
             if (is_owner(user_id) or is_allowed_user(user_id) or is_shared_user(user_id)) and not (
                 _cmd_word == "!dashboard" and is_shared_listed(user_id)
             ):

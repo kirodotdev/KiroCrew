@@ -1490,6 +1490,9 @@ async def api_chat_slot_interrupt(request: web.Request) -> web.Response:
                 meta[SOUND_AUTOMATION_META_KEY] = False
             # The person's choice outranks one an agent made earlier.
             clear_run_now_choice(slot)
+            from kiro_crew.dashboard.session_control_queue import announce_queue_order
+
+            announce_queue_order(state, slot)
         if promoted and slot._queue[0].get(RESTORED_QUEUE_KEY):
             slot._queue[0][RESTORED_SEND_CHOSEN_KEY] = True
             chosen_restored = True
