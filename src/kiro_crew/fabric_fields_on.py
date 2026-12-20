@@ -166,7 +166,8 @@ _MCP_SERVERS_PROPERTY = {
         "Only narrows the new session's MCP servers, to names in [WORKER MCP]; "
         "kirocrew-core and kirocrew-work are always kept (and a conductor's "
         "kirocrew-dashboard). An unknown name, or a harness that cannot narrow, "
-        "refuses. Omitted: a `kirocrew-worker` gets only the always-kept servers, a "
+        "refuses. Omitted: a `kirocrew-worker` or a Bot's own worker gets only the "
+        "always-kept servers (every server on a harness that cannot narrow), a "
         "narrowed caller passes its narrowing on, other agents keep theirs."
     ),
 }
@@ -175,8 +176,10 @@ _CHILD_MCP_SERVERS_PROPERTY = {
     "items": {"type": "string", "maxLength": 128},
     "maxItems": 64,
     "description": (
-        "Name them on this first call. On the default agent a child gets only "
-        "kirocrew-core; a named agent keeps its own. Never more than this session has."
+        "Name them on this first call. Omitted, on kas a default-agent child gets only "
+        "kirocrew-core (a worker's also kirocrew-work) unless the owner typed this turn "
+        "in their own dashboard chat or it is a Bot's run; any other child keeps its "
+        "agent's servers. Never more than this session has."
     ),
 }
 
@@ -316,13 +319,14 @@ _ADDED_SENTENCES: dict[str, str] = {
     ),
     "spawn_sub_agents": " Name the MCP servers the sub-agents call in mcp_servers.",
     "task_run": (
-        ". Name the MCP servers the steps call in mcp_servers: on the "
-        "default agent a step carries no MCP server it was not named."
+        ". Name the MCP servers the steps call in mcp_servers: on kas a "
+        "default-agent step carries no MCP server it was not named, unless it is a "
+        "Bot's run."
     ),
     "workflow_run": (
         " In a script, pass mcp_servers=[...] to each ctx.agent() call that "
-        "needs an MCP server: on the default agent a step carries no MCP "
-        "server it was not named."
+        "needs an MCP server: on kas a default-agent step carries no MCP "
+        "server it was not named, unless it is a Bot's run."
     ),
 }
 #: The tools whose descriptions are the trunk's (``fabric_texts``, ``desc:<tool>[.<arg>]``).

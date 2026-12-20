@@ -1900,6 +1900,17 @@ execution record is derived and before the manager counts the submission:
   backend, `mate_worker.subagent_start_backend`). A named server is kept beside it.
 - A run on any other agent, and a member's run, keep that agent's own servers when
   nothing is named; a list narrows them.
+- The owner's own typed turn in their own dashboard chat on the default agent, not
+  narrowed, keeps every server for a run that names nothing, as with the preview off
+  (`dashboard/messaging_api/spawn.py`: the call's session is the chat's, under the
+  chat's live turn token, the turn is the owner's, `deny_override.turn_is_owners`, and
+  `kas_engine_subagents.own_agents_keep_their_servers` holds). A run started from any
+  other turn of that chat (a sub-agent completion, an auto-nudge, a cron or loop
+  wake) takes the default above.
+- The `mcp_servers` text both tools list says the same: on kas a default-agent child
+  gets only `kirocrew-core` (a worker's also `kirocrew-work`) unless the owner typed
+  the turn or it is a Bot's run, and any other child keeps its agent's servers
+  (`fabric_fields_on._CHILD_MCP_SERVERS_PROPERTY`).
 - The names are checked against the run's spec narrowed by the parent's own
   selection, so a run never has more than its parent (`unknown_mcp_server`).
 - Off `worker_mcp_selection.SELECTION_BACKENDS` (kas, claude, codex, pi) a list is

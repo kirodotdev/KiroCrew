@@ -1361,15 +1361,16 @@ def test_a_bare_starters_worker_cannot_name_kirocrew_core_it_lacks(monkeypatch):
 
 def test_the_session_tools_schema_says_what_an_omitted_list_gives():
     """``session_create`` / ``work_dispatch``'s ``mcp_servers`` text matches the code:
-    the kept set is named, and an omitted list on the worker template is not every
-    server (``takes_default``)."""
+    the kept set is named, and an omitted list on the worker template or a Bot's own
+    worker is not every server (``takes_default``) where a harness narrows."""
     from kiro_crew.fabric_fields_on import _MCP_SERVERS_PROPERTY
 
     text = " ".join(_MCP_SERVERS_PROPERTY["description"].split())
 
     assert "Omit to give every server" not in text
     assert "kirocrew-core and kirocrew-work are always kept" in text
-    assert "a `kirocrew-worker` gets only the always-kept servers" in text
+    assert "a `kirocrew-worker` or a Bot's own worker gets only the always-kept servers" in text
+    assert "(every server on a harness that cannot narrow)" in text
     assert set(sel.CONDUCTOR_CHANNEL_SERVERS) == {"kirocrew-core", "kirocrew-work"}
 
 

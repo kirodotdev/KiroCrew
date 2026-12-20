@@ -96,21 +96,22 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
 }
 
 #: What the runtime fabric line adds to a row with its switch on, in the same count:
-#: ``mcp_servers`` on spawn_run and spawn_sub_agents with its default and bound, and on
-#: the conductor rows the ``items`` batch and ``settle`` fields
+#: ``mcp_servers`` on spawn_run and spawn_sub_agents with its bound and which child an
+#: omitted list narrows, and on the conductor rows the ``items`` batch and ``settle``
+#: fields and what an omitted ``mcp_servers`` gives a ``session_create`` worker
 #: (``fabric_fields.narrowed``). Measured truly on, on the merged tree: ``kirocrew``
-#: 5,290, the pipeline and security conductors 9,177, the three goal-conductor rows
-#: 9,337, a custom agent 3,522; each extra covers that on size above main's budget.
-#: The custom agent's bound is keyed ``""``. Off every extra is 0, so off each row is
-#: main's budget exactly.
+#: 5,318, the pipeline and security conductors 9,256, the three goal-conductor rows
+#: 9,416, a custom agent 3,550; each extra lifts main's budget to that on size, the next
+#: 50 up. The custom agent's bound is keyed ``""``. Off every extra is 0, so off each
+#: row is main's budget exactly.
 _FABRIC_ON_EXTRA: dict[str, int] = {
-    "kirocrew": 153,
-    "kirocrew-pipeline-conductor": 150,
-    "kirocrew-security-conductor": 150,
-    "kirocrew-conductor": 150,
-    "kirocrew-ledger-conductor": 150,
-    "kirocrew-team-lead": 150,
-    "": 120,
+    "kirocrew": 207,
+    "kirocrew-pipeline-conductor": 200,
+    "kirocrew-security-conductor": 200,
+    "kirocrew-conductor": 200,
+    "kirocrew-ledger-conductor": 200,
+    "kirocrew-team-lead": 200,
+    "": 170,
 }
 
 

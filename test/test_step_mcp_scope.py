@@ -176,6 +176,12 @@ def test_workflow_run_and_task_run_say_to_name_servers():
 
     assert "mcp_servers" in wf["description"]
     assert "mcp_servers" in task["description"]
+    # The step default holds on kas only, and never for a Bot's run (``start_default``).
+    for tool in (wf, task):
+        assert "on kas a default-agent step carries no MCP server it was not named" in (
+            tool["description"]
+        )
+        assert tool["description"].endswith(", unless it is a Bot's run.")
     assert task["inputSchema"]["properties"]["mcp_servers"]["type"] == "array"
     assert validate_tool_args({"spec": "x", "mcp_servers": ["a"]}, TASK_RUN_SCHEMA)[
         "mcp_servers"
