@@ -8739,6 +8739,7 @@
       "next_prompt": "Nächster Prompt in diesem Chat (außerhalb von Textfeldern)",
       "notifications_panel": "Benachrichtigungs-Panel (außerhalb von Textfeldern)",
       "open_agent_monitor": "Agenten-Monitor öffnen (Subagenten)",
+      "move_running_commands_to_background": "Laufende Befehle in den Hintergrund verschieben",
       "open_settings": "Einstellungen öffnen",
       "open_shortcuts_help": "Hilfe zu Tastenkürzeln öffnen",
       "previous_agent": "Vorheriger Agent",
@@ -11847,7 +11848,12 @@
         "move_to_background": "In den Hintergrund",
         "move_ended": "Es endete, bevor es verschoben werden konnte",
         "move_not_movable": "Dieser Aufruf kann nicht in den Hintergrund",
-        "move_failed": "Konnte nicht in den Hintergrund verschoben werden"
+        "move_failed": "Konnte nicht in den Hintergrund verschoben werden",
+        "move_all_moved": "Laufende Befehle wurden in den Hintergrund verschoben.",
+        "move_all_partial": "Einige laufende Befehle wurden in den Hintergrund verschoben, andere nicht.",
+        "move_all_none": "Kein laufender Befehl kann in den Hintergrund verschoben werden.",
+        "move_all_failed": "Die laufenden Befehle konnten nicht in den Hintergrund verschoben werden.",
+        "panel_keys_tip": "X stoppt die Aufgabe mit dem Fokus. Umschalt+X stoppt alle Aufgaben."
       }
     },
     "chatPage": {
@@ -13402,6 +13408,10 @@
         "kas_background_jobs": "Kiro Agent-Hintergrundjobs",
         "kas_background_jobs_desc": "In deinen eigenen Chats auf Kiro Agent läuft ein langer Befehl im Hintergrund weiter, und der Chat geht weiter. Wenn er endet, liest der Agent das Ergebnis und antwortet.",
         "kas_background_jobs_cost": "Jeder beendete Job startet einen Durchlauf, der Credits verbraucht.",
+        "kas_auto_background": "Lange Befehle automatisch in den Hintergrund verschieben",
+        "kas_auto_background_desc": "Aus: Jeder lange Befehl bleibt in seinem Durchlauf, bis du ihn verschiebst. Gilt für Chats, die nach der Änderung starten oder fortgesetzt werden.",
+        "kas_auto_background_load_failed": "Dieser Schalter konnte nicht geladen werden.",
+        "kas_auto_background_save_failed": "Der Schalter konnte nicht gespeichert werden. Versuche es erneut.",
         "chat_runtime_sharing_harness_desc": "An: Neue Chats auf diesem Harness teilen sich ein Hintergrundprogramm. Aus: Jeder Chat startet sein eigenes.",
         "conductor_worker_guidance": "Worker-Anleitungen für Conductor-Chats",
         "conductor_worker_guidance_desc": "Ein Conductor-Chat folgt conductor.md aus {{rulesGlobal}} (standardmäßig) oder {{rulesProject}} im Workspace und kann einem Worker Notizen aus {{global}} (standardmäßig) oder {{project}} im Workspace mitgeben, pro Aufgabe nach Beschreibung ausgewählt. Dateien fügen nur Notizen hinzu, nie Tools oder Zugriffe.",

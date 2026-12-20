@@ -8900,6 +8900,7 @@
       "next_prompt": "Prompt suivant de ce chat (hors des champs de texte)",
       "notifications_panel": "Panneau des notifications (hors des champs de texte)",
       "open_agent_monitor": "Ouvrir le moniteur d’agents (sous-agents)",
+      "move_running_commands_to_background": "Passer les commandes en cours en arrière-plan",
       "open_settings": "Ouvrir les paramètres",
       "open_shortcuts_help": "Ouvrir l’aide des raccourcis",
       "previous_agent": "Agent précédent",
@@ -12108,7 +12109,12 @@
         "move_to_background": "Passer en arrière-plan",
         "move_ended": "Elle s’est terminée avant de pouvoir passer",
         "move_not_movable": "Cet appel ne peut pas passer en arrière-plan",
-        "move_failed": "Impossible de passer en arrière-plan"
+        "move_failed": "Impossible de passer en arrière-plan",
+        "move_all_moved": "Les commandes en cours sont passées en arrière-plan.",
+        "move_all_partial": "Certaines commandes en cours sont passées en arrière-plan ; d’autres non.",
+        "move_all_none": "Aucune commande en cours ne peut passer en arrière-plan.",
+        "move_all_failed": "Impossible de passer les commandes en cours en arrière-plan.",
+        "panel_keys_tip": "X arrête la tâche qui a le focus. Maj+X arrête toutes les tâches."
       }
     },
     "chatPage": {
@@ -13738,6 +13744,10 @@
         "kas_background_jobs": "Tâches de fond Kiro Agent",
         "kas_background_jobs_desc": "Dans tes propres chats Kiro Agent, une longue commande passe en arrière-plan et le chat continue. Quand elle se termine, l’agent lit le résultat et répond.",
         "kas_background_jobs_cost": "Chaque tâche qui se termine lance un tour, qui consomme des crédits.",
+        "kas_auto_background": "Passer automatiquement les longues commandes en arrière-plan",
+        "kas_auto_background_desc": "Désactivé : chaque longue commande reste dans son tour jusqu’à ce que tu la déplaces. S’applique aux chats démarrés ou repris après le changement.",
+        "kas_auto_background_load_failed": "Impossible de charger cet interrupteur.",
+        "kas_auto_background_save_failed": "Impossible d’enregistrer l’interrupteur. Réessaie.",
         "chat_runtime_sharing_harness_desc": "Activé : les nouveaux chats sur ce harness partagent un programme en arrière-plan. Désactivé : chaque chat lance le sien.",
         "conductor_worker_guidance": "Consignes pour les workers des chats conductor",
         "conductor_worker_guidance_desc": "Un chat conductor suit conductor.md dans {{rulesGlobal}} (par défaut) ou {{rulesProject}} de l’espace de travail, et peut donner à un worker des notes de {{global}} (par défaut) ou {{project}} de l’espace de travail, choisies par tâche d’après la description. Les fichiers ajoutent seulement des notes, jamais d’outils ni d’accès.",

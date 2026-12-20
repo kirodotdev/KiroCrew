@@ -8578,6 +8578,7 @@
       "next_prompt": "이 채팅의 다음 프롬프트 (텍스트 입력란 밖에서)",
       "notifications_panel": "알림 패널 (텍스트 입력란 밖에서)",
       "open_agent_monitor": "에이전트 모니터 열기(서브에이전트)",
+      "move_running_commands_to_background": "실행 중인 명령을 백그라운드로 옮기기",
       "open_settings": "설정 열기",
       "open_shortcuts_help": "단축키 도움말 열기",
       "previous_agent": "이전 에이전트",
@@ -11586,7 +11587,12 @@
         "move_to_background": "백그라운드로 이동",
         "move_ended": "이동하기 전에 끝났습니다",
         "move_not_movable": "이 호출은 백그라운드로 이동할 수 없습니다",
-        "move_failed": "백그라운드로 이동하지 못했습니다"
+        "move_failed": "백그라운드로 이동하지 못했습니다",
+        "move_all_moved": "실행 중인 명령을 백그라운드로 옮겼습니다.",
+        "move_all_partial": "실행 중인 명령 일부는 백그라운드로 옮겼지만, 일부는 옮기지 못했습니다.",
+        "move_all_none": "백그라운드로 이동할 수 있는 실행 중인 명령이 없습니다.",
+        "move_all_failed": "실행 중인 명령을 백그라운드로 옮기지 못했습니다.",
+        "panel_keys_tip": "X는 포커스가 있는 작업을 중지합니다. Shift+X는 모든 작업을 중지합니다."
       }
     },
     "chatPage": {
@@ -13066,6 +13072,10 @@
         "kas_background_jobs": "Kiro Agent 백그라운드 작업",
         "kas_background_jobs_desc": "내 Kiro Agent 채팅에서 긴 명령은 백그라운드로 옮겨지고 채팅은 계속됩니다. 끝나면 에이전트가 결과를 읽고 답합니다.",
         "kas_background_jobs_cost": "작업이 끝날 때마다 턴이 시작되며 크레딧을 사용합니다.",
+        "kas_auto_background": "긴 명령을 자동으로 백그라운드로 이동",
+        "kas_auto_background_desc": "끄면 직접 옮길 때까지 각 긴 명령이 해당 턴에 남습니다. 변경 후 시작하거나 다시 시작한 채팅에 적용됩니다.",
+        "kas_auto_background_load_failed": "이 스위치를 불러오지 못했습니다.",
+        "kas_auto_background_save_failed": "스위치를 저장하지 못했습니다. 다시 시도하세요.",
         "chat_runtime_sharing_harness_desc": "켜면 이 하네스의 새 채팅이 백그라운드 프로그램 하나를 공유합니다. 끄면 채팅마다 자체 프로그램을 실행합니다.",
         "conductor_worker_guidance": "conductor 채팅의 워커 가이드",
         "conductor_worker_guidance_desc": "conductor 채팅은 {{rulesGlobal}}(기본 위치) 또는 작업 공간의 {{rulesProject}} 에 있는 conductor.md 를 따르고, {{global}}(기본 위치) 또는 작업 공간의 {{project}} 의 메모를 작업마다 설명에 따라 골라 워커에게 줄 수 있습니다. 파일은 메모만 더할 뿐, 도구나 접근 권한은 주지 않습니다.",

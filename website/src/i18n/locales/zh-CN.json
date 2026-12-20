@@ -8578,6 +8578,7 @@
       "next_prompt": "当前聊天的下一个提示词（不在文本框中时）",
       "notifications_panel": "通知面板（不在文本框中时）",
       "open_agent_monitor": "打开代理监视器（子代理）",
+      "move_running_commands_to_background": "把运行中的命令移到后台",
       "open_settings": "打开设置",
       "open_shortcuts_help": "打开快捷键帮助",
       "previous_agent": "上一个代理",
@@ -11586,7 +11587,12 @@
         "move_to_background": "移到后台",
         "move_ended": "它在移动前已结束",
         "move_not_movable": "这个调用无法移到后台",
-        "move_failed": "无法移到后台"
+        "move_failed": "无法移到后台",
+        "move_all_moved": "运行中的命令已移到后台。",
+        "move_all_partial": "部分运行中的命令已移到后台，其余的没能移走。",
+        "move_all_none": "没有可以移到后台的运行中命令。",
+        "move_all_failed": "无法把运行中的命令移到后台。",
+        "panel_keys_tip": "X 停止焦点所在的任务，Shift+X 停止全部任务。"
       }
     },
     "chatPage": {
@@ -13066,6 +13072,10 @@
         "kas_background_jobs": "Kiro Agent 后台任务",
         "kas_background_jobs_desc": "在你自己的 Kiro Agent 对话中，耗时长的命令会转到后台，对话继续。命令结束后，代理会读取结果并回复。",
         "kas_background_jobs_cost": "每个结束的任务都会开启一轮对话，会消耗额度。",
+        "kas_auto_background": "自动把长命令移到后台",
+        "kas_auto_background_desc": "关闭后，每条长命令都留在它的轮次里，直到你把它移走。对更改后新开或恢复的聊天生效。",
+        "kas_auto_background_load_failed": "无法加载这个开关。",
+        "kas_auto_background_save_failed": "无法保存这个开关，请重试。",
         "chat_runtime_sharing_harness_desc": "开启时，此运行框架上的新对话共用一个后台程序。关闭时，每个对话运行自己的程序。",
         "conductor_worker_guidance": "conductor 聊天的 worker 指引",
         "conductor_worker_guidance_desc": "conductor 聊天遵循 {{rulesGlobal}}（默认）或工作区 {{rulesProject}} 下的 conductor.md，并能把 {{global}}（默认）或工作区 {{project}} 下文件里的说明交给 worker，按描述为每个任务挑选。文件只添加说明，不给工具或权限。",
