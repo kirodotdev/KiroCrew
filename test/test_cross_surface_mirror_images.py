@@ -289,7 +289,9 @@ async def test_feishu_uploads_to_an_allow_listed_dm_only() -> None:
     assert await transport.send_outbound_image("oc_group", _FILE) is False
     client.send_new_image.assert_not_awaited()
     assert await transport.send_outbound_image("ou_owner", _FILE) is True
-    client.send_new_image.assert_awaited_once_with("open_id", "ou_owner", _PNG)
+    client.send_new_image.assert_awaited_once()
+    assert client.send_new_image.await_args.args == ("open_id", "ou_owner", _PNG)
+    assert client.send_new_image.await_args.kwargs["still_allowed"]() is True
 
 
 def _bare(cls: type, **attrs: object) -> object:

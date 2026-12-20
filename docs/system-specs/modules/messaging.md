@@ -8274,7 +8274,15 @@ all on `allowed_open_ids`, so a group turn keeps the path, as a Webex space does
 The text reply goes first (none when the answer was only images); then each
 extracted image is uploaded with `im.v1.image.create` (`image_type=message`) and
 sent as its own `msg_type=image` reply to the same inbound message
-(`LarkClient.send_image_reply`). A refused reference keeps its markup plus a
+(`LarkClient.send_image_reply`). An image message Feishu refuses for frequency
+(230020, 99991400) is sent again the way a text chunk is
+(`LarkClient._post_retrying`: one second apart, three attempts in all), with the
+bytes uploaded once; an upload refusal or any other code is not retried, and
+`file_send`'s legs are not retried either.
+A mirrored image (`send_outbound_image`) re-decides its DM against the live
+roster on the REST worker right before each image post (after the upload,
+after a retry delay or a wait for a free worker), and is not sent once the DM
+left it; a reply's resend is not re-decided. A refused reference keeps its markup plus a
 `⚠️ [<dest> — not sent: <detail>]` line (three at most, then a count); an image
 whose upload or reply fails is named by path in one follow-up, best-effort after
 delivered text and raising when it is the only thing the answer would deliver. A

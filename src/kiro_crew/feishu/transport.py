@@ -259,11 +259,17 @@ class FeishuTransport(MessagingTransport):
         validated; its path is never re-opened. Re-decided against the live
         rosters at the send, as :meth:`send_message` is: an address that is not
         an allow-listed DM (see :meth:`outbound_image_limits`) answers False.
+        Decided again after the upload and after every frequency-retry delay, as
+        :meth:`send_document` is, since a live reload can revoke the DM meanwhile.
         """
-        receive_id_type, receive_id = self._address(conversation_id, thread_id)
-        if receive_id_type != "open_id" or not file.data:
+        address = self._address(conversation_id, thread_id)
+        if address[0] != "open_id" or not file.data:
             return False
-        return await self._client.send_new_image(receive_id_type, receive_id, file.data)
+        return await self._client.send_new_image(
+            *address,
+            file.data,
+            still_allowed=lambda: self._address(conversation_id, thread_id) == address,
+        )
 
     async def send_document(
         self,
