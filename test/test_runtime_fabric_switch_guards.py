@@ -1087,6 +1087,39 @@ def test_main_projection_finds_a_byte_moved_function_through_git_grep() -> None:
     assert hit is not None and hit[0] == row.main_at and g.digest_of(hit[1]) == row.digest
 
 
+def test_main_projection_finds_a_byte_moved_function_at_any_clone_depth(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ``git grep`` fallback on a repo of its own, so no MAIN_BASE is needed: main's
+    ``moved`` is found in the module it moved to. The pattern is a plain literal under
+    git's own ``-w`` word match: ``\\b`` is a GNU regex extension that Apple's git ERE
+    rejects, so there it found nothing and every byte-moved row read as new."""
+    import subprocess
+
+    repo = tmp_path / "main"
+    (pkg := repo / "src" / "kiro_crew").mkdir(parents=True)
+    body = "def moved(a):\n    return a + 1\n"
+    (pkg / "new_home.py").write_text(body, encoding="utf-8")
+    (pkg / "longer.py").write_text(body.replace("moved", "moved_more"), encoding="utf-8")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "src")
+    _git(repo, "commit", "-q", "-m", "main")
+    monkeypatch.setattr(g, "REPO", repo)
+    patterns: list[list[str]] = []
+    real_run = subprocess.run
+
+    def run(cmd, *args, **kwargs):
+        if "grep" in cmd:
+            patterns.append(cmd[cmd.index("grep") + 1 : cmd.index("HEAD")])
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(g.subprocess, "run", run)
+    want = g.digest_of(g.project(body, "kiro_crew.old_home", "moved"))
+    hit = g.main_projection("HEAD", "kiro_crew.old_home", "moved", want)
+    assert hit is not None and hit[0] == "kiro_crew.new_home:moved"
+    assert patterns == [["-l", "-w", "-E", "def moved"]]
+
+
 def test_main_projection_raises_on_a_git_grep_error() -> None:
     with pytest.raises(RuntimeError, match="git grep at"):
         g.main_projection("0" * 40, "kiro_crew.no_such_module", "no_such_function")

@@ -1123,8 +1123,11 @@ def main_projection(rev: str, module: str, qual: str, want: str = "") -> tuple[s
         except KeyError:
             pass
     last = qual.rsplit(".", 1)[-1]
+    # git's own -w ends the name, so the pattern is a plain literal every git matches:
+    # \b is a GNU regex extension that Apple's git ERE does not have.
+    word = ["-l", "-w", "-E", f"def {last}"]
     proc = subprocess.run(
-        ["git", "-C", str(REPO), "grep", "-l", "-E", f"def {last}\\b", rev, "--", "src/kiro_crew"],
+        ["git", "-C", str(REPO), "grep", *word, rev, "--", "src/kiro_crew"],
         env=_git_env(),
         capture_output=True,
         text=True,
