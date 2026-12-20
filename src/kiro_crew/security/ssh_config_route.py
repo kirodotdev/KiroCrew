@@ -9,7 +9,9 @@ to check, so its final HostName must be a dotted name or an IP literal and no
 other word may spell an address or name this machine. Host patterns treat only ``*``
 and ``?`` as wildcards, as in OpenSSH. A matching Host or Match block
 that sets a destination key, other proxies, extra flags, hop chains and
-nonliteral hop destinations refuse; in a hop's block an exact ``ProxyCommand none``
+nonliteral hop destinations refuse, except that an ``ssh -W`` hop whose own route
+is one plain ProxyCommand (no ProxyJump, a literal network HostName) is proven the
+same way a final host behind a plain ProxyCommand is; in a hop's block an exact ``ProxyCommand none``
 is a direct connection and does not count. Proxy forms require a literal final HostName
 and check its IP literal or locally resolved addresses, without checking its Host
 block; a literal name with no local DNS answer is left for the proxy to resolve.
@@ -535,6 +537,39 @@ def _plain_proxy_command(value: str) -> bool:
     return True
 
 
+def _hop_reached_by_plain_proxy(hop: str, snapshot: str, mode: str) -> bool:
+    """Prove a hop whose own route is one plain ProxyCommand, with the checks a final host gets.
+
+    The hop's effective route must be a plain ProxyCommand and nothing else, dialing a
+    literal network name. That name must not be this machine by name or by any address
+    DNS gives it; a name with no local DNS answer is left for the proxy to resolve.
+    shortcut: one hop level only (the hop's own route is never another ``ssh -W``).
+    """
+    from .argv_floor_hosts import _host_is_self
+
+    if not _is_literal_host(hop) or _host_is_self(hop.lower(), dns_fallback=False):
+        return False
+    route = _ssh_g(hop, snapshot, mode)
+    if route is None:
+        return False
+    hostname = route.get("hostname", "")
+    proxyjump = route.get("proxyjump", "").lower()
+    if proxyjump not in ("", "none") or not _is_literal_host(hostname):
+        return False
+    if not _is_network_name(hostname) or _host_is_self(hostname.lower(), dns_fallback=False):
+        return False
+    try:
+        addrs = [ipaddress.ip_address(hostname)]
+    except ValueError:
+        found = _addresses(hostname)
+        if found is None:
+            return False
+        addrs = found
+    if any(_host_is_self(str(ip)) for ip in addrs):
+        return False
+    return _plain_proxy_command(route.get("proxycommand", ""))
+
+
 def _ssh_g(host: str, snapshot: str, mode: str) -> "dict[str, str] | None":
     """Parse route keys from sandboxed ``ssh -G``, with checked config bytes on stdin.
 
@@ -603,7 +638,9 @@ def route_is_not_self(host: str) -> bool:
         if has_command:
             hop = _ssh_w_host(proxycommand)
             if hop:
-                return _hop_is_remote(hop, blocks)
+                return _hop_is_remote(hop, blocks) or _hop_reached_by_plain_proxy(
+                    hop, snapshot, mode
+                )
             return _is_network_name(hostname) and _plain_proxy_command(proxycommand)
         return hostname.lower() != host.lower() and _hop_is_remote(hostname, blocks)
     except Exception:

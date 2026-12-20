@@ -66,6 +66,7 @@ def ssh_g(monkeypatch):
 
     class _Stub:
         stdout = ""
+        stdout_by_host: "dict[str, str]" = {}
         returncode = 0
         backend = "namespace"
         mode = "auto"
@@ -80,6 +81,7 @@ def ssh_g(monkeypatch):
         read_modes: "list[str]" = []
 
     stub = _Stub()
+    stub.stdout_by_host = {}
     stub.hidden, stub.calls, stub.wraps, stub.snapshots, stub.bare = {}, [], [], [], []
     stub.reads, stub.globs, stub.read_modes = [], [], []
 
@@ -127,7 +129,8 @@ def ssh_g(monkeypatch):
             stub.on_run()
         stub.snapshots.append(kwargs["input"].decode("utf-8"))
         stub.calls.append({"argv": inner, **kwargs})
-        return subprocess.CompletedProcess(inner, stub.returncode, stub.stdout.encode(), b"")
+        out = stub.stdout_by_host.get(inner[-1], stub.stdout)
+        return subprocess.CompletedProcess(inner, stub.returncode, out.encode(), b"")
 
     def _bare(*args, **_kwargs):
         stub.bare.append(args)
@@ -1110,3 +1113,76 @@ def test_a_route_every_spelling_shares_is_still_cleared(config_dir, ssh_g, confi
     (config_dir / "config").write_text(config, encoding="utf-8")
     ssh_g.stdout = effective
     assert ssh_config_route.route_is_not_self(HOST) is True
+
+
+_BASTION = "bastion-iad.corp.example"
+_BASTION_CONFIG = (
+    "Host *.us-east-1.example\n    ProxyCommand ssh -W %h:%p bastion-iad.corp.example\n"
+    "Host bastion-iad.corp.example\n    ProxyCommand /usr/local/bin/hopproxy proxy %h\n"
+)
+
+
+@pytest.fixture
+def bastion_route(config_dir, ssh_g):
+    """A host behind a bastion that only a proxy program reaches (no DNS answer)."""
+    (config_dir / "config").write_text(_BASTION_CONFIG)
+    target = "gamma-1.us-east-1.example"
+    ssh_g.stdout_by_host = {
+        target: _effective(hostname=target, proxycommand=f"ssh -W %h:%p {_BASTION}"),
+        _BASTION: _effective(hostname=_BASTION, proxycommand="/usr/local/bin/hopproxy proxy %h"),
+    }
+    return target
+
+
+def test_a_bastion_reached_by_a_plain_proxy_command_clears(bastion_route):
+    assert ssh_config_route.route_is_not_self(bastion_route) is True
+
+
+@pytest.mark.parametrize(
+    "hop_route",
+    [
+        pytest.param(
+            _effective(hostname=_BASTION, proxycommand="/usr/local/bin/hopproxy proxy %h; id"),
+            id="shell-syntax",
+        ),
+        pytest.param(
+            _effective(hostname=_BASTION, proxycommand="ssh -W %h:%p other.example"),
+            id="hop-chain",
+        ),
+        pytest.param(
+            _effective(
+                hostname=_BASTION, proxycommand="/usr/local/bin/hopproxy proxy %h", proxyjump="j"
+            ),
+            id="also-a-jump",
+        ),
+        pytest.param(
+            _effective(hostname="crew-host", proxycommand="/usr/local/bin/hopproxy proxy %h"),
+            id="non-network-hostname",
+        ),
+        pytest.param(
+            _effective(hostname="203.0.113.55", proxycommand="/usr/local/bin/hopproxy proxy %h"),
+            id="own-address",
+        ),
+        pytest.param(
+            _effective(hostname="loopalias.example", proxycommand="/usr/local/bin/hopproxy %h"),
+            id="resolves-to-loopback",
+        ),
+        pytest.param(
+            _effective(hostname=_BASTION, proxycommand="/usr/local/bin/hopproxy proxy"),
+            id="no-destination",
+        ),
+    ],
+)
+def test_a_bastion_route_that_is_not_a_plain_proxy_command_refuses(bastion_route, ssh_g, hop_route):
+    ssh_g.stdout_by_host[_BASTION] = hop_route
+    assert ssh_config_route.route_is_not_self(bastion_route) is False
+
+
+def test_a_bastion_that_is_this_machine_by_name_refuses(bastion_route, ssh_g, monkeypatch):
+    monkeypatch.setattr(argv_floor_hosts, "_own_host_names", lambda: frozenset({_BASTION}))
+    assert ssh_config_route.route_is_not_self(bastion_route) is False
+
+
+def test_a_bastion_with_no_proxy_and_no_dns_answer_still_refuses(bastion_route, ssh_g):
+    ssh_g.stdout_by_host[_BASTION] = _effective(hostname=_BASTION)
+    assert ssh_config_route.route_is_not_self(bastion_route) is False
