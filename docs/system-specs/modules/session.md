@@ -8195,17 +8195,23 @@ parent's runtime is KAS (positive identity), admission planned the run onto that
 and Kiro Crew's servers are the gateway's (`crew_servers_shared`, the test `record_price`
 makes); asked once per run off the loop, from the live config snapshot (no config load).
 A sub-agent measured 10.1 MiB at 1,000 live and 19.3 MiB at the highest sample at 100.
-Anything else, or anything unreadable, weighs one slot. A lean sub-agent whose start turns
-dedicated weighs one whole slot before its process launches (`AgentBudget.weigh_whole`,
-called from `_ensure_dedicated_start_priced_impl`): it keeps its slot and waits in line, as a
-child under a key that borrows from nobody, for the rest, at most `_DEDICATED_TOPUP_WAIT_SECS`
+Anything else, or anything unreadable, weighs one slot. A sub-agent whose start turns
+dedicated weighs its whole price before its process launches (`AgentBudget.weigh_whole`,
+called from `_ensure_dedicated_start_priced_impl`): `OWN_ENGINE_COST_MB` (three slots) when
+the backend it starts on is KAS, by positive identity (`start_backend.dedicated_on_own_engine`,
+the run's `SubagentInfo.start_backend` that its claim is priced on), since a sub-agent's origin
+is never pooled and its dedicated session holds a KAS engine alone; one slot on any other or
+unreadable backend, where a backend outside the sharing one already carries main's price from
+its claim. A lean slot and a whole one are raised to that price: the claim keeps its slot and
+waits in line, as a child under a key that borrows from nobody, for room for that price, at
+most `_DEDICATED_TOPUP_WAIT_SECS`
 with the start clock paused, and then takes it over the limit, so an admitted run is never
 ended for room. The learned cap counts no turn as ended for it, and does not hold that wait:
 the placeholder is no model turn, so only memory and a fresh throttle hold it. This wait runs
 inside the run's execution deadline (`agent.subagent_timeout_secs`), as the dedicated top-up's
 own memory wait already does, so it can take up to 60 s of the run's time. A first child that borrowed
 a whole parent's slot and whose start turns dedicated stops borrowing the same way: it takes
-a whole slot of its own under that rule, and the parent's slot is the parent's to lend again.
+a slot of its own at that price under that rule, and the parent's slot is the parent's to lend again.
 A borrower that stays on its parent's shared engine keeps borrowing. A
 claim that is neither a person's nor a conductor's own, whose KAS session the placement
 keeps on an engine of its own, weighs `OWN_ENGINE_COST_MB`: a dispatched worker whose
@@ -8242,7 +8248,8 @@ started on: after a live edit of the gateway harness or a Bot pin, a session who
 process still runs KAS can weigh one slot, and one still on another harness can weigh
 lean, until that process ends (`test_bot_pin_claim_price.py`, the live-edit cases). The cost
 is 384 MB (three whole slots: a dedicated engine measured about 317 MB,
-main's chat with no custom MCP server about 340) over `SESSION_COST_MB`. A bound
+main's chat with no custom MCP server about 340) over `SESSION_COST_MB`, the price a
+dedicated KAS sub-agent takes too (above). A bound
 worker's KAS record that keeps every server of its spec (no `mcp_selection`: a
 template no default narrows; a Bot's own worker takes the default, `takes_default`,
 and is lean as a plain worker is, `LEAN_TEMPLATES`) reads `PRICE_EVERY_SERVER`, and its claim, while its engine

@@ -1070,26 +1070,31 @@ class AgentBudget:
         if held.claims <= 0:
             self._forget(key)
 
-    async def weigh_whole(self, key: str, paused: Callable[[bool], object], bound: float) -> None:
-        """Weigh *key*'s claim as one whole slot of its own: its session now takes an engine of
+    async def weigh_whole(
+        self, key: str, paused: Callable[[bool], object], bound: float, own_engine: bool = False
+    ) -> None:
+        """Weigh *key*'s claim as one whole slot of its own: its session now takes a process of
         its own. A lean slot is raised to whole; a borrower stops borrowing, and the slot it
-        borrowed is its lender's again.
+        borrowed is its lender's again. *own_engine*: that process is a KAS engine of its
+        own, so the slot weighs :data:`OWN_ENGINE_WEIGHT`, a whole slot raised to it too.
 
         The claim keeps its slot, claims and parent. Room for the rest is waited for in line
         as a child, under a key of its own that borrows from nobody, for at most *bound*
         seconds (``paused(True)`` / ``paused(False)`` around the wait), then taken over the
         limit if need be, as :meth:`take_now` takes one: a run already admitted is never
         ended for room. The placeholder goes without a release, so the learned cap counts no
-        turn as ended. A whole slot of its own, or an unheld key, is left as it is.
+        turn as ended. A slot of its own at that weight or more, or an unheld key, is left.
         """
         key = canonical_key(key)
         held = self._held.get(key)
-        if held is None or (held.weight >= 1.0 if held.slots else held.lender is None):
+        whole = OWN_ENGINE_WEIGHT if own_engine else 1.0
+        if held is None or (held.weight >= whole if held.slots else held.lender is None):
             return
         room = f"{key}{_WHOLE_ROOM}"
         paused(True)
         try:
-            await asyncio.wait_for(self.reserve(room, 1, priority=PRIORITY_CHILD), bound)
+            claim = self.reserve(room, 1, priority=PRIORITY_CHILD, own_engine=own_engine)
+            await asyncio.wait_for(claim, bound)
         except asyncio.TimeoutError:
             pass  # bounded: the whole slot is then taken over the limit
         finally:
@@ -1097,13 +1102,14 @@ class AgentBudget:
         if (placeholder := self._pop_held(room, into=key)) is not None:
             self._in_use -= placeholder.slots * placeholder.weight
             self._agents -= int(placeholder.counts)
-        if self._held.get(key) is held and held.weight < 1.0:
-            self._in_use += held.slots * (1.0 - held.weight)
-            held.weight, self._lean_held = 1.0, self._lean_held - 1
+        if self._held.get(key) is held and held.slots and held.weight < whole:
+            self._in_use += held.slots * (whole - held.weight)
+            self._lean_held -= int(held.weight < 1.0)
+            held.weight = whole
         elif self._held.get(key) is held and held.lender is not None:
             self._unlend(key, held.lender)
-            self._in_use += 1.0
-            held.slots, held.lender = 1, None
+            self._in_use += whole
+            held.slots, held.lender, held.weight = 1, None, whole
             self._wake()  # the lender may lend again
 
     def give_back(self, key: str) -> None:

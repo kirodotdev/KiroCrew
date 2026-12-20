@@ -404,6 +404,7 @@ async def _ensure_dedicated_start_priced_impl(
 
     if runtime_fabric_on():
         from kiro_crew.agent_budget import AGENT_BUDGET
+        from kiro_crew.subagent_manager.admission.start_backend import dedicated_on_own_engine
 
         def paused(waiting: bool) -> None:  # a wait in the budget's line stops the clock
             if waiting:
@@ -411,8 +412,10 @@ async def _ensure_dedicated_start_priced_impl(
             self._manager._gate_exit_reset(info)(0.0)
 
         # Bounded as the top-up below: a run already admitted is never ended for room.
+        # A start on a KAS engine of its own weighs that engine's three slots.
         key = info.conversation_key or f"subagent:{info.id}"
-        await AGENT_BUDGET.weigh_whole(key, paused, _DEDICATED_TOPUP_WAIT_SECS)
+        own = dedicated_on_own_engine(info)
+        await AGENT_BUDGET.weigh_whole(key, paused, _DEDICATED_TOPUP_WAIT_SECS, own_engine=own)
     if not info._start_priced_shared:
         return
     floor, cost = _spawn_memory_floor_and_cost()
