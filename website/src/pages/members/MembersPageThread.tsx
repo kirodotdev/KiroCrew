@@ -668,7 +668,7 @@ export function MembersPageThreadColumn({
   const {
     openMemberSideChat, openCrewWorkLog, sessionRoster, retryThreadsFlag, threadsFlagFailed,
     threadsFlagRetrying, threadsOn, threadsQuery, threadHooks, actionError, setActionError, actionInfo,
-    openFileGuarded, openFolderGuarded, openSessionGuarded, closedSessionActions,
+    openFileGuarded, openFolderGuarded, openSessionGuarded, closedSessionActions, openBotCapabilities,
   } = sidePanel
   const { headerInset, betweenHeaderH, betweenHeaderRef } = threadView
   const { patrol } = rosterSignals
@@ -1219,6 +1219,7 @@ export function MembersPageThreadColumn({
                         crewmate={crewmateIdentity}
                         crewmateShown={threadView.chatUncovered}
                         onOpenCrewWorkLog={openCrewWorkLog}
+                        onOpenCapabilities={openBotCapabilities}
                         // The roster row, already in memory, says whether this
                         // thread holds a message; absent (an older gateway)
                         // reads as no, so a first open stays as it is.

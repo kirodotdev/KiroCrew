@@ -7695,6 +7695,11 @@ first run.
   that named the backend is told to name one that carries the kit. The
   `capability_tool_limits_unsupported` row names the harness the session runs
   on, as the selection gate answers it (`turn_failures._chat_harness_name`).
+  Its `notice_args.harnesses` lists the stored ids of the harnesses that can
+  apply the limits (`crewmate_harness.tool_limits_harnesses`); the card keeps the
+  ids Settings → Agent Harness gives a row (`harnessList`'s `rows`, through
+  `useListedHarnessNames`) and names them in the reader's language. A row without
+  ids, or with none left, names no harness; its button stays.
 - **Read path.** Only the owner-only `GET /api/agents/resolved-model` reads the
   pin (`acp_backend`, the effective `harness`, `harnesses` from
   `crewmate_harnesses`, `worker_harnesses` (`ACP_BACKENDS_MATE_WORKER_KIT`), and

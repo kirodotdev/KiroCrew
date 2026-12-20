@@ -76,13 +76,15 @@ const BUNDLED_KAS_RECORD = "install.json";
  *
  * `discoverProxyEnv` (system-proxy-env.js) is the gap-filler for macOS GUI
  * launches, which inherit launchd's environment and therefore no shell-profile
- * proxy export: on a proxy-only network every agent child would otherwise
- * reach the model backend directly and fail every turn as a transient 5xx
- * (issue #19821). It runs only when the inherited environment names NONE of
- * `PROXY_ENV_KEYS` — an operator's explicit setting, in any spelling, always
- * wins — and its answer is merged as-is (null or a protocol the system does
- * not enable change nothing). Omitted, or returning null, this function is
- * byte-for-byte the passthrough it has always been.
+ * proxy export, and for Windows, which keeps its system proxy in the registry
+ * rather than the environment (issue #34152): on a proxy-only network every
+ * agent child would otherwise reach the model backend directly and fail
+ * every turn as a transient 5xx (issue #19821). It runs only when the
+ * inherited environment names NONE of `PROXY_ENV_KEYS` — an operator's
+ * explicit setting, in any spelling, always wins — and its answer is merged
+ * as-is (null or a protocol the system does not enable change nothing).
+ * Omitted, or returning null, this function is byte-for-byte the passthrough
+ * it has always been.
  *
  * @param {NodeJS.ProcessEnv} baseEnv
  * @param {{bundled?: boolean, platform?: string, discoverProxyEnv?: () => NodeJS.ProcessEnv | null}} options

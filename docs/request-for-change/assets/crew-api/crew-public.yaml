@@ -220,7 +220,6 @@ paths:
         - input[].type=function_call_output
         - input[].type=mcp_approval_response
         - reasoning.summary
-        - text.format.type=json_schema
         - tool_choice=none
         - tools
         response-headers:
@@ -291,7 +290,25 @@ paths:
         upload, an expired or deleted one and an id no file has are 404 not_found, the owner included for an
         app''s file; a file whose bytes cannot be read now is 503 instance_unavailable. (4) An image file in
         an `input_file` part, and every `input_image` part, are 422 capability_unavailable: no turn takes an
-        image yet. Capabilities report `input_modalities` [text, file] for every agent.'
+        image yet. Capabilities report `input_modalities` [text, file] for every agent.
+        Amendment, 2026-12-18, proposed, in place of the sentence on structured_output_invalid: (1) `text.format`
+        of type `json_schema` is served for every agent, and capabilities report `structured_output` true. (2) The
+        gateway gives the turn''s session one tool, `submit_result`, whose input schema is the request''s `schema`,
+        and ends the prompt with a line that tells the agent to call it. Arguments that do not match the schema are
+        answered as the tool''s error, so the agent can call again in the same turn. The call runs without asking
+        the owner, also in an app''s turn: the tool only hands the result to this turn, so it is the one exception
+        to item (2) of the 2026-12-03 amendment, for that tool on that turn alone. A call only a person may
+        approve (an operator confirm pattern or an ask rule) still asks. (3) The answer''s `output_text`
+        is the last matching arguments, as JSON, with each string in it redacted as reply text is; a result whose
+        redaction would change a property name or break the schema is answered as the tool''s error instead. The
+        reply''s own text is not sent, and a stream sends the result as one delta once the turn has ended. (4) A turn that ends
+        without a result is asked once more, on the same session; with still none it is `incomplete`,
+        `incomplete_details.reason` `output_schema_mismatch`, with no output; an agent whose own spec withholds
+        the kirocrew-core server cannot call the tool, so its turn ends this way. A turn that is cancelled, fails
+        or runs out of time keeps its status and has no output, and a turn whose stop was asked for between its
+        two attempts is `cancelled` and starts no second one. (5) A format with an unknown field, a `name` that is not
+        1 to 64 letters, digits, `_` or `-`, a `schema` outside the subset the gateway checks, or a `schema` and
+        `description` larger than 64 KiB together as JSON (a proposed limit) is 400 invalid_request.'
       requestBody:
         required: true
         content:

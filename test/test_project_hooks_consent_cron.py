@@ -269,7 +269,8 @@ def test_a_scheduled_fire_after_a_persons_turn_reprojects_once(layout):
     got, resets = _scheduled_claim(person, scheduled)
     assert (got.claimed[0], resets, got.still_stale) == (scheduled, 1, False)
     hooks = _cron_hooks_on(scheduled, "proj")
-    assert (hooks.stale, _project_commands(hooks)) == (False, [])
+    # A stale session would have raised StaleProjectionError instead.
+    assert _project_commands(hooks) == []
     assert "shell" in scheduled.kas_auto_approved_capabilities
     assert _defers(scheduled, pending=False, reprojected=True) == (False, False)
 

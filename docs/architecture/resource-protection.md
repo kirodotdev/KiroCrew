@@ -83,8 +83,9 @@ uses: it prepends the shim via `spawn_shim_argv()` and passes `preexec_fn=None`.
 shim's interpreter is `supervised_tree.supervisor_interpreter()`: on Linux
 `/proc/self/exe`, the program the gateway runs, never a virtual environment's
 `bin/python` or a standard library its `pyvenv.cfg` names, both writable to the
-sandbox; `sys.executable` where there is no `/proc`
-([security](../system-specs/modules/security.md), "On Linux the interpreters a
+sandbox; `sys.executable` where there is no `/proc`, and `sys.executable` with
+its symlinks resolved where `/proc/self/exe` names the dynamic loader that started
+Python ([security](../system-specs/modules/security.md), "On Linux the interpreters a
 sandboxed spawn starts outside the sandbox").
 
 Seven profiles:

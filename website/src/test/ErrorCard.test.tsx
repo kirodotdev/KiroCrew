@@ -12,10 +12,12 @@ const clipboard = vi.hoisted(() => ({ copyCode: vi.fn<(text: string) => Promise<
 vi.mock('../utils/clipboard', async (importOriginal) => ({ ...(await importOriginal<object>()), ...clipboard }))
 
 import { ApiError } from '../api/apiError'
-import { ErrorCard, capabilityRefusal, isAuthRequired, isContextOverflow, isImageRepair, isKiroCliMissing, isModelUnentitled, isSessionStartFailed, isTurnTimeout, isUsageLimit, retryProse, sessionStartFailureStreak } from '../pages/chat/ErrorCard'
+import { ErrorCard, capabilityRefusal, memberCapabilitiesLink, isAuthRequired, isContextOverflow, isImageRepair, isKiroCliMissing, isModelUnentitled, isSessionStartFailed, isTurnTimeout, isUsageLimit, retryProse, sessionStartFailureStreak } from '../pages/chat/ErrorCard'
 import type { ChatMessage } from '../types'
 import { FEATURE_REQUEST_FORM_URL } from '../prompts/featureRequest'
 import { i18nT } from '../i18n/t'
+import { MEMBERS_ROSTER_QUERY_KEY } from '../api/membersQuery'
+import type { MemberRosterRow } from '../api/client'
 import { fmtMessageTime } from '../pages/chat/messageTime'
 
 const setupMeta = (member = 'reviewer') => ({
@@ -991,5 +993,83 @@ describe('a card that stands for a run of identical failures (#38910)', () => {
     const items = within(screen.getByTestId('error-card-run-attempts')).getAllByRole('listitem')
     expect(items.map(li => li.textContent)).toEqual(attempts.map(a => fmtMessageTime(a.ts)))
     expect(screen.getByTestId('error-card-continue')).toBeVisible()
+  })
+})
+
+describe('a tool-limits refusal with a bot named', () => {
+  afterEach(() => cleanup())
+
+  it('offers the bot\'s settings button and no Resume', () => {
+    const open = vi.fn()
+    render(
+      <Provider store={createTestStore()}>
+        <QueryClientProvider client={new QueryClient()}>
+          <ErrorCard content="x" meta={{ notice: 'capability_tool_limits_unsupported', member: 'reviewer' } as ChatMessage['meta']} onOpenToolLimits={open} onContinue={() => undefined} />
+        </QueryClientProvider>
+      </Provider>,
+    )
+    fireEvent.click(screen.getByTestId('error-card-open-bot'))
+    expect(screen.getByTestId('error-card-open-bot')).toHaveTextContent(i18nT('pages.chat.errorCard.open_crewmate', { name: 'reviewer' }))
+    expect(open).toHaveBeenCalledOnce()
+    expect(screen.queryByTestId('error-card-continue')).toBeNull()
+  })
+
+  function renderWithRoster(member: string, rows: Partial<MemberRosterRow>[], open = vi.fn()) {
+    const client = new QueryClient()
+    client.setQueryData(MEMBERS_ROSTER_QUERY_KEY, rows)
+    render(
+      <Provider store={createTestStore()}>
+        <QueryClientProvider client={client}>
+          <ErrorCard content="x" meta={{ notice: 'capability_tool_limits_unsupported', member } as ChatMessage['meta']} onOpenToolLimits={open} />
+        </QueryClientProvider>
+      </Provider>,
+    )
+    return open
+  }
+
+  it('names the bot by its display name, not its key', () => {
+    const open = renderWithRoster('reviewer', [{ name: 'reviewer', slug: 'reviewer', display_name: 'Pebble' }])
+    const btn = screen.getByTestId('error-card-open-bot')
+    expect(btn).toHaveTextContent(i18nT('pages.chat.errorCard.open_crewmate', { name: 'Pebble' }))
+    expect(btn).not.toHaveTextContent('reviewer')
+    fireEvent.click(btn)
+    expect(open).toHaveBeenCalledOnce()
+  })
+
+  it('lets a long unbroken name wrap inside the card', () => {
+    renderWithRoster('x'.repeat(80), [])
+    expect(screen.getByTestId('error-card-open-bot')).toHaveClass('max-w-full')
+    expect(screen.getByTestId('error-card-open-bot-label')).toHaveClass('min-w-0', '[overflow-wrap:anywhere]')
+  })
+})
+
+describe('a tool-limits refusal in a chat that is not a bot\'s', () => {
+  afterEach(() => cleanup())
+
+  it('offers the Agent Harness setting in the bot button\'s look, and no Resume', () => {
+    const open = vi.fn()
+    const card = (meta: Record<string, unknown>) => render(
+      <Provider store={createTestStore()}>
+        <QueryClientProvider client={new QueryClient()}>
+          <ErrorCard content="x" meta={meta as ChatMessage['meta']} onOpenToolLimits={open} onContinue={() => undefined} />
+        </QueryClientProvider>
+      </Provider>,
+    )
+    const bot = card({ notice: 'capability_tool_limits_unsupported', member: 'reviewer' })
+    const botClass = screen.getByTestId('error-card-open-bot').className
+    bot.unmount()
+    card({ notice: 'capability_tool_limits_unsupported', notice_args: { setting: 'Codex', picked: 1 } })
+    const btn = screen.getByTestId('error-card-open-agent-harness')
+    expect(btn).toHaveTextContent(i18nT('pages.chat.errorCard.agent_harness'))
+    expect(btn.className).toBe(botClass)
+    expect(btn.querySelector('svg')).not.toBeNull()
+    expect(screen.queryByTestId('error-card-open-bot')).toBeNull()
+    expect(screen.queryByTestId('error-card-continue')).toBeNull()
+    fireEvent.click(btn)
+    expect(open).toHaveBeenCalledOnce()
+  })
+
+  it('links to Settings → Agent Harness', () => {
+    expect(memberCapabilitiesLink('', 'harness')).toEqual({ to: '/settings/agent' })
   })
 })
