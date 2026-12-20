@@ -231,7 +231,9 @@ def _canon(value: Any) -> str:
     return json.dumps(value, sort_keys=True, default=plain)
 
 
-def _load(base: dict, overlay: dict, base_present: bool | None = None) -> tuple[Any, Any]:
+def _load(
+    base: dict, overlay: dict, base_present: bool | None = None
+) -> tuple[Any, Any, frozenset[str]]:
     """The config and hooks config the product would load from *base* and *overlay*.
 
     In memory: the documents are copied, merged and repaired the way a disk read does,
@@ -248,6 +250,7 @@ def _load(base: dict, overlay: dict, base_present: bool | None = None) -> tuple[
     base, overlay = copy.deepcopy(base), copy.deepcopy(overlay)
     data = _deep_merge(base, overlay) if overlay else base
     repaired = normalize_read_document(data)
+    degraded: set[str] = set()
     cfg = build_config_with_record(
         ConfigDocument(
             ticket=0,
@@ -264,14 +267,20 @@ def _load(base: dict, overlay: dict, base_present: bool | None = None) -> tuple[
         ),
         # Its own record: an archive's malformed section must not mark the running
         # gateway degraded, nor read what the gateway has recorded.
-        set(),
+        degraded,
     )
     hooks_raw = cfg.hooks if isinstance(cfg.hooks, dict) else {}
-    return cfg, HooksConfig.from_dict(hooks_raw)
+    return cfg, HooksConfig.from_dict(hooks_raw), frozenset(degraded)
 
 
-def _loaded_value(loaded: tuple[Any, Any], key: str) -> Any:
-    cfg, hooks = loaded
+def _degraded(loaded: tuple[Any, ...], key: str) -> bool:
+    """Whether the build recorded *key*, or a section above it, as degraded: a value
+    it could not read as written, which the runtime may fail closed on."""
+    return any(s == "*" or key == s or key.startswith(s + ".") for s in loaded[2])
+
+
+def _loaded_value(loaded: tuple[Any, ...], key: str) -> Any:
+    cfg, hooks = loaded[0], loaded[1]
     section, *rest = key.split(".")
     node = hooks if section == "hooks" else getattr(cfg, section)
     for part in rest:
@@ -395,8 +404,11 @@ def hold_back(installed: dict[str, dict], live: dict[str, dict]) -> list[str]:
             elif _canon(_get(theirs_raw, path)) != _canon(_get(ours_raw, path)) and (
                 _malformed(theirs_raw, path, _typed(key, theirs_value))
                 or _malformed(ours_raw, path, _typed(key, ours_value))
+                or _degraded(theirs, key)
+                or _degraded(ours, key)
             ):
-                # A value the loader does not take as written, on either side, is
+                # A value the loader does not take as written (wrong-typed, or
+                # recorded degraded by the build), on either side, is
                 # judged by what the runtime does with it, which a loaded value does
                 # not show (a wrong-typed value can fail closed): any change keeps
                 # this install's.

@@ -2013,7 +2013,9 @@ writes back this install's values for both, since identity trust loads on only b
 non-empty allowlist.
 On either side, a held key set in a shape the loader does not take as written (a section
 that is not an object, or a value whose type is not the loaded one, such as a quoted
-`"true"` or a string for a list; `archive_security_holdback._malformed`) is judged by
+`"true"` or a string for a list; `archive_security_holdback._malformed`), or one whose
+section the comparison's own build records as degraded (`_degraded`, from
+`build_config_with_record`: a Tailscale allowlist with no valid entry), is judged by
 neither its loaded value nor a direction: any change to or from it keeps this install's
 value, and the same value on both sides restores as it is. A held key is
 rewritten in each installed document to this install's raw value from the same file

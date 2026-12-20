@@ -840,7 +840,9 @@ def test_the_comparison_build_does_not_read_the_process_degraded_record(monkeypa
         if hasattr(module, "_OBSERVED_DEGRADED_SECTIONS"):
             monkeypatch.setattr(module, "_OBSERVED_DEGRADED_SECTIONS", shared)
 
-    cfg, _hooks = holdback._load({"dashboard": {"default_memory_mode": "persistent"}}, {})
+    cfg, _hooks, _degraded = holdback._load(
+        {"dashboard": {"default_memory_mode": "persistent"}}, {}
+    )
 
     assert cfg.dashboard.default_memory_mode == "persistent"
     assert shared == {"dashboard"}
@@ -1051,6 +1053,22 @@ def test_the_same_tailnet_settings_restore_untouched(tmp_path, tailnet, mode):
     assert json.loads((mc / "config.json").read_text()) == doc
     assert "security_settings_kept" not in summary
     assert "config_documents_kept" not in summary
+
+
+@pytest.mark.parametrize("bad", [[""], [7]], ids=["blank-entry", "number-entry"])
+def test_an_identity_allowlist_with_no_valid_entry_on_this_install_is_kept(tmp_path, bad):
+    """Such an allowlist loads empty and degraded, and the runtime denies every peer
+    until it is fixed; an archive that turns identity trust off does not replace it."""
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    ours = {"enabled": True, "trust_identity": True, "allowed_logins": bad}
+    (mc / "config.json").write_text(json.dumps({"dashboard": {"tailscale": ours}}))
+    archive = {"dashboard": {"tailscale": {"enabled": True, "trust_identity": False}}}
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": archive}), "replace")
+
+    assert json.loads((mc / "config.json").read_text())["dashboard"]["tailscale"] == ours
+    assert "dashboard.tailscale.trust_identity" in summary["security_settings_kept"]
 
 
 def test_a_quoted_identity_trust_on_this_install_is_kept(tmp_path):
