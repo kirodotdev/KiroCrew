@@ -5866,7 +5866,10 @@ The rules below apply while it is on.
   `PRIORITY_NORMAL`; a sub-agent run (`run_lifecycle._run_impl`) is
   `PRIORITY_BACKGROUND`. A typed turn queued in a cool-down is ahead of every other
   waiter when it ends. A waiter whose event loop closed leaves the queue, so it holds
-  no waiter behind it.
+  no waiter behind it. The chat runner's `request_limit_gate.bind` holds the priority,
+  the hold row and the wait watch for the turn's own task only. A task that the turn
+  starts, such as a tool-risk check, copies the turn's context but waits as it would
+  with no binding, with no row.
 - **Switch read.** The gate reads `agent.request_limit_gate` and
   `agent.request_limit_wait_secs` from the config watcher's snapshot
   (`config.live.snapshot`), an attribute read with no file access on the event loop.

@@ -127,6 +127,49 @@ _wait_watch: contextvars.ContextVar[tuple[Callable[[], None], Callable[[float], 
 )
 
 
+@dataclass(frozen=True)
+class _TaskBinding:
+    """What :func:`bind` set, and the task that set it."""
+
+    task: asyncio.Task[Any] | None
+    level: int
+    listener: Callable[[float], None] | None
+    watch: tuple[Callable[[], None], Callable[[float], None]] | None
+
+
+#: A task copies its parent's context when it starts, so a task that a bound chat
+#: turn starts, such as a tool-risk check, carries this value too. Only the task
+#: that called :func:`bind` reads it. Every other task reads the three values above.
+_task_binding: contextvars.ContextVar[_TaskBinding | None] = contextvars.ContextVar(
+    "kirocrew_request_task_binding", default=None
+)
+
+
+def _running_task() -> asyncio.Task[Any] | None:
+    try:
+        return asyncio.current_task()
+    except RuntimeError:
+        return None
+
+
+def _bound_here() -> _TaskBinding | None:
+    """The :func:`bind` values when the running task set them, else None."""
+    binding = _task_binding.get()
+    if binding is None or binding.task is not _running_task():
+        return None
+    return binding
+
+
+def _current_listener() -> Callable[[float], None] | None:
+    bound = _bound_here()
+    return bound.listener if bound is not None else _hold_listener.get()
+
+
+def _current_watch() -> tuple[Callable[[], None], Callable[[float], None]] | None:
+    bound = _bound_here()
+    return bound.watch if bound is not None else _wait_watch.get()
+
+
 @contextmanager
 def request_priority(level: int) -> Iterator[None]:
     """Run the block's Kiro prompts at *level* (a ``PRIORITY_*`` value)."""
@@ -148,7 +191,8 @@ def hold_listener(listener: Callable[[float], None] | None) -> Iterator[None]:
 
 
 def current_priority() -> int:
-    return _priority.get()
+    bound = _bound_here()
+    return bound.level if bound is not None else _priority.get()
 
 
 def set_task_wait_watch(queued: Callable[[], None], done: Callable[[float], None]) -> None:
@@ -161,7 +205,7 @@ def set_task_wait_watch(queued: Callable[[], None], done: Callable[[float], None
 
 
 def _call_watch(index: int, *args: Any) -> None:
-    watch = _wait_watch.get()
+    watch = _current_watch()
     if watch is None:
         return
     try:
@@ -183,27 +227,23 @@ def bind(
     level: int,
     listener: Callable[[float], None] | None = None,
     watch: tuple[Callable[[], None], Callable[[float], None]] | None = None,
-) -> tuple[Any, Any, Any]:
+) -> contextvars.Token[_TaskBinding | None]:
     """Set this task's priority, hold listener and wait watch until :func:`unbind`.
 
     For a caller whose prompts run across a long body that one ``with`` cannot wrap.
-    *watch* is a ``(queued, done)`` pair as :func:`set_task_wait_watch` takes.
+    *watch* is a ``(queued, done)`` pair as :func:`set_task_wait_watch` takes. Only
+    the calling task reads them: a task it starts gets the values it would get
+    without them, so a background call never shows this caller's row.
     """
-    return _priority.set(int(level)), _hold_listener.set(listener), _wait_watch.set(watch)
+    return _task_binding.set(_TaskBinding(_running_task(), int(level), listener, watch))
 
 
-def unbind(tokens: tuple[Any, Any, Any]) -> None:
-    priority_token, listener_token, watch_token = tokens
-    for var, token in (
-        (_wait_watch, watch_token),
-        (_hold_listener, listener_token),
-        (_priority, priority_token),
-    ):
-        try:
-            var.reset(token)
-        except ValueError:
-            # Made in another context (a copied one): nothing of this task to undo.
-            logger.debug("request limit gate: token from another context", exc_info=True)
+def unbind(token: contextvars.Token[_TaskBinding | None]) -> None:
+    try:
+        _task_binding.reset(token)
+    except ValueError:
+        # Made in another context (a copied one): nothing of this task to undo.
+        logger.debug("request limit gate: token from another context", exc_info=True)
 
 
 #: How long one read of the gate's config keys is reused where no config watcher
@@ -392,7 +432,7 @@ class RequestLimitGate:
             self._seq += 1
             waiter = _Waiter(level, self._seq, owner, loop, asyncio.Event(), now)
             self._waiters.append(waiter)
-        listener = _hold_listener.get()
+        listener = _current_listener()
         told = False
         admitted = False
         _call_watch(0)
