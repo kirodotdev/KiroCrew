@@ -13,11 +13,15 @@ held to the gate a channel already applies to a local file an agent names
    request: the session provider's working directory and its own ``$KIROCREW_SCRATCH``
    allocation (``outbound_files.session_scratch_root``). The browser snapshot root that
    ``approved_roots`` adds for pictures is not one: a page is not a screenshot.
-3. The rest is the channel gate's own single-file check,
+3. The operator's ``filesystem.read`` ceiling (POLICY ∩ PROFILE) must permit the
+   path, both as given and as it resolves on disk. The PreToolUse gate never judges
+   ``view_file`` (it reads only ``TARGET_PATH_KEYS``), so this reader asks
+   ``governance_reads.read_permitted`` itself, fail-closed.
+4. The rest is the channel gate's own single-file check,
    ``outbound_files.read_admitted_file``, in its order: the linked-ancestor and leaf
    link screens, ``security.is_sensitive_path``, and the read pinned to the opened
    descriptor inside the admitting root, bounded by ``MAX_VIEW_HTML_BYTES``.
-4. Every refusal returns the SAME sentence as a missing file, so the reply cannot
+5. Every refusal returns the SAME sentence as a missing file, so the reply cannot
    tell "exists but refused" from "not there"; only a file over the cap says so.
 """
 
@@ -25,7 +29,7 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Any
+from typing import Any, Callable
 
 from kiro_crew.artifact_store.dashboard_package import MAX_VIEW_HTML_BYTES
 from kiro_crew.messaging import outbound_files
@@ -69,18 +73,24 @@ def _roots(cwd: str, work_scratch_dir: str) -> tuple[ApprovedRoot, ...]:
 
 
 def read_session_view_file(
-    raw: str, cwd: str, work_scratch_dir: str
+    raw: str, cwd: str, work_scratch_dir: str, read_allowed: Callable[[str], bool]
 ) -> tuple[str | None, str | None]:
     """:func:`read_view_file` inside the roots of a session with this *cwd* and scratch.
 
     Blocking from the roots on (the scratch root is checked on disk), so the route
     reads the two provider values on the event loop and runs this in one worker thread.
     """
-    return read_view_file(raw, _roots(cwd, work_scratch_dir))
+    return read_view_file(raw, _roots(cwd, work_scratch_dir), read_allowed)
 
 
-def read_view_file(raw: str, roots: tuple[ApprovedRoot, ...]) -> tuple[str | None, str | None]:
+def read_view_file(
+    raw: str, roots: tuple[ApprovedRoot, ...], read_allowed: Callable[[str], bool]
+) -> tuple[str | None, str | None]:
     """``(html, None)`` for an admitted file, else ``(None, refusal)``. Blocking.
+
+    *read_allowed* is the caller's governance read check for one path
+    (``governance_reads.read_permitted`` bound to the vetted session); it is
+    required, so no caller can read a ``view_file`` without it.
 
     shortcut: a root spelled by its Windows 8.3 short name is not matched (the
     outbound gate matches it); add ``short_path_name`` here if a Windows Bot's cwd is
@@ -98,6 +108,10 @@ def read_view_file(raw: str, roots: tuple[ApprovedRoot, ...]) -> tuple[str | Non
     # Lexical, UNC screen first: nothing below may probe a share the policy refuses.
     path = outbound_files.local_path(raw)
     if path is None:
+        return None, VIEW_FILE_UNREADABLE
+    # The ceiling's patterns match lexically, so a link inside the root that points
+    # at a denied path is caught only on its real path: both spellings must pass.
+    if not (read_allowed(str(path)) and read_allowed(os.path.realpath(path))):
         return None, VIEW_FILE_UNREADABLE
     root = next((r for r in roots if lexically_within(str(path), r.lexical)), None)
     if root is None:

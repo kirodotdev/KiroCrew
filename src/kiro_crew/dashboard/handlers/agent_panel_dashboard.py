@@ -13,6 +13,7 @@ never imports the facade.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import time
@@ -27,7 +28,7 @@ from kiro_crew.artifact_store.model import ArtifactValidationError
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.crew_log import projection
-from kiro_crew.dashboard.handlers import dashboard_view_file
+from kiro_crew.dashboard.handlers import dashboard_view_file, governance_reads
 from kiro_crew.dashboard.handlers.agent_panel_publish import _resolve_publishing_crew
 from kiro_crew.dashboard.handlers.agent_panel_read import _panel_slot
 from kiro_crew.dashboard.handlers.dashboard_page_checks import (
@@ -725,9 +726,17 @@ async def _resolve_view(
     if has_view:
         return args["view"], None
     state: DashboardState = request.app["state"]
+    session_key = request.headers.get("X-Session-Key", "")
     get_provider = getattr(getattr(state, "sessions", None), "get_provider", None)
-    provider = (
-        get_provider(request.headers.get("X-Session-Key", "")) if callable(get_provider) else None
+    provider = get_provider(session_key) if callable(get_provider) else None
+    # The caller as the tool gate names it, so an agent- or app-bound profile narrows
+    # the read ceiling the way it does for the browser's own reads.
+    slot = (getattr(state, "_slots", None) or {}).get(_normalize_slot_key(session_key))
+    read_allowed = functools.partial(
+        governance_reads.read_permitted,
+        session_key,
+        str(getattr(slot, "agent", "") or ""),
+        str(getattr(slot, "_app", "") or ""),
     )
     # The provider is read here, on the loop; the roots check the disk, so they are
     # computed with the read in one worker thread.
@@ -736,6 +745,7 @@ async def _resolve_view(
         args["view_file"],
         str(getattr(provider, "cwd", "") or ""),
         str(getattr(provider, "work_scratch_dir", None) or ""),
+        read_allowed,
     )
     if refusal is not None:
         return None, web.json_response(

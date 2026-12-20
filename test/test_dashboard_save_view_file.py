@@ -9,6 +9,7 @@ refused with the same sentence as a missing file. A template manifest past
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -58,6 +59,26 @@ async def _save_with_provider(monkeypatch, provider: Any, body: dict[str, Any]):
         return resp.status, await resp.json()
 
 
+def _allow_all(_path: str) -> bool:
+    return True
+
+
+def _deny_under(monkeypatch, denied: Path) -> list[str]:
+    """Make the governance read ceiling deny every path under *denied*; return the asks."""
+    from kiro_crew.platform import governance_profiles
+
+    asked: list[str] = []
+
+    def _permits(scope: str, item: str, **_kw: Any) -> Any:
+        asked.append(item)
+        assert scope == "filesystem.read"
+        inside = item == str(denied) or item.startswith(str(denied) + os.sep)
+        return SimpleNamespace(permitted=not inside)
+
+    monkeypatch.setattr(governance_profiles, "governance_permits", _permits)
+    return asked
+
+
 def _work(tmp_path: Path) -> tuple[Path, Any]:
     work = tmp_path / "work"
     work.mkdir()
@@ -75,6 +96,58 @@ async def test_a_page_in_the_working_directory_is_saved_as_view_html(monkeypatch
     assert status == 200, reply
     [record] = store.records.values()
     assert parse_package(record.content)["view"] == {"html": _PAGE}
+
+
+@pytest.mark.asyncio
+async def test_a_path_the_read_ceiling_denies_is_refused(monkeypatch, store, tmp_path):
+    # The PreToolUse gate never judges `view_file`, so the save itself asks.
+    work, provider = _work(tmp_path)
+    (work / "secrets").mkdir()
+    page = work / "secrets" / "page.html"
+    page.write_bytes(_PAGE.encode("utf-8"))
+    asked = _deny_under(monkeypatch, work / "secrets")
+
+    status, reply = await _save_with_provider(monkeypatch, provider, _body_with_file(page))
+
+    assert (status, reply["error"]) == (400, dashboard_view_file.VIEW_FILE_UNREADABLE)
+    assert _PAGE not in json.dumps(reply) and str(page) in asked
+    assert store.records == {}
+
+
+@pytest.mark.asyncio
+async def test_a_path_the_read_ceiling_allows_still_saves(monkeypatch, store, tmp_path):
+    work, provider = _work(tmp_path)
+    page = work / "page.html"
+    page.write_bytes(_PAGE.encode("utf-8"))
+    asked = _deny_under(monkeypatch, work / "secrets")
+
+    status, reply = await _save_with_provider(monkeypatch, provider, _body_with_file(page))
+
+    assert status == 200, reply
+    assert str(page) in asked
+    [record] = store.records.values()
+    assert parse_package(record.content)["view"] == {"html": _PAGE}
+
+
+@pytest.mark.asyncio
+async def test_a_link_to_a_path_the_read_ceiling_denies_is_refused(monkeypatch, store, tmp_path):
+    # A folder link inside the root stays inside it, so the channel gate admits it;
+    # the ceiling matches text, so only the real path names the denied folder.
+    work, provider = _work(tmp_path)
+    (work / "secrets").mkdir()
+    (work / "secrets" / "page.html").write_bytes(_PAGE.encode("utf-8"))
+    try:
+        (work / "ok").symlink_to(work / "secrets", target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot create a symlink")
+    _deny_under(monkeypatch, (work / "secrets").resolve())
+
+    status, reply = await _save_with_provider(
+        monkeypatch, provider, _body_with_file(work / "ok" / "page.html")
+    )
+
+    assert (status, reply["error"]) == (400, dashboard_view_file.VIEW_FILE_UNREADABLE)
+    assert store.records == {}
 
 
 @pytest.mark.asyncio
@@ -117,7 +190,7 @@ def test_a_dot_or_dot_dot_part_is_refused_before_any_read(monkeypatch, tmp_path)
         os.path.join(str(work), "current", "..", "page.html"),
         os.path.join(str(work), ".", "page.html"),
     ):
-        assert dashboard_view_file.read_view_file(path, roots) == (
+        assert dashboard_view_file.read_view_file(path, roots, _allow_all) == (
             None,
             dashboard_view_file.VIEW_FILE_UNREADABLE,
         ), path
@@ -134,7 +207,7 @@ def test_a_trailing_slash_on_posix_is_refused_like_a_missing_file(monkeypatch, t
     )
 
     assert dashboard_view_file.read_view_file(
-        str(work / "page.html") + "/", dashboard_view_file.session_roots(provider)
+        str(work / "page.html") + "/", dashboard_view_file.session_roots(provider), _allow_all
     ) == (None, dashboard_view_file.VIEW_FILE_UNREADABLE)
 
 
@@ -153,7 +226,7 @@ def test_a_unc_view_file_is_refused_before_any_probe(monkeypatch):
     )
     roots = (outbound_files.ApprovedRoot(lexical="//host/share", read_root="//host/share"),)
 
-    assert dashboard_view_file.read_view_file("//host/share/page.html", roots) == (
+    assert dashboard_view_file.read_view_file("//host/share/page.html", roots, _allow_all) == (
         None,
         dashboard_view_file.VIEW_FILE_UNREADABLE,
     )

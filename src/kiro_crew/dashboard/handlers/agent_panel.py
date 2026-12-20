@@ -262,7 +262,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         custom_record_fits,
         custom_type_name_ok,
     )
-    from kiro_crew.dashboard.handlers import dashboard_view_file  # noqa: F401
+    from kiro_crew.dashboard.handlers import dashboard_view_file, governance_reads  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
         _is_restricted_session,
         member_request_scope,
