@@ -6,14 +6,12 @@ const defaultPath = require("path");
 const defaultHttp = require("http");
 const {
   spawn: defaultSpawn,
-  spawnSync: defaultSpawnSync,
   execFile: defaultExecFile,
   execFileSync: defaultExecFileSync,
 } = require("child_process");
 
 const {
   buildGatewayEnvironment,
-  bundledKiroCliEnvironment,
   bundledKasEnvironment,
   gatewayBytecodeEnvironment,
 } = require("./gateway-env");
@@ -977,11 +975,12 @@ function createGatewaySupervisor({
     const gatewayPath = recoverLaunchdPath(cleanEnv.PATH || "");
 
     // Built per spawn, not at module load: reading the system proxy shells
-    // out (one bounded scutil round-trip), and gateway-env.js skips it
-    // entirely whenever the inherited environment already names any standard
-    // proxy variable. The gateway — not the short-lived `stop`/`gateway-pid`
-    // helpers — is the process whose whole child tree talks to the model
-    // backend, so this is the one spawn that discovers it (issue #19821).
+    // out (one bounded scutil or reg.exe round-trip), and gateway-env.js
+    // skips it entirely whenever the inherited environment already names any
+    // standard proxy variable. The gateway — not the short-lived
+    // `stop`/`gateway-pid` helpers — is the process whose whole child tree
+    // talks to the model backend, so this is the one spawn that discovers it
+    // (issue #19821).
     const discoverGatewayProxyEnv = () =>
       readSystemProxyEnvironment({ execFileSync, platform: processObj.platform });
 
@@ -1058,18 +1057,8 @@ function createGatewaySupervisor({
         // Windows only: where the gateway sends its stdout/stderr (see above).
         ...childLogEnv,
         ...overnightNotice,
-        // The kiro-cli staged into the app's resources at build time; spread
-        // only when it shipped AND runs on this machine, so an unbundled build,
-        // or a bundled copy this host cannot execute, keeps the user's own
-        // install (see gateway-env.js).
-        ...bundledKiroCliEnvironment(fs, path, processObj.resourcesPath, {
-          platform: processObj.platform,
-          spawnSync: defaultSpawnSync,
-          env: cleanEnv,
-          log: glog,
-        }),
-        // The KAS engine bundle staged beside it (BUNDLE_KAS): spread only when
-        // it shipped. Nothing is run at boot; the route is off by default (see
+        // The KAS engine bundle staged into the app's resources (BUNDLE_KAS):
+        // spread only when it shipped. Nothing is run at boot (see
         // gateway-env.js).
         ...bundledKasEnvironment(fs, path, processObj.resourcesPath, {
           log: glog,

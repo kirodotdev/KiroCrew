@@ -237,9 +237,15 @@ def _real_service(tmp_path: Path, whoami: ProcessResult) -> tuple[Any, list[list
 
 
 @pytest.mark.asyncio
-async def test_the_boot_probe_runs_only_version_and_whoami(tmp_path: Path) -> None:
+async def test_the_boot_probe_runs_only_version_and_whoami(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # The spec and acp checks wait for the post-bind probe, which still runs
-    # them: the boot probe leaves the probe not done.
+    # them: the boot probe leaves the probe not done. A host with a Kiro CLI
+    # role, so the installed kiro-cli is one a session spawns.
+    monkeypatch.setattr(
+        "kiro_crew.kiro_prerequisite_probe._kiro_cli_outside_installation", lambda: False
+    )
     service, calls = _real_service(tmp_path, ProcessResult(ok=True))
     status = await service.boot_login_status()
     assert status.authenticated is True and status.ready is False
@@ -250,7 +256,29 @@ async def test_the_boot_probe_runs_only_version_and_whoami(tmp_path: Path) -> No
 
 
 @pytest.mark.asyncio
-async def test_a_whoami_timeout_carries_its_failure(tmp_path: Path) -> None:
+async def test_the_post_bind_probe_spawns_no_kiro_cli_nothing_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """KAS runs Kiro Crew's own engine: on a host where no role runs kiro-cli,
+    neither the first-run boot probe nor the post-bind probe spawns kiro-cli."""
+    monkeypatch.setattr(
+        "kiro_crew.kiro_prerequisite_probe._kiro_cli_outside_installation", lambda: True
+    )
+    service, calls = _real_service(tmp_path, ProcessResult(ok=True))
+    await service.boot_login_status()
+    assert calls == []
+    await service.snapshot()
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_whoami_timeout_carries_its_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A host where something still runs kiro-cli, so the boot probe reads it.
+    monkeypatch.setattr(
+        "kiro_crew.kiro_prerequisite_probe._kiro_cli_outside_installation", lambda: False
+    )
     service, _calls = _real_service(tmp_path, ProcessResult(ok=False, timed_out=True))
     status = await service.boot_login_status()
     assert status.authenticated is False

@@ -142,6 +142,10 @@ def register(app: web.Application) -> None:
 
     app.router.add_get("/api/kas-bundle", _lazy_kas_bundle("api_kas_bundle_status"))
     app.router.add_post("/api/kas-bundle/install", _lazy_kas_bundle("api_kas_bundle_install"))
+    app.router.add_post(
+        "/api/kas-bundle/kiro-cli-notice/dismiss",
+        _lazy_kas_bundle("api_kiro_cli_removed_notice_dismiss"),
+    )
     app.router.add_get("/api/governance/channels", handlers.api_governance_channels)
 
     # Suggestions (pre-computed contextual prompts)

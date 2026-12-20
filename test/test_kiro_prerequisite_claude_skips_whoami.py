@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 from kiro_prerequisite_helpers import _agents_dir_never_the_real_home  # noqa: F401
 from kiro_prerequisite_helpers import _isolate_agent_specs  # noqa: F401
+from kiro_prerequisite_helpers import _kiro_cli_runs_here  # noqa: F401
 from kiro_prerequisite_helpers import _make_executable, _no_audit
 
 from kiro_crew import members
@@ -226,54 +227,36 @@ async def test_a_human_check_again_runs_whoami_on_a_claude_default(
 
 
 @pytest.mark.asyncio
-async def test_a_crewmate_pinned_to_kiro_cli_keeps_whoami_on_the_status_poll(
+async def test_a_claude_install_reports_an_unused_kiro_cli_without_whoami(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # A slot this gateway routes to Kiro CLI runs on kiro-cli's sign-in, so the
-    # status the dashboard shows for it must come from a real whoami.
-    pin = SimpleNamespace(acp_backend="kiro")
-    service, calls = _service(tmp_path, monkeypatch, ACP_BACKEND_CLAUDE, agents={"helper": pin})
+    # Nothing on a Claude default runs kiro-cli
+    # (crewmate_harness.kiro_cli_outside_installation reads every role, not the
+    # main harness), so first run and every poll after it report the installed
+    # kiro-cli as the KAS route does: not installed, with no whoami. The real rule,
+    # not this module's pin.
+    from kiro_crew.crewmate_harness import kiro_cli_outside_installation
+
+    monkeypatch.setattr(
+        "kiro_crew.kiro_prerequisite_probe._kiro_cli_outside_installation",
+        lambda: kiro_cli_outside_installation(),
+    )
+    service, calls = _service(tmp_path, monkeypatch, ACP_BACKEND_CLAUDE)
+    await service.verified_ready(max_age_secs=3600.0)
 
     status = await _status_poll(service)
 
-    assert ["whoami"] in calls
-    assert status["authenticated"] is True
+    assert ["whoami"] not in calls
+    assert ["--version"] not in calls
+    assert (status["installed"], status["authenticated"]) == (False, False)
 
 
 @pytest.mark.asyncio
-async def test_a_session_created_on_kiro_cli_keeps_whoami_on_the_status_poll(
+async def test_a_crewmate_pinned_to_a_harness_bots_cannot_run_on_keeps_the_skip(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    service, calls = _service(tmp_path, monkeypatch, ACP_BACKEND_CLAUDE)
-    # The table session_create writes (members.note_session_backend_pick), set and
-    # restored through monkeypatch so no other test sees the pick.
-    monkeypatch.setitem(members._SESSION_BACKEND_PICKS, "kiro-chat", "kiro")
-
-    await _status_poll(service)
-
-    assert ["whoami"] in calls
-
-
-@pytest.mark.asyncio
-async def test_a_skipped_probe_keeps_the_last_real_sign_in_verdict(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    service, calls = _service(tmp_path, monkeypatch, ACP_BACKEND_CLAUDE)
-    assert await service.verified_ready(max_age_secs=3600.0) is True
-    whoami_runs = calls.count(["whoami"])
-
-    status = await _status_poll(service)
-
-    assert calls.count(["whoami"]) == whoami_runs
-    assert status["authenticated"] is True
-
-
-@pytest.mark.asyncio
-async def test_a_crewmate_pinned_to_a_harness_bots_cannot_run_on_keeps_whoami(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Such a pin runs the Bot on KAS (CrewBackendPin.checked), which signs in via
-    # kiro-cli, though the stored pin names another harness.
+    # Such a pin runs the Bot on KAS (CrewBackendPin.checked), and KAS runs Kiro
+    # Crew's own engine on Kiro Crew's own sign-in, so nothing runs on kiro-cli's.
     from kiro_crew import crewmate_harness
 
     monkeypatch.setattr(crewmate_harness, "bots_cannot_run_on", lambda backend: True)
@@ -282,7 +265,7 @@ async def test_a_crewmate_pinned_to_a_harness_bots_cannot_run_on_keeps_whoami(
 
     await _status_poll(service)
 
-    assert ["whoami"] in calls
+    assert ["whoami"] not in calls
 
 
 @pytest.mark.asyncio

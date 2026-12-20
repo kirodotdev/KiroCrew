@@ -28,7 +28,7 @@ PATCH allowlist, and `GET /api/config/schema` together
 this deployment cannot select to the Kiro harness. This boundary is load-bearing:
 `AcpProvider` rejects unknown harnesses, so normalization prevents a persisted or
 hand-edited value from becoming a startup failure.
-`TestConfigRoundTrip.test_unselectable_explicit_values_degrade_to_the_kiro_floor` exercises
+`TestConfigRoundTrip.test_unselectable_explicit_values_degrade_to_the_kas_floor` exercises
 that path, and `test_harness_parity.test_unselectable_backend_degrades_to_default`
 asserts the outcome against the live registry rather than a hardcoded verdict —
 which is why `claude` *survives* that gate instead of degrading.
@@ -103,9 +103,11 @@ A probe that itself fails reads `UNKNOWN`, never `MISSING`.
 Both operator-facing surfaces read that one verdict:
 
 - `kirocrew doctor` prints Claude Code's row — present, absent with the missing
-  components named, or uncheckable. When `agent.acp_backend` or
-  `agent.member_acp_backend` selects `claude`, a missing component is a ❌ row and
-  an issue (doctor exits 1), because every session on that role fails to spawn.
+  components named, or uncheckable. When a configured role selects `claude`
+  (`crewmate_harness.configured_harness_choices`: `agent.acp_backend`,
+  `agent.member_acp_backend`, a Bot's pin or an enabled failover member), a missing
+  component is a ❌ row and an issue (doctor exits 1), because every session on
+  that role fails to spawn.
   Otherwise it is an optional backend and never a hard failure; kiro-cli is the
   floor. An uncheckable probe is never an issue. Covered by
   `test/test_doctor_claude_backend.py`. Codex has a `codex-acp:` row with the

@@ -330,16 +330,22 @@ class Format(BaseModel):
 
 class Format1(BaseModel):
     """
-    The crew validates the last reply against this schema; when it does not conform the whole turn is failed with error.code structured_output_invalid.
+    Amendment, 2026-12-18, proposed, in place of a failed turn with error.code structured_output_invalid: the turn's session is given one tool, submit_result, whose input schema is `schema`, and the agent hands its result in it. Arguments that do not match are answered as the tool's error, so the agent can call again in the same turn. The answer's output_text is the last matching arguments, as JSON. A turn that ends without a result is asked once more; with still none it is incomplete with reason output_schema_mismatch and no output. A schema outside the subset the gateway checks is 400 invalid_request.
     """
 
     description: str | None = None
+    """
+    What the result is; the agent reads it with the tool.
+    """
     name: Annotated[str, Field(max_length=64, pattern="^[A-Za-z0-9_-]+$")]
     schema_: Annotated[dict[str, Any], Field(alias="schema")]
     """
-    JSON Schema; at most 100 properties and 5 levels.
+    JSON Schema; at most 100 properties and 5 levels. Amendment, 2026-12-18, proposed: the root is an object schema, and every subschema uses only type, required, properties, additionalProperties, items, enum, const, pattern (at most 508 characters, each `$` counted as two, each `.` as seven, each `\\s` as 17, each `\\S` as 18, each `\\B` as six, each `(?<name>` as one more, and each `[`, `&`, `|`, `~` and `-` that is not a range operator inside a character class as two; read as ECMAScript without the `u` flag, so `\\d` and `\\w` match ASCII, `\\s` the ECMAScript whitespace set, `$` only the end and `.` no line terminator; a pattern outside this subset is refused with 400: literal characters up to U+FFFF, `^ $ . |`, groups `( (?: (?= (?! (?<= (?<!` and `(?<name>` with an ASCII name, the quantifiers `* + ?`, `{n}`, `{n,}` and `{n,m}`, each maybe lazy, after something other than a lookaround, the escapes `\\d \\D \\w \\W \\s \\S \\b \\B \\t \\n \\r \\f \\v`, `\\xHH`, `\\uHHHH` other than a surrogate, `\\0` before no digit and a backslash before ASCII punctuation, and character classes of those characters and escapes other than `\\S` and `\\B`, and not `[]` or `[^]`; back-references, inline flags and a `{` that starts no quantifier are refused), minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems, maxItems and uniqueItems, beside annotations such as title, description, default and format. When a subschema lists properties, a property it does not list is accepted unless additionalProperties is false or a subschema that refuses it. Every `type` names a JSON Schema type and a `type` list is not empty, length and item limits are non-negative integers, and no value in the schema nests deeper than 32 levels. The schema and the description take at most 64 KiB together as JSON (a proposed limit).
     """
     strict: bool | None = True
+    """
+    Amendment, 2026-12-18, proposed: accepted and changes nothing; the result is always checked against the schema.
+    """
     type: Literal["json_schema"]
 
 
@@ -893,6 +899,144 @@ class OwnerArtifactVersions(BaseModel):
     versions: list[int]
 
 
+class OwnerBotAvatarStaged(BaseModel):
+    ok: bool
+    staged: bool
+    token: str | None = None
+
+
+class OwnerBotAvatarUpload(BaseModel):
+    file: bytes
+
+
+class OwnerBotConfig(BaseModel):
+    """
+    One Bot's row of the roster (GET /api/members). A value that reads like a credential is shown masked.
+    """
+
+    model_config = ConfigDict(
+        extra="allow",
+    )
+    acp_backend: str | None = None
+    """
+    The harness the Bot's chats start on; empty follows the default. Not in the roster row.
+    """
+    approval_mode: str | None = None
+    autocompact_pct: float | None = None
+    description: str | None = None
+    display_name: str | None = None
+    kiro_agent: str | None = None
+    max_workers: int | None = None
+    memory_store: str | None = None
+    model: str | None = None
+    name: str
+    reasoning_effort: str | None = None
+    session_color: str | None = None
+    """
+    Not in the roster row.
+    """
+    slug: str
+    source: str | None = None
+    """
+    The Bot's stored source, the value PATCH writes, not the roster row's display category.
+    """
+    starters: list[str] | None = None
+    """
+    The prompts the Bot's empty chat offers. Left out when starters_masked is true.
+    """
+    starters_masked: bool | None = None
+    """
+    Present and true when a stored starter is masked, so starters is left out and PATCH refuses a starters list (409 starters_masked).
+    """
+    worker_conducts: bool | None = None
+    worker_model: str | None = None
+    worker_reasoning_effort: str | None = None
+    workspace: str | None = None
+
+
+class StartersLeftOutItem(BaseModel):
+    characters: list[str] | None = None
+    """
+    Present when reason is dropped_characters; each character taken out, once, as U+XXXX.
+    """
+    place: int
+    """
+    The value's 1-based place in the list sent.
+    """
+    reason: str
+    """
+    Known values: not_text, empty, too_long, credential, repeated, over_limit, dropped_characters. Open set: a later server may send others.
+    """
+
+
+class OwnerBotConfigSaved(BaseModel):
+    """
+    The answer of PUT /api/agents/{name}.
+    """
+
+    memory_store: str | None = None
+    name: str
+    ok: bool
+    starters: list[str] | None = None
+    """
+    The starters saved, when the body carried a starters list.
+    """
+    starters_left_out: list[StartersLeftOutItem] | None = None
+    """
+    Each starter value left out or cut, when the body carried a starters list.
+    """
+    warnings: list[str] | None = None
+
+
+class OwnerBotConfigUpdate(BaseModel):
+    """
+    The fields to change (PUT /api/agents/{name}); a field left out keeps its value. Any other field is 400 invalid_request.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    acp_backend: str | None = None
+    approval_mode: Literal["normal", "trust_reads", "trust"] | None = None
+    autocompact_pct: float | None = None
+    avatar: dict[str, Any] | None = None
+    """
+    The face; {} resets it to the one made from the name, and null is 400 invalid_request. To put a picture staged by POST .../avatar in place: {"kind": "image", "promote": true, "token": <the upload's token>}.
+    """
+    dashboard_card_send: bool | None = None
+    description: str | None = None
+    display_name: str | None = None
+    expected_approval_mode: str | None = None
+    """
+    The mode the caller last read; 409 approval_mode_conflict when it changed since. Only beside approval_mode.
+    """
+    expected_kiro_agent: str | None = None
+    """
+    The template the caller last read; 409 stale_binding when it changed since. Only with kiro_agent as the one other field.
+    """
+    kiro_agent: str | None = None
+    max_workers: int | None = None
+    model: str | None = None
+    """
+    A model id; an empty string follows the default, and null is 400 invalid_request.
+    """
+    reasoning_effort: str | None = None
+    session_color: str | None = None
+    show_sessions_in_list: bool | None = None
+    source: str | None = None
+    star_order: int | None = None
+    starred: bool | None = None
+    starters: list[str] | None = None
+    triggers: str | None = None
+    worker_conducts: bool | None = None
+    worker_model: str | None = None
+    worker_reasoning_effort: str | None = None
+    workspace: str | None = None
+    """
+    A workspace name; a blank one is 400 invalid_request.
+    """
+
+
 class OwnerBotGoals(BaseModel):
     """
     A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slug}/goals). A write answers ok, and may add goal_id and dropped_characters; only the read carries spend.
@@ -911,6 +1055,10 @@ class OwnerBotGoals(BaseModel):
     schedules: dict[str, Any]
     slug: str
     spend: dict[str, Any] | None = None
+
+
+class OwnerBotRemoved(BaseModel):
+    ok: bool
 
 
 class Plan(BaseModel):
@@ -1100,7 +1248,7 @@ class Error2(BaseModel):
 class IncompleteDetails(BaseModel):
     reason: str | None = None
     """
-    Open enum. Known values: turn_token_limit, tool_call_limit, turn_time_limit, grant_unverified. Open set: a later server may send others.
+    Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. Known values: turn_token_limit, tool_call_limit, turn_time_limit, grant_unverified, output_schema_mismatch. Open set: a later server may send others.
     """
 
 

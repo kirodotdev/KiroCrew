@@ -18,7 +18,8 @@ Two more edits, for Rust only:
   string carries the same value.
 
 An optional array may also be null here, so the Rust field tells "left out"
-(``None``) from "empty" (``Some(vec![])``); null itself is never sent.
+(``None``) from "empty" (``Some(vec![])``); null itself is never sent. So may an
+optional free-form object in a closed (request) object, so ``{}`` can be sent.
 
     python rust_spec.py --spec spec/crew-api.openapi.json --out <temp>.json
 """
@@ -39,15 +40,24 @@ DROPPED = ("pattern", "default", "format")
 NAMED_SCHEMAS = ("properties", "patternProperties", "definitions", "$defs")
 
 
-def _absent_or_empty(schema: Any) -> Any:
+def _absent_or_empty(schema: Any, closed: bool) -> Any:
     """An optional array that may also be null, so typify writes ``Option<Vec<_>>``.
 
     Left alone, typify writes a ``Vec`` that is skipped when empty, so a caller
     cannot send ``[]``: and ``[]`` often means something else than leaving the
     field out (no scopes, clear the tags, expect no key results).
+
+    The same for a free-form object (no ``properties``) in a *closed* object, the
+    strict copy a request points at, so typify writes ``Option<Map>`` and ``{}``
+    can be sent (an avatar reset). shortcut: open objects keep ``Map``, which is
+    what their callers already build; widen this when a response needs it.
     """
-    if isinstance(schema, dict) and schema.get("type") == "array":
+    if not isinstance(schema, dict):
+        return schema
+    if schema.get("type") == "array":
         return {**schema, "type": ["array", "null"]}
+    if closed and schema.get("type") == "object" and "properties" not in schema:
+        return {**schema, "type": ["object", "null"]}
     return schema
 
 
@@ -67,8 +77,9 @@ def _convert(node: Any) -> Any:
             out[key] = "#/definitions/" + value.removeprefix(PREFIX)
         elif key == "properties" and isinstance(value, dict):
             required = set(node.get("required") or [])
+            closed = node.get("additionalProperties") is False
             out[key] = {
-                name: _convert(schema if name in required else _absent_or_empty(schema))
+                name: _convert(schema if name in required else _absent_or_empty(schema, closed))
                 for name, schema in value.items()
             }
         elif key in NAMED_SCHEMAS and isinstance(value, dict):

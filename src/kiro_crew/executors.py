@@ -30,6 +30,9 @@ is an ``EnqueueOnlyThreadPoolExecutor``, whose ``submit`` only enqueues.  The ma
 * :func:`local_auth_executor` -- the local-owner process check, for
   ``/api/token/local`` and the relay viewer token route, so a full default
   executor cannot hold that check for minutes.
+* :func:`result_check_executor` -- the ``submit_result`` tool's schema check
+  (``crew_api_structured_output.submit``), whose ``pattern`` checks run seconds
+  of bounded child processes, so retried app turns queue among themselves.
 * :func:`relay_viewer_executor` -- the relay viewer routes' settings, credential,
   initial sign-in and marker reads, plus control-plane DNS, so the desktop app's
   Crew token mint does not wait behind unrelated work. Refresh-lock work stays
@@ -79,6 +82,7 @@ __all__ = [
     "cron_queue_depth",
     "discovery_executor",
     "local_auth_executor",
+    "result_check_executor",
     "system_metrics_executor",
     "relay_viewer_executor",
     "embed_executor",
@@ -160,6 +164,11 @@ _MAX_STATIC_ASSET_WORKERS = 4
 # The token mint's local-owner check is one short ``/proc`` peer lookup, run only
 # after the local secret matched, so two threads cover every legitimate caller.
 _MAX_LOCAL_AUTH_WORKERS = 2
+
+# One result check can run a bounded child process per ``pattern`` string, seconds in
+# all, and the tool retries while the first check still runs; two workers let one
+# app turn's check overlap another's, and a burst of retries queues among itself.
+_MAX_RESULT_CHECK_WORKERS = 2
 
 # ``/api/system`` coalesces its collections behind one lock, so only one runs at a
 # time and a second thread would never be used.
@@ -412,6 +421,7 @@ _cron_pool: ThreadPoolExecutor | None = None
 _discovery_pool: ThreadPoolExecutor | None = None
 _static_asset_pool: ThreadPoolExecutor | None = None
 _local_auth_pool: ThreadPoolExecutor | None = None
+_result_check_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, no test data
 _system_metrics_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, no test data
 _relay_viewer_pool: ThreadPoolExecutor | None = None
 _embed_pool: ThreadPoolExecutor | None = None
@@ -622,6 +632,25 @@ def local_auth_executor() -> ThreadPoolExecutor:
                 )
                 atexit.register(shutdown_maintenance_executor)
     return _local_auth_pool
+
+
+def result_check_executor() -> ThreadPoolExecutor:
+    """Return the pool for ``submit_result``'s schema check, creating it on first use.
+
+    Threads are named ``mc-result``. Kept off the default executor: a schema with
+    ``pattern`` strings runs one bounded child process per string, so a few app
+    turns could otherwise hold every default worker for many seconds.
+    """
+    global _result_check_pool
+    if _result_check_pool is None:
+        with _lock:
+            if _result_check_pool is None:
+                _result_check_pool = EnqueueOnlyThreadPoolExecutor(
+                    max_workers=_MAX_RESULT_CHECK_WORKERS,
+                    thread_name_prefix="mc-result",
+                )
+                atexit.register(shutdown_maintenance_executor)
+    return _result_check_pool
 
 
 def system_metrics_executor() -> ThreadPoolExecutor:
@@ -1644,6 +1673,7 @@ def shutdown_maintenance_executor() -> None:
     global _path_resolve_pool
     global _path_probe_pool, _path_transfer_pool
     global _crew_log_pool, _kiro_spawn_pool, _mcp_probe_pool, _update_pool
+    global _result_check_pool
     with _lock:
         pool, _pool = _pool, None
         subprocess_pool, _subprocess_pool = _subprocess_pool, None
@@ -1653,6 +1683,7 @@ def shutdown_maintenance_executor() -> None:
         discovery_pool, _discovery_pool = _discovery_pool, None
         static_asset_pool, _static_asset_pool = _static_asset_pool, None
         local_auth_pool, _local_auth_pool = _local_auth_pool, None
+        result_check_pool, _result_check_pool = _result_check_pool, None
         system_metrics_pool, _system_metrics_pool = _system_metrics_pool, None
         relay_viewer_pool, _relay_viewer_pool = _relay_viewer_pool, None
         embed_pool, _embed_pool = _embed_pool, None
@@ -1687,6 +1718,8 @@ def shutdown_maintenance_executor() -> None:
         static_asset_pool.shutdown(wait=False, cancel_futures=True)
     if local_auth_pool is not None:
         local_auth_pool.shutdown(wait=False, cancel_futures=True)
+    if result_check_pool is not None:
+        result_check_pool.shutdown(wait=False, cancel_futures=True)
     if system_metrics_pool is not None:
         system_metrics_pool.shutdown(wait=False, cancel_futures=True)
     if relay_viewer_pool is not None:

@@ -74,21 +74,17 @@ git config --global user.email "you@example.com"
 ### Install the agent backend
 
 Kiro Crew drives its agent over ACP (`agent.provider = acp` is the only
-provider). The default harness is KAS, `kiro-cli`'s own agent engine;
-`agent.acp_backend` selects another one (see
+provider). The default harness is KAS, which runs Kiro Crew's own bundled
+engine; `agent.acp_backend` selects another one (see
 [local-and-hosted-models.md](local-and-hosted-models.md) and
-[custom-llm-backend.md](custom-llm-backend.md)). Install `kiro-cli` per its own
-docs, put it on your `PATH`, and log in:
-
-```bash
-kiro-cli login
-```
+[custom-llm-backend.md](custom-llm-backend.md)). No `kiro-cli` is needed: sign in to Kiro on the dashboard's **Kiro account** page, or run
+`kirocrew kas login` on the gateway host.
 
 The credentials Kiro Crew itself reads from `~/.kiro/crew/.env` are chat-platform
 and owner-identity credentials (`SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`,
 `KIROCREW_OWNER_ID`, and the equivalents for Discord / Telegram / Teams / WeCom
-/ Webex). On the default harness there is no model API key to configure:
-`kiro-cli` owns the model credential, and `kiro-cli login` is where it is set.
+/ Webex). On the default harness there is no model API key to configure: Kiro
+Crew's own sign-in owns the model credential.
 
 Two channels do not travel to an arbitrary remote host. **iMessage** needs the
 gateway on a Mac running macOS 14 or newer, with Full Disk Access and Automation
@@ -1457,7 +1453,7 @@ servers and tool calls fail with ENOENT.
 | Symptom | Fix |
 |---|---|
 | `kirocrew: command not found` after install | Put pip's script dir on `PATH` (often `~/.local/bin`), then `source ~/.bashrc` or re-login |
-| Agent backend errors or timeouts | Confirm `kiro-cli` is on `PATH` and logged in (`kiro-cli login`); `kirocrew doctor` reports its status |
+| Agent backend errors or timeouts | Confirm Kiro is signed in (`kirocrew kas whoami`, or sign in with `kirocrew kas login`); `kirocrew doctor` reports the engine and sign-in status |
 | Service will not start | `sudo journalctl -u kirocrew -n 50` (system unit) or `journalctl --user -u kirocrew -n 50` (user unit) |
 | Service restart-loops then gives up | `StartLimitBurst=3` within 5 minutes stops the loop on purpose. Read the logs, fix the cause, then `sudo systemctl reset-failed kirocrew` |
 | `systemctl --user` says `Failed to get D-Bus connection` | `export XDG_RUNTIME_DIR=/run/user/$(id -u)` |

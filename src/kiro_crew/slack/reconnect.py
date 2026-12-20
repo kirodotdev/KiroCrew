@@ -614,9 +614,14 @@ async def _bring_up(
     # Under the config lock every dashboard config writer takes: the enterprise
     # re-validation inside reads the allowlist, and must not read a save's
     # intermediate file that the save then rolls back. Lock order stays config
-    # lock, then ``enterprise._state_lock``; nothing in here awaits this lock.
+    # lock, then ``enterprise._state_lock``. Nothing in here may await this lock,
+    # so the start-up's stale shared-agent mark retirement, a config write that
+    # takes it, is skipped there and runs once the lock is released.
     async with _get_config_lock():
         await init_socket_mode(orch, orch._slack_seen, declared_yolo=False)
+    from kiro_crew.slack.shared_channel_agent import retire_stale_marks_on_reload
+
+    await retire_stale_marks_on_reload()
     if orch._socket_client is None:
         orch.slack = None
         return _record(orch, False, ENTERPRISE_VALIDATION_FAILED)

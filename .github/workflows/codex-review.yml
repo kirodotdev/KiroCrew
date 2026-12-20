@@ -1771,7 +1771,12 @@ jobs:
             elif [ "$kind" = "refused" ]; then
               echo "_The refusal text is in the GPT 6.1 Review job logs. It is caused by the diff's content: re-runs have not been observed to clear this class of refusal._"
             else
-              echo "_The model was not re-run because an authorized human decision supersedes it._"
+              # Name the kind of record the resolve step read; the verdict token above stays.
+              case "$OVERRIDE_BY" in
+                "Agent sign-off"*) override_kind="an agent sign-off under a standing grant" ;;
+                *) override_kind="an authorized human decision" ;;
+              esac
+              echo "_The model was not re-run because ${override_kind} supersedes it._"
             fi
             if [ -s codex-adjudication.md ]; then
               echo

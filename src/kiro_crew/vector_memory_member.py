@@ -68,9 +68,12 @@ logger = logging.getLogger("kiro_crew.vector_memory")
 
 def consolidation_source_digest(messages: list[dict]) -> str:
     """Fingerprint an exact transcript prefix without retaining another copy."""
+    # A transcript row can hold a lone surrogate (half of an emoji's pair, kept by the
+    # JSON round trip). Strict UTF-8 refuses it, so it is hashed as it is; text that
+    # encodes under strict UTF-8 gives the same bytes either way.
     encoded = json.dumps(
         messages, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str
-    ).encode("utf-8")
+    ).encode("utf-8", "surrogatepass")
     return hashlib.sha256(encoded).hexdigest()
 
 
@@ -673,6 +676,7 @@ def apply_consolidation(
                     messages=messages,
                     session_key=session_key,
                 )
+                reaffirmed: list[str] = []
                 rejection = self._write_semantic(
                     key,
                     json.dumps(value, ensure_ascii=False),
@@ -682,8 +686,9 @@ def apply_consolidation(
                     expected_revision=evidence.revision if evidence else None,
                     correction=evidence,
                     _consolidation=True,
+                    _reaffirmed=reaffirmed,
                 )
-                if not rejection:
+                if not rejection and not reaffirmed:
                     receipt["semantic"] += 1
                     fresh["fact"].append(key)
                     if facets:
@@ -809,13 +814,18 @@ def apply_consolidation(
                     if dedup.mode != lesson_dedup.MODE_OFF
                     else None
                 )
-                if not self._write_semantic(
-                    key,
-                    json.dumps(value, ensure_ascii=False),
-                    0.9,
-                    source,
-                    metadata={"source_ref": source_id},
-                    _consolidation=True,
+                reaffirmed_lesson: list[str] = []
+                if (
+                    not self._write_semantic(
+                        key,
+                        json.dumps(value, ensure_ascii=False),
+                        0.9,
+                        source,
+                        metadata={"source_ref": source_id},
+                        _consolidation=True,
+                        _reaffirmed=reaffirmed_lesson,
+                    )
+                    and not reaffirmed_lesson
                 ):
                     receipt["lessons"] += 1
                     fresh["directive"].append(key)

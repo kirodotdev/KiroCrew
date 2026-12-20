@@ -423,23 +423,28 @@ def _config(backend: str, *, kas_bundle: bool = False):
 class TestVaultOwnership:
     """The vault owns usage only for the harness that draws its credential from it."""
 
-    def test_kas_bundle_route_owns_whatever_the_vault_holds(self):
-        # The bundle route spawns the engine without kiro-cli and its token
-        # callback reaches Crew alone, so the vault is the only credential there
-        # is: signed in or not, the kiro-cli gate has nothing to say about it.
+    @pytest.mark.parametrize("saved_bundle", [False, True], ids=["bundle-off", "bundle-on"])
+    @pytest.mark.parametrize("vault_holds", [False, True], ids=["signed-out", "signed-in"])
+    def test_kas_owns_whatever_the_vault_holds(self, saved_bundle, vault_holds):
+        # Every KAS spawn runs the engine without kiro-cli and its token callback
+        # reaches Crew alone, so the vault is the only credential there is: signed
+        # in or not, and whatever a saved ``agent.kas_bundle`` says, the kiro-cli
+        # gate has nothing to say about it. A signed-out vault then reports
+        # ``signin_required`` from the vault path, never the kiro-cli gate's 503.
         with (
             patch(
                 "kiro_crew.config.loader.KiroCrewConfig.load",
-                return_value=_config("kas", kas_bundle=True),
+                return_value=_config("kas", kas_bundle=saved_bundle),
             ),
-            self._holds(False) as holds,
+            self._holds(vault_holds) as holds,
+            self._takes_bundle(False) as takes,
         ):
             assert sessions_mod._vault_owns_usage_sync() is True
         holds.assert_not_called()
+        takes.assert_not_called()
 
     def test_kiro_cli_backend_with_bundle_flag_never_owns(self):
-        # ``kas_bundle`` is a KAS-route setting; it grants the vault nothing on
-        # another harness.
+        # ``kas_bundle`` is ignored; it grants the vault nothing on another harness.
         with (
             patch(
                 "kiro_crew.config.loader.KiroCrewConfig.load",
@@ -451,32 +456,8 @@ class TestVaultOwnership:
         holds.assert_not_called()
 
     @staticmethod
-    def _store(token):
-        store = MagicMock()
-        store.holds_no_identity.return_value = token is None
-        store.resolve.return_value = token
-        return patch("kiro_crew.auth.bridge.default_token_store", return_value=store)
-
-    @staticmethod
-    def _token(usable: bool):
-        tok = MagicMock()
-        tok.is_usable.return_value = usable
-        tok.is_expired.return_value = not usable
-        tok.profile_arn = "arn:aws:codewhisperer:us-east-1:1:profile/p"
-        return tok
-
-    @staticmethod
     def _holds(value: bool):
         return patch("kiro_crew.auth.bridge.vault_holds_identity", MagicMock(return_value=value))
-
-    def test_kas_with_vault_identity_owns(self):
-        with (
-            patch("kiro_crew.config.loader.KiroCrewConfig.load", return_value=_config("kas")),
-            self._holds(True) as holds,
-        ):
-            assert sessions_mod._vault_owns_usage_sync() is True
-        # The spawn's own predicate, asked without its spawn-time WARNING.
-        holds.assert_called_once_with(warn=False)
 
     def test_kiro_cli_backend_never_owns_even_with_vault_identity(self):
         # A leftover Crew sign-in must not relabel a kiro-cli user's usage.
@@ -494,32 +475,6 @@ class TestVaultOwnership:
             MagicMock(return_value=value),
         )
 
-    def test_kas_without_vault_identity_does_not_own(self):
-        # The relay can run here, so kiro-cli owns the login.
-        with (
-            patch("kiro_crew.config.loader.KiroCrewConfig.load", return_value=_config("kas")),
-            self._holds(False) as holds,
-            self._takes_bundle(False) as takes,
-        ):
-            assert sessions_mod._vault_owns_usage_sync() is False
-        holds.assert_called_once_with(warn=False)
-        takes.assert_called_once()
-
-    def test_automatic_bundle_route_owns_with_no_sign_in(self):
-        # A host with no Kiro sign-in at all: kiro-cli is absent or proven signed
-        # out, so the spawn switches to the bundle with ``agent.kas_bundle`` off.
-        # The vault is then the only credential, and the poll must report
-        # ``signin_required`` from it, never the kiro-cli gate's 503 that the
-        # account popup can only show as "could not read your balance".
-        cfg = _config("kas")
-        with (
-            patch("kiro_crew.config.loader.KiroCrewConfig.load", return_value=cfg),
-            self._holds(False),
-            self._takes_bundle(True) as takes,
-        ):
-            assert sessions_mod._vault_owns_usage_sync() is True
-        takes.assert_called_once_with(cfg.agent)
-
     def test_kiro_cli_backend_never_asks_the_route(self):
         with (
             patch("kiro_crew.config.loader.KiroCrewConfig.load", return_value=_config("kiro")),
@@ -528,32 +483,6 @@ class TestVaultOwnership:
         ):
             assert sessions_mod._vault_owns_usage_sync() is False
         takes.assert_not_called()
-
-    def test_unusable_vault_identity_still_owns_and_does_not_warn(self, caplog):
-        # This probe runs on every poll; the spawn-time WARNING must not repeat
-        # here. Drives the real predicate over a store holding an unusable entry:
-        # the vault is still the sign-in (the spawn never falls back to kiro-cli),
-        # so usage never relabels kiro-cli's account as this one's.
-        # The launcher is pinned: the remedy text names this install's
-        # ``kirocrew``, and a host where none resolves logs that at WARNING.
-        with (
-            patch("kiro_crew.config.loader.KiroCrewConfig.load", return_value=_config("kas")),
-            patch("kiro_crew.lts_sign_in._launcher", return_value="kirocrew"),
-            self._store(self._token(False)),
-            caplog.at_level("DEBUG", logger="kiro_crew.auth.bridge"),
-        ):
-            assert sessions_mod._vault_owns_usage_sync() is True
-        assert not [
-            r
-            for r in caplog.records
-            if r.name
-            in ("kiro_crew.auth.bridge", "kiro_crew.lts_sign_in", sessions_mod.logger.name)
-            and r.levelno >= 30
-        ]
-        # The predicate did reach the unusable entry: its diagnostic is at DEBUG.
-        assert any(
-            r.name == "kiro_crew.auth.bridge" and r.levelname == "DEBUG" for r in caplog.records
-        )
 
     def test_unreadable_config_keeps_gated_path(self):
         with patch("kiro_crew.config.loader.KiroCrewConfig.load", side_effect=OSError("nope")):

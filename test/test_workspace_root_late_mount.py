@@ -270,6 +270,8 @@ async def test_the_wait_returns_once_the_root_appears(
     assert saved in lines[0]
     assert "15s" in lines[0]
     assert "kirocrew setup" in lines[0] and "KIROCREW_WORKSPACE" in lines[0]
+    warned = [r for r in caplog.records if r.name == _WAIT_MODULE and r.levelno >= logging.WARNING]
+    assert [r.getMessage() for r in warned] == lines
 
 
 @pytest.mark.asyncio
@@ -292,6 +294,43 @@ async def test_the_wait_gives_up_after_the_bound(
     assert len(clock.sleeps) == int(bound / wait_module._RECHECK_SECS)
     assert check.most_at_once == 1
     assert len(_start_lines(caplog)) == 1
+    # Running out is a warning that names the root, so a resolve error after it is
+    # not the only line the log keeps.
+    gave_up = [
+        r for r in caplog.records if r.name == _WAIT_MODULE and "still not there" in r.getMessage()
+    ]
+    assert len(gave_up) == 1
+    assert gave_up[0].levelno == logging.WARNING
+    assert str(tmp_path / "never" / "ws") in gave_up[0].getMessage()
+    assert "15s" in gave_up[0].getMessage()
+    assert "default" not in gave_up[0].msg
+
+
+@pytest.mark.asyncio
+async def test_the_ran_out_warning_names_the_root_the_last_check_returned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    wait_module: Any = _wait_module()
+    _install_clock(monkeypatch, wait_module)
+    old_root = tmp_path / "old" / "ws"
+    new_root = tmp_path / "new" / "ws"
+
+    def corrected_after_the_first_check() -> Path | None:
+        return old_root if check.calls == 1 else new_root
+
+    check = _CountingCheck(corrected_after_the_first_check)
+    monkeypatch.setattr(loader_locations, "pending_saved_workspace_root", check)
+    caplog.set_level(logging.DEBUG, logger=_WAIT_MODULE)
+
+    await asyncio.wait_for(wait_module.wait_for_saved_workspace(), timeout=30)
+
+    gave_up = [
+        r for r in caplog.records if r.name == _WAIT_MODULE and "still not there" in r.getMessage()
+    ]
+    assert len(gave_up) == 1
+    assert gave_up[0].levelno == logging.WARNING
+    assert str(new_root) in gave_up[0].getMessage()
+    assert str(old_root) not in gave_up[0].getMessage()
 
 
 @pytest.mark.asyncio

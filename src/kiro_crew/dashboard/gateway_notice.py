@@ -179,7 +179,9 @@ GATEWAY_NOTICE_TURN_INTERRUPTED_RESTART = "turn_interrupted_restart"
 GATEWAY_NOTICE_TURN_INTERRUPTED_CLOSE = "turn_interrupted_close"
 
 # A capability a member's saved config needs but its backend cannot honour
-# (``turn_failures``). Fixed text; no args.
+# (``turn_failures``). ``notice_args``: ``setting`` (the harness it runs on),
+# ``picked`` (1 when the chat does not follow a bot's setting) and ``harnesses``
+# (a JSON list of the stored ids of the harnesses that can; absent on older rows).
 GATEWAY_NOTICE_CAPABILITY_TOOL_LIMITS_UNSUPPORTED = "capability_tool_limits_unsupported"
 
 # The KAS signed-out ``error`` row (``kind = auth_required``). Its English is

@@ -419,7 +419,7 @@ While a turn runs on Ollama, `ollama ps` on the Ollama host shows the model
 loaded and serving the request, which confirms the turn landed there rather
 than on a hosted provider.
 
-## 6. Switching back and forth with kiro-cli / KAS
+## 6. Switching back and forth with KAS
 
 The backend is one config key, so moving between a local or hosted-model
 harness and the cloud defaults is a single command each way. Set `acp_backend`
@@ -434,18 +434,20 @@ kirocrew config set agent.acp_backend goose
 | Use the local **OpenCode** harness | `kirocrew config set agent.acp_backend opencode` |
 | Use the local **Pi** harness | `kirocrew config set agent.acp_backend pi` |
 | Use the local **goose** harness | `kirocrew config set agent.acp_backend goose` |
-| Back to **kiro-cli** | `kirocrew config set agent.acp_backend kiro` |
 | Back to the cloud default **KAS** | `kirocrew config set agent.acp_backend kas` |
 
 `agent.provider` always stays `acp`; you only ever change `acp_backend`. The
 switch takes effect on the **next** session - an existing chat keeps the
 backend it started on, so start a new chat after switching. An explicit value
-that is unrecognized or unselectable logs a warning and falls back to the Kiro
-CLI (kiro-cli) floor, not KAS; read it back with
+that is unrecognized or unselectable logs a warning and falls back to the KAS
+floor, or, when a deployment policy denies KAS, to the first remaining
+selectable harness in sorted order. A policy that denies every harness leaves
+KAS as a placeholder that refuses to start, so no new chat starts until an
+administrator allows a harness. Read it back with
 `kirocrew config get agent.acp_backend`, and check **Settings → Agent Harness**
 to confirm the harness is installed. To move Bot DM sessions too, set
-`agent.member_acp_backend` the same way (`kiro` there selects KAS, not
-kiro-cli).
+`agent.member_acp_backend` the same way. A saved `kiro`, in either key, reads
+as KAS: the Kiro CLI harness is removed.
 
 ## 7. Choosing a harness: OpenCode vs Pi vs goose
 
@@ -506,7 +508,7 @@ command that installs it.
 | Pi lists the LM Studio or Ollama model nowhere | The provider entry needs an `apiKey`, and `models.json` must be valid JSON. `pi --list-models` reads the file on each run; inside Pi, opening `/model` reloads it. |
 | `opencode models openrouter` answers "Provider not found" | No OpenRouter key is stored yet. Run `opencode auth login` and choose OpenRouter. |
 | A turn on Ollama stalls or loops without using tools | The chosen Ollama model likely lacks tool/function-calling support. Pick a tool-capable model from [ollama.com/library](https://ollama.com/library). |
-| New chats still hit the cloud after switching to a local harness | The switch applies on the next session - start a new chat. Re-read `agent.acp_backend` with `kirocrew config get agent.acp_backend`; an explicit value that is unrecognized or unselectable falls back to the Kiro CLI (kiro-cli) floor, not KAS. |
+| New chats still hit the cloud after switching to a local harness | The switch applies on the next session - start a new chat. Re-read `agent.acp_backend` with `kirocrew config get agent.acp_backend`; an explicit value that is unrecognized or unselectable falls back to the KAS floor, or to the first remaining selectable harness in sorted order when a policy denies KAS. A policy that denies every harness keeps KAS only as a placeholder, and new chats refuse to start until an administrator allows a harness. |
 | The selected harness is not installed | **Settings → Agent Harness** reports a missing harness binary and prints the command that installs it (`npm i -g opencode-ai@1`, Pi's install command, or goose's `download_cli.sh`). OpenCode's own installer folder (`~/.opencode/bin`) is searched too, so **Check again** finds an install made while the gateway runs. If the binary lives somewhere unusual, set `OPENCODE_BIN` / `PI_ACP_BIN` / `GOOSE_BIN`. |
 | A Bot DM does not use the model | Bot threads follow `agent.member_acp_backend` when it is set; when it is unset they follow `agent.acp_backend` only onto a harness that can carry their workers, which OpenCode and goose cannot, so they run on KAS. See section 1. |
 

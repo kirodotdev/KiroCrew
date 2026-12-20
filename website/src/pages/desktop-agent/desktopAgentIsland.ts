@@ -25,7 +25,8 @@ export const GHOST_POSE: Readonly<Record<GhostMood, number>> = {
  *  live panel with no status yet (a send waiting on `ask`) is at work. */
 export function ghostMood(statusKey: string | null, live: boolean): GhostMood {
   switch (statusKey) {
-    case 'desktopAgent.panel.status_listening': return 'listening'
+    case 'desktopAgent.panel.status_listening':
+    case 'desktopAgent.panel.status_speaking': return 'listening'
     case 'desktopAgent.panel.status_paused': return 'paused'
     case 'desktopAgent.panel.status_stopping':
     case 'desktopAgent.panel.status_stopped': return 'stopped'

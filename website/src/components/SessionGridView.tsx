@@ -6,6 +6,7 @@ import ErrorNotice from './ErrorNotice'
 import { api, ApiError } from '../api/client'
 import SessionGridLayout from './SessionGridLayout'
 import ChatPane, { type PaneLeading } from './ChatPane'
+import type { CapabilityFix } from '../pages/chat/ErrorCard'
 import { useSessionGrid, type GridLeaf, type SplitDir } from '../hooks/useSessionGrid'
 import { emitSlotFocused, endSplitPaneFocus } from '../hooks/useWebSocket'
 import PaneDim from './PaneDim'
@@ -61,6 +62,7 @@ export default function SessionGridView({
   onFileOpen,
   onFolderOpen,
   onOpenCrewTab,
+  onOpenCapabilities,
   paneDropRef,
   noSignIn,
   carryHostDraft,
@@ -95,6 +97,8 @@ export default function SessionGridView({
   /** The host's single Crew Mode dispatch-notice reveal, forwarded to each pane
    *  so a split pane uses the SAME reveal path as the single-chat surface. */
   onOpenCrewTab?: (slot: string) => void
+  /** Every pane's `onOpenCapabilities`: the host's opener for a bot's settings. */
+  onOpenCapabilities?: (member: string, fix: CapabilityFix) => void
   /** Set while mounted to "show `slot` in pane `leafId` and focus it", for the
    *  sessions sidebar's drop on a pane. */
   paneDropRef?: MutableRefObject<((leafId: string, slot: string) => void) | null>
@@ -238,6 +242,7 @@ export default function SessionGridView({
           onFileOpen={openFileForPane}
           onFolderOpen={openFolderForPane}
           onOpenCrewTab={onOpenCrewTab}
+          onOpenCapabilities={onOpenCapabilities}
           noSignIn={noSignIn}
         />
       )

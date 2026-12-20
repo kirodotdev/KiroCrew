@@ -116,6 +116,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # the internal secret for an attested session (handlers/pinned_memory.py). It
     # reads and changes only that session's pinned memory.
     ("POST", "/api/pinned-memory"): RouteAccess("memory.pinned_memory.change", UNSTABLE),
+    # Strict internal path: the ``submit_result`` tool's gateway leg, called with the
+    # internal secret for an attested session (handlers/crew_api_turn_result.py). It
+    # keeps a result only for that session's own ``json_schema`` turn.
+    ("POST", "/api/crew-api/turn-result"): RouteAccess("crew_api.turn_result.submit", UNSTABLE),
     # Owner dashboard only (require_owner_dashboard_request in
     # handlers/office_deck.py): a deck's bytes, served after its text is screened.
     ("GET", "/api/file-office-deck"): RouteAccess("files.office_deck.read", UNSTABLE),
@@ -306,6 +310,17 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/v1/crew/owner/cards"): RouteAccess("crew_api.owner_cards.list", PREVIEW),
     ("POST", "/v1/crew/owner/cards/{card_id}/decision"): RouteAccess(
         "crew_api.owner_cards.decide", PREVIEW
+    ),
+    # Owner gate, then the machine owner alone (crew_api_owner_bot_config): the twins of
+    # the Bot profile's /api/members and /api/agents routes, same handlers. The Crew API
+    # RFC marks the Owner tier experimental.
+    # Contract test: test_crew_api_owner_bot_config.py.
+    # Not `.read`: the roster it reads may record a Bot's config drift (reconcile_member_config).
+    ("GET", "/v1/crew/owner/bots/{slug}"): RouteAccess("crew_api.owner_bots.resolve", PREVIEW),
+    ("PATCH", "/v1/crew/owner/bots/{slug}"): RouteAccess("crew_api.owner_bots.update", PREVIEW),
+    ("DELETE", "/v1/crew/owner/bots/{slug}"): RouteAccess("crew_api.owner_bots.delete", PREVIEW),
+    ("POST", "/v1/crew/owner/bots/{slug}/avatar"): RouteAccess(
+        "crew_api.owner_bots.avatar", PREVIEW
     ),
     # Owner gate, then the machine owner alone (crew_api_owner_goals): the twins of the
     # Goals tab's /api/members/{slug}/goals routes, same handlers.
@@ -696,7 +711,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # stop, pause and resume move the run; panel-input marks a click or key down on the
     # panel as its own, so the takeover check passes it over; settings-window reads System
     # Settings' window frame (bounds, layer and owner pid only) for the permission guide,
-    # null unless the keystone is on.
+    # null unless the keystone is on; addressed asks whether an utterance the voice
+    # session heard was meant for the agent, and stores nothing.
     ("GET", "/api/computer-use/desktop-agent"): RouteAccess("desktop_agent.read", UNSTABLE),
     ("POST", "/api/computer-use/desktop-agent/summon"): RouteAccess(
         "desktop_agent.summon", UNSTABLE
@@ -709,6 +725,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("POST", "/api/computer-use/desktop-agent/panel-input"): RouteAccess(
         "desktop_agent.panel_input", UNSTABLE
+    ),
+    ("POST", "/api/computer-use/desktop-agent/addressed"): RouteAccess(
+        "desktop_agent.addressed", UNSTABLE
     ),
     ("GET", "/api/computer-use/desktop-agent/settings-window"): RouteAccess(
         "desktop_agent.settings_window", UNSTABLE
@@ -807,6 +826,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # built-in engine signs in with, with its settings, or take it out again.
     ("POST", "/api/kas-login/api-key"): RouteAccess("kas_login.api_key_save", UNSTABLE),
     ("POST", "/api/kas-login/api-key/remove"): RouteAccess("kas_login.api_key_remove", UNSTABLE),
+    # Owner dashboard only (handlers/kas_bundle.py). Writes the data home's one marker
+    # that the Kiro CLI removal notice was read (kiro_cli_removed_notice).
+    ("POST", "/api/kas-bundle/kiro-cli-notice/dismiss"): RouteAccess(
+        "kas_bundle.kiro_cli_notice.dismiss", UNSTABLE
+    ),
     # The gateway's Do Not Disturb (messaging_api/notifications.py): the read is open
     # like the channel list; the write takes the channel settings gate (owner or
     # teammate, never another dashboard session).

@@ -24,7 +24,6 @@ def _reset_owner_check(_floor_monkeypatch):
     _floor_monkeypatch.setattr(
         "kiro_crew.acp.kas_pin.engine_checks_auto_approvals", lambda _v: True
     )
-    _floor_monkeypatch.setattr("kiro_crew.acp.harness.kas._bundle_route_selected", lambda: True)
     yield
     afm.reset_owner_check()
 
@@ -905,11 +904,8 @@ def test_the_engine_gate_reads_the_floor_and_an_unknown_version_as_no(monkeypatc
     assert _REAL_GATE("garbage") is False
 
 
-@pytest.mark.parametrize(
-    "bundle, engine, want", [(True, True, True), (False, True, False), (True, False, False)]
-)
-def test_only_crews_own_engine_at_a_checking_version_supports_it(monkeypatch, bundle, engine, want):
-    monkeypatch.setattr("kiro_crew.acp.harness.kas._bundle_route_selected", lambda: bundle)
+@pytest.mark.parametrize("engine, want", [(True, True), (False, False)])
+def test_only_crews_own_engine_at_a_checking_version_supports_it(monkeypatch, engine, want):
     monkeypatch.setattr("kiro_crew.acp.kas_pin.engine_checks_auto_approvals", lambda _v: engine)
     assert afm.refresh_engine_support() is want
     assert afm.engine_supported() is want

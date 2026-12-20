@@ -311,44 +311,12 @@ def _report_installed(installed: kas_bundle.InstalledKasBundle, *, already: bool
         )
     print(f"   engine: {installed.acp_server}")
     print(f"   node:   {installed.node_bin}")
-    # Decide the closing advice from the route the next spawn actually takes --
-    # the same predicate `kirocrew doctor` reads (kas_bundle.kas_route) -- not from
-    # agent.kas_bundle alone. With the flag off but no kiro-cli (or a signed-out
-    # one), the route resolves to the bundle automatically, and telling the user to
-    # "turn it on" would contradict doctor's "route: bundle" row.
-    route = kas_bundle.kas_route()
-    if not route.bundle and kas_bundle.crew_sign_in_moves_to_bundle():
-        # The build already prefers the engine and only Kiro Crew's sign-in is
-        # missing, so turning the switch on is not the step to name.
-        print("\nKiro Crew will use this engine once you sign in to Kiro Crew.")
-    elif not route.bundle:
-        print(
-            "\nThe bundle route is off. Turn it on, then restart:\n"
-            "  kirocrew config set agent.kas_bundle true\n"
-            "  kirocrew restart"
-        )
-    elif kas_bundle.route_chosen_by_sharing_preview(route):
-        print(
-            "\nKiro Crew will use this engine: the ACP runtime sharing preview "
-            "picks it while agent.kas_bundle is off. `kirocrew restart` picks "
-            "the new engine up."
-        )
-    elif kas_bundle.route_chosen_by_build_default(route):
-        print(
-            "\nKiro Crew will use this engine: this build prefers it while "
-            "agent.kas_bundle is unset. `kirocrew restart` picks the new engine up."
-        )
-    elif route.automatic:
-        print(
-            "\nKiro Crew will use this engine: the bundle route is on "
-            "because kiro-cli's relay cannot run here. `kirocrew restart` "
-            "picks the new engine up."
-        )
-    else:
-        print("\nagent.kas_bundle is on; `kirocrew restart` picks the new engine up.")
+    # Every KAS spawn runs this engine (``acp/kas_route.py``), so there is no
+    # route to turn on.
+    print("\nKAS runs on this engine; `kirocrew restart` picks the new engine up.")
     print(
         "The engine signs in through Kiro Crew's own login (dashboard → Sign in); "
-        "kiro-cli is not used on this route."
+        "kiro-cli is not used."
     )
     return 0
 
@@ -360,8 +328,7 @@ def _status(_args: argparse.Namespace) -> int:
     root = kas_bundle.kas_engines_root()
     runs = pinned_version()
     installed = kas_bundle.installed_bundle()
-    # The route the next spawn takes, as doctor reports it: with agent.kas_bundle
-    # off the bundle is still taken when kiro-cli's relay cannot run here.
+    # The route the next spawn takes, as doctor reports it.
     route = kas_bundle.kas_route()
     print(f"bundle route:  {'on' if route.bundle else 'off'}  -- {route.describe()}")
     pin = host_pin_version()

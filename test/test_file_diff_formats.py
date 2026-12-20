@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import math
 import tarfile
 import time
 import zipfile
@@ -379,7 +380,7 @@ def test_notebook_cells_outputs(tmp_path):
     assert out == (
         "### [1] markdown\n# Title\ntext\n\n"
         "### [2] code\nprint(1)\n"
-        "--- output: stream (stdout)\n1\n"
+        "--- output: stream (stdout)\n1\n\n"
         f"--- output: display_data\n[image/png, 100 bytes, crc {png_crc:08x}]\n<Figure>\n"
         "--- output: error\nValueError: bad\n\n"
     )
@@ -1005,3 +1006,202 @@ def test_a_view_the_kind_has_not_is_unsupported(tmp_path):
     src.write_text("x", encoding="utf-8")
     result, _out = _norm("text", "listing", src, tmp_path)
     assert (result.ok, result.reason) == (False, "unsupported")
+
+
+def _cells_of(tmp_path: Path, name: str, cells: list, view: str = "cells") -> str:
+    src = tmp_path / f"{name}.ipynb"
+    src.write_text(json.dumps({"nbformat": 4, "cells": cells}), encoding="utf-8")
+    result, out = _norm("notebook", view, src, tmp_path)
+    assert result.ok
+    return out
+
+
+def test_a_replaced_markdown_attachment_is_a_change(tmp_path):
+    def cell(pixel: bytes) -> dict:
+        png = base64.b64encode(b"\x89PNG" + pixel).decode()
+        return {
+            "cell_type": "markdown",
+            "source": "![plot](attachment:plot.png)",
+            "attachments": {"plot.png": {"image/png": png}},
+        }
+
+    before = _cells_of(tmp_path, "one", [cell(b"\x01")])
+    after = _cells_of(tmp_path, "two", [cell(b"\x02")])
+    assert '[attachment "plot.png": image/png, crc ' in before
+    assert before != after
+
+
+def test_rewrapping_an_attachments_base64_is_no_change(tmp_path):
+    encoded = base64.b64encode(b"\x89PNG\r\n" + b"x" * 300).decode()
+
+    def cell(value) -> dict:
+        return {
+            "cell_type": "markdown",
+            "source": "![doc](attachment:doc.png)",
+            "attachments": {"doc.png": {"image/png": value}},
+        }
+
+    wrapped = [encoded[i : i + 76] + "\n" for i in range(0, len(encoded), 76)]
+    one = _cells_of(tmp_path, "one", [cell(encoded)])
+    assert one == _cells_of(tmp_path, "two", [cell(wrapped)])
+    assert one != _cells_of(tmp_path, "three", [cell(encoded[:-4] + "eXl5")])
+
+
+def test_a_changed_native_json_array_attachment_changes_its_crc(tmp_path):
+    def cell(value: list) -> dict:
+        return {
+            "cell_type": "markdown",
+            "source": "x",
+            "attachments": {"data.json": {"application/json": value}},
+        }
+
+    before = _cells_of(tmp_path, "a", [cell(["alpha", "beta"])])
+    assert '[attachment "data.json": application/json, crc ' in before
+    assert before != _cells_of(tmp_path, "b", [cell(["alph", "abeta"])])
+
+
+def test_a_space_in_a_text_or_json_string_attachment_is_a_change(tmp_path):
+    def cell(mime: str, value: str) -> dict:
+        return {
+            "cell_type": "markdown",
+            "source": "x",
+            "attachments": {"data": {mime: value}},
+        }
+
+    for mime in ("application/json", "text/plain", "image/svg+xml", "IMAGE/SVG+XML; charset=utf-8"):
+        one = _cells_of(tmp_path, f"a-{len(mime)}", [cell(mime, "New York")])
+        assert one != _cells_of(tmp_path, f"b-{len(mime)}", [cell(mime, "NewYork")])
+
+
+def test_a_native_value_under_any_attachment_mime_is_hashed_as_json(tmp_path):
+    def cell(mime: str, value) -> dict:
+        return {"cell_type": "markdown", "source": "x", "attachments": {"data": {mime: value}}}
+
+    assert _cells_of(tmp_path, "n1", [cell("text/plain", 42)]) != _cells_of(
+        tmp_path, "n2", [cell("text/plain", "42")]
+    )
+    assert _cells_of(tmp_path, "o1", [cell("image/png", {"label": "New York"})]) != _cells_of(
+        tmp_path, "o2", [cell("image/png", {"label": "NewYork"})]
+    )
+
+
+def test_a_text_gaining_a_final_newline_is_a_change(tmp_path):
+    def stream(text: str) -> dict:
+        return {
+            "cell_type": "code",
+            "source": "run()",
+            "outputs": [{"output_type": "stream", "name": "stdout", "text": text}],
+        }
+
+    view = "cells_outputs"
+    assert _cells_of(tmp_path, "a", [stream("done")], view) != _cells_of(
+        tmp_path, "b", [stream("done\n")], view
+    )
+    code = {"cell_type": "code", "outputs": []}
+    assert _cells_of(tmp_path, "c", [{**code, "source": "x"}]) != _cells_of(
+        tmp_path, "d", [{**code, "source": "x\n"}]
+    )
+
+
+def test_two_entries_with_one_path_keep_their_order(tmp_path):
+    def listing(name: str, bodies: list[bytes]) -> str:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            for body in bodies:
+                info = tarfile.TarInfo("same.txt")
+                info.size = len(body)
+                tf.addfile(info, io.BytesIO(body))
+        src = tmp_path / f"{name}.tar"
+        src.write_bytes(buf.getvalue())
+        result, out = _norm("archive", "listing", src, tmp_path)
+        assert result.ok
+        return out
+
+    forward = listing("forward", [b"aa", b"bb"])
+    assert forward.splitlines()[1].endswith("\t" + "- 0644")
+    assert forward != listing("reversed", [b"bb", b"aa"])
+
+
+def test_a_directory_and_a_file_of_one_path_keep_their_order(tmp_path):
+    def listing(name: str, kinds: list[bytes]) -> str:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            for kind in kinds:
+                info = tarfile.TarInfo("item")
+                info.type = kind
+                tf.addfile(info, io.BytesIO(b"") if kind == tarfile.REGTYPE else None)
+        src = tmp_path / f"{name}.tar"
+        src.write_bytes(buf.getvalue())
+        result, out = _norm("archive", "listing", src, tmp_path)
+        assert result.ok
+        return out
+
+    file_then_dir = listing("a", [tarfile.REGTYPE, tarfile.DIRTYPE])
+    assert file_then_dir != listing("b", [tarfile.DIRTYPE, tarfile.REGTYPE])
+
+
+def test_entries_that_extract_to_one_path_keep_their_order_whatever_the_spelling(tmp_path):
+    def listing(name: str, names: list[str]) -> str:
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            for entry in names:
+                info = tarfile.TarInfo(entry)
+                info.size = 1
+                tf.addfile(info, io.BytesIO(b"x"))
+        src = tmp_path / f"{name}.tar"
+        src.write_bytes(buf.getvalue())
+        result, out = _norm("archive", "listing", src, tmp_path)
+        assert result.ok
+        return out
+
+    for index, (first, second) in enumerate(
+        [("./item", "item"), ("a/./b", "a/b"), ("a//b", "a/b")]
+    ):
+        assert listing(f"f{index}", [first, second]) != listing(f"r{index}", [second, first])
+
+
+def test_an_escaped_attachment_name_is_masked_before_it_is_quoted(tmp_path):
+    name = 'plot "x".png'
+    cell = {
+        "cell_type": "markdown",
+        "source": "![p](attachment:p)",
+        "attachments": {name: {"image/png": base64.b64encode(b"\x89PNG").decode()}},
+    }
+    src = tmp_path / "a.ipynb"
+    src.write_text(json.dumps({"nbformat": 4, "cells": [cell]}), encoding="utf-8")
+    dst = tmp_path / "out.txt"
+    result = normalize_to_file(
+        "notebook",
+        "cells",
+        src,
+        dst,
+        deadline=time.monotonic()
+        + FALLBACK_TIMEOUT_SECS,  # flake-ok: bounded below the per-test timeout
+        cell_redactor=lambda text: text.replace(name, "MASKED"),
+    )
+    assert result.ok
+    out = dst.read_text(encoding="utf-8")
+    assert '[attachment "MASKED": image/png, ' in out and "plot" not in out
+
+
+def test_attachment_rows_past_the_output_cap_stop_before_the_rest_are_built(tmp_path, monkeypatch):
+    from kiro_crew.dashboard.file_diff import formats_docs
+
+    built: list[str] = []
+    real = formats_docs._payload_digest
+
+    def counting(*args, **kwargs):
+        built.append(args[0])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(formats_docs, "_payload_digest", counting)
+    attachments = {f"a{i:03d}.png": {"image/png": "AAAA"} for i in range(200)}
+    cell = {"cell_type": "markdown", "source": "x", "attachments": attachments}
+    src = tmp_path / "many.ipynb"
+    src.write_text(json.dumps({"nbformat": 4, "cells": [cell]}), encoding="utf-8")
+    out = io.StringIO()
+    sink = formats_docs.Sink(out, math.inf, max_chars=2000)
+    with pytest.raises(formats_docs.NormalizeStop) as stop:
+        formats_docs.write_notebook(src, sink, outputs=False)
+    assert stop.value.reason == "too_large"
+    assert 0 < len(built) < 100

@@ -310,7 +310,8 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
     the socket on its first delivery, and `Inbox._live` holds each event object
     built from one with its record as built. A row or an event whose record
     differs from the kept one is not live. Nothing is saved, and nothing is read
-    from `inbox.json` or the journal, both of which a sandboxed chat can write.
+    from `inbox.json` or the journal, which a chat outside Kiro Crew's own sandbox
+    can still write.
   - **`workspace`**: the organization, else the workspace, the server's token
     signed in to (its own `auth.test`).
 
@@ -630,6 +631,15 @@ decision through, rather than on a second relay.
   over it), and every other open of a state file (the journal's append, read and
   torn-tail cut, the inbox and marks reads, `server.lock`, `server.log`) passes
   `O_NOFOLLOW` (`owner.open_state`).
+- Inside Kiro Crew's own sandbox the whole `channel-host` folder is read-only
+  (`sandbox._CREW_READONLY_LEAVES`): a sandboxed chat cannot write a key file, a
+  cursor or a server's state, and the facade only reads its own key file there.
+  On Linux each spawn creates the folder first if it is absent, so a sandbox
+  started before the host's first start cannot make it. A link at the name
+  refuses the spawn on Linux and macOS, and on macOS the rule covers the name
+  whether or not it exists.
+  A chat that sandbox does not confine (no sandbox backend, or a harness running
+  under its own sandbox) can still write it.
 
 ## Lifecycle
 

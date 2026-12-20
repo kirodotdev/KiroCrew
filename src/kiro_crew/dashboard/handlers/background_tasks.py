@@ -53,7 +53,10 @@ _UNAVAILABLE_FLOOR = (
     "Background jobs need a Kiro Agent engine that has them (kiro-cli 3.11.0 or later)."
 )
 _UNAVAILABLE_SESSION = "This chat started with background jobs off; a new chat has them."
-_UNAVAILABLE_CHAT = "Background jobs run only in your own chats, not in workers, Bots or channels."
+#: Only what this branch knows: the dashboard offers no job controls here now. No
+#: cause (a Bot thread before its first turn reads this too, though it gets jobs),
+#: nothing about the list (restored jobs are listed beside it), and no time.
+_UNAVAILABLE_CHAT = "Background job controls are not available for this chat right now."
 
 
 def _error(message: str, status: int, code: str) -> web.Response:
@@ -98,6 +101,10 @@ def _bot_slot(slot: Any) -> bool:
 
 async def _gets_jobs(request: web.Request, slot: Any) -> tuple[bool, web.Response | None]:
     """:func:`bt.chat_gets_jobs` for *slot*, off the loop: it reads the session's binding.
+
+    The one rule every kind is read by (``bt.chat_kind``): a channel-born slot on a
+    native Slack thread's own session (``bt.CHAT_SLACK_THREAD``) is a kind jobs are
+    for, as the session start reads it.
 
     The read awaits, so the slot the request was admitted for is checked again after
     it: a slot closed (or reopened under its key) or rebound meanwhile answers

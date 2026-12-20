@@ -1010,3 +1010,268 @@ class TestTerminateAndReapSyncReapedChild:
             assert events == [("tree", 99_999_999_999, pc.SIGKILL), "kill", "wait"]
         else:
             assert events == ["wait"], "a reaped child gets no pid-addressed signal at all"
+
+
+class TestTerminateAndReapPinned:
+    """``terminate_and_reap`` given the pinned descendants of the child."""
+
+    def test_a_group_that_read_empty_is_not_signalled_again(self, monkeypatch) -> None:
+        """The group reads empty during the wait and then held again, as a reused number
+        would read: it gets no SIGKILL, and the descendant gets its own."""
+        from kiro_crew.testing.ids import unallocatable_pids
+        from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+        group, outside = unallocatable_pids(2)
+        events: list = []
+
+        class _Child:
+            pid = group
+            returncode = None
+            stdout = stderr = None
+
+            async def wait(self) -> int:
+                return 0
+
+        # Empty at the first read of the wait, then held again.
+        reads = iter([False])
+        monkeypatch.setattr(pc, "pgroup_exists", lambda _pgid: next(reads, True))
+        monkeypatch.setattr(
+            pc, "kill_process_group", lambda pgid, sig: events.append(("group", pgid, sig))
+        )
+
+        def by_pidfd(pid: int, start_id: str, sig: int) -> bool:
+            events.append(("pinned", pid, start_id, sig))
+            return True
+
+        monkeypatch.setattr(pc, "_pidfd_signal_pinned", by_pidfd, raising=False)
+        _stop_now(monkeypatch, _Child(), group, [(outside, "s-outside")], FALLBACK_TIMEOUT_SECS)
+        assert events == [
+            ("group", group, pc.SIGTERM),
+            ("pinned", outside, "s-outside", pc.SIGKILL),
+        ]
+
+    def test_a_member_gets_the_group_sigterm_and_its_own_sigkill(self, monkeypatch) -> None:
+        """A walked member is signalled through the group at the SIGTERM, once; at the
+        SIGKILL it is reached by identity too, so one that left the group still ends."""
+        from kiro_crew.testing.ids import unallocatable_pids
+
+        group, member = unallocatable_pids(2)
+        events: list = []
+
+        class _Child:
+            pid = group
+            returncode = None
+            stdout = stderr = None
+
+            async def wait(self) -> int:
+                return 0
+
+        monkeypatch.setattr(pc, "pgroup_exists", lambda _pgid: True)
+        monkeypatch.setattr(
+            pc, "kill_process_group", lambda pgid, sig: events.append(("group", pgid, sig))
+        )
+
+        def by_pidfd(pid: int, start_id: str, sig: int) -> bool:
+            events.append(("pinned", pid, start_id, sig))
+            return True
+
+        monkeypatch.setattr(pc, "_pidfd_signal_pinned", by_pidfd, raising=False)
+        _stop_now(monkeypatch, _Child(), group, [(member, "s-member")], 0)
+        assert events == [
+            ("group", group, pc.SIGTERM),
+            ("group", group, pc.SIGKILL),
+            ("pinned", member, "s-member", pc.SIGKILL),
+        ]
+
+    def test_the_group_is_probed_while_the_pipes_drain(self, monkeypatch) -> None:
+        """A descendant outside the group holds stdout open and exits just after the group
+        reads empty, so that read was taken while the pipes drained, and the group's
+        number, which may name another group after it, gets no SIGKILL."""
+        import asyncio
+
+        from kiro_crew.testing.ids import unallocatable_pids
+        from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+        group, outside = unallocatable_pids(2)
+        events: list = []
+        order: list = []
+        eof = asyncio.Event()  # the descendant's exit; binds to asyncio.run's loop on wait
+
+        class _Stdout:
+            async def read(self, _n: int) -> bytes:
+                await eof.wait()
+                return b""
+
+        class _Child:
+            pid = group
+            returncode = None
+            stdout = _Stdout()
+            stderr = None
+
+            async def wait(self) -> int:
+                return 0
+
+        # Held at the first poll, empty at the next (the descendant exits there, on the
+        # loop thread), then held again, as a reused number would read.
+        reads = iter([True, False])
+
+        def group_read(_pgid: int) -> bool:
+            answer = next(reads, True)
+            order.append(("group", answer))
+            if not answer:
+                eof.set()
+            return answer
+
+        monkeypatch.setattr(pc, "pgroup_exists", group_read)
+        monkeypatch.setattr(
+            pc, "kill_process_group", lambda pgid, sig: events.append(("group", pgid, sig))
+        )
+
+        def by_pidfd(pid: int, start_id: str, sig: int) -> bool:
+            events.append(("pinned", pid, start_id, sig))
+            return True
+
+        monkeypatch.setattr(pc, "_pidfd_signal_pinned", by_pidfd, raising=False)
+        _stop_now(monkeypatch, _Child(), group, [(outside, "s-outside")], FALLBACK_TIMEOUT_SECS)
+        assert order == [("group", True), ("group", False)]
+        assert events == [
+            ("group", group, pc.SIGTERM),
+            ("pinned", outside, "s-outside", pc.SIGKILL),
+        ]
+
+    def test_the_pinned_sigkill_runs_off_the_loop(self, monkeypatch) -> None:
+        """The pinned batch reads the process table per pid, so a large tree must not
+        hold the event loop: its SIGKILL runs on a worker thread."""
+        from kiro_crew.testing.ids import unallocatable_pids
+        from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+        group, outside = unallocatable_pids(2)
+        seen: list = []
+
+        class _Child:
+            pid = group
+            returncode = None
+            stdout = stderr = None
+
+            async def wait(self) -> int:
+                return 0
+
+        monkeypatch.setattr(pc, "pgroup_exists", lambda _pgid: False)
+        monkeypatch.setattr(pc, "kill_process_group", lambda _pgid, _sig: None)
+
+        def by_pidfd(_pid: int, _start_id: str, sig: int) -> bool:
+            seen.append((sig, threading.get_ident()))
+            return True
+
+        monkeypatch.setattr(pc, "_pidfd_signal_pinned", by_pidfd, raising=False)
+        loop_thread = threading.get_ident()  # asyncio.run runs its loop on this thread
+        _stop_now(monkeypatch, _Child(), group, [(outside, "s-outside")], FALLBACK_TIMEOUT_SECS)
+        assert [sig for sig, _ident in seen] == [pc.SIGKILL]
+        assert loop_thread not in {ident for _sig, ident in seen}, seen
+
+    def test_a_failed_drain_still_waits_for_the_killed_child(self, monkeypatch) -> None:
+        """A read another task already has pending on stderr fails the drain at once;
+        after the SIGKILLs the stop still waits for the child."""
+        import asyncio
+
+        from kiro_crew.testing.ids import unallocatable_pids
+
+        group, outside = unallocatable_pids(2)
+        events: list = []
+        killed = asyncio.Event()  # set before any wait, so it binds to no loop
+
+        class _Busy:
+            async def read(self, _n: int) -> bytes:
+                raise RuntimeError(
+                    "read() called while another coroutine is already waiting for incoming data"
+                )
+
+        class _Child:
+            pid = group
+            returncode = None
+            stdout = None
+            stderr = _Busy()
+
+            async def wait(self) -> int:
+                await killed.wait()
+                events.append("reaped")
+                return -9
+
+        def signal_group(pgid: int, sig: int) -> None:
+            events.append(("group", pgid, sig))
+            if sig == pc.SIGKILL:
+                killed.set()
+
+        def by_pidfd(pid: int, start_id: str, sig: int) -> bool:
+            events.append(("pinned", pid, start_id, sig))
+            return True
+
+        monkeypatch.setattr(pc, "pgroup_exists", lambda _pgid: True)
+        monkeypatch.setattr(pc, "kill_process_group", signal_group)
+        monkeypatch.setattr(pc, "_pidfd_signal_pinned", by_pidfd, raising=False)
+        _stop_now(monkeypatch, _Child(), group, [(outside, "s-outside")], 0)
+        assert events == [
+            ("group", group, pc.SIGTERM),
+            ("group", group, pc.SIGKILL),
+            ("pinned", outside, "s-outside", pc.SIGKILL),
+            "reaped",
+        ]
+
+    def test_a_leader_reaped_before_its_group_is_read_has_its_pinned_ended(
+        self, monkeypatch
+    ) -> None:
+        """With no group to read, each pinned descendant gets SIGKILL by identity before
+        the child is reaped as by ``kill_and_reap``, and no group is signalled."""
+        import asyncio
+
+        from kiro_crew.testing.ids import unallocatable_pids
+        from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+        leader, descendant = unallocatable_pids(2)
+        events: list = []
+
+        class _Child:
+            pid = leader
+            returncode = 0
+            stdout = stderr = None
+
+        child = _Child()
+
+        async def reap(proc: object, *, timeout: float | None = None) -> None:
+            events.append(("reap", proc, timeout))
+
+        def by_pidfd(pid: int, start_id: str, sig: int) -> bool:
+            events.append(("pinned", pid, start_id, sig))
+            return True
+
+        monkeypatch.setattr(pc, "_isolated_group_of_live_child", lambda _pid, *, reaped: None)
+        monkeypatch.setattr(
+            pc, "kill_process_group", lambda pgid, sig: events.append(("group", pgid, sig))
+        )
+        monkeypatch.setattr(pc, "_pidfd_signal_pinned", by_pidfd, raising=False)
+        monkeypatch.setattr(pc, "kill_and_reap", reap)
+        stop = pc.terminate_and_reap(
+            child,
+            grace=FALLBACK_TIMEOUT_SECS,
+            reap_timeout=FALLBACK_TIMEOUT_SECS,
+            pinned=[(descendant, "s-d")],
+        )
+        asyncio.run(asyncio.wait_for(stop, FALLBACK_TIMEOUT_SECS))
+        assert events == [
+            ("pinned", descendant, "s-d", pc.SIGKILL),
+            ("reap", child, FALLBACK_TIMEOUT_SECS),
+        ]
+
+
+def _stop_now(monkeypatch, child, group: int, pinned: list, grace: float) -> None:
+    """``terminate_and_reap`` of *child*, which leads *group*, and *pinned*, waiting up
+    to *grace* seconds."""
+    import asyncio
+
+    from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+    monkeypatch.setattr(pc, "_isolated_group_of_live_child", lambda _pid, *, reaped: group)
+    stop = pc.terminate_and_reap(
+        child, grace=grace, reap_timeout=FALLBACK_TIMEOUT_SECS, pinned=pinned
+    )
+    asyncio.run(asyncio.wait_for(stop, FALLBACK_TIMEOUT_SECS))
