@@ -376,6 +376,37 @@ def test_a_full_width_cookie_or_command_line_credential_is_read(text: str, want:
     assert "".join(r.feed(ch) for ch in text) + r.flush() == want
 
 
+# Only an ASCII ``\"`` after an unquoted Cookie or command-line value is an escaped
+# quote whose backslash stays, in the full-width reading too. A full-width backslash or
+# quote (``＼＂``, ``＼"``, ``\＂``) escapes nothing as written: the mask ends where the
+# fold ends the value, as before.
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        (f"Ｃｏｏｋｉｅ：sessionid={PW}＼＂ y", f"Ｃｏｏｋｉｅ：sessionid={TAG}＂ y"),
+        (f'Ｃｏｏｋｉｅ：sessionid={PW}＼" y', f'Ｃｏｏｋｉｅ：sessionid={TAG}" y'),
+        (f"Ｃｏｏｋｉｅ：sessionid={PW}\\＂ y", f"Ｃｏｏｋｉｅ：sessionid={TAG}＂ y"),
+        (f"ｍｙｓｑｌ　－ｐ{PW}＼＂ y", f"ｍｙｓｑｌ　－ｐ{TAG}＂ y"),
+        (
+            f"ｄｏｃｋｅｒ　ｌｏｇｉｎ　－ｐ　{PW}＼＂ y",
+            f"ｄｏｃｋｅｒ　ｌｏｇｉｎ　－ｐ　{TAG}＂ y",
+        ),
+        (
+            f"ｍａｃｈｉｎｅ　ｈ　ｌｏｇｉｎ　ｕ　ｐａｓｓｗｏｒｄ　{PW}＼＂ y",
+            f"ｍａｃｈｉｎｅ　ｈ　ｌｏｇｉｎ　ｕ　ｐａｓｓｗｏｒｄ　{TAG}＂ y",
+        ),
+        (f'Ｃｏｏｋｉｅ：sessionid={PW}\\" y', f'Ｃｏｏｋｉｅ：sessionid={TAG}\\" y'),
+        (f'ｍｙｓｑｌ　－ｐ{PW}\\" y', f'ｍｙｓｑｌ　－ｐ{TAG}\\" y'),
+    ],
+)
+def test_only_an_ascii_escaped_quote_keeps_its_backslash_in_the_full_width_reading(
+    text: str, want: str
+) -> None:
+    assert redact(text) == want
+    r = StreamRedactor()
+    assert "".join(r.feed(ch) for ch in text) + r.flush() == want
+
+
 # A full-width Cookie line longer than the stream's look-behind: the look-behind keeps
 # the name, so a pair far down the line is read in a stream as in the whole text.
 @pytest.mark.parametrize("size", [1, 7, 64])
