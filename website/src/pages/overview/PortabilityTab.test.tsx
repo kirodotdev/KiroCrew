@@ -532,6 +532,7 @@ describe('PortabilityTab restoring browser settings', () => {
   it('names a held channel endpoint by its key, not by the channel', () => {
     expect(heldSettingNames(['webex.enabled', 'webex.wdm_base'])).toEqual(['Webex', 'webex.wdm_base'])
     expect(heldSettingNames(['telegram.enabled', 'telegram.accounts'])).toEqual(['Telegram', 'telegram.accounts'])
+    expect(heldSettingNames(['agent.sandbox', 'agent.sandbox_readonly_paths'])).toEqual(['sandbox', 'agent.sandbox_readonly_paths'])
   })
 
   it('shows a plain import as a green success', async () => {
@@ -580,7 +581,7 @@ describe('keptSecuritySettings', () => {
   it('keeps distinct strings only, bounded', () => {
     expect(keptSecuritySettings(['agent.sandbox', 3, '', 'agent.sandbox'])).toEqual(['agent.sandbox'])
     expect(keptSecuritySettings(Array.from({ length: 40 }, (_, i) => `k${i}`))).toHaveLength(40)
-    expect(keptSecuritySettings(Array.from({ length: 100 }, (_, i) => `k${i}`))).toHaveLength(KEPT_SECURITY_SETTINGS_CAP)
+    expect(keptSecuritySettings(Array.from({ length: 300 }, (_, i) => `k${i}`))).toHaveLength(KEPT_SECURITY_SETTINGS_CAP)
     expect(keptSecuritySettings(undefined)).toEqual([])
   })
 })

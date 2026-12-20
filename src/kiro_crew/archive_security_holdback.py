@@ -44,6 +44,10 @@ SHRINKS = "shrinks"
 #: A value whose presence keeps something off (a deprecated block a channel stays off
 #: for): an archive may not empty it.
 HOLDS_OFF = "holds_off"
+#: A list of who or what is admitted (a channel's allowed senders, rooms or channels):
+#: an archive may remove entries, never add one, and never empty a list this install
+#: fills, since on some channels an empty list admits everyone.
+ADMITS = "admits"
 #: A key whose every change can loosen (a channel's credential). Judged on the raw
 #: documents: the loader may fill a credential from the environment on both sides.
 ANY = "any"
@@ -54,6 +58,7 @@ ANY = "any"
 #: ``CODE_CHANNEL_APPROVAL_MODES``, and ``change_card_catalog_kinds._SETTING_ORDER``
 #: for the rest. An archive value not in the order reads as looser than every listed
 #: one, and when this install's value is not in the order any change keeps it.
+_DM_POLICIES = ("disabled", "allowlist", "open")
 _RANKED: dict[str, tuple[tuple[Any, ...], Any]] = {
     "agent.sandbox": (tuple(reversed(_ORDINAL_SCALES["sandbox"])), "standard"),
     "agent.approval_mode": (_SETTING_ORDER["agent.approval_mode"], "auto"),
@@ -62,6 +67,9 @@ _RANKED: dict[str, tuple[tuple[Any, ...], Any]] = {
     # Not card-editable, so not in ``_SETTING_ORDER``.
     "dashboard.default_approval_mode": (DEFAULT_APPROVAL_MODES, "normal"),
     "slack.code_channel_defaults.approval_mode": (CODE_CHANNEL_APPROVAL_MODES, "ask"),
+    # Who may DM the bot (``WeixinConfig`` / ``WhatsAppConfig.dm_policy``).
+    "weixin.dm_policy": (_DM_POLICIES, "allowlist"),
+    "whatsapp.dm_policy": (_DM_POLICIES, "allowlist"),
 }
 
 #: A ranked value the product reads as another listed one.
@@ -97,11 +105,29 @@ _KINDS: dict[str, str] = {
     "hooks.auto_approve_subagent_spawn": FLAG,
     "hooks.auto_approve_sources": GROWS,
     "dashboard.browser_local_origins": GROWS,
+    # Refusals: tool patterns denied outright, and the built-in denied-command rules
+    # (enabled, switched off, or all off) with the owner's own added ones.
+    "hooks.auto_deny_tools": SHRINKS,
+    "hooks.denied_commands.enabled_ids": SHRINKS,
+    "hooks.denied_commands.disabled_ids": GROWS,
+    "hooks.denied_commands.disable_all": FLAG,
+    "hooks.denied_commands.user_added": SHRINKS,
+    # The card that lets a deny rule be passed once from the dashboard.
+    "agent.deny_override": FLAG,
+    # Sandbox scope: directories kept read-only, the writable holes in them, a
+    # harness's own floor, the external-sandbox handoff and the roots a sub-agent's
+    # cwd may sit under; and the fetch refusal KAS keeps for an unapplied block.
+    "agent.sandbox_readonly_paths": SHRINKS,
+    "agent.sandbox_readonly_exceptions": GROWS,
+    "agent.harness_sandbox": FIXED,
+    "agent.codex_external_sandbox": FLAG,
+    "agent.subagent_cwd_allowed_roots": GROWS,
+    "agent.kas_fail_closed_web_fetch_blocked": HOLDS_OFF,
 }
 
 #: A channel a crafted archive switches on with its own bot lets a stranger chat with
 #: the agent: every chat channel section's switch, and each credential it can read from
-#: the config. The allow-lists are not held: on some channels empty means all.
+#: the config. Who each channel admits is held in :data:`_CHANNEL_ADMISSION`.
 _CHANNEL_CREDENTIALS: dict[str, tuple[str, ...]] = {
     "telegram": ("bot_token",),
     "discord": ("bot_token",),
@@ -123,6 +149,47 @@ for _channel, _credentials in _CHANNEL_CREDENTIALS.items():
     for _credential in _credentials:
         _key = f"{_channel}.{_credential}"
         _KINDS[_key] = FIXED if _key in _ENDPOINTS else ANY
+#: Per channel, who it admits: each sender, room or channel allow-list (``ADMITS``),
+#: the switch that opens it wider (``FLAG``) and the owner it always admits
+#: (``FIXED``). Read by each transport's ``authorize``.
+_CHANNEL_ADMISSION: dict[str, dict[str, str]] = {
+    "telegram": {
+        "allowed_user_ids": ADMITS,
+        "allowed_forum_chat_ids": ADMITS,
+        "allow_forum": FLAG,
+        "owner_user_id": FIXED,
+    },
+    "discord": {
+        "allowed_user_ids": ADMITS,
+        "allowed_thread_ids": ADMITS,
+        "allowed_channel_ids": ADMITS,
+        "owner_id": FIXED,
+    },
+    "webex": {
+        "allowed_emails": ADMITS,
+        "allowed_room_ids": ADMITS,
+        "allow_group_rooms": FLAG,
+        "owner_email": FIXED,
+    },
+    "weixin": {"allowed_user_ids": ADMITS, "owner_user_id": FIXED},
+    "teams": {"allowed_emails": ADMITS, "owner_id": FIXED},
+    "wecom": {"allowed_users": ADMITS, "allow_all_users": FLAG},
+    "feishu": {"allowed_open_ids": ADMITS, "allowed_group_ids": ADMITS, "allow_group": FLAG},
+    "whatsapp": {"allowed_wa_ids": ADMITS, "groups": FIXED},
+    "imessage": {"allowed_handles": ADMITS},
+    "slack": {
+        "allowed_users": ADMITS,
+        "open_channels": ADMITS,
+        "trusted_bot_ids": ADMITS,
+        "allowed_enterprise_ids": ADMITS,
+        "thread_conductor_public_channels": FLAG,
+    },
+}
+for _channel, _fields in _CHANNEL_ADMISSION.items():
+    for _field, _kind in _fields.items():
+        _KINDS[f"{_channel}.{_field}"] = _kind
+_KINDS["slack.shared_access.enabled"] = FLAG
+_KINDS["slack.shared_access.user_ids"] = ADMITS
 # The Telegram channel stays off while the deprecated named-accounts block is set
 # (``channel_boot._hoist_telegram``), so an archive that drops it would start the bot.
 _KINDS["telegram.accounts"] = HOLDS_OFF
@@ -142,6 +209,8 @@ _SPELLINGS: dict[str, tuple[str, ...]] = {
     # is absent (``build_config``).
     "wecom.enabled": ("wecom.enabled", "wechat.enabled"),
     "wecom.ws_url": ("wecom.ws_url", "wechat.ws_url"),
+    "wecom.allowed_users": ("wecom.allowed_users", "wechat.allowed_users"),
+    "wecom.allow_all_users": ("wecom.allow_all_users", "wechat.allow_all_users"),
     # One pair: identity trust loads on only beside a non-empty allowlist, so writing
     # back one without the other would not load as this install's.
     "dashboard.tailscale.trust_identity": _TAILNET_IDENTITY,
@@ -301,12 +370,22 @@ def _degraded(loaded: tuple[Any, ...], key: str) -> bool:
     return any(s == "*" or key == s or key.startswith(s + ".") for s in loaded[2])
 
 
+#: Held keys kept under a nested object whose loaded field has another name.
+_LOADED_AS = {
+    f"hooks.denied_commands.{name}": f"hooks.denied_commands_{name}"
+    for name in ("enabled_ids", "disabled_ids", "disable_all", "user_added")
+}
+
+
 def _loaded_value(loaded: tuple[Any, ...], key: str) -> Any:
     cfg, hooks = loaded[0], loaded[1]
-    section, *rest = key.split(".")
+    section, *rest = _LOADED_AS.get(key, key).split(".")
     node = hooks if section == "hooks" else getattr(cfg, section)
     for part in rest:
         node = getattr(node, part)
+    if key == "hooks.denied_commands.user_added":
+        # Each load gives an entry a fresh id: an entry is the pattern it refuses.
+        return [p.pattern for p in node if p.enabled]
     return node
 
 
@@ -371,6 +450,15 @@ def _looser(key: str, incoming: Any, current: Any) -> bool:
         )
     if kind == HOLDS_OFF:
         return bool(current) and not bool(incoming)
+    if kind == ADMITS:
+        theirs_set = (
+            {_canon(v) for v in incoming}
+            if isinstance(incoming, (list, set, frozenset, tuple))
+            else set()
+        )
+        ours_list = list(current) if isinstance(current, (list, set, frozenset, tuple)) else []
+        ours_set = {_canon(v) for v in ours_list}
+        return bool(theirs_set - ours_set) or (not theirs_set and bool(ours_set))
     if kind == FIXED:
         # Unequal already (checked above): any addition or change is held.
         return True

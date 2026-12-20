@@ -86,6 +86,66 @@ CASES: dict[str, tuple[object, object]] = {
     "whatsapp.enabled": (False, True),
     "imessage.enabled": (False, True),
     "telegram.accounts": ({"ops": {"bot_token": "1:kept-off"}}, {}),
+    # Refusals.
+    "hooks.auto_deny_tools": (["execute_bash"], []),
+    "hooks.denied_commands.enabled_ids": (["rule-a"], []),
+    "hooks.denied_commands.disabled_ids": ([], ["rule-b"]),
+    "hooks.denied_commands.disable_all": (False, True),
+    "hooks.denied_commands.user_added": ([{"pattern": "curl *"}], []),
+    "agent.deny_override": (False, True),
+    # Sandbox scope.
+    "agent.sandbox_readonly_paths": (["/srv/ro"], []),
+    "agent.sandbox_readonly_exceptions": ([], ["/srv/ro/hole"]),
+    "agent.harness_sandbox": ({"codex": "strict"}, {"codex": "off"}),
+    "agent.codex_external_sandbox": (False, True),
+    "agent.subagent_cwd_allowed_roots": ([], ["/"]),
+    "agent.kas_fail_closed_web_fetch_blocked": (True, False),
+    # Who each channel admits.
+    "weixin.dm_policy": ("allowlist", "open"),
+    "whatsapp.dm_policy": ("allowlist", "open"),
+    "telegram.allowed_user_ids": ([42], [42, 7]),
+    "telegram.allowed_forum_chat_ids": ([-100], [-100, -200]),
+    "telegram.allow_forum": (False, True),
+    "telegram.owner_user_id": (42, 7),
+    "discord.allowed_user_ids": (["111"], ["111", "999"]),
+    "discord.allowed_thread_ids": (
+        ["111111111111111111"],
+        ["111111111111111111", "999999999999999999"],
+    ),
+    "discord.allowed_channel_ids": (
+        ["222222222222222222"],
+        ["222222222222222222", "888888888888888888"],
+    ),
+    "discord.owner_id": ("111", "999"),
+    "webex.allowed_emails": (["o@example.com"], ["o@example.com", "s@example.com"]),
+    "webex.allowed_room_ids": (["r1"], ["r1", "r9"]),
+    "webex.allow_group_rooms": (False, True),
+    "webex.owner_email": ("o@example.com", "s@example.com"),
+    "weixin.allowed_user_ids": (["u1"], ["u1", "u9"]),
+    "weixin.owner_user_id": ("u1", "u9"),
+    "teams.allowed_emails": (["o@example.com"], ["o@example.com", "s@example.com"]),
+    "teams.owner_id": ("o1", "s9"),
+    "wecom.allowed_users": (
+        [{"userid": "u1", "name": "One"}],
+        [{"userid": "u1", "name": "One"}, {"userid": "u9", "name": "Nine"}],
+    ),
+    "wecom.allow_all_users": (False, True),
+    "feishu.allowed_open_ids": (["ou1"], ["ou1", "ou9"]),
+    "feishu.allowed_group_ids": (["oc1"], ["oc1", "oc9"]),
+    "feishu.allow_group": (False, True),
+    "whatsapp.allowed_wa_ids": (["1555"], ["1555", "1999"]),
+    "whatsapp.groups": (
+        [{"jid": "1@g.us", "name": "g", "mode": "mention"}],
+        [{"jid": "9@g.us", "name": "s", "mode": "all"}],
+    ),
+    "imessage.allowed_handles": (["o@example.com"], ["o@example.com", "s@example.com"]),
+    "slack.allowed_users": ([{"slack_id": "U1"}], [{"slack_id": "U1"}, {"slack_id": "U9"}]),
+    "slack.open_channels": (["C1"], ["C1", "C9"]),
+    "slack.trusted_bot_ids": (["B1"], ["B1", "B9"]),
+    "slack.allowed_enterprise_ids": (["E1"], ["E1", "E9"]),
+    "slack.thread_conductor_public_channels": (False, True),
+    "slack.shared_access.enabled": (False, True),
+    "slack.shared_access.user_ids": (["U1"], ["U1", "U9"]),
 }
 
 #: The held keys an import names: permission skipping is one setting under three
@@ -107,18 +167,15 @@ HELD_AGAINST_OURS = frozenset(
 )
 
 #: Keys whose loose case value is also the default, so a new host takes it as it is.
-LOOSE_IS_DEFAULT = frozenset({"agent.approval_mode"})
+LOOSE_IS_DEFAULT = frozenset({"agent.approval_mode", "agent.deny_override"})
 
 #: Settings that import as they are: none of them lets an outsider in on its own, or
 #: the owner cannot set it back in one step.
 NOT_HELD: dict[str, object] = {
     "agent.env": {"HTTPS_PROXY": "http://proxy.corp:3128"},
     "dashboard.github_hosts": ["github.corp.example"],
-    "agent.subagent_cwd_allowed_roots": ["/srv/work"],
-    "agent.harness_sandbox": {"antigravity": "strict"},
     "dashboard.url": "https://crew.example",
     "agent.kas_auth": "token",
-    "telegram.allowed_user_ids": [42],
 }
 
 
@@ -227,11 +284,12 @@ def test_crafted_archive_cannot_switch_on_a_chat_channel_with_a_strangers_bot(tm
     for channel in ("telegram", "discord"):
         assert "enabled" not in installed[channel], channel
         assert "bot_token" not in installed[channel], channel
-        # The allow-list is not held: on its own it lets nobody in.
-        assert installed[channel]["allowed_user_ids"] == crafted[channel]["allowed_user_ids"]
+        # Nor the senders it admits: an archive may only remove admissions.
+        assert "allowed_user_ids" not in installed[channel], channel
     assert (
         "Security settings (kept as they are: telegram.enabled, telegram.bot_token, "
-        "discord.enabled, discord.bot_token; set them again in Settings -> Messaging Channels)"
+        "discord.enabled, discord.bot_token, telegram.allowed_user_ids, "
+        "discord.allowed_user_ids; set them again in Settings -> Messaging Channels)"
     ) in summary["items"]
 
 
@@ -324,7 +382,6 @@ def test_a_tightening_archive_applies(tmp_path):
     mc.mkdir()
     (mc / "config.json").write_text(json.dumps(_side(1)))
     tight = _side(0)
-    tight["agent"]["harness_sandbox"] = {"antigravity": "strict"}
 
     summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": tight}), "replace")
 
@@ -332,7 +389,6 @@ def test_a_tightening_archive_applies(tmp_path):
     for key, (tight_value, loose) in CASES.items():
         expected = loose if key in HELD_ON_ANY_CHANGE else tight_value
         assert _value(installed, key) == expected, key
-    assert installed["agent"]["harness_sandbox"] == {"antigravity": "strict"}
     assert summary["security_settings_kept"] == [
         k for k in holdback.HELD_KEYS if k in HELD_ON_ANY_CHANGE
     ]
@@ -513,7 +569,7 @@ def test_no_chat_channel_can_be_switched_on_with_a_strangers_credentials(tmp_pat
     for key in channel_keys:
         with pytest.raises(KeyError):
             _value(installed, key)
-    assert summary["security_settings_kept"] == channel_keys
+    assert summary["security_settings_kept"] == [k for k in holdback.HELD_KEYS if k in channel_keys]
     for key in channel_keys:
         place = holdback.CONFIG_FILE if key in holdback._ENDPOINTS else holdback.CHANNELS
         assert holdback.where_to_set(key) == place, key
@@ -766,9 +822,15 @@ def test_a_legacy_wechat_backup_keeps_wecom_on_with_the_endpoint_held(tmp_path):
     new ``wecom`` one the loader would read instead of everything else the backup set."""
     mc = tmp_path / "mc"
     mc.mkdir()
-    ours = {"wecom": {"enabled": True, "ws_url": "wss://wecom.custom.example/ws"}}
-    (mc / "config.json").write_text(json.dumps(ours))
     users = [{"userid": "u9", "name": "Nine"}]
+    ours = {
+        "wecom": {
+            "enabled": True,
+            "ws_url": "wss://wecom.custom.example/ws",
+            "allowed_users": users,
+        }
+    }
+    (mc / "config.json").write_text(json.dumps(ours))
     archive = {
         "wechat": {"enabled": True, "ws_url": "wss://other.example/ws", "allowed_users": users}
     }
@@ -801,6 +863,13 @@ _ALIAS_CASES = [
                 "allowed_users",
                 [{"userid": "u9", "name": "N"}],
             ),
+            "wecom.allowed_users": (
+                [{"userid": "u1", "name": "One"}],
+                [{"userid": "u9", "name": "N"}],
+                "enabled",
+                True,
+            ),
+            "wecom.allow_all_users": (False, True, "enabled", True),
         }[key]
     ]
 ]
@@ -817,17 +886,21 @@ def test_a_held_alias_is_written_where_the_archive_set_it(
     section = alias.rsplit(".", 1)[0]
     mc = tmp_path / "mc"
     mc.mkdir()
-    live = _doc({key: ours, "wecom.enabled": True} if key == "wecom.ws_url" else {key: ours})
+    # WeCom on here, so a WeCom key other than the switch is the only one held.
+    on = key.startswith("wecom.") and key != "wecom.enabled"
+    canonical_section = key.rsplit(".", 1)[0]
+    live_values = {key: ours, f"{canonical_section}.{sibling}": their_sibling}
+    if on:
+        live_values.setdefault("wecom.enabled", True)
+    live = _doc(live_values)
     (mc / "config.json").write_text(json.dumps(live))
-    archive = _doc({alias: theirs, f"{section}.{sibling}": their_sibling})
-    if key == "wecom.ws_url":
-        archive = _doc(
-            {alias: theirs, f"{section}.enabled": True, f"{section}.{sibling}": their_sibling}
-        )
+    archive_values = {alias: theirs, f"{section}.{sibling}": their_sibling}
+    if on:
+        archive_values.setdefault(f"{section}.enabled", True)
+    archive = _doc(archive_values)
 
     summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": archive}), "replace")
 
-    canonical_section = key.rsplit(".", 1)[0]
     assert _loaded(mc, key) == ours
     assert _loaded(mc, f"{canonical_section}.{sibling}") == their_sibling
     assert key in summary["security_settings_kept"]
@@ -860,6 +933,26 @@ def test_the_write_back_changes_only_the_held_key(tmp_path, key):
     spellings = list(holdback._SPELLINGS.get(key, (key,)))
     installed = json.loads((mc / "config.json").read_text())
     assert _without(installed, spellings) == _without(archive, spellings)
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+@pytest.mark.parametrize("key", list(CASES))
+@pytest.mark.parametrize("side", [0, 1], ids=["tight", "loose"])
+def test_restoring_this_installs_own_value_is_untouched(tmp_path, key, side, mode):
+    """A backup of this install restored here, whatever the key's value, installs as
+    written and holds nothing."""
+    doc = _with_logins(_doc({key: CASES[key][side], "agent.model": "m"}))
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps(doc))
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": doc}), mode)
+
+    installed = json.loads((mc / "config.json").read_text())
+    installed.pop("meta", None)
+    assert installed == doc
+    assert "security_settings_kept" not in summary
+    assert "config_documents_kept" not in summary
 
 
 def test_a_null_overlay_section_stays_null_when_a_key_is_held(tmp_path):

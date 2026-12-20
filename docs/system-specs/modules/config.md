@@ -2057,8 +2057,17 @@ warning line (`import_security_settings_kept`) that names each setting in plain 
 (`held_setting_*`, a chat channel by its Services-tab name, a channel service URL (`webex.wdm_base`, `weixin.base_url`, `wecom.ws_url`) or `telegram.accounts` by its key and sent to the config file, `heldSettingNames`), the
 channels tab by its own label (`settings.tabs.channels.label`) for chat channels, and
 those files. A skipped `mcp.json` sets `mcp_server_list_skipped`, which the dashboard
-shows as its own warning line (`import_mcp_server_list_skipped`). Channel allow-lists
-are not held. `kirocrew restore` is not affected.
+shows as its own warning line (`import_mcp_server_list_skipped`). Who each channel
+admits is held too (`_CHANNEL_ADMISSION`): every sender, room and channel allow-list as
+`ADMITS` (an archive may remove entries, never add one or empty a list this install
+fills, since some channels admit everyone on an empty list), the switches that open a
+channel wider as `FLAG`, the owner it always admits and WhatsApp's group rules as
+`FIXED`, and `dm_policy` ranked `disabled` < `allowlist` < `open`. So are the refusals
+(`hooks.auto_deny_tools`, `hooks.denied_commands.*`, which may only be added to) and the
+sandbox scope (`agent.sandbox_readonly_paths` and `_exceptions`, `harness_sandbox`,
+`codex_external_sandbox`, `subagent_cwd_allowed_roots`,
+`kas_fail_closed_web_fetch_blocked`, `deny_override`). `kirocrew restore` is not
+affected.
 
 The import's **Merge** (the dashboard default) never overwrites, like every
 other merge in the product, and it is honest about it

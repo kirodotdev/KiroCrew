@@ -258,7 +258,7 @@ export function keptSettingsFiles(raw: unknown): string[] {
  * (`archive_security_holdback.HELD_KEYS`; a backend test pins that this cap is
  * above its length). The cap keeps a malformed response from growing the line.
  */
-export const KEPT_SECURITY_SETTINGS_CAP = 64
+export const KEPT_SECURITY_SETTINGS_CAP = 128
 
 export function keptSecuritySettings(raw: unknown): string[] {
   return distinctNames(raw).slice(0, KEPT_SECURITY_SETTINGS_CAP)
@@ -278,11 +278,19 @@ const CHANNEL_NAMES: Record<string, () => string> = {
 }
 
 /**
- * Channel keys with no control on the Messaging Channels panel, which the backend sends
- * to the config file: the service URLs (`_ENDPOINTS`) and the deprecated Telegram
- * accounts block.
+ * Held keys named by their config key, which the backend sends to the config file: the
+ * channel service URLs (`_ENDPOINTS`), the deprecated Telegram accounts block, and the
+ * refusal and sandbox-scope keys.
  */
-const CHANNEL_ENDPOINT_KEYS = new Set(['webex.wdm_base', 'weixin.base_url', 'wecom.ws_url', 'telegram.accounts'])
+const CHANNEL_ENDPOINT_KEYS = new Set([
+  'webex.wdm_base', 'weixin.base_url', 'wecom.ws_url', 'telegram.accounts',
+  // Refusals and sandbox scope set in the config file, which a shared label (the
+  // `agent.sandbox` prefix) would name as another setting.
+  'hooks.auto_deny_tools', 'hooks.denied_commands.enabled_ids', 'hooks.denied_commands.disabled_ids',
+  'hooks.denied_commands.disable_all', 'hooks.denied_commands.user_added', 'agent.deny_override',
+  'agent.sandbox_readonly_paths', 'agent.sandbox_readonly_exceptions', 'agent.harness_sandbox',
+  'agent.codex_external_sandbox', 'agent.subagent_cwd_allowed_roots', 'agent.kas_fail_closed_web_fetch_blocked',
+])
 
 /** The words the owner knows each held setting by, per config key prefix (longest first). */
 const HELD_SETTING_LABELS: [string, () => string][] = [
