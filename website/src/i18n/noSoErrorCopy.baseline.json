@@ -147,6 +147,7 @@
   "pages.settings.defaultMcpGrantsSection.failed_to_load_session_control",
   "pages.settings.developerPanel.feature_previews_save_denied",
   "pages.settings.developerPanel.feature_previews_save_failed",
+  "pages.settings.remoteCrewPanel.identity_lookup_failed",
   "pages.settings.slackPanel.connect_error_enterprise_validation_failed",
   "pages.webhooksPage.rejected_capacity_blurb",
   "sessionEnvironments.apiTokenError",
