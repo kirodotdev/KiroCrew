@@ -869,7 +869,9 @@ async def test_the_tool_refuses_out_of_bounds_args_before_the_route(args):
     assert out.startswith("Error:") and dash.requests == []
 
 
-@pytest.mark.parametrize(("stored", "runtime"), [("", "kas"), ("claude", "claude"), ("kiro", "")])
+@pytest.mark.parametrize(
+    ("stored", "runtime"), [("", "kas"), ("claude", "claude"), ("kiro", "kas")]
+)
 async def test_the_workers_backend_is_its_slots_pick_else_the_default(stored, runtime):
     execution = ExecutionContext(None, MemoryStoreRef("default"), "template", WORKER)
 
