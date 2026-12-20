@@ -1057,5 +1057,7 @@ def held_notice_saved_text(hold: HeldHarnessConfig) -> str:
     label = "opencode" if hold.backend == ACP_BACKEND_OPENCODE else "MiMo Code"
     return (
         f"ℹ This folder's {label} project config is turned on. It loads from your next "
-        "session, until the files change."
+        "session, until the files change. It also loads in other worktrees of this "
+        "repository with the same files, and Turn off in any of them turns it off in all "
+        "of them."
     )
