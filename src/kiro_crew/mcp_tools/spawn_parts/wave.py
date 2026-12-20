@@ -669,6 +669,38 @@ class _SubAgentsStep(DeferredTool):
             return
         self.next_due = now + self.POLL_INTERVAL
 
+    #: What ``sanitize_response`` puts where it cuts a reply.
+    _CUT_MARK = "\n…[response truncated]"
+
+    @classmethod
+    def _fit_reply(
+        cls,
+        results: list[str],
+        records: list[str],
+        block_of: Mapping[str, int],
+        *,
+        max_len: int = MAX_RESPONSE_LEN,
+    ) -> tuple[str, list[str]]:
+        """The reply text and the members it carries, with every closing record whole.
+
+        ``sanitize_response`` cuts the TAIL off a reply over *max_len*, where the
+        call's own *records* follow the member *results*, and the records reach the
+        caller nowhere else. So over the cap the cut is made in the results, with the
+        same mark, and the records follow it whole within *max_len*; records that
+        alone do not fit leave the ordinary cut. On the class: a module-level name
+        would need an entry in the ``mcp_tools.spawn`` facade manifest.
+        """
+        blocks = results + records
+        whole = "\n\n".join(blocks)
+        if records and len(sanitize_string(whole)) > max_len:
+            tail = sanitize_string("\n\n".join(records))
+            budget = max_len - len(cls._CUT_MARK) - 2 - len(tail)
+            if budget > 0:
+                head = sanitize_string("\n\n".join(results))
+                carried = _carried_in_reply(results, block_of, max_len=budget)
+                return head[:budget] + cls._CUT_MARK + "\n\n" + tail, carried
+        return whole, _carried_in_reply(blocks, block_of, max_len=max_len)
+
     def _collect(self) -> str:
         # Collect results
         sa_results: list[str] = []
@@ -766,6 +798,8 @@ class _SubAgentsStep(DeferredTool):
                 record["guard_note"] = guard_note
             _block_of[aid] = len(sa_results)
             sa_results.append(json.dumps(record))
+        # Every block from here on is a closing record, kept whole by ``_fit_reply``.
+        member_blocks = len(sa_results)
         if _unsettled:
             # The wait can end before max_wait (a failed read settles its pass).
             waited = mcp_core.time.monotonic() - (self.deadline - self.max_wait)
@@ -807,13 +841,15 @@ class _SubAgentsStep(DeferredTool):
         if self.resume_note:
             sa_results.append(json.dumps(self.resume_note))
         self._append_unsettled(sa_results)
-        self._carried_ids = _carried_in_reply(sa_results, _block_of)
+        reply, self._carried_ids = self._fit_reply(
+            sa_results[:member_blocks], sa_results[member_blocks:], _block_of
+        )
         self._counts = {
             "completed": completed,
             "still_running": still_running,
             "errored": errored,
         }
-        return "\n\n".join(sa_results)
+        return reply
 
     def on_settled(self, text: str) -> None:
         # Only the driver's accepted-result commit writes this tool's own row and
