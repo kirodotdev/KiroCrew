@@ -441,6 +441,44 @@ def test_status_lines_name_the_state():
     assert "Off" in off[1]
 
 
+@pytest.mark.parametrize("answers", [True, False])
+def test_a_tool_server_reads_the_gateway_status_once(monkeypatch, answers):
+    """Both remote blocks come from one GET, so a hung gateway costs one timeout."""
+    from kiro_crew import mcp_core
+    from kiro_crew import resource_status as host_status
+    from kiro_crew.mcp_tools import spawn
+
+    payload = {
+        "adaptive": {"enabled": True, "mode": "aimd", "effective_exec_cap": 2, "exec_ceiling": 8},
+        "request_limit": {"enabled": True, "state": "capped", "in_flight": 1, "limit": 3},
+    }
+    calls: list[str] = []
+
+    def get(path, **_kw):
+        calls.append(path)
+        if not answers:
+            raise TimeoutError("timed out")
+        return payload
+
+    rstatus = SimpleNamespace(
+        posture="ample", memory_pressure_held=False, summary_lines=lambda: ["Memory: 19G free"]
+    )
+    floor = host_status.SpawnFloorReading(floor_gb=2.0, available_gb=16.0, min_start_gb=2.15)
+    monkeypatch.setattr(host_status, "probe", lambda: rstatus)
+    monkeypatch.setattr(host_status, "adaptive_state", lambda: None)
+    monkeypatch.setattr(host_status, "spawn_floor_reading", lambda remote: floor)
+    monkeypatch.setattr(host_status, "temp_headroom_lines", lambda: [])
+    monkeypatch.setattr(spawn, "session_memory_lines", lambda: [])
+    monkeypatch.setattr(spawn, "_caller_runs_remotely", lambda: False)
+    monkeypatch.setattr(spawn, "KiroCrewConfig", SimpleNamespace(load=lambda: object()))
+    monkeypatch.setattr(spawn, "resolve_max_subagents", lambda _cfg: 0)
+    monkeypatch.setattr(mcp_core, "_get", get)
+    out = spawn.resource_status("resource_status", {})
+    assert calls == ["/api/spawn/adaptive"]
+    assert ("Execution cap: 2/8" in out) is answers
+    assert ("At most 3 prompts in flight" in out) is answers
+
+
 class _UserRate(Exception):
     user_rate_limit = True
 
