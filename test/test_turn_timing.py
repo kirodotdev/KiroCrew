@@ -841,3 +841,81 @@ async def test_off_a_slow_turn_through_the_fabric_s_points_writes_mains_slow_lin
     assert set(line["spans_s"]) <= spans
     assert set(line["waits_s"]) <= waits
     assert set(line["phases_s"]) <= _MAIN_PHASES
+
+
+#: The fields the switch adds after main's, in the order the line gives them.
+_FABRIC_LINE_KEYS = ["t0_epoch_ms", *_PRE_CLAIM_SPANS, "start_place_wait_ms", "session_new_rpc_ms", "mode_switch_ms", "mcp_wait_ms", "mcp_own_ready_ms", "mcp_own_first_ms", "session_prep_ms", "session_register_ms", "tools", "mcp_ready", "start_marks", "steps", "steps_dropped", "loop_lag_n", "loop_lag_p50_ms", "loop_lag_max_ms", "claim_lag_max_ms"]  # fmt: skip  # noqa: E501
+
+
+@pytest.mark.asyncio
+async def test_on_the_line_is_mains_line_then_the_fabric_s_fields(
+    timing_on, monkeypatch, runtime_fabric_on
+):
+    """Switch and flag on: the line is what main's own ``_line`` writes for the same
+    record, then the fabric's fields, so a field main adds reaches it unedited."""
+    clock = _FakeClock()
+    monkeypatch.setattr(turn_timing, "time", clock)
+    await _prepare(clock, slow_after="context_built", seconds=1.0)
+    rec = turn_timing._current.get()
+    turn_timing.emit("no_visible")
+
+    (line,) = _lines(timing_on)
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    total_ms = (clock.now - rec["t0"]) * 1000.0
+    mains = turn_timing._line(rec, "no_visible", total_ms, turn_timing._spans(rec["marks"]))
+    assert line.startswith(mains + " "), (line, mains)
+    assert [part.split("=", 1)[0] for part in line[len(mains) + 1 :].split()] == _FABRIC_LINE_KEYS
+    fields = _fields(line)
+    assert fields["context_build_ms"] == "1000.0"
+    assert fields["dispatch_prep_ms"] == "0.0"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_on_a_slow_preparation_writes_mains_slow_line_flag_on_or_off(
+    slow_lines, monkeypatch, caplog, runtime_fabric_on, enabled
+):
+    """Switch on, with ``KIROCREW_TURN_TIMING`` either way: main's slow-preparation line
+    is written with main's spans, and the flag's line carries every span main's does."""
+    clock, lines = slow_lines
+    monkeypatch.setattr(turn_timing, "ENABLED", enabled)
+    # ``slow_lines`` leaves the capture handler at WARNING; the flag's line is INFO.
+    caplog.set_level(logging.INFO, logger="kiro_crew.turn_timing")
+    await _prepare(clock, slow_after="context_built", seconds=turn_timing.SLOW_PREPARATION_SECS)
+    turn_timing.emit("no_visible")
+
+    marks = {"runner", *_PREPARATION_MARKS}
+    reached = [
+        field
+        for field, start, end in turn_timing._SPANS
+        if end in marks and (start is None or start in marks)
+    ]
+    (line,) = lines()
+    assert line["reasons"] == ["slow_preparation"]
+    assert line["spans_s"]["context_build"] == turn_timing.SLOW_PREPARATION_SECS
+    assert sorted(line["spans_s"]) == sorted(field.removesuffix("_ms") for field in reached)
+    timing = _lines(caplog)
+    if not enabled:
+        assert timing == []
+        return
+    (only,) = timing
+    fields = _fields(only)
+    assert [field for field in reached if fields[field] == "-"] == []
+
+
+@pytest.mark.asyncio
+async def test_on_a_wait_for_a_start_place_is_on_the_slow_preparation_line(
+    slow_lines, runtime_fabric_on
+):
+    """Switch on, flag off: a turn that waited a minute for a start place names that
+    wait on main's slow-preparation line, as main's own gates' waits are named."""
+    from kiro_crew import runtime_ownership_leases_fabric
+
+    clock, lines = slow_lines
+    turn_timing.ensure("chat-1", "runner")
+    clock.now += turn_timing.SLOW_PREPARATION_SECS
+    runtime_ownership_leases_fabric._note_place_wait(turn_timing.SLOW_PREPARATION_SECS * 1000.0)
+    turn_timing.emit("no_visible")
+
+    (line,) = lines()
+    assert line["waits_s"] == {"start_place_wait": turn_timing.SLOW_PREPARATION_SECS}

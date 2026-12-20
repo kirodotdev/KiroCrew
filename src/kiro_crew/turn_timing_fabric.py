@@ -1,12 +1,16 @@
 """The runtime fabric's half of :mod:`kiro_crew.turn_timing`, loaded only with the switch on.
 
-:mod:`kiro_crew.turn_timing` keeps main's record and line; each of its seams reads
-the switch and calls in here only when it is on, so with the switch off a
-``KIROCREW_TURN_TIMING=1`` line carries main's fields and nothing else.
+:mod:`kiro_crew.turn_timing` keeps main's record, its ``turn_timing`` line and its
+slow-preparation line. Each of its seams reads the switch and calls in here only when
+it is on, so with the switch off a ``KIROCREW_TURN_TIMING=1`` line carries main's
+fields and nothing else. With the switch on the line is main's, every field in main's
+order, then the fields of :func:`line_fields`.
 
 With the switch on the line adds:
 ``pre_claim_ms`` split into the eight ``pc_*_ms`` spans between the
-:data:`PRE_CLAIM_MARKS`, which add up to it on a turn that passes every mark.
+:data:`PRE_CLAIM_MARKS`, which add up to it on a turn that passes every mark;
+``start_place_wait_ms``, the turn's waits for a start place (:func:`place_wait`); and
+the parts of ``session_new`` (:data:`FABRIC_PHASE_FIELDS`).
 
 ``t0_epoch_ms`` is the record's start in epoch ms and ``acp_sid`` the turn's ACP
 session id, which join the line to the engine's ``kiro.log`` (the model's side of
@@ -31,8 +35,8 @@ from typing import Any
 from kiro_crew import platform_compat
 from kiro_crew import turn_timing as _tt
 
-#: Start-queue name -> record field: main's, and the start-place gate's.
-_WAIT_FIELDS = {**_tt._WAIT_FIELDS, "start place": "start_place_wait_ms"}
+#: The record field of a wait for a start place (``runtime_ownership_leases_fabric``).
+START_PLACE_WAIT_FIELD = "start_place_wait_ms"
 
 #: The marks inside ``pre_claim_ms``, in the order a turn passes them
 #: (``dashboard.chat_turn.turn_admission``); each adjacent pair is one span of the
@@ -59,9 +63,9 @@ _PRE_CLAIM_FIELDS = (
     "pc_tail_ms",
 )
 
-#: Provider start phase -> record field: main's, and the parts of ``session_new``.
-_PHASE_FIELDS = {
-    **_tt._PHASE_FIELDS,
+#: Provider start phase -> record field, for the phases main's table does not name: the
+#: parts of ``session_new``.
+FABRIC_PHASE_FIELDS = {
     # Parts of ``session_new`` (``acp.runtime_session_create``): the request itself,
     # the mode switch after it, and the wait for the managed MCP servers' reports.
     "session_new_rpc": "session_new_rpc_ms",
@@ -96,18 +100,15 @@ def begin(t0: float | None) -> None:
     turn_timing_probe.ensure_sampler()
 
 
-def gate_acquired(queue: object, wait_ms: object) -> None:
-    """Main's :func:`kiro_crew.turn_timing.gate_acquired`, with the start-place gate."""
-    if not isinstance(queue, str) or queue not in _WAIT_FIELDS:
-        return
-    if isinstance(wait_ms, bool) or not isinstance(wait_ms, (int, float)):
-        return
-    wait = float(wait_ms)
+def place_wait(wait_ms: float) -> None:
+    """Add one wait for a start place to the turn, whatever the timing flag says, as
+    main's :func:`kiro_crew.turn_timing.gate_acquired` adds its gates' waits: main's
+    slow-preparation line lists every wait of the record, so it names this one too."""
     rec = _tt._current.get()
     if rec is None or rec["emitted"] or not _tt._owned(rec):
         return
-    field = _WAIT_FIELDS[queue]
-    rec["waits"][field] = round(rec["waits"].get(field, 0.0) + wait, 1)
+    waits = rec["waits"]
+    waits[START_PLACE_WAIT_FIELD] = round(waits.get(START_PLACE_WAIT_FIELD, 0.0) + wait_ms, 1)
 
 
 def own_first_ready(readiness: Any, start: float) -> None:
@@ -373,63 +374,36 @@ def note_first_event() -> None:
         _tt.note(runtime_cpu1=_cpu_ticks(rec["runtime_pid"]))
 
 
-def emit(outcome: str) -> None:
-    """Write the record once, then close it: main's fields, then the fabric's."""
-    if not _tt.ENABLED:
-        return
-    rec = _tt._current.get()
-    if rec is None or rec["emitted"]:
-        return
-    rec["emitted"] = True
+def line_fields(rec: dict[str, Any]) -> list[str]:
+    """The fabric's fields of *rec*'s ``turn_timing`` line, which main's ``_line``
+    appends after its own.
+
+    Main's :func:`kiro_crew.turn_timing.emit` writes the line and then runs its own
+    slow-preparation check, as on main. ``t0_epoch_ms`` reads ``-`` for a record
+    :func:`begin` did not see (one opened with the timing flag off).
+    """
     marks = rec["marks"]
     waits = rec["waits"]
     phases = rec["phases"]
-    notes = rec.get("notes", {})
 
     def span(a: str, b: str) -> str:
         if a in marks and b in marks:
             return f"{marks[b] - marks[a]:.1f}"
         return "-"
 
-    def at(name: str) -> str:
-        return f"{marks[name]:.1f}" if name in marks else "-"
-
+    t0_epoch = rec.get("t0_epoch")
     parts = [
-        "turn_timing",
-        f"outcome={outcome}",
-        f"slot={rec['slot']}",
-        f"origin={rec['origin']}",
-        f"total_ms={(_tt.time.monotonic() - rec['t0']) * 1000.0:.1f}",
-        f"t0_epoch_ms={rec['t0_epoch'] * 1000.0:.0f}",
-        f"exec_q0={rec['exec_q0']}",
-        f"exec_q_claim={rec.get('exec_q_claim', -1)}",
-        f"handler_ms={at('dispatched')}",
-        f"task_start_ms={span('dispatched', 'runner')}",
-        f"pre_admit_ms={span('runner', 'admit_start')}",
-        f"memory_wait_ms={span('admit_start', 'memory_ready')}",
-        f"admit_prelude_ms={span('memory_ready', 'dispatch_lock')}",
-        f"pre_claim_ms={span('dispatch_lock', 'claim_start')}",
+        f"t0_epoch_ms={t0_epoch * 1000.0:.0f}" if t0_epoch is not None else "t0_epoch_ms=-",
         *(
             f"{field}={span(start, end)}"
             for start, end, field in zip(
                 PRE_CLAIM_MARKS[:-1], PRE_CLAIM_MARKS[1:], _PRE_CLAIM_FIELDS, strict=True
             )
         ),
-        f"claim_ms={span('claim_start', 'claim_end')}",
-        f"build_prompt_ms={span('claim_end', 'prompt_built')}",
-        f"dispatch_gates_ms={span('prompt_built', 'stream_open')}",
-        f"first_event_ms={span('stream_open', 'first_event')}",
-        f"first_visible_ms={at('first_visible')}",
+        f"{START_PLACE_WAIT_FIELD}={waits.get(START_PLACE_WAIT_FIELD, 0.0):.1f}",
     ]
-    for field in _WAIT_FIELDS.values():
-        parts.append(f"{field}={waits.get(field, 0.0):.1f}")
-    for name, field in _PHASE_FIELDS.items():
+    for name, field in FABRIC_PHASE_FIELDS.items():
         parts.append(f"{field}={phases[name]:.1f}" if name in phases else f"{field}=-")
-    for key in ("is_new", "resumed", "priority"):
-        parts.append(f"{key}={notes.get(key, '-')}")
-    for key, value in sorted(notes.items()):
-        if key not in ("is_new", "resumed", "priority"):
-            parts.append(f"{key}={value}")
     # Copies, each taken in one step: a pool thread an abandoned build left running can
     # still add to these dicts while the line is built.
     tools = dict(rec.get("tools", {})).values()
@@ -459,7 +433,7 @@ def emit(outcome: str) -> None:
     if "claim_start" in marks and "claim_end" in marks:
         claim = (rec["t0"] + marks["claim_start"] / 1000.0, rec["t0"] + marks["claim_end"] / 1000.0)
     parts.extend(turn_timing_probe.lag_fields(rec["t0"], claim, now))
-    _tt.logger.info(" ".join(parts))
+    return parts
 
 
 def stage_open() -> dict[str, Any] | None:

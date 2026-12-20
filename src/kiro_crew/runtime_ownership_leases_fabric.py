@@ -73,10 +73,10 @@ _REAP_RETRY_SECS = 1.0
 
 def _note_place_wait(wait_ms: float) -> None:
     """Count a wait for a start place as start queue time (``turn_timing``, the log)."""
-    from kiro_crew import turn_timing
-    from kiro_crew.start_priority import START_QUEUE_LOG_MIN_MS, START_QUEUE_START_PLACE
+    from kiro_crew import turn_timing_fabric
+    from kiro_crew.start_priority import START_QUEUE_LOG_MIN_MS
 
-    turn_timing.gate_acquired(START_QUEUE_START_PLACE, wait_ms)
+    turn_timing_fabric.place_wait(wait_ms)
     if wait_ms >= START_QUEUE_LOG_MIN_MS:
         logger.info("session_cold_start stage=queue_wait queue=start_place wait_ms=%.1f", wait_ms)
 
@@ -425,8 +425,8 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
 
         if clock is not None and clock[1] is not None:
             waited_ms = (time.monotonic() - started) * 1000.0
-            # A bare call: given (ms, queue), notify_start_queue would also count the wait
-            # in turn_timing, which _note_place_wait already does for this queue.
+            # A bare call, so notify_start_queue hands turn_timing nothing: the turn's
+            # record takes this wait from _note_place_wait (turn_timing_fabric.place_wait).
             notify_start_queue(logger, lambda: clock[1](waited_ms, START_QUEUE_START_PLACE))
 
     def _mint(  # type: ignore[override]  # takes the fabric's entry

@@ -48,8 +48,8 @@ def test_stage_line_keeps_its_marks_in_the_order_taken(monkeypatch, caplog):
 
 
 def test_the_session_new_parts_are_on_every_turn_line():
-    assert turn_timing_fabric._PHASE_FIELDS["session_prep"] == "session_prep_ms"
-    assert turn_timing_fabric._PHASE_FIELDS["session_register"] == "session_register_ms"
+    assert turn_timing_fabric.FABRIC_PHASE_FIELDS["session_prep"] == "session_prep_ms"
+    assert turn_timing_fabric.FABRIC_PHASE_FIELDS["session_register"] == "session_register_ms"
 
 
 @pytest.mark.asyncio

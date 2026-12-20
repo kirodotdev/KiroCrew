@@ -143,10 +143,10 @@ def test_a_burst_spreads_over_a_quarter_of_the_cores(monkeypatch, cpus, processe
 
 def test_a_wait_for_a_place_is_start_queue_time(clock, monkeypatch):
     """The wait shows in the turn's timing record and the queue-wait log line."""
-    from kiro_crew import turn_timing
+    from kiro_crew import turn_timing_fabric
 
-    seen: list[tuple[object, object]] = []
-    monkeypatch.setattr(turn_timing, "gate_acquired", lambda q, ms: seen.append((q, ms)))
+    seen: list[float] = []
+    monkeypatch.setattr(turn_timing_fabric, "place_wait", seen.append)
     monkeypatch.setattr(rof, "burst_processes", lambda: 1)
     spawn = _spawner()
 
@@ -165,7 +165,7 @@ def test_a_wait_for_a_place_is_start_queue_time(clock, monkeypatch):
         return await finished(late, "late")
 
     asyncio.run(burst())
-    assert [q for q, _ms in seen] == ["start place"]
+    assert len(seen) == 1 and seen[0] >= 0.0
 
 
 def test_a_start_still_connecting_past_half_a_minute_still_holds_its_place(clock):
