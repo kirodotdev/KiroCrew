@@ -17,6 +17,7 @@ import json
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_capabilities import CapabilityError
+from kiro_crew.agent_sdk import request_limit as request_limit_gate
 from kiro_crew.dashboard.chat_delivery import attachment_meta
 from kiro_crew.dashboard.chat_utils import (
     ERROR_KIND_META_KEY,
@@ -301,8 +302,14 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
     # formatted message wording); disambiguation between "poisoned
     # conversation" and "backend-wide outage/throttle" is done by the
     # CANARY PROBE below, not by classifying the error.
+    # With the request limit gate active, Kiro's per-user limit is one answer for the
+    # whole account, typed on the error, so it is no evidence against this
+    # conversation: it breaks the streak. Its wait can be shorter than the cool-down,
+    # so two such turns must not start a canary that answers once the cool-down ends.
     _escalation.record_terminal_failure(
-        emitted=_turn_emitted, thought=_turn_thought, transient=acp_error_is_transient(exc)
+        emitted=_turn_emitted,
+        thought=_turn_thought,
+        transient=acp_error_is_transient(exc) and not request_limit_gate.paces(exc),
     )
     if (
         _escalation.should_probe()
