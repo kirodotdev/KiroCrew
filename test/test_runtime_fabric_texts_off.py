@@ -341,23 +341,23 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 #: main's copy: a static file cannot follow the switch, so each is main's, byte for
 #: byte, and the fabric's guidance rides the texts above (``fabric_texts_on``).
 # Each value is sha256 of `git show <rev>:src/kiro_crew/<path>`. docs/agent-spec-fields.md
-# is main 4abae6a0f5f's; docs/work-ledger.md main f746b2b2d63's; docs/subagents.md main 684531414b5's;
-# docs/configuration.md is main 19a751f224f's; docs/memory-and-learning.md is main 77474d3d2ba's;
+# is main 70091b30253's; docs/work-ledger.md main f746b2b2d63's; docs/subagents.md main 684531414b5's;
+# docs/configuration.md is main 70091b30253's; docs/memory-and-learning.md is main 77474d3d2ba's;
 # goal-conductor/references/patrol-statuses.md is bbada8bc9ac0's (main 50336802860);
-# config/prompt.md is 3b5a03a20bf's; docs/session-control.md is main 4240bfcd4aa's;
+# config/prompt.md is main 7aa5310e3fc's; docs/session-control.md is main 4240bfcd4aa's;
 # builtin_skills/goal-conductor/SKILL.md is main f746b2b2d63's;
 # the other files are a0c32180523's.
 # In CI's merge into main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
-    "config/prompt.md": "8c7fc8c3c61b10ad5f41e3902e278ce9b0fb1f8bb788a2908108bb838202c93d",
+    "config/prompt.md": "8b6a4748ad0bc09be40d5917b7d9ad214e556f5891915019c6196e3adb895670",
     "builtin_skills/goal-conductor/SKILL.md": "015f37fed50921340ce004e5e7fa5d3c66c69c685b91e11e7d358477e5e2566e",
     "builtin_skills/goal-conductor/references/dispatch.md": "31eb1701c9cddb7317f30340110e0ec8de96c267a0bd0185f9f433427c97ec57",
     "builtin_skills/goal-conductor/references/patrol-statuses.md": "f997b166408cfa52c630f2c42a68addc45e614cb092cfb1c5efba0ef84d1b42f",
     "builtin_skills/goal-conductor/references/round-close.md": "edf4fa2683813f1cd5cc5d3b482e85562c4876454ebb70c5fc63a3b9250f2e93",
     "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "012debbef55ede2e709de7bed9bcf8e8ecdb6ea73884b0c815873bc10f00a656",
     "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
-    "docs/agent-spec-fields.md": "8b25b0e523c42e57ceab14d4056654045398bf39c44d03f1f2d2e43d0467180a",
-    "docs/configuration.md": "0669ab348a53435f360178200e7c6a7415dfb4a57c366b6f4569198e790591e0",
+    "docs/agent-spec-fields.md": "a278609341dbb651a26b913963d71f5f21c31f69a76a455f854ca9f883fdc0a1",
+    "docs/configuration.md": "fec5bb93545de64f32ffb6d3a16bfaf23a6e951df1a9450dc783d7662dea972b",
     "docs/dynamic-subagent-sizing.md": "536006674d26ee91cffb6620ae2ce4379de14df98516c592d47f54cd6a16e485",
     "docs/memory-and-learning.md": "1868db80e26b0827e9a22d3e9847b60a44d3966327b1b59bf408e8a42061583c",
     "docs/session-control.md": "b9e02c47c1fa5fc6ab28226eabc8fcaf445810e5aea2792b77fabd4b01ad1828",

@@ -647,7 +647,7 @@ def _other_lanes_boot_lines(stmt: ast.stmt) -> bool:
     return False
 
 
-#: sha256 of main a855578c9d8f's function (MAIN_BASE) through ``_off_projection`` with the
+#: sha256 of main bf58b1ff7dab's function (MAIN_BASE) through ``_off_projection`` with the
 #: same drop. Where the tree holds another main (CI's merge into main, a merge of main past
 #: MAIN_BASE), main's function there is projected instead.
 _MAIN_OFF_DIGESTS = {
@@ -689,7 +689,7 @@ def test_off_the_code_of_a_seam_without_a_harness_is_mains(path, name):
     else:
         digest = static_pin(got, digest, f"{path}:{name} off digest")
     assert got == digest, (
-        f"{path}:{name} with the switch off is no longer main {rev or 'a855578c9d8f'}'s "
+        f"{path}:{name} with the switch off is no longer main {rev or 'bf58b1ff7dab'}'s "
         "function. "
         "If this branch changed it, put main's lines back on the off path. If main "
         "changed it, recompute main's digest: run _off_projection on main's file with "
