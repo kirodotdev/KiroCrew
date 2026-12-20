@@ -12,7 +12,6 @@ import functools
 import itertools
 import logging
 import subprocess
-import sys
 import threading
 from typing import Any, Callable, Iterator
 
@@ -24,12 +23,13 @@ from kiro_crew import recall_pool
 from kiro_crew.recall_pool import JobLost
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
-pytestmark = [
-    pytest.mark.skipif(sys.platform == "win32", reason="POSIX pipes and signals"),
-    pytest.mark.xdist_group("recall_pool_v2_children"),
-]
+# No Windows skip: no child process, pipe or signal is real here, and the stand-in's
+# kill status is the platform's own ``rp2._KILLED``.
+pytestmark = [pytest.mark.xdist_group("recall_pool_v2_children")]
 
 _COUNT = 4
+#: How a stand-in ends by itself: a status no platform's kill gives.
+_OWN_EXIT = 2
 _pids = itertools.count(2**23)  # made-up pids, above any the system gives out
 
 
@@ -44,13 +44,13 @@ class _Child:
         hidden = self.stopping and self.exchanging and not self.ended.is_set()
         return None if hidden else self.returncode
 
-    def die(self, status: int = 1) -> None:
+    def die(self, status: int = _OWN_EXIT) -> None:
         self.returncode = status if self.returncode is None else self.returncode
         self.wake.set()
 
     def close(self) -> None:
         self.stopping = True
-        self.die(-9)
+        self.die(rp2._KILLED)
 
     def wait(self, timeout: float) -> int:
         if not self.wake.wait(timeout) or self.returncode is None:
@@ -60,7 +60,7 @@ class _Child:
     def ends_after_read(self) -> None:
         """The next liveness read answers alive, then the process ends by itself, unseen."""
         poll = self.poll
-        self.poll = lambda: setattr(self, "poll", poll) or setattr(self, "returncode", 1)
+        self.poll = lambda: setattr(self, "poll", poll) or setattr(self, "returncode", _OWN_EXIT)
 
 
 def _hang(conn: _Child) -> dict:
