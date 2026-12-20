@@ -174,7 +174,9 @@ def test_every_shared_backend_runs_its_calls_off_the_tool_thread(monkeypatch, se
     monkeypatch.setattr("kiro_crew.agent_ipc_client.redeem_server_pickup", lambda *a, **k: None)
     getattr(module, entry or "run_mcp_server")()
     assert seen.get("offload_calls") is True, server
-    assert seen.get("reports_inflight") is True, server
+    # Only core reports its calls in flight, as on main: a reporting backend is held to
+    # the gateway's 900 s ceiling, the others to the hard one (about 3 hours).
+    assert seen.get("reports_inflight", False) is (server == "kirocrew-core"), server
 
 
 def test_dashboard_calls_go_through_while_four_conductors_batch_dispatch(
@@ -276,6 +278,56 @@ def test_a_short_call_waits_only_when_every_pool_thread_holds_a_long_one(monkeyp
     )
     assert all(r[2] is None for r in harness.responses)
     harness.close()
+
+
+def test_a_call_waiting_for_a_pool_thread_stays_in_the_inflight_report():
+    """A whole call queued behind busy pool threads waits as a call queued behind
+    main's one worker does, and main names those in the in-flight report: the wait is
+    the queue's. So past ``DEFERRED_STEP_STUCK_SECS`` in the queue it still reads as
+    progressing, and a backlogged ``kirocrew-core`` is not recycled at the gateway's
+    900 s ceiling. A call that holds its thread past the bound is dropped, as on
+    main, so a call that never ends still recycles the backend."""
+    import concurrent.futures
+    import time
+    from unittest.mock import MagicMock
+
+    from kiro_crew.mcp_shared_calls import DEFERRED_STEP_STUCK_SECS, _DeferredEntry
+    from kiro_crew.mcp_shared_dispatch_fabric import LoopFabric
+
+    def entry(req_id: int, key: str) -> _DeferredEntry:
+        ctx = CallerContext(session_key=key, from_gateway=True)
+        made = _DeferredEntry(req_id, "slow", ctx, "", OnStepPool(lambda: "done"))
+        made.stepping = concurrent.futures.Future()  # submitted, not finished
+        return made
+
+    long_ago = time.monotonic() - DEFERRED_STEP_STUCK_SECS - 5
+    queued, running = entry(1, "dashboard:chat-1-a"), entry(2, "dashboard:chat-2-b")
+    queued.step_queued, queued.step_started = long_ago, 0.0
+    running.step_queued, running.step_started = long_ago, long_ago
+    running.deferred.phase = "running"
+    table = {"1": queued, "2": running}
+    assert not queued.progressing(time.monotonic())
+    fabric = LoopFabric(
+        "kirocrew-core",
+        step_workers=None,
+        pending_wait_max_secs=None,
+        offload_calls=True,
+        deferred=table,
+    )
+    stub = MagicMock()
+    fabric.service_deferred(
+        deferred=table,
+        cancelled_ids=set(),
+        harvest=lambda key, made: None,  # neither step has finished
+        run_step=stub,
+        wake=stub,
+        abandon_or_refuse=stub,
+        refuse_pool_start=stub,
+    )
+    now = time.monotonic()
+    assert queued.progressing(now), "a call waiting for a pool thread is the queue's wait"
+    assert not running.progressing(now), "a call holding its thread past the bound is aged"
+    stub.assert_not_called()
 
 
 @pytest.mark.parametrize("tool", ["work_report", "work_brief", "work_ledger_read"])

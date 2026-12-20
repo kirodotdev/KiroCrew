@@ -645,10 +645,8 @@ ADVERTISE_CALLER_IDENTITY = True
 def run_mcp_server() -> None:
     """Run the MCP stdio server — reads JSON-RPC from stdin, writes to stdout."""
     # With the runtime fabric on, one backend serves every session: each call runs off
-    # the tool thread and reports in flight. Off, main's call.
-    fabric_options: dict[str, Any] = (
-        {"reports_inflight": True, "offload_calls": True} if runtime_fabric_on() else {}
-    )
+    # the tool thread. It does not report its calls in flight, as on main. Off, main's call.
+    fabric_options: dict[str, Any] = {"offload_calls": True} if runtime_fabric_on() else {}
     run_mcp_stdio_loop(
         SERVER_NAME,
         SERVER_VERSION,

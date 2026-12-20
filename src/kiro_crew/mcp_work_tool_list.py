@@ -559,7 +559,6 @@ SERVER = StdioServer(
     advertise_caller_identity=True,
     # One process serves every session's ledger calls: each runs off the tool
     # thread (``mcp_shared_calls.OnStepPool``).
-    reports_inflight=True,
     offload_calls=True,
     before_first_request=_redeem_pickup,
 )

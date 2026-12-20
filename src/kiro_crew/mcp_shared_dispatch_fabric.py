@@ -249,6 +249,11 @@ class LoopFabric:
                     harvest(key, entry)
                     if key in deferred and _orders(entry):
                         busy_sessions.add(entry.session_key)
+                        if not entry.step_started:
+                            # Still waiting for a pool thread: the wait is the queue's,
+                            # as for a call queued behind main's one worker, which the
+                            # in-flight report names. Holding a thread is still bounded.
+                            entry.step_queued = now
                     continue
                 if _orders(entry):
                     if entry.session_key in busy_sessions:

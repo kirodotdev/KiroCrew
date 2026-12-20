@@ -225,7 +225,7 @@ def _listing(
             server.name,
             server.version,
             advertise_caller_identity=server.advertise_caller_identity,
-            reports_inflight=server.inflight(),
+            reports_inflight=server.reports_inflight,
             instructions=server.instructions,
         ),
         "tools": tools,

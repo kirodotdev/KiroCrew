@@ -387,50 +387,6 @@ def test_s12_the_agent_sdk_sharing_module_answers_exactly_the_ruled_seven():
     }
 
 
-# ── The in-flight report rests on offloaded calls (Guard 4 row
-#    mcp_shared_listing:StdioServer.inflight) ──
-
-_DECLARERS = {"StdioServer", "run_mcp_stdio_loop"}
-
-
-def _value(node: ast.AST | None) -> str | None:
-    return None if node is None else ast.unparse(node)
-
-
-def test_every_server_that_reports_inflight_offloads_its_calls():
-    declared: list[str] = []
-    wrong: list[str] = []
-    for path in sorted((REPO / "src" / "kiro_crew").rglob("*.py")):
-        text = path.read_text(encoding="utf-8")
-        if "reports_inflight" not in text:
-            continue
-        rel = path.relative_to(REPO)
-        for node in ast.walk(ast.parse(text)):
-            pairs: dict[str, ast.AST] = {}
-            literal_only = isinstance(node, ast.Dict)
-            if isinstance(node, ast.Call):
-                func = _value(node.func) or ""
-                if func.rsplit(".", 1)[-1] not in _DECLARERS:
-                    continue
-                pairs = {k.arg: k.value for k in node.keywords if k.arg}
-            elif isinstance(node, ast.Dict):
-                pairs = {
-                    k.value: v
-                    for k, v in zip(node.keys, node.values)
-                    if isinstance(k, ast.Constant) and isinstance(k.value, str)
-                }
-            inflight = pairs.get("reports_inflight")
-            if inflight is None or _value(inflight) == "False":
-                continue
-            if literal_only and _value(inflight) != "True":
-                continue  # a listing that reports a server's answer, not a declaration
-            declared.append(f"{rel}:{node.lineno}")
-            if _value(pairs.get("offload_calls")) != "True":
-                wrong.append(f"{rel}:{node.lineno}")
-    assert len(declared) >= 9, declared
-    assert wrong == []
-
-
 # ── S7-S13: what an exception's off path reads outside its pinned function body ──
 # A Guard 4 row holds one function's off projection. These pin the module constants it
 # reads, the attributes other functions write for it, and the lock S8 adds.
