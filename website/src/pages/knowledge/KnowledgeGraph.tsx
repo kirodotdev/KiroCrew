@@ -1,887 +1,551 @@
-import { useEffect, useRef, useState, useCallback } from 'react'
+/**
+ * The Knowledge page's entity graph, drawn the way the Memory page draws its
+ * graph: cosmos.gl dots in their group's hue, thin bowed links, names placed
+ * over the canvas so none overlap (placeLabels, GraphLabels), the same zoom
+ * and fit buttons and the same hand gestures. A tap on an entity lights it and
+ * its neighbours and lists the documents that mention it (KnowledgeEntityDetail).
+ * The data is the Knowledge library's own: the top entities by links
+ * (GET /api/knowledge/graph), laid out here (knowledgeGraphLayout).
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Network, RotateCcw, Filter, Atom } from 'lucide-react'
-import Graph from 'graphology'
-import Sigma from 'sigma'
+import { Network, RotateCcw, Filter, Circle, Square, Triangle, Diamond, Pentagon, Hexagon, Plus } from 'lucide-react'
+import type { Graph as CosmosGraph } from '@cosmos.gl/graph'
 import { Btn, EmptyState } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { errMessage } from '../../utils/thunkError'
 import SimpleSelect from '../../components/SimpleSelect'
 import { knowledgeApi } from './api'
 import type { GraphData, Source } from './types'
-import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
+import type { GraphBbox } from '../../api/client/memory'
 import { queryReadFailed } from '../../utils/queryReadFailed'
 import { i18nT } from '../../i18n/t'
+import { useIsMobile } from '../../hooks/useIsMobile'
+import { useIsTouchDevice } from '../../hooks/useIsTouchDevice'
+import { useReducedMotion } from '../../hooks/useReducedMotion'
+import { useEscapeLayer } from '../../hooks/useEscapeLayer'
+import { attachGraphGestures } from '../overview/memoryGraphGestures'
+import { silenceCosmosZoom } from '../overview/memoryGraph/cosmosZoom'
+import { GraphLabel, GraphLabels } from '../overview/memoryGraph/GraphLabels'
+import { GraphViewControls } from '../overview/memoryGraph/GraphViewControls'
+import { CONTROLS_BOX, COSMOS_SPACE, LINK_FAR_PX, LINK_NEAR_PX, LINK_TRACE, PANEL_PX, SETTLE_MS, ZOOM_STEP } from '../overview/memoryGraph/graphTabConfig'
+import { readGraphColors, topicColors, type GraphColors } from '../overview/memoryGraph/graphColors'
+import { mixInto } from '../overview/memoryGraph/clickFocus'
+import { SELECTION_DIM_SHARE } from '../overview/memoryGraph/SelectionDim'
+import { easeOut } from '../overview/memoryGraph/graphLight'
+import { DOT_ALPHA, LABEL_PX, MEMORY_LINE_PX, MOTION_MS, dotPxAt, fitBox, memoryLines, panBy, placeLabels, toScreen, topicLines, zoomFromFit, zoomTo, type PlacedLabel, type Size, type View } from '../overview/memoryGraph/graphView'
+import { atFloor, floorK, restingView, stretchK } from '../overview/memoryGraph/zoomFloor'
+import { KnowledgeEntityDetail } from './KnowledgeEntityDetail'
+import { layoutKnowledgeGraph, type KnowledgeLayout } from './knowledgeGraphLayout'
 
-const TYPE_COLORS: Record<string, string> = {
-  service: '#3b82f6',
-  technology: '#22c55e',
-  concept: '#a855f7',
-  org: '#f97316',
+/** Each entity type's mark, as the memory graph marks each kind by shape (cosmos.gl `PointShape`):
+ *  one per type the extractor names (knowledge/extractor.py: person|service|api|concept|org|technology). */
+const TYPE_SHAPE: Record<string, number> = { service: 0, technology: 1, concept: 2, org: 3, person: 4, api: 5 }
+/** Any other type: a cross (PointShape.Cross), listed in the legend under its own name. */
+const OTHER_SHAPE = 7
+const MARK = { size: 10, strokeWidth: 3, fill: 'currentColor', strokeLinejoin: 'round', className: 'shrink-0 text-muted', 'aria-hidden': true } as const
+const TYPE_MARKS: Record<string, React.ReactNode> = {
+  service: <Circle {...MARK} />, technology: <Square {...MARK} />, concept: <Triangle {...MARK} />, org: <Diamond {...MARK} />,
+  person: <Pentagon {...MARK} />, api: <Hexagon {...MARK} />,
 }
-const FALLBACK_COLOR = '#6b7280'
-const PHYSICS_KEY = 'mc-kb-graph-physics'
-// "Physics on" runs the ForceAtlas2 worker until the layout CONVERGES (node
-// movement drops below a threshold — see startSettle), then freezes it so the
-// graph reaches a stable end state instead of jittering forever at equilibrium.
-// This is only the HARD CAP: if convergence is never detected, stop anyway so a
-// pathological graph can't spin unbounded.
-const PHYSICS_SETTLE_MS = 8000
+const OTHER_MARK = <Plus {...MARK} fill="none" />
+const shapeOf = (type: string) => (Object.hasOwn(TYPE_SHAPE, type) ? TYPE_SHAPE[type] : OTHER_SHAPE)
+/** A mark's area grows with its links, gently: a hub reads bigger, never a blot. */
+const markSize = (degree: number) => 1 + Math.min(1.2, Math.log2(1 + degree) * 0.3)
+/** Most names on screen at once: a phone has less room. */
+const NAMES = { phone: 24, wide: 48 }
+/** The canvas's height on a wide screen; a phone takes most of its own screen. */
+const CANVAS_PX = 500
 
-/** Read current theme colors from CSS custom properties. */
-function readColors() {
-  const cs = getComputedStyle(document.documentElement)
-  return {
-    text: cs.getPropertyValue('--text').trim() || '#e5e7eb',
-    muted: cs.getPropertyValue('--muted').trim() || '#9ca3af',
-    accent: cs.getPropertyValue('--accent').trim() || '#fbbf24',
-    bg: cs.getPropertyValue('--bg').trim() || '#0f1115',
-    bgElevated: cs.getPropertyValue('--bg-elevated').trim() || '#1f2430',
-    border: cs.getPropertyValue('--border').trim() || 'rgba(255,255,255,0.12)',
-  }
-}
-
-/** Dim a node color by blending it toward the background. Sigma's node program
- *  renders 8-digit hex alpha as OPAQUE (same limitation as edges), so a faded
- *  node must be an actually-desaturated colour, not the base color + alpha. */
-function dim(color: string, bg: string): string {
-  const p = (h: string) => (h.startsWith('#') && h.length === 7
-    ? [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]
-    : null)
-  const c = p(color), b = p(bg)
-  if (!c || !b) return color
-  // 22% color, 78% background → clearly recedes but stays faintly visible.
-  const mix = c.map((v, i) => Math.round(v * 0.22 + b[i] * 0.78))
-  return `rgb(${mix[0]},${mix[1]},${mix[2]})`
-}
-
-/** Edge color that recedes on the canvas. Sigma's default edge program does
- *  NOT honor 8-digit hex alpha (it renders #RRGGBBAA as opaque), so a faint
- *  edge must be an actually-dim colour, not the bright --muted with alpha. We
- *  blend --muted toward --bg-elevated to sit just above the background. */
-function edgeColor(muted: string, bg: string): string {
-  const p = (h: string) => (h.startsWith('#') && h.length === 7
-    ? [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]
-    : null)
-  const m = p(muted), b = p(bg)
-  if (!m || !b) return muted
-  // 30% muted, 70% background → a dim edge that recedes but stays visible.
-  const mix = m.map((c, i) => Math.round(c * 0.3 + b[i] * 0.7))
-  return `rgb(${mix[0]},${mix[1]},${mix[2]})`
-}
-
-export default function KnowledgeGraph({
-  onSelectEntity,
-  highlightEntity,
-}: {
-  onSelectEntity?: (name: string) => void
-  highlightEntity?: string | null
+export default function KnowledgeGraph({ selectedEntity = null, onSelectEntity, onOpenItem }: {
+  /** The entity open on the graph, by name (the page addresses entities by name). */
+  selectedEntity?: string | null
+  onSelectEntity?: (name: string | null) => void
+  /** Open one document in the page's document view. */
+  onOpenItem?: (id: string) => void
 }) {
-  const containerRef = useRef<HTMLDivElement>(null)
-  const sigmaRef = useRef<Sigma | null>(null)
-  const graphRef = useRef<Graph | null>(null)
-  const layoutRef = useRef<InstanceType<typeof import('graphology-layout-forceatlas2/worker')['default']> | null>(null)
-  const renderedKeyRef = useRef<string>('')
-  const convergeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const convergePollRef = useRef<ReturnType<typeof setInterval> | null>(null)
-  const scopeCleanupRef = useRef<(() => void) | null>(null)
-  const onSelectRef = useRef(onSelectEntity)
-  onSelectRef.current = onSelectEntity
-
-  // Live focus state read by the reducers on every frame. `highlight` is the
-  // external prop (search/select); `hovered` is the mouse-hover focus. Both are
-  // refs so the reducer closures always see the current value without a rebuild.
-  const highlightRef = useRef<string | null | undefined>(highlightEntity)
-  const hoveredRef = useRef<string | null>(null)
-  // Precomputed focus state: the single focused node and the set of nodes to
-  // keep lit (focus + neighbors). Computed ONCE per hover/highlight change (in
-  // recomputeFocus) and read cheaply by both reducers — never recomputed
-  // per-node/per-edge per frame.
-  const focusRef = useRef<{ focus: string | null; lit: Set<string> | null }>({ focus: null, lit: null })
-  // Bridges so effect-scoped handlers and the highlight effect can call the
-  // latest instances without recreating them or capturing stale closures.
-  const startSettleRef = useRef<(() => void) | null>(null)
-  const recomputeFocusRef = useRef<(() => void) | null>(null)
-  // Read by the mount block + timer so async callbacks never act on a stale
-  // enabled value captured when the effect ran.
-  const physicsEnabledRef = useRef(false)
-
+  // The entity whose phone sheet is open: held here, so a sheet opened while the graph loads stays open when it is drawn.
+  const [sheetOf, setSheetOf] = useState<string | null>(null)
+  // Another entity, or none, starts on the card: a sheet never reopens by itself.
+  const [sheetFor, setSheetFor] = useState(selectedEntity)
+  if (sheetFor !== selectedEntity) { setSheetFor(selectedEntity); setSheetOf(null) }
+  const sheet = { open: sheetOf !== null && sheetOf === selectedEntity, onOpen: (open: boolean) => setSheetOf(open ? selectedEntity : null) }
   const [selectedSourceId, setSelectedSourceId] = useState<string>('')
-  const [physicsEnabled, setPhysicsEnabled] = useState(() => safeGetItem(PHYSICS_KEY) === '1')
-  // Distinct from physicsEnabled (intent, persisted): physicsSettling is the
-  // transient "worker is actively running the settle" state, used only for the
-  // button's spinner-ish affordance. The button LABEL is driven by intent so it
-  // never lies after an auto-stop.
-  const [physicsSettling, setPhysicsSettling] = useState(false)
-  physicsEnabledRef.current = physicsEnabled
-
-  const { data: sources } = useQuery({
+  const [loadingPeek, setLoadingPeek] = useState<HTMLDivElement | null>(null)
+  const phone = useIsMobile()
+  const { data: sources, error: sourcesError } = useQuery({
     queryKey: ['knowledge-sources'],
     queryFn: () => knowledgeApi<Source[]>('/sources'),
   })
-
-  const graphQueryParams = selectedSourceId
-    ? `/graph?limit=200&source_id=${selectedSourceId}`
-    : '/graph?limit=200'
+  const graphQueryParams = selectedSourceId ? `/graph?limit=200&source_id=${selectedSourceId}` : '/graph?limit=200'
   const { data: graphData, isLoading, isError, error, isFetching, isPending, errorUpdateCount, refetch } = useQuery({
     queryKey: ['knowledge-graph', selectedSourceId],
     queryFn: () => knowledgeApi<GraphData>(graphQueryParams),
   })
-
-  // Start the settle: run the worker until the layout CONVERGES (node movement
-  // drops below a threshold), not just until a timer fires. The timer is only a
-  // hard CAP so a pathological graph can't spin forever. This way physics
-  // reaches a stable end state within the window rather than freezing mid-drift.
-  const startSettle = useCallback(() => {
-    const layout = layoutRef.current
-    const graph = graphRef.current
-    if (!layout || !graph) return
-    if (convergeTimerRef.current) { clearTimeout(convergeTimerRef.current); convergeTimerRef.current = null }
-    if (convergePollRef.current) { clearInterval(convergePollRef.current); convergePollRef.current = null }
-    try { layout.start() } catch { /* killed */ return }
-    setPhysicsSettling(true)
-
-    const finish = () => {
-      if (convergeTimerRef.current) { clearTimeout(convergeTimerRef.current); convergeTimerRef.current = null }
-      if (convergePollRef.current) { clearInterval(convergePollRef.current); convergePollRef.current = null }
-      try { layoutRef.current?.stop() } catch { /* killed */ }
-      try { sigmaRef.current?.refresh() } catch { /* noop */ }
-      setPhysicsSettling(false)
-    }
-
-    // Poll node positions; when the total movement between samples falls below
-    // a per-node epsilon, the layout has settled — stop early. Sampling a
-    // bounded subset keeps the poll itself cheap. As movement decreases we also
-    // ramp the worker's slowDown UP (ease-out): fast, energetic spread at the
-    // start; smooth deceleration into the stable end state.
-    let prev: Map<string, { x: number; y: number }> | null = null
-    const sampleIds = graph.nodes().slice(0, 60)
-    const EPS_PER_NODE = 0.4
-    const SLOWDOWN_MIN = 2
-    const SLOWDOWN_MAX = 14
-    convergePollRef.current = setInterval(() => {
-      const g = graphRef.current
-      const lay = layoutRef.current
-      if (!g) { finish(); return }
-      const cur = new Map<string, { x: number; y: number }>()
-      let movement = 0
-      for (const id of sampleIds) {
-        if (!g.hasNode(id)) continue
-        const x = g.getNodeAttribute(id, 'x') as number
-        const y = g.getNodeAttribute(id, 'y') as number
-        cur.set(id, { x, y })
-        const p = prev?.get(id)
-        if (p) movement += Math.hypot(x - p.x, y - p.y)
-      }
-      const perNode = cur.size > 0 ? movement / cur.size : Infinity
-      if (prev && cur.size > 0 && perNode < EPS_PER_NODE) {
-        finish() // converged
-        return
-      }
-      // Ease-out: as per-node movement falls from ~4px toward the stop epsilon,
-      // interpolate slowDown from MIN (fast) up to MAX (heavily damped). Only
-      // ever increased (monotonic) so a transient spike can't speed it back up.
-      // The worker exposes a live `settings` object it reads each tick, but the
-      // published type decls omit it — cast narrowly to reach slowDown.
-      const laySettings = (lay as unknown as { settings?: { slowDown?: number } } | null)?.settings
-      if (prev && laySettings) {
-        const RAMP_START = 4 // px/node where damping begins to climb
-        const t = Math.min(1, Math.max(0, (RAMP_START - perNode) / (RAMP_START - EPS_PER_NODE)))
-        const target = SLOWDOWN_MIN + (SLOWDOWN_MAX - SLOWDOWN_MIN) * t
-        const current = typeof laySettings.slowDown === 'number' ? laySettings.slowDown : SLOWDOWN_MIN
-        if (target > current) laySettings.slowDown = target
-      }
-      prev = cur
-    }, 250)
-
-    // Hard cap: stop even if it never fully converges.
-    convergeTimerRef.current = setTimeout(finish, PHYSICS_SETTLE_MS)
-  }, [])
-  startSettleRef.current = startSettle
-
-  const stopSettle = useCallback(() => {
-    if (convergeTimerRef.current) { clearTimeout(convergeTimerRef.current); convergeTimerRef.current = null }
-    if (convergePollRef.current) { clearInterval(convergePollRef.current); convergePollRef.current = null }
-    try { layoutRef.current?.stop() } catch { /* killed */ }
-    try { sigmaRef.current?.refresh() } catch { /* noop */ }
-    setPhysicsSettling(false)
-  }, [])
-
-  // Toggle handler — clean binary: OFF->ON runs a bounded settle; ON->OFF stops
-  // the worker AND freezes sigma immediately (refresh paints the final frame so
-  // no residual easing continues after the user turned physics off).
-  const togglePhysics = useCallback(() => {
-    const next = !physicsEnabled
-    setPhysicsEnabled(next)
-    safeSetItem(PHYSICS_KEY, next ? '1' : '0')
-    if (next) {
-      startSettle()
-    } else {
-      stopSettle()
-      try { sigmaRef.current?.refresh() } catch { /* noop */ }
-    }
-  }, [physicsEnabled, startSettle, stopSettle])
-
-  // Main effect: build graphology graph, run initial layout, mount sigma.
-  useEffect(() => {
-    if (!graphData || !graphData.nodes.length || !containerRef.current) return
-    const key = graphData.nodes.map(n => n.id).join(',') + '|' + graphData.edges.length
-    if (key === renderedKeyRef.current) return
-    renderedKeyRef.current = key
-
-    // Tear down any previous instance + its scoped observers before rebuilding.
-    scopeCleanupRef.current?.()
-    scopeCleanupRef.current = null
-    if (convergeTimerRef.current) { clearTimeout(convergeTimerRef.current); convergeTimerRef.current = null }
-    if (convergePollRef.current) { clearInterval(convergePollRef.current); convergePollRef.current = null }
-    if (layoutRef.current) { try { layoutRef.current.kill() } catch { /* noop */ } layoutRef.current = null }
-    if (sigmaRef.current) { try { sigmaRef.current.kill() } catch { /* noop */ } sigmaRef.current = null }
-    graphRef.current = null
-
-    const container = containerRef.current
-    let aborted = false
-    let colors = readColors()
-
-    // Theme-aware label renderer for the hovered/highlighted node. Sigma's
-    // DEFAULT highlight renderer paints a hardcoded white pill with dark text —
-    // illegible in dark mode and on custom themes (the reported bug: highlighting
-    // a node made its label unreadable). This draws the pill in the theme's
-    // elevated-surface color with a themed border and theme text color, reading
-    // `colors` LIVE on each paint so a light/dark switch is reflected without a
-    // rebuild. Mirrors MemoryGraphTab's drawThemedHover.
-    const drawThemedHover = (
-      context: CanvasRenderingContext2D,
-      data: { x: number; y: number; size: number; label?: string | null; color: string },
-      settings: { labelSize: number; labelFont: string; labelWeight: string },
-    ) => {
-      const label = data.label
-      if (!label) return
-      const size = settings.labelSize
-      context.font = `${settings.labelWeight} ${size}px ${settings.labelFont}`
-      const PAD = 6
-      const GAP = 4 // gap between node dot and text
-      const textWidth = context.measureText(label).width
-      // Text baseline: draw text starting just right of the node dot.
-      const textX = data.x + data.size + GAP
-      const boxH = size + PAD * 2
-      // Box spans from just left of the node dot to just right of the text.
-      const boxX = data.x - data.size - PAD
-      const boxRight = textX + textWidth + PAD
-      const boxW = boxRight - boxX
-      const boxY = data.y - boxH / 2
-      const r = boxH / 2
-      context.beginPath()
-      context.moveTo(boxX + r, boxY)
-      context.arcTo(boxX + boxW, boxY, boxX + boxW, boxY + boxH, r)
-      context.arcTo(boxX + boxW, boxY + boxH, boxX, boxY + boxH, r)
-      context.arcTo(boxX, boxY + boxH, boxX, boxY, r)
-      context.arcTo(boxX, boxY, boxX + boxW, boxY, r)
-      context.closePath()
-      // Fully opaque fill: if --bg-elevated resolves to an rgba() with alpha,
-      // a translucent pill lets the underlying label bleed through and read as
-      // doubled/overlaid text. Composite over the base bg first, then fill.
-      context.save()
-      context.fillStyle = colors.bg || colors.bgElevated
-      context.fill()
-      context.fillStyle = colors.bgElevated
-      context.fill()
-      context.restore()
-      context.lineWidth = 1
-      context.strokeStyle = colors.border
-      context.stroke()
-      // Node dot inside the pill.
-      context.beginPath()
-      context.arc(data.x, data.y, data.size, 0, Math.PI * 2)
-      context.fillStyle = data.color
-      context.fill()
-      // Label text, vertically centered on the pill via textBaseline=middle so
-      // it never clips top/bottom regardless of font metrics.
-      context.fillStyle = colors.text
-      context.textBaseline = 'middle'
-      context.textAlign = 'left'
-      context.fillText(label, textX, data.y)
-    }
-
-    // Build graphology graph.
-    const graph = new Graph()
-
-    // Degree map for node sizing (visual hierarchy: hubs render bigger).
-    const degreeMap = new Map<string, number>()
-    graphData.edges.forEach(e => {
-      degreeMap.set(e.source, (degreeMap.get(e.source) || 0) + 1)
-      degreeMap.set(e.target, (degreeMap.get(e.target) || 0) + 1)
-    })
-
-    // Golden-angle disc seeds initial positions (deterministic, even spread).
-    const GOLDEN = Math.PI * (3 - Math.sqrt(5))
-    const spread = 12
-    // The parent addresses entities by NAME (highlightEntity, onSelectEntity),
-    // but graphology keys nodes by id. This maps name -> id so an external
-    // highlight resolves to the right node. Last-writer-wins on duplicate names.
-    const nameToId = new Map<string, string>()
-    graphData.nodes.forEach((n, i) => {
-      const radius = spread * Math.sqrt(i + 0.5)
-      const x = Math.cos(i * GOLDEN) * radius
-      const y = Math.sin(i * GOLDEN) * radius
-      const degree = degreeMap.get(n.id) || 0
-      const size = Math.max(3, Math.min(12, 3 + degree * 1.5))
-      const color = TYPE_COLORS[n.type] || FALLBACK_COLOR
-      try {
-        // `type` is NOT set: sigma reads node.type as a rendering-program name
-        // and throws for unknown programs. Category lives in `entityType`.
-        graph.addNode(n.id, { x, y, size, color, label: n.name, entityType: n.type })
-        nameToId.set(n.name, n.id)
-      } catch {
-        if (import.meta.env.DEV) {
-          // eslint-disable-next-line no-console
-          console.warn('KnowledgeGraph: duplicate node id from API', n.id)
-        }
-      }
-    })
-
-    graphData.edges.forEach(e => {
-      if (graph.hasNode(e.source) && graph.hasNode(e.target) && !graph.hasEdge(e.source, e.target)) {
-        // `type` omitted for the same reason as nodes; relation lives in relationType.
-        graph.addEdge(e.source, e.target, {
-          color: edgeColor(colors.muted, colors.bgElevated),
-          size: Math.max(0.4, (e.weight || 1) * 0.5),
-          relationType: e.type,
-        })
-      }
-    })
-
-    graphRef.current = graph
-
-    // Recompute the focus state ONCE (on hover/highlight change), storing it in
-    // focusRef. External highlight takes precedence over hover so a programmatic
-    // select and its camera animation always agree on the lit node; hover only
-    // applies when there is no external highlight. The reducers then read
-    // focusRef.current cheaply — no per-node graph.neighbors() rebuild per frame.
-    // highlightRef holds an entity NAME (parent's addressing); hover holds a node
-    // ID (sigma events). Both are resolved to an id here.
-    const recomputeFocus = () => {
-      const byName = highlightRef.current ? nameToId.get(highlightRef.current) : undefined
-      const focus = byName || hoveredRef.current || null
-      if (!focus || !graph.hasNode(focus)) {
-        focusRef.current = { focus: null, lit: null }
-        return
-      }
-      const lit = new Set<string>(graph.neighbors(focus))
-      lit.add(focus)
-      focusRef.current = { focus, lit }
-    }
-    recomputeFocusRef.current = recomputeFocus
-    recomputeFocus() // honor an initial highlightEntity present at mount
-
-    // One-shot d3-force for initial positions (time-bounded). Only d3-force is
-    // imported, not the full d3 bundle — the worker owns ongoing layout.
-    import('d3-force').then(async d3 => {
-      if (aborted) return
-
-      // Community detection + centroid seeding — the technique Gephi/Neo4j use
-      // to make nodes visibly cluster with their neighbors instead of spreading
-      // evenly. Louvain assigns each node a community; we pre-place each
-      // community's members around a distinct centroid on a ring so the FA2
-      // pass then tightens each group into a separated, orbiting cluster
-      // (seeding gives the force layout the community structure to reinforce
-      // rather than discover from a uniform disc). Best-effort: if the plugin is
-      // absent or the graph is trivial, the golden-angle seeds already set stand.
-      try {
-        const louvain = (await import('graphology-communities-louvain')).default
-        if (aborted) return
-        const communities = louvain(graph) as Record<string, number>
-        const groups = new Map<number, string[]>()
-        for (const [node, c] of Object.entries(communities)) {
-          if (!graph.hasNode(node)) continue
-          graph.setNodeAttribute(node, 'community', c)
-          const arr = groups.get(c) || []
-          arr.push(node)
-          groups.set(c, arr)
-        }
-        const ids = Array.from(groups.keys())
-        if (ids.length > 1) {
-          const R = 240 // ring radius separating community centroids
-          const GOLD = Math.PI * (3 - Math.sqrt(5))
-          ids.forEach((cid, gi) => {
-            const angle = (gi / ids.length) * 2 * Math.PI
-            const cx = Math.cos(angle) * R
-            const cy = Math.sin(angle) * R
-            ;(groups.get(cid) || []).forEach((node, mi) => {
-              const rr = 8 * Math.sqrt(mi + 0.5)
-              graph.setNodeAttribute(node, 'x', cx + Math.cos(mi * GOLD) * rr)
-              graph.setNodeAttribute(node, 'y', cy + Math.sin(mi * GOLD) * rr)
-            })
-          })
-        }
-      } catch {
-        /* louvain unavailable/failed — golden-angle seeds stand */
-      }
-      if (aborted) return
-
-      type LNode = { id: string; x: number; y: number }
-      type LEdge = { source: string; target: string }
-      const simNodes: LNode[] = graphData.nodes
-        .filter(n => graph.hasNode(n.id))
-        .map(n => ({
-          id: n.id,
-          x: graph.getNodeAttribute(n.id, 'x') as number,
-          y: graph.getNodeAttribute(n.id, 'y') as number,
-        }))
-      const simEdges: LEdge[] = graphData.edges
-        .filter(e => graph.hasNode(e.source) && graph.hasNode(e.target))
-        .map(e => ({ source: e.source, target: e.target }))
-
-      const sim = d3.forceSimulation<LNode>(simNodes)
-        .force('link', d3.forceLink<LNode, LEdge>(simEdges).id(d => d.id).distance(80).strength(0.6))
-        .force('charge', d3.forceManyBody().strength(-200).distanceMax(400))
-        .force('collide', d3.forceCollide(25))
-        .force('x', d3.forceX(0).strength(0.03))
-        .force('y', d3.forceY(0).strength(0.03))
-        .alphaDecay(0.08)
-        .stop()
-
-      const MAX_TICKS = 300
-      const BUDGET_MS = 250
-      const deadline = performance.now() + BUDGET_MS
-      for (let i = 0; i < MAX_TICKS && performance.now() < deadline; i++) sim.tick()
-
-      simNodes.forEach(n => {
-        if (graph.hasNode(n.id)) {
-          graph.setNodeAttribute(n.id, 'x', n.x)
-          graph.setNodeAttribute(n.id, 'y', n.y)
-        }
-      })
-
-      if (aborted) return
-
-      // Second one-shot pass: synchronous ForceAtlas2 in linLog mode to pull
-      // communities into distinct clusters BEFORE first paint. Without this the
-      // static default view (physics off) shows the even d3-force blob with no
-      // visible grouping. Uses the same clustering settings as the live worker
-      // so toggling physics on continues seamlessly from here.
-      //
-      // RESOURCE BUDGET: this runs synchronously on the main thread, so keep it
-      // cheap. barnesHutOptimize is ON for every tier (O(n log n), not the
-      // brute-force O(n²)), and the iteration count tapers with graph size:
-      // 90 iters ≤300 nodes (the API cap), down to 0 past 3000 where the live
-      // worker should own layout instead. In dev the pass is timed and warns if
-      // it exceeds a 60ms frame-and-a-half budget so a future cap raise can't
-      // silently reintroduce a stall.
-      try {
-        const order = graph.order
-        // Iteration tiers: enough to reach NEAR-convergence so the static
-        // physics-off layout matches the equilibrium the live worker settles to
-        // (otherwise toggling physics on visibly jumps to a different end state).
-        // Still bounded + barnesHut O(n log n) + dev-timed against the 60ms budget.
-        const iterations = order > 3000 ? 0 : order > 800 ? 80 : order > 300 ? 140 : 220
-        if (iterations > 0) {
-          const fa2 = (await import('graphology-layout-forceatlas2')).default
-          if (aborted) return
-          const t0 = import.meta.env.DEV ? performance.now() : 0
-          fa2.assign(graph, {
-            iterations,
-            settings: {
-              linLogMode: true,
-              // Readability spread: scalingRatio inflates inter-node distance
-              // (Gephi's "Expansion") so clusters breathe instead of packing
-              // into an unreadable knot; lower gravity lets them spread rather
-              // than collapse to centre. linLog still gives the grouped shape.
-              gravity: 1,
-              scalingRatio: 20,
-              barnesHutOptimize: true,
-              adjustSizes: true,
-              outboundAttractionDistribution: true,
-              edgeWeightInfluence: 1.5,
-            },
-          })
-          if (import.meta.env.DEV) {
-            const ms = performance.now() - t0
-            const BUDGET_MS = 60
-            if (ms > BUDGET_MS) {
-              // Values are milliseconds; the unit word is kept off the numbers so
-              // this DEV-only diagnostic is not mistaken for a user-facing string.
-              // eslint-disable-next-line no-console
-              console.warn(
-                `KnowledgeGraph: FA2 clustering (milliseconds) elapsed=${ms.toFixed(0)} ` +
-                  `budget=${BUDGET_MS} order=${order}`,
-              )
-            }
-          }
-        }
-      } catch { /* fa2 unavailable — fall back to the d3-force seed positions */ }
-
-      if (aborted) return
-
-      // Mount sigma with bounded, smooth camera behaviour.
-      const sigma = new Sigma(graph, container, {
-        renderLabels: true,
-        labelRenderedSizeThreshold: 8,
-        labelColor: { color: colors.text },
-        labelSize: 11,
-        // Theme-aware pill for the hovered/highlighted node (sigma's default is
-        // a hardcoded white pill — illegible in dark mode / custom themes).
-        defaultDrawNodeHover: drawThemedHover,
-        // Drop edges + labels from the paint loop WHILE the camera is moving
-        // (pan/zoom): they redraw the instant it settles, so this cuts per-frame
-        // work during interaction with no lasting visual change — the main
-        // render-cost lever on a dense graph.
-        hideEdgesOnMove: true,
-        hideLabelsOnMove: true,
-        allowInvalidContainer: true,
-        // Bound zoom so the user can't zoom into a void or lose the graph, and
-        // soften the per-notch step so the wheel feels smooth, not jumpy.
-        minCameraRatio: 0.1,
-        maxCameraRatio: 10,
-        zoomingRatio: 1.4,
-        defaultNodeColor: FALLBACK_COLOR,
-        defaultEdgeColor: colors.muted,
-        nodeReducer: (nodeKey, data) => {
-          const res = { ...data }
-          const { focus, lit } = focusRef.current
-          if (lit) {
-            if (nodeKey === focus) {
-              res.highlighted = true
-              res.size = (data.size as number) * 1.4
-              res.zIndex = 2
-            } else if (!lit.has(nodeKey)) {
-              res.color = dim(data.color as string, colors.bg)
-              res.label = ''
-              res.zIndex = 0
-            } else {
-              res.zIndex = 1
-            }
-          }
-          return res
-        },
-        edgeReducer: (edgeKey, data) => {
-          const res = { ...data }
-          const { focus } = focusRef.current
-          if (focus) {
-            if (graph.hasExtremity(edgeKey, focus)) {
-              // Relationship edge of the focused node: make it pop — brighter
-              // (accent) and thicker so the connections read clearly.
-              res.color = colors.accent
-              res.size = Math.max(2, ((data.size as number) || 1) * 2.5)
-              res.zIndex = 2
-            } else {
-              // Everything else recedes so only the relationships stand out.
-              res.hidden = true
-            }
-          }
-          return res
-        },
-      })
-      sigmaRef.current = sigma
-
-      // ── Node dragging (sigma v3 has no built-in drag) ──────────────────────
-      let draggedNode: string | null = null
-      let physicsWasRunningBeforeDrag = false
-      const camera = sigma.getCamera()
-      sigma.on('downNode', ({ node }) => {
-        draggedNode = node
-        graph.setNodeAttribute(node, 'highlighted', true)
-        camera.disable() // stop panning while dragging
-        // If the worker is settling, it owns positions and would overwrite the
-        // dragged node's x/y on its next tick (node snaps back). FA2 has no
-        // per-node pin, so pause the whole layout for the drag and resume after.
-        if (convergeTimerRef.current || convergePollRef.current) {
-          physicsWasRunningBeforeDrag = true
-          if (convergeTimerRef.current) { clearTimeout(convergeTimerRef.current); convergeTimerRef.current = null }
-          if (convergePollRef.current) { clearInterval(convergePollRef.current); convergePollRef.current = null }
-          try { layoutRef.current?.stop() } catch { /* killed */ }
-        }
-      })
-      const mouse = sigma.getMouseCaptor()
-      mouse.on('mousemovebody', (e) => {
-        if (!draggedNode) return
-        const pos = sigma.viewportToGraph(e)
-        graph.setNodeAttribute(draggedNode, 'x', pos.x)
-        graph.setNodeAttribute(draggedNode, 'y', pos.y)
-        // Suppress the camera pan the same gesture would otherwise trigger.
-        e.preventSigmaDefault()
-        e.original.preventDefault()
-        e.original.stopPropagation()
-      })
-      const endDrag = () => {
-        if (draggedNode) graph.removeNodeAttribute(draggedNode, 'highlighted')
-        draggedNode = null
-        camera.enable()
-        // Resume the settle if the drag interrupted one, so the layout re-flows
-        // around the moved node.
-        if (physicsWasRunningBeforeDrag) {
-          physicsWasRunningBeforeDrag = false
-          startSettleRef.current?.()
-        }
-      }
-      mouse.on('mouseup', endDrag)
-      sigma.on('upNode', endDrag)
-      sigma.on('upStage', endDrag)
-
-      // ── Hover: focus node + neighbors, dim the rest ────────────────────────
-      sigma.on('enterNode', ({ node }) => {
-        hoveredRef.current = node
-        recomputeFocus()
-        container.style.cursor = 'pointer'
-        sigma.refresh({ skipIndexation: true })
-      })
-      sigma.on('leaveNode', () => {
-        hoveredRef.current = null
-        recomputeFocus()
-        container.style.cursor = 'default'
-        sigma.refresh({ skipIndexation: true })
-      })
-
-      // ── Click: report to parent ────────────────────────────────────────────
-      sigma.on('clickNode', ({ node }) => {
-        onSelectRef.current?.(graph.getNodeAttribute(node, 'label') as string)
-      })
-
-      // Sigma reads container size at construction; if it was 0-sized at mount
-      // (tab not yet laid out) the canvas comes up empty. Re-sync once real
-      // dimensions resolve. rAF-coalesced so a CSS transition / flex reflow that
-      // fires many callbacks collapses into one resize+refresh per frame.
-      let resizeRaf = 0
-      const resizeObserver = new ResizeObserver(() => {
-        if (aborted || resizeRaf) return
-        resizeRaf = requestAnimationFrame(() => {
-          resizeRaf = 0
-          if (!aborted) { try { sigma.resize(); sigma.refresh() } catch { /* noop */ } }
-        })
-      })
-      resizeObserver.observe(container)
-
-      // ForceAtlas2 worker (ongoing layout, off the main thread). Tuned for
-      // READABLE COMMUNITY CLUSTERING, not just a calm settle:
-      //  - linLogMode: the key lever — pulls tightly-connected groups into
-      //    distinct, well-separated clusters (the classic Gephi look) instead
-      //    of one even blob. linLog uses a log attraction, so scalingRatio is
-      //    kept low (~1) and gravity raised to hold clusters on-screen.
-      //  - outboundAttractionDistribution: hubs sit at cluster centres rather
-      //    than collapsing everything toward them.
-      //  - adjustSizes: node size is a collision radius (no overlap jitter).
-      //  - slowDown: damps end-of-run vibration; barnesHut keeps it O(n log n).
-      import('graphology-layout-forceatlas2/worker').then(({ default: FA2Layout }) => {
-        if (aborted) return
-        const layout = new FA2Layout(graph, {
-          settings: {
-            linLogMode: true,
-            gravity: 1,
-            scalingRatio: 20,
-            // Start LOW so the layout spreads fast and energetically; the
-            // convergence poll ramps slowDown UP as it settles (ease-out), so
-            // motion decelerates smoothly into the end state instead of a
-            // constant speed that stops abruptly.
-            slowDown: 2,
-            // Match the sync mount pass (always on) so the live worker converges
-            // to the SAME equilibrium the static physics-off layout shows —
-            // otherwise barnesHut's approximation lands a visibly different end
-            // state when you first toggle physics on.
-            barnesHutOptimize: true,
-            adjustSizes: true,
-            outboundAttractionDistribution: true,
-            edgeWeightInfluence: 1.5,
-          },
-        })
-        layoutRef.current = layout
-        // Drive start/stop from the current intent, not a captured value.
-        if (physicsEnabledRef.current) startSettle()
-      }).catch(() => { /* FA2 unavailable — physics button no-ops */ })
-
-      // Theme reactivity.
-      const themeObserver = new MutationObserver(() => {
-        colors = readColors()
-        graph.forEachEdge(edge => graph.setEdgeAttribute(edge, 'color', edgeColor(colors.muted, colors.bgElevated)))
-        sigma.setSetting('labelColor', { color: colors.text })
-        sigma.refresh()
-      })
-      themeObserver.observe(document.documentElement, {
-        attributes: true, attributeFilter: ['data-theme'],
-      })
-
-      // Single scoped-cleanup, held in a ref (never stashed on the DOM element).
-      scopeCleanupRef.current = () => {
-        themeObserver.disconnect()
-        resizeObserver.disconnect()
-        if (resizeRaf) cancelAnimationFrame(resizeRaf)
-      }
-    }).catch(() => { /* d3-force import failed */ })
-
-    return () => {
-      aborted = true
-      if (convergeTimerRef.current) { clearTimeout(convergeTimerRef.current); convergeTimerRef.current = null }
-      if (convergePollRef.current) { clearInterval(convergePollRef.current); convergePollRef.current = null }
-      scopeCleanupRef.current?.()
-      scopeCleanupRef.current = null
-      if (layoutRef.current) { try { layoutRef.current.kill() } catch { /* */ } layoutRef.current = null }
-      if (sigmaRef.current) { try { sigmaRef.current.kill() } catch { /* */ } sigmaRef.current = null }
-      graphRef.current = null
-      renderedKeyRef.current = ''
-    }
-  }, [graphData, startSettle])
-
-  // Keep the highlight ref current and re-run the reducers when it changes.
-  useEffect(() => {
-    highlightRef.current = highlightEntity
-    recomputeFocusRef.current?.()
-    const sigma = sigmaRef.current
-    if (!sigma) return
-    sigma.refresh({ skipIndexation: true })
-    // focusRef now holds the RESOLVED node id (highlightEntity is a name).
-    const focusId = focusRef.current.focus
-    if (focusId && graphRef.current?.hasNode(focusId)) {
-      const pos = sigma.getNodeDisplayData(focusId)
-      if (pos) {
-        sigma.getCamera().animate(
-          { x: pos.x, y: pos.y, ratio: 0.5 },
-          { duration: 500, easing: 'quadraticInOut' }
-        )
-      }
-    }
-  }, [highlightEntity])
-
-  // Recenter: reset the camera to frame the whole graph.
-  const recenter = useCallback(() => {
-    const sigma = sigmaRef.current
-    if (!sigma) return
-    sigma.getCamera().animate(
-      { x: 0.5, y: 0.5, ratio: 1, angle: 0 },
-      { duration: 400, easing: 'quadraticInOut' }
-    )
-  }, [])
-
+  const layout = useMemo(() => (graphData?.nodes.length ? layoutKnowledgeGraph(graphData) : null), [graphData])
   // queryReadFailed, not `isError`: with no graph cached a Retry clears `error`
   // and returns to pending, so a notice keyed on `isError` alone would unmount
-  // this Retry -- and the keyboard focus on it -- for the whole retry. This is
-  // computed BEFORE the loading return below: a Retry with nothing cached puts
-  // the query back to `isLoading`, so a loading return reached first would
-  // unmount the Retry just the same.
+  // this Retry -- and the keyboard focus on it -- for the whole retry.
   const failed = queryReadFailed({ isError, isPending, errorUpdateCount })
-  // The first-load placeholder, only while not already showing the failure row:
-  // during a retry `failed` is true and `isLoading` is also true, and the row
-  // below owns that state so the pressed Retry stays mounted and focused.
+  // With no graph drawn (empty or failed), Escape still closes an entity opened from a document or the search (GraphCanvas has its own).
+  useEscapeLayer(!!selectedEntity && !layout, () => onSelectEntity?.(null))
+  // A failed sources read takes the source filter away (and the detail's source names): said
+  // here, over the graph, whether or not an entity is open; the detail does not repeat it.
+  const sourcesNotice = sourcesError ? <div className="px-4 pt-3"><ErrorNotice askAgent testId="knowledge-graph-sources-error" className="w-full"
+    title={i18nT('pages.knowledge.knowledgeGraph.sources_load_failed')} message={errMessage(sourcesError) || i18nT('pages.knowledge.index.error_no_reason')} /></div> : null
+  // With no graph drawn (loading, empty or failed), an entity opened from a document or the
+  // search still lists its documents: those are a separate read.
+  const withDetail = (body: React.ReactNode, host?: HTMLElement | null) => <>{sourcesNotice}{!selectedEntity || !onOpenItem ? body : <div className="relative min-h-[420px]">{body}
+    <KnowledgeEntityDetail key={selectedEntity} name={selectedEntity} phone={phone} peekHost={host} sheet={sheet} onClose={() => onSelectEntity?.(null)} onOpenItem={onOpenItem} />
+  </div>}</>
   if (isLoading && !failed) {
-    return (
-      <div className="text-muted text-sm p-4">
-        {i18nT('pages.knowledge.knowledgeGraph.loading_graph')}
-      </div>
-    )
+    // A phone shows the small card while the graph loads, as it will over the drawn graph, not a sheet that then closes.
+    return withDetail(<>{phone && <div ref={setLoadingPeek} className="shrink-0" />}
+      <div className="text-muted text-sm p-4">{i18nT('pages.knowledge.knowledgeGraph.loading_graph')}</div></>, loadingPeek)
   }
-  // A failed read is not an empty graph: "no graph data yet" in front of an
-  // outage sent the user off to ingest documents they already have. A failed
-  // background refetch keeps the last good graph instead.
-  // Over a graph from an earlier read the notice sits above it instead, so a
-  // failed refetch is not passed off as a fresh graph.
+  // A failed read is not an empty graph; over a graph from an earlier read the
+  // notice sits above it, so a failed refetch is not passed off as fresh.
   const loadError = failed ? (
     <div className="p-4 flex flex-col items-start gap-2">
-      {/* The error text is briefly cleared while a retry reads, so show a
-          loading line in its place rather than leaving the Retry context-less. */}
       {isFetching ? (
         <p role="status" className="text-muted text-sm w-full">{i18nT('pages.knowledge.knowledgeGraph.loading_graph')}</p>
       ) : (
-        <ErrorNotice
-          askAgent
-          testId="knowledge-graph-load-error"
-          title={i18nT('pages.knowledge.knowledgeGraph.load_failed')}
-          message={errMessage(error) || i18nT('pages.knowledge.knowledgeGraph.load_failed_unknown')}
-          messagePlacement="below"
-          className="w-full"
-        />
+        <ErrorNotice askAgent testId="knowledge-graph-load-error" title={i18nT('pages.knowledge.knowledgeGraph.load_failed')}
+          message={errMessage(error) || i18nT('pages.knowledge.knowledgeGraph.load_failed_unknown')} messagePlacement="below" className="w-full" />
       )}
-      {/* busy, not native `disabled`: a disabled button leaves the tab order,
-          dropping a keyboard user to the page body for the whole retry. */}
+      {/* busy, not native `disabled`: a disabled button leaves the tab order. */}
       <Btn busy={isFetching} onClick={() => void refetch()}>
         <RotateCcw size={12} className="lucide-inline" /> {i18nT('pages.knowledge.knowledgeGraph.retry')}
       </Btn>
     </div>
   ) : null
-  if (failed && !graphData?.nodes.length) return loadError
-  if (!graphData || !graphData.nodes.length) {
-    return (
-      <EmptyState
-        icon={<Network size={40} />}
-        title={i18nT('pages.knowledge.knowledgeGraph.no_graph_data_yet')}
-        subtitle={i18nT('pages.knowledge.knowledgeGraph.ingest_documents_to_build_the_entity_graph')}
-      />
-    )
+  if (failed && !graphData?.nodes.length) return withDetail(loadError)
+  if (!graphData || !graphData.nodes.length || !layout) {
+    return withDetail(<EmptyState icon={<Network size={40} />} title={i18nT('pages.knowledge.knowledgeGraph.no_graph_data_yet')}
+      subtitle={i18nT('pages.knowledge.knowledgeGraph.ingest_documents_to_build_the_entity_graph')} />)
+  }
+  const counts = i18nT('pages.knowledge.knowledgeGraph.graph_counts', {
+    nodes: i18nT('pages.knowledge.knowledgeGraph.nodes_count', { count: graphData.nodes.length }),
+    edges: i18nT('pages.knowledge.knowledgeGraph.edges_count', { count: graphData.edges.length }),
+  })
+  const filter = sources && sources.length > 1 ? <span className="flex shrink-0 items-center gap-1">
+    <Filter size={10} />
+    <SimpleSelect options={sources.map(s => s.id)} optionLabels={sources.map(s => s.name)} value={selectedSourceId} onChange={setSelectedSourceId}
+      clearLabel={i18nT('pages.knowledge.knowledgeGraph.all_sources')} aria-label={i18nT('pages.knowledge.knowledgeGraph.filter_by_source')} className={phone ? 'min-w-[9rem]' : 'h-6 min-w-[8.5rem] text-[11px] px-1.5'} />
+  </span> : null
+  return <GraphCanvas layout={layout} loadError={<>{sourcesNotice}{loadError}</>} counts={counts} filter={filter}
+    selectedEntity={selectedEntity} onSelectEntity={onSelectEntity} onOpenItem={onOpenItem} sheet={sheet} />
+}
+
+/** A name broken by character into at most two lines of `max` px; the second ends in "…" when
+ *  the name runs on. For names with no break that fits (no spaces, or one word wider than a line). */
+export function charLines(name: string, m: (line: string) => number, max: number): { lines: string[]; cut: boolean } {
+  const chars = [...name], lines: string[] = []
+  let i = 0
+  while (lines.length < 2 && i < chars.length) {
+    let line = chars[i++]
+    while (i < chars.length && m(line + chars[i]) <= max) line += chars[i++]
+    lines.push(line)
+  }
+  if (i >= chars.length) return { lines, cut: false }
+  let last = [...lines[lines.length - 1]]
+  while (last.length > 1 && m(`${last.join('')}…`) > max) last = last.slice(0, -1)
+  lines[lines.length - 1] = `${last.join('')}…`
+  return { lines, cut: true }
+}
+
+function GraphCanvas({ layout, loadError, counts, filter, selectedEntity, onSelectEntity, onOpenItem, sheet }: {
+  layout: KnowledgeLayout
+  loadError: React.ReactNode
+  counts: string
+  filter: React.ReactNode
+  selectedEntity: string | null
+  onSelectEntity?: (name: string | null) => void
+  onOpenItem?: (id: string) => void
+  sheet?: { open: boolean; onOpen: (open: boolean) => void }
+}) {
+  const phone = useIsMobile()
+  const touch = useIsTouchDevice()
+  const reduced = useReducedMotion()
+  // Read at each gesture and flight, so turning reduced motion on takes effect at once.
+  const reducedRef = useRef(reduced)
+  reducedRef.current = reduced
+  const canvasRef = useRef<HTMLDivElement>(null)
+  const cosmosRef = useRef<CosmosGraph | null>(null)
+  const viewRef = useRef<View>({ cx: 0, cy: 0, k: 1 })
+  const sizeRef = useRef<Size>({ width: 800, height: CANVAS_PX })
+  const colorsRef = useRef<GraphColors | null>(null)
+  const hoveredRef = useRef<number | null>(null)
+  const pressRef = useRef<{ x: number; y: number; moved: number }>({ x: 0, y: 0, moved: 0 })
+  const settleRef = useRef<number | null>(null)
+  const flightRef = useRef<number | null>(null)
+  const labelSink = useRef<(labels: PlacedLabel[]) => void>(() => {})
+  const labelsRef = useRef<PlacedLabel[]>([])
+  const [hover, setHover] = useState<PlacedLabel | null>(null)
+  const [outOff, setOutOff] = useState(true)
+  const [peekHost, setPeekHost] = useState<HTMLDivElement | null>(null)
+  /** Why the canvas of a layout could not start (no WebGL): shown with its reason, as the memory graph shows it.
+   *  It holds for that layout only, so the next layout (another source) tries the canvas again. */
+  const [canvasFailure, setCanvasError] = useState<{ error: unknown; layout: KnowledgeLayout } | null>(null)
+  const canvasError = canvasFailure?.layout === layout ? canvasFailure : null
+  /** The canvas of this layout is up and measured: an entity opened before then is flown to after. */
+  const [ready, setReady] = useState<KnowledgeLayout | null>(null)
+  const phoneRef = useRef(phone)
+  phoneRef.current = phone
+  const onSelectRef = useRef(onSelectEntity)
+  onSelectRef.current = onSelectEntity
+  const touchRef = useRef(touch)
+  touchRef.current = touch
+
+  // Entities are addressed by name; the canvas by index. The first of a name wins.
+  const indexOf = useMemo(() => {
+    const m = new Map<string, number>()
+    layout.nodes.forEach((n, i) => { if (!m.has(n.name)) m.set(n.name, i) })
+    return m
+  }, [layout])
+  const selected = selectedEntity != null ? indexOf.get(selectedEntity) ?? null : null
+  const selectedRef = useRef(selected)
+  selectedRef.current = selected
+  // The same test that draws the panel below: an entity the graph does not draw still has one.
+  const panelOpen = selectedEntity !== null && !!onOpenItem && !phone
+  const panelOpenRef = useRef(panelOpen)
+  panelOpenRef.current = panelOpen
+  /** The part of the canvas the whole graph rests in: left of the panel (KnowledgeEntityDetail:
+   *  PANEL_PX wide, 56 px from the right edge with a mouse, 12 px on a touch screen) while it is
+   *  open on a wide screen, else the whole canvas. `shift` is that part's middle less
+   *  the canvas's middle, in screen pixels (below 0: to the left). */
+  const restArea = useCallback((): { free: Size; shift: number } => {
+    const size = sizeRef.current
+    if (!panelOpenRef.current) return { free: size, shift: 0 }
+    const covered = PANEL_PX + (touchRef.current ? 12 : 56) + 12
+    const free = { width: Math.max(size.width - covered, size.width / 4), height: size.height }
+    return { free, shift: (free.width - size.width) / 2 }
+  }, [])
+  /** The whole graph fitted into the rest area: the view a zoom-out or a let-go settles on. */
+  const restFit = useCallback((bounds: GraphBbox): View => {
+    const { free, shift } = restArea(), to = fitBox(bounds, free)
+    return { ...to, cx: to.cx - shift / to.k }
+  }, [restArea])
+  /** The opened entity and its neighbours: these keep their colour and their names. */
+  const kept = useMemo(() => (selected === null ? null : new Set([selected, ...layout.neighbours[selected]])), [selected, layout])
+  const keptRef = useRef(kept)
+  keptRef.current = kept
+  const keptIds = useMemo(() => (kept ? new Set([...kept].map(i => layout.nodes[i].id)) : null), [kept, layout])
+
+  const measure = useRef<{ ctx: CanvasRenderingContext2D | null; family: string; widths: Map<string, number> } | null>(null)
+  const widthOf = useCallback((t: string, px: number, bold = false) => {
+    if (!measure.current) {
+      const cs = canvasRef.current ? getComputedStyle(canvasRef.current) : null
+      measure.current = { ctx: document.createElement('canvas').getContext('2d'), family: cs?.fontFamily || 'sans-serif', widths: new Map() }
+    }
+    const { ctx, family, widths } = measure.current
+    const key = `${bold ? 1 : 0}:${px}:${t}`
+    let w = widths.get(key)
+    if (w === undefined) {
+      if (ctx) { ctx.font = `${bold ? 600 : 400} ${px}px ${family}`; w = ctx.measureText(t).width + 12 } else w = t.length * px * 0.6 + 12
+      widths.set(key, w)
+    }
+    return w
+  }, [])
+
+  /** An entity's name over at most two lines, as the Memory graph names a memory (memoryLines),
+   *  each narrower than half the canvas so it fits beside its mark on a phone. A name too long for
+   *  that keeps its leading whole words, as the Memory graph shortens a topic's name (topicLines).
+   *  A name with no break that fits (Chinese, Japanese, a long identifier) is broken by character
+   *  and its second line ends in "…" (`cut`), so no entity goes unnamed; the detail shows it whole. */
+  const nameLines = useCallback((name: string, size: Size): { lines: string[]; cut: boolean } => {
+    const max = Math.min(MEMORY_LINE_PX, size.width / 2 - 16), m = (line: string) => widthOf(line, LABEL_PX)
+    const lead = memoryLines(name, m, max) ?? topicLines(name, m, max)
+    return lead.every(line => m(line) <= max) ? { lines: lead, cut: false } : charLines(name, m, max)
+  }, [widthOf])
+  const dotPx = () => dotPxAt(zoomFromFit(viewRef.current, sizeRef.current, layout.bounds))
+  /** Names for the view: highest-linked first, the opened entity and its neighbours before all. */
+  const placeNames = useCallback(() => {
+    const view = viewRef.current, size = sizeRef.current, px = dotPx(), keep = keptRef.current
+    const cands = layout.nodes.flatMap((n, i) => {
+      const at = toScreen(view, size, n)
+      if (at.x < 0 || at.y < 0 || at.x > size.width || at.y > size.height) return []
+      const { lines, cut } = nameLines(n.name, size)
+      return [{ id: n.id, at, text: lines.join(' '), lines, cut, byId: true, rank: (keep?.has(i) ? 1e6 : 0) + (i === selectedRef.current ? 1e6 : 0) + n.degree, mark: px * markSize(n.degree) }]
+    })
+    const placed = placeLabels(cands, size, phoneRef.current ? NAMES.phone : NAMES.wide, widthOf, [], undefined, [CONTROLS_BOX(size, touchRef.current)])
+    labelsRef.current = placed
+    labelSink.current(placed)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- dotPx reads refs only
+  }, [layout, widthOf, nameLines])
+  /** While a hand moves the view the names ride with their entities; the settle places them again. */
+  const followNames = useCallback(() => {
+    const view = viewRef.current, size = sizeRef.current
+    const byId = new Map(layout.nodes.map(n => [n.id, n]))
+    const moved = labelsRef.current.map(l => {
+      const n = byId.get(l.id)
+      if (!n) return l
+      const at = toScreen(view, size, n)
+      return { ...l, at, box: { ...l.box, x: l.box.x + at.x - l.at.x, y: l.box.y + at.y - l.at.y } }
+    })
+    labelsRef.current = moved
+    labelSink.current(moved)
+  }, [layout])
+
+  /** Push the view to cosmos.gl: its transform puts layout point (cx, cy) mid-screen. */
+  const applyView = useCallback(() => {
+    const g = cosmosRef.current
+    if (!g) return
+    const { cx, cy, k } = viewRef.current, { width: w, height: h } = sizeRef.current, o = COSMOS_SPACE / 2
+    g.setViewTransform({ k, x: w / 2 - k * cx + k * o - (k * w) / 2, y: h / 2 + k * cy - k * o - (k * h) / 2 })
+    const px = dotPx()
+    if (g.config.pointSizeScale !== px) g.setConfigPartial({ pointSizeScale: px })
+    setOutOff(atFloor(viewRef.current.k, floorK(layout.bounds, restArea().free)))
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- dotPx reads refs only
+  }, [layout])
+  const viewChanged = useCallback(() => {
+    applyView(); followNames(); setHover(null)
+    if (settleRef.current) clearTimeout(settleRef.current)
+    settleRef.current = window.setTimeout(() => { settleRef.current = null; placeNames() }, SETTLE_MS)
+  }, [applyView, followNames, placeNames])
+  const stopFlight = () => { if (flightRef.current !== null) { cancelAnimationFrame(flightRef.current); flightRef.current = null } }
+  /** Move the camera to `to` in the memory graph's motion (MOTION_MS, ease out); at once when motion is reduced. */
+  const flyTo = useCallback((to: View) => {
+    stopFlight()
+    const from = viewRef.current
+    if (reducedRef.current) { viewRef.current = to; applyView(); placeNames(); return }
+    const start = performance.now()
+    const step = (now: number) => {
+      const t = Math.min(1, (now - start) / MOTION_MS), e = easeOut(t)
+      viewRef.current = { cx: from.cx + (to.cx - from.cx) * e, cy: from.cy + (to.cy - from.cy) * e, k: from.k * (to.k / from.k) ** e }
+      applyView(); followNames()
+      if (t < 1) flightRef.current = requestAnimationFrame(step)
+      else { flightRef.current = null; placeNames() }
+    }
+    flightRef.current = requestAnimationFrame(step)
+  }, [applyView, followNames, placeNames])
+  const fit = useCallback(() => flyTo(restFit(layout.bounds)), [flyTo, layout, restFit])
+  /** The view that shows the opened entity and its neighbours, or null with none open. A wide
+   *  screen's panel (KnowledgeEntityDetail: PANEL_PX wide, 56 px from the right edge with a mouse,
+   *  12 px on a touch screen) covers the right side, so they are fitted into the part left of it. */
+  const selectedView = useCallback((): View | null => {
+    const sel = selectedRef.current
+    if (sel === null) return null
+    const size = sizeRef.current
+    const covered = phoneRef.current ? 0 : PANEL_PX + (touchRef.current ? 12 : 56) + 12
+    const free = { width: Math.max(size.width - covered, size.width / 4), height: size.height }
+    const near = [layout.nodes[sel], ...[...layout.neighbours[sel]].map(i => layout.nodes[i])]
+    const box: GraphBbox = [Math.min(...near.map(p => p.x)), Math.min(...near.map(p => p.y)), Math.max(...near.map(p => p.x)), Math.max(...near.map(p => p.y))]
+    const into = fitBox(box, free, Math.min(48, free.width / 4))
+    // Never closer in than six times the whole graph's fit; never further out than the whole
+    // graph fitted into the free part (the Memory graph's zoom floor, for that part), which can
+    // be below the full canvas's fit so a wide group still clears the panel.
+    const k = Math.min(fitBox(layout.bounds, size).k * 6, Math.max(floorK(layout.bounds, free), into.k))
+    return { cx: into.cx + (size.width - free.width) / 2 / k, cy: into.cy, k }
+  }, [layout])
+
+  /** Colours for the theme and the opened entity: the rest go toward the canvas's colour. */
+  const paint = useCallback(() => {
+    const g = cosmosRef.current, colors = colorsRef.current
+    if (!g || !colors) return
+    const hue = topicColors(layout.groups, layout.bounds, colors.dark).dot, keep = keptRef.current, sel = selectedRef.current
+    const rgba = new Float32Array(layout.nodes.length * 4)
+    layout.nodes.forEach((n, i) => {
+      mixInto(rgba, i * 4, hue.get(n.group) ?? colors.unclustered, colors.backgroundRgb, keep && !keep.has(i) ? SELECTION_DIM_SHARE : 0)
+      rgba[i * 4 + 3] = DOT_ALPHA
+    })
+    g.setPointColors(rgba)
+    const lines = new Float32Array(layout.links.length * 4), [lr, lg, lb] = colors.labelRgb
+    layout.links.forEach(([a, b], i) => {
+      const lit = sel !== null && (a === sel || b === sel)
+      lines.set([lr, lg, lb, lit ? 0.9 : sel !== null ? 0.04 : colors.dark ? 0.18 : 0.24], i * 4)
+    })
+    g.setLinkColors(lines)
+    g.setConfigPartial({ focusedPointIndex: sel ?? undefined })
+    g.render(0, 0)
+  }, [layout])
+
+  // The canvas, built once per layout.
+  useEffect(() => {
+    const el = canvasRef.current
+    if (!el) return
+    let disposed = false, teardown: (() => void) | undefined
+    void import('@cosmos.gl/graph').then(({ Graph }) => {
+      if (disposed) return
+      if (el.clientWidth > 0) sizeRef.current = { width: el.clientWidth, height: el.clientHeight }
+      colorsRef.current = readGraphColors()
+      let g: CosmosGraph
+      try {
+        g = new Graph(el, {
+          enableSimulation: false, pointOcclusionCulling: false, enableZoom: false, enableDrag: false, rescalePositions: false,
+          fitViewOnInit: false, scalePointsOnZoom: false, renderLinks: true, linkDefaultWidth: 1, scaleLinksOnZoom: false,
+          linkVisibilityDistanceRange: [LINK_NEAR_PX, LINK_FAR_PX], linkVisibilityMinTransparency: LINK_TRACE,
+          curvedLinks: true, curvedLinkSegments: 9, curvedLinkControlPointDistance: 0.12,
+          backgroundColor: colorsRef.current.background, focusedPointRingColor: colorsRef.current.ring, hoveredPointRingColor: colorsRef.current.ring,
+          renderHoveredPointRing: true, pixelRatio: window.devicePixelRatio || 1, transitionDuration: MOTION_MS, attribution: '',
+          onPointMouseOver: (index: number) => {
+            hoveredRef.current = index
+            // A finger has no hover: the names already on screen say what is there.
+            if (touchRef.current) return
+            const n = layout.nodes[index]
+            if (!n || labelsRef.current.some(l => l.id === n.id)) { setHover(null); return }
+            const at = toScreen(viewRef.current, sizeRef.current, n), { lines, cut } = nameLines(n.name, sizeRef.current)
+            setHover(placeLabels([{ id: 'hover', at, text: lines.join(' '), lines, cut, byId: true, rank: 1, mark: dotPx() * markSize(n.degree) }], sizeRef.current, 1, widthOf, [], undefined, [CONTROLS_BOX(sizeRef.current, false)])[0] ?? null)
+          },
+          onPointMouseOut: () => { hoveredRef.current = null; setHover(null) },
+          onPointClick: (index: number) => {
+            const n = layout.nodes[index]
+            if (n) onSelectRef.current?.(n.name)
+          },
+          // A press on empty canvas closes the opened entity; not the end of a pan.
+          onBackgroundClick: () => { if (pressRef.current.moved < 4) onSelectRef.current?.(null) },
+        } as ConstructorParameters<typeof Graph>[1])
+      } catch (err) {
+        // eslint-disable-next-line no-console -- intentional init-failure diagnostic
+        console.warn('KnowledgeGraph: the canvas could not start', err)
+        setCanvasError({ error: err, layout })
+        return
+      }
+      cosmosRef.current = g
+      silenceCosmosZoom(g)
+      // The WebGL device starts after the constructor returns, so a browser without it fails here.
+      // The notice replaces the canvas: let the graph go with it, as the Memory graph lets its activity go.
+      g.ready.then(undefined, err => {
+        if (disposed) return
+        stopFlight()
+        if (settleRef.current) { clearTimeout(settleRef.current); settleRef.current = null }
+        teardown?.(); teardown = undefined
+        cosmosRef.current = null
+        setReady(null); setHover(null)
+        setCanvasError({ error: err, layout })
+      })
+      const pos = new Float32Array(layout.nodes.length * 2), sizes = new Float32Array(layout.nodes.length), shapes = new Float32Array(layout.nodes.length)
+      layout.nodes.forEach((n, i) => { pos[i * 2] = n.x; pos[i * 2 + 1] = n.y; sizes[i] = markSize(n.degree); shapes[i] = shapeOf(n.type) })
+      g.setPointPositions(pos, true)
+      g.setPointSizes(sizes)
+      g.setPointShapes(shapes)
+      const pairs = new Float32Array(layout.links.length * 2)
+      layout.links.forEach(([a, b], i) => { pairs[i * 2] = a; pairs[i * 2 + 1] = b })
+      g.setLinks(pairs)
+      viewRef.current = fitBox(layout.bounds, sizeRef.current)
+      applyView()
+      paint()
+      placeNames()
+      setReady(layout)
+      const press = (e: PointerEvent) => { pressRef.current = { x: e.clientX, y: e.clientY, moved: 0 } }
+      const drag = (e: PointerEvent) => { const p = pressRef.current; p.moved = Math.max(p.moved, Math.hypot(e.clientX - p.x, e.clientY - p.y)) }
+      el.addEventListener('pointerdown', press, { capture: true })
+      el.addEventListener('pointermove', drag)
+      const { detach } = attachGraphGestures(el, {
+        // The rest area's view centres past the bounds' right edge by its shift, so a pan may go that far too.
+        panBy: d => { stopFlight(); const v = viewRef.current, b = layout.bounds, { shift } = restArea(); viewRef.current = panBy(v, d, [b[0], b[1], b[2] - shift / v.k, b[3]]); viewChanged() },
+        zoomAt: (at, f) => { stopFlight(); const v = viewRef.current, size = sizeRef.current; viewRef.current = zoomTo(v, size, at, stretchK(v.k, f, floorK(layout.bounds, restArea().free), !reducedRef.current)); viewChanged() },
+        // An open entity's panel covers the right side: the graph rests in the part left of it.
+        release: () => { if (restingView(viewRef.current, layout.bounds, restArea().free)) flyTo(restFit(layout.bounds)) },
+      }, { overNode: () => hoveredRef.current !== null, onBox: () => {}, onSelect: () => {}, onClear: () => {} })
+      let raf = 0
+      const resize = new ResizeObserver(() => {
+        // Cancel and ask again, never wait on a pending frame: one that never fires would block every later resize.
+        if (raf) cancelAnimationFrame(raf)
+        raf = requestAnimationFrame(() => {
+          raf = 0
+          if (disposed || !el.clientWidth) return
+          const was = sizeRef.current
+          // Read at the old size: a camera resting on the whole graph keeps resting on it.
+          const fitted = atFloor(viewRef.current.k, floorK(layout.bounds, restArea().free))
+          sizeRef.current = { width: el.clientWidth, height: el.clientHeight }
+          // A new size moves the panel's edge: the opened entity is fitted beside it again. With
+          // none opened, a fitted graph is fitted again, and a zoomed-in one stays inside the new floor.
+          const to = was.width !== el.clientWidth || was.height !== el.clientHeight
+            ? selectedView() ?? (fitted || restingView(viewRef.current, layout.bounds, restArea().free) ? restFit(layout.bounds) : null)
+            : null
+          if (to) { stopFlight(); viewRef.current = to }
+          applyView(); placeNames()
+        })
+      })
+      resize.observe(el)
+      // The page's theme: the canvas, the hues and the ring follow it.
+      const theme = new MutationObserver(() => {
+        colorsRef.current = readGraphColors()
+        g.setConfigPartial({ backgroundColor: colorsRef.current.background, focusedPointRingColor: colorsRef.current.ring, hoveredPointRingColor: colorsRef.current.ring })
+        paint()
+      })
+      theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class'] })
+      teardown = () => {
+        detach(); resize.disconnect(); theme.disconnect(); if (raf) cancelAnimationFrame(raf)
+        el.removeEventListener('pointerdown', press, { capture: true }); el.removeEventListener('pointermove', drag)
+        g.destroy()
+      }
+    }).catch(err => {
+      // The renderer chunk failed to load (offline, a new deploy): say so instead of a blank box.
+      if (!disposed) setCanvasError({ error: err, layout })
+    })
+    return () => {
+      disposed = true
+      stopFlight()
+      if (settleRef.current) { clearTimeout(settleRef.current); settleRef.current = null }
+      teardown?.()
+      cosmosRef.current = null
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- one canvas per layout; the callbacks read refs
+  }, [layout])
+
+  // An opened entity, tapped or picked from a document or the search, is flown to once the canvas is up.
+  useEffect(() => {
+    if (ready !== layout) return
+    paint(); placeNames()
+    const to = selectedView()
+    if (to) { flyTo(to); return }
+    // Open but not drawn (past the top 200, or another source): the whole graph, left of the panel.
+    if (panelOpenRef.current) { flyTo(restFit(layout.bounds)); return }
+    // Closed: a view zoomed out for the panel's area goes back to the whole canvas's floor.
+    const back = restingView(viewRef.current, layout.bounds, sizeRef.current)
+    if (back) flyTo(back); else applyView()
+  }, [ready, selected, selectedEntity, panelOpen, layout, paint, placeNames, flyTo, selectedView, applyView, restFit])
+  const close = useCallback(() => onSelectEntity?.(null), [onSelectEntity])
+  useEscapeLayer(selectedEntity !== null, close)
+
+  const zoomBy = (f: number) => {
+    const v = viewRef.current, size = sizeRef.current, floor = floorK(layout.bounds, restArea().free)
+    const to = zoomTo(v, size, { x: size.width / 2, y: size.height / 2 }, stretchK(v.k, f, floor, false))
+    // Zoomed out to the floor: the whole graph, in the part the panel leaves.
+    flyTo(atFloor(to.k, floor) ? restFit(layout.bounds) : to)
+  }
+  const onKey = (e: React.KeyboardEvent) => {
+    if (e.key === '+' || e.key === '=') { e.preventDefault(); zoomBy(1 / ZOOM_STEP) }
+    else if ((e.key === '-' || e.key === '_') && !outOff) { e.preventDefault(); zoomBy(ZOOM_STEP) }
+    else if (e.key === '0') { e.preventDefault(); fit() }
   }
 
-  const physicsLabel = physicsEnabled
-    ? i18nT('pages.knowledge.knowledgeGraph.pause_physics')
-    : i18nT('pages.knowledge.knowledgeGraph.start_physics')
-
+  const node = selected !== null ? layout.nodes[selected] : null
+  // Types the extractor does not name (an older store, a hand-made entity): each listed by its own name with the cross.
+  const otherTypes = [...new Set(layout.nodes.map(n => n.type).filter(t => !Object.hasOwn(TYPE_SHAPE, t)))].sort()
+  const legend = <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+    {Object.keys(TYPE_SHAPE).map(t => <span key={t} className="flex items-center gap-1">{TYPE_MARKS[t]}{t}</span>)}
+    {otherTypes.map(t => <span key={`other:${t}`} className="flex items-center gap-1">{OTHER_MARK}{t}</span>)}
+  </span>
   return (
     <div className="border border-border rounded-lg overflow-hidden flex flex-col">
       {loadError}
-      <div className="px-4 py-2 border-b border-border flex items-center gap-3 text-[12px] text-muted shrink-0">
-        <span>
-          {i18nT('pages.knowledge.knowledgeGraph.graph_counts', {
-            nodes: i18nT('pages.knowledge.knowledgeGraph.nodes_count', { count: graphData.nodes.length }),
-            edges: i18nT('pages.knowledge.knowledgeGraph.edges_count', { count: graphData.edges.length }),
-          })}
-        </span>
-        <button
-          onClick={recenter}
-          aria-label={i18nT('pages.knowledge.knowledgeGraph.recenter')}
-          className="px-2 py-0.5 text-[11px] border border-border rounded hover:bg-bg-elevated bg-transparent cursor-pointer text-muted flex items-center gap-1"
-        >
-          <RotateCcw size={10} /> {i18nT('pages.knowledge.knowledgeGraph.recenter')}
-        </button>
-        <button
-          onClick={togglePhysics}
-          aria-label={physicsLabel}
-          aria-pressed={physicsEnabled}
-          className={`px-2 py-0.5 text-[11px] border rounded cursor-pointer flex items-center gap-1 ${
-            physicsEnabled
-              ? 'border-accent text-accent bg-accent/10'
-              : 'border-border text-muted hover:bg-bg-elevated bg-transparent'
-          }`}
-          title={physicsLabel}
-        >
-          <Atom size={10} className={physicsSettling ? 'animate-spin' : ''} />
-          {physicsLabel}
-        </button>
-        {sources && sources.length > 1 && (
-          <span className="flex items-center gap-1">
-            <Filter size={10} />
-            <SimpleSelect
-              options={sources.map((s) => s.id)}
-              optionLabels={sources.map((s) => s.name)}
-              value={selectedSourceId}
-              onChange={setSelectedSourceId}
-              clearLabel={i18nT('pages.knowledge.knowledgeGraph.all_sources')}
-              aria-label={i18nT('pages.knowledge.knowledgeGraph.filter_by_source')}
-              className="h-6 text-[11px] px-1.5"
-            />
-          </span>
-        )}
-        <span className="ml-auto flex gap-2">
-          {Object.entries(TYPE_COLORS).map(([t, c]) => (
-            <span key={t} className="flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full inline-block" style={{ background: c }} />
-              {t}
-            </span>
-          ))}
-        </span>
+      <div className="px-4 py-2 border-b border-border flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px] text-muted shrink-0">
+        <span>{counts}</span>
+        {filter}
+        <span className={phone ? 'basis-full' : 'ml-auto'}>{legend}</span>
       </div>
-      <div
-        ref={containerRef}
-        role="application"
-        aria-label={i18nT('pages.knowledge.knowledgeGraph.graph_region_label')}
-        className="w-full relative"
-        style={{
-          height: '500px',
-          backgroundColor: 'var(--bg)',
-          // The mature graph-viz tools (Obsidian, Neo4j Bloom, Cosmograph) keep
-          // the backdrop QUIET — flat dark so the graph is the figure — and get
-          // "depth" from the NODES (additive glow over a void reads as deep
-          // space), not from background texture. So the backdrop is just a
-          // whisper-soft radial vignette that darkens the edges toward a "well"
-          // you look into. Pure CSS, zero per-frame cost. Node glow (below, in
-          // the sigma node program) is where the depth actually comes from.
-          backgroundImage:
-            'radial-gradient(ellipse 90% 90% at 50% 46%, transparent 55%, color-mix(in srgb, var(--bg) 55%, #000) 100%)',
-        }}
-      />
+      {/* A phone's small card for the opened entity sits here, between the filter and the canvas, so it covers neither. */}
+      {phone && <div ref={setPeekHost} className="shrink-0" />}
+      <div className="relative w-full" style={{ height: phone ? 'max(320px, 62vh)' : CANVAS_PX }}>
+        {canvasError
+          ? <div className="p-4"><ErrorNotice askAgent testId="knowledge-graph-canvas-error" title={i18nT('pages.knowledge.knowledgeGraph.canvas_unavailable')}
+            message={errMessage(canvasError.error) || i18nT('pages.knowledge.knowledgeGraph.load_failed_unknown')} messagePlacement="below" className="w-full" /></div>
+          // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/no-noninteractive-tabindex -- role="application" is the graph's keyboard surface for the keys the fit and zoom buttons name (aria-keyshortcuts), as on the Memory graph
+          : <div ref={canvasRef} role="application" aria-label={i18nT('pages.knowledge.knowledgeGraph.graph_region_label')} className="absolute inset-0 focus-ring" data-testid="knowledge-graph-canvas" tabIndex={0} onKeyDown={onKey} />}
+        {/* No names over the notice: they belong to a canvas that is not there (MemoryGraphTab does the same). */}
+        {!canvasError && <div className="pointer-events-none absolute inset-0 overflow-hidden">
+          <GraphLabels sink={labelSink} initial={labelsRef} track={noTrack} kept={keptIds} />
+          {hover && <GraphLabel label={hover} reduced={reduced} testId="knowledge-graph-hover" />}
+        </div>}
+        {!canvasError && <GraphViewControls touch={touch} outOff={outOff} onFit={fit} onZoom={zoomBy} />}
+        {/* An entity the graph does not draw (past the top 200, or outside the source filter) still lists its documents. */}
+        {selectedEntity !== null && onOpenItem && <KnowledgeEntityDetail key={node?.id ?? `name:${selectedEntity}`} name={node?.name ?? selectedEntity} type={node?.type} phone={phone} touch={touch} peekHost={peekHost} sheet={sheet} onClose={close} onOpenItem={onOpenItem} />}
+      </div>
     </div>
   )
 }
+
+const noTrack = () => {}
