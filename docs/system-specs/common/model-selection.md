@@ -856,6 +856,24 @@ its own once the cache refreshes with a list that carries it.
   keeps it. The judge picker lists only a live answer's names, never the list the browser
   saved (shown before the first answer and after a failed one), whose rows may predate the
   mark.
+- **The Default Model's `Auto (decision model)` entry** is the chat picker's
+  `JEV_ROUTE_MODEL` row, offered under the same `website/src/lib/jevRoute.ts`
+  gate. The `agent.model` PATCH resolves it as `switch_slot_model` does for a
+  chat: it saves `auto` and records the choice as `agent.model_jev_route`, so
+  `agent.model` stays a model id for every reader. Any other `agent.model` save
+  through the PATCH (which is also how settings change cards write) drops the
+  flag, and so does `kirocrew config set agent.model` on `config.json`. A plain
+  New chat (`start_mode_default`, the gate `chat_default_mode.seed_new_chat`
+  uses) that the owner opens and that names no model starts on `auto` with
+  `slot.jev_route` set, exactly the state the picker leaves, when `agent.model`
+  still defers and no `config.local.json` pins it, it keeps memory (an Incognito
+  or Temporary chat stays on plain inherit), it is not a Bot's own chat, no
+  agent it runs (the Crew Mode conductor included) pins a model, and
+  `gate.is_enabled("model.route")` holds for its session
+  (`chat_api/slot_create._default_routes_new_chat`). Anything else starts it on
+  plain inherit, so with consent off, no decision model, a governance denial or
+  a session outside the sample nothing changes. The Background and Subagent role
+  rows do not offer it: `model.route` never routes their turns.
 - Backends with `resolves_model_from_advertised_list` use their own advertised
   model namespace: their live session's model ids, then their persisted
   namespace cache (`_advertised_cc_models`), so "no session is up" is never read
@@ -1106,7 +1124,15 @@ its own once the cache refreshes with a list that carries it.
   `session_create` made (its line names a `created_by`), a Bot's own chat, and
   app, cron, channel and remote sessions are never counted. Neither is a chat on a
   Bot whose config pins a model: that pin outranks the default, so a cleared chat
-  would land on the Bot's model, not the default. A slot kind a person does not start must set a
+  would land on the Bot's model, not the default. While the Default Model is
+  `Auto (decision model)` and no `config.local.json` pins `agent.model`, a chat on
+  `auto` (open or closed) already follows it and is not counted: `auto` routes
+  while the decision model is on, and clearing it to `""` would turn that off.
+  Every other counted chat is set to `auto` (with `jev_route` when it is open),
+  where a new chat would start, unless its agent pins a model of its own, which
+  clears it to `""` as before. The count answers `routed_default` so the confirm
+  says the chats land on the decision model, and the digest covers it, so a
+  confirm counted under the other default is refused `409 chats_changed`. A slot kind a person does not start must set a
   non-person origin or a `created_by`: the origin check is the guard that keeps it
   out. Config pins are read, never written. An open chat's clear is saved at once
   and confirmed as a guarded write, so a close waits for it or refuses it. A

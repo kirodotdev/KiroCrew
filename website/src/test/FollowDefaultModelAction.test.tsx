@@ -100,6 +100,13 @@ describe('FollowDefaultModelAction', () => {
     expect(target).not.toHaveTextContent(copy.default_auto)
   })
 
+  it('says the chats land on the decision model when that is the default', async () => {
+    const dialog = await dialogFor(3, { default_model: '', routed_default: true })
+    const target = within(dialog).getByTestId('follow-default-target')
+    expect(target).toHaveTextContent(copy.follow_default_confirm_target_routed)
+    expect(target).not.toHaveTextContent(copy.follow_default_confirm_target_auto)
+  })
+
   it('lists each model the chats leave with how many keep it', async () => {
     const dialog = await dialogFor(3, { models: [{ model: OLD, count: 2 }, { model: PICK, count: 1 }] })
     const list = within(dialog).getByRole('list', { name: copy.follow_default_models_heading })

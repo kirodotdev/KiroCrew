@@ -1,12 +1,12 @@
 ---
 title: Let the Default Model on Settings, Chat, Model be Auto (decision model)
-status: draft
+status: implemented
 author: kirocrew agent session, directed by jeeshofone
 created: 2026-11-16
-last-audited: 2026-11-16
-audited-at: c2f1b329a3
-doc-pr:
-implementation-prs: []
+last-audited: 2026-12-20
+audited-at: 57ff61f763
+doc-pr: 41143
+implementation-prs: [56069]
 tracking-issues: [31302]
 supersedes: []
 superseded-by: []
@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Let the Default Model on Settings, Chat, Model be Auto (decision model)
 
-Status: draft. Part of [#31302](https://github.com/kirodotdev/KiroCrew/issues/31302), which is parked as design work (`tier:T3`); acceptance is requested from a maintainer of the decision seam and the chat settings. Nothing is built on main. A working prototype exists on branch `feat/settings-default-decision-model` of the `jeeshofone` fork at `3920ec45a3`, with tests and screenshots, so a reviewer can try the shape before deciding; it is not a pull request. Code references were read on main at `c2f1b329a3`.
+Status: implemented. Part of [#31302](https://github.com/kirodotdev/KiroCrew/issues/31302). Accepted 2026-12-11 by maintainer iamwhatever, who approved and merged [#41143](https://github.com/kirodotdev/KiroCrew/pull/41143) ([review](https://github.com/kirodotdev/KiroCrew/pull/41143#pullrequestreview-6295758264)) on the condition that everything keeps working with the decision model off. Shipped in [#56069](https://github.com/kirodotdev/KiroCrew/pull/56069), which ports the prototype from branch `feat/settings-default-decision-model` of the `jeeshofone` fork (`3920ec45a3`) onto main and answers the open questions in section 6. The design below was read on main at `c2f1b329a3`.
 
 ## Summary
 
@@ -129,3 +129,10 @@ The flag is written only through the owner-only PATCH, and routing still spends 
 2. **Crew Mode.** Should a pinned default agent block routing when Crew Mode will switch the chat to an unpinned conductor? The prototype refuses in that case, because the server cannot know whether the client's switch will land.
 3. **App page chats.** Should a chat opened from an app page also start routed? The prototype skips them, because their first line is written before the arm and the app's own model pin is their tier.
 4. **Other writers.** Should `kirocrew config set agent.model` and the settings change cards also clear the flag? The prototype clears it only from the Settings save; the flag takes effect only while `agent.model` defers.
+
+Answered in [#56069](https://github.com/kirodotdev/KiroCrew/pull/56069):
+
+1. The entry is a row in the Default Model select, as #31302 asks.
+2. Crew Mode keeps the prototype's refusal: when Start new chats in conductor mode is on, a model pinned by either the default agent or the conductor leaves the new chat on plain inherit.
+3. App page chats are not armed. Only a plain New chat is: the create's own `start_mode_default` (the gate `chat_default_mode.seed_new_chat` already uses), owner only, and not an app's, a cron's, a worker's, an ephemeral or a named create.
+4. The flag is cleared by every other `agent.model` save through the Settings PATCH (settings change cards write through it too) and by `kirocrew config set agent.model` on `config.json`. While `config.local.json` pins `agent.model`, no chat is armed.

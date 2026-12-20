@@ -103,6 +103,44 @@ def _default_template_stamp(cfg: KiroCrewConfig) -> str:
     return dispatch_kiro_agent(default_template(cfg))
 
 
+def _default_routes_new_chat(cfg: KiroCrewConfig, slot: Any, agent_kind: str) -> bool:
+    """Whether a new owner chat starts on ``Auto (decision model)``. Blocking.
+
+    True only where the chat picker's entry could arm the same chat: the Default
+    Model is saved as that entry and still defers to ``auto`` (and no
+    ``config.local.json`` pins it, since a Settings save cannot reach one), the chat names no
+    model of its own, it keeps memory (an Incognito or Temporary chat stays on plain
+    inherit), it is not a Bot's own chat (which has no picker to undo it),
+    no agent it runs pins a model (a pin outranks the default, and a routed turn
+    would move off it), and the gate would ask ``model.route`` for this session
+    now. The Crew Mode conductor counts as an agent it runs, since the client
+    switches a new chat onto it right after the create. Reads the keystone and
+    agent files, so it runs off the loop.
+    """
+    from kiro_crew import crew_mode
+    from kiro_crew.config.loader import overlay_pins, resolve_agent_tier_model
+    from kiro_crew.config.sections_agent_fields import normalize_agent_model
+    from kiro_crew.decisions import gate
+    from kiro_crew.decisions.points import model_route
+
+    if cfg.agent.model_jev_route is not True or normalize_agent_model(cfg.agent.model):
+        return False
+    if overlay_pins("agent", "model"):
+        return False
+    if slot.model or slot.mode == "member" or slot.memory_mode != "persistent":
+        return False
+    agents = [(slot.agent, agent_kind)]
+    if getattr(cfg.dashboard, "new_chat_crew_mode", False) is True:
+        agents.append((crew_mode.crew_mode_agent(cfg), "template"))
+    if any(resolve_agent_tier_model(cfg, name, selection_kind=kind) for name, kind in agents):
+        return False
+    try:
+        return gate.is_enabled(model_route.POINT, session_key=effective_session_key(slot))
+    except Exception:
+        logger.debug("model.route: gate read failed; new chat starts unrouted", exc_info=True)
+        return False
+
+
 def _created_slot_row(state: Any, request: web.Request, slot: Any) -> dict[str, Any]:
     """*slot*'s row for the create route's answer, rank-free for a scoped caller.
 
@@ -726,6 +764,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
     crew_repeat = False
     # Why the start mode did not apply (`chat_default_mode`), or "".
     default_mode_refused = ""
+    arm_default_route = False
     async with contextlib.AsyncExitStack() as creation_stack:
         request_deferred_flush = creation_stack.enter_context(state.suspend_slots_push())
         if request_app and _requested_key:
@@ -1216,6 +1255,11 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                     default_mode_refused = await seed_new_chat(
                         state, request, slot, cfg, chosen.execution_context, body.get("start_mode")
                     )
+                    arm_default_route = (
+                        body.get("start_mode_default") is True
+                        and cfg.agent.model_jev_route is True
+                        and not model
+                    )
         if is_new_slot and not getattr(slot, "crew_mode_agent", ""):
             # A chat born on the Crew Mode conductor (the conductor as the default
             # template, or a create naming it) is stamped the way the agent switch
@@ -1234,6 +1278,14 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                 count_new_chat = True
                 born_crew = bool(slot.crew_mode_agent)
                 crew_repeat = born_crew and bool(crew_mode.known_roots() - {slot.key})
+        if (
+            arm_default_route
+            and cfg is not None
+            and await asyncio.to_thread(_default_routes_new_chat, cfg, slot, slot.agent_kind)
+        ):
+            slot.model = "auto"
+            slot.jev_route = True
+            slot._dirty = True
         _sync_dashboard_slots(state)
         # Persist INSIDE the suspension, ahead of the coalesced broadcast, the
         # same ordering `session_control_parts/session_create.py`'s create span uses ("the whole

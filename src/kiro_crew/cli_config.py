@@ -692,6 +692,8 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     # values to keep out, so every other key is left as it is.
                     base_before[:] = [_dict_get(existing, key)]
                     _dict_set_create(existing, key, parsed)
+                    if key == "agent.model":
+                        existing["agent"].pop("model_jev_route", None)
                     ack_explicit_write_tree(key, parsed)
                     return existing
 
