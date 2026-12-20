@@ -844,26 +844,26 @@ def snapshot_main(
     name = f"kirocrew-snapshot-{ts}"
     root_name = name if complete else f"kirocrew-partial-{ts}"
 
-    # Pre-flight size estimate, over what this run will actually stage.
-    if mc.is_dir():
-        total_bytes, unreadable = _estimate_selected_bytes(mc, selected)
-        total_mb = total_bytes / (1024 * 1024)
-        if total_mb > 500:
-            print(f"⚠️  {mc} is {total_mb:.0f} MB — snapshot may be large and slow")
-        if unreadable:
-            # stderr, and a count: stdout carries the bundle path, and the staging pass
-            # names each entry in MANIFEST.json.
-            print(
-                f"⚠️  skipped {unreadable} unreadable entr"
-                f"{'y' if unreadable == 1 else 'ies'} while estimating the size",
-                file=sys.stderr,
-            )
-
     # NO pre-staging WAL checkpoint: it needs a write open, and SQLite re-resolves the name,
     # so a swap after any check would truncate another database's log. The backup API
     # already copies WAL-resident rows, so every database stays `mode=ro`.
 
     try:
+        # Pre-flight size estimate, over what this run will actually stage. It refuses a
+        # selection past the entry bound before staging copies any of it.
+        if mc.is_dir():
+            total_bytes, unreadable = _estimate_selected_bytes(mc, selected)
+            total_mb = total_bytes / (1024 * 1024)
+            if total_mb > 500:
+                print(f"⚠️  {mc} is {total_mb:.0f} MB — snapshot may be large and slow")
+            if unreadable:
+                # stderr, and a count: stdout carries the bundle path, and the staging pass
+                # names each entry in MANIFEST.json.
+                print(
+                    f"⚠️  skipped {unreadable} unreadable entr"
+                    f"{'y' if unreadable == 1 else 'ies'} while estimating the size",
+                    file=sys.stderr,
+                )
         outfile = _build_snapshot(
             mc,
             out,
@@ -877,8 +877,8 @@ def snapshot_main(
             scratch_dir=scratch_dir,
         )
     except _ArchiveTooLarge as e:
-        # Refused while staging, before any tarball existed: nothing is published under
-        # the name retention and restore look for, and nothing is pruned.
+        # Refused by the estimate or while staging, before any tarball existed: nothing is
+        # published under the name retention and restore look for, and nothing is pruned.
         _audit("snapshot_rejected", f"reason=archive_too_large detail={e}")
         print(f"❌ {e}.")
         if e.kind == "entries":

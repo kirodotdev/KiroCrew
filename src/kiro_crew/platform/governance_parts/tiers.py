@@ -44,6 +44,7 @@ from kiro_crew.platform.governance_parts.carriers import (
 )
 from kiro_crew.platform.governance_parts.parsing import (
     _SANDBOX_FLAGS_SCOPE,
+    DENY_RULE_MIN_STOPS,
     _read_json_file,
     baseline_controls,
     parse_policy,
@@ -219,7 +220,8 @@ def _intersect_ceilings(
       any remote), ``updates.min_version`` (a floor; empty is none),
       ``updates.channel`` (the authority's, else the subordinate's),
       ``updates.unattended_apply`` (``false`` from either tier stands) and
-      ``yolo_max_seconds`` (the lower cap).  A subordinate
+      ``yolo_max_seconds`` (the lower cap) and ``deny_rule_min_stop`` (each rule's
+      higher stop, :func:`_higher_min_stops`).  A subordinate
       supplying one where the authority left it empty NARROWS the ceiling, so it is
       kept; where both set one, the authority's source stands and the higher floor
       wins.  Keeping "the authority's" here would discard a pure tightening and let
@@ -282,6 +284,9 @@ def _intersect_ceilings(
         controls=merged,
         updates=_intersect_update_pins(authority.updates, subordinate.updates),
         yolo_max_seconds=_lower_cap(authority.yolo_max_seconds, subordinate.yolo_max_seconds),
+        deny_rule_min_stop=_higher_min_stops(
+            authority.deny_rule_min_stop, subordinate.deny_rule_min_stop
+        ),
         # A retired row either tier names keeps the folded host governed.
         retired_rows=tuple(dict.fromkeys((*authority.retired_rows, *subordinate.retired_rows))),
     )
@@ -302,6 +307,19 @@ def _lower_cap(authority: int, subordinate: int) -> int:
     """Two ``yolo_max_seconds`` caps fold to the lower; 0 (no cap) yields to either."""
     caps = [cap for cap in (authority, subordinate) if cap > 0]
     return min(caps) if caps else 0
+
+
+def _higher_min_stops(
+    authority: Mapping[str, str], subordinate: Mapping[str, str]
+) -> Dict[str, str]:
+    """Two ``deny_rule_min_stop`` maps fold key by key to the higher stop; a key one names stands."""
+    merged = dict(authority)
+    for key, stop in subordinate.items():
+        if key not in merged or DENY_RULE_MIN_STOPS.index(stop) > DENY_RULE_MIN_STOPS.index(
+            merged[key]
+        ):
+            merged[key] = stop
+    return merged
 
 
 def _intersect_update_pins(authority: UpdatePins, subordinate: UpdatePins) -> UpdatePins:

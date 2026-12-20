@@ -18,6 +18,7 @@ from kiro_crew.dashboard.slot_buffers import (
 )
 from kiro_crew.dashboard.state import _is_turn_inject
 from kiro_crew.dashboard.system_notices import is_system_notice
+from kiro_crew.history_schema import DELAYED_DELIVERY_META_KEY
 from kiro_crew.session import process_shutdown_requested
 
 if TYPE_CHECKING:
@@ -55,6 +56,8 @@ _LOCAL_TURN_PROMPT_META_KEYS = (
     "dirs",
     "injectKind",
     "sendId",
+    DELAYED_DELIVERY_META_KEY,
+    "exclude_from_recap",
     "textInjected",
     "cardOrigin",
     "slackText",
@@ -129,9 +132,10 @@ def _local_turn_opening_row(
     The copy carries what ``_ChatSlot.append`` needs to re-create the row as
     the loader would: role, content, the ordering ``ts``, the identity ``mid``
     and ``sendId``, the attachment lists and the marks that say whose text it
-    is. It does NOT carry the generation, the person-typed mark or any
-    directive flag -- the restored row is a transcript row again, not an
-    admission. A copy outside
+    is. ``delayed_delivery`` and ``exclude_from_recap`` are display marks, not
+    directives. They preserve the recap's verdict without saving a sender or
+    restoring authority. The copy carries no generation, person-typed mark or directive
+    flag; the restored row is a transcript row, not an admission. A copy outside
     ``local_turn_prompt_within_bounds`` (serialized size, attachment count,
     per-field length) is not carried at all.
     """
@@ -147,8 +151,19 @@ def _local_turn_opening_row(
             kept_meta = {
                 key: meta[key]
                 for key in _LOCAL_TURN_PROMPT_META_KEYS
-                if isinstance(meta, dict) and key in meta
+                if isinstance(meta, dict)
+                and key in meta
+                and key not in (DELAYED_DELIVERY_META_KEY, "exclude_from_recap")
             }
+            if role == "user" and isinstance(meta, dict):
+                # Lazy import: this writer is composed by the runner at module load.
+                from kiro_crew.dashboard.handlers.crew_worker_recap import task_envelope
+
+                _, exclude, delayed = task_envelope(str(row.get("content") or ""), meta)
+                if exclude:
+                    kept_meta["exclude_from_recap"] = True
+                if delayed:
+                    kept_meta[DELAYED_DELIVERY_META_KEY] = True
             # No ``cls``: the transcript never persists one for a ``user`` or
             # ``inject`` row, and a cron inject's in-memory ``cls`` is JSON that
             # the emit path would parse into ``meta`` over the row's real

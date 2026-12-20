@@ -107,7 +107,7 @@ Tool permission prompt (same keys as kiro-cli chat):
         dest="continue_chat",
         action="store_true",
         help="Reopen the newest terminal chat started in this directory with the same --agent, "
-        "on KAS or Kiro CLI. Exits 1, starting no new chat, when it cannot be restored "
+        "on KAS. Exits 1, starting no new chat, when it cannot be restored "
         "(unless --or-new)",
     )
     earlier.add_argument(
@@ -166,6 +166,17 @@ Tool permission prompt (same keys as kiro-cli chat):
         help="With --until-done, quiet seconds that count as done (default 900)",
     )
     headless.add_argument("--cwd", metavar="DIR", help="Project directory for the chat (absolute)")
+    headless.add_argument(
+        "--folder",
+        metavar="ID_OR_PATH",
+        help="Sidebar folder to file the new chat in: a folder id or a '/'-separated path "
+        "of folders that exist. An unknown folder ends the run before the chat opens",
+    )
+    headless.add_argument(
+        "--title",
+        metavar="TEXT",
+        help="Title of the new chat (default: headless <UTC time>)",
+    )
     headless.add_argument(
         "--timeout",
         type=float,

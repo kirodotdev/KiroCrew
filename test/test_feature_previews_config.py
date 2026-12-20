@@ -55,11 +55,13 @@ def _frontend_flag_names() -> set[str]:
     """The config names of the flags in ``previewFlags.ts``'s ``PREVIEW_FLAGS`` array."""
     text = PREVIEW_FLAGS_TS.read_text(encoding="utf-8")
     consts = dict(
-        re.findall(r"export const (PREVIEW_[A-Z_]+) = `\$\{PREVIEW_FLAG_PREFIX\}([a-z-]+)`", text)
+        re.findall(
+            r"export const (PREVIEW_[A-Z_0-9]+) = `\$\{PREVIEW_FLAG_PREFIX\}([a-z0-9-]+)`", text
+        )
     )
     body = re.search(r"export const PREVIEW_FLAGS: readonly string\[\] = \[(.*?)\]", text, re.S)
     assert body, "PREVIEW_FLAGS array not found in previewFlags.ts"
-    members = re.findall(r"PREVIEW_[A-Z_]+", body.group(1))
+    members = re.findall(r"PREVIEW_[A-Z_0-9]+", body.group(1))
     return {consts[m].replace("-", "_") for m in members}
 
 
@@ -67,6 +69,29 @@ def test_the_gateway_list_equals_the_dashboard_flags():
     names = _frontend_flag_names()
     assert names, "no preview flag constants found in previewFlags.ts"
     assert names == set(FEATURE_PREVIEW_FLAGS)
+
+
+def _frontend_requires() -> dict[str, tuple[str, ...]]:
+    """``previewFlags.ts``'s ``PREVIEW_REQUIRES``, by config name."""
+    text = PREVIEW_FLAGS_TS.read_text(encoding="utf-8")
+    consts = dict(
+        re.findall(
+            r"export const (PREVIEW_[A-Z_0-9]+) = `\$\{PREVIEW_FLAG_PREFIX\}([a-z0-9-]+)`", text
+        )
+    )
+    body = re.search(r"export const PREVIEW_REQUIRES[^=]*= \{(.*?)\n\}", text, re.S)
+    assert body, "PREVIEW_REQUIRES not found in previewFlags.ts"
+    out = {}
+    for dep, reqs in re.findall(r"\[(PREVIEW_[A-Z_0-9]+)\]: \[([^\]]*)\]", body.group(1)):
+        names = re.findall(r"PREVIEW_[A-Z_0-9]+", reqs)
+        out[consts[dep].replace("-", "_")] = tuple(consts[n].replace("-", "_") for n in names)
+    return out
+
+
+def test_the_gateway_requires_table_equals_the_dashboard_one():
+    from kiro_crew.config.sections_dashboard import FEATURE_PREVIEW_REQUIRES
+
+    assert _frontend_requires() == FEATURE_PREVIEW_REQUIRES
 
 
 def test_nothing_is_on_by_default():

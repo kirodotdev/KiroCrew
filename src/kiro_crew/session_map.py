@@ -135,6 +135,12 @@ MIRROR_OPT_OUT_FLAG = "mirror_opt_out"
 #: it is consumed, by the first cold start that honours it.
 SUPPRESS_REPLAY_FLAG = "suppress_replay"
 
+#: Set on a conversation whose session started from a reset that replayed nothing:
+#: its transcript still holds the rows the reset dropped, so background compaction
+#: must not summarize them back in. Persisted so a gateway restart and a native
+#: resume keep it; cleared by the next cold start that replays the transcript.
+BG_COMPACTION_AFTER_RESET_FLAG = "bg_compaction_after_reset"
+
 #: The on-disk copy of a session's post-compaction re-injection flag: a restart
 #: drops the in-memory flag, and the resume that follows still owes the context
 #: the compaction took. Cleared once the turn that consumed it lands, and when a
@@ -528,7 +534,16 @@ class SessionMap:
        inbound Slack reply — behind its most expensive write. What that costs is
        a rule for the WRITERS: a structure a lock-free reader looks at is
        replaced by rebinding a finished copy, never cleared and refilled in
-       place (see :meth:`_rebuild_thread_index`).
+       place (see :meth:`_rebuild_thread_index`). The binding reads
+       ``get_mirror_link`` and ``get_slack_link`` are lock-free too, because the
+       containment probe runs them on the event loop for every queued delivery:
+       each reads one copy of a row, and the writers change those rows in an
+       order that never shows half of one binding and half of another (see
+       ``session_map_links._mirror_row`` and ``get_slack_link``). A lock-free
+       read, on any thread, can land in the middle of a ``batched_save`` and see
+       a state the batch passes through (one key changed and another not yet, or
+       a row cleared before it is set again); a caller that needs a batch's keys
+       as one state holds :data:`_MAP_LOCK` itself.
 
        Because a caller can now WAIT, what may be held under the lock is
        bounded: **no guarded method reads or parses the map file.** The longest

@@ -122,11 +122,14 @@ cannot stand in for missing evidence.
 Use `monitor_update` without an id for cadence, positive budgets or
 `wake_instructions`: these preserve the comparison baseline. Changing `target`
 or `objective` starts a new baseline. Terminal records are read-only; restarting
-requires an explicit new watch. Stop with `monitor_stop(reason=...)`, retaining
-`user_stop`; `autonudge_stop` is a compatibility alias, not the preferred path.
-A retained user stop cannot be replaced by rearming: ask its owner to use
-**Clear stopped monitor** (legacy **Clear stopped goal**) or the dashboard's
-explicit restart action. Never erase that evidence or retry the refusal.
+requires an explicit new watch. Stop with `monitor_stop(reason=...)`, which
+keeps the record as `agent_stop`; `autonudge_stop` is a compatibility alias, not
+the preferred path. After your own stop, this session may arm again with
+`monitor_watch` or `monitor_start`, for any target. A retained user stop cannot
+be replaced by rearming when a person made it from the dashboard (`user_stop`):
+ask its owner to use **Clear stopped monitor** (legacy **Clear stopped goal**)
+or the dashboard's explicit restart action. Never erase that evidence or retry
+the refusal.
 
 ## Example: legacy comment-aware recipe
 

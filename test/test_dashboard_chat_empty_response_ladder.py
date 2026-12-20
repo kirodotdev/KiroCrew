@@ -684,39 +684,6 @@ class TestEmptyResponseRetryLadder:
         assert not any("returned nothing this turn" in m.get("content", "") for m in notice_msgs)
 
     @pytest.mark.asyncio
-    async def test_clear_turn_no_empty_response_error(self, tmp_path: Path) -> None:
-        """Clear turns set assistant_text='' but should NOT trigger the empty-response notice."""
-        from chat_test_helpers import pin_kiro_cli_harness
-
-        pin_kiro_cli_harness()
-        from kiro_crew.providers.base import EVENT_CLEAR_STATUS, EVENT_COMPLETE, LLMEvent
-
-        state, slot, client, _run_chat = self._make_state_and_slot(tmp_path)
-        state.sessions.provider_switch_replay_pending = MagicMock(return_value=True)
-        state.sessions.consume_provider_switch_replay = MagicMock(return_value=True)
-        state.sessions.mark_provider_switch_replay = MagicMock(return_value=True)
-        state.sessions.commit_provider_switch_replay_sid = MagicMock(return_value=True)
-
-        async def _stream(msg):
-            yield LLMEvent(kind=EVENT_CLEAR_STATUS)
-            yield LLMEvent(kind=EVENT_COMPLETE)
-
-        client.stream = _stream
-        client.stream_command = _stream
-
-        await _run_chat(state, slot, "/clear")
-
-        notice_msgs = [m for m in slot.messages if m.get("role") == "notice"]
-        assert not any("returned nothing this turn" in m.get("content", "") for m in notice_msgs)
-        state.sessions.consume_provider_switch_replay.assert_called_once_with(
-            f"dashboard:{slot.key}"
-        )
-        state.sessions.commit_provider_switch_replay_sid.assert_called_once_with(
-            f"dashboard:{slot.key}"
-        )
-        state.sessions.mark_provider_switch_replay.assert_not_called()
-
-    @pytest.mark.asyncio
     async def test_agent_switch_turn_no_empty_response_error(
         self, tmp_path: Path, monkeypatch
     ) -> None:

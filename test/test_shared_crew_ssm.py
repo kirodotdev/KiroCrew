@@ -198,7 +198,7 @@ def test_the_start_session_command_is_an_argument_list_naming_the_fixed_port_doc
         "us-east-1",
     ]
     assert " --region" not in ssm.start_session_command(ssm.Target(INSTANCE), 5477)
-    assert ssm.invite_url(5477, "abc.def") == "http://localhost:5477/?ssm_invite=abc.def"
+    assert ssm.invite_url(5477, "abc.def") == "http://127.0.0.1:5477/?ssm_invite=abc.def"
 
 
 GUIDE = Path(__file__).resolve().parent.parent / "docs" / "guides" / "remote-and-mobile.md"
@@ -878,7 +878,7 @@ async def test_the_owner_makes_and_revokes_invites(servers: Servers) -> None:
             status = await resp.json()
         assert status["state"] == "active" and status["invites"] == []
         assert status["command"].startswith("aws ssm start-session --target " + INSTANCE)
-        assert status["local_url"] == f"http://localhost:{servers.ssm}/"
+        assert status["local_url"] == f"http://127.0.0.1:{servers.ssm}/"
         access_set.acknowledge_first_share("owner")
         async with client.post(
             f"{base}/api/shared-crew/ssm/invites", params={"token": token}, json={"alias": "Dana"}

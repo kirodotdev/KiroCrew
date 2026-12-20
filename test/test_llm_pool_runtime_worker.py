@@ -222,12 +222,18 @@ class TestTheRoute:
     def test_a_kas_pick_runs_on_kas_while_chats_run_another_harness(self):
         assert _get_acp_backend(_config(), sessions=FakeSessions(), pick_key=KEY) == KAS
 
-    def test_without_the_gateway_it_falls_back_as_before(self):
-        assert _get_acp_backend(_config(), pick_key=KEY) == KIRO
+    def test_without_the_gateway_a_kas_pick_is_refused(self):
+        # No session manager to run KAS on, and no Kiro CLI harness to fall back to.
+        with pytest.raises(KnowledgeHarnessUnavailable):
+            _get_acp_backend(_config(), pick_key=KEY)
 
-    @pytest.mark.parametrize("pick", [None, "kiro", CLAUDE], ids=["no-pick", "kiro", "claude"])
-    def test_only_an_explicit_kas_pick_starts_it(self, pick):
+    @pytest.mark.parametrize("pick", [None, CLAUDE], ids=["no-pick", "claude"])
+    def test_only_a_kas_pick_starts_it(self, pick):
         assert _get_acp_backend(_config(pick), sessions=FakeSessions(), pick_key=KEY) != KAS
+
+    def test_a_stored_kiro_pick_runs_on_kas_as_a_kas_pick_does(self):
+        # The removed Kiro CLI harness's id reads as KAS (``backend_from_stored``).
+        assert _get_acp_backend(_config("kiro"), sessions=FakeSessions(), pick_key=KEY) == KAS
 
     def test_a_pool_without_the_key_never_starts_it(self):
         assert _get_acp_backend(_config(), sessions=FakeSessions()) == CLAUDE
@@ -412,32 +418,6 @@ class TestTheBatchStops:
         # KAS's own words, not the Kiro CLI advice; nothing was spawned or stored.
         assert str(caught.value) == str(refusal)
         assert runtimes.built == []
-
-    @pytest.mark.asyncio
-    async def test_the_spawn_waits_for_the_kas_floor_verdict(self, monkeypatch, toolless, runtimes):
-        verdict = asyncio.Event()
-        waited = []
-
-        async def _wait(*, member=False):
-            waited.append(member)
-            await verdict.wait()
-
-        monkeypatch.setattr("kiro_crew.agent_sdk.kas_floor_wait.await_kas_floor_verdict", _wait)
-        pool = _pool(FakeSessions())
-        try:
-            send = asyncio.ensure_future(pool.send("chunk"))
-            await async_wait_until(
-                lambda: waited,
-                timeout=default_timeout(),
-                describe=lambda: f"spawn waiting on the floor verdict: {waited=}",
-            )
-            assert runtimes.built == []
-            verdict.set()
-            assert await asyncio.wait_for(send, timeout=default_timeout()) == REPLY
-        finally:
-            verdict.set()
-            await pool.shutdown()
-        assert len(runtimes.built) == 1
 
 
 class TestTheProcessIsRetired:

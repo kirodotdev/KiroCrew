@@ -362,3 +362,38 @@ def test_a_lifted_rule_covers_what_its_exclude_does_not_carve_out(
     spec: dict[str, Any], command: str, answered: bool
 ) -> None:
     assert (_judge(spec, command).action == TOOL_AUTO_APPROVE) is answered
+
+
+def _denied_spec(*shell_rules: dict[str, Any]) -> dict[str, Any]:
+    spec = _issue_spec(*shell_rules)
+    spec["toolsSettings"] = {"shell": {"deniedCommands": ["make clean"]}}
+    return spec
+
+
+def test_crews_own_gate_only_shell_ask_leaves_a_granted_command_answered() -> None:
+    """A ``deniedCommands`` record gets Crew's unscoped shell ask on the wire
+    (``kas_gate_only_asks``); KAS then names that ask as the matched rule, and the
+    command neither restriction covers is still answered, as under a hook's ask."""
+    spec = _denied_spec(_SUDO_ASK)
+    granted = _judge(spec, "make build", _matched("make build"))
+    assert (granted.action, granted.tier) == (TOOL_AUTO_APPROVE, "spec-builtin-grant")
+    for command in ("sudo make build", "make clean"):
+        assert _judge(spec, command, _matched(command)).action != TOOL_AUTO_APPROVE
+
+
+@pytest.mark.parametrize(
+    "rules, own_request, scope",
+    [
+        ((_SUDO_ASK, _HOOK_ASK), True, "agent"),
+        ((_SUDO_ASK,), False, "agent"),
+        ((_SUDO_ASK,), True, "user"),
+        ((_SUDO_ASK,), True, "organization"),
+    ],
+    ids=["author-unscoped-ask", "sub-agent-request", "user-rule-file", "organisation"],
+)
+def test_crews_shell_ask_does_not_lift_another_ask_or_a_sub_agents_request(
+    rules: tuple[Any, ...], own_request: bool, scope: str
+) -> None:
+    consent = {**_matched("make build"), "scope": scope}
+    judged = _judge(_denied_spec(*rules), "make build", consent, own_request=own_request)
+    assert judged.action != TOOL_AUTO_APPROVE

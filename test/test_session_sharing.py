@@ -1601,6 +1601,112 @@ class TestSessionSharingParentReset:
         assert seen == [StartPriority.FOREGROUND]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retiring", [False, True], ids=["open", "marked"])
+async def test_a_parent_marked_after_the_plan_hosts_no_new_sub_agent(retiring):
+    """The sweep can mark the parent between the sharing plan and the start.
+
+    Its process may then hold the sign-in the owner switched away from, so the start
+    takes the companion runtime instead of the parent's own process.
+    """
+    from kiro_crew.testing.ids import UNALLOCATABLE_PID
+
+    sessions = _mock_sessions(sharing_eligible=True)
+    companion = sessions.get_subagent_runtime.return_value
+    own = MagicMock()
+    own.is_alive.return_value = True
+    own.pid = UNALLOCATABLE_PID
+    own.create_session = AsyncMock(return_value=companion.create_session.return_value)
+    parent_client = MagicMock(spec=AcpSessionProvider)
+    parent_client._runtime = own
+    sessions.get_provider.return_value = MagicMock(client=parent_client)
+    sessions.is_retiring = MagicMock(return_value=retiring)
+    manager = SubagentManager(
+        sessions=sessions, ctx_builder=_mock_ctx_builder_auto(), is_yolo=lambda: True
+    )
+    info = SubagentInfo(id="late-mark", task="t", parent_session_key="dashboard:slot1")
+
+    provider = await manager._create_shared_session(info, "subagent:late-mark", "kc")
+
+    host, other = (companion, own) if retiring else (own, companion)
+    host.create_session.assert_awaited_once()
+    other.create_session.assert_not_awaited()
+    sessions.is_retiring.assert_called_with("dashboard:slot1")
+    await provider.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("start", ["direct", "late", "replaced"])
+async def test_a_parent_marked_while_the_start_waits_hosts_no_new_sub_agent(start, monkeypatch):
+    """The sweep can mark the parent while the sub-agent's session/new is in flight.
+
+    The session that then opens on the parent's process, answered at once or adopted
+    late, is ended before any turn runs on it, and the run opens on the companion. The
+    parent's next turn can replace the marked parent first (no mark left): the run then
+    opens on the parent's new process.
+    """
+    from kiro_crew.acp.runtime import AcpSessionStartTimeout
+    from kiro_crew.testing.ids import UNALLOCATABLE_PID
+
+    sessions = _mock_sessions(sharing_eligible=True)
+    companion = sessions.get_subagent_runtime.return_value
+    own = _mock_sessions().get_subagent_runtime.return_value  # the parent's own process
+    own.pid = UNALLOCATABLE_PID
+    own.acp_backend = ACP_BACKEND_KIRO
+    own.subagent_departed = False
+    stale = own.create_session.return_value
+    stale.session_id = "opened-on-the-parent"
+    parent_client = MagicMock(spec=AcpSessionProvider)
+    parent_client._runtime = own
+    sessions.get_provider.return_value = MagicMock(client=parent_client)
+    marked: list[str] = []
+    sessions.is_retiring = MagicMock(side_effect=lambda key: key in marked)
+    manager = SubagentManager(
+        sessions=sessions, ctx_builder=_mock_ctx_builder_auto(), is_yolo=lambda: True
+    )
+
+    successor = _mock_sessions().get_subagent_runtime.return_value  # the parent's next process
+    successor.pid = UNALLOCATABLE_PID
+    successor.acp_backend = ACP_BACKEND_KIRO
+    successor.subagent_departed = False
+
+    def _open_while_the_sweep_marks(**_kwargs):
+        marked.append("dashboard:slot1")
+        if start == "replaced":
+            marked.clear()
+            next_client = MagicMock(spec=AcpSessionProvider)
+            next_client._runtime = successor
+            sessions.get_provider.return_value = MagicMock(client=next_client)
+        return stale
+
+    async def _adopted_after_the_mark(info, session_key, _exc):
+        marked.append(info.parent_session_key)
+        return await manager._bind_shared_handle(info, session_key, own, stale)
+
+    if start != "late":
+        own.create_session = AsyncMock(side_effect=_open_while_the_sweep_marks)
+    else:
+        timed_out = AcpSessionStartTimeout("session/new timed out", collector=MagicMock())
+        own.create_session = AsyncMock(side_effect=timed_out)
+        monkeypatch.setattr(manager, "_await_late_start", _adopted_after_the_mark)
+
+    with (
+        _cfg_patch(session_sharing=True),
+        patch("kiro_crew.subagent.Stats"),
+        patch("kiro_crew.subagent.sel"),
+    ):
+        info = manager.spawn("t", parent_session_key="dashboard:slot1")
+        await _wait_until_done(info)
+
+    host, other = (successor, companion) if start == "replaced" else (companion, successor)
+    assert info._shared_provider._runtime is host
+    own.create_session.assert_awaited_once()
+    stale.destroy.assert_awaited_once()
+    host.create_session.assert_awaited_once()
+    other.create_session.assert_not_awaited()
+    assert not info.error, info.error
+
+
 class TestSharedSessionCliDefaultModel:
     """A shared sub-agent on a KAS parent starts on kiro-cli's ``chat.defaultModel``
     for its own folder when Crew pins its agent no model."""

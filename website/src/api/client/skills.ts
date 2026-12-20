@@ -40,6 +40,8 @@ export interface AgentPluginRecord {
   legacy_power: boolean
   loaded: boolean
   version: string | null
+  /** The 1.1.0 `displayName`, or null when there is none to show. */
+  display_name: string | null
   description: string | null
   servers: { name: string; type: string; command?: string; url?: string }[]
   skills: { name: string; description: string }[]
@@ -99,7 +101,7 @@ export function createSkillsEndpoints({ get, post, put, del, j, jfetch: fetch }:
       del('/api/skills/-/trust' + (path ? '?path=' + encodeURIComponent(path) : ''),
           undefined, sessionKey).then(j),
     /** `hash` is the sha256 of `content`, the edit base `updateSkill` sends. */
-    skill: (name: string): Promise<{ name: string; content: string; hash: string }> =>
+    skill: (name: string): Promise<{ name: string; content: string; hash: string; eol?: 'crlf' | 'lf' }> =>
       fetch('/api/skills/' + name.split('/').map(encodeURIComponent).join('/')).then(j),
     /** List the file tree under a skill's directory.  The ``/-/`` separator
      *  disambiguates from a nested skill whose last segment is ``tree``. */

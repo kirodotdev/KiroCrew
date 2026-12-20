@@ -711,27 +711,13 @@ gets past it. It names a command wherever it appears, so a Hooks-page hook or
 another event's hook with the same command runs too; add an `events` list
 beside it to keep it to the events you mean.
 
-**On kiro-cli's v2 engine a `userPromptSubmit` hook reads the whole prompt.** A
-session runs on that older engine when a Kiro CLI choice meets a kiro-cli without
-its v3 engine (the gateway log then says Kiro Crew "keeps running kiro-cli's v2
-engine"), and on the other paths where Kiro Crew falls back to kiro-cli. There
-kiro-cli runs the agent spec's `userPromptSubmit` hooks itself, on the text Kiro
-Crew sends the model, with your message inside it. A session's first message
-carries the full session-start context: the agent prompt, the critical rules,
-memory and session context. The first message after a compaction carries part of
-it again (the agent prompt, the critical rules, the memory index, skills and
-lessons), and later messages carry Kiro Crew's per-turn context instead. A room or
-guest conversation
-gets less at both points, without the rules or memory. In every case that hook's
-stdin `prompt` is not the message you typed, and a hook that checks `prompt` for
-words also checks text you did not write. A Hooks-tab `UserPromptSubmit` hook
-never gets the agent prompt, rules or memory, wherever it runs. Nor does the agent
-spec's hook on KAS, as a Kiro CLI choice runs after `kiro-cli update` and a
-restart of Kiro Crew, in a dashboard chat and on a channel turn that runs the
-Hooks page's hooks (your own conversation, such as a Slack 1:1 DM). On the other
-channel turns it reads the prompt the backend receives, on KAS too; see
-[What a hook runs](#what-a-hook-runs). kiro-cli is removing its v2 engine, and
-until then this is how that engine behaves, not something Kiro Crew changes.
+**No session runs on kiro-cli's v2 engine any more.** A Kiro CLI choice runs on
+KAS, Kiro Crew's own engine. There the agent spec's `userPromptSubmit` hook gets
+the message you typed in a dashboard chat and on a channel turn that runs the
+Hooks page's hooks (your own conversation, such as a Slack 1:1 DM), and the prompt
+the backend receives on the other channel turns; see
+[What a hook runs](#what-a-hook-runs). A Hooks-tab `UserPromptSubmit` hook never
+gets the agent prompt, rules or memory, wherever it runs.
 
 `enabled` and `confirm` are the two that change what runs, so they are not
 dropped. `enabled: false` means the hook is off, and `confirm: true` asks you
@@ -804,7 +790,12 @@ In those files, and in your own `~/.kiro/hooks/*.json` files, a `PreToolUse` or
 engine reads it (`^(?!(?:read|grep)$)` for every tool but those two). A matcher
 with regex syntax (`^ $ ( ) [ ] { } | + \`) that is not a plain tool name or glob
 is kept instead of being dropped. It must compile, fit on one line and be at most
-512 characters. On any other event such a matcher is still dropped.
+512 characters. On any other event such a matcher is still dropped. A JavaScript-only
+form, such as a named group `(?<name>...)`, does not compile and is dropped too.
+When a hook in these files is dropped for its matcher, a dashboard chat on the Kiro
+Agent backend says so in one notice naming the file, the event and the matcher of
+up to three such hooks, and how many more: in a new chat, or on the first turn
+after **Turn on** or an edit brings such a hook in.
 
 The matcher is tested against the one tool id the Kiro Agent states for the call
 (`fs_write`, `read_file`, `invoke_sub_agent`, `remote_web_search`, an MCP tool's
@@ -820,7 +811,8 @@ against that.
 Each test runs in a separate process that is stopped after 2 seconds, so such a
 hook can add up to 2 seconds to a call. A pattern that does not finish or cannot
 be evaluated counts as no match, the hook does not run for that call, and the log
-says so. A timed-out answer is not kept, so the next call tries again.
+says so. In a dashboard chat, the chat also says so the first time it happens to
+each hook. A timed-out answer is not kept, so the next call tries again.
 
 While a `PreToolUse` hook with such a matcher is on, Crew treats it as covering
 every tool, so calls the agent would approve on its own ask for permission and the

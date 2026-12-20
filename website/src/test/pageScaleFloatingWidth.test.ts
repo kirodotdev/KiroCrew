@@ -34,7 +34,7 @@ const BOXES: Array<{ file: string; marker: string; widths: string[] }> = [
   { file: 'components/TrustDropdown.tsx', marker: 'max-w-[min(450px,calc(100vw-2rem))]', widths: ['min-w-[min(220px,calc(100vw-16px))]'] },
   { file: 'components/RejectDropdown.tsx', marker: '<DropdownMenuContent side="top"', widths: ['min-w-[min(240px,calc(100vw-16px))]'] },
   { file: 'components/chat-input/SoftConfirmCard.tsx', marker: '<DropdownMenuContent side="top"', widths: ['min-w-[min(240px,calc(100vw-16px))]'] },
-  { file: 'components/ApprovalModePicker.tsx', marker: 'className="w-[min(280px', widths: ['w-[min(280px,calc(100vw-16px))]'] },
+  { file: 'components/ApprovalModePicker.tsx', marker: 'className="w-[min(320px', widths: ['w-[min(320px,calc(100vw-16px))]'] },
   { file: 'components/chat-input/ContextShelf.tsx', marker: 'w-[min(13rem', widths: ['w-[min(13rem,calc(100vw-16px))]'] },
   { file: 'components/ui/popover.tsx', marker: "'z-[9999] w-[min(18rem", widths: ['w-[min(18rem,calc(100vw-16px))]'] },
   { file: 'components/MarkdownToc.tsx', marker: 'right-2 -translate-y-1/2', widths: ['w-[min(230px,calc(100vw-16px))]'] },

@@ -482,12 +482,18 @@ function unrecoverableGatewayDialog({
  * the terminal unrecoverable-gateway dialog) does a full reveal via
  * revealForUserDecision (runtime/gateway/failure-dialog.js) where it is reached.
  *
+ * A launch for the Ask app's `kirocrew://ask` (`hidden`) touches nothing
+ * either: the person asked for the desktop agent's panel, so the window main.js
+ * built hidden stays hidden until they open it. The same escalation reveals it
+ * for a state that needs them.
+ *
  * @param {object} win  BrowserWindow-like: show().
  * @param {object} [o]
  * @param {boolean} [o.reconnect=false]  true on liveness-recovery paths.
+ * @param {boolean} [o.hidden=false]  true for a launch that keeps its window hidden.
  */
-function revealWindowForConnect(win, { reconnect = false } = {}) {
-  if (reconnect) return;
+function revealWindowForConnect(win, { reconnect = false, hidden = false } = {}) {
+  if (reconnect || hidden) return;
   win.show();
 }
 

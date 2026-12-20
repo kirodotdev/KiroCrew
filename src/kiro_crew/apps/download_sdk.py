@@ -16,8 +16,10 @@ second fetch into that folder is refused at once, never run beside the first. Th
 lock is keyed on the FOLDER, which the fetch holds open, and not on the file's name:
 a name has spellings one filesystem folds together (case, a trailing dot, a Windows
 short name), and a lock keyed on one spelling would let two spellings of one
-destination write at once. The lock file is never written and never removed, since
-removing a lock file another fetch has open splits the lock in two.
+destination write at once. The lock file is never removed, since removing a lock file
+another fetch has open splits the lock in two. While a fetch holds it, it names that
+fetch's staging file, and the fetch empties it when it ends, after its own cleanup. A
+lock file with a second name (a hard link) is never written.
 
 **Verified before it is visible.** The bytes stream into a staging file this fetch
 creates itself, exclusively (``O_CREAT | O_EXCL``), under a random name in the
@@ -25,10 +27,15 @@ destination's own folder, so the install is one same-filesystem rename. The size
 the sha256 must both match before that rename; a mismatch leaves the destination as
 it was.
 
-**Cleanup removes only what this fetch created.** The folder handle given to the
-engine (:class:`_OwnFiles`) records the identity (device, inode) of each file it
-creates, and removes a name only while it still names one of those. Anything else
-at the name, whoever put it there, is left in place.
+**Cleanup removes only what this fetch created, and what an ended fetch staged.** The
+folder handle given to the engine (:class:`_OwnFiles`) records the identity (device,
+inode) of each file it creates, and removes a name only while it still names one of
+those. Anything else at the name, whoever put it there, is left in place. A fetch
+whose process ended mid-transfer (a kill, a restart) never ran that cleanup, and the
+lock file still names its staging file. So under the lock, before it stages, a fetch
+removes a regular file at the name the lock file records, and no other name, then
+records its own. A removal that fails, an ended fetch's or this fetch's own, leaves
+the record for the next fetch.
 
 **Contained in the data directory.** ``dest`` is a relative path. The data
 directory is resolved once, so a link at or above it is followed once, as every other
@@ -78,6 +85,7 @@ import stat
 from pathlib import Path, PurePath
 
 from kiro_crew import asset_downloader, pinned_fs, platform_compat
+from kiro_crew.bounded_read import bounded_read_fd
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +96,7 @@ LOCK_NAME = ".kc-dl.lock"
 STAGING_SUFFIX = ".kc-dl"
 
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
+_HEX = frozenset("0123456789abcdef")
 
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _O_BINARY = getattr(os, "O_BINARY", 0)
@@ -164,6 +173,53 @@ class _OwnFiles(asset_downloader.PinnedTargetDir):
             self.unlink(name)
         except OSError:
             logger.debug("could not remove %s", self.describe(name), exc_info=True)
+
+    def remove_ended_staging(self, lock_fd: int, staging: str) -> bool:
+        """Remove the staging file the lock file still names, then record *staging* there.
+
+        Called under the folder's lock, through the handle that holds it (Windows locks
+        byte 0 for that handle alone). Every fetch empties the record when it ends, unless
+        its own staging file is still there, so a name still recorded is a file a fetch
+        did not remove. Only a regular file at that name goes. A lock file with another
+        name (a hard link) is neither read nor written. A step that fails is logged, the
+        record is kept for the next fetch, and the fetch goes on. Returns whether
+        *staging* is now recorded.
+        """
+        try:
+            if os.fstat(lock_fd).st_nlink != 1:
+                logger.warning(
+                    "leaving %s as it is: the file has another name", self.describe(LOCK_NAME)
+                )
+                return False
+            os.lseek(lock_fd, 0, os.SEEK_SET)
+            ended = bounded_read_fd(lock_fd, len(staging) + 1).decode("ascii", errors="replace")
+            # The shape also keeps the name a plain one in this folder.
+            named = self.lstat(ended) if _is_staging_name(ended) else None
+            if named is not None and stat.S_ISREG(named.st_mode):
+                super().unlink(ended)
+                logger.info("removed %s, which an ended download left", self.describe(ended))
+            os.ftruncate(lock_fd, 0)
+            os.lseek(lock_fd, 0, os.SEEK_SET)
+            os.write(lock_fd, staging.encode("ascii"))
+        except OSError as exc:
+            logger.warning(
+                "could not use the record in %s: %s", self.describe(LOCK_NAME), type(exc).__name__
+            )
+            return False
+        return True
+
+    def forget_staging(self, lock_fd: int, staging: str) -> None:
+        """Empty the record as this fetch ends, after its own cleanup. Never raises.
+
+        Kept while *staging* is still a file of ours (a removal that failed), which the
+        next fetch then removes.
+        """
+        try:
+            named = self.lstat(staging)
+            if named is None or asset_downloader.file_identity(named) not in self._created:
+                os.ftruncate(lock_fd, 0)
+        except OSError:
+            logger.debug("could not empty %s", self.describe(LOCK_NAME), exc_info=True)
 
     def require_inside(self, fd: int, name: str) -> None:
         """Raise ``StagingRefused`` unless the open *fd* sits in the folder that was checked.
@@ -284,6 +340,12 @@ def _staging_name() -> str:
     return f".{secrets.token_hex(16)}{STAGING_SUFFIX}"
 
 
+def _is_staging_name(name: str) -> bool:
+    """Whether *name* has :func:`_staging_name`'s shape: a dot, 32 hex digits, the suffix."""
+    token = name[1:].removesuffix(STAGING_SUFFIX)
+    return name == f".{token}{STAGING_SUFFIX}" and len(token) == 32 and set(token) <= _HEX
+
+
 def _refuse_on_event_loop() -> None:
     try:
         asyncio.get_running_loop()
@@ -365,7 +427,9 @@ def download_into(
                 f"the download lock in {directory} could not be taken ({type(exc).__name__})"
             ) from None
         staging = _staging_name()
-        # Last in, first out: the staging file goes while the lock is still held.
+        # Last in, first out: the staging file goes, then its record, while the lock is held.
+        if where.remove_ended_staging(lock_fd, staging):
+            stack.callback(where.forget_staging, lock_fd, staging)
         stack.callback(where.discard_own, staging)
         try:
             ok, reason = asset_downloader.download_to(

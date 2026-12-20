@@ -310,6 +310,144 @@ def test_a_file_already_at_the_staging_name_is_refused_and_left_alone(
     assert not (data / "engine").exists()
 
 
+def _left_by_an_ended_fetch(monkeypatch: pytest.MonkeyPatch, data: Path, folder: str) -> Path:
+    """The staging file a fetch into *folder* leaves when its process ends mid-transfer.
+
+    Its name and its record come from a real fetch, so the next fetch is held to them.
+    """
+    seen: list[str] = []
+
+    def _killed() -> None:
+        seen.extend(n for n in os.listdir(data / folder) if n.endswith(".kc-dl"))
+        raise ConnectionResetError("the process was killed")
+
+    _serve(monkeypatch, during=_killed)
+    with monkeypatch.context() as killed:
+        # A killed process runs no cleanup: the record stays, and the file is put back.
+        # Not raising, so on a tree without the record this test fails by its assertion.
+        killed.setattr(download_sdk._OwnFiles, "forget_staging", lambda *_: None, raising=False)
+        with pytest.raises(download_sdk.VerifiedDownloadError):
+            _ctx(data).verified_download(_URL, f"{folder}/x", sha256=_SHA, size=len(_PAYLOAD))
+    [name] = seen
+    (data / folder / name).write_bytes(b"partial engine")
+    return data / folder / name
+
+
+def test_a_fetch_first_removes_what_a_fetch_that_ended_mid_transfer_staged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """However young: under the folder's lock no other fetch is running there."""
+    data = _data_dir(tmp_path, "vendor")
+    left = _left_by_an_ended_fetch(monkeypatch, data, "vendor")
+    hexes = "0123456789abcdef" * 2
+    # Reversed, so no kept name differs from the folder only in case (Windows, macOS).
+    folder = f".{hexes[::-1]}.kc-dl"
+    (data / "vendor" / folder).mkdir()
+    kept = [f".{hexes.upper()}.kc-dl", f".{hexes[1:]}.kc-dl", f"{hexes}.kc-dl", f"{left.name}.1"]
+    for name in kept:
+        (data / "vendor" / name).write_bytes(b"not a staging file")
+    _serve(monkeypatch)
+
+    _ctx(data).verified_download(_URL, "vendor/engine", sha256=_SHA, size=len(_PAYLOAD))
+
+    assert not left.exists()
+    assert sorted(os.listdir(data / "vendor")) == sorted(
+        [download_sdk.LOCK_NAME, "engine", folder, *kept]
+    )
+
+
+def test_a_file_of_the_apps_named_like_a_staging_file_is_left_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the name the lock file records is an ended fetch's, never a name's shape."""
+    data = _data_dir(tmp_path)
+    own = data / f".{'f' * 32}{download_sdk.STAGING_SUFFIX}"
+    own.write_bytes(b"the app's own")
+    before = _identity(own)
+    _serve(monkeypatch)
+
+    _ctx(data).verified_download(_URL, "engine", sha256=_SHA, size=len(_PAYLOAD))
+
+    assert (data / "engine").read_bytes() == _PAYLOAD
+    assert own.is_file() and own.read_bytes() == b"the app's own" and _identity(own) == before
+
+
+def test_a_lock_file_with_another_name_is_never_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hard link shares the bytes, so a record written through it lands in the other file.
+
+    The other name is in the same folder, so every OS reads the lock as inside it.
+    """
+    data = _data_dir(tmp_path)
+    other = data / "notes.txt"
+    other.write_bytes(b"the app's notes")
+    os.link(other, data / download_sdk.LOCK_NAME)
+    _serve(monkeypatch)
+
+    _ctx(data).verified_download(_URL, "engine", sha256=_SHA, size=len(_PAYLOAD))
+
+    assert (data / "engine").read_bytes() == _PAYLOAD
+    assert other.read_bytes() == b"the app's notes"
+
+
+def test_a_record_whose_file_could_not_be_removed_is_kept_for_the_next_fetch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Windows scanner can hold the ended file for a moment without delete sharing."""
+    data = _data_dir(tmp_path, "vendor")
+    left = _left_by_an_ended_fetch(monkeypatch, data, "vendor")
+    real_unlink = asset_downloader.PinnedTargetDir.unlink
+
+    def _held(self: asset_downloader.PinnedTargetDir, name: str) -> None:
+        if name == left.name:
+            raise PermissionError("a scanner holds it")
+        real_unlink(self, name)
+
+    with monkeypatch.context() as held:
+        held.setattr(asset_downloader.PinnedTargetDir, "unlink", _held)
+        _serve(monkeypatch)
+        _ctx(data).verified_download(_URL, "vendor/engine", sha256=_SHA, size=len(_PAYLOAD))
+
+    assert left.exists()
+    assert (data / "vendor" / download_sdk.LOCK_NAME).read_bytes() == left.name.encode("ascii")
+    _serve(monkeypatch)
+    _ctx(data).verified_download(_URL, "vendor/engine", sha256=_SHA, size=len(_PAYLOAD))
+    assert not left.exists()
+
+
+def test_a_fetch_whose_own_staging_file_could_not_be_removed_keeps_its_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a failed transfer a Windows scanner can hold the fetch's own file the same way."""
+    data = _data_dir(tmp_path, "vendor")
+    seen: list[str] = []
+    real_unlink = asset_downloader.PinnedTargetDir.unlink
+
+    def _held(self: asset_downloader.PinnedTargetDir, name: str) -> None:
+        if name.endswith(download_sdk.STAGING_SUFFIX):
+            raise PermissionError("a scanner holds it")
+        real_unlink(self, name)
+
+    def _staged() -> None:
+        seen.extend(n for n in os.listdir(data / "vendor") if n.endswith(".kc-dl"))
+
+    with monkeypatch.context() as held:
+        held.setattr(asset_downloader.PinnedTargetDir, "unlink", _held)
+        _serve(monkeypatch, during=_staged)
+        with pytest.raises(download_sdk.VerifiedDownloadError):
+            _ctx(data).verified_download(_URL, "vendor/engine", sha256="0" * 64, size=len(_PAYLOAD))
+    [name] = seen
+    left = data / "vendor" / name
+
+    assert left.exists()
+    assert (data / "vendor" / download_sdk.LOCK_NAME).read_bytes() == name.encode("ascii")
+    _serve(monkeypatch)
+    _ctx(data).verified_download(_URL, "vendor/engine", sha256=_SHA, size=len(_PAYLOAD))
+    assert not left.exists()
+    assert (data / "vendor" / "engine").read_bytes() == _PAYLOAD
+
+
 @pytest.mark.parametrize("ok", [True, False])
 def test_a_part_file_beside_the_destination_is_never_touched(
     ok: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

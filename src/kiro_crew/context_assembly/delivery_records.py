@@ -113,7 +113,7 @@ def _turn_lessons_block(
     execution_context: Any,
     context_groups: frozenset[str] | None,
 ) -> str:
-    """The ``memory.inject_lessons_per_turn`` block for one follow-up message, or ``""``.
+    """The ``memory.inject_lessons_per_turn`` block for one message, or ``""``.
 
     Contract and rationale: ``context_assembly.store_admission.turn_lessons_block``.
     """

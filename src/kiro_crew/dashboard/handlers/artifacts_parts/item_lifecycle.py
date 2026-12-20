@@ -175,10 +175,11 @@ async def delete_artifact(
     # The withdrawal below sends to the copy's destination, and each send is checked
     # against the session bound here (`publish_governance.dispatch_denied_reason`).
     bind_egress_session(request)
-    # Capture the pre-delete version so the deleted-variant WS event carries the
-    # last-known version.
+    # Capture the pre-delete record so the deleted-variant WS event carries the
+    # last-known version. The record alone: an artifact whose content the store
+    # refuses to read must still be deletable.
     try:
-        _existing = await _run_off_loop(lambda: get_default_store().get(slug))
+        _existing = await _run_off_loop(lambda: get_default_store().get_meta(slug))
     except ArtifactError:
         # Best-effort version capture only — swallow both the missing-slug and
         # invalid-slug (ArtifactValidationError) siblings so an invalid slug still
@@ -267,12 +268,14 @@ async def delete_artifact(
         # slug, which that argument does not cover. `created_at` is minted fresh on create
         # at microsecond precision, so it identifies the generation rather than the name.
         # A slug that is simply GONE is not an error here: `delete()` reports that itself.
-        # Off the loop: `store.get` returns the artifact WITH content, so on a large
-        # artifact it is a multi-megabyte synchronous read, and this handler is async.
+        # The record alone, as at the top: only `created_at` is compared, and an artifact
+        # whose content file is missing or refused must still reach the clear and removal
+        # below. Off the loop all the same: `get_meta` takes the store's lock and reads
+        # meta.json synchronously, and this handler is async.
         # `_run_off_loop` is the routes' shared helper for exactly that and propagates the
         # exception unchanged, so the guard below still sees `ArtifactError`.
         try:
-            _after = await _run_off_loop(lambda: get_default_store().get(slug))
+            _after = await _run_off_loop(lambda: get_default_store().get_meta(slug))
         except ArtifactError:
             _after = None
         if _after is not None and _after.created_at != _existing.created_at:

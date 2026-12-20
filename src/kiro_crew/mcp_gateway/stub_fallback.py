@@ -106,7 +106,11 @@ def log_fallback(
         # The log is always under the stub's own data home (_crew_home), so it is
         # owner-only unconditionally: no lexical home test, which would compare
         # a raw KIROCREW_HOME against the resolved one and import config.paths.
-        from kiro_crew.owner_only_files import mkdirs_owner_only, owner_only_opener
+        from kiro_crew.owner_only_files import (
+            mkdirs_owner_only,
+            open_append_only,
+            owner_only_opener,
+        )
 
         log_path = _fallback_log_path()
         mkdirs_owner_only(log_path.parent)
@@ -134,7 +138,11 @@ def log_fallback(
         from kiro_crew.jsonl_util import rotate_jsonl_at
 
         rotate_jsonl_at(log_path, _FALLBACK_LOG_MAX_BYTES)
-        with open(log_path, "a", encoding="utf-8", opener=owner_only_opener) as f:
+        # Windows: append-only access, so stubs recording at once keep every line.
+        fh = open_append_only(log_path, "a", encoding="utf-8")
+        if fh is None:
+            fh = open(log_path, "a", encoding="utf-8", opener=owner_only_opener)
+        with fh as f:
             f.write(json.dumps(record, separators=(",", ":")) + "\n")
     except OSError:
         pass
@@ -294,8 +302,12 @@ def _fallback_spawn_child(argv: list[str], exec_env: dict[str, str]) -> NoReturn
         with contextlib.suppress(AttributeError, OSError, ValueError):
             stream.flush()
     windows_bind_children_to_self()
+    # Imported here: only this Windows hand-off needs the deploy engine's batch rule.
+    from kiro_crew.deploy.engine import aws_spawn_command
+
     proc = subprocess.Popen(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
-        [resolved, *argv[1:]],
+        # A .cmd or .bat starts as one cmd.exe line, so each argument arrives as given.
+        aws_spawn_command([resolved, *argv[1:]]),
         env=exec_env,
         stdin=_inherited_std_fd(sys.stdin, 0),
         stdout=_inherited_std_fd(sys.stdout, 1),
@@ -332,13 +344,17 @@ def _fallback_filtered_child(
     closes the child's, which is how an MCP server is told to stop; a stub killed
     outright closes it too.
     """
-    command = argv[0]
+    spawn: list[str] | str = argv
     if platform_compat.IS_WINDOWS:
         resolved, via = windows_child_resolution(argv[0], exec_env)
         logger.info("fallback: %s", resolution_record(argv[0], resolved, via))
         if resolved is None:
             raise FileNotFoundError(errno.ENOENT, "not found on its PATH", argv[0])
-        command = resolved
+        # Imported here: only the Windows arm needs the deploy engine's batch rule.
+        from kiro_crew.deploy.engine import aws_spawn_command
+
+        # A .cmd or .bat starts as one cmd.exe line, so each argument arrives as given.
+        spawn = aws_spawn_command([resolved, *argv[1:]])
         windows_bind_children_to_self()
     else:
         for name in ("SIGTERM", "SIGINT", "SIGHUP"):
@@ -353,7 +369,7 @@ def _fallback_filtered_child(
     kiro_in = open(_inherited_std_fd(sys.stdin, 0), "rb", closefd=False)
     kiro_out = open(_inherited_std_fd(sys.stdout, 1), "wb", closefd=False)
     proc = subprocess.Popen(  # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
-        [command, *argv[1:]],
+        spawn,
         env=exec_env,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,

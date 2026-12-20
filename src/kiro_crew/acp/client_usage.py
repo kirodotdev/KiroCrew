@@ -25,6 +25,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import compaction_summary
 from kiro_crew.acp._dispatch import (
     NATIVE_COMPACTION_CANCELLED,
@@ -215,7 +216,7 @@ def _handle_compaction_status(self: AcpClient, msg: JsonRpcMessage) -> bool:
         # Arm the bounded post-failure wait (see
         # _COMPACTION_FAILED_TURN_BUDGET): kiro-cli may never answer the
         # prompt this compaction was for.
-        self._compaction_failed_at = time.monotonic()
+        self._compaction_failed_at = platform_compat.awake_now()
         self.last_compaction_transient = compaction_failure_is_transient(params)
     elif s_type == "completed":
         self._compaction_failed_at = None
@@ -313,7 +314,7 @@ def _codex_compaction_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | 
         # Arm the bounded post-failure wait, as every other failure producer
         # does: the backend may never answer the prompt this compaction was
         # for. A native frame carries its reason in the update itself.
-        self._compaction_failed_at = time.monotonic()
+        self._compaction_failed_at = platform_compat.awake_now()
         self.last_compaction_transient = compaction_failure_is_transient(update)
     if status_type == "failed":
         compaction_summary.forget(self, msg)

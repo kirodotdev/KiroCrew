@@ -86,6 +86,27 @@ def test_list_with_the_preview_on_shows_the_record_and_actions(wired, monkeypatc
     assert [t["id"] for t in body["tasks"]] == ["j"] and body["wake_paused_until"] is None
 
 
+@pytest.mark.parametrize("route", ["list", "cancel"])
+def test_a_slot_replaced_while_its_binding_is_read_answers_not_found(
+    wired, monkeypatch, _fresh_store, route
+):
+    """The jobs check awaits a binding read: a chat reopened under the key meanwhile is
+    another session, and nothing of it is read for the request admitted on the first."""
+    state, slot = wired
+    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
+    _fresh_store.upsert("sid-1", bt.BACKEND_KAS, "j", status=bt.STATUS_RUNNING)
+
+    def _reopened_meanwhile(_key: str, _agent: str) -> bool:
+        state._slots[slot.key] = _slot(slot.key)
+        return True
+
+    monkeypatch.setattr(bt, "chat_gets_jobs", _reopened_meanwhile)
+    match = {"slot": slot.key, "task_id": "j"}
+    handler = routes.api_background_tasks if route == "list" else routes.api_background_task_cancel
+    resp = asyncio.run(handler(_request(state, "/x", match)))
+    assert resp.status == 404
+
+
 def test_list_says_why_a_chat_that_is_not_plain_gets_no_jobs(wired, monkeypatch):
     state, slot = wired
     monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
@@ -94,6 +115,32 @@ def test_list_says_why_a_chat_that_is_not_plain_gets_no_jobs(wired, monkeypatch)
         asyncio.run(routes.api_background_tasks(_request(state, "/x", {"slot": slot.key})))
     )
     assert body["enabled"] is False and body["unavailable_reason"]
+    # Workers, conductors and a Bot's own thread get jobs, so the reason never says
+    # they are left out.
+    assert "workers" not in body["unavailable_reason"]
+
+
+def test_the_reason_beside_a_restored_job_claims_nothing_about_the_list(
+    wired, monkeypatch, _fresh_store
+):
+    """A chat that gets no jobs (a Bot thread after a restart) still lists the job a
+    gateway stop interrupted, so its reason says why no new job starts, nothing else."""
+    state, slot = wired
+    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
+    monkeypatch.setattr(bt, "chat_gets_jobs", lambda _k, _a: False)
+    state.provider = None
+    monkeypatch.setattr(bt, "provider_session", lambda _p: ("", ""))
+    _fresh_store.restore_interrupted(
+        {"dashboard:chat-1": [{"id": "j", "backend": bt.BACKEND_KAS, "kind": bt.KIND_SHELL}]}
+    )
+    body = _json(
+        asyncio.run(routes.api_background_tasks(_request(state, "/x", {"slot": slot.key})))
+    )
+    assert [(t["id"], t["status"]) for t in body["tasks"]] == [("j", bt.STATUS_OUTCOME_UNKNOWN)]
+    reason = body["unavailable_reason"].lower()
+    assert reason and "list" not in reason and "shows" not in reason
+    # Nor a promise of when jobs turn on: that depends on how the session starts.
+    assert "next message" not in reason and "when" not in reason
 
 
 def test_output_lines_are_redacted_and_the_poll_is_rate_capped(wired, monkeypatch, _fresh_store):

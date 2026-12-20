@@ -3605,7 +3605,6 @@
 0.051 test/test_docker_base_image_contract.py
 2.990 test/test_docker_entrypoint.py
 0.244 test/test_docker_kas_bundle.py
-0.121 test/test_docker_kiro_cli_pin.py
 0.246 test/test_docker_wheel_layer_contract.py
 3.171 test/test_docs_acp_compaction_capture_guide.py
 3.809 test/test_docs_connections_paths.py
@@ -4543,21 +4542,17 @@
 0.268 test/test_kas_auth_whoami.py
 0.571 test/test_kas_auto_approve.py
 0.054 test/test_kas_bot_chat.py
-0.423 test/test_kas_build_default_route.py
 0.133 test/test_kas_builder_id_profile_arn.py
 2.694 test/test_kas_bundle.py
 0.724 test/test_kas_bundle_api.py
 0.445 test/test_kas_bundle_endpoints.py
 0.148 test/test_kas_bundle_hooks_parity.py
 0.122 test/test_kas_bundle_malloc_arena_env.py
-1.068 test/test_kas_bundle_nightly_default.py
 0.855 test/test_kas_bundle_publish.py
 1.371 test/test_kas_bundle_readiness_gate.py
 0.047 test/test_kas_bundle_route_predicate.py
 0.086 test/test_kas_bundle_system_ca_env.py
 0.186 test/test_kas_child_audit_title.py
-14.252 test/test_kas_cli_floor.py
-0.351 test/test_kas_cli_floor_saved_pick.py
 1.252 test/test_kas_cli_settings.py
 0.216 test/test_kas_client_origin_floor.py
 0.205 test/test_kas_client_secret.py
@@ -4684,7 +4679,6 @@
 3.471 test/test_kas_reopen_parking.py
 0.323 test/test_kas_reproject_unattended_claims.py
 1.139 test/test_kas_route.py
-0.414 test/test_kas_route_sharing_preview.py
 0.387 test/test_kas_runs_here.py
 8.111 test/test_kas_sandbox_rule_web_entries.py
 1.152 test/test_kas_scoped_shell_ask.py
@@ -4700,7 +4694,6 @@
 6.385 test/test_kas_sign_in_registry_cases.py
 17.606 test/test_kas_skill_scope.py
 6.182 test/test_kas_spawn.py
-0.307 test/test_kas_spawn_chat_sibling.py
 1.727 test/test_kas_spec_builtin_grant.py
 0.297 test/test_kas_spec_carry.py
 3.058 test/test_kas_spec_denies.py
@@ -5912,7 +5905,6 @@
 1.381 test/test_native_allow_stores.py
 2.075 test/test_native_card_interrupted.py
 0.566 test/test_native_child_stream_redaction.py
-2.371 test/test_native_clear_keeps_transcript.py
 6.876 test/test_native_crew_auto_approve_backends.py
 0.232 test/test_native_machine.py
 1.240 test/test_native_question_card_lifecycle.py
@@ -8956,7 +8948,6 @@
 0.922 test/test_vault_read_audit.py
 0.016 test/test_vault_read_audit_floor.py
 0.677 test/test_vault_rotate_by.py
-0.320 test/test_vc_runtime_pin.py
 5.060 test/test_vector_commit_failures.py
 5.507 test/test_vector_memory.py
 0.676 test/test_vector_memory_bulk_pacing.py

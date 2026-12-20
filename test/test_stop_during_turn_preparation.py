@@ -10,7 +10,8 @@ admission and the ``stop_turn`` answer):
 
 * the press ends the preparing runner at once, so a preparation that never
   finishes can still be stopped, and the runner's own tail hands the queue
-  behind it off exactly once;
+  behind it off exactly once; that holds for a loop's wake held in its context
+  build after the session claim too;
 * the press cancels the record's own runner, the inner task a bounded turn
   runs under ``asyncio.shield``, and that still ends the outer ``slot.task``;
 * a second press while that runner unwinds cancels nothing;
@@ -189,6 +190,52 @@ async def test_stop_ends_a_preparing_runner_and_its_tail_hands_the_queue_off(
     assert press.stop_state == "idle"
     # The runner's own tail handed the queue off, once.
     assert [call.args[0] for call in record.successors] == ["sent during preparation"]
+
+
+def _hold_the_build(monkeypatch: pytest.MonkeyPatch, press: _Press) -> None:
+    """The context build, after the session claim, waits on *press.release*."""
+    from kiro_crew.dashboard import chat_runner
+
+    build = chat_runner._turn_build_prompt
+
+    async def _held(turn: Any) -> None:
+        press.entered.set()
+        await asyncio.wait_for(press.release.wait(), _BOUND)
+        await build(turn)
+
+    monkeypatch.setattr(chat_runner, "_turn_build_prompt", _held)
+
+
+@pytest.mark.asyncio
+async def test_stop_ends_a_patrol_wake_held_in_its_context_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A loop's wake that already claimed its session and is still building its
+    context. The press ends it there, and the message queued behind it runs
+    next instead of waiting for a build that may never finish."""
+    press = _Press()
+    _hold_the_build(monkeypatch, press)
+
+    def setup(ctx: TurnContext) -> None:
+        _answer_idle(ctx)
+        ctx.slot.queue_append("sent while the wake prepared")
+        _press_while_held(ctx, press, _stop)
+
+    record = await run_turn(
+        TurnScript(
+            events=[_REPLY, _DONE],
+            setup=setup,
+            user_row=False,
+            message="[work-ledger wake] item=it_1 reason=stall",
+            run_kwargs={"_directive_self_wake": True},
+        )
+    )
+
+    assert press.ended_before_release is True
+    assert record.allocations, "the wake was held after its session claim"
+    assert record.calls("stream") == []
+    assert press.replies == [{"ok": True}]
+    assert [call.args[0] for call in record.successors] == ["sent while the wake prepared"]
 
 
 @pytest.mark.asyncio

@@ -1,12 +1,12 @@
 # Running Kiro Crew in Docker
 
-The official image runs the Kiro Crew **gateway** — dashboard, channel bots
-(Slack / Discord / Telegram / WeCom / Weixin / Webex), crons, and the kiro-cli
-agent runtime — as a headless container. Microsoft Teams, Feishu, and WhatsApp
-need optional dependencies that the stock image does not install; iMessage
-requires macOS and cannot run in this Linux image. It is the recommended way to
-run Kiro Crew 24/7 on a server or NAS; the strongest fit is the always-on
-channel bot that does not need a desktop session.
+The official image runs the Kiro Crew **gateway** (dashboard, channel bots
+for Slack / Discord / Telegram / WeCom / Weixin / Webex, crons, and Kiro Crew's
+own KAS agent engine) as a headless container. The image carries no kiro-cli.
+Microsoft Teams, Feishu, and WhatsApp need optional dependencies that the stock
+image does not install; iMessage requires macOS and cannot run in this Linux
+image. It is the recommended way to run Kiro Crew 24/7 on a server or NAS; the
+strongest fit is the always-on channel bot that does not need a desktop session.
 
 The image is public, so no registry login is needed. Start the gateway:
 
@@ -44,14 +44,17 @@ gh attestation verify oci://ghcr.io/kirodotdev/kirocrew:stable --repo kirodotdev
 
 Two one-time steps after the container is up:
 
-1. **Log in the agent runtime** (chat sessions run on kiro-cli):
+1. **Sign Kiro Crew in to Kiro** (chat sessions run on Kiro Crew's own
+   engine, which takes its credential from Kiro Crew's sign-in):
 
    ```
-   docker exec -it kirocrew kiro-cli login
+   docker exec -it kirocrew kirocrew kas login
    ```
 
-   Credentials persist in the `kirocrew-home` volume, so login survives
-   container upgrades.
+   It prints a device code to open in any browser (add
+   `--provider idc --start-url <url>` for IAM Identity Center). The sign-in
+   persists in the `kirocrew-home` volume, so it survives container upgrades.
+   `docker exec kirocrew kirocrew kas whoami` shows the identity in use.
 
 2. **Open the dashboard** — every request requires a token; mint a login
    link yourself:
@@ -83,7 +86,7 @@ home). Pass them with `-e` / compose `environment:`:
 | `WEBEX_BOT_TOKEN` | Webex bot |
 | `MICROSOFT_APP_ID`, `MICROSOFT_APP_PASSWORD`, `MICROSOFT_APP_TENANT_ID` | Microsoft Teams bot (requires the `teams` extra) |
 | `FEISHU_APP_ID`, `FEISHU_APP_SECRET` | Feishu bot (requires the `feishu` extra) |
-| `KIRO_API_KEY` | kiro-cli model credential alternative to interactive login |
+| `KIRO_API_KEY` | Model credential alternative to `kirocrew kas login`. The engine uses it only with `agent.kas_api_key_sign_in` set to `true`: a first run (no `config.json` in the volume yet) with the key seeds that setting, and an existing `config.json` without it gets a startup note naming it. While the key is in use, the gateway start prints no `kirocrew kas login` step, and first-run setup offers Continue with Kiro with no sign-in: a sign-in would replace the key with a stored account |
 | `KIROCREW_PORT` | Dashboard port (default 5476) |
 | `KIROCREW_BIND` | Bind address inside the container (image default `0.0.0.0`; see below) |
 | `KIROCREW_ALLOW_UNSANDBOXED` | Set `1` on first run (no `config.json` in the volume yet) to explicitly allow agent exec without the inner sandbox (see Sandbox below) |
@@ -132,8 +135,8 @@ which need no file edit at all.)
 
 ## State and upgrades
 
-All persistent state — gateway home (`~/.kiro/crew`), kiro-cli credentials,
-agents, skills — lives under `/home/kirocrew`. One named volume covers all
+All persistent state (the gateway home `~/.kiro/crew` with Kiro Crew's own
+sign-in, agents and skills) lives under `/home/kirocrew`. One named volume covers all
 of it, so an upgrade replaces the container and keeps the volume: the new
 container mounts the same volume and carries on with the same crew.
 
@@ -247,10 +250,12 @@ and nothing more: no extra published port and no `dashboard.url` change.
    and secret on the card, or pass
    `-e KIROCREW_CONNECTIONS_GITHUB_CLIENT_ID=...` and
    `-e KIROCREW_CONNECTIONS_GITHUB_CLIENT_SECRET=...`.
-2. Make sure kiro-cli is signed in inside the container
-   (`docker exec -it kirocrew kiro-cli login`, from
-   [First-run setup](#first-run-setup)). Connect starts its sign-in on
-   kiro-cli for a provider with a registered app, whatever backend chats use.
+2. Make sure Kiro Crew is signed in inside the container
+   (`docker exec -it kirocrew kirocrew kas login`, from
+   [First-run setup](#first-run-setup)). The image carries no kiro-cli, so a
+   provider with a registered app connects only through Kiro Crew's own
+   sign-in: turn on **MCP sign-in by Kiro Crew** under **Settings → Developer
+   → Feature previews** (`dashboard.feature_previews.crew_oauth`) first.
 3. Click **Connect**. A tab opens on "Connecting..." while the gateway asks
    the provider for an approval address, then moves to the provider's
    consent page. After you approve, the browser lands on
@@ -263,22 +268,10 @@ and nothing more: no extra published port and no `dashboard.url` change.
 If the tab stays on "Connecting..." and the card then reports that
 authorization setup timed out, the provider never asked for sign-in within
 90 seconds, so no approval address was made. Retrying alone rarely changes
-that. Check `docker exec kirocrew kiro-cli whoami`, and that the container
+that. Check `docker exec kirocrew kirocrew kas whoami`, and that the container
 reaches the provider's MCP server (for GitHub, `https://api.githubcopilot.com/mcp/`).
 When you report it, include the `kiro_crew.connections.mint` lines from
 `docker logs kirocrew`.
-
-If the card instead reports that authorization setup failed and
-`docker logs kirocrew` says kiro-cli turned MCP off for this session, kiro-cli
-started no MCP server at all: it could not read the MCP governance setting of
-the account it is signed in to, or MCP is off for that account. First check
-which account that is. **Settings → Kiro Account** says when kiro-cli is
-signed in to another account than Kiro Agent; signing kiro-cli in to the
-account Kiro Agent uses (`docker exec -it kirocrew kiro-cli logout`, then
-`docker exec -it kirocrew kiro-cli login`) is the first thing to try. Also
-check that the container reaches Kiro's management endpoint
-(`https://management.us-east-1.kiro.dev/` for an AWS Builder ID or a us-east-1
-account), then connect again.
 
 ## Sandbox troubleshooting
 
@@ -430,8 +423,8 @@ propagation mount is refused). The gateway then reports
 mount(MS_REC|MS_PRIVATE) on / failed with errno 13 (EACCES)
 ```
 
-with the remedy token `mount_denied`, and a `kiro-cli` that is installed and
-signed in stays unverified until you choose one of two postures. Neither
+with the remedy token `mount_denied`, and agent commands stay unverified until
+you choose one of two postures. Neither
 needs a root user or `CAP_SYS_ADMIN`.
 
 **Let the sandbox run** — set the container's AppArmor profile to
@@ -551,49 +544,42 @@ requires BuildKit — the default builder since Docker 23. On an older engine
 (where the classic builder rejects `RUN --mount` with `Unknown flag: mount`),
 prefix the build with `DOCKER_BUILDKIT=1`.
 
-### Baking in the KAS engine (`BUNDLE_KAS`)
+### The baked KAS engine (`BUNDLE_KAS`)
 
-The `agent.kas_bundle` route runs Kiro Crew's own pinned KAS engine instead of
-going through kiro-cli. By default the image does not carry that engine: when
-the gateway starts and finds none, it downloads it (about 55 MB) into the home
-volume, whatever `agent.kas_bundle` says. If that start-time download fails,
-the next chat that takes the route tries again, and `docker exec <container> kirocrew kas install`
-fetches it on demand. To build an image with the engine already inside:
-
-```
-docker build -f docker/Dockerfile --build-arg BUNDLE_KAS=1 -t kirocrew:dev-kas .
-```
-
-The build runs the backend's own installer (`acp.kas_bundle.install_bundle`,
-the same code `kirocrew kas install` and the desktop build run) against the
-version this release pins (`KAS_PIN_VERSION` in `acp/kas_pin.py`) and refuses a
-manifest whose bytes do not hash to `KAS_PIN_MANIFEST_SHA256`. The engine lands
-in `/usr/local/share/kirocrew/kas`, outside the home volume and owned by root,
-so a mounted home cannot shadow or rewrite it. The build then reads the tree
-back as the `kirocrew` user and fails if the gateway could not use it.
+Every chat in the image runs Kiro Crew's own pinned KAS engine, and the image
+carries that engine by default (`BUNDLE_KAS=1`), so the first chat downloads
+nothing. The build runs the backend's own installer
+(`acp.kas_bundle.install_bundle`, the same code `kirocrew kas install` and the
+desktop build run) against the version this release pins (`KAS_PIN_VERSION` in
+`acp/kas_pin.py`) and refuses a manifest whose bytes do not hash to
+`KAS_PIN_MANIFEST_SHA256`. The engine lands in `/usr/local/share/kirocrew/kas`,
+outside the home volume and owned by root, so the container cannot rewrite the
+baked copy. The build then reads the tree back as the `kirocrew` user and fails
+if the gateway could not use it. That build-time check covers only the baked
+copy.
 
 The image sets `KIROCREW_BUNDLED_KAS_DIR=/usr/local/share/kirocrew/kas` as an
 `ENV`, the variable the desktop app sets for its own copy, so the gateway and
-every `docker exec` command see it. The backend reads it as a second root after
-the home volume's own `kirocrew kas install`, so an engine you install yourself
-still wins. `docker exec <container> kirocrew kas status` reports the baked copy
-as `(built into the app)`. On an image built without `BUNDLE_KAS=1` the
-directory exists but is empty, and nothing reads as built in.
+every `docker exec` command see it. The backend reads it after the home volume
+(`acp.kas_bundle.installed_bundle`): an engine for the same pinned version that
+is already in the mounted home, from your own `kirocrew kas install` or an
+earlier container, is used first, and the image's build-time check does not
+cover it. The baked copy runs only when the home has none for that version.
+`docker exec <container> kirocrew kas status` reports which copy is in use, the
+baked one as `(built into the app)`.
 
-The image is a packaged build, so with `agent.kas_bundle` unset it prefers the
-built-in engine: KAS chats run on it once you are signed in to Kiro Crew, and a
-container signed in only to kiro-cli stays on kiro-cli until then. If the first
-move to the engine fails, that chat runs on kiro-cli and new chats try the
-engine again after 10 minutes. A saved value always wins. To pin the route
-either way:
+The engine adds about 370 MB to the image. To build a smaller image without it:
 
 ```
-docker exec <container> kirocrew config set agent.kas_bundle true   # or false for kiro-cli
-docker restart <container>
+docker build -f docker/Dockerfile --build-arg BUNDLE_KAS=0 -t kirocrew:dev-small .
 ```
 
-`BUNDLE_KAS` defaults to `0` because the extracted engine adds about 370 MB to
-the image.
+On that image the directory exists but is empty, nothing reads as built in, and
+the gateway downloads the pinned engine (about 55 MB) into the home volume when
+it starts and finds none, whatever `agent.kas_bundle` says. That needs HTTPS
+egress to `agent.kas_bundle_url`. If the start-time download fails, the next
+chat tries again, and `docker exec <container> kirocrew kas install` fetches it
+on demand.
 
 ## Troubleshooting
 

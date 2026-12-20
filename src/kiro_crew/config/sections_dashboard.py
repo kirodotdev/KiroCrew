@@ -32,10 +32,26 @@ EXTERNAL_TERMINAL_APPS: tuple[str, ...] = (
     "xfce4-terminal",
 )
 
-# The values ``dashboard.default_approval_mode`` takes: the mode a plain chat the
-# owner starts from the dashboard opens on (``dashboard.chat_default_mode``).
-# ``yolo`` is process-wide, never one chat's start mode.
-DEFAULT_APPROVAL_MODES: tuple[str, ...] = ("normal", "trust_reads", "trust")
+# The values ``dashboard.default_approval_mode`` takes: the picker's "All chats"
+# mode, which a plain chat the owner starts from the dashboard opens on
+# (``dashboard.chat_default_mode``) and which every open chat with no pick of its
+# own takes when it is set (``dashboard.mode_scope``). ``yolo`` is set in
+# Settings > Security, never as All chats.
+DEFAULT_APPROVAL_MODES: tuple[str, ...] = ("normal", "trust_reads", "approve_for_me", "trust")
+
+# Feature previews that run only while each preview they name is on too. The
+# stored switches are never changed for it: a dependent whose prerequisite is off
+# stays saved and reads as off (``edition_locks.preview_on``) until the person
+# turns the prerequisite on. ``PREVIEW_REQUIRES`` in
+# ``website/src/utils/previewFlags.ts`` is the dashboard's copy, and
+# test_feature_previews_config.py pins the two equal.
+#: A renamed Feature Preview: a config that saved the old name reads as the new one
+#: (``loader_builders._feature_previews``), so the person's switch survives.
+LEGACY_FEATURE_PREVIEW_ALIASES: dict[str, str] = {"channel_servers": "slack_v2"}
+
+FEATURE_PREVIEW_REQUIRES: dict[str, tuple[str, ...]] = {
+    "slack_v2": ("mcp_events",),
+}
 
 # The local editors the Markdown panel's "Open in <editor>" row can target
 # (``dashboard.remote_editor.editor``). Each id is the URL scheme of an editor
@@ -66,11 +82,12 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # and every permissions.browser verb.
     "app_browser_sdk",
     "artifact_deploy",
+    # Has server behavior: kiro_crew.background_compaction_scope.preview_on turns on
+    # background compaction for KAS dashboard chats (not cron) and stops Crew's own
+    # threshold compaction on them.
+    "background_compaction",
     "bot_chat_app_tools",
     "bridge_approvals",
-    # Has server behavior: kiro_crew.channel_host.boot starts the channel servers
-    # (channel_servers.servers) at gateway start only while it is on.
-    "channel_servers",
     "chat_runtime_sharing",
     # Has server behavior: kiro_crew.worker_guidance.enabled gates every guidance
     # file read, conductor.md, work_dispatch(guidance=) and the chat's guidance route.
@@ -98,12 +115,20 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # Has server behavior: kiro_crew.acp.kas_engine_subagents.kas_subagents_preview_on
     # mounts the engine's sub-agent tool on a KAS chat's default agent.
     "kas_subagents",
+    # Has server behavior: the base of every native MCP integration. At gateway
+    # start, kiro_crew.channel_host.auto_boot runs an events shim for a Bot whose
+    # harness has no MCP events; the previews FEATURE_PREVIEW_REQUIRES names run
+    # only while it is on.
+    "mcp_events",
     # Has server behavior: kiro_crew.pod_host_sign_in lends a pod's bundled KAS
     # engine this host's Crew sign-in (access tokens only) while it is on.
     "pod_host_sign_in",
     "remote_crew_chat",
     "session_environments",
     "session_harness",
+    # Has server behavior: kiro_crew.channel_host.boot starts the Slack v2 servers
+    # (channel_servers.servers) at gateway start only while it and mcp_events are on.
+    "slack_v2",
     # Has server behavior: kiro_crew.acp.usage_limit_window reads it, through
     # usage_limit_contract.usage_limit_windows_on, when a Kiro limit error is raised.
     "usage_limit_windows",
@@ -696,12 +721,14 @@ class DashboardConfig:
     default_approval_mode: str = field(
         default="normal",
         metadata=_meta(
-            "New chats start on",
-            "Approval mode a plain chat you start from the dashboard opens on: "
-            "'normal' asks before each tool; 'trust_reads' runs read-only tools "
-            "and read-only shell commands without asking; 'trust' runs tools without "
-            "asking and answers block-rule override cards, as picking Trust in the chat "
-            "does. Crewmates, channels, "
+            "All chats mode",
+            "The approval mode the chat picker's All chats pill sets: plain chats you "
+            "start from the dashboard open on it, and open chats with no pick of their "
+            "own take it when it is set. 'normal' asks before each tool; 'trust_reads' "
+            "runs read-only tools and read-only shell commands without asking; "
+            "'approve_for_me' lets the engine approve the calls it judges safe, where the "
+            "chat can hold it, and is 'normal' elsewhere; 'trust' runs tools without "
+            "asking, as picking Trust in the chat does. Crewmates, channels, "
             "schedules and agents keep their own settings, and the approval-modes "
             "policy can hold a chat on 'normal'.",
             enum=list(DEFAULT_APPROVAL_MODES),

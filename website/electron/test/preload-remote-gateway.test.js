@@ -14,13 +14,14 @@ const Module = require("module");
 const PRELOAD = path.join(__dirname, "..", "preload.js");
 const LOCAL_ONLY = ["remoteCrewSetupAPI", "crashReportsAPI", "wslAPI", "fileOpenAPI", "folderPickAPI", "externalTerminalAPI", "relayCrewAPI", "wakatimeConnectAPI"];
 
-function loadPreload(answer) {
+function loadPreload(answer, framelessAnswer) {
   const exposed = {};
   const fakeElectron = {
     contextBridge: { exposeInMainWorld: (key, api) => { exposed[key] = api; } },
     ipcRenderer: {
       send() {},
-      sendSync: (channel) => (channel === "dashboard:is-remote-gateway" ? answer : undefined),
+      sendSync: (channel) => (channel === "dashboard:is-remote-gateway" ? answer
+        : channel === "dashboard:linux-frameless" ? framelessAnswer : undefined),
       invoke: () => Promise.resolve(),
       on() {},
       removeListener() {},
@@ -67,4 +68,16 @@ test("both windows can ask for pane forwards; a remote gateway's window is the o
   for (const exposed of [loadPreload(true), loadPreload(false)]) {
     assert.equal(typeof exposed.remoteCrewPaneAPI.forwardPorts, "function");
   }
+});
+
+test("linuxFrameless comes from the shell's answer, not the renderer's command line", () => {
+  const argv = process.argv;
+  process.argv = [...argv, "--kc-linux-frameless"];
+  try {
+    assert.equal(loadPreload(false, false).kirocrew.linuxFrameless, false, "a stray switch on the command line is not the answer");
+  } finally {
+    process.argv = argv;
+  }
+  assert.equal(loadPreload(false, true).kirocrew.linuxFrameless, true, "frameless when the window says so");
+  assert.equal(loadPreload(false, undefined).kirocrew.linuxFrameless, false, "an unanswered ask reads as framed");
 });

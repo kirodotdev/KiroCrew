@@ -43,6 +43,13 @@ def memory_recall(name: str, args: dict[str, Any]) -> str:
     if args.get("mode") == "open":
         return _memory_open(args)
     query = args.get("query")
+    if args.get("mode") == "exact" and not (isinstance(query, str) and query.strip()):
+        query = args.get("id")
+        if not isinstance(query, str) or not query.strip():
+            return "Error: exact needs an id, in query or id"
+        if len(query) > 512:
+            return "Error: exact id must contain 1–512 characters"
+        query = query.strip()
     if not isinstance(query, str) or not query.strip() or len(query) > 2000:
         return "Error: query must contain 1–2000 characters"
     session, refusal = mcp_core.require_strict_session_key(
@@ -957,6 +964,17 @@ def _remember_lesson_and_pin(sk: str, content: str) -> str:
         )
     if saved.get("error"):
         return f"Nothing pinned: the lesson was not saved ({saved['error']})." + lost
+    if saved.get("outcome") == "deduped":
+        raw_winner = saved.get("winner")
+        winner = raw_winner.strip() if isinstance(raw_winner, str) else ""
+        # Deduplication matches on text, so the kept lesson can say the opposite
+        # of the submission: name it as the one kept, never as one that covers it.
+        winner_line = f"\nThe stored lesson that was kept: {winner}" if winner else ""
+        return (
+            "Nothing pinned: deduplication declined the save and kept an existing"
+            " stored lesson, so nothing was saved."
+            f"{winner_line}{lost}"
+        )
     if saved.get("ok") is not True:
         return (
             f"Nothing pinned: the lesson was not saved ({saved.get('outcome') or 'refused'})."

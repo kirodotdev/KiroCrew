@@ -103,7 +103,13 @@ def _write_metric_line(record: dict[str, Any]) -> None:
         return
     try:
         line = json.dumps(record, separators=(",", ":"))
-        with open(_METRICS_PATH, "a", encoding="utf-8") as fh:
+        # Windows: append-only access, so concurrent requests keep every line.
+        from kiro_crew.owner_only_files import open_append_only
+
+        metrics = open_append_only(_METRICS_PATH, "a", encoding="utf-8")
+        if metrics is None:
+            metrics = open(_METRICS_PATH, "a", encoding="utf-8")
+        with metrics as fh:
             fh.write(line + "\n")
     except OSError:
         # Disk full, permission denied, rotation race — drop silently.
@@ -829,8 +835,9 @@ async def _route_backend_message(
         # Attribute request-scoped notifications (progress, or a log tied
         # to an in-flight call) to their owning stub so they are not leaked
         # to co-pooled tenants sharing this backend.
-        owner = self._notification_owner(msg)
-        if owner is not None:
+        if (progress_frame := _progress_frame(self._pending_requests, msg)) is not None:
+            await self._deliver_to_stub(*progress_frame)
+        elif (owner := self._notification_owner(msg)) is not None:
             await self._deliver_to_stub(owner, msg)
         elif (listen_frame := _listen_stream_frame(self._pending_requests, msg)) is not None:
             await self._deliver_to_stub(*listen_frame)
@@ -1000,8 +1007,9 @@ def _notification_owner(self: Backend, msg: dict[str, Any]) -> Optional[str]:
     genuinely global notifications, which the caller broadcasts.
 
     progressToken collisions across tenants are possible (clients pick
-    their own), so only a UNIQUELY-owned token routes; an ambiguous token
-    falls through to broadcast (no worse than the pre-scoping behaviour)."""
+    their own), so only a UNIQUELY-owned token routes; the caller drops a
+    frame with no owner. A request forwarded under a token of its own is
+    routed by :func:`_progress_frame` instead."""
     params = msg.get("params")
     if not isinstance(params, dict):
         return None
@@ -1011,7 +1019,11 @@ def _notification_owner(self: Backend, msg: dict[str, Any]) -> Optional[str]:
         owners = {
             p.stub_uuid
             for p in self._pending_requests.values()
-            if p.progress_token == token and p.stub_uuid != "__init__"
+            # A request that went upstream under a token of its own
+            # (``upstream_progress_token``) is matched by that token only.
+            if p.upstream_progress_token is None
+            and p.progress_token == token
+            and p.stub_uuid != "__init__"
         }
         if len(owners) == 1:
             return next(iter(owners))
@@ -1023,6 +1035,25 @@ def _notification_owner(self: Backend, msg: dict[str, Any]) -> Optional[str]:
             pending = self._pending_requests.get(str(related_id))
             if pending is not None and pending.stub_uuid != "__init__":
                 return pending.stub_uuid
+    return None
+
+
+def _progress_frame(
+    pending_requests: dict[str, _PendingRequest], msg: dict[str, Any]
+) -> Optional[tuple[str, dict[str, Any]]]:
+    """The stub a progress notification belongs to by the token its request went
+    upstream with, and the frame carrying that stub's own token again. None when
+    no pending request went upstream with that token."""
+    params = msg.get("params")
+    if not isinstance(params, dict):
+        return None
+    token = params.get("progressToken")
+    if not isinstance(token, str):
+        return None
+    for pending in pending_requests.values():
+        if pending.upstream_progress_token == token and pending.stub_uuid != "__init__":
+            restored = {**params, "progressToken": pending.progress_token}
+            return pending.stub_uuid, {**msg, "params": restored}
     return None
 
 

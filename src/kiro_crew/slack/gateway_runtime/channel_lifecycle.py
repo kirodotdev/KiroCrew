@@ -272,6 +272,11 @@ async def _connect_slack(self: GatewayOrchestrator) -> bool:
             maintenance_executor(), _channel_transport_permitted, "slack"
         )
         return connect_relay_door(self, permitted)
+    from kiro_crew.slack.enterprise import note_workspace_connected
+
+    # Not connected until the connect below returns: a workspace that passed
+    # ``auth.test`` names nobody's ids while this Slack is down, disabled or denied.
+    note_workspace_connected(False)
     if not self._socket_client:
         return False
     loop = asyncio.get_running_loop()
@@ -284,6 +289,7 @@ async def _connect_slack(self: GatewayOrchestrator) -> bool:
         return False
     try:
         await self._socket_client.connect()
+        note_workspace_connected(True)
         # Best-effort, like the line below: a closed terminal must not undo a connect.
         with contextlib.suppress(Exception):
             print("👻 Kiro Crew gateway connected to Slack")
