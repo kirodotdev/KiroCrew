@@ -246,6 +246,41 @@ def test_the_tool_refuses_view_and_view_file_together(monkeypatch):
     assert out.startswith("Error:") and "not both" in out
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        {**_package_body(), "view_file": None},
+        {
+            **{k: v for k, v in _package_body().items() if k != "view"},
+            "view": None,
+            "view_file": "/work/page.html",
+        },
+    ],
+    ids=["view-with-null-view_file", "view_file-with-null-view"],
+)
+def test_the_tool_refuses_both_page_keys_when_one_is_null(monkeypatch, body):
+    # The save route counts a present key as sent, null included, and answers 400.
+    monkeypatch.setattr(mcp_panel, "_strict_session_key", lambda: ("sk", ""))
+    monkeypatch.setattr(mcp_panel, "_post", lambda *_a, **_k: pytest.fail("posted"))
+
+    out = mcp_panel._call_tool_inner("dashboard_save", body)
+
+    assert out == "Error: send the page as `view` or as `view_file`, not both"
+
+
+def test_the_tool_treats_null_widgets_as_sent(monkeypatch):
+    # The route refuses `"widgets": null`; the tool must not drop it and save.
+    from kiro_crew import widgets_preview
+
+    monkeypatch.setattr(widgets_preview, "widgets_enabled", lambda: True)
+    monkeypatch.setattr(mcp_panel, "_strict_session_key", lambda: ("sk", ""))
+    monkeypatch.setattr(mcp_panel, "_post", lambda *_a, **_k: pytest.fail("posted"))
+
+    out = mcp_panel._call_tool_inner("dashboard_save", {**_package_body(), "widgets": None})
+
+    assert out.startswith("Error: `widgets` must be a list of widgets")
+
+
 # A template past the ceiling keeps its card
 
 

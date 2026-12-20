@@ -217,15 +217,14 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # fourth key impossible to pass through from here. The gateway refuses one
         # too; this is the half that cannot send it.
         page: dict[str, Any] = {}
-        view_file = args.get("view_file")
-        if view_file is not None:
+        # A key counts as SENT when it is present, null included: the save route
+        # asks `in`, so a null second page key is refused here exactly as there.
+        if "view" in args and "view_file" in args:
+            return "Error: send the page as `view` or as `view_file`, not both"
+        if "view_file" in args:
+            view_file = args["view_file"]
             # The page by path: the gateway reads it through its own file gate, so
             # only the string travels from here.
-            if args.get("view") is not None:
-                return (
-                    "Error: send the page as `view` or as `view_file`, not both -- "
-                    "`view_file` is the path to the same HTML"
-                )
             if not isinstance(view_file, str) or not view_file.strip():
                 return "Error: `view_file` must be an absolute path to the page's HTML file"
             page["view_file"] = view_file
@@ -243,9 +242,10 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
                 )
             page[key] = part
         # Optional fourth: forwarded only when sent, so a save without it keeps the
-        # stored widgets exactly as it did before widgets existed.
-        widgets = args.get("widgets")
-        if widgets is not None:
+        # stored widgets exactly as it did before widgets existed. Sent means
+        # present, null included, as the save route counts it.
+        if "widgets" in args:
+            widgets = args["widgets"]
             from kiro_crew.widgets_preview import mcp_refusal
 
             # Behind the `widgets` feature preview: refused before the gateway is
