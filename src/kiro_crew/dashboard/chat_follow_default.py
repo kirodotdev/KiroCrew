@@ -113,6 +113,8 @@ class _Kept:
     pinned: frozenset[str] = _NO_PINS
     #: The chat's raw title, ``""`` when untitled. Shown, never part of the digest.
     title: str = ""
+    #: Whether the Default Model was Auto (decision model) when this chat was counted.
+    routed_default: bool = False
 
 
 def _shown_close(meta: Mapping[str, Any]) -> object:
@@ -143,6 +145,35 @@ def _pinned_crewmates() -> frozenset[str]:
     return frozenset(name for name, agent in agents.items() if normalize_agent_model(agent.model))
 
 
+def _routed_default() -> bool:
+    """Whether the Default Model is Auto (decision model). Blocking (a config read)."""
+    from kiro_crew.config.loader import overlay_pins
+
+    agent = KiroCrewConfig.load().agent
+    if overlay_pins("agent", "model"):
+        return False
+    return agent.model_jev_route is True and not normalize_agent_model(agent.model)
+
+
+def _follow_target(agent: object, agent_kind: object, memory_mode: object) -> str:
+    """What a cleared chat is set to: ``auto`` where a new chat would start routed, else ``""``.
+
+    Under the routed default (read now, not at the count) a new chat that keeps
+    memory, on an agent that pins no model, starts on ``auto``, which routes while
+    the decision model is on, so a cleared chat lands there too. Any other chat
+    keeps ``""``, as its new chats do. Blocking (a config read): run off the loop.
+    """
+    from kiro_crew.config.loader import resolve_agent_tier_model
+
+    if memory_mode not in (None, "persistent") or not _routed_default():
+        return ""
+    name = agent if isinstance(agent, str) and agent else None
+    kind = agent_kind if isinstance(agent_kind, str) else ""
+    if resolve_agent_tier_model(KiroCrewConfig.load(), name, selection_kind=kind):
+        return ""
+    return "auto"
+
+
 def _on_pinned_crewmate(agent: object, agent_kind: object, pinned: frozenset[str]) -> bool:
     """Whether a chat runs a crewmate that pins a model: the resolver's crewmate pick."""
     return isinstance(agent, str) and agent in pinned and agent_kind != "template"
@@ -161,10 +192,14 @@ def _persons_line(meta: Mapping[str, Any]) -> bool:
     return meta.get("executor") != "remote"
 
 
-def _line_model(meta: Mapping[str, Any], pinned: frozenset[str] = _NO_PINS) -> str:
+def _line_model(
+    meta: Mapping[str, Any], pinned: frozenset[str] = _NO_PINS, routed_default: bool = False
+) -> str:
     """The model a person-started chat's metadata line keeps, or ``""``."""
     model = meta.get("model")
     if not isinstance(model, str) or not model:
+        return ""
+    if routed_default and model == "auto":
         return ""
     if not _persons_line(meta):
         return ""
@@ -174,9 +209,16 @@ def _line_model(meta: Mapping[str, Any], pinned: frozenset[str] = _NO_PINS) -> s
 
 
 def _slot_model(
-    slot: _ChatSlot, pinned: frozenset[str] = _NO_PINS, state: DashboardState | None = None
+    slot: _ChatSlot,
+    pinned: frozenset[str] = _NO_PINS,
+    state: DashboardState | None = None,
+    routed_default: bool = False,
 ) -> str:
     """The model a person-started live chat keeps, or ``""``; the line rule, on the slot.
+
+    A chat on ``auto`` already follows a *routed_default*: ``auto`` routes while the
+    decision model is on (``decisions_hooks._jev_route_armed``), which is where a
+    plain New chat starts, and clearing it to ``""`` would turn its routing off.
 
     A chat a throttle or refusal fallback is serving keeps ``""`` too, whichever of
     its live tabs in *state* holds the record: a clear bumps the pick generation they
@@ -187,6 +229,8 @@ def _slot_model(
     if not isinstance(model, str) or not model:
         return ""
     if fallback_serves_binding(state, slot):
+        return ""
+    if routed_default and model == "auto":
         return ""
     if slot._created_by or slot._app:
         return ""
@@ -241,6 +285,7 @@ def _closed_lines(
     loaded_stems: frozenset[str],
     judged: frozenset[str],
     pinned: frozenset[str],
+    routed_default: bool = False,
 ) -> tuple[list[tuple[str, str, object, str]], set[str]]:
     """The lines a count reads: closed chats that keep a model, and loaded ones withheld.
 
@@ -265,7 +310,7 @@ def _closed_lines(
         meta, readable = conversation_log.get_metadata_status(stem)
         if not readable:
             continue
-        model = _line_model(meta, pinned)
+        model = _line_model(meta, pinned, routed_default)
         if model:
             found.append((stem, model, _shown_close(meta), _line_title(meta, stem)))
     return found, withheld
@@ -275,7 +320,7 @@ def _constructing(state: DashboardState, name: str) -> bool:
     return name in getattr(state, "_slots_under_construction", ())
 
 
-async def _kept_models(state: DashboardState) -> dict[str, _Kept]:
+async def _kept_models(state: DashboardState, routed: bool | None = None) -> dict[str, _Kept]:
     """Every chat that keeps a model, by slot name.
 
     A loaded chat is judged on its slot, whose next save writes the line, and on
@@ -284,17 +329,20 @@ async def _kept_models(state: DashboardState) -> dict[str, _Kept]:
     the slot's saves; ``app`` is slot-owned, so the first full save drops it and
     the chat is a plain one from then on. A chat that is not loaded is judged on
     its line, unless a close recorded in this process has not reached that line or
-    ``state.slot_exists`` still reports it open.
+    ``state.slot_exists`` still reports it open. *routed* is the routed default the
+    caller read once for its whole answer, or ``None`` to read it here.
     """
     pinned = await asyncio.to_thread(_pinned_crewmates)
+    if routed is None:
+        routed = await asyncio.to_thread(_routed_default)
     kept: dict[str, _Kept] = {}
     loaded_stems: set[str] = set()
     for name, slot in list(state._slots.items()):
         stem = transcript_stem(slot_history_key(slot))
         loaded_stems.add(stem)
-        model = _slot_model(slot, pinned, state)
+        model = _slot_model(slot, pinned, state, routed)
         if model and not _constructing(state, name):
-            kept[name] = _Kept(model, stem, pinned, _slot_title(slot))
+            kept[name] = _Kept(model, stem, pinned, _slot_title(slot), routed)
     conversation_log = getattr(state, "conversation_log", None)
     if conversation_log is None:
         return kept
@@ -304,6 +352,7 @@ async def _kept_models(state: DashboardState) -> dict[str, _Kept]:
         frozenset(loaded_stems),
         frozenset(entry.stem for entry in kept.values()),
         pinned,
+        routed,
     )
     kept = {name: entry for name, entry in kept.items() if entry.stem not in withheld}
     for stem, model, shown, title in closed:
@@ -314,15 +363,19 @@ async def _kept_models(state: DashboardState) -> dict[str, _Kept]:
             continue
         if _archive_pending(slot_close_instant(state, name), shown):
             continue
-        kept[name] = _Kept(model, stem, pinned, title)
+        kept[name] = _Kept(model, stem, pinned, title, routed)
     return kept
 
 
 def _digest(kept: Mapping[str, _Kept]) -> str:
-    """One value for the set: which chats, and the model each keeps."""
+    """One value for the set: which chats, the model each keeps, and whether it is routed.
+
+    The routed default is part of it, so a confirm whose count was taken under the
+    other default is refused rather than landing chats somewhere the confirm did not say.
+    """
     h = hashlib.sha256()
     for name in sorted(kept):
-        h.update(f"{name}\0{kept[name].model}\n".encode())
+        h.update(f"{name}\0{kept[name].model}\0{kept[name].routed_default}\n".encode())
     return h.hexdigest()
 
 
@@ -333,6 +386,7 @@ async def _clear_loaded(
     model: str,
     pinned: frozenset[str],
     default_model: str | None = None,
+    routed_default: bool = False,
 ) -> str:
     """Clear and save a loaded chat: :data:`CHANGED`, :data:`SKIPPED` or :data:`FAILED`.
 
@@ -359,14 +413,17 @@ async def _clear_loaded(
 
     session_key = effective_session_key(slot)
     async with slot_switch_session_lock(session_key), slot._model_pick_lock:
+        target = await asyncio.to_thread(
+            _follow_target, slot.agent, slot.agent_kind, slot.memory_mode
+        )
         if state._slots.get(name) is not slot or effective_session_key(slot) != session_key:
             return SKIPPED
-        if _slot_model(slot, pinned, state) != model:
+        if _slot_model(slot, pinned, state, routed_default) != model:
             return SKIPPED
         history_key = slot_history_key(slot)
         old_jev_route = slot.jev_route
-        slot.model = ""
-        slot.jev_route = False
+        slot.model = target
+        slot.jev_route = target == "auto"
         slot._model_pick_gen += 1
         cleared_gen = slot._model_pick_gen
         slot._dirty = True
@@ -392,7 +449,7 @@ async def _clear_loaded(
                 return SKIPPED
             if (
                 effective_session_key(slot) == session_key
-                and slot.model == ""
+                and slot.model == target
                 and not fallback_serves_binding(state, slot)
             ):
                 slot.model = model
@@ -443,7 +500,9 @@ async def _clear(
         return SKIPPED
     slot = state._slots.get(name)
     if slot is not None:
-        return await _clear_loaded(state, name, slot, kept.model, kept.pinned, default_model)
+        return await _clear_loaded(
+            state, name, slot, kept.model, kept.pinned, default_model, kept.routed_default
+        )
     if state.slot_exists(name):
         # A tab the boot restore has not rebuilt yet, or could not read: rebuilding it
         # applies the line it read before the rewrite, so it is left for the next press.
@@ -455,11 +514,18 @@ async def _clear(
     # before its slot leaves ``_slots``, so a slot already gone has one here.
     close = slot_close_instant(state, name)
     try:
+        seen, _readable = await asyncio.to_thread(conversation_log.get_metadata_status, kept.stem)
+        seen = seen or {}
+        target = await asyncio.to_thread(
+            _follow_target, seen.get("agent"), seen.get("agent_kind"), seen.get("memory_mode")
+        )
         written = await asyncio.to_thread(
             conversation_log.update_metadata_if,
             kept.stem,
-            {"model": ""},
+            {"model": target},
             lambda meta: _line_model(meta, kept.pinned) == kept.model
+            and meta.get("agent") == seen.get("agent")
+            and meta.get("agent_kind") == seen.get("agent_kind")
             and not _archive_pending(close, _shown_close(meta)),
             require_existing=True,
             require_write=True,
@@ -475,10 +541,12 @@ async def _clear(
     # the old model in memory, and its next save would write it back.
     slot = state._slots.get(name)
     if slot is not None:
-        cleared = await _clear_loaded(state, name, slot, kept.model, kept.pinned, default_model)
+        cleared = await _clear_loaded(
+            state, name, slot, kept.model, kept.pinned, default_model, kept.routed_default
+        )
         if cleared == FAILED:
             return FAILED
-        if cleared == SKIPPED and (state._slots.get(name) is not slot or slot.model != ""):
+        if cleared == SKIPPED and (state._slots.get(name) is not slot or slot.model != target):
             return SKIPPED
     return CHANGED
 
@@ -487,8 +555,9 @@ async def api_chat_slots_follow_default(request: web.Request) -> web.Response:
     """``GET`` counts the chats that keep a model; ``POST {digest}`` clears them.
 
     Owner-only, like the Settings write it sits beside: it changes every chat a
-    person started. ``GET`` answers ``{count, digest, default_model, models,
-    titles}``: ``models`` is ``[{model, count}]``, most first, and ``titles`` the
+    person started. ``GET`` answers ``{count, digest, default_model, routed_default,
+    models, titles}``: ``routed_default`` is whether the Default Model is Auto
+    (decision model), ``models`` is ``[{model, count}]``, most first, and ``titles`` the
     first five counted chats' redacted titles, ``""`` when untitled. ``POST`` answers
     ``{ok, changed}``; 409 ``chats_changed`` with the fresh ``{count, digest}``,
     changing nothing, when the set differs from the one the digest names; and 500
@@ -499,7 +568,8 @@ async def api_chat_slots_follow_default(request: web.Request) -> web.Response:
         return denied
     state: DashboardState = request.app["state"]
     if request.method == "GET":
-        kept = await _kept_models(state)
+        routed = await asyncio.to_thread(_routed_default)
+        kept = await _kept_models(state, routed)
         default_model = await asyncio.to_thread(_saved_default_model)
         shown = list(kept.values())[:_SHOWN_TITLES]
         return web.json_response(
@@ -507,6 +577,7 @@ async def api_chat_slots_follow_default(request: web.Request) -> web.Response:
                 "count": len(kept),
                 "digest": _digest(kept),
                 "default_model": default_model,
+                "routed_default": routed,
                 "models": _by_model(kept),
                 "titles": [_shown_title(entry.title) for entry in shown],
             }

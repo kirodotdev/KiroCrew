@@ -81,6 +81,7 @@ const UNMAPPED_PANELS: Record<string, string> = {
   'CustomThemeRow.tsx': "one row of the Display tab's Appearance > Custom & Installed Themes list: a theme's name and its Edit, Refresh and Delete actions; it acts on one theme and holds no setting",
   'FeatureTipsList.tsx': "the Chat tab's Discovery list of every curated tip, each with its own action button that navigates to the tip's setting; it reads the tip pool and holds no setting",
   'FollowDefaultModelAction.tsx': 'one action button under the Chat tab\'s Default Model that counts, then clears, the model older chats keep; it holds no setting of its own',
+  'DefaultModelDecisionNote.tsx': "an informational line under the Chat tab's Default Model about its Auto (decision model) entry, with a link to the Decisions card; it holds no setting of its own",
   'ChannelsPanel.tsx': 'list-detail shell routing to per-channel panels; carries no controls of its own',
   'CrewVersionStatus.tsx': "a connected Remote Crew row's version badge and its Update action; it reports and acts on one crew, and holds no setting",
   'DecisionsProviderPicker.tsx': 'the Decisions card\'s provider choice writes a preset id, or a SageMaker endpoint\'s name, region and profile, through the owner-only PUT /api/decisions/provider, not a config path, so there is no configKey to index; it is reached through the card the developer.decisions entry deep-links to',
