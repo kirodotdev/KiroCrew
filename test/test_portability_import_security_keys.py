@@ -31,9 +31,9 @@ patched_config_dir = portability_helpers.patched_config_dir
 def _non_windows_unsandboxed_exec_default(_floor_monkeypatch):
     """Every case reads an absent unsandboxed-exec key as off, whatever the host;
     the Windows default is pinned by the cases that test it."""
-    from kiro_crew.config import loader_builders
+    from kiro_crew.config import loader as config_loader
 
-    _floor_monkeypatch.setattr(loader_builders, "unsandboxed_exec_platform_default", lambda: False)
+    _floor_monkeypatch.setattr(config_loader, "unsandboxed_exec_platform_default", lambda: False)
 
 
 #: Per held key: (this install's tight value, the archive's loose value).
@@ -519,9 +519,9 @@ def test_no_chat_channel_can_be_switched_on_with_a_strangers_credentials(tmp_pat
 
 def test_an_absent_unsandboxed_exec_reads_as_the_platform_default(tmp_path, monkeypatch):
     """On Windows an absent key means on, so it cannot clear this install's explicit off."""
-    from kiro_crew.config import loader_builders
+    from kiro_crew.config import loader as config_loader
 
-    monkeypatch.setattr(loader_builders, "unsandboxed_exec_platform_default", lambda: True)
+    monkeypatch.setattr(config_loader, "unsandboxed_exec_platform_default", lambda: True)
     mc = tmp_path / "mc"
     mc.mkdir()
     (mc / "config.json").write_text(
@@ -538,9 +538,9 @@ def test_an_absent_unsandboxed_exec_reads_as_the_platform_default(tmp_path, monk
 
 
 def test_an_absent_unsandboxed_exec_on_both_sides_is_not_held(tmp_path, monkeypatch):
-    from kiro_crew.config import loader_builders
+    from kiro_crew.config import loader as config_loader
 
-    monkeypatch.setattr(loader_builders, "unsandboxed_exec_platform_default", lambda: True)
+    monkeypatch.setattr(config_loader, "unsandboxed_exec_platform_default", lambda: True)
     mc = tmp_path / "mc"
     mc.mkdir()
     (mc / "config.json").write_text(json.dumps({"agent": {}}))
@@ -673,9 +673,9 @@ def test_a_value_the_loader_drops_is_kept_as_this_install_wrote_it(tmp_path, mon
     """On Windows a numeric ``0`` is dropped by validation and the key reads as the
     platform default (on). A value the loader does not take as written is kept on any
     change, so the archive's other settings install and this one stays as it is."""
-    from kiro_crew.config import loader_builders
+    from kiro_crew.config import loader as config_loader
 
-    monkeypatch.setattr(loader_builders, "unsandboxed_exec_platform_default", lambda: True)
+    monkeypatch.setattr(config_loader, "unsandboxed_exec_platform_default", lambda: True)
     mc = tmp_path / "mc"
     mc.mkdir()
     (mc / "config.json").write_text(json.dumps({"agent": {"sandbox_allow_unsandboxed_exec": 0}}))
@@ -1200,9 +1200,9 @@ def test_an_empty_archive_base_loads_with_the_platform_default(tmp_path, monkeyp
     """An empty ``config.json`` that is there loads (the runtime rule), so on Windows it
     reads unsandboxed exec as on. Replace keeps this install's explicit off; a Merge
     that installs the first base keeps what this install loaded without one."""
-    from kiro_crew.config import loader_builders
+    from kiro_crew.config import loader as config_loader
 
-    monkeypatch.setattr(loader_builders, "unsandboxed_exec_platform_default", lambda: True)
+    monkeypatch.setattr(config_loader, "unsandboxed_exec_platform_default", lambda: True)
     mc = tmp_path / "mc"
     mc.mkdir()
     off = {"agent": {"sandbox_allow_unsandboxed_exec": False}}
