@@ -420,7 +420,7 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # refusal is owed (``chat_turn.tool_approval._fold_host_refusals``).
     self._refusal_recovery_depth = 0
     # Callback for broadcasting messages via global SSE
-    self._on_message = None  # Callable[[str, dict], None] | None
+    self._on_message = None
     # Every appended row, RECORDED rather than rendered: Callable[[str,
     # dict], None] | None, wired by DashboardState like _on_message. Kept
     # apart from it deliberately — _on_message is the SSE delivery hook and
