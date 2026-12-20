@@ -255,8 +255,7 @@ class RunClaims:
         """Return the epoch start time of a running job, or None.
 
         Silent for a run ``cancel()`` or the reaper has taken: its terminal row
-        is being written and the badge clears, as it did when they popped the
-        run's start stamp ahead of their kill awaits.
+        is being written and the badge clears.
         """
         claim = self.claims.get(job_id)
         if claim is None or claim.taken:
