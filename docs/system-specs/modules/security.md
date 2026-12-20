@@ -3922,7 +3922,13 @@ no access lists. The launcher refuses with exit code 126 when a label cannot be
 written, when a hidden path is a link or a hidden folder holds a link that leaves
 the mask, or when a folder the harness would write is a drive root or is or
 contains the user folder or the data home (a Low label there would make them
-writable). That rule covers the project and every state folder alike: a state
+writable). A folder on a drive's administrative share named through a loopback
+address (`\\localhost\C$\Users\me`, where a drive letter mapped to that share
+resolves) is judged as the drive folder it opens, with the fold the
+sensitive-path checks use (`_fold_loopback_admin_share`, a copy a test pins to
+theirs), so the user folder reached that way is refused too; a share named any
+other way is judged as written, as in those checks. The refusal covers the
+project and every state folder alike: a state
 folder's place comes from a variable such as `CODEX_HOME`, which can point
 anywhere. The same rule refuses a folder that holds, or sits in, the program this
 gateway runs (`program_folders`): its `kiro_crew` package, its interpreter's
