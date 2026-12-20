@@ -1676,6 +1676,10 @@ class TestRestart:
                 return_value=app_argv,
             ),
             patch(
+                "kiro_crew.cli_server.platform_compat.process_argv",
+                return_value=app_argv.split(),
+            ),
+            patch(
                 "kiro_crew.cli_server._verified_loopback_gateway_pids",
                 return_value=[50519],
             ),

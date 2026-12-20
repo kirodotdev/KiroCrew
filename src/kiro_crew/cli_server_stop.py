@@ -865,9 +865,10 @@ def _stop(
             cmdline = platform_compat.process_command_line(p)
             if not cmdline:
                 continue
-            # Tokenize the way _args_look_like_kirocrew does: a quoted executable
-            # path ("C:\Program Files\...\python.exe") is one token, so its
-            # basename is reported rather than the fragment before the first space.
+            # A quoted executable path ("C:\Program Files\...\python.exe") is one
+            # token, so its basename is reported rather than the fragment before the
+            # first space. This only names the holder; the gateway check splits a
+            # Windows command line by the C runtime's rules (_windows_argv).
             try:
                 tokens = shlex.split(cmdline, posix=not platform_compat.IS_WINDOWS)
             except ValueError:
