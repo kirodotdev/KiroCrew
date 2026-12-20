@@ -30,17 +30,28 @@ BENIGN_AGENT_SPAWNS: frozenset[str] = frozenset(
         "acp/runtime_process_tree.py::_direct_children",
         "acp/runtime_process_tree.py::_get_start_time",
         "acp/runtime_process_tree.py::_read_basename",
-        # The opencode routing read-back. ONE fixed argv -- the resolved harness
-        # binary plus the two literal words in ``_OPENCODE_CONFIG_READBACK_ARGS``
-        # (``debug config``) -- with no shell, a 30s timeout, and a cwd that is the
-        # session work dir rather than anything the agent names in a turn. The only
-        # variable input is the child's ``OPENCODE_CONFIG_CONTENT``, which this core
-        # composes from its own permission-setting table (see
-        # ``acp/harness/opencode.py::_opencode_routing_config``); the agent supplies
-        # nothing to it.
-        # Stdout is read and nothing else: the JSON document is parsed for one key,
-        # the harness's resolved ``permission``, which decides whether the session
-        # may start at all.
+        # The opencode 2.x MCP launcher's Windows start, where ``os.execve`` with an
+        # environment crashes CPython. Its argv and environment are the ones the POSIX
+        # path hands ``os.execve``: read from the owner-only stamp this core wrote from
+        # its own projected stdio server list (``acp/harness/opencode_v2.py``), never
+        # from a turn. A batch-file head runs as the ``cmd.exe`` line
+        # ``deploy.engine.aws_spawn_command`` writes from that argv. The launcher
+        # already runs inside the harness's sandboxed process tree, so the child keeps
+        # that confinement, as the exec'd image does.
+        "opencode_mcp_launch.py::_run_child",
+        # The opencode routing read-back children. ONE fixed argv each -- the
+        # resolved harness binary plus the literal words in
+        # ``_OPENCODE_CONFIG_READBACK_ARGS`` (``debug config``) on 1.x, or one of
+        # ``_OPENCODE_V2_READBACKS`` (``debug agents --standalone``, ``debug config
+        # --standalone``) on 2.x -- with no shell, a 30s timeout, and a cwd that is
+        # the session work dir rather than anything the agent names in a turn. The
+        # only variable input is the child's ``OPENCODE_CONFIG_CONTENT``, which this
+        # core composes from its own permission-setting table (see
+        # ``acp/harness/opencode.py::_opencode_routing_config`` and
+        # ``acp/harness/opencode_v2.py``); the agent supplies nothing to it.
+        # Stdout is read and nothing else: the JSON document is judged for the
+        # harness's resolved permission rules, which decide whether the session may
+        # start at all.
         #
         # It is SANDBOX-WRAPPED before it is spawned: the caller runs the floor
         # check first, then hands this function an argv already through
@@ -54,7 +65,7 @@ BENIGN_AGENT_SPAWNS: frozenset[str] = frozenset(
         # Called from a worker thread, never the event loop --
         # ``test_the_routing_read_back_runs_off_the_event_loop`` in
         # ``test/test_acp_opencode_backend.py`` pins that.
-        "acp/harness/opencode.py::_verify_opencode_routing",
+        "acp/harness/opencode.py::_run_opencode_readback",
         # The opencode version gate's probe. ONE fixed argv -- the resolved
         # harness binary plus the literal words in ``_OPENCODE_VERSION_ARGS``
         # (``--version``) -- no shell, a 15s timeout, and a cwd that is the session
