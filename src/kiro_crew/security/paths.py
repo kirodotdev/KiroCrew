@@ -397,6 +397,8 @@ def is_sensitive_resolved_path(resolved: str, *, follow_expansions: bool = True)
     that loop. A ``~`` or variable the gate would expand in *resolved* names another path,
     so that spelling is resolved inline on the calling thread unless *follow_expansions*
     is false, which a caller that must follow no link passes (the match stays lexical).
+    On WSL so is a spelling with a Windows 8.3 short-shaped name, which ``realpath`` keeps
+    (``paths_targets._candidate_forms``).
     Its callers are bulk WALKs that pass only paths they resolved, readers that
     just canonicalised, and two callers that must not resolve (they follow no link and expand
     no 8.3 name, and a miss cannot admit); every shape: ``docs/system-specs/modules/security.md``.
@@ -1122,6 +1124,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _inline_bounded,
         _is_unc_path,
         _judgment_budget,
+        _keeps_short_name,
         _lexical_root,
         _load_arm_budget_spent,
         _mark_stalled,
@@ -1141,6 +1144,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ResolvedT,
         _run_resolution_bounded,
         _running_event_loop,
+        _short_names_open,
         _spelling_joins,
         _stall_prefix,
         _tool_expandvars,
@@ -1219,6 +1223,7 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
         MEMORY_STORES_DIR_NAME,
     )
     from kiro_crew.subprocess_pool import (  # noqa: F401
+        OP_LONG_NAME_SPELLINGS,
         OP_REALPATH_FILE_IN_FOLDER,
         OP_REALPATH_MANY,
         OP_REALPATH_SPELLINGS,

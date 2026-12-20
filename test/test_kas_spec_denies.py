@@ -614,6 +614,38 @@ def test_a_relative_deny_with_no_session_directory_grants_nothing(tmp_path: Path
     assert grant is None
 
 
+@pytest.mark.parametrize(
+    "target",
+    ["autopilot/secret/key.txt", "slow/x", "gone/x"],
+    ids=["another-deny-stalls", "target-stalls", "target-gives-no-form"],
+)
+def test_a_write_a_deny_covers_is_refused_while_a_lookup_stalls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    """A stalled link lookup, or one that gives no form, leaves unknown only a write no
+    spelling already in hand is denied by."""
+    from kiro_crew import security
+    from kiro_crew.platform import spec_denied_gate
+
+    slow, gone = tmp_path / "slow", tmp_path / "gone"
+
+    def stalls_under_slow(path: str, **_kwargs: bool) -> set[str]:
+        if Path(path) == slow or slow in Path(path).parents:
+            raise security.PathResolutionStalled(path, str(slow))
+        return set() if gone in Path(path).parents else {path}
+
+    (tmp_path / "autopilot" / "secret").mkdir(parents=True)
+    spec = _write_spec(tmp_path)
+    spec["toolsSettings"]["write"]["deniedPaths"] += [f"{tmp_path}/slow/**", f"{tmp_path}/gone/**"]
+    _, grant = _project(str(tmp_path), **spec)
+    assert grant is not None
+    denies, cwd = grant.denied_write_paths, str(tmp_path)
+    monkeypatch.setattr(security, "_resolved_forms_bounded", stalls_under_slow)
+    assert spec_denied_gate._path_denied(str(tmp_path / target), denies, cwd) is True
+    open_target = str(tmp_path / "autopilot" / "run-report.md")
+    assert spec_denied_gate._path_denied(open_target, denies, cwd) is None
+
+
 _windows_only = pytest.mark.skipif(
     sys.platform != "win32", reason="the Windows spelling folds are identity off Windows"
 )
