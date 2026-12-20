@@ -128,6 +128,10 @@ _HARNESS_BACKENDS = frozenset({"opencode", "mimocode"})
 #: top-level keys, so a Codex yes does not make the record unreadable there.
 _CODEX_PRINTS_KEY = "codex_project_fingerprints"
 _CODEX_BACKEND = "codex"
+#: Folders whose Codex config the owner turned off, a list under its own top-level key
+#: (an older Crew ignores it). A yes from another checkout never carries to them
+#: (:func:`harness_project_consented`); their own yes takes them out again.
+_CODEX_OFF_KEY = "codex_project_off"
 
 
 def _harness_prints(doc: Mapping[str, Any]) -> dict[str, dict[str, str]]:
@@ -277,6 +281,9 @@ def _load() -> dict[str, Any]:
         isinstance(k, str) and _is_fingerprint(v) for k, v in codex.items()
     ):
         raise StoreUnreadable("project-hooks consent store has an unknown Codex config entry")
+    codex_off = doc.get(_CODEX_OFF_KEY, [])
+    if not isinstance(codex_off, list) or not all(isinstance(k, str) for k in codex_off):
+        raise StoreUnreadable("project-hooks consent store has an unknown Codex off entry")
     claude = doc.get(_CLAUDE_PRINTS_KEY, {})
     if not isinstance(claude, dict) or not all(
         isinstance(k, str)
@@ -1013,8 +1020,9 @@ def harness_project_consented(
     owner's own Crew choice counts, never kiro-cli's trust: that trust was given to
     kiro-cli, not to a cloned repo's opencode / MiMo Code plugins. Fails closed: an
     unreadable record, no recorded digest, or an ``on`` given to other bytes answers
-    False. For Codex, an ``on`` given to the same bytes in another checkout of the same
-    repository also counts (:func:`_same_repo_codex_on`).
+    False. For Codex, an ``on`` given to the same bytes at the same place in another
+    checkout of the same repository also counts (:func:`_same_repo_codex_keys`), unless
+    the owner turned *folder* off for Codex.
     """
     key = folder_key(folder)
     if key is None or not digest:
@@ -1030,7 +1038,9 @@ def harness_project_consented(
     harness = _harness_prints(doc)
     if harness.get(key, {}).get(backend) == digest:
         return True
-    return backend == _CODEX_BACKEND and bool(_same_repo_codex_keys(key, digest, harness))
+    if backend != _CODEX_BACKEND or key in doc.get(_CODEX_OFF_KEY, []):
+        return False
+    return bool(_same_repo_codex_keys(key, digest, harness))
 
 
 def _same_repo_codex_keys(
@@ -1041,9 +1051,10 @@ def _same_repo_codex_keys(
     A run worktree (subagent, task, crewmate, code channel) is a new folder each time,
     so a per-folder ``on`` could never reach it. The digest is over paths relative to
     the folder, so equal digests mean the same ``.codex`` bytes the owner approved;
-    an edit digests differently and asks again. Only a checkout whose repository
-    (``project_config_gate.codex_repository``) is the same counts, so a copy of the
-    files in an unrelated repository still asks. A Turn off pops these too
+    an edit digests differently and asks again. Only a folder at the same place in a
+    checkout of the same repository (``project_config_gate.codex_repository``) counts,
+    so a copy of the files in an unrelated repository, or in another folder of this
+    one, still asks. A Turn off pops these too
     (:func:`set_choice`), so Off covers what On covered.
     """
     others = [k for k, by in harness.items() if k != key and by.get(_CODEX_BACKEND) == digest]
@@ -1055,11 +1066,12 @@ def _same_repo_codex_keys(
     return [] if repo is None else [k for k in others if codex_repository(k) == repo]
 
 
-def _drop_carried_codex_on(key: str, harness: dict[str, dict[str, str]]) -> None:
+def _drop_carried_codex_on(key: str, harness: dict[str, dict[str, str]]) -> str:
     """Pop the Codex ``on`` of every other checkout whose yes carries to *key*.
 
     A Turn off of *key* must stop its Codex config, and a carried yes would otherwise
-    keep it on. Blocking: digests *key*'s files and reads the ``.git`` entries.
+    keep it on. Returns *key*'s Codex digest now, ``""`` when it has no Codex config.
+    Blocking: digests *key*'s files and reads the ``.git`` entries.
     """
     digest = _harness_project_prints(key, only=_CODEX_BACKEND).get(_CODEX_BACKEND, "")
     for other in _same_repo_codex_keys(key, digest, harness):
@@ -1069,6 +1081,18 @@ def _drop_carried_codex_on(key: str, harness: dict[str, dict[str, str]]) -> None
             harness[other] = cur
         else:
             harness.pop(other, None)
+    return digest
+
+
+def _mark_codex_off(codex_off: list[str], key: str) -> None:
+    """Record *key* as turned off for Codex, so no other checkout's yes carries to it."""
+    if key in codex_off:
+        return
+    if len(codex_off) >= _MAX_FOLDERS:
+        # shortcut: the oldest off loses only its carry block (its own yes and the
+        # yeses that carried to it are already gone); a per-folder record would fix it.
+        del codex_off[0]
+    codex_off.append(key)
 
 
 def claude_settings_prints(key: str) -> dict[str, str]:
@@ -1204,6 +1228,7 @@ def set_choice(
         prints = dict(doc.get("hook_fingerprints", {}))
         claude = dict(doc.get(_CLAUDE_PRINTS_KEY, {}))
         harness = _harness_prints(doc)
+        codex_off = list(doc.get(_CODEX_OFF_KEY, []))
         if do_folder:
             if key not in folders and len(folders) >= _MAX_FOLDERS:
                 # Never evict: a dropped Crew turn-off would hand the folder back to
@@ -1267,9 +1292,12 @@ def set_choice(
                     harness[key] = merged
                 else:
                     harness[key] = _harness_project_prints(key)
+                if one_backend in (None, _CODEX_BACKEND) and key in codex_off:
+                    codex_off.remove(key)
             elif one_backend is not None:
                 if one_backend == _CODEX_BACKEND:
                     _drop_carried_codex_on(key, harness)
+                    _mark_codex_off(codex_off, key)
                 cur = dict(harness.get(key, {}))
                 cur.pop(one_backend, None)
                 if cur:
@@ -1277,12 +1305,15 @@ def set_choice(
                 else:
                     harness.pop(key, None)
             else:
-                _drop_carried_codex_on(key, harness)
+                if _drop_carried_codex_on(key, harness):
+                    _mark_codex_off(codex_off, key)
                 harness.pop(key, None)
         doc["folders"] = folders
         doc["hook_fingerprints"] = prints
         doc[_CLAUDE_PRINTS_KEY] = claude
         _store_harness_prints(doc, harness)
+        if codex_off or _CODEX_OFF_KEY in doc:
+            doc[_CODEX_OFF_KEY] = codex_off
         _write(doc)
     return key
 

@@ -88,19 +88,24 @@ def _codex_main_checkout(project_root: Path) -> Path | None:
 
 
 def _linked_main_checkout(project_root: Path) -> Path | None:
-    """:func:`_codex_main_checkout`, but a ``.git`` file counts only when git's back-link holds.
+    """The git common dir of the repository *project_root* is a checkout of, or ``None``.
 
-    A linked worktree's ``.git`` file names ``<common>/worktrees/<name>``, and git writes
-    that admin folder's ``gitdir`` file back at the worktree's ``.git``. A folder that
-    only carries a ``.git`` file and ``commondir`` of its own (an unpacked archive) cannot
-    write inside another repository's ``.git``, so it is its own repository here, never
-    the one it names. ``None`` when the ``.git`` file or admin folder cannot be read.
-    Blocking.
+    The common dir itself, not its parent as :func:`_codex_main_checkout` answers: bare
+    repositories side by side and ``--separate-git-dir`` stores share a parent folder,
+    never a common dir. A ``.git`` directory answers ``project_root / ".git"``
+    (*project_root* when ``.git`` is a symlink, so it borrows nothing from where it
+    points). A ``.git`` file counts only when git's back-link holds: a linked worktree's
+    ``.git`` file names ``<common>/worktrees/<name>``, and git writes that admin folder's
+    ``gitdir`` file back at the worktree's ``.git``. A folder that only carries a ``.git``
+    file and ``commondir`` of its own (an unpacked archive) cannot write inside another
+    repository's ``.git``, so it is its own repository here, never the one it names.
+    ``None`` when the ``.git`` file or admin folder cannot be read. Blocking.
     """
     dot_git = project_root / ".git"
     try:
         if dot_git.is_dir():
-            return project_root
+            root = project_root.resolve()
+            return root if dot_git.is_symlink() else root / ".git"
         line = dot_git.read_text(encoding="utf-8").strip()
         if not line.startswith("gitdir:"):
             return None
@@ -116,7 +121,7 @@ def _linked_main_checkout(project_root: Path) -> Path | None:
             return None
     except (OSError, ValueError, RuntimeError):
         return None
-    return common.parent
+    return common
 
 
 def _codex_loaded_project_layers(

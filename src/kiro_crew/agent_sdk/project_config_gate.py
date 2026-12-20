@@ -791,13 +791,15 @@ def project_code_dirs(work_dir: str, backend: str) -> list[str]:
     return out
 
 
-def codex_repository(work_dir: str) -> str | None:
-    """The repository *work_dir* is a checkout of, as a trust key, or ``None``.
+def codex_repository(work_dir: str) -> tuple[str, str] | None:
+    """``(repository, work_dir's path inside its checkout)``, or ``None``.
 
-    The main checkout of the git root the gate's own walk stops at, so every linked
-    worktree of one repository answers the same. A ``.git`` file counts only when the
-    repository it names links back to it (``codex_project_layers._linked_main_checkout``),
-    so a folder with a hand-made ``.git`` file is not that repository. ``None`` when the
+    The repository is the git common dir of the git root the gate's own walk stops at,
+    as a trust key, so every linked worktree of one repository answers the same and a
+    folder at the same place in each answers the same inner path. A ``.git`` file
+    counts only when the repository it names links back to it
+    (``codex_project_layers._linked_main_checkout``), so a folder with a hand-made
+    ``.git`` file is not that repository. ``None`` when the
     walk reaches no ``.git`` (no repository, past the depth bound, or stopped below home)
     or the ``.git`` entry or its back-link cannot be read. Blocking.
     """
@@ -810,7 +812,9 @@ def codex_repository(work_dir: str) -> str | None:
     if exhausted or not dirs or not (dirs[-1] / ".git").exists():
         return None
     main = _linked_main_checkout(dirs[-1])
-    return None if main is None else _codex_trust_key(main)
+    if main is None:
+        return None
+    return _codex_trust_key(main), dirs[0].relative_to(dirs[-1]).as_posix()
 
 
 def project_config_consented(work_dir: str, backend: str) -> bool:

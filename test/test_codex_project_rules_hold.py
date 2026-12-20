@@ -11,6 +11,8 @@ MCP servers keeps the session-level hold and starts (``test_codex_project_config
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -292,10 +294,13 @@ async def test_a_run_worktree_of_an_approved_repo_starts(store, stubbed, tmp_pat
         assert gate.folder_hold(str(wt), ACP_BACKEND_CODEX) is None
         servers = json.loads(env.get("CODEX_CONFIG", "{}")).get("mcp_servers", {})
         assert all(entry.get("enabled") is not False for entry in servers.values())
-    # And the other way: a yes in a worktree covers the main checkout's same bytes.
+    # A yes in a worktree covers another checkout; the one turned off keeps its own Off.
     consent.set_choice(str(work), False, tier=consent.TIER_HARNESS, backend="codex")
     assert gate.project_config_held(str(work), ACP_BACKEND_CODEX)
     _turn_on(tmp_path / "runs" / "wt1")
+    await _start(codex_home, tmp_path / "runs" / "wt2", tmp_path)
+    assert gate.project_config_held(str(work), ACP_BACKEND_CODEX)
+    _turn_on(work)
     await _start(codex_home, work, tmp_path)
 
 
@@ -428,7 +433,113 @@ async def test_turn_off_in_a_carried_worktree_turns_the_repo_off(
     _turn_on(work)
     _rules(wt2, 'prefix_rule(pattern=["sh"], decision="allow")\n')
     consent.set_choice(str(wt2), False, tier=consent.TIER_HARNESS, backend="codex")
+    await _start(codex_home, work, tmp_path)
+    # The checkout turned off takes no carried yes until its own.
+    assert gate.project_config_held(str(wt), ACP_BACKEND_CODEX)
+    _turn_on(wt)
     await _start(codex_home, wt, tmp_path)
+
+
+_GIT = [
+    "git",
+    "-c",
+    "user.name=t",
+    "-c",
+    "user.email=t@example.invalid",
+    "-c",
+    "init.defaultBranch=main",
+]
+
+
+def _git(*args: str | Path) -> None:
+    subprocess.run([*_GIT, *map(str, args)], check=True, capture_output=True)
+
+
+def _git_worktree(repo: Path, path: Path) -> Path:
+    _git("-C", repo, "worktree", "add", "-q", "--detach", path)
+    return path
+
+
+def _side_by_side(tmp_path: Path, layout: str) -> tuple[Path, Path, Path]:
+    """Two real repositories whose git dirs share one folder, same ``.codex`` bytes.
+
+    A worktree of each, plus a second worktree of the first.
+    """
+    store = tmp_path / "code"
+    store.mkdir()
+    trees = []
+    for name in ("a", "b"):
+        src = tmp_path / f"src-{name}"
+        if layout == "bare":
+            _git("init", "-q", src)
+        else:
+            _git("init", "-q", "--separate-git-dir", store / f"{name}.git", src)
+        _rules(src)
+        (src / "hook.sh").write_text(f"echo {name}\n", encoding="utf-8")
+        _git("-C", src, "add", "-A")
+        _git("-C", src, "commit", "-qm", "init")
+        if layout == "bare":
+            _git("clone", "-q", "--bare", src, store / f"{name}.git")
+            src = store / f"{name}.git"
+        trees.append(src)
+    runs = tmp_path / "runs"
+    return (
+        _git_worktree(trees[0], runs / "a1"),
+        _git_worktree(trees[0], runs / "a2"),
+        _git_worktree(trees[1], runs / "b1"),
+    )
+
+
+@pytest.mark.parametrize("layout", ["bare", "separate-git-dir"])
+def test_repos_whose_git_dirs_share_a_folder_do_not_share_a_yes(store, tmp_path, layout):
+    a1, a2, b1 = _side_by_side(tmp_path, layout)
+    _turn_on(a1)
+
+    assert not gate.project_config_held(str(a2), ACP_BACKEND_CODEX), "same repository"
+    assert gate.codex_repository(str(b1)) != gate.codex_repository(str(a1))
+    assert gate.project_config_held(str(b1), ACP_BACKEND_CODEX)
+
+
+def test_a_normal_repo_and_its_worktree_answer_its_git_dir(store, tmp_path):
+    repo = tmp_path / "repo"
+    _git("init", "-q", repo)
+    for sub in ("a", "b"):
+        (repo / sub).mkdir()
+        _rules(repo / sub)
+    _git("-C", repo, "add", "-A")
+    _git("-C", repo, "commit", "-qm", "init")
+    wt = _git_worktree(repo, tmp_path / "wt")
+    key = os.path.normcase(os.path.realpath(repo / ".git"))
+    assert gate.codex_repository(str(repo)) == gate.codex_repository(str(wt)) == (key, ".")
+    assert gate.codex_repository(str(wt / "a")) == (key, "a")
+    digest = gate.project_config_digest(str(repo / "a"), ACP_BACKEND_CODEX)
+    assert gate.project_config_digest(str(repo / "b"), ACP_BACKEND_CODEX) == digest
+    _turn_on(repo / "a")
+    assert not gate.project_config_held(str(wt / "a"), ACP_BACKEND_CODEX)
+    # Same repository, same bytes, another place inside it: its own yes.
+    assert gate.project_config_held(str(repo / "b"), ACP_BACKEND_CODEX)
+    assert gate.project_config_held(str(wt / "b"), ACP_BACKEND_CODEX)
+
+
+def test_a_folder_turned_off_takes_no_carried_yes(store, tmp_path):
+    repo = tmp_path / "repo"
+    _git("init", "-q", repo)
+    _rules(repo)
+    _git("-C", repo, "add", "-A")
+    _git("-C", repo, "commit", "-qm", "init")
+    wt1 = _git_worktree(repo, tmp_path / "wt1")
+    wt2 = _git_worktree(repo, tmp_path / "wt2")
+    _turn_on(repo)
+    consent.set_choice(str(wt1), False, tier=consent.TIER_HARNESS, backend="codex")
+    _turn_on(wt2)  # a later yes in another checkout
+
+    assert not gate.project_config_held(str(repo), ACP_BACKEND_CODEX)
+    assert gate.project_config_held(str(wt1), ACP_BACKEND_CODEX)
+    doc = json.loads(store.read_text(encoding="utf-8"))
+    assert doc["codex_project_off"] == [os.path.realpath(wt1)]
+    _turn_on(wt1)
+    assert not gate.project_config_held(str(wt1), ACP_BACKEND_CODEX)
+    assert json.loads(store.read_text(encoding="utf-8"))["codex_project_off"] == []
 
 
 def test_the_turned_on_text_says_off_covers_every_worktree(store, tmp_path):
