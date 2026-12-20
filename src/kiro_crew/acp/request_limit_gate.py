@@ -398,7 +398,7 @@ class RequestLimitGate:
             return
         logger.warning(
             "Kiro per-user request limit: %d prompt(s) in flight; cooling for %.0fs, "
-            "then at most %d in flight (throttled window %d in a row)",
+            "then a soft cap of %d in flight (throttled window %d in a row)",
             in_flight,
             cool_secs,
             limit,
@@ -695,22 +695,51 @@ def cool_until_wall() -> float | None:
     return current.cool_until_wall()
 
 
-def recovery_open(
-    exc: BaseException, ladder_started_at: float, *, now: float | None = None
-) -> bool:
-    """Whether a chat turn Kiro throttled for the per-user limit keeps re-sending.
+def paces(exc: BaseException) -> bool:
+    """Whether the gate paces the re-sends of a turn that *exc* ended.
 
-    True while :func:`wait_secs` has not passed since the ladder's first retry
-    (*ladder_started_at*, ``time.monotonic()``; ``0.0`` is no ladder) and the gate is
-    active. Every re-send waits at the gate, so this extends only how long the turn
-    keeps its place, never how fast it sends.
+    True for Kiro's per-user limit while the gate is active. Such a turn has one
+    budget, :func:`wait_secs`, and the chat ladder's attempt count does not apply.
     """
-    if getattr(exc, "user_rate_limit", False) is not True or ladder_started_at <= 0.0:
-        return False
-    if not active():
-        return False
+    return getattr(exc, "user_rate_limit", False) is True and active()
+
+
+def recovery_left(ladder_started_at: float, *, now: float | None = None) -> float:
+    """Seconds of :func:`wait_secs` left since *ladder_started_at* (``time.monotonic()``).
+
+    ``0.0`` as *ladder_started_at* is a ladder that starts now.
+    """
     current = time.monotonic() if now is None else now
-    return (current - ladder_started_at) < wait_secs()
+    started = current if ladder_started_at <= 0.0 else ladder_started_at
+    return max(0.0, wait_secs() - (current - started))
+
+
+def recovery_open(
+    exc: BaseException,
+    ladder_started_at: float,
+    *,
+    delay: float = 0.0,
+    now: float | None = None,
+) -> bool:
+    """Whether a chat turn Kiro throttled for the per-user limit sends again after *delay*.
+
+    True when :func:`paces` holds and the re-send, *delay* seconds from now, still
+    goes before :func:`wait_secs` has passed since the ladder's first retry
+    (*ladder_started_at*, ``time.monotonic()``; ``0.0`` is a ladder this throttle
+    starts). Every re-send waits at the gate, so this sets how long the turn keeps
+    its place, never how fast it sends.
+    """
+    if not paces(exc):
+        return False
+    return max(0.0, delay) < recovery_left(ladder_started_at, now=now)
+
+
+def cool_remaining() -> float:
+    """Seconds left in the open cool-down: ``0.0`` when none is open, or no gate is active."""
+    current = _gate
+    if current is None or not gate_enabled():
+        return 0.0
+    return current.cool_remaining()
 
 
 def retry_delay(fallback: float) -> float:
@@ -739,6 +768,7 @@ __all__ = [
     "active",
     "admit",
     "bind",
+    "cool_remaining",
     "cool_until_wall",
     "current_priority",
     "gate",
@@ -746,6 +776,8 @@ __all__ = [
     "hold_listener",
     "install",
     "note_throttle",
+    "paces",
+    "recovery_left",
     "recovery_open",
     "request_priority",
     "retry_delay",

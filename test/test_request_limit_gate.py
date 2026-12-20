@@ -395,10 +395,28 @@ async def test_recovery_window_needs_an_active_gate(monkeypatch):
     assert not rlg.recovery_open(_Throttle(), 100.0, now=200.0)
     rlg.install(_gate(_Clock()))
     try:
+        assert rlg.paces(_Throttle()) and not rlg.paces(Exception())
         assert rlg.recovery_open(_Throttle(), 100.0, now=200.0)
         assert not rlg.recovery_open(_Throttle(), 100.0, now=1001.0)
         assert not rlg.recovery_open(Exception(), 100.0, now=200.0)
-        assert not rlg.recovery_open(_Throttle(), 0.0, now=200.0)
+        # No retry yet: the ladder starts with this throttle.
+        assert rlg.recovery_open(_Throttle(), 0.0, now=200.0)
+        assert rlg.recovery_left(0.0, now=200.0) == 900.0
+    finally:
+        rlg.uninstall()
+
+
+@pytest.mark.asyncio
+async def test_a_re_send_after_the_wait_is_not_open(monkeypatch):
+    monkeypatch.setattr(rlg, "gate_enabled", lambda: True)
+    monkeypatch.setattr(rlg, "wait_secs", lambda: 60.0)  # flake-ok: a window read on a fixed now
+    rlg.install(_gate(_Clock()))
+    try:
+        assert rlg.recovery_left(100.0, now=130.0) == 30.0
+        assert rlg.recovery_open(_Throttle(), 100.0, delay=29.0, now=130.0)
+        assert not rlg.recovery_open(_Throttle(), 100.0, delay=30.0, now=130.0)
+        assert not rlg.recovery_open(_Throttle(), 0.0, delay=60.0, now=130.0)
+        assert rlg.recovery_left(100.0, now=500.0) == 0.0
     finally:
         rlg.uninstall()
 

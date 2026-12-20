@@ -469,9 +469,15 @@ def test_status_lines_name_the_state():
         }
     )
     assert lines[0].startswith("Kiro request limit")
-    assert "Cooling for 41 s" in lines[1] and "at most 3" in lines[1]
+    assert "Cooling for 41 s" in lines[1] and "a soft cap of 3" in lines[1]
     assert "In flight: 6   waiting: 7" in lines[2]
     assert "5 in the last 10 min" in lines[3]
+    # Typed turns go over the cap by design, so the line does not call it a maximum.
+    capped = request_limit_summary_lines(
+        {"enabled": True, "state": "capped", "in_flight": 3, "limit": 2}
+    )
+    assert "Soft cap of 2 prompts in flight" in capped[1] and "Typed turns" in capped[1]
+    assert "In flight: 3" in capped[2]
     off = request_limit_summary_lines({"enabled": False})
     assert "Off" in off[1]
 
@@ -511,7 +517,7 @@ def test_a_tool_server_reads_the_gateway_status_once(monkeypatch, answers):
     out = spawn.resource_status("resource_status", {})
     assert calls == ["/api/spawn/adaptive"]
     assert ("Execution cap: 2/8" in out) is answers
-    assert ("At most 3 prompts in flight" in out) is answers
+    assert ("Soft cap of 3 prompts in flight" in out) is answers
 
 
 class _UserRate(Exception):
@@ -583,6 +589,105 @@ async def test_a_held_turn_that_kiro_throttles_shows_one_pending_row(gate, tmp_p
         == TRANSIENT_NOTICE_THROTTLE_RETRYING
     ]
     assert len(pending) == 1
+
+
+async def _throttled_once(state, slot, during_backoff=None) -> list[str]:
+    """Run one chat turn that Kiro throttles on its first send; return what was sent."""
+    from unittest.mock import AsyncMock, patch
+
+    from chat_test_helpers import drain_background_tasks
+    from test_chat_requeue_resolved_stop import _client, _wire
+
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.chat import _run_chat
+    from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
+
+    sent: list[str] = []
+
+    async def _stream(msg):
+        sent.append(msg)
+        if len(sent) == 1:
+            raise _raised(_LIVE_FRAME)
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="answered")
+        yield LLMEvent(kind=EVENT_COMPLETE)
+
+    _wire(state, _client(_stream))
+    with patch.object(
+        chat_runner, "_recovery_delay", new_callable=AsyncMock, side_effect=during_backoff
+    ):
+        await _run_chat(state, slot, "hello")
+        await drain_background_tasks(state)
+    return sent
+
+
+def _ends_on_the_throttle_card(slot) -> bool:
+    from kiro_crew.dashboard.chat_utils import TRANSIENT_RETRY_KIND
+
+    last = [row for row in slot.messages if row.get("role") != "done"][-1]
+    meta = last.get("meta") or {}
+    return (
+        last.get("role") == "error"
+        and meta.get("error_kind") == "throttle"
+        and meta.get("kind") != TRANSIENT_RETRY_KIND
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_wait_shorter_than_the_cool_down_ends_the_turn_unsent(gate, tmp_path, monkeypatch):
+    """With the gate on, the wait is the whole budget: the attempt count of main does not apply."""
+    from test_chat_requeue_resolved_stop import _state
+
+    from kiro_crew.dashboard import chat_runner
+
+    state = _state(tmp_path, monkeypatch)
+    monkeypatch.setattr(chat_runner, "_agent_fallback_chain", lambda: ())
+    monkeypatch.setattr(rlg, "wait_secs", lambda: 1.0)
+    slot = state.get_or_create_slot("s1")
+    slot._titled = True
+    sent = await _throttled_once(state, slot)
+    assert gate.cool_remaining() > 1.0
+    assert sent == ["hello"]
+    assert _ends_on_the_throttle_card(slot)
+
+
+@pytest.mark.asyncio
+async def test_a_cool_down_that_grows_past_the_wait_during_the_backoff_ends_the_turn(
+    gate, tmp_path, monkeypatch
+):
+    from test_chat_requeue_resolved_stop import _state
+
+    from kiro_crew.dashboard import chat_runner
+
+    state = _state(tmp_path, monkeypatch)
+    monkeypatch.setattr(chat_runner, "_agent_fallback_chain", lambda: ())
+    monkeypatch.setattr(rlg, "wait_secs", lambda: 300.0)
+    slot = state.get_or_create_slot("s1")
+    slot._titled = True
+
+    def _another_throttle(_delay):
+        # A prompt of another session is throttled while this turn backs off.
+        gate.cool_until = gate.test_clock.t + 600.0
+
+    sent = await _throttled_once(state, slot, during_backoff=_another_throttle)
+    assert sent == ["hello"]
+    assert _ends_on_the_throttle_card(slot)
+
+
+@pytest.mark.asyncio
+async def test_with_the_gate_off_a_short_wait_keeps_the_attempts_of_main(
+    gate, tmp_path, monkeypatch
+):
+    from test_chat_requeue_resolved_stop import _state
+
+    from kiro_crew.dashboard import chat_runner
+
+    state = _state(tmp_path, monkeypatch)
+    monkeypatch.setattr(chat_runner, "_agent_fallback_chain", lambda: ())
+    monkeypatch.setattr(rlg, "gate_enabled", lambda: False)
+    monkeypatch.setattr(rlg, "wait_secs", lambda: 1.0)
+    slot = state.get_or_create_slot("s1")
+    slot._titled = True
+    assert await _throttled_once(state, slot) == ["hello", "hello"]
 
 
 def test_with_the_gate_off_the_first_re_send_adds_its_row_as_main_does(gate, monkeypatch):
