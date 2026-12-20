@@ -5360,8 +5360,15 @@ other session (`conversation_occupied`). So the claim also captures, before the 
 and off the event loop (`SessionMap.mirror_rows` waits for the map lock), the entries
 whose own key's filename stem is the deleted transcript's
 (`_HistoryDeleteClaim.channel_links`), never the transcript's metadata, each with its
-stored binding and its owning session's generation. The cleanup clears the link only
-(`clear_mirror_row_if`, reason `session_destroyed`); the entry and its settings stay.
+stored binding and its owning session's generation. If the startup read failed, the
+claim waits for the map's recovery before it can accept any rows. If the links remain
+unreadable, the route returns 503 `session_map_unreadable` and keeps the transcript.
+A bulk clear lists the affected rows in `undeletable`.
+
+The cleanup clears the link only (`clear_mirror_row_if`, reason `session_destroyed`).
+The entry and its settings stay. If a batch writer holds the map lock, the clear and
+the flush wait for it in a worker. Once the loop acquires the lock without blocking,
+it checks session ownership and clears the matching binding in one critical section.
 The link is kept when the entry holds another binding than the claim read, the
 generation moved other than by the delete's own teardown, a turn is running on the key,
 or a live slot owns it. A session that merely exists is no proof of a successor: a
@@ -5369,11 +5376,16 @@ channel chat's session outlives its tab. A `dashboard:<channel stem>` entry can 
 channel chat's older spelling or a dashboard chat of that name; the binding's nonce
 tells them apart, since a channel chat's link is made under its channel key only. With
 one it goes with the dashboard chat's own transcript, without one with the channel
-chat's. An inbound link released this way announces the detach in its channel, as the
-delete of an open chat does. The delete routes await the map's save before they answer;
-a save that fails answers 503 `channel_link_release_unsaved`, stays owed, and is retried
-by the next delete, also of the row already gone. Closing a chat never releases its
-link.
+chat's. Closing a chat never releases its link.
+
+Removing a session row or a deleted chat's link queues the removal with the first
+snapshot ticket that can contain it. Only a successful write of that snapshot or a
+newer one releases the inbound-unbind audit and the channel's detach notice.
+The delete routes wait for pending removals before answering. An unrelated dirty
+map alone does not require a save. A failed save returns 503
+`channel_link_release_unsaved` and keeps the removal and its notice pending for
+the next write, including a retry after the last transcript is gone. The dashboard
+can already show an empty list in this case.
 
 Chat pins, work ledgers, and per-session autocompact overrides are preserved.
 They are independent stores that can be claimed by a transcript created or

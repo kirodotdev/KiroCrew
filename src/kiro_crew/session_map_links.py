@@ -15,9 +15,9 @@ Each function here whose first parameter is ``self`` is a ``SessionMap`` method:
 binds it by name, so it reads and writes the map's own state on the instance, and a patch of
 the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_data``, ``_staged_slack_links``, ``_thread_to_session``.
+Instance fields written: ``_data``, ``_pending_deletes``, ``_staged_slack_links``, ``_thread_to_session``.
 
-Instance fields read: none.
+Instance fields read: ``_snapshot_seq``.
 """
 
 from __future__ import annotations
@@ -863,6 +863,11 @@ def slack_link_nonce(self: SessionMap, key: str) -> str:
 _BINDING_FIELDS = ("mirror", "mirror_nonce", "mirror_accepts_inbound")
 
 
+def _drop_mirror_fields(entry: dict) -> None:
+    for field in (*_BINDING_FIELDS, "mirror_paused"):
+        entry.pop(field, None)
+
+
 def _binding_fields(entry: dict) -> dict[str, Any]:
     return {field: entry[field] for field in _BINDING_FIELDS if field in entry}
 
@@ -875,6 +880,8 @@ def mirror_rows(self: SessionMap) -> dict[str, dict[str, Any]]:
     channel conversation is listed under that spelling (see :meth:`_mirror_key`). The
     binding is what :meth:`clear_mirror_row_if` compares.
     """
+    if self.writes_refused():
+        raise OSError("the session map has not been read")
     return {
         key: _binding_fields(entry)
         for key, entry in self._data.items()
@@ -901,11 +908,9 @@ def clear_mirror_row_if(
     if not entry or entry.get("mirror") is None or _binding_fields(entry) != binding:
         return False
     inbound = self._inbound_binding(entry)
-    for field in (*_BINDING_FIELDS, "mirror_paused"):
-        entry.pop(field, None)
+    _drop_mirror_fields(entry)
+    self._pending_deletes.append((self._snapshot_seq + 1, key, inbound, reason))
     self._save()
-    if inbound is not None:
-        self._note_inbound_unbind(key, inbound, reason)
     return True
 
 
@@ -966,10 +971,7 @@ def clear_mirror_links_at(
         if entry is None:  # pragma: no cover - keys come from _data itself
             continue
         inbound = self._inbound_binding(entry)
-        entry.pop("mirror", None)
-        entry.pop("mirror_nonce", None)
-        entry.pop("mirror_accepts_inbound", None)
-        entry.pop("mirror_paused", None)
+        _drop_mirror_fields(entry)
         cleared.append(key)
         if inbound is not None:
             lost.append((key, inbound))
@@ -1017,10 +1019,7 @@ def clear_mirror_link(
         if not entry or entry.get("mirror") is None:
             continue
         inbound = self._inbound_binding(entry)
-        entry.pop("mirror", None)
-        entry.pop("mirror_nonce", None)
-        entry.pop("mirror_accepts_inbound", None)
-        entry.pop("mirror_paused", None)
+        _drop_mirror_fields(entry)
         cleared = True
         if inbound is not None:
             lost.append((row_key, inbound))

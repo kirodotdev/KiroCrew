@@ -145,6 +145,7 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.handlers.sessions_parts.delete_routes import (  # noqa: F401
         _LINK_RELEASE_UNSAVED,
+        _SESSION_MAP_UNREADABLE,
         _STACKED_PREFIX_DEPTH,
         WORKER_RELEASE_UNRECORDED_CODE,
         _another_transcript_shares_worker,

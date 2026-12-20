@@ -127,6 +127,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "has_hint": ("function", False, "1eda252b53bd", "session_map"),
     "has_sid": ("function", False, "1eda252b53bd", "session_map"),
     "has_mirror_row": ("function", False, "1eda252b53bd", "session_map_links"),
+    "history_delete_pending": ("function", False, "a6632a57e602", "session_map"),
     "is_mirror_paused": ("function", False, "8f19901e86b9", "session_map_links"),
     "is_slack_paused": ("function", False, "1eda252b53bd", "session_map_links"),
     "mapped_sid": ("function", False, "f1d40e624ae4", "session_map"),

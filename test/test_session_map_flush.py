@@ -397,3 +397,47 @@ class TestDeferredFlush:
         persisted = _map_file(tmp_path)
         assert persisted["dashboard:a"]["sid"] == "sid-a"
         assert persisted["dashboard:b"]["sid"] == "sid-b"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_aflush_restores_dirty_without_blocking_loop(session_map, monkeypatch, cancel):
+    from kiro_crew import session_map_store as store
+
+    held = threading.Event()
+    release = threading.Event()
+    restoring = asyncio.Event()
+    session_map._dirty = True
+
+    def writer():
+        with store._MAP_LOCK:
+            held.set()
+            assert release.wait(5)
+
+    original = store.when_map_available
+
+    async def observe(operation):
+        if operation.__name__ == "_restore_dirty":
+            restoring.set()
+        return await original(operation)
+
+    monkeypatch.setattr(store, "when_map_available", observe)
+    thread = threading.Thread(target=writer)
+
+    # Introduce contention after the flush claims its snapshot.
+    def fail(*args):
+        thread.start()
+        assert held.wait(5)
+        raise asyncio.CancelledError() if cancel else OSError("write failed")
+
+    monkeypatch.setattr(session_map, "_write_payload", fail)
+    task = asyncio.create_task(session_map.aflush())
+    try:
+        await asyncio.wait_for(restoring.wait(), timeout=10)
+        assert not task.done()
+    finally:
+        release.set()
+        await asyncio.to_thread(thread.join, 5)
+    with pytest.raises(asyncio.CancelledError if cancel else OSError):
+        await asyncio.wait_for(task, timeout=10)
+    assert session_map._dirty

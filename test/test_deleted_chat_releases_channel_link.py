@@ -246,6 +246,11 @@ async def test_a_release_that_is_not_saved_is_reported_and_retried(env, route, m
     target = "/api/sessions" + (f"/{transcript_stem(CHANNEL_KEY)}" if route == "one" else "")
     write = session_map_store._write_payload
     full = True
+    notices, audits = [], []
+    monkeypatch.setattr(session_map, "_UNBIND_LISTENER", lambda *args: notices.append(args))
+    monkeypatch.setattr(
+        env.sessions._session_map, "_emit_unbind_audit", lambda *args: audits.append(args)
+    )
 
     def disk_full(self, payload, seq):
         if full:
@@ -262,10 +267,14 @@ async def test_a_release_that_is_not_saved_is_reported_and_retried(env, route, m
             body = await response.json()
             assert (response.status, body["code"]) == (503, "channel_link_release_unsaved")
             assert body["ok"] is False
+            assert notices == audits == []
         assert await asyncio.to_thread(_linked_on_disk, env) == [CHANNEL_KEY]
 
         full = False
         await _ok(await client.delete(target))
+        await env.sessions.aflush()
+        assert notices == [(CHANNEL_KEY, LINK, "session_destroyed")]
+        assert audits == [(CHANNEL_KEY, "telegram:123", "session_destroyed")]
         assert await asyncio.to_thread(_linked_on_disk, env) == []
 
 
@@ -359,3 +368,105 @@ async def test_the_other_settings_of_the_row_survive(env) -> None:
 
     assert env.sessions.get_mirror_link(CHANNEL_KEY) is None
     assert env.sessions.mirror_opt_out(CHANNEL_KEY) is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["one", "all"])
+@pytest.mark.parametrize("recovers", [True, False], ids=["recovered", "unreadable"])
+async def test_delete_needs_the_map_on_disk_before_unlink(env, monkeypatch, route, recovers):
+    log = env.state.conversation_log
+    await asyncio.to_thread(log.append, DASHBOARD_KEY, "user", "hello")
+    await asyncio.to_thread(env.sessions.set_mirror_link, DASHBOARD_KEY, LINK, accepts_inbound=True)
+    read = session_map_store.read_bytes_with_retry
+    unreadable = True
+
+    def flaky_read(path):
+        if unreadable:
+            raise OSError("map unavailable")
+        return read(path)
+
+    monkeypatch.setattr(session_map_store, "read_bytes_with_retry", flaky_read)
+    env.sessions._session_map = await asyncio.to_thread(session_map.SessionMap)
+    assert env.sessions._session_map.writes_refused()
+    unreadable = not recovers
+    target = "/api/sessions" + (f"/{transcript_stem(DASHBOARD_KEY)}" if route == "one" else "")
+    async with TestClient(TestServer(env.app)) as client:
+        response = await client.delete(target)
+        if recovers:
+            assert (await _ok(response))["ok"]
+            assert await asyncio.to_thread(_linked_on_disk, env) == []
+            assert await _connect_new_bot(client) == 200
+        else:
+            assert response.status == 503
+            assert (await response.json())["code"] == "session_map_unreadable"
+            assert await asyncio.to_thread(log.has_log, DASHBOARD_KEY)
+            assert await asyncio.to_thread(_linked_on_disk, env) == [DASHBOARD_KEY]
+
+
+@pytest.mark.asyncio
+async def test_successor_can_start_while_release_waits_for_a_writer(env):
+    await asyncio.to_thread(env.sessions.set_mirror_link, CHANNEL_KEY, LINK, accepts_inbound=True)
+    stem = transcript_stem(CHANNEL_KEY)
+    claim = await _claim(env, stem)
+    loop = asyncio.get_running_loop()
+    held, release = asyncio.Event(), threading.Event()
+
+    def hold_batch():
+        with env.sessions.batched_save():
+            loop.call_soon_threadsafe(held.set)
+            assert release.wait(timeout=5), "the delete blocked the event loop"
+
+    writer = asyncio.create_task(asyncio.to_thread(hold_batch))
+    try:
+        await asyncio.wait_for(held.wait(), timeout=5)
+
+        def start_successor():
+            env.sessions._advance_session_generation(CHANNEL_KEY)
+            release.set()
+
+        cleanup = asyncio.create_task(
+            slot_teardown._release_channel_links(env.state, stem, claim, destroyed=None)
+        )
+        loop.call_soon(start_successor)
+        await asyncio.wait_for(cleanup, timeout=10)
+        assert env.sessions.get_mirror_link(CHANNEL_KEY) == LINK
+    finally:
+        release.set()
+        await asyncio.wait_for(writer, timeout=10)
+
+
+@pytest.mark.asyncio
+async def test_an_older_snapshot_cannot_announce_a_later_delete(env, monkeypatch):
+    sm = env.sessions._session_map
+    notices = []
+    monkeypatch.setattr(session_map, "_UNBIND_LISTENER", lambda *args: notices.append(args))
+    await asyncio.to_thread(env.sessions.set_mirror_link, DASHBOARD_KEY, LINK, accepts_inbound=True)
+    old = sm._serialize()
+    sm.delete(DASHBOARD_KEY, reason="session_destroyed")
+    assert sm.history_delete_pending()
+    assert notices == []
+    # Hold the newer snapshot until the earlier write has landed.
+    task = sm._flush_task
+    assert task is not None
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    await asyncio.to_thread(sm._write_payload, *old)
+    assert sm.history_delete_pending()
+    assert notices == []
+    await sm.aclose()
+    assert not sm.history_delete_pending()
+    assert notices == [(DASHBOARD_KEY, LINK, "session_destroyed")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["one", "all"])
+async def test_unrelated_save_failure_does_not_fail_an_unlinked_delete(env, monkeypatch, route):
+    await asyncio.to_thread(env.state.conversation_log.append, DASHBOARD_KEY, "user", "hello")
+
+    async def failed_save():
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(env.sessions, "aflush", failed_save)
+    target = "/api/sessions" + (f"/{transcript_stem(DASHBOARD_KEY)}" if route == "one" else "")
+    async with TestClient(TestServer(env.app)) as client:
+        assert (await _ok(await client.delete(target)))["ok"]

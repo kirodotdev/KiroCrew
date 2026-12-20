@@ -506,14 +506,20 @@ def _read_channel_links(
 async def _claim_channel_links(
     state: DashboardState, key: str, claim: _HistoryDeleteClaim
 ) -> _HistoryDeleteClaim:
-    """*claim* with the channel links *key*'s conversation holds. Never raises.
+    """Claim the stored links before unlinking, including after a failed startup read.
 
-    Awaited inside the delete window, before the unlink. The map lock can be held across
-    a disk write, so the links are read in a worker thread; the generations are read back
-    on the loop, which owns them. An unreadable map claims nothing.
+    The first async flush can recover the file. A second failed read must refuse the
+    delete, since an empty in-memory map then says nothing about the links on disk.
+    Only the loop reads session generations.
     """
+    if state.sessions is None:
+        return claim
     try:
-        links = await asyncio.to_thread(_read_channel_links, state, key, claim.session_key)
+        try:
+            links = await asyncio.to_thread(_read_channel_links, state, key, claim.session_key)
+        except OSError:
+            await state.sessions.aflush()
+            links = await asyncio.to_thread(_read_channel_links, state, key, claim.session_key)
         return replace(
             claim,
             channel_links=tuple(
@@ -521,9 +527,9 @@ async def _claim_channel_links(
                 for row, owner, binding in links
             ),
         )
-    except Exception:
+    except Exception as exc:
         logger.warning("History delete: channel links unreadable for %s", key, exc_info=True)
-        return claim
+        raise OSError("channel links unreadable") from exc
 
 
 def _capture_history_delete_claim(state: DashboardState, key: str) -> _HistoryDeleteClaim:

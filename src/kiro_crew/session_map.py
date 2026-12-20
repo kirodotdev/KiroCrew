@@ -11,6 +11,7 @@ import asyncio
 import logging
 import os  # noqa: F401
 import threading
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 
@@ -26,6 +27,7 @@ from kiro_crew.messaging.link import (  # noqa: F401
     SLACK_NAMESPACE,
     UNBIND_REASON_ENTRY_DELETED,
     UNBIND_REASON_PRUNED_STALE,
+    UNBIND_REASON_SESSION_DESTROYED,
     UNBIND_REASON_UNSPECIFIED,
     UNBIND_REASONS,
     ChannelLink,
@@ -613,6 +615,9 @@ class SessionMap:
         self._flush_task: asyncio.Task[None] | None = None
         self._snapshot_seq = 0
         self._written_seq = 0
+        # Producers append under _MAP_LOCK before saving. The writer drains
+        # under _io_lock, so neither side needs to take the other lock.
+        self._pending_deletes: deque[tuple[int, str, ChannelLink | None, str]] = deque()
         self._io_lock = threading.Lock()
         # Set by ``_load`` when the file exists but could not be read; while set
         # ``_write_payload`` raises, so the unread map on disk is never replaced.
@@ -630,6 +635,10 @@ class SessionMap:
         # key -> (thread_ts, channel_id, nonce) (``session_map_links.stage_slack_link``).
         self._staged_slack_links: dict[str, tuple[str, str, str]] = {}
         self._load()
+
+    def history_delete_pending(self) -> bool:
+        """Whether a removed session row or channel link still needs a durable write."""
+        return bool(self._pending_deletes)
 
     def mutation_generation(self) -> int:
         """A counter that moves after every in-memory mutation of this map.
@@ -672,17 +681,17 @@ class SessionMap:
             while True:
                 await asyncio.sleep(_FLUSH_DEBOUNCE_SECS)
                 await self._reread_after_failed_load()
-                snapshot = self._take_pending_snapshot()
+                snapshot = await _store.when_map_available(self._take_pending_snapshot)
                 if snapshot is None:
                     return
                 payload, seq = snapshot
                 await asyncio.to_thread(self._write_payload, payload, seq)
         except asyncio.CancelledError:
-            self._restore_dirty()
+            await _store.when_map_available(self._restore_dirty)
             raise
         except Exception:
             logger.exception("Deferred session-map flush failed; will retry on next mutation")
-            self._restore_dirty()
+            await _store.when_map_available(self._restore_dirty)
 
     def _resolve_alias(self, key: str) -> "tuple[str, dict | None]":
         """Resolve *key* through the map's alias folds; return (matched_key, entry).
@@ -946,8 +955,10 @@ class SessionMap:
         ts = entry.get("slack_thread_ts")
         if ts and self._thread_to_session.get(ts) == key:
             del self._thread_to_session[ts]
+        if reason == UNBIND_REASON_SESSION_DESTROYED:
+            self._pending_deletes.append((self._snapshot_seq + 1, key, inbound, reason))
         self._save()
-        if inbound is not None:
+        if inbound is not None and reason != UNBIND_REASON_SESSION_DESTROYED:
             self._note_inbound_unbind(key, inbound, reason)
 
     @_guarded

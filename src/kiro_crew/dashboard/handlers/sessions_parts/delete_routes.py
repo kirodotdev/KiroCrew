@@ -113,6 +113,18 @@ async def _delete_claimed_session(
     except (CronStoreBusy, CronStoreUnreadable) as exc:
         return _cron_store_refusal(exc)
 
+    try:
+        delete_claim = await _claim_channel_links(state, key, delete_claim)
+    except OSError:
+        return web.json_response(
+            {
+                "ok": False,
+                "error": "Could not read the session map. The chat was kept.",
+                "code": _SESSION_MAP_UNREADABLE,
+            },
+            status=503,
+        )
+
     # A worker chat's open work-board item is released BEFORE the unlink, as a
     # recorded entry, and a release that cannot be recorded refuses the delete with
     # the row intact (``work_ledger_conductor.release_deleted_worker``).
@@ -130,7 +142,6 @@ async def _delete_claimed_session(
     # rolled back, because those units belong to a session that still exists.
     from kiro_crew import session_ledger
 
-    delete_claim = await _claim_channel_links(state, key, delete_claim)
     # Resolve ambiguous slot ownership and read linked_session_key inside the
     # same canonical-plus-legacy lock set, before the unlink destroys either
     # piece of evidence. An unreadable owner claim refuses with the row intact.
@@ -222,11 +233,13 @@ async def _delete_claimed_session(
     return web.json_response({"ok": ok})
 
 
-#: The 503 message of a delete whose session-map changes did not reach the disk. The row
-#: stays listed until a retry lands them, so the history refresh is withheld with it.
+_SESSION_MAP_UNREADABLE = "session_map_unreadable"
+
+
+#: The transcript is already gone, but a restart could restore the link.
 _LINK_RELEASE_UNSAVED = (
     "The session map could not be saved, so a channel link of the deleted chat may come "
-    "back after a restart. Delete again to retry."
+    "back after a restart. The next session map save will retry the change."
 )
 
 
@@ -238,7 +251,7 @@ async def _session_map_saved(state: DashboardState, context: str) -> bool:
     the conversation to every other chat. A failed write stays owed (``SessionMap.aflush``),
     so the next delete, or any other change to the map, retries it.
     """
-    if state.sessions is None:
+    if state.sessions is None or not state.sessions.history_delete_pending():
         return True
     try:
         await state.sessions.aflush()
@@ -309,8 +322,12 @@ async def _clear_history_rows(
             continue
 
         delete_claim = _claim_history_delete(delete_windows, state, key)
-        # The worker release first, as in the single delete: a row whose open item
-        # cannot be released is reported undeletable and left alone.
+        try:
+            delete_claim = await _claim_channel_links(state, key, delete_claim)
+        except OSError:
+            undeletable.append({"id": key, "code": _SESSION_MAP_UNREADABLE})
+            continue
+        # As in the single delete, keep a row whose open item cannot be released.
         # A release that raises is this row's refusal, not the batch's: the rows already
         # unlinked still reach the cleanup below.
         try:
@@ -321,7 +338,6 @@ async def _clear_history_rows(
         if refused:
             undeletable.append({"id": key, "code": WORKER_RELEASE_UNRECORDED_CODE})
             continue
-        delete_claim = await _claim_channel_links(state, key, delete_claim)
         # Per ROW, the same precondition the single delete applies: the ledger
         # exclusion is written before this row's transcript is unlinked, because a
         # failure after the unlink has nothing left to refuse and would leave this
@@ -420,6 +436,19 @@ async def _clear_history_rows(
         failed,
         len(undeletable),
     )
+    if saved and any(row["code"] == _SESSION_MAP_UNREADABLE for row in undeletable):
+        return web.json_response(
+            {
+                "ok": False,
+                "error": "Could not read the session map. Chats with unknown channel links were kept.",
+                "code": _SESSION_MAP_UNREADABLE,
+                "cleared": count,
+                "skipped": skipped,
+                "failed": failed,
+                "undeletable": undeletable,
+            },
+            status=503,
+        )
     # ``ok`` means nothing clearable was left behind: an undeletable row stays on
     # disk exactly as a failed one does, so either one makes the clear partial.
     if not saved:

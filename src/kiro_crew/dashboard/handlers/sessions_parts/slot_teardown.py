@@ -149,7 +149,7 @@ async def _remove_slot_for_history_key(
                 target_session_key,
                 exc_info=True,
             )
-    _release_channel_links(
+    await _release_channel_links(
         state, key, claim, destroyed=target_session_key if session_destroyed else None
     )
     if not session_destroyed:
@@ -312,7 +312,7 @@ async def _remove_slot_for_history_key(
         )
 
 
-def _release_channel_links(
+async def _release_channel_links(
     state: DashboardState, key: str, claim: _HistoryDeleteClaim, *, destroyed: str | None
 ) -> None:
     """Drop the channel links a deleted chat's session-map rows still hold. Never raises.
@@ -329,9 +329,8 @@ def _release_channel_links(
     tore down, whose generation that teardown advanced once. The checks and the clear have
     no ``await`` between them. Only the link goes; the row's settings stay.
 
-    The clear runs on the loop, as the mirror routes' do (``chat_mirror``): there its save
-    is deferred, while a worker thread would write the file under the map lock. The delete
-    routes await that save before they answer.
+    The map waits for competing writers off-loop, then checks ownership on the loop
+    under the same lock as the clear. The routes await the deferred save.
     """
     # Call-time, as in ``_remove_slot_for_history_key``.
     from kiro_crew.dashboard.session_owners import slot_owns_session
@@ -345,15 +344,22 @@ def _release_channel_links(
         own_teardown = destroyed is not None and canonical_key(destroyed) == canonical_key(
             link.owner
         )
+
+        def still_owned() -> bool:
+            return (
+                state.sessions.session_generation(link.owner) == link.generation + own_teardown
+                and not state.sessions.is_busy(link.owner)
+                and not any(
+                    slot_owns_session(state, held, key) for held in {link.owner, link.row_key}
+                )
+            )
+
         try:
-            if (
-                state.sessions.session_generation(link.owner) != link.generation + own_teardown
-                or state.sessions.is_busy(link.owner)
-                or any(slot_owns_session(state, held, key) for held in {link.owner, link.row_key})
-            ):
-                continue
-            if state.sessions.clear_mirror_row_if(
-                link.row_key, link.binding, reason=UNBIND_REASON_SESSION_DESTROYED
+            if await state.sessions.clear_mirror_row_if(
+                link.row_key,
+                link.binding,
+                still_owned=still_owned,
+                reason=UNBIND_REASON_SESSION_DESTROYED,
             ):
                 logger.info("History delete: released the channel link of %s", link.row_key)
         except Exception:
