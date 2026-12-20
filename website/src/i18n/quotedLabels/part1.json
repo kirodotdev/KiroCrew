@@ -88,13 +88,6 @@
     ]
   },
   {
-    "message": "components.jobForm.chat_folder_list_unavailable",
-    "label": "components.jobForm.chat_folder_retry",
-    "exempt": [
-      "hi"
-    ]
-  },
-  {
     "message": "components.kiroAccountModal.credit_usage_config_unreadable",
     "label": "components.kiroAccountModal.refresh_balance"
   },

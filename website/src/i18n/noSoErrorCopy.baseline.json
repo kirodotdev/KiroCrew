@@ -1,4 +1,6 @@
 [
+  "components.jobForm.chat_folder_list_unavailable",
+  "components.kiroPrerequisiteGate.the_files_are_on_disk_but_kiro_cli_refuses_them",
   "components.onboardingChapterShell.owner_check_failed",
   "components.pendingQuestionCard.answer_failed",
   "components.queueStack.edit_paste_files_refused",

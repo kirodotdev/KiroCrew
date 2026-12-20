@@ -293,7 +293,7 @@ describe('the chat-folder picker', () => {
     const notice = await screen.findByText(/Could not load your chat folders/)
     expect(notice).toBeVisible()
     expect(notice.textContent).not.toMatch(/reload/i)
-    expect(notice.textContent).toMatch(/save the rest of the form/)
+    expect(notice.textContent).toMatch(/Everything else on this form still saves/)
   })
 
   it('offers a retry that refetches the list in place, keeping the draft', async () => {
