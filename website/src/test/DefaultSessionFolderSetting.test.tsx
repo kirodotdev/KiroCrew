@@ -131,6 +131,6 @@ describe('DefaultSessionFolderSetting', () => {
     const el = await select()
     await waitFor(() => expect(optionTexts(el)).toContain('Deleted folder'))
     expect(el.value).toBe('gone')
-    expect(screen.getByText(/was deleted\. New chats are unfiled/)).toBeTruthy()
+    expect(screen.getByText(/was deleted, so new chats are unfiled/)).toBeTruthy()
   })
 })

@@ -152,7 +152,7 @@ describe('ChatPanel — default agent reasoning-effort pin notice', () => {
     await settled()
     const notice = await screen.findByTestId('agent-effort-pin-notice', {}, CHAIN)
     expect(notice).toHaveTextContent(
-      'New chats on the default agent use Low, not this setting. It runs as a background worker and takes Background Effort below instead.'
+      'New chats on the default agent use Low, not this setting. The agent runs as a background worker, so it takes the Background Effort setting below. To change it, set a different Background Effort.'
     )
     expect(screen.queryByRole('button', CLEAR_BUTTON)).toBeNull()
   })
@@ -173,7 +173,7 @@ describe('ChatPanel — default agent reasoning-effort pin notice', () => {
     seedResolved('', false)
     wrap()
     await settled()
-    expect(await screen.findByTestId('agent-effort-pin-notice', {}, CHAIN)).toHaveTextContent('use Model default, not this setting. It runs as a background worker')
+    expect(await screen.findByTestId('agent-effort-pin-notice', {}, CHAIN)).toHaveTextContent('use Model default, not this setting. The agent runs as a background worker')
   })
 
   it('names no source it cannot vouch for when an unpinned answer is not the Background value', async () => {

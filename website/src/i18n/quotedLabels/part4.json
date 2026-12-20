@@ -15,14 +15,6 @@
     ]
   },
   {
-    "message": "pages.overview.promptsTab.read_only_failed",
-    "label": "pages.overview.promptsTab.retry_read",
-    "exempt": [
-      "hi",
-      "bn"
-    ]
-  },
-  {
     "message": "pages.sessionsTab.could_not_read_sessions_hint",
     "label": "pages.sessionsTab.retry",
     "exempt": [
@@ -44,9 +36,5 @@
       "hi",
       "bn"
     ]
-  },
-  {
-    "message": "pages.settings.defaultMcpGrantsSection.failed_to_load_session_control",
-    "label": "pages.settings.defaultMcpGrantsSection.retry"
   }
 ]

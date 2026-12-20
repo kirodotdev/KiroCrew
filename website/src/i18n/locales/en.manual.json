@@ -8682,7 +8682,7 @@
         "unknown_error": "Unknown error",
         "verifying_model_integrity": "Verifying model integrity…",
         "enable_err_config_unreadable": "Vector memory could not be saved because config.json could not be read. Fix the file, then retry.",
-        "enable_err_dim_unreadable": "Couldn't read the embedding model's vector width. Press Retry, or run 'kirocrew doctor' in a terminal if it keeps failing.",
+        "enable_err_dim_unreadable": "The embedding model's vector width could not be read, so vector memory was not turned on. Retry, or run 'kirocrew doctor' if it keeps failing.",
         "enable_err_owner_only": "Only the dashboard owner can set up vector memory.",
         "semantic_err_owner_only": "Only the dashboard owner can change memory entries.",
         "semantic_err_store_unavailable": "Memory is not available: {{error}}"
@@ -9267,7 +9267,7 @@
         "debug_desc": "kirocrew-debug: read which code the gateway runs, why a call was refused, and its process and recorded host state.",
         "session_control_off": "“Let agents control your other sessions” is off, and this set's session tools refuse every call.",
         "failed_to_load": "Couldn't load the agent MCP settings.",
-        "failed_to_load_session_control": "Couldn't load the “Let agents control your other sessions” setting. Press Retry to load it again.",
+        "failed_to_load_session_control": "Couldn't load the Session Control setting, so this page can't tell whether the session tools in this set work.",
         "retry": "Retry",
         "state_mounted": "On the default agent",
         "state_not_mounted": "Not on the default agent",

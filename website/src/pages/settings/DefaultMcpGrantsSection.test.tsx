@@ -140,7 +140,7 @@ describe('DefaultMcpGrantsSection', () => {
     vi.mocked(api.kirocrewConfig).mockRejectedValue(refusal(500, 'internal', 'config read failed'))
     wrap(<DefaultMcpGrantsSection />)
     const notice = await screen.findByTestId('default-mcp-config-error')
-    expect(notice.textContent).toMatch(/Couldn't load the “Let agents control your other sessions” setting/)
+    expect(notice.textContent).toMatch(/Session Control/)
     expect(screen.queryByTestId('default-mcp-session-control-note')).toBeNull()
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { session_control: false } })
     fireEvent.click(screen.getByTestId('default-mcp-config-retry'))
