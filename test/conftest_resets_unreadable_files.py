@@ -14,7 +14,7 @@ from conftest_guards import per_test_guard
 #: (module, set) pairs: each set holds what this process already logged about a skipped read
 #: (the files; for ``kiro_crew.hooks``, the reasons a validated read refused, logged at DEBUG).
 _SKIPPED_READ_SETS = (
-    ("kiro_crew.acp.harness.codex", "_SKIPPED_CONFIG_LOGGED"),
+    ("kiro_crew.acp.harness.codex_mcp_config", "_SKIPPED_CONFIG_LOGGED"),
     ("kiro_crew.skills_review", "_UNREADABLE_PENDING_LOGGED"),
     ("kiro_crew.subagent_persistence_tombstones", "_UNREADABLE_PRIOR_LOGGED"),
     ("kiro_crew.hooks", "_VALIDATED_READ_REFUSALS_LOGGED"),
