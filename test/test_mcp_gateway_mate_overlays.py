@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shlex
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -100,6 +101,116 @@ class TestTheRewritePass:
         assert results["mates/pixel.json"] == 1
         # The daemon is handed the target, or the stub would be rejected.
         assert any(k.startswith("KIROCREW_MCP_TARGET_JIRA") for k in target_env)
+
+    def test_an_enabled_apps_server_is_wrapped_on_its_registered_line(self, home, monkeypatch):
+        """The Bot's worker launches it as the gateway registers it now (mate_worker), so
+        the stub wraps that line; the file's line names an install an update removed."""
+        from kiro_crew import agent
+        from kiro_crew.apps import bridges
+
+        moved = {"command": "/removed/install/bin/python", "args": ["-m", "srv"]}
+        servers = {SERVER: {"command": sys.executable, "args": ["-V"]}, "app:srv": moved}
+        bot_file = _write(
+            home.mates / "pixel.json", {"name": "pixel", "tools": ["*"], "mcpServers": servers}
+        )
+        before = bot_file.read_bytes()
+        registered = {"command": sys.executable, "args": ["-m", "srv"]}
+        monkeypatch.setattr(agent, "_app_owned_mcp_keys", lambda: {"app:srv": True})
+        monkeypatch.setattr(
+            bridges, "registered_app_mcp_servers", lambda **_: {"app:srv": registered}
+        )
+        _results, target_env = rewriter.rewrite_agents(
+            source_dir=home.agents,
+            overlay_dir=home.overlay,
+            socket_path=home.tmp / "gw.sock",
+            work_dir=home.tmp / "work",
+            stub_servers=frozenset({SERVER, "app:srv"}),
+            pooling_enabled=True,
+            mate_source_dir=home.mates,
+        )
+        stubs = _mate_overlay(home)["mcpServers"]
+        assert stubs["app:srv"].get(_WRAPPER_MARKER) is True
+        assert stubs[SERVER].get(_WRAPPER_MARKER) is True
+        launches = set(target_env.values())
+        exe = os.path.normcase(sys.executable)
+        argvs = {(os.path.normcase(cmd), *args) for cmd, *args in map(shlex.split, launches)}
+        assert {(exe, "-m", "srv"), (exe, "-V")} <= argvs
+        assert not any("/removed/install" in line for line in launches)
+        assert bot_file.read_bytes() == before
+
+    def test_a_failed_registration_read_is_retried_on_the_next_pass(self, home, monkeypatch):
+        """A registration read that cannot take the agent-config lock is no empty map: the
+        pass is not cached, so the next one wraps the registered line once the lock frees."""
+        from kiro_crew import agent
+        from kiro_crew.apps import bridges
+
+        previous = {"command": sys.executable, "args": ["-m", "previous_srv"]}
+        servers = {SERVER: {"command": sys.executable, "args": ["-V"]}, "app:srv": previous}
+        _write(home.mates / "pixel.json", {"name": "pixel", "tools": ["*"], "mcpServers": servers})
+        registered = {"command": sys.executable, "args": ["-m", "srv"]}
+        _write(bridges._mcp_json_path(), {"mcpServers": {"app:srv": registered}})
+        monkeypatch.setattr(agent, "_app_owned_mcp_keys", lambda: {"app:srv": True})
+        exe = os.path.normcase(sys.executable)
+
+        def _argvs() -> set[tuple[str, ...]]:
+            _results, target_env = rewriter.rewrite_agents(
+                source_dir=home.agents,
+                overlay_dir=home.overlay,
+                socket_path=home.tmp / "gw.sock",
+                work_dir=home.tmp / "work",
+                stub_servers=frozenset({SERVER, "app:srv"}),
+                pooling_enabled=True,
+                mate_source_dir=home.mates,
+            )
+            assert _mate_overlay(home)["mcpServers"]["app:srv"].get(_WRAPPER_MARKER) is True
+            lines = map(shlex.split, target_env.values())
+            return {(os.path.normcase(cmd), *args) for cmd, *args in lines}
+
+        def _lock_held(**_):
+            raise TimeoutError("agent-config lock held")
+
+        with monkeypatch.context() as m:
+            m.setattr(bridges, "_mcp_lock", _lock_held)
+            assert (exe, "-m", "previous_srv") in _argvs()
+        launched = _argvs()
+        assert (exe, "-m", "srv") in launched
+        assert (exe, "-m", "previous_srv") not in launched
+
+    def test_a_held_lock_is_waited_on_once_per_pass(self, home, monkeypatch):
+        """Each wait on a held agent-config lock is bounded in minutes, so one pass waits once,
+        and not at all for a Bot whose server names hold no ':'."""
+        from kiro_crew import agent
+        from kiro_crew.apps import bridges
+
+        previous = {"command": sys.executable, "args": ["-m", "previous_srv"]}
+        servers = {SERVER: {"command": sys.executable, "args": ["-V"]}, "app:srv": previous}
+        for mate_id in ("nova", "orbit"):
+            spec = {"name": mate_id, "tools": ["*"], "mcpServers": servers}
+            _write(home.mates / f"{mate_id}.json", spec)
+            home.on_record.add(mate_id)
+        registered = {"command": sys.executable, "args": ["-m", "srv"]}
+        _write(bridges._mcp_json_path(), {"mcpServers": {"app:srv": registered}})
+        monkeypatch.setattr(agent, "_app_owned_mcp_keys", lambda: {"app:srv": True})
+        waits: list[None] = []
+
+        def _lock_held(**_):
+            waits.append(None)
+            raise TimeoutError("agent-config lock held")
+
+        with monkeypatch.context() as m:
+            m.setattr(bridges, "_mcp_lock", _lock_held)
+            rewriter.rewrite_agents(
+                source_dir=home.agents,
+                overlay_dir=home.overlay,
+                socket_path=home.tmp / "gw.sock",
+                work_dir=home.tmp / "work",
+                stub_servers=frozenset({SERVER, "app:srv"}),
+                pooling_enabled=True,
+                mate_source_dir=home.mates,
+            )
+        assert len(waits) == 1
+        for mate_id in ("pixel", "nova", "orbit"):
+            assert _mate_overlay(home, mate_id)["mcpServers"][SERVER].get(_WRAPPER_MARKER) is True
 
     def test_the_worker_and_conductor_specs_are_not_crewmates(self, home):
         _rewrite(home)

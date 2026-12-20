@@ -40,6 +40,8 @@ DELETE /api/projects/{id}
 DELETE /api/workflows/kas/recipes
 DELETE /v1/crew/artifacts/{artifact_id}
 DELETE /v1/conversations/{conversation_id}
+DELETE /v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}
+DELETE /v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}
 DELETE /v1/crew/owner/bots/{slug}
 DELETE /v1/crew/owner/bots/{slug}/goals/items/{goal_id}
 DELETE /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}
@@ -291,6 +293,10 @@ GET /v1/crew/artifacts/{artifact_id}
 GET /v1/crew/artifacts/{artifact_id}/comments
 GET /v1/crew/artifacts/{artifact_id}/versions
 GET /v1/crew/approvals/{approval_id}
+GET /v1/crew/bot-messaging/conversations
+GET /v1/crew/bot-messaging/conversations/{conversation_id}/messages
+GET /v1/crew/bot-messaging/status
+GET /v1/crew/bot-messaging/users
 GET /v1/crew/bots
 GET /v1/crew/bots/{bot_id}/goals
 GET /v1/crew/bots/{bot_id}/reports
@@ -631,6 +637,9 @@ POST /v1/conversations/{conversation_id}
 POST /v1/crew/approvals/{approval_id}/decision
 POST /v1/crew/artifacts
 POST /v1/crew/artifacts/{artifact_id}/comments
+POST /v1/crew/bot-messaging/channels
+POST /v1/crew/bot-messaging/conversations/{conversation_id}/messages
+POST /v1/crew/bot-messaging/conversations/{conversation_id}/read
 POST /v1/crew/bots/{bot_id}/wake
 POST /v1/crew/github/commands/{command_id}
 POST /v1/crew/knowledge/search
@@ -680,5 +689,8 @@ PUT /api/members/{slug}/rules
 PUT /api/memory/provider
 PUT /api/projects/{id}
 PUT /api/workflows/definitions/{workflow_ref}/apps
+PUT /v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen
+PUT /v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}
+PUT /v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}
 PUT /v1/crew/owner/bots/{slug}/goals/key-results
 PUT /v1/crew/owner/bots/{slug}/goals/long-term

@@ -102,6 +102,10 @@ def _bot_slot(slot: Any) -> bool:
 async def _gets_jobs(request: web.Request, slot: Any) -> tuple[bool, web.Response | None]:
     """:func:`bt.chat_gets_jobs` for *slot*, off the loop: it reads the session's binding.
 
+    The one rule every kind is read by (``bt.chat_kind``): a channel-born slot on a
+    native Slack thread's own session (``bt.CHAT_SLACK_THREAD``) is a kind jobs are
+    for, as the session start reads it.
+
     The read awaits, so the slot the request was admitted for is checked again after
     it: a slot closed (or reopened under its key) or rebound meanwhile answers
     ``slot_not_found``, and nothing of the new session is read for this request.

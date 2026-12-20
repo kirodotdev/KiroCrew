@@ -3102,9 +3102,15 @@ which an app overlay refresh, or the refresh a change card or Add abilities runs
 when it adds or changes a gateway-routed server on a Bot, may see change; a new
 target still makes the refresh wait for a restart, and the card or pane then
 says so). It differs
-in four places. The stub's `--agent` identity is `crewmate:<id>`, the Bot id the
-file name maps back to (`mate_config.mate_id_of_file`), never the
-file's own `name`, so the sidecar
+in five places. An enabled app's server the file names takes the launch line the
+gateway registers for it now, as the Bot's worker session does
+(`mate_worker._use_registered_app_launch_lines`), so the stub wraps the line that
+worker starts and an app update leaves no stub on the removed install; the file
+itself is not rewritten, and a pass whose registration read fails is not cached, so
+the next one retries it; its later Bots keep their files' lines too, so a held
+agent-config lock is waited on once per pass, never once per Bot. The stub's
+`--agent` identity is `crewmate:<id>`, the Bot id the file name maps back to
+(`mate_config.mate_id_of_file`), never the file's own `name`, so the sidecar
 (`env_sidecar_name(agent, server)`) and caller identity are the Bot's own. A
 file gets no settings injection: the worker's servers are its Bot file's. A
 file is taken only when it is a plain file (no symlink) in a plain folder, is
@@ -7607,7 +7613,10 @@ The step runs first, before the image budget (whose omission notice is a text
 block that would otherwise read as the tool's own text) and before the spill
 step, so the added text is spilled and truncated
 like any other; only a line carrying the `"structuredContent"` key is parsed,
-off the pump. The KAS remote-server bridge (`kiro_crew.kas_http_bridge`, which
+off the pump. The step writes the line in UTF-8, as the text block is, so the
+spill step measures the payload's own bytes rather than its ASCII escapes; a
+payload holding a lone surrogate, which no UTF-8 encode accepts, is written with
+escapes, as the gateway's other line writers do. The KAS remote-server bridge (`kiro_crew.kas_http_bridge`, which
 the header bridge and the Crew-owned Connection bridge both run) adds the same
 block to what it relays, and a script cron's `ctx.call_tool()` client
 (`cron_script_mcp.McpToolClient`) returns that JSON as the result text. A remote

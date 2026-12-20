@@ -424,6 +424,68 @@ def test_the_step_stops_nothing_where_the_guard_would_not(
     assert stopped == []
 
 
+@pytest.mark.parametrize("free", [9.2, 8.5])
+def test_the_step_uses_the_resized_critical_line(
+    monkeypatch: pytest.MonkeyPatch, free: float
+) -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew import resource_status
+
+    monkeypatch.setattr(resource_status, "_load_config", SimpleNamespace)
+    monkeypatch.setattr(resource_status, "_read_agent_total_gb", lambda: 178.0)
+
+    def _headroom(pressure: float, critical: float) -> float:
+        assert (pressure, critical) == pytest.approx((26.7, 8.9))
+        return free
+
+    monkeypatch.setattr(resource_status, "_read_posture_available_gb", _headroom)
+    stopped: list[int] = []
+
+    def _stop(c: guard.Candidate, _protected: frozenset[int]) -> tuple[int, str]:
+        stopped.append(c.root_pid)
+        return 1, "TERM"
+
+    th = hold.TreeHold(
+        scan=lambda *_a: [_candidate(1, 2000)],
+        stop=_stop,
+        can_stop=lambda: True,
+        psi=lambda: 0.0,
+        state=lambda: (_inputs(), 28.8, 9.6),  # 192 GB before the resize
+        lines=hold.fresh_lines,
+    )
+    if free == 9.2:
+        assert th.step() == hold.Step(False, idle="guard trigger not held")
+        assert stopped == []
+    else:
+        assert th.step().stopped and stopped == [1]
+
+
+def test_fresh_lines_fall_back_when_threshold_resolution_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew import resource_status
+
+    def _unreadable(_cfg: object) -> tuple[float, float]:
+        raise OSError("memory limit unavailable")
+
+    monkeypatch.setattr(resource_status, "_load_config", object)
+    monkeypatch.setattr(resource_status, "_resolve_thresholds", _unreadable)
+    assert hold.fresh_lines(28.8, 9.6) == (28.8, 9.6)
+
+
+def test_fresh_lines_preserve_a_disabled_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew import resource_status
+
+    cfg = SimpleNamespace(agent=SimpleNamespace(resource_critical_gb=0.0))
+    monkeypatch.setattr(resource_status, "_load_config", lambda: cfg)
+    monkeypatch.setattr(resource_status, "_read_agent_total_gb", lambda: 10.0)
+    assert hold.fresh_lines(4.0, 2.0) == (4.0, 0.0)
+    assert hold.fresh_lines(0.0, 0.0) == (0.0, 0.0)
+
+
 def test_tight_with_a_psi_stall_acts_like_the_guard() -> None:
     th, stopped = _step_hold([_candidate(1, 2000)], free=3.0, psi=12.0)
     assert th.step().stopped and stopped == [1]
@@ -439,7 +501,12 @@ def test_no_published_inputs_stops_nothing() -> None:
     assert th.step() == hold.Step(False, idle="no guard inputs published")
 
 
-def test_posture_low_reads_the_published_tight_line() -> None:
+def test_posture_low_falls_back_to_the_published_tight_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew import resource_status
+
+    monkeypatch.setattr(resource_status, "_load_config", lambda: None)
     hold.reset_published()
     try:
         assert hold.posture_low(lambda: 0.1) is False  # nothing published: guard not wired
@@ -723,11 +790,13 @@ def test_free_memory_is_the_notifiers_clamped_reading(monkeypatch: pytest.Monkey
         seen.append((pressure, critical))
         return reading
 
+    monkeypatch.setattr(resource_status, "_load_config", object)
+    monkeypatch.setattr(resource_status, "_read_agent_total_gb", lambda: 40.0)
     monkeypatch.setattr(resource_status, "_read_posture_available_gb", _reading)
-    hold.publish(lines=(4.0, 1.0))
-    reading = 0.5
+    hold.publish(lines=(4.0, 2.0))
+    reading = 5.0  # between the published and current tight lines
     assert hold.posture_low() is True
-    assert seen == [(4.0, 1.0)]
+    assert seen == [(6.0, 2.0)]
     reading = -1.0  # a cgroup usage it cannot read: unknown, not low
     assert hold.posture_low() is False
 

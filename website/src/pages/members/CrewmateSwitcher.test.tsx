@@ -25,6 +25,11 @@ vi.mock('./CrewmateImportDialog', () => ({
   default: () => <div data-testid="import-dialog-stub" />,
 }))
 
+// The bot messaging rows read the gateway's config through React Query; their own
+// view covers them, and bot messaging is off here.
+vi.mock('./botMessaging/BotMessagingRosterChannels', () => ({ SwitcherChannelRows: () => null, RosterChannelRows: () => null }))
+// No channel is open here; the real hook asks the owner check, which needs a QueryClient.
+vi.mock('./botMessaging/useBotMessaging', async (orig) => ({ ...(await orig<typeof import('./botMessaging/useBotMessaging')>()), useOpenChannel: () => null }))
 import CrewmateSwitcher, { CrewmateUnreadColumn, unreadOthers } from './CrewmateSwitcher'
 
 const row = (name: string, overrides: Partial<MemberRosterRow> = {}): MemberRosterRow => ({
