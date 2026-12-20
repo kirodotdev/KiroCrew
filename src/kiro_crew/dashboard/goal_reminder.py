@@ -1008,6 +1008,7 @@ async def fire(state: Any, job: Any) -> str:
         human_seen=False,
         mirror_reply_only=cadence == member_goals.CADENCE_HEARTBEAT,
         sound_automation=True,
+        goal_checkin=True,
     )
     return "started"
 
