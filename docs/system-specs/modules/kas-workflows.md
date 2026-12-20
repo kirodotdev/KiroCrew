@@ -1036,9 +1036,10 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   `chat.has_kas_workflows` read after the claim under the key the turn claimed,
   `turn.session_key`, which a result tab linked to another chat's session shares
   with that session's start, not under the slot key): the session's start reads the
-  switch again, so a session that got the tools after the switch went on, or keeps
-  them after it went off, has its steps' permission requests judged under the
-  chat's approval mode, not refused. A reconnect or observe turn on Kiro Agent always names it. The reconnect marker is answered by `reconnect_from_turn` and the
+  switch again, so a session that got the tools after the switch went on has its
+  steps' permission requests judged under the chat's approval mode, and one that
+  keeps them after it went off has every step's permission request refused while
+  the switch stays off (`router_gate._run_refusal`). A reconnect or observe turn on Kiro Agent always names it. The reconnect marker is answered by `reconnect_from_turn` and the
   observe marker by `observe_from_turn`, with no model prompt; an ordinary turn schedules
   `schedule_reattach` while the switch is on. The switch is read again when the
   reconnect marker runs: one that waited in the queue while the switch went off, or
