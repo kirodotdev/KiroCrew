@@ -7,7 +7,8 @@ import functools
 import pytest
 from subagent_coverage_helpers import _info, _manager
 
-from kiro_crew import validation
+from kiro_crew import edition_locks, validation
+from kiro_crew.fabric_fields import narrowed
 from kiro_crew.mcp_core_tool_list import _list_tools
 from kiro_crew.validation import (
     FILE_SEND_SCHEMA,
@@ -31,9 +32,14 @@ def _close_subagent_managers(close_subagent_managers) -> None:
     pass
 
 
-@functools.cache
 def _served() -> dict[str, dict]:
-    """Each served tool's ``properties``; the tool list is built once per run."""
+    """Each served tool's ``properties`` in the runtime fabric switch state this call runs in."""
+    return _served_in(edition_locks.runtime_fabric_on())
+
+
+@functools.cache
+def _served_in(fabric_on: bool) -> dict[str, dict]:
+    """The tool list, built once per run in each switch state (*fabric_on*, the key)."""
     return {s["name"]: s["inputSchema"].get("properties", {}) for s in _list_tools()}
 
 
@@ -118,7 +124,7 @@ def _served_core_schemas() -> list[ToolSchema]:
 @pytest.mark.parametrize("schema", _served_core_schemas(), ids=lambda s: s.tool_name)
 def test_a_core_tool_lists_exactly_the_fields_it_serves(schema) -> None:
     """An unknown-field refusal names what the tool list serves, no more and no less."""
-    advertised = {f.name for f in schema.fields if f.advertised}
+    advertised = {f.name for f in narrowed(schema).fields if f.advertised}
     assert advertised == set(_served_props(schema.tool_name))
 
 
@@ -127,12 +133,7 @@ def test_with_the_fabric_on_a_core_tool_still_lists_exactly_the_fields_it_serves
     schema, runtime_fabric_on
 ) -> None:
     """The fabric adds its fields to the schema and the list per call, the same ones."""
-    from kiro_crew.fabric_fields import narrowed
-
-    advertised = {f.name for f in narrowed(schema).fields if f.advertised}
-    # Read fresh: the cached list is the one built with the fabric off.
-    served = {s["name"]: s["inputSchema"].get("properties", {}) for s in _list_tools()}
-    assert advertised == set(served[schema.tool_name])
+    test_a_core_tool_lists_exactly_the_fields_it_serves(schema)
 
 
 @pytest.mark.parametrize(
