@@ -5032,6 +5032,7 @@
       "list_failed": "Couldn't read this run's background tasks",
       "scope_note": "Stop ends only that task. The run keeps going.",
       "stop_failed_named": "Couldn't stop {{name}}",
+      "stop_unknown_named": "Couldn't tell whether {{name}} stopped",
       "stop_unconfirmed": "Stopping… not confirmed yet"
     }
   },

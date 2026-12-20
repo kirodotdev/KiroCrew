@@ -8526,6 +8526,7 @@
       "list_failed": "この実行のバックグラウンドタスクを読み込めませんでした",
       "scope_note": "Stop はそのタスクだけを止めます。実行は続きます。",
       "stop_failed_named": "{{name}} を停止できませんでした",
+      "stop_unknown_named": "{{name}} が停止したか確認できませんでした",
       "stop_unconfirmed": "停止中… まだ確認されていません"
     }
   },

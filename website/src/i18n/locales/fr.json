@@ -8848,6 +8848,7 @@
       "list_failed": "Impossible de lire les tâches en arrière-plan de cette exécution",
       "scope_note": "Stop arrête seulement cette tâche. L’exécution continue.",
       "stop_failed_named": "Impossible d’arrêter {{name}}",
+      "stop_unknown_named": "Impossible de savoir si {{name}} s’est arrêté",
       "stop_unconfirmed": "Arrêt en cours… pas encore confirmé"
     }
   },

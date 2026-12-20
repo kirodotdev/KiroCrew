@@ -8667,6 +8667,7 @@
       "list_failed": "Bu çalıştırmanın arka plan görevleri okunamadı",
       "scope_note": "Stop yalnızca o görevi bitirir. Çalıştırma sürer.",
       "stop_failed_named": "{{name}} durdurulamadı",
+      "stop_unknown_named": "{{name}} durdu mu anlaşılamadı",
       "stop_unconfirmed": "Durduruluyor… henüz onaylanmadı"
     }
   },

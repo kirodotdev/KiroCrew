@@ -79,6 +79,8 @@ export interface ClientTransport {
   jCrewBoard: (r: Response) => ReturnType<Response['json']>
   /** `j` that does not journal the slot-environment read's 403 `owner_only` (see client.ts). */
   jSlotEnvironment: (r: Response) => ReturnType<Response['json']>
+  /** `j` that does not journal a run's background-job list's 403 `owner_only` (see client.ts). */
+  jRunBackgroundJobs: (r: Response) => ReturnType<Response['json']>
   /** `j` that does not journal the Shared Crew preview read's 403 `owner_only` (see client.ts). */
   jSharedCrewPreview: (r: Response) => ReturnType<Response['json']>
   /** `j` that does not journal the members roster read's 403 `owner_only` (see client.ts). */
