@@ -463,7 +463,6 @@ def test_status_lines_name_the_state():
             "limit": 3,
             "cool_remaining_secs": 41.2,
             "waiting": {"interactive": 1, "normal": 4, "background": 2},
-            "throttles_10m": 5,
             "throttles_total": 9,
             "last_throttle_age_secs": 12,
         }
@@ -471,7 +470,7 @@ def test_status_lines_name_the_state():
     assert lines[0].startswith("Kiro request limit")
     assert "Cooling for 41 s" in lines[1] and "a soft cap of 3" in lines[1]
     assert "In flight: 6   waiting: 7" in lines[2]
-    assert "5 in the last 10 min" in lines[3]
+    assert "Throttles: 9 since start; the last 12 s ago" in lines[3]
     # Typed turns go over the cap by design, so the line does not call it a maximum.
     capped = request_limit_summary_lines(
         {"enabled": True, "state": "capped", "in_flight": 3, "limit": 2}
