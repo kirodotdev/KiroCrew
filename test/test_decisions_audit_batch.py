@@ -48,9 +48,9 @@ def _run(rows: list[dict]) -> None:
 
 class TestTheBatch:
     def test_permitted_rows_are_written_as_one_row(self, written):
-        _run([_row(""), _row("providers:jev"), _row("points:tool.risk")])
+        _run([_row(""), _row("providers:jev"), _row("points:memory.recall")])
         [row] = written()
-        assert row["item"] == "capabilities.decisions; providers:jev; points:tool.risk"
+        assert row["item"] == "capabilities.decisions; providers:jev; points:memory.recall"
         assert row["scope"] == "capabilities.decisions"
         assert row["rule"] == "r; r; r"
 
@@ -66,7 +66,7 @@ class TestTheBatch:
         assert written() == [_row("providers:jev")]
 
     def test_a_denied_row_writes_every_row_by_itself(self, written):
-        rows = [_row(""), _row("points:tool.risk", "denied")]
+        rows = [_row(""), _row("points:memory.recall", "denied")]
         _run(rows)
         assert written() == rows
 
@@ -83,8 +83,8 @@ class TestTheBatch:
         with audit_batch.collect() as batch:
             batch.add(**_row(""))
             batch.add(**_row("providers:jev"))
-        batch.add(**_row("points:tool.risk"))
-        assert written()[-1] == _row("points:tool.risk")
+        batch.add(**_row("points:memory.recall"))
+        assert written()[-1] == _row("points:memory.recall")
         assert len(written()) == 2
 
     def test_a_line_longer_than_the_cli_prints_is_written_row_by_row(self, written):
@@ -121,8 +121,8 @@ class TestTheBatch:
         assert row["scope"] == "capabilities.decisions; capabilities.decisions_local"
 
     def test_rows_from_two_callers_are_never_merged(self, written):
-        _run([_row("providers:jev"), _row("points:tool.risk", session_key="chat-1")])
-        assert [r["item"] for r in written()] == ["providers:jev", "points:tool.risk"]
+        _run([_row("providers:jev"), _row("points:memory.recall", session_key="chat-1")])
+        assert [r["item"] for r in written()] == ["providers:jev", "points:memory.recall"]
 
     def test_no_batch_is_open_outside_a_check(self):
         assert audit_batch.current() is None

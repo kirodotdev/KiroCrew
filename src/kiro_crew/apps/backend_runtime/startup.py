@@ -233,7 +233,33 @@ def start_enabled_app_backends() -> list[str]:
     for name in admitted:
         if name not in still_enabled:
             logger.info("Boot: %s is no longer enabled — not started", name)
-    return _start_backends_concurrently(still_enabled)
+    started = _start_backends_concurrently(still_enabled)
+    _rederive_stale_worker_spec()
+    return started
+
+
+def _rederive_stale_worker_spec() -> None:
+    """Re-derive ``kirocrew-worker.json`` when the boot app pass changed what it mirrors.
+
+    The boot rebuild derived it from ``kirocrew.json`` before the reconcile wrote each
+    app's MCP servers there again and the start wave registered an adopted backend's
+    live URL; a gateway that now runs from another interpreter moves an app's stdio
+    server to it. Left to the first worker spawn, the MCP broker's first rewrite after
+    the bind would build the worker's overlay from the old entries. The check is the
+    spawn gate's (``_derived_spec_matches_default``), so a boot that changed nothing
+    writes nothing; a default it cannot read is the spawn gate's to refuse.
+    """
+    # Deferred: a name this owner binds at module level becomes a backend facade export.
+    from kiro_crew import agent as agent_mod
+    from kiro_crew.agent_files import WORKER_AGENT_FILENAME
+
+    try:
+        if agent_mod._derived_spec_matches_default(WORKER_AGENT_FILENAME.removesuffix(".json")):
+            return
+    except Exception:  # noqa: BLE001 — boot must never crash on this check
+        logger.debug("Boot: the worker spec could not be checked", exc_info=True)
+        return
+    agent_mod.rederive_worker_agent("the boot app pass")
 
 
 def _preclaim_fixed_ports(names: list[str]) -> None:

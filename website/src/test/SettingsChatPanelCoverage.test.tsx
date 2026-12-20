@@ -1624,6 +1624,16 @@ describe('ChatPanel — optimistic model selection (#6848)', () => {
     return () => release()
   }
 
+  /**
+   * Answer the held PATCH and wait until that save has settled. The stubbed
+   * gateway still serves the seeded config, so the re-read that ends the save
+   * takes the picked value off the trigger again.
+   */
+  async function settle(release: () => void, trigger: HTMLElement, picked: string) {
+    release()
+    await waitFor(() => expect(trigger).not.toHaveTextContent(picked))
+  }
+
   it.each([
     ['Default Model', 'claude-opus-4.8'],
     ['Background Model', 'claude-opus-4.8'],
@@ -1639,7 +1649,7 @@ describe('ChatPanel — optimistic model selection (#6848)', () => {
     const trigger = screen.getByRole('combobox', { name: label })
     await waitFor(() => expect(trigger).toHaveTextContent(model))
     expect(patchConfigMock).toHaveBeenCalledTimes(1)
-    release()
+    await settle(release, trigger, model)
   })
 
   it('shows a picked reasoning effort immediately, before the PATCH settles', async () => {
@@ -1652,7 +1662,7 @@ describe('ChatPanel — optimistic model selection (#6848)', () => {
     const trigger = screen.getByRole('combobox', { name: 'Default Reasoning Effort' })
     await waitFor(() => expect(trigger).toHaveTextContent('High'))
     expect(patchConfigMock).toHaveBeenCalledTimes(1)
-    release()
+    await settle(release, trigger, 'High')
   })
 
   it('rolls the selector back to the server value when the PATCH fails', async () => {

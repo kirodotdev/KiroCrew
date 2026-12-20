@@ -31,6 +31,7 @@ if TYPE_CHECKING:
         SlackClientOps,
         _dashboard_state,
         _hydrated_sessions,
+        _is_jobs_command,
         _is_sessions_keyword,
         _thread_agents,
         _thread_projects,
@@ -691,6 +692,7 @@ async def closed_dashboard_owner_refused(
         if interpret_commands and (
             _first_word in _BANG_TO_SLASH
             or _first_word in _NATIVE_BANG_COMMANDS
+            or _is_jobs_command(text)
             or _is_sessions_keyword(text)
         ):
             return False
@@ -1056,7 +1058,10 @@ async def _route_linked_thread(
     # dropping it into the picker would strand that conversation forever.
     _first_word = text.strip().split(maxsplit=1)[0].lower() if text.strip() else ""
     if interpret_commands and (
-        _first_word in _BANG_TO_SLASH or _first_word in _NATIVE_BANG_COMMANDS
+        _first_word in _BANG_TO_SLASH
+        or _first_word in _NATIVE_BANG_COMMANDS
+        # ``!jobs`` answers here with the linked chat's pointer (preview on only).
+        or _is_jobs_command(text)
     ):
         return LinkedRoute.UNROUTED
     if interpret_commands and not route_pinned and _is_sessions_keyword(text):

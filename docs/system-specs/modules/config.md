@@ -5594,7 +5594,9 @@ Two consequences fall out of naming in a non-latin script:
 `_clean_title` strips the full-width and CJK quote/period forms (`「」`, `“”`,
 `。`) alongside the ASCII ones, since that is what a zh/ja reply wraps a name in.
 The set is `label_guard.TITLE_WRAP_CHARS`, which `messaging/auto_title.clean_title`
-strips too. It also keeps the reply's first line only -- the rule
+strips too. A 《》, 「」 or 『』 mark the trim took from one end while its partner stays inside the
+title goes back, since it is part of the name (`《三体》读后感` keeps both marks; only a pair
+wrapping the whole title, `《三体》`, comes off). It also keeps the reply's first line only -- the rule
 `messaging/auto_title.clean_title` states as "Keeps the first line only" -- so a
 `SKIP` verdict followed by a reason collapses back to the bare control word.
 `_validate_title_reply` treats BOTH taught control words (`SKIP`, `KEEP`) as

@@ -23,6 +23,7 @@ import {
   openPoint,
   SCOPE_SWITCH,
   toolArgsSwitch,
+  DERIVE_ON_CONFIG,
   stubGateway,
   stubHostedProvider,
 } from '../../test/decisionsCardTestUtils'
@@ -50,7 +51,8 @@ const MAIN_SWITCH_FREE = namedCeiling('MAIN_SWITCH_FREE', 5000)
 
 /** The point that carries each scope, for a test that needs to reach its switch. */
 const SCOPE_POINT: Record<string, string> = {
-  tool_args: 'Risky tool-call notes',
+  // A request scope rather than the point's own: drawn on the model-routing panel.
+  tool_args: "Model for the turn's difficulty",
   compaction: 'Which tool calls a compaction would keep (measured only)',
   memory_text: 'Which recalled memories reach the prompt',
   nudge_evidence: 'Quiet check-ins: wake or skip',
@@ -143,7 +145,7 @@ describe('the whole-transcript consent scope', () => {
     // The whole point of a third leaf: an owner who consented to sending, and even to
     // tool arguments, has not consented to a whole transcript. Asserted one panel at a
     // time, because each switch is the OK for its own point.
-    stubGateway(consentOf(true, { tool_args: true }))
+    stubGateway(consentOf(true, { tool_args: true }), DERIVE_ON_CONFIG)
     renderSection()
     expect((await openScope('tool_args')).getAttribute('aria-checked')).toBe('true')
     expect((await openScope('compaction')).getAttribute('aria-checked')).toBe('false')
@@ -268,7 +270,7 @@ describe('the whole-transcript scope reports its own in-flight and failed states
   it('freezes the main switch while the TOOL-ARGUMENT scope write is in flight too', async () => {
     // Same hazard, other scope: a condition that named only one of the two covered part
     // of its own subject.
-    stubGateway(consentOf(true))
+    stubGateway(consentOf(true), DERIVE_ON_CONFIG)
     const held = heldSave()
     vi.spyOn(api, 'saveDecisionsScope').mockReturnValue(held.promise)
     renderSection()
@@ -351,7 +353,7 @@ describe('the recalled-memory scope switch', () => {
   it('is not granted by the tool-argument scope', async () => {
     // Two independent decisions. A card that read one switch off the other would
     // show a consent the owner never gave.
-    stubGateway(consentOf(true, { tool_args: true }))
+    stubGateway(consentOf(true, { tool_args: true }), DERIVE_ON_CONFIG)
     renderSection()
     await openScope('tool_args')
     await waitFor(() => {
@@ -466,7 +468,7 @@ describe('a scope write and the main switch cannot interleave', () => {
     // about the WRITE, not about two switches being on screen together: this card draws
     // one point's panel at a time, so the second scope is reached by opening its own
     // panel while the first write is still outstanding, and its switch must refuse.
-    stubGateway(consentOf(true, { tool_args: true }))
+    stubGateway(consentOf(true, { tool_args: true }), DERIVE_ON_CONFIG)
     let release = () => {}
     vi.spyOn(api, 'saveDecisionsScope').mockImplementation(
       () => new Promise(resolve => { release = () => resolve(consentOf(true, { tool_args: true })) }),
@@ -499,7 +501,7 @@ describe('a refused scope write says so', () => {
   // in one place would leave a reader unable to tell which write was refused.
 
   it('surfaces a refused tool-argument write, naming that switch', async () => {
-    stubGateway({ enabled: true })
+    stubGateway({ enabled: true }, DERIVE_ON_CONFIG)
     vi.spyOn(api, 'saveDecisionsScope').mockRejectedValue(new Error('dashboard owner required'))
     renderSection()
     await openScope('tool_args')
@@ -507,7 +509,7 @@ describe('a refused scope write says so', () => {
     await waitFor(() => {
       expect(screen.getByTestId('decisions-save-error')).toBeInTheDocument()
     })
-    expect(screen.getByTestId('decisions-save-error').textContent).toContain('Also send tool-call arguments')
+    expect(screen.getByTestId('decisions-save-error').textContent).toContain('Also send sub-agent tasks')
   })
 
   it('surfaces a refused recalled-memory write, naming that switch', async () => {
@@ -560,7 +562,7 @@ describe('a refused scope write says so', () => {
     // count in the copy goes stale the moment a scope lands. The note now names no
     // number and no list, and points at the per-scope switches, which are the source
     // of truth; each scope's switch names its own category.
-    stubGateway({ enabled: true })
+    stubGateway({ enabled: true }, DERIVE_ON_CONFIG)
     renderSection()
     await waitFor(() => {
       expect(screen.getByText(/sent over the internet to the decision model/i)).toBeInTheDocument()
@@ -575,11 +577,14 @@ describe('a refused scope write says so', () => {
       .filter(row => row.needs_scope !== null)
       .map(row => row.needs_scope)
       .sort()
-    expect(scoped).toEqual(['browser', 'compaction', 'desktop_text', 'memory_text', 'nudge_evidence', 'tool_args'])
+    expect(scoped).toEqual(['browser', 'compaction', 'desktop_text', 'memory_text', 'nudge_evidence'])
     // The browser point's switch is pinned by its own describe at the end of this file.
     for (const scope of scoped.filter(s => s !== 'browser') as ScopeName[]) {
       expect(await openScope(scope)).toBeInTheDocument()
     }
+    // And the one REQUEST scope, which no row names as its need: a sub-agent start's
+    // routing question carries it, so the model-routing panel draws its switch.
+    expect(await openScope('tool_args')).toBeInTheDocument()
   })
 
   it('says WHICH switch could not be saved', async () => {
@@ -628,7 +633,7 @@ describe('a refused scope write says so', () => {
     })
     // One notice, and it names the scope that failed and not the one beside it.
     expect(screen.getByTestId('decisions-save-error').textContent).toContain('Also send snippets of recalled memories')
-    expect(screen.getByTestId('decisions-save-error').textContent).not.toContain('Also send tool-call arguments')
+    expect(screen.getByTestId('decisions-save-error').textContent).not.toContain('Also send sub-agent tasks')
   })
 })
 

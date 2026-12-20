@@ -54,6 +54,7 @@ import CronRowActions from '../components/CronRowActions'
 import { useConfirm } from '../components/ConfirmDialog'
 import AddJobSplitButton from '../components/AddJobSplitButton'
 import ScheduleDenyRules from './ScheduleDenyRules'
+import RunBackgroundJobs from '../components/RunBackgroundJobs'
 import { useRenderedLocationIsCurrent } from '../hooks/useRenderedLocationIsCurrent'
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem,
@@ -1799,6 +1800,9 @@ export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillW
             <Badge variant="ok">{i18nT('pages.schedulePage.new')}</Badge>
           </div>
         )}
+        {/* A running run's KAS background jobs, each with its Stop (kas_background_jobs preview).
+            Hand-off on Logs only: Details holds JobForm's unsaved edits. */}
+        {job?.is_running && <RunBackgroundJobs source="cron" id={job.id} askAgent={detailTab === 'logs'} />}
         {detailTab === 'logs' && job ? (
           <JobLogsView jobId={job.id} jobName={job.name} canHideIdle={!!job.script} isRunning={job.is_running} runningSince={job.running_since} waitingUntil={runWaitingUntil(job)} cancelError={panelError} onCancel={async () => { setPanelError(null); try { await api.cancelCron(job.id); onSaved() } catch (e: unknown) { setPanelError(e instanceof Error ? e.message : i18nT('pages.schedulePage.failed')) } }} />
         ) : (

@@ -124,6 +124,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # the internal secret for an attested session (handlers/pinned_memory.py). It
     # reads and changes only that session's pinned memory.
     ("POST", "/api/pinned-memory"): RouteAccess("memory.pinned_memory.change", UNSTABLE),
+    # Strict internal path: the ``memory_rate`` tool's gateway leg, called with the
+    # internal secret for the caller's own session (handlers/memory_rate.py). It
+    # writes one verdict on a memory of that session's own store.
+    ("POST", "/api/memory/rate"): RouteAccess("memory.rate", UNSTABLE),
     # Strict internal path: the ``submit_result`` tool's gateway leg, called with the
     # internal secret for an attested session (handlers/crew_api_turn_result.py). It
     # keeps a result only for that session's own ``json_schema`` turn.
@@ -259,6 +263,21 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("GET", "/api/chat/slots/{slot}/background-tasks/{task_id}/output"): RouteAccess(
         "chat.background_tasks.output", UNSTABLE
+    ),
+    # A cron run's and a sub-agent run's jobs (handlers/run_background_jobs.py): behind
+    # the gates of the run's own stop (``POST /api/crons/{id}/cancel``,
+    # ``DELETE /api/spawn/{id}``); the list writes nothing, a stop asks the engine.
+    ("GET", "/api/crons/{job_id}/background-jobs"): RouteAccess(
+        "crons.background_jobs.list", UNSTABLE
+    ),
+    ("POST", "/api/crons/{job_id}/background-jobs/{task_id}/stop"): RouteAccess(
+        "crons.background_jobs.stop", UNSTABLE
+    ),
+    ("GET", "/api/spawn/{agent_id}/background-jobs"): RouteAccess(
+        "spawn.background_jobs.list", UNSTABLE
+    ),
+    ("POST", "/api/spawn/{agent_id}/background-jobs/{task_id}/stop"): RouteAccess(
+        "spawn.background_jobs.stop", UNSTABLE
     ),
     # The DELETE close's gates (chat_api/conductor_close.py); writes nothing, an app
     # caller gets 0.

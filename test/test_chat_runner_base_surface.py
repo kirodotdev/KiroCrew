@@ -655,11 +655,6 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "function",
             "(state: 'DashboardState', slot: '_ChatSlot') -> 'bool'",
         ),
-        (
-            "_tool_risk_meta",
-            "async function",
-            "(state: 'DashboardState', slot: '_ChatSlot', event: \"'LLMEvent'\", *, session_key: 'str', message: 'str', calls_this_turn: 'int') -> 'dict | None'",
-        ),
     ),
     "eager_spawn": (
         ("_EAGER_SPAWN_DEBOUNCE_SECS", "value", "float"),

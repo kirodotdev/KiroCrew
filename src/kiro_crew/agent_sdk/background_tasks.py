@@ -1187,13 +1187,16 @@ def provider_running_jobs(provider: Any) -> int:
 class JobCallError(Exception):
     """A job client method the engine refused or did not answer in time.
 
-    *message* is redacted and safe to show; *timed_out* says the engine did not answer.
+    *message* is redacted and safe to show; *timed_out* says the engine did not answer;
+    *refused* says the engine itself answered with an error (``host_refused``), not a
+    lost connection or a dead runtime, where it may still have acted.
     """
 
-    def __init__(self, message: str, *, timed_out: bool = False) -> None:
+    def __init__(self, message: str, *, timed_out: bool = False, refused: bool = False) -> None:
         super().__init__(message)
         self.message = message
         self.timed_out = timed_out
+        self.refused = refused
 
 
 async def provider_job_call(
@@ -1203,7 +1206,11 @@ async def provider_job_call(
 
     Raises :class:`JobCallError` for an error answer or a timeout.
     """
-    from kiro_crew.acp.session_handle_runtime_contract import AcpRequestTimeout, AcpRuntimeError
+    from kiro_crew.acp.session_handle_runtime_contract import (
+        AcpRequestTimeout,
+        AcpRuntimeError,
+        host_refused,
+    )
     from kiro_crew.acp.transport_errors import AcpError
 
     call = getattr(provider, "kas_job_call", None)
@@ -1219,7 +1226,9 @@ async def provider_job_call(
         )
         if timed_out:
             raise JobCallError("The engine did not answer in time.", timed_out=True) from exc
-        raise JobCallError(one_line(str(exc), NOTICE_MAX) or "The engine refused it.") from exc
+        refused = host_refused(exc) or host_refused(exc.__cause__)
+        message = one_line(str(exc), NOTICE_MAX) or "The engine refused it."
+        raise JobCallError(message, refused=refused) from exc
     return result if isinstance(result, dict) else None
 
 

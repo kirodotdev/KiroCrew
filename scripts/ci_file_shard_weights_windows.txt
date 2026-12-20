@@ -3100,9 +3100,6 @@
 0.189 test/test_decisions_strip_end_to_end.py
 0.993 test/test_decisions_strip_rides_message.py
 1.285 test/test_decisions_tool_args_scope.py
-1.622 test/test_decisions_tool_risk.py
-7.024 test/test_decisions_tool_risk_card.py
-1.349 test/test_decisions_tool_risk_end_to_end.py
 0.087 test/test_decisions_unclipped_scan.py
 0.771 test/test_decompose_yaml.py
 9.753 test/test_deepseek_shared_runtime.py

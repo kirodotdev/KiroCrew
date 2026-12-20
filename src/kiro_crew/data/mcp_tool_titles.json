@@ -15,6 +15,7 @@
     "learn_remove": "Remove lesson",
     "learn_update": "Change lesson tier",
     "pinned_memory": "Manage pinned memory",
+    "memory_rate": "Rate memory",
     "session_ledger_read": "Read progress log",
     "session_ledger_record": "Log progress step",
     "skill_search": "Search skills",

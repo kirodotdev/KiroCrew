@@ -360,7 +360,14 @@ def _target(body: dict[str, Any]) -> tuple[str, str] | web.Response:
         return _bad(f"kind must be one of {', '.join(pm.KINDS)}", "kind_invalid")
     if not isinstance(record_id, str):
         return _bad("id is required", "id_required")
-    record_id = record_id.strip()
+    from kiro_crew.memory_verdicts import split_version
+
+    # A reference copied from a recall line, ``[memory:<id>@<version>]``, names the memory.
+    # shortcut: a fact key that itself ends in ``@`` and 4 hex digits loses them and the pin
+    # answers not found; look the bare key up first if such keys turn up.
+    record_id = split_version(record_id.strip())[0]
+    if record_id.startswith("[memory:") and record_id.endswith("]"):
+        record_id = record_id[len("[memory:") : -1].strip()
     if kind != "episode":
         # memory_recall names a fact or a lesson ``key:<key>``; the pin names the key.
         record_id = record_id.removeprefix("key:").strip()

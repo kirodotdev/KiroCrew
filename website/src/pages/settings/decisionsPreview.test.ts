@@ -202,8 +202,8 @@ describe('readDecisions', () => {
 
   it('reads the whole-transcript scope as an exact true, and never off the narrower one', () => {
     // The widest of the three categories, so the same exactness applies -- and
-    // `tool_args` must NOT grant it: that scope was reviewed as the arguments of the
-    // one call about to run, not as everything the session has run.
+    // `tool_args` must NOT grant it: that scope was reviewed as one tool-call argument,
+    // not as everything the session has run.
     const base = { enabled: true, configured_endpoint: ENDPOINT, permits: true }
     expect(readConsent({ ...base, compaction: true }).compaction).toBe(true)
     expect(readConsent({ ...base, tool_args: true }).compaction).toBe(false)
@@ -301,12 +301,12 @@ describe('readPoints', () => {
         enabled: true,
         points: [
           { id: 'skills.select', needs_scope: null, status: 'active' },
-          { id: 'tool.risk', needs_scope: 'tool_args', status: 'needs_scope' },
+          { id: 'compaction.keep', needs_scope: 'compaction', status: 'needs_scope' },
         ],
       }),
     ).toEqual([
       { id: 'skills.select', lane: null, needsScope: null, status: 'active' },
-      { id: 'tool.risk', lane: null, needsScope: 'tool_args', status: 'needs_scope' },
+      { id: 'compaction.keep', lane: null, needsScope: 'compaction', status: 'needs_scope' },
     ])
   })
 
