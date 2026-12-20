@@ -5887,8 +5887,10 @@ The rules below apply while it is on.
   `agent.request_limit_wait_secs` (900 s) from the ladder's first retry is the whole
   budget, and `TRANSIENT_RETRIES` does not apply (`request_limit_gate.paces`). The
   ladder re-sends only when the rest of the cool-down ends inside that wait, waits only
-  that rest, and reads the cool-down again before the re-send. When the cool-down ends
-  past the wait, the turn ends on the throttle row with Resume.
+  that rest, and, while the gate is still on, reads the cool-down again before the
+  re-send. When the cool-down ends past the wait, the turn ends on the throttle row with
+  Resume. That row does not count toward the poisoned-conversation streak
+  (`_on_acp_error_card`), because the limit is the account's, not the conversation's.
 - **Waits.** A wait at the gate is the gateway's own, and the clocks that time a sent
   prompt skip it. A chat turn's 60 s first-event notice is disarmed while its prompt
   waits, then armed again with `first_event_ms` restarted when the gate admits it. A
@@ -5907,7 +5909,8 @@ The rules below apply while it is on.
   soft cap, because typed turns and long-held prompts go over it.
 - `agent.request_limit_gate = false`, the default, admits every prompt at once, and the
   ladder, the sub-agent scope and its `retry_at`, and the chat rows are as they were
-  without the gate. The gate is per process: a pod or a second gateway on the host has
+  without the gate. A throttle while it is off is only counted, so a gate turned on
+  later starts with no cap and no cool-down. The gate is per process: a pod or a second gateway on the host has
   its own.
 
 ## Exceptions
