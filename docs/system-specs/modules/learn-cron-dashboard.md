@@ -727,7 +727,23 @@ land is a miss (below): it is tried again, and the bell rings from the
   one."; for a session open but never seeded, `UNSEEDED_SUMMARY` names sending it the
   seed with `session_send` instead), so such an item never stays open with no status
   and no reason. A bound item is never bound again (`already_bound`) and the conductor
-  has no unbind action, so these are the only steps that move it.
+  has no unbind action. Before that report, with `work_ledger.auto_resume` on, a batch
+  item (one a stored batch holds: a start a gateway kill cut between its bind and its
+  seed) is carried on instead (`work_dispatch_batch.carry_on`): the worker's session is
+  restored from its history (the create recorded it before the bind); one holding a
+  turn is scheduled for the `restart` resume a restored worker gets, and one holding
+  none is sent its stored seed again, behind `RESEED_PREFACE` (Kiro Crew restarted
+  while starting the task; check work_brief and the files before repeating a step with
+  side effects), as the conductor, past the restart pass's session gate and fence (not
+  its tool gate: the item's start was approved, created and bound, and this is that
+  start's first message, as a resume carries on a cut turn), recorded in `starts.log`
+  before the send and audited as `reseed <item>`. A seed the engine had begun before
+  the kill runs a second time. A one-item dispatch's item, `auto_resume` off, or a
+  batch item that cannot go on (started `max_tries()` times, a refused session gate or
+  fence, a session that cannot be restored, a send that fails) keeps the report, with
+  "Not started again: <why>." after it for a batch item. One orphan whose report
+  raises is logged and the sweep goes on, and a raising sweep still lets the start
+  pass below run.
   Last, `work_dispatch_batch.restart_unstarted` starts again every stored batch item
   that is open with no worker and no start queued (the `retry_unbound` rule, one
   function for both), for each conductor whose session has a slot here and a board of
@@ -787,7 +803,8 @@ land is a miss (below): it is tried again, and the bell rings from the
   is not tried at every restart; the conductor's own `retry_unbound` stays unlimited.
   A start whose record cannot be written is not made; its item gets a `decide` naming
   step `note_start`. Worker recovery's resumes do not
-  pass through a batch start and are not counted. The decide says the item was
+  pass through a batch start and are not counted; the orphan sweep's seed sent again
+  (above) is, and is not sent at `max_tries()` starts. The decide says the item was
   started that many times, the conductor's own retries included; it is written
   whatever the tool gate answers (it starts nothing), through a logged write, and
   never over an item with an open `ask`. A start record that cannot be read (not

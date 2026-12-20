@@ -1173,7 +1173,10 @@ async def resume_after_start(state: Any) -> None:
         logger.info(
             "worker recovery: %d interrupted worker(s) to resume after the start", len(eligible)
         )
-    await report_orphans(state)
+    try:
+        await report_orphans(state)
+    except Exception:  # noqa: BLE001 - the unstarted batch items still start
+        logger.warning("worker recovery: the orphan sweep failed", exc_info=True)
     # Last, once a seed turn can be admitted: the batch items the stop left unstarted.
     await work_dispatch_batch.restart_unstarted(state)
 
@@ -1279,13 +1282,19 @@ def orphaned_items(live: set[str]) -> list[tuple[str, str, str]]:
 
 
 async def report_orphans(state: Any) -> int:
-    """After a start, tell every open item whose worker session did not come back.
+    """After a start, carry on or tell every open item whose worker session did not come back.
 
     Checked twice, ``ORPHAN_GRACE_SECS`` apart, so a worker whose slot is still being
-    created is not reported. Each gets a ``blocked`` report (it wakes the conductor)
-    instead of staying open with no status and no reason. Returns how many.
+    created is not reported. With ``work_ledger.auto_resume`` on, a batch item goes on
+    first (``work_dispatch_batch.carry_on``: its worker restored and seeded again, or
+    resumed). Every other one gets a ``blocked`` report (it wakes the conductor)
+    instead of staying open with no status and no reason, naming why a batch item was
+    not started again. One item whose report fails is logged and the rest go on.
+    Returns how many were told.
     """
+    from kiro_crew.dashboard import work_dispatch_batch
     from kiro_crew.dashboard.memory_guard_report import record_gateway_report
+    from kiro_crew.work_ledger import MAX_SUMMARY_CHARS
 
     first = await asyncio.to_thread(orphaned_items, _live_keys(state))
     if not first:
@@ -1293,19 +1302,38 @@ async def report_orphans(state: Any) -> int:
     await asyncio.sleep(ORPHAN_GRACE_SECS)
     again = set(await asyncio.to_thread(orphaned_items, _live_keys(state)))
     unseeded = _unseeded_keys(state)
-    told = 0
+    told = carried = 0
     for worker, conductor_key, item_id in first:
         if (worker, conductor_key, item_id) not in again:
             continue
-        got = await record_gateway_report(
-            state,
-            _worker_key(worker),
-            conductor_key,
-            item_id,
-            UNSEEDED_SUMMARY if _worker_key(worker) in unseeded else ORPHAN_SUMMARY,
-            apply=work_ledger.apply_setup_failure_report,
-            operation="worker_recovery_report",
-        )
+        summary = UNSEEDED_SUMMARY if _worker_key(worker) in unseeded else ORPHAN_SUMMARY
+        try:
+            why = work_dispatch_batch.NOT_BATCH
+            if auto_resume_on():
+                why = await work_dispatch_batch.carry_on(state, worker, conductor_key, item_id)
+            if not why:
+                carried += 1
+                continue
+            if why != work_dispatch_batch.NOT_BATCH:
+                summary = f"{summary} Not started again: {why}."[:MAX_SUMMARY_CHARS]
+            got = await record_gateway_report(
+                state,
+                _worker_key(worker),
+                conductor_key,
+                item_id,
+                summary,
+                apply=work_ledger.apply_setup_failure_report,
+                operation="worker_recovery_report",
+            )
+        except Exception:  # noqa: BLE001 - one item's fault must not end the sweep
+            logger.warning(
+                "worker recovery: the orphan report on %s failed", item_id, exc_info=True
+            )
+            continue
         told += bool(got)
-    logger.info("worker recovery: %d item(s) whose worker session did not come back", told)
+    logger.info(
+        "worker recovery: %d item(s) whose worker session did not come back, %d carried on",
+        told,
+        carried,
+    )
     return told

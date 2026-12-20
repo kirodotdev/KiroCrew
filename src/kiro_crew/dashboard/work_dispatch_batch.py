@@ -24,7 +24,8 @@ ends not started (its new session closed); a bind whose commit crosses the stop 
 started and keeps today's path. After the restart :func:`restart_unstarted` starts each
 live conductor's unstarted items by the same rule, including one the conductor meant to
 leave unstarted but did not close; a pass the tool gate refuses tells the conductor's
-chat once.
+chat once. A start a gateway kill cut between its bind and its seed is carried on by the
+orphan sweep (:func:`carry_on`).
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import random
 import re
 from collections import Counter, deque
 from pathlib import Path
@@ -1110,3 +1112,101 @@ async def restart_unstarted(state: Any) -> int:
             logger.warning("batch dispatch: the start pass skipped a board", exc_info=True)
     logger.info("batch dispatch: %d unstarted item(s) queued to start after the restart", started)
     return started
+
+
+#: :func:`carry_on`'s answer for an item no stored batch holds (a one-item dispatch).
+NOT_BATCH = "not a batch item"
+
+#: Ahead of a batch seed sent again because a gateway stop cut its start.
+RESEED_PREFACE = (
+    "Kiro Crew restarted while it was starting this task, so this first message is sent "
+    "again. Before you repeat any step with side effects (a file write, a commit or push, "
+    "a message, a work_report), check whether it already happened: look at the files and "
+    "call work_brief.\n\n"
+)
+
+
+def _conductor_slot(state: Any, key: str) -> Any:
+    """The live slot whose session's board is *key*; ``None``. No IO."""
+    from kiro_crew import session_ledger
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    want = session_ledger.ledger_key(key)
+    for slot in list(getattr(state, "_slots", {}).values()):
+        if session_ledger.ledger_key(effective_session_key(slot)) == want:
+            return slot
+    return None
+
+
+async def carry_on(state: Any, worker: str, conductor_key: str, item_id: str) -> str:
+    """Carry on a batch start that a gateway stop cut between its bind and its seed.
+
+    For the orphan sweep after a start (``worker_recovery.report_orphans``): *item_id*
+    on *conductor_key*'s board is bound to *worker*, whose session did not come back,
+    or came back holding no turn. The worker's session is restored from its history
+    (the create recorded it before the bind). One that holds a turn is resumed as a
+    restored worker is (``worker_recovery``'s ``restart`` resume, its own bound); one
+    with none is sent its stored seed again, behind :data:`RESEED_PREFACE`, as the
+    conductor, past the restart pass's session gate and fence, and recorded in
+    ``starts.log`` first, so at ``worker_recovery.max_tries()`` starts it is not sent
+    again. ``""`` when it carried the item on, :data:`NOT_BATCH` for an item no stored
+    batch holds, else why not. Never raises an ``Exception``.
+    """
+    from kiro_crew import session_ledger
+    from kiro_crew.dashboard import session_control as sc
+    from kiro_crew.dashboard import worker_recovery as wr
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+    from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
+    from kiro_crew.dashboard.handlers import work_ledger as routes
+
+    try:
+        board = await asyncio.to_thread(fabric.work_ledger.conductor_dir, conductor_key)
+        stored = (await asyncio.to_thread(stored_specs, board)).get(item_id)
+        if stored is None:
+            return NOT_BATCH
+        worker = session_ledger.ledger_key(worker)  # the slot name the bind recorded
+        slot = getattr(state, "_slots", {}).get(worker)
+        if slot is None:
+            from kiro_crew.dashboard.chat_persistence import rehydrate_slot_from_history_async
+
+            slot = await rehydrate_slot_from_history_async(state, worker)
+        if slot is None:
+            return "its session could not be restored"
+        from kiro_crew.dashboard.state import load_window_off_loop
+
+        await load_window_off_loop(slot)
+        if not wr._never_seeded(slot):  # its seed landed: resumed as a restored worker is
+            delay = wr.STARTUP_DELAY_SECS + random.uniform(0, 10)
+            wr.recovery(state).schedule(slot.key, "restart", "", delay)
+            return ""
+        count = (await asyncio.to_thread(start_counts, board))[item_id]
+        if count >= wr.max_tries():
+            return f"it was started {count} times"
+        conductor = _conductor_slot(state, conductor_key)
+        if conductor is None:
+            return "its conductor's session is not open"
+        sk = effective_session_key(conductor)
+        fence, why = None, await _session_refusal(state, sk)
+        if not why:
+            fence, why = await asyncio.to_thread(scope_fence, sk, state)
+        if why:
+            return why
+        async with STARTS.lane():
+            if not await asyncio.to_thread(fabric.batch_note_start, conductor_key, item_id):
+                return "its start could not be recorded on the board"
+            try:
+                await sc.send_to_target(
+                    state,
+                    caller_session_key=conductor_key,
+                    target=worker,
+                    message=RESEED_PREFACE + str(stored[1].get("seed") or ""),
+                    caller_fenced=fence,
+                )
+            except Exception as exc:  # noqa: BLE001 - named on the item's report
+                return f"its seed was not delivered ({_say(exc)})"
+        routes._audit(conductor_key, "work_dispatch_batch", "ok", resources=f"reseed {item_id}")
+        logger.info("batch dispatch: item %s's seed sent again after the restart", item_id)
+        return ""
+    except Exception as exc:  # noqa: BLE001 - the sweep files the report instead
+        logger.warning("batch dispatch: item %s could not be carried on", item_id, exc_info=True)
+        return f"it could not be started again ({_say(exc)})"

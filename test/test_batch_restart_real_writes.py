@@ -113,8 +113,11 @@ class _Gateway:
         self.closed.append(target)
 
 
-def _dispatch(gateway: _Gateway, n: int) -> list[str]:
-    """The conductor's batch call, made while its session is live; the stop starts none."""
+def _dispatch(gateway: _Gateway, n: int, *, stop: bool = True) -> list[str]:
+    """The conductor's batch call, made while its session is live; the stop starts none.
+
+    With *stop* false the gateway keeps running and the batch's starts run.
+    """
     CrewLog.create(lg.KIND_SESSION, UNIT, owner="owner", agent="lead", slot=CONDUCTOR)
     app = web.Application()
     app["state"] = gateway.state
@@ -130,7 +133,8 @@ def _dispatch(gateway: _Gateway, n: int) -> list[str]:
             req("/api/work-ledger/record", {"action": "goal", "goal": "fleet", "round": 1})
         )
         assert resp.status == 200, resp.text
-        shutdown_event.set()
+        if stop:
+            shutdown_event.set()
         resp = await routes.api_work_dispatch_batch(
             req(
                 "/api/work-ledger/dispatch",
@@ -146,8 +150,10 @@ def _dispatch(gateway: _Gateway, n: int) -> list[str]:
         assert resp.status == 200, resp.text
         await asyncio.gather(*list(batch._TASKS))
 
-    asyncio.run(run())
-    crew_log_emit.flush()
+    try:
+        asyncio.run(run())
+    finally:  # a start cut by a gateway exit still leaves its writes on disk
+        crew_log_emit.flush()
     return [item.item_id for item in wl.list_work_items(CONDUCTOR)]
 
 

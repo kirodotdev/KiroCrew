@@ -59,8 +59,11 @@ def test_a_raise_in_the_start_does_not_skip_the_scan(monkeypatch, raising) -> No
     )
 
     async def main() -> wr._Recovery:
-        with pytest.raises(RuntimeError):
+        if raising == "report_orphans":  # logged: the start pass still runs after it
             await wr.resume_after_start(state)
+        else:
+            with pytest.raises(RuntimeError):
+                await wr.resume_after_start(state)
         await _settled(state)
         rec = wr.recovery(state)
         if rec.task:
@@ -68,6 +71,7 @@ def test_a_raise_in_the_start_does_not_skip_the_scan(monkeypatch, raising) -> No
         return rec
 
     assert sorted(asyncio.run(main()).due) == ["chat-0", "chat-1"]
+    assert ok.await_count == 1  # the other step ran
 
 
 def test_a_raising_scan_leaves_the_start_and_the_workers(monkeypatch) -> None:
