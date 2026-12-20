@@ -575,7 +575,7 @@ class TestApiSecretsSet:
                 assert data["code"] == "vault_folder_symlinked"
                 # A readable reason the page can show, with no raw server path.
                 assert isinstance(data["error"], str) and data["error"].strip()
-                assert "symlink" in data["error"]
+                assert "symbolic link" in data["error"]
                 assert str(data_home) not in data["error"]
                 assert str(link_target) not in data["error"]
 

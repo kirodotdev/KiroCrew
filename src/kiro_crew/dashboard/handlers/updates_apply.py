@@ -497,7 +497,7 @@ def _update_record_busy() -> web.Response:
     logger.warning("update: the armed-update record stayed unreadable", exc_info=True)
     return web.json_response(
         {
-            "error": "The update record is busy, so nothing changed: try again",
+            "error": "The update record is busy. Try again.",
             "code": "update_record_busy",
         },
         status=503,
@@ -609,7 +609,7 @@ async def api_update_apply(request: web.Request) -> web.Response:
         if _update_info.get("check_status") == CHECK_FAILED:
             return web.json_response(
                 {
-                    "error": "the update check failed, so nothing was armed: try again",
+                    "error": "The update check failed. Try again.",
                     "code": "arm_check_failed",
                 },
                 status=409,
@@ -617,7 +617,7 @@ async def api_update_apply(request: web.Request) -> web.Response:
         if _update_info.get("check_status") != CHECK_SUCCEEDED:
             return web.json_response(
                 {
-                    "error": "The update check has not finished, so nothing was armed: try again",
+                    "error": "The update check has not finished. Try again in a moment.",
                     "code": "update_check_pending",
                 },
                 status=409,
@@ -630,7 +630,7 @@ async def api_update_apply(request: web.Request) -> web.Response:
     if not version:
         return web.json_response(
             {
-                "error": "The update check named no version, so nothing was armed",
+                "error": "The update check named no version. Check for updates again.",
                 "code": "update_check_pending",
             },
             status=409,

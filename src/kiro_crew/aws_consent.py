@@ -1067,10 +1067,7 @@ async def probe_identity(
     if not await asyncio.to_thread(_aws_cli_resolvable):
         return Identity(
             ok=False,
-            detail=(
-                "The AWS CLI could not be found, so the account cannot be shown. "
-                "Install it, or choose a local provider that needs no AWS account."
-            ),
+            detail=("Install the AWS CLI on the machine running this gateway."),
         )
 
     # Only a budgeted probe passes ``timeout``, so every other probe keeps the

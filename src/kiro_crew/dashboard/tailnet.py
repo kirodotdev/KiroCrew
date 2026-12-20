@@ -549,7 +549,7 @@ def probe_daemon() -> DaemonProbe:
             installed=True,
             reachable=True,
             logged_in=True,
-            detail="Tailscale is stopped, so this machine is not connected to its tailnet.",
+            detail="Tailscale is stopped on this machine.",
             stopped=True,
         )
     if backend_state == "NeedsMachineAuth":

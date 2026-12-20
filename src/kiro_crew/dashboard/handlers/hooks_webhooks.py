@@ -286,7 +286,7 @@ async def api_webhooks_switch(request: web.Request) -> web.Response:
         )
         return web.json_response(
             {
-                "error": "the webhook store is unavailable, so the switch was not changed",
+                "error": "The webhook store is unavailable. Try again.",
                 "code": "store_unavailable",
             },
             status=503,

@@ -412,7 +412,7 @@ def _unreadable(exc: Exception) -> web.Response:
 def _cron_unreadable() -> web.Response:
     return web.json_response(
         {
-            "error": "scheduled jobs could not be read, so no folder was deleted",
+            "error": "Scheduled jobs could not be read. Try again.",
             "code": "cron_unreadable",
         },
         status=503,
@@ -422,7 +422,7 @@ def _cron_unreadable() -> web.Response:
 def _config_unreadable() -> web.Response:
     return web.json_response(
         {
-            "error": "channel settings could not be read, so no folder was deleted",
+            "error": "Channel settings could not be read. Try again.",
             "code": "config_unreadable",
         },
         status=503,
@@ -432,7 +432,7 @@ def _config_unreadable() -> web.Response:
 def _history_unreadable() -> web.Response:
     return web.json_response(
         {
-            "error": "archived sessions could not be read, so no folder was deleted",
+            "error": "Archived sessions could not be read. Try again.",
             "code": "history_unreadable",
         },
         status=503,

@@ -49,7 +49,7 @@ def test_an_adapter_without_external_sandbox_gets_the_notice():
     assert "inside Kiro Crew's sandbox" in issue
     assert "agentclientprotocol/codex-acp#732" in issue
     assert "~/.codex/auth.json" in issue
-    assert "avoid Trust mode" in issue
+    assert "Avoid Trust mode" in issue
 
 
 def test_the_released_adapter_crew_pins_gets_the_notice():
