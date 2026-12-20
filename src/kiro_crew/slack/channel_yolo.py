@@ -49,16 +49,18 @@ async def run(arg: str, channel: str, caller: str, command: str) -> str:
         return "❌ Run this in the channel whose chat you want in YOLO."
     if arg == "renew" and not chat_yolo.live(key):
         return f"YOLO mode is *OFF* for this channel; nothing to renew. Usage: `{command} on`"
+    saved = chat_yolo.Saved()
     if arg in ("on", "renew"):
         # A renewal is a new arm from now: the same policy limit, audit and save.
-        if not await asyncio.to_thread(chat_yolo.arm, key, f"slack:{channel}"):
+        if not await asyncio.to_thread(chat_yolo.arm, key, f"slack:{channel}", saved=saved):
             if not yolo_policy_permits():
                 return "🔒 YOLO mode is disabled by your organization's policy."
             # ``arm`` answers False for a refused audit, a record the disk did not
             # save, or a newer change, and cannot say which: name none of them. A
-            # refused save may also have dropped a live grant's record, so say so.
+            # refused save of this arm may also have dropped a live grant's record,
+            # so say so.
             reply = "❌ YOLO mode was not turned on for this channel. Try again."
-            if not chat_yolo.last_write_saved():
+            if not saved.ok:
                 from kiro_crew import kept_grants
 
                 reply = f"{reply}\n⚠ {kept_grants.NOT_SAVED}"
@@ -71,7 +73,7 @@ async def run(arg: str, channel: str, caller: str, command: str) -> str:
                 "that would ask; deny rules you turned on still refuse here."
             )
     elif arg == "off":
-        await asyncio.to_thread(chat_yolo.end, key, reason="slack")
+        await asyncio.to_thread(chat_yolo.end, key, reason="slack", saved=saved)
         reply = "🔴 YOLO mode *OFF* for this channel. Tools require approval."
     else:
         state = "ON 🟢" if chat_yolo.live(key) else "OFF 🔴"
@@ -79,7 +81,7 @@ async def run(arg: str, channel: str, caller: str, command: str) -> str:
             f"YOLO mode is *{state}* for this channel (YOLO is set per chat).\n"
             f"Usage: `{command} on|off|renew`"
         )
-    if arg in ("on", "renew", "off") and not chat_yolo.last_write_saved():
+    if not saved.ok:
         from kiro_crew import kept_grants
 
         # In force now; a restart may not keep it, as the dashboard's pick says.

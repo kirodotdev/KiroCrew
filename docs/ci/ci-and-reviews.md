@@ -6869,7 +6869,8 @@ that does not open an HTML comment, a line indented by a tab or four spaces, or
 a fence run that does not start its line is read whole. Otherwise two shapes are
 code: a fence opened at column 0, at the start of the body or after a blank
 line and closed by a matching column-0 fence (a body with any other fence line,
-or an HTML comment that runs past its line, is read whole); and an inline span
+or an HTML comment outside such a span that runs past its line, is read whole;
+a `<!--` inside a span is code, as GitHub shows it); and an inline span
 that is the only pair of backtick runs in its paragraph, bounded by spaces,
 plain punctuation or the line's ends, with none of `<`, `>`, `[`, `]`, `|`,
 `://` or `www.` elsewhere in that paragraph. Anything else is kept as text, so a
@@ -6908,14 +6909,16 @@ When the handler re-runs an old lane run for an agent sign-off, the lane still
 passes on line 1 of the record, but its note says "Human judgment", so the
 handler posts one notice saying so; after a push, a sign-off for the fresh runs
 names the new head.
-When the author's Sensitive Change comment carries a marker and the newest
+When the author's Sensitive Change comment carries a well-formed marker (a
+malformed one is named by the fresh run instead) and the newest
 check run is old, the comment workflow still re-runs it, so the check reflects
 the comment as it now reads, and then fails, telling the author to edit the PR
 title or body to start a fresh run, or to push and post the record again for
 the new head (the old checkout has no grant
 entries, so its re-run refuses a valid grant for the wrong reason). The same
-guidance follows a re-run GitHub refuses (a run past its re-run window), and
-the handler says so for a lane it could not re-run. Nothing in the guidance
+guidance follows a re-run GitHub refuses (a run past its re-run window). The
+override handler names the push for an old lane run it could not re-run, and
+leaves that lane out of its manual re-run notice. Nothing in the guidance
 can stop the re-run: `agent_signoff.py` is read only after it, and a failed
 load only drops the guidance. A
 review is never judged for a marker there. A pull request into a branch cut before the

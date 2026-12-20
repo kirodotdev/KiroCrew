@@ -9,6 +9,8 @@
 * ``mode_scope.begin_pick`` marks a chat's own pick before the pick writes. Two
   owner picks that are both refused (a Trust pick with no signing key, twice)
   leave no mark, so a later All chats pick still reaches the chat.
+* Slack's per-channel ``/yolo`` reply names the not-saved notice by its own
+  change's writes (``chat_yolo.Saved``), not by whichever change wrote last.
 """
 
 from __future__ import annotations
@@ -298,6 +300,31 @@ class TestAnEndBeforeTheRestoreHoldsOnDisk:
         assert chat_yolo.last_write_saved() is True
         assert not (kept_grants.kept_dir() / kept_grants.CHAT_YOLO_RECORD).exists()
 
+    @pytest.mark.parametrize("sync_ok", [True, False])
+    def test_a_read_that_deleted_the_record_is_synced_before_the_end_returns(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch, sync_ok: bool
+    ) -> None:
+        _two_kept_grants()
+        path = kept_grants.kept_dir() / kept_grants.CHAT_YOLO_RECORD
+
+        def _read_rejected(_name: str, _kind: str) -> None:
+            path.unlink()  # a passing open error read as a bad file, deleted unsynced
+            return None
+
+        synced: list[bool] = []
+
+        def _sync(_directory, *, best_effort=True):
+            synced.append(best_effort)
+            if not sync_ok:
+                raise OSError("sync refused")
+
+        monkeypatch.setattr(kept_grants, "read_record", _read_rejected)
+        monkeypatch.setattr(kept_grants, "_sync_dir", _sync)
+        saved = chat_yolo.Saved()
+        chat_yolo.end(SESSION, saved=saved)
+        assert synced and not any(synced)  # strict syncs only
+        assert saved.ok is sync_ok and chat_yolo.last_write_saved() is sync_ok
+
     def test_a_refused_removal_audits_no_grant_as_ended(
         self, home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -383,3 +410,172 @@ class TestARefusedPickKeepsNoOwnPick:
         mode_scope.note_own_pick(state, slot, True)
         mode_scope.begin_pick(state, slot, own=True)()
         assert slot._mode_own_pick is True
+
+
+class TestASlackChangeNamesItsOwnSave:
+    """Slack's per-channel reply reads its own change's writes, not the last write."""
+
+    @pytest.mark.asyncio
+    async def test_a_refused_arm_names_no_earlier_failed_save(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.slack import channel_yolo
+
+        chat_yolo.restore_at_boot()
+        chat_yolo.set_available(True)
+        with chat_yolo._store.lock:
+            chat_yolo._store.saved = False  # an earlier change's write the disk refused
+
+        def _refuse(*_a, critical: bool = False, **_k) -> None:
+            if critical:
+                raise RuntimeError("audit down")
+
+        monkeypatch.setattr(chat_yolo, "_audit", _refuse)
+        reply = await channel_yolo.run("on", "C1", "slack:U1", "/yolo")
+        # This arm wrote nothing, so it says nothing about the disk.
+        assert reply.startswith("❌") and kept_grants.NOT_SAVED not in reply
+
+    @pytest.mark.asyncio
+    async def test_a_later_save_by_another_chat_keeps_this_offs_notice(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.slack import channel_yolo
+
+        chat_yolo.restore_at_boot()
+        chat_yolo.set_available(True)
+        one, two = chat_yolo.slack_channel_key("C1"), chat_yolo.slack_channel_key("C2")
+        assert chat_yolo.arm(one, "slack:C1") and chat_yolo.arm(two, "slack:C2")
+        real_end, real_write = chat_yolo.end, kept_grants.commit_then_publish
+        disk_ok = [False]
+        monkeypatch.setattr(
+            kept_grants,
+            "commit_then_publish",
+            lambda *a, **k: real_write(*a, **k) if disk_ok[0] else False,
+        )
+
+        def _end_then_other(key: str, **kwargs) -> bool:
+            ended = real_end(key, **kwargs)  # the disk refuses this end's write
+            disk_ok[0] = True
+            real_end(two, reason="picked")  # another chat's end then saves
+            return ended
+
+        monkeypatch.setattr(chat_yolo, "end", _end_then_other)
+        reply = await channel_yolo.run("off", "C1", "slack:U1", "/yolo")
+        assert chat_yolo.last_write_saved() is True
+        assert kept_grants.NOT_SAVED in reply
+
+    @pytest.mark.asyncio
+    async def test_a_repeated_off_keeps_the_warning_while_the_record_is_unsaved(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.slack import channel_yolo
+
+        chat_yolo.restore_at_boot()
+        chat_yolo.set_available(True)
+        key = chat_yolo.slack_channel_key("C1")
+        assert chat_yolo.arm(key, "slack:C1")
+        monkeypatch.setattr(kept_grants, "commit_then_publish", lambda *_a, **_k: False)
+        monkeypatch.setattr(kept_grants, "remove_record", lambda *_a, **_k: False)
+        assert kept_grants.NOT_SAVED in await channel_yolo.run("off", "C1", "slack:U1", "/yolo")
+        # Sent again: nothing is live, yet the old grant may still be on disk.
+        assert kept_grants.NOT_SAVED in await channel_yolo.run("off", "C1", "slack:U1", "/yolo")
+
+    def test_a_revoke_that_changes_nothing_reads_a_change_not_yet_on_disk(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        chat_yolo.restore_at_boot()
+        chat_yolo.set_available(True)
+        assert chat_yolo.arm(SESSION, "chat-1-a")
+        assert chat_yolo.last_write_saved() is True
+        # An end whose own write has not run yet: memory moved on, the disk has not.
+        with chat_yolo._store.lock:
+            chat_yolo._store.grants.pop(SESSION)
+            chat_yolo._store.gen += 1
+        writes: list[str] = []
+        monkeypatch.setattr(
+            kept_grants, "commit_then_publish", lambda *_a, **_k: writes.append("x") or False
+        )
+        saved = chat_yolo.Saved()
+        assert chat_yolo.end(SESSION, saved=saved) is False
+        # It answers not saved and writes nothing: the pending end's own write does.
+        assert saved.ok is False and writes == []
+
+    def test_a_revoke_before_the_restores_first_write_does_not_read_as_saved(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _two_kept_grants()
+        # The restore armed the store but has not written memory yet.
+        with chat_yolo._store.lock:
+            chat_yolo._store.armed = True
+        monkeypatch.setattr(kept_grants, "commit_then_publish", lambda *_a, **_k: False)
+        monkeypatch.setattr(kept_grants, "remove_record", lambda *_a, **_k: False)
+        saved = chat_yolo.Saved()
+        assert chat_yolo.end_all(reason="picked", saved=saved) == 0
+        assert saved.ok is False
+
+    def test_a_repeated_revoke_waits_for_a_write_in_progress_and_does_not_repeat_it(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import threading
+
+        chat_yolo.restore_at_boot()
+        chat_yolo.set_available(True)
+        assert chat_yolo.arm(SESSION, "chat-1-a")
+        raw = chat_yolo._store.write_lock
+        waiting = threading.Event()
+
+        class _Watched:
+            """The writer lock, saying when a second writer starts to wait on it."""
+
+            def __enter__(self):
+                waiting.set()
+                raw.acquire()
+                return self
+
+            def __exit__(self, *_exc):
+                raw.release()
+
+        flushed: list[str] = []
+        real_flush = chat_yolo._flush
+        monkeypatch.setattr(chat_yolo, "_flush", lambda: flushed.append("x") or real_flush())
+        saved = chat_yolo.Saved()
+        raw.acquire()  # the first Off is writing: its change is in memory only
+        try:
+            with chat_yolo._store.lock:
+                chat_yolo._store.grants.pop(SESSION)
+                chat_yolo._store.gen += 1
+            monkeypatch.setattr(chat_yolo._store, "write_lock", _Watched())
+            second = threading.Thread(
+                target=chat_yolo.end, args=(SESSION,), kwargs={"saved": saved}
+            )
+            second.start()
+            assert waiting.wait(timeout=10)
+            with chat_yolo._store.lock:  # the first Off's write lands
+                chat_yolo._store.saved = True
+                chat_yolo._store.saved_gen = chat_yolo._store.gen
+        finally:
+            raw.release()
+        second.join(timeout=10)
+        assert not second.is_alive()
+        assert flushed == [] and saved.ok is True
+
+    def test_a_refused_arm_rolls_its_record_back_inside_the_same_writer_hold(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import threading
+
+        chat_yolo.restore_at_boot()
+        chat_yolo.set_available(True)
+        held: list[bool] = []
+        real_flush = chat_yolo._flush
+
+        def _spy() -> bool:
+            held.append(chat_yolo._store.write_owner == threading.get_ident())
+            return real_flush()
+
+        monkeypatch.setattr(chat_yolo, "_flush", _spy)
+        asks = iter([True, True, False])  # a newer pick replaces this one after it wrote
+        assert chat_yolo.arm(SESSION, "chat-1-a", current=lambda: next(asks, False)) is False
+        # The rollback ran before any other reader could take the writer lock.
+        assert held and all(held)
+        assert not chat_yolo.live(SESSION)

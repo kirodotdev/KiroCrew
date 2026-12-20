@@ -240,3 +240,71 @@ async def test_set_all_raises_each_rule_to_its_minimum(home, monkeypatch):
         "approve_for_me",
         "approve_for_me",
     ]
+
+
+def test_set_all_previews_the_stop_a_shared_pattern_shows(home, monkeypatch):
+    # The issue's case: a built-in held at YOLO and a custom rule with its pattern.
+    _policy(monkeypatch, {"*": "trust", _CHMOD: "yolo"})
+    _seed(
+        home,
+        {
+            "enabled_ids": [_CHMOD],
+            "user_added": [{"id": "user-1", "pattern": "chmod 777.*", "enabled": True}],
+        },
+    )
+    snap = build_denied_commands_snapshot()
+    custom = _row(snap, "user-1")
+    assert (custom["scope"], custom["scope_min"]) == ("yolo", "trust")
+    # Set all to Normal writes Trust for the custom rule, which still shows YOLO.
+    assert custom["scope_after"]["normal"] == "yolo"
+    assert _row(snap, _CHMOD)["scope_after"]["normal"] == "yolo"
+    assert custom["scope_after"]["off"] == "off"
+    # A rule left off stays off at every stop but Off.
+    assert _row(snap, _MKFS)["scope_after"] == {s: "off" for s in deny_scope.STOPS}
+
+
+def test_set_all_previews_only_the_row_the_patch_moves_for_a_shared_id(home, monkeypatch):
+    # A hand edit gave a disabled custom rule a built-in's id: the PATCH reads the
+    # custom row for that id, so Set all to Trust moves neither of them.
+    _policy(monkeypatch, {})
+    _seed(
+        home,
+        {
+            "enabled_ids": [_CHMOD],
+            "scope": {_CHMOD: "yolo"},
+            "user_added": [{"id": _CHMOD, "pattern": "chmod 777.*", "enabled": False}],
+        },
+    )
+    snap = build_denied_commands_snapshot()
+    builtin = next(r for r in snap["builtins"] if r["id"] == _CHMOD)
+    custom = next(r for r in snap["user_added"] if r["id"] == _CHMOD)
+    assert builtin["scope_after"]["trust"] == "yolo"
+    assert custom["scope_after"]["trust"] == "off"
+
+
+def test_set_all_off_previews_every_custom_row_with_the_chosen_id(home, monkeypatch):
+    _policy(monkeypatch, {})
+    _seed(
+        home,
+        {
+            "user_added": [
+                {"id": "dup", "pattern": "frob.*", "enabled": True},
+                {"id": "dup", "pattern": "blarg.*", "enabled": True},
+            ],
+        },
+    )
+    snap = build_denied_commands_snapshot()
+    rows = [r for r in snap["user_added"] if r["id"] == "dup"]
+    # Off turns every custom entry with that id off, so both rows preview Off.
+    assert [r["scope_after"]["off"] for r in rows] == ["off", "off"]
+
+
+def test_set_all_off_previews_a_custom_rule_the_patch_cannot_name_as_kept(home, monkeypatch):
+    # A hand-written numeric id: the PATCH matches string ids only, so Off leaves
+    # the rule on, and the preview says so.
+    _policy(monkeypatch, {})
+    _seed(home, {"user_added": [{"id": 5, "pattern": "frob.*", "enabled": True}]})
+    snap = build_denied_commands_snapshot()
+    row = next(r for r in snap["user_added"] if r["pattern"] == "frob.*")
+    assert row["scope"] != "off"
+    assert row["scope_after"]["off"] == row["scope"]
