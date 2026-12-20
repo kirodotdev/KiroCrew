@@ -412,14 +412,30 @@ def _learn_add_reply(d: Any, rule: str, repo_scope: Any) -> str:
         # cannot read out is a rule nobody can restore -- the row is a tombstone, so
         # this text is the last copy anything can reach.
         shown = "".join(f"\n  - {s}" for s in dropped)
+        # The route sets ``restore_needs_owner`` when this save was not the owner's:
+        # a re-add on such a turn is refused too, so only a turn the user typed
+        # restores one. Either way this rule's own row goes first, through the
+        # Memory page's Delete, which names one row: learn_remove matches a
+        # substring and would also take a longer lesson that contains this rule.
+        restore = (
+            "and a re-add on a turn the user did not type is refused, so only the "
+            "owner can restore one: they delete this rule's own row on the Memory "
+            "page (that Delete removes only that row), then ask for that one in a "
+            "message they type."
+            if d.get("restore_needs_owner") is True
+            else "so restoring one exactly takes the user deleting this rule's own "
+            "row on the Memory page first (that Delete removes only that row; "
+            "learn_remove matches a substring and can take other lessons too), and "
+            "then a re-add of that one; wording that shares few significant words "
+            "with it can coexist."
+        )
         lost = (
             f"\n\nWARNING -- saving this REMOVED {len(dropped)} stored "
             f"lesson{'s' if len(dropped) != 1 else ''} whose wording this rule "
             f"contains or overlaps:{shown}\n"
             "Those are no longer in effect and will not appear in learn_list. Tell the "
             "user which ones were dropped. A verbatim re-add is DECLINED while this "
-            "rule is stored, so restoring one exactly means removing this rule first; "
-            "wording that shares few significant words with it can coexist."
+            f"rule is stored, {restore}"
         )
     lost += _swept_warning(d)
     if outcome == "refused":
@@ -442,6 +458,27 @@ def _learn_add_reply(d: Any, rule: str, repo_scope: Any) -> str:
                 "assertion or imperative and state a reusable behavioral rule instead. "
                 "Put a concrete background or subagent model choice in config under "
                 "agent.role_models.<role>, not in learned memory."
+                f"{lost}"
+            )
+        # The store kept the write as a review proposal: wording is not the problem,
+        # so name the proposal and who can act on it instead of suggesting a rewrite.
+        proposal = d.get("proposal_id")
+        if isinstance(proposal, int):
+            if d.get("proposal_restores") is True:
+                return (
+                    f"Lesson was NOT saved{scope_note}: it matches a lesson that was "
+                    "removed earlier, and only the owner can restore a removed lesson. "
+                    f"The memory store kept this write as review proposal {proposal} "
+                    "instead, so the correction is not in effect. Tell the user the "
+                    "lesson was removed earlier and only the owner can bring it back: "
+                    "the owner asks for it in a message they type, and learn_add on "
+                    "that turn restores it."
+                    f"{lost}"
+                )
+            return (
+                f"Lesson was NOT saved{scope_note}: only the owner can change this "
+                f"stored lesson, so the memory store kept the change as review proposal "
+                f"{proposal}. Tell the user they can accept it on the Memory page."
                 f"{lost}"
             )
         return (

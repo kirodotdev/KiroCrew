@@ -626,6 +626,7 @@ def write_lesson(
             facets if facets is not None else memory_schema.MemoryFacets()
         )
         facets = dataclasses.replace(prior, scope=repo_scope)
+    filed: list[tuple[int, bool]] = []
     err = self.set_semantic(
         key,
         value,
@@ -633,12 +634,21 @@ def write_lesson(
         source,
         facets=facets,
         metadata={"source_ref": source_ref} if source_ref else None,
+        proposals=filed,
     )
     if err is not None:
         # Nothing was deleted: the scan only QUEUED its supersedes, and the
         # queue drains below this return. So a value the store rejects costs
         # no stored row, and ``superseded`` is empty here by construction.
-        return LessonWriteResult(LessonWriteOutcome.REFUSED, err[0].value, tuple(superseded))
+        # A refusal the store kept as a review proposal names it, so no surface
+        # reports it as a bare refusal.
+        return LessonWriteResult(
+            LessonWriteOutcome.REFUSED,
+            err[0].value,
+            tuple(superseded),
+            proposal_id=filed[0][0] if filed else None,
+            proposal_restores=bool(filed and filed[0][1]),
+        )
     # THE WRITE HAS LANDED -- drain the supersede queue. Every route that
     # declines the submission returned above, so reaching this line is what
     # makes each queued deletion a genuine replacement rather than a loss.
