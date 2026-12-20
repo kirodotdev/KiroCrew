@@ -27,10 +27,7 @@ from kiro_crew.providers.base import (
     EVENT_TOOL_RESULT,
     LLMEvent,
 )
-
-# Every wait below is on a signal the other turn sets; the bound only turns a turn
-# that never sets it into a named failure instead of a hung worker.
-_WAIT_SECS = 20.0
+from kiro_crew.testing.wait import await_until
 
 
 def _call(call_id: str, command: str) -> list[LLMEvent]:
@@ -69,7 +66,7 @@ def _script(steps: list):
             if isinstance(step, LLMEvent):
                 yield step
             elif isinstance(step, asyncio.Event):
-                await asyncio.wait_for(step.wait(), _WAIT_SECS)
+                await await_until(step, what="the signal the other slot's turn sets")
             else:
                 step()
 
@@ -106,7 +103,7 @@ async def test_interleaved_shell_results_on_two_slots_each_fire_their_own_post_t
         if event == HOOK_EVENT_POST_TOOL_USE and first.key in key:
             # The first slot's PostToolUse is still running when the second's result lands.
             first_post_running.set()
-            await asyncio.wait_for(second_post_done.wait(), _WAIT_SECS)
+            await await_until(second_post_done, what="the second slot's PostToolUse")
         elif event == HOOK_EVENT_POST_TOOL_USE and second.key in key:
             second_post_done.set()
         return []
@@ -144,7 +141,7 @@ async def test_interleaved_shell_results_on_two_slots_each_fire_their_own_post_t
             await slot.task
 
     with patch("kiro_crew.dashboard.chat.sel"):
-        await asyncio.wait_for(asyncio.gather(_turn(first), _turn(second)), _WAIT_SECS * 3)
+        await await_until(asyncio.gather(_turn(first), _turn(second)), what="both slots' turns")
 
     for slot, command in ((first, "echo RFTAG-a"), (second, "echo RFTAG-b")):
         mine = [(ev, ti) for ev, key, ti in fires if slot.key in key]
