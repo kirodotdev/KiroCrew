@@ -52,16 +52,21 @@ class _RequestLimitBinding:
     waited_ms: float = 0.0
 
 
-def _request_limit_tail(slot: Any) -> dict:
-    """The newest row that is not a continuing inject, as the ladder reads it."""
+def _pending_notice_tail(slot: Any, notice: str) -> dict | None:
+    """The newest row when it is a pending *notice* row, else None.
+
+    A continuing inject is a replay of the same turn, so it is skipped. The gate's
+    hold and the retry ladder both read the tail here, and a turn that the gate held
+    and Kiro then throttled shows one pending row.
+    """
     for row in reversed(getattr(slot, "messages", None) or []):
-        if (
-            row.get("role") == "inject"
-            and (row.get("meta") or {}).get("injectKind") in _TURN_CONTINUING_INJECT_KINDS
-        ):
+        meta = row.get("meta") or {}
+        if row.get("role") == "inject" and meta.get("injectKind") in _TURN_CONTINUING_INJECT_KINDS:
             continue
-        return row
-    return {}
+        if row.get("role") == "error" and meta.get(TRANSIENT_NOTICE_META_KEY) == notice:
+            return row
+        return None
+    return None
 
 
 def _show_request_limit_hold(turn: _ChatTurn, expected_secs: float) -> dict | None:
@@ -72,12 +77,8 @@ def _show_request_limit_hold(turn: _ChatTurn, expected_secs: float) -> dict | No
     slot = turn.slot
     if turn._prompt_depth:
         return None
-    tail = _request_limit_tail(slot)
-    if (
-        tail.get("role") == "error"
-        and (tail.get("meta") or {}).get(TRANSIENT_NOTICE_META_KEY)
-        == TRANSIENT_NOTICE_THROTTLE_RETRYING
-    ):
+    tail = _pending_notice_tail(slot, TRANSIENT_NOTICE_THROTTLE_RETRYING)
+    if tail is not None:
         return tail
     logger.info(
         "Slot %s waits for Kiro's request limit (about %.0fs of cool-down left)",

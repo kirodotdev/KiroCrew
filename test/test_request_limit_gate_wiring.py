@@ -463,3 +463,60 @@ def test_with_no_gate_the_ladder_delay_is_its_capped_curve():
         delay = chat_runner._throttle_retry_base_delay(_UserRate(), attempt)
         assert third <= delay <= third * 1.25
     assert chat_runner._throttle_retry_base_delay(Exception(), 1) < THROTTLE_RETRY_BASE_DELAY * 1.25
+
+
+@pytest.mark.asyncio
+async def test_a_held_turn_that_kiro_throttles_shows_one_pending_row(gate, tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock, patch
+
+    from chat_test_helpers import drain_background_tasks
+    from test_chat_requeue_resolved_stop import _client, _state, _wire
+
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.chat import _run_chat
+    from kiro_crew.dashboard.chat_utils import (
+        TRANSIENT_NOTICE_META_KEY,
+        TRANSIENT_NOTICE_THROTTLE_RETRYING,
+    )
+    from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
+
+    sent: list[str] = []
+
+    async def _stream(msg):
+        sent.append(msg)
+        if len(sent) == 1:
+            # The gate held the first send long enough to show its row, then Kiro
+            # throttled it before any token.
+            listener = rlg._hold_listener.get()
+            assert listener is not None
+            listener(20.0)
+            raise _raised(_LIVE_FRAME)
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="answered")
+        yield LLMEvent(kind=EVENT_COMPLETE)
+
+    state = _state(tmp_path, monkeypatch)
+    monkeypatch.setattr(chat_runner, "_agent_fallback_chain", lambda: ())
+    _wire(state, _client(_stream))
+    slot = state.get_or_create_slot("s1")
+    slot._titled = True
+    with patch.object(chat_runner, "_recovery_delay", new_callable=AsyncMock):
+        await _run_chat(state, slot, "hello")
+        await drain_background_tasks(state)
+    assert sent == ["hello", "hello"]
+    pending = [
+        row
+        for row in slot.messages
+        if (row.get("meta") or {}).get(TRANSIENT_NOTICE_META_KEY)
+        == TRANSIENT_NOTICE_THROTTLE_RETRYING
+    ]
+    assert len(pending) == 1
+
+
+def test_with_the_gate_off_the_first_re_send_adds_its_row_as_main_does(gate, monkeypatch):
+    from kiro_crew.dashboard import chat_runner
+
+    assert chat_runner._keeps_pending_row(_UserRate(), False)
+    assert not chat_runner._keeps_pending_row(Exception(), False)
+    monkeypatch.setattr(rlg, "gate_enabled", lambda: False)
+    assert not chat_runner._keeps_pending_row(_UserRate(), False)
+    assert chat_runner._keeps_pending_row(_UserRate(), True)
