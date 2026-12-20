@@ -1678,7 +1678,10 @@ otherwise repaint the question a human is answering and hide what is being appro
 Scope is the permission prompt only. Ordinary streamed model output is printed by
 `_send_and_print` after it drops a line that quotes a session-directive marker
 (`QuotedDirectiveFilter`) and the alternation placeholder a prompt's text opens with
-(`alternation_echo.drop_echo`). Printed (to a terminal or a pipe alike), it goes through
+(`alternation_echo.drop_echo`). A tool call ends the line the filter holds, as the
+channel driver does, so a marker quoted just before the call is dropped rather than
+run into the text after it; `--json`'s text rebuilt after a refusal hop ends its last
+line the same way. Printed (to a terminal or a pipe alike), it goes through
 `terminal_safe.streamed_terminal_text`: every whole control code `TERMINAL_CODE_RE` reads
 is dropped, with the character a backspace in the same chunk strikes out, and so is every
 carriage return and NUL, while tab, newline and SGR colour codes stay, so a reply without a
