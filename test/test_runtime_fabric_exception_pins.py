@@ -5,11 +5,11 @@ keys), S5 (the one environment variable an off gateway hands its children), S6 (
 private names that moved out of their old modules) and the in-flight report a server
 declares only together with offloaded calls, and S12 (the names the agent_sdk sharing
 module answers), and S16 (at a depth-1 checkout of CI's merge (macOS), what needs
-main's side is not judged there: the G4 rows main moved, and a pin of main's value that
-does not match; the depth-2 jobs judge them). The tests that read main's source (S6,
-S15 and the constants an exception reads) read the main this tree holds
-(``rf_switch_guards_merge.main_in_tree``: CI's first parent, else the merge-base with
-main), never the pin, and skip naming why where it cannot be named.
+main's side is not judged there: the G4 rows main moved, a pin of main's value that does
+not match, and a check of the tree against main; the depth-2 jobs judge them). The tests
+that read main's source (S6, S15 and the constants an exception reads) read the main this
+tree holds (``rf_switch_guards_merge.main_in_tree``: CI's first parent, else the
+merge-base with main), never the pin, and skip naming why where it cannot be named.
 """
 
 from __future__ import annotations
@@ -807,9 +807,10 @@ def test_s15_off_a_helper_loads_mains_modules_plus_only_the_ruled_splits():
 
 
 # ── S16: at a depth-1 checkout of CI's merge (macOS) what needs main's side is not
-#    judged there (the G4 rows main moved, and a pin of main's value that does not
-#    match); the depth-2 jobs (Linux, Windows) judge them. The tests below pin the G4
-#    half; the main-value pins are runtime_fabric_main_parent.py's callers ──
+#    judged there (the G4 rows main moved, a pin of main's value that does not match,
+#    and a check of the tree against main); the depth-2 jobs (Linux, Windows) judge
+#    them. The tests below pin the G4 half and the reason; the main-value pins are
+#    runtime_fabric_main_parent.py's callers, the tree checks _main_here()'s ──
 
 
 def _merge_guard():
