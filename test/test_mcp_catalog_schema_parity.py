@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib
 import pkgutil
 
+from kiro_crew.fabric_fields import narrowed
 from kiro_crew.mcp_tools import catalog
 from kiro_crew.validation_parts.server_registries import MCP_CORE_SCHEMAS
 
@@ -31,7 +32,7 @@ def test_each_advertised_argument_is_a_schema_field() -> None:
     advertised = _advertised()
     assert "pinned_memory" in advertised
     missing = {
-        name: sorted(props - {field.name for field in MCP_CORE_SCHEMAS[name].fields})
+        name: sorted(props - {field.name for field in narrowed(MCP_CORE_SCHEMAS[name]).fields})
         for name, props in advertised.items()
         if name in MCP_CORE_SCHEMAS
     }
