@@ -906,3 +906,61 @@ describe('the rows for refused or unloadable cloud credentials', () => {
     })
   })
 })
+
+describe('the notice for batch items a restart left unstarted', () => {
+  // The gateway sends the count and a reason from a closed set; the card words both
+  // in the reader's language and names no tool syntax. A reason whose start is
+  // refused for the conductor too names closing alone.
+  const row = (args?: Record<string, unknown>) =>
+    msg('notice', {
+      // The English the gateway also writes, for channel mirrors and the model.
+      content:
+        'Kiro Crew restarted and did not start 3 work items this chat dispatched: a rule denies work_dispatch in this chat. ' +
+        'To start them, ask this chat to run work_dispatch with retry_unbound=true, or close them on the Crew board.',
+      meta: { kind: 'batch_restart_unstarted', notice: 'batch_restart_unstarted', ...(args ? { notice_args: args } : {}) },
+    } as Partial<ChatMessage>)
+  afterEach(async () => { await i18next.changeLanguage('en') })
+
+  it('words the count and the reason in a warn NoticeCard, with a start or close remedy', () => {
+    expect(resolveGatewayNotice(row({ count: 3, reason: 'needs_person' }), [], 0)).toEqual({
+      card: 'notice',
+      tone: 'warn',
+      text:
+        'Kiro Crew restarted before 3 work items started (your approval is needed, and neither YOLO nor Trust all tools is on in this chat). ' +
+        'Ask this chat to start them again, or close them on the Crew board.',
+    })
+    expect(resolveGatewayNotice(row({ count: 1, reason: 'hook' }), [], 0)?.text).toBe(
+      'Kiro Crew restarted before 1 work item started (a PreToolUse hook has to run first). ' +
+        'Ask this chat to start it again, or close it on the Crew board.',
+    )
+  })
+
+  it.each(['denied', 'close_only'])('names closing alone for the close-only reason %s', reason => {
+    const text = resolveGatewayNotice(row({ count: 2, reason }), [], 0)?.text ?? ''
+    expect(text).toMatch(/^Kiro Crew restarted before 2 work items started \(.+\)\. Close them on the Crew board\.$/u)
+    expect(text).not.toContain('Ask this chat')
+  })
+
+  it('reads a reason this build does not know as "other", never as raw text', () => {
+    const text = resolveGatewayNotice(row({ count: 2, reason: 'something_new' }), [], 0)?.text ?? ''
+    expect(text).toBe(
+      'Kiro Crew restarted before 2 work items started (a start check refused). Ask this chat to start them again, or close them on the Crew board.',
+    )
+  })
+
+  it('shows no tool syntax for any reason', () => {
+    for (const reason of ['needs_person', 'hook', 'denied', 'held', 'gate_error', 'close_only', 'other']) {
+      const text = resolveGatewayNotice(row({ count: 4, reason }), [], 0)?.text ?? ''
+      expect(text).toMatch(/^Kiro Crew restarted before 4 work items started \(/u)
+      expect(text).not.toMatch(/work_dispatch|retry_unbound|=|\{\{/)
+    }
+  })
+
+  it('words the count and the reason in Japanese', async () => {
+    await i18next.changeLanguage('ja')
+    const text = resolveGatewayNotice(row({ count: 3, reason: 'denied' }), [], 0)?.text ?? ''
+    expect(text).toContain('3')
+    expect(text).toContain('クルーボード')
+    expect(text).not.toMatch(/restarted|work item|Crew board|denies/)
+  })
+})

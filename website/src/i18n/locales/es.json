@@ -11235,7 +11235,20 @@
         "kas_route_relay": "Tu agente funciona a través de kiro-cli.",
         "kas_route_bundle": "Tu agente funciona con el motor propio de {{productName}}.",
         "kas_route_lead": "{{route}} {{message}}",
-        "resource_wake_budget_paused": "La suscripción al recurso {{subscription}} en {{server}} alcanzó sus {{limit}} activaciones del {{day}} (UTC) y queda en pausa hasta el siguiente día UTC. Las actualizaciones de mientras tanto se agrupan en una sola activación después de la pausa."
+        "resource_wake_budget_paused": "La suscripción al recurso {{subscription}} en {{server}} alcanzó sus {{limit}} activaciones del {{day}} (UTC) y queda en pausa hasta el siguiente día UTC. Las actualizaciones de mientras tanto se agrupan en una sola activación después de la pausa.",
+        "batch_restart_unstarted_many": "{{productName}} se reinició antes de que empezaran {{count}} elementos de trabajo ({{reason}}). Pide a este chat que los inicie de nuevo, o ciérralos en el Panel de la crew.",
+        "batch_restart_unstarted_one": "{{productName}} se reinició antes de que empezara {{count}} elemento de trabajo ({{reason}}). Pide a este chat que lo inicie de nuevo, o ciérralo en el Panel de la crew.",
+        "batch_restart_unstarted_other": "{{productName}} se reinició antes de que empezaran {{count}} elementos de trabajo ({{reason}}). Pide a este chat que los inicie de nuevo, o ciérralos en el Panel de la crew.",
+        "batch_restart_close_only_many": "{{productName}} se reinició antes de que empezaran {{count}} elementos de trabajo ({{reason}}). Ciérralos en el Panel de la crew.",
+        "batch_restart_close_only_one": "{{productName}} se reinició antes de que empezara {{count}} elemento de trabajo ({{reason}}). Ciérralo en el Panel de la crew.",
+        "batch_restart_close_only_other": "{{productName}} se reinició antes de que empezaran {{count}} elementos de trabajo ({{reason}}). Ciérralos en el Panel de la crew.",
+        "batch_restart_reason_needs_person": "hace falta tu aprobación, y en este chat no están activos ni YOLO ni «Confiar en todas las herramientas»",
+        "batch_restart_reason_hook": "primero tiene que ejecutarse un hook PreToolUse",
+        "batch_restart_reason_denied": "una regla de este chat prohíbe iniciar trabajo",
+        "batch_restart_reason_held": "una regla de Bot de este chat deja el inicio del trabajo en manos de una persona",
+        "batch_restart_reason_gate_error": "una comprobación de herramientas no pudo responder",
+        "batch_restart_reason_close_only": "este chat no puede iniciar trabajo",
+        "batch_restart_reason_other": "una comprobación de inicio lo rechazó"
       },
       "turnBlock": {
         "earlier_step_many": "{{count}} pasos anteriores",

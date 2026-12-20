@@ -11478,7 +11478,22 @@
         "kas_route_relay": "Твой агент работает через kiro-cli.",
         "kas_route_bundle": "Твой агент работает на собственном движке {{productName}}.",
         "kas_route_lead": "{{route}} {{message}}",
-        "resource_wake_budget_paused": "Подписка на ресурс {{subscription}} на {{server}} исчерпала свои {{limit}} пробуждений за {{day}} (UTC) и приостановлена до следующего дня по UTC. Обновления за это время объединятся в одно пробуждение после паузы."
+        "resource_wake_budget_paused": "Подписка на ресурс {{subscription}} на {{server}} исчерпала свои {{limit}} пробуждений за {{day}} (UTC) и приостановлена до следующего дня по UTC. Обновления за это время объединятся в одно пробуждение после паузы.",
+        "batch_restart_unstarted_few": "{{productName}} перезапустился до того, как начались {{count}} рабочих элемента ({{reason}}). Попроси этот чат запустить их снова или закрой их на Панели команды.",
+        "batch_restart_unstarted_many": "{{productName}} перезапустился до того, как начались {{count}} рабочих элементов ({{reason}}). Попроси этот чат запустить их снова или закрой их на Панели команды.",
+        "batch_restart_unstarted_one": "{{productName}} перезапустился до того, как начался {{count}} рабочий элемент ({{reason}}). Попроси этот чат запустить его снова или закрой его на Панели команды.",
+        "batch_restart_unstarted_other": "{{productName}} перезапустился до того, как начались {{count}} рабочего элемента ({{reason}}). Попроси этот чат запустить их снова или закрой их на Панели команды.",
+        "batch_restart_close_only_few": "{{productName}} перезапустился до того, как начались {{count}} рабочих элемента ({{reason}}). Закрой их на Панели команды.",
+        "batch_restart_close_only_many": "{{productName}} перезапустился до того, как начались {{count}} рабочих элементов ({{reason}}). Закрой их на Панели команды.",
+        "batch_restart_close_only_one": "{{productName}} перезапустился до того, как начался {{count}} рабочий элемент ({{reason}}). Закрой его на Панели команды.",
+        "batch_restart_close_only_other": "{{productName}} перезапустился до того, как начались {{count}} рабочего элемента ({{reason}}). Закрой их на Панели команды.",
+        "batch_restart_reason_needs_person": "нужно твоё разрешение, а в этом чате не включены ни YOLO, ни «Доверять всем инструментам»",
+        "batch_restart_reason_hook": "сначала должен выполниться хук PreToolUse",
+        "batch_restart_reason_denied": "правило этого чата запрещает запускать работу",
+        "batch_restart_reason_held": "правило Bot в этом чате оставляет запуск работы на решение человека",
+        "batch_restart_reason_gate_error": "проверка инструментов не смогла ответить",
+        "batch_restart_reason_close_only": "этот чат не может запускать работу",
+        "batch_restart_reason_other": "проверка перед запуском отказала"
       },
       "turnBlock": {
         "earlier_step_few": "{{count}} предыдущих шага",

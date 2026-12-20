@@ -11235,7 +11235,20 @@
         "kas_route_relay": "Ton agent passe par kiro-cli.",
         "kas_route_bundle": "Ton agent tourne sur le moteur de {{productName}}.",
         "kas_route_lead": "{{route}} {{message}}",
-        "resource_wake_budget_paused": "L’abonnement à la ressource {{subscription}} sur {{server}} a atteint ses {{limit}} réveils pour le {{day}} (UTC) et reste en pause jusqu’au jour UTC suivant. Les mises à jour d’ici là sont regroupées en un seul réveil après la pause."
+        "resource_wake_budget_paused": "L’abonnement à la ressource {{subscription}} sur {{server}} a atteint ses {{limit}} réveils pour le {{day}} (UTC) et reste en pause jusqu’au jour UTC suivant. Les mises à jour d’ici là sont regroupées en un seul réveil après la pause.",
+        "batch_restart_unstarted_many": "{{productName}} a redémarré avant que {{count}} éléments de travail ne commencent ({{reason}}). Demande à ce chat de les relancer, ou ferme-les dans le Tableau de la crew.",
+        "batch_restart_unstarted_one": "{{productName}} a redémarré avant que {{count}} élément de travail ne commence ({{reason}}). Demande à ce chat de le relancer, ou ferme-le dans le Tableau de la crew.",
+        "batch_restart_unstarted_other": "{{productName}} a redémarré avant que {{count}} éléments de travail ne commencent ({{reason}}). Demande à ce chat de les relancer, ou ferme-les dans le Tableau de la crew.",
+        "batch_restart_close_only_many": "{{productName}} a redémarré avant que {{count}} éléments de travail ne commencent ({{reason}}). Ferme-les dans le Tableau de la crew.",
+        "batch_restart_close_only_one": "{{productName}} a redémarré avant que {{count}} élément de travail ne commence ({{reason}}). Ferme-le dans le Tableau de la crew.",
+        "batch_restart_close_only_other": "{{productName}} a redémarré avant que {{count}} éléments de travail ne commencent ({{reason}}). Ferme-les dans le Tableau de la crew.",
+        "batch_restart_reason_needs_person": "ton approbation est nécessaire, et ni YOLO ni « Faire confiance à tous les outils » n’est actif dans ce chat",
+        "batch_restart_reason_hook": "un hook PreToolUse doit d’abord s’exécuter",
+        "batch_restart_reason_denied": "une règle de ce chat interdit de lancer du travail",
+        "batch_restart_reason_held": "une règle de Bot de ce chat réserve à une personne le lancement du travail",
+        "batch_restart_reason_gate_error": "une vérification des outils n’a pas pu répondre",
+        "batch_restart_reason_close_only": "ce chat ne peut pas lancer de travail",
+        "batch_restart_reason_other": "une vérification de lancement a refusé"
       },
       "turnBlock": {
         "earlier_step_many": "{{count}} étapes précédentes",

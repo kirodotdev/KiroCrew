@@ -244,6 +244,22 @@ GATEWAY_NOTICE_WORKFLOW_NO_REPLY = "workflow_no_reply"
 # The resource-subscription wake budget row (``dashboard/resource_wakes``).
 GATEWAY_NOTICE_RESOURCE_WAKE_BUDGET_PAUSED = "resource_wake_budget_paused"
 
+# A restart pass that left a conductor chat's batch items unstarted
+# (``work_dispatch_batch._tell_unstarted``; only the runtime fabric writes it).
+# ``notice_args``: ``count`` (int) and ``reason``, one of the closed set below; a
+# reason in the close-only set has no start remedy, so its card names closing alone.
+GATEWAY_NOTICE_BATCH_RESTART_UNSTARTED = "batch_restart_unstarted"
+BATCH_RESTART_UNSTARTED_REASONS = (
+    "needs_person",
+    "hook",
+    "denied",
+    "held",
+    "gate_error",
+    "close_only",
+    "other",
+)
+BATCH_RESTART_CLOSE_ONLY_REASONS = frozenset({"denied", "close_only"})
+
 #: English fallback ``content`` for the recovery rows above. Plain language: no
 #: "backend", no "hiccup" (the parity test lints every ``GATEWAY_*_TEXT``).
 GATEWAY_CONNECTION_LOST_RETRYING_TEXT = "⟳ Connection lost — retrying…"

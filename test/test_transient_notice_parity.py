@@ -428,6 +428,35 @@ def test_every_cancelled_replay_wording_has_its_own_token() -> None:
     assert all(len(texts) == 1 for texts in seen.values()), seen
 
 
+def test_the_batch_restart_reasons_match_the_frontend_tables() -> None:
+    # The restart notice's ``reason`` is a closed set of wire values, as its token is:
+    # each one the gateway sends has its copy, the frontend knows no other, and the
+    # reasons whose card names closing alone are the same set on both sides.
+    from kiro_crew.dashboard import gateway_notice as gn
+
+    reason_keys = dict(
+        re.findall(
+            r"^\s*(?P<reason>[a-z_]+):\s*'(?P<key>[a-zA-Z_.]+)'",
+            _table("BATCH_RESTART_REASON_KEY"),
+            re.MULTILINE,
+        )
+    )
+    assert set(reason_keys) == set(gn.BATCH_RESTART_UNSTARTED_REASONS)
+    close_only = re.search(
+        r"^const BATCH_RESTART_CLOSE_ONLY\b[^=]*=\s*new Set\(\[(?P<body>[^\]]*)\]\)",
+        _FRONTEND.read_text(encoding="utf-8"),
+        re.MULTILINE,
+    )
+    assert close_only, "could not find BATCH_RESTART_CLOSE_ONLY in gatewayNotice.ts"
+    frontend_close_only = set(re.findall(r"'([a-z_]+)'", close_only.group("body")))
+    assert frontend_close_only == set(gn.BATCH_RESTART_CLOSE_ONLY_REASONS)
+    assert frontend_close_only <= set(reason_keys)
+    copy = json.loads(_EN_CATALOG.read_text(encoding="utf-8"))["pages"]["chat"]["gatewayNotice"]
+    for reason, key in reason_keys.items():
+        leaf = copy.get(key.removeprefix("pages.chat.gatewayNotice."))
+        assert isinstance(leaf, str) and leaf, f"{reason}: {key} is not a string in en.json"
+
+
 def test_localized_copy_avoids_internal_vocabulary() -> None:
     catalog = json.loads(_EN_CATALOG.read_text(encoding="utf-8"))
     copy = catalog["pages"]["chat"]["gatewayNotice"]

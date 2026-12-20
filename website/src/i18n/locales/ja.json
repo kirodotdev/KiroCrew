@@ -10749,7 +10749,16 @@
         "kas_route_relay": "エージェントは kiro-cli 経由で動いています。",
         "kas_route_bundle": "エージェントは {{productName}} 独自のエンジンで動いています。",
         "kas_route_lead": "{{route}}{{message}}",
-        "resource_wake_budget_paused": "{{server}} のリソース購読 {{subscription}} は {{day}}（UTC）の起動上限 {{limit}} 回に達したため、次の UTC 日まで一時停止しています。その間の更新は、停止明けに 1 回の起動にまとめられます。"
+        "resource_wake_budget_paused": "{{server}} のリソース購読 {{subscription}} は {{day}}（UTC）の起動上限 {{limit}} 回に達したため、次の UTC 日まで一時停止しています。その間の更新は、停止明けに 1 回の起動にまとめられます。",
+        "batch_restart_unstarted_other": "{{count}} 件の作業項目が始まる前に {{productName}} が再起動しました（{{reason}}）。このチャットにもう一度開始するよう頼むか、クルーボードで閉じてください。",
+        "batch_restart_close_only_other": "{{count}} 件の作業項目が始まる前に {{productName}} が再起動しました（{{reason}}）。クルーボードで閉じてください。",
+        "batch_restart_reason_needs_person": "あなたの承認が必要で、このチャットでは YOLO も「すべてのツールを信頼」もオンになっていません",
+        "batch_restart_reason_hook": "先に PreToolUse フックを実行する必要があります",
+        "batch_restart_reason_denied": "このチャットのルールが作業の開始を拒否しています",
+        "batch_restart_reason_held": "このチャットの Bot ルールが、作業の開始を人の判断まで保留しています",
+        "batch_restart_reason_gate_error": "ツールのチェックが応答できませんでした",
+        "batch_restart_reason_close_only": "このチャットでは作業を開始できません",
+        "batch_restart_reason_other": "開始前のチェックが拒否しました"
       },
       "turnBlock": {
         "earlier_step_other": "以前の {{count}} ステップ",

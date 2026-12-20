@@ -742,13 +742,20 @@ land is a miss (below): it is tried again, and the bell rings from the
   turn is scheduled for the `restart` resume a restored worker gets, and one holding
   none is sent its stored seed again, behind `RESEED_PREFACE` (Kiro Crew restarted
   while starting the task; check work_brief and the files before repeating a step with
-  side effects), as the conductor, past the restart pass's session gate and fence (not
-  its tool gate: the item's start was approved, created and bound, and this is that
-  start's first message, as a resume carries on a cut turn), recorded in `starts.log`
-  before the send and audited as `reseed <item>`. A seed the engine had begun before
+  side effects), as the conductor, past the restart pass's session gate and fence and
+  the explicit rules of the conductor's tool gate (`_tool_gate_refusal`, the restart
+  pass's own question, below): it stops on a deny, a Bot hold or the close-only set
+  (`_RESEED_STOPS`), and goes on when the gate answers that a person is needed (or
+  "hook", or cannot answer), because the item's start was approved, created and bound
+  and this is that start's first message, as a resume carries on a cut turn. The reseed
+  resumes a bound session, not a new start; its tool calls meet the live PreToolUse
+  gate in the chat's current mode. The check writes one `work_dispatch.reseed_check`
+  SEL row; the send is recorded in `starts.log` before it is made and audited as
+  `reseed <item>`. A seed the engine had begun before
   the kill runs a second time. A one-item dispatch's item, `auto_resume` off, or a
   batch item that cannot go on (started `max_tries()` times, a refused session gate or
-  fence, a session that cannot be restored, a send that fails) keeps the report, with
+  fence, a deny or Bot hold the tool gate holds now, a session that cannot be restored,
+  a send that fails) keeps the report, with
   "Not started again: <why>." after it for a batch item. One orphan whose report
   raises is logged and the sweep goes on, and a raising sweep still lets the start
   pass below run.
@@ -796,7 +803,17 @@ land is a miss (below): it is tried again, and the bell rings from the
   needing the person's approval with neither YOLO nor Trust on; `kirocrew restart`
   starts the gateway again without its `--approval yolo`), and the way forward
   (ask the chat to run `work_dispatch` with `retry_unbound=true`, or only close them
-  for the close-only reasons above). It is shown once per text and reason
+  for the close-only reasons above). That English is the row's content, which channel
+  mirrors and the model read; the row also carries the gateway notice token
+  `batch_restart_unstarted` with `notice_args` `count` and `reason`, one of the closed
+  set `gateway_notice.BATCH_RESTART_UNSTARTED_REASONS` (`needs_person`, `hook`,
+  `denied`, `held`, `gate_error`, `close_only` for another close-only refusal, `other`
+  for any other answer), and the dashboard words it from those in the reader's
+  language with no tool syntax: "Kiro Crew restarted before N work items started
+  (<reason>). Ask this chat to start them again, or close them on the Crew board.",
+  closing alone for `denied` and `close_only` (`BATCH_RESTART_CLOSE_ONLY_REASONS`,
+  pinned to the frontend's table by `test_transient_notice_parity.py`), and a reason
+  it does not know as `other`. It is shown once per text and reason
   (`session_notice_marks`), so a restart loop does not repeat it, also when the
   decides were refused, and it starts no turn either. A plain install carries
   none (its built-in specs have one `postToolUse` hook). A parent's limits (`spec_parent_limits`) are not read: every

@@ -4917,7 +4917,18 @@
         "kas_route_relay": "Your agent runs through kiro-cli.",
         "kas_route_bundle": "Your agent runs on {{productName}}'s own engine.",
         "kas_route_lead": "{{route}} {{message}}",
-        "resource_wake_budget_paused": "Resource subscription {{subscription}} on {{server}} reached its {{limit}} wakes for {{day}} (UTC) and is paused until the next UTC day. Updates meanwhile are folded into one wake after the pause."
+        "resource_wake_budget_paused": "Resource subscription {{subscription}} on {{server}} reached its {{limit}} wakes for {{day}} (UTC) and is paused until the next UTC day. Updates meanwhile are folded into one wake after the pause.",
+        "batch_restart_unstarted_one": "{{productName}} restarted before {{count}} work item started ({{reason}}). Ask this chat to start it again, or close it on the Crew board.",
+        "batch_restart_unstarted_other": "{{productName}} restarted before {{count}} work items started ({{reason}}). Ask this chat to start them again, or close them on the Crew board.",
+        "batch_restart_close_only_one": "{{productName}} restarted before {{count}} work item started ({{reason}}). Close it on the Crew board.",
+        "batch_restart_close_only_other": "{{productName}} restarted before {{count}} work items started ({{reason}}). Close them on the Crew board.",
+        "batch_restart_reason_needs_person": "your approval is needed, and neither YOLO nor Trust all tools is on in this chat",
+        "batch_restart_reason_hook": "a PreToolUse hook has to run first",
+        "batch_restart_reason_denied": "a rule in this chat denies starting work",
+        "batch_restart_reason_held": "a Bot rule in this chat holds starting work for a person",
+        "batch_restart_reason_gate_error": "a tool check could not answer",
+        "batch_restart_reason_close_only": "this chat cannot start work",
+        "batch_restart_reason_other": "a start check refused"
       },
       "userMessage": {
         "cancel": "Cancel",
