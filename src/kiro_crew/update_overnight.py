@@ -634,6 +634,27 @@ async def run_night(
             refusal or (target_refusal[1] if target_refusal else ""),
         )
         return "refused"
+    if relaunch and await asyncio.to_thread(update_boot_apply._headless_desktop):
+        # The next start installs this update before it serves, and refuses an
+        # installer it cannot fetch or verify. Stage and verify it now, while this
+        # gateway serves, so that refusal costs no restart; the start reuses the file.
+        from kiro_crew import update_next_start
+        from kiro_crew.platform import desktop_installer_update as desktop
+
+        try:
+            await desktop.prepare(running, expected_version=target)
+        except (desktop.DesktopUpdateError, OSError) as exc:
+            logger.warning(
+                "overnight update: the installer for %s could not be staged (%s); "
+                "not restarting, trying the next night",
+                target,
+                exc,
+            )
+            # Shown where the start's own refusal shows (``pending_apply_error``).
+            await asyncio.to_thread(
+                update_next_start.keep_error_unless_armed, str(exc) or type(exc).__name__
+            )
+            return "refused"
     if relaunch:
         logger.warning(
             "overnight update: restarting onto %s; the next start installs it before it serves",
@@ -698,7 +719,7 @@ async def run_night(
         """Whether *target* is armed now, by this night or already by a person."""
         from kiro_crew import update_next_start
 
-        own = update_next_start.arm_if_unarmed(target)
+        own = update_next_start.arm_if_unarmed(target, by="overnight")
         if own is not None:
             taken["armed_at"] = own.armed_at
             return True

@@ -453,6 +453,7 @@ POST /api/chat/slots/{slot}/question/dismiss
 POST /api/chat/slots/{slot}/question/steer
 POST /api/chat/slots/{slot}/terminal-run
 POST /api/chat/work-items/pull
+POST /api/computer-use/desktop-agent/addressed
 POST /api/computer-use/desktop-agent/ask
 POST /api/computer-use/desktop-agent/panel-input
 POST /api/computer-use/desktop-agent/pause
@@ -467,6 +468,7 @@ POST /api/connected-computers/devices/{device_id}/remove
 POST /api/connected-computers/devices/{device_id}/revoke
 POST /api/connected-computers/local/off
 POST /api/connection-proxy
+POST /api/crew-api/turn-result
 POST /api/crons/tools
 POST /api/delete-message
 POST /api/deploy/destroy

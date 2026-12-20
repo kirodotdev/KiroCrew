@@ -12,7 +12,7 @@ import stat
 import tarfile
 import zipfile
 import zlib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import IO, Any, cast
 
 from kiro_crew.dashboard.file_diff import fingerprint, safe_open
@@ -420,8 +420,21 @@ def _tar_entries(src: Path, sink: Sink) -> list[tuple[str, int, str, str, str]]:
     return entries
 
 
+def _path_key(name: str) -> tuple[str, ...]:
+    """The path an extract writes a member to, spelled one way, for sorting.
+
+    A directory's trailing slash, a leading ``./`` or ``/``, a doubled slash and a
+    ``.`` component are spellings of one path: ``./item``, ``item/`` and ``a//./b``
+    sort as ``item`` and ``a/b``. A ``..`` component is kept as written. An archive
+    path is always ``/`` separated, so it is read as a POSIX path on every platform.
+    """
+    return tuple(part for part in PurePosixPath(name).parts if part.strip("/"))
+
+
 def write_listing(src: Path, sink: Sink) -> None:
-    """``name<TAB>size<TAB>crc<TAB>type mode[<TAB>-> target]`` per entry, sorted by name.
+    """``name<TAB>size<TAB>crc<TAB>type mode[<TAB>-> target]`` per entry, sorted by path.
+
+    Entries with the same path keep the order the archive stores them in.
 
     The columns after the crc are the type and Unix mode, and a symbolic or hard
     link's target. A tar entry that is not a regular file has crc ``-``, and so
@@ -437,7 +450,9 @@ def write_listing(src: Path, sink: Sink) -> None:
     rows: list[tuple[str, int, str, str, str]] = (
         [(*entry, "") for entry in _zip_entries(src, sink)] if is_zip else _tar_entries(src, sink)
     )
-    rows.sort()
+    # By path alone, and stable: two entries with one path keep the archive's
+    # order (the later one is what an extract leaves), so swapping them is a change.
+    rows.sort(key=lambda row: _path_key(row[0]))
     for count, (name, size, crc, attrs, target) in enumerate(rows):
         if count % 4096 == 0:
             sink.check()

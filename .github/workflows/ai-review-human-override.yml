@@ -774,8 +774,21 @@ jobs:
             rerun_reviewer "security-scope-review.yml" "Security Scope Review" "Security Scope Review" "scope" "fork-security-scope-review.yml"
           fi
 
-          if [ -n "$failed_lanes" ]; then
-            post_notice "$recorded, but the following reviewer lane(s) could not be re-run automatically: **$failed_lanes**. Re-run the lane's latest workflow run for \`$HEAD\` manually from the Actions tab." \
+          # An old run that could not be re-run (GitHub refuses one past its
+          # re-run window) gets the old-run notice below, which names the push
+          # that works; a manual re-run is named only for the rest.
+          manual_lanes=""
+          lanes_failed=()
+          [ -z "$failed_lanes" ] || IFS=',' read -ra lanes_failed <<<"$failed_lanes"
+          for lane in ${lanes_failed[@]+"${lanes_failed[@]}"}; do
+            lane="${lane# }"
+            case ", $old_failed_lanes, " in
+              *", $lane, "*) ;;
+              *) manual_lanes="${manual_lanes:+$manual_lanes, }$lane" ;;
+            esac
+          done
+          if [ -n "$manual_lanes" ]; then
+            post_notice "$recorded, but the following reviewer lane(s) could not be re-run automatically: **$manual_lanes**. Re-run the lane's latest workflow run for \`$HEAD\` manually from the Actions tab." \
               || echo "::warning::could not post the rerun-failure notice"
           fi
           if [ -n "$old_lanes" ]; then
@@ -783,7 +796,7 @@ jobs:
               || echo "::warning::could not post the old-run notice"
           fi
           if [ -n "$old_failed_lanes" ]; then
-            post_notice "$recorded. The **$old_failed_lanes** run(s) for \`$HEAD\` started before agent sign-off reached \`$DEFAULT_BRANCH\`, so a manual re-run would pass on this record with a \"Human judgment\" note, not an agent sign-off. A new push starts fresh runs, and a sign-off for them names the new head." \
+            post_notice "$recorded. The **$old_failed_lanes** run(s) for \`$HEAD\` started before agent sign-off reached \`$DEFAULT_BRANCH\`, and they could not be re-run: a re-run, where GitHub still allows one, would pass on this record with a \"Human judgment\" note, not an agent sign-off. A new push starts fresh runs, and a sign-off for them names the new head." \
               || echo "::warning::could not post the old-run notice"
           fi
 

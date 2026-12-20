@@ -33,6 +33,7 @@ from kiro_crew.session_pid_harness import (
     _argv_tokens,
     _basename_names_a_harness,
     _names_a_running_program_by_pid,
+    _without_dynamic_loader,
     _work_orphan_basename,
 )
 from kiro_crew.session_pid_tracking import (
@@ -300,6 +301,10 @@ def _is_orphan_mcp(cmdline: bytes) -> bool:
     args = cmdline.split(b"\x00")
     if len(args) == 1:
         args = cmdline.split(b" ")
+    # A runtime started through the dynamic loader names the loader first.
+    args = _without_dynamic_loader(args)
+    if not args:
+        return False
     argv0 = args[0].rsplit(b"/", 1)[-1]
     # A sandbox/worker script exec'd directly via its shebang puts the script
     # (not a python interpreter) in argv0 — match the marker there too so such

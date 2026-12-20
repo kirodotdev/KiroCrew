@@ -40,9 +40,10 @@ the tighter reading (``ResourceStatus.agent_ceiling``), the note says "Agent
 memory" and adds the host's own figure, which is what the dashboard's memory
 gauge shows; otherwise it says "Host memory".
 
-Thresholds are the existing ``agent.resource_pressure_gb`` /
-``agent.resource_critical_gb`` config keys (read by ``resource_status.probe``
-on every sample — config is fingerprint-cached, so this is cheap and live).
+Thresholds are the posture's tight and critical lines: ``agent.resource_pressure_gb`` /
+``agent.resource_critical_gb``, scaled by their ``_pct`` pair
+(``resource_status.resolve_memory_lines``), read by ``resource_status.probe``
+on every sample — config is fingerprint-cached, so this is cheap and live.
 The off-switch is the standard per-channel control: muting
 ``system.resources`` in Settings → Notifications silences every surface
 (badge, sound, native banner) via :class:`ChannelSettings`, the same

@@ -597,6 +597,9 @@ from conftest_resets_memory_guard_hold import (  # noqa: E402,F401 -- bound for 
 )
 from conftest_resets_memory_index import _fresh_memory_index_install  # noqa: E402,F401
 from conftest_resets_memory_send import _reset_memory_send_notices  # noqa: E402,F401
+from conftest_resets_memory_total import (  # noqa: E402,F401 -- bound for pytest and importers
+    _agent_memory_total_unreadable,
+)
 from conftest_resets_path_resolver import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_pool_idle_stop_in_session,
     _path_resolver_pool_keeps_its_import_size,
@@ -626,6 +629,7 @@ from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pyt
     _forget_running_build,
     _reset_restart_pending_holds,
 )
+from conftest_resets_result_tool import _forget_result_tools  # noqa: E402,F401
 from conftest_resets_run_scope import _fresh_run_cleanups_in_flight  # noqa: E402,F401
 from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_hook_link_warnings,
@@ -727,6 +731,7 @@ from conftest_slack import (  # noqa: E402,F401 -- bound for pytest and importer
     _reset_thread_messages,
     _reset_thread_openers,
 )
+from taskrunner_switch_helpers import task_runner_on  # noqa: E402,F401 -- bound for pytest
 
 # ``make_dir_link`` lives in kiro_crew.testing.links so the app-embedded test
 # packages, which never see this conftest, share the one copy. Re-exported so

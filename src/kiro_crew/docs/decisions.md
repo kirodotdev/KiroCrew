@@ -1,6 +1,6 @@
 # Decisions
 
-The decision model can answer five questions about a sampled conversation, and each one has to be switched on separately. It can also put a note on a risky tool call, which decides nothing at all -- see [Flagging risky tool calls](#flagging-risky-tool-calls) below.
+The decision model can answer six questions about a sampled conversation or what the desktop agent heard, and each one has to be switched on separately. It can also put a note on a risky tool call, which decides nothing at all -- see [Flagging risky tool calls](#flagging-risky-tool-calls) below.
 
 **Which skill to load.** The decision model receives a short message excerpt and a menu of eligible skill names and descriptions. Its valid answer changes the selected skill; a timeout or failed request keeps the normal trigger-matching result.
 
@@ -12,7 +12,9 @@ The decision model can answer five questions about a sampled conversation, and e
 
 **Whether a watching loop should wake its session.** An auto-nudge loop wakes its session on every cycle. A judge reads what the loop's watched targets produced since the last cycle and says whether this cycle is worth a turn. A timeout or a failed request wakes the session, as the loop always did. See [Letting a judge skip a quiet loop cycle](#letting-a-judge-skip-a-quiet-loop-cycle) below.
 
-All five are off by default. Turning on the Decisions switch does not start any of them: skill selection also needs `skills.max_triggered` above zero, model routing also needs a session that is not pinned to a model, mid-turn handling also needs you to pick **Auto (decision model)** on the send button, and memory narrowing also needs its own switch under the Decisions switch. The wake judge runs only on a loop that names its own wake brief, or on every screened loop once its own switch under the Decisions switch is on.
+**Whether speech was meant for the desktop agent.** While the Mac's desktop agent listens hands-free, it takes some speech by itself: speech that starts with its name, and speech that starts within 8 seconds after you said only its name or after a reply of its that ended on a question has played to its end. The decision model judges the rest: a request for the agent, a remark for it, or neither. A timeout, a failed request or an unsure answer means neither. See [Telling whether speech was meant for the desktop agent](#telling-whether-speech-was-meant-for-the-desktop-agent) below.
+
+All six are off by default. Turning on the Decisions switch does not start any of them: skill selection also needs `skills.max_triggered` above zero, model routing also needs a session that is not pinned to a model, mid-turn handling also needs you to pick **Auto (decision model)** on the send button, and memory narrowing also needs its own switch under the Decisions switch. The wake judge runs only on a loop that names its own wake brief, or on every screened loop once its own switch under the Decisions switch is on. The desktop agent's check also needs its own switch and a hands-free session you started.
 
 ## What changes
 
@@ -350,6 +352,14 @@ Two lanes can answer, set by `decisions.nudge_wake.provider` in `config.json` or
 A loop that names no brief of its own is screened only after you turn on **Also send what a watching loop has found so the decision model can skip a turn**; it is then judged against a default brief that asks whether the subject needs its owner. Pinning `jev` without that switch sends nothing, and every cycle wakes as before. A managed install that turns decisions off for the fleet stops both lanes.
 
 That switch records the `nudge_evidence` scope in `decisions_consent.json`. Turn it on in the **Quiet check-ins: wake or skip** panel on the Decisions card. It sends text from conversations you were not in: the tail of each watched session's transcript, and a watched pull request's typed facts (such as its state, draft flag, head and unresolved review threads) plus a fixed-width fingerprint of its comment bodies, never their text. Passwords and keys are replaced before anything is sent. Granting any other scope does not grant this one.
+
+## Telling whether speech was meant for the desktop agent
+
+The desktop agent on a Mac can listen hands-free ([Computer Use](computer-use.md), "The desktop agent"). It then hears everything said near the Mac, so it takes only speech meant for it. It takes speech that starts with its name ("Kiro, open Mail" or "Hey Kiro, open Mail") without asking anyone; its name said later in a sentence does not count. It also takes speech that starts within 8 seconds after you said only its name, or after a whole reply of its that ended on a question has played to its end; a reply you stopped does not count. It ignores the sound of its own voice. For anything else it asks the decision model: **act** (do something on the computer), **reply** (a question or remark for it) or **none**.
+
+This needs **Also send what Kiro Crew hears on the desktop so the decision model can tell whether it was meant for it**, in the **Voice: speech meant for Kiro Crew** panel on the Decisions card. The switch records the `desktop_text` scope in `decisions_consent.json`. Absent means no, and granting any other scope does not grant this one. Without it, only the speech it takes without asking is taken. With it, the decision model receives what was heard, the agent's last line, whether it spoke in the last 8 seconds and the name of the app in front, each cut to the Computer Use text limit. What was heard can be people talking to each other.
+
+Only a decision model fast enough to answer within half a second is asked, and the agent waits half a second at most; with a slower one the Decisions card shows **Model too slow** for it. An act needs more certainty than a reply. A slow model, a timeout, a failed request or an unsure answer means none. Speech judged none is not kept, logged or sent to the chat: the decisions log keeps the answer only. Before this check, what it hears goes only to the speech recognizer: the panel finds the end of each utterance from the pause alone and does not run AI Cleanup on it. The ghost pulses once, and for 8 seconds a click on it, or on **Send what you said** beside it, sends what you just said.
 
 ## Basic logs
 

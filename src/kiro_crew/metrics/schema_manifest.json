@@ -963,7 +963,8 @@
             "nudge.wake",
             "other",
             "skills.select",
-            "tool.risk"
+            "tool.risk",
+            "voice.addressed"
           ]
         },
         "provider_kind": {

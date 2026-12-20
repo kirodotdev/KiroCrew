@@ -33,6 +33,7 @@ import CrewDashboardTab from './CrewDashboardTab'
 import { useDashboardPanelLinkOpener } from './dashboardPanelLinks'
 import BotSessionsPanelTab from './BotSessionsPanelTab'
 import BotSessionListSwitches from './BotSessionListSwitches'
+import { memberCapabilitiesLink, type CapabilityFix } from '../chat/ErrorCard'
 import { isDashboardPreview, withoutDashboardPreview } from './dashboardPreview'
 import { claimDashboardOnLoad } from './dashboardOnLoad'
 import { appendPaneDraftReply, suggestPaneDraft } from '../../utils/chatPaneDrafts'
@@ -660,11 +661,28 @@ export function useMembersPageSidePanel({
   const requestCloseOverlay = useCallback(() => {
     closeOverlay()
   }, [closeOverlay])
+  // An error card's fix in this bot's chat or one of its sessions. Its own
+  // Agent harness setting opens here, on the Profile tab; every other fix goes
+  // where the chat page sends it. Both leave the Schedules form, so they ask first.
+  const openBotCapabilities = useCallback((member: string, fix: CapabilityFix) => {
+    const open = fix === 'profile' && member === activeMemberName
+      ? () => {
+          // As an overlay the panel would cover the card the Profile tab opens in.
+          if (!beside) closeOverlay()
+          openProfile('profile', 'acp_backend')
+        }
+      : () => {
+          const { to, state } = memberCapabilitiesLink(member, fix)
+          navigate(to, { state })
+        }
+    if (!schedAtStakeRef.current()) { open(); return }
+    void schedGuardRef.current().then((ok) => { if (ok) open() })
+  }, [activeMemberName, beside, closeOverlay, openProfile, navigate, schedAtStakeRef, schedGuardRef])
 
   return {
     panelDefaultW, profileCardW, activeMemberKey, tabsCtl, projectDir, hiddenViews, openMemberSideChat,
     activeThreadRunning: activeLiveSlot?.running === true,
-    openCrewWorkLog, openCrewView, sessionRoster, retryThreadsFlag, threadsFlagFailed, threadsFlagRetrying,
+    openCrewWorkLog, openBotCapabilities, openCrewView, sessionRoster, retryThreadsFlag, threadsFlagFailed, threadsFlagRetrying,
     threadsOn, openThreadMid, threadsQuery, closeReplyThread, threadHooks, setShownTabId,
     dashboardVisitedFor, closeOverlay, sidePanelOnScreen,
     sidePanelHiddenNow, actionError, setActionError, actionInfo, showActionError, revealPanelAfterOpen, openArtifact,
@@ -715,7 +733,7 @@ export function MembersPageSidePanel({
     openFile, openWorkingTreeDiff, saveFile, submitComments, dashboardPreviewLink, leaveDashboardPreview, showActionError,
     requestCloseOverlay, drivingSessions, openPanelSession, setOpenPanelSession, openSessionGuarded, slotsLoaded,
     setPanelSessionFocused, historySearchOpen, historySearchOnScreen, setHistorySearchHost, openHistorySearch, closeHistorySearch,
-    browserFollowKeys, browserFollowTitles, watchSessionBrowser, sessionLinkKey, settleSessionLink,
+    browserFollowKeys, browserFollowTitles, watchSessionBrowser, sessionLinkKey, settleSessionLink, openBotCapabilities,
   } = sidePanel
   const { reduceMotion } = profileFlight
   const { openArtifactInPanel } = navigation
@@ -839,6 +857,7 @@ export function MembersPageSidePanel({
           // Only while the panel can show the Preview tab (the thread is
           // confirmed), so Live always lands in this panel.
           onWatchBrowser={confirmedSlot ? watchSessionBrowser : undefined}
+          onOpenCapabilities={openBotCapabilities}
         />
       ),
     },

@@ -896,6 +896,13 @@ class KasHarness(MembershipHarness):
                     exc_info=True,
                 )
                 stubbed = frozenset()
+                by_name_read = False
+            else:
+                by_name_read = True
+            # Crew's added stubs sit apart in the overlay, so the by-name lookup
+            # above does not name them; the names ``session/new`` carries do
+            # (``runtime_session_setup._kas_lookup_keys``), handed in below.
+            by_name = frozenset(stubbed)
             # The MCP config scopes, read once for this whole projection: the worker
             # withdrawal, the agent block and the declared names all answer from it.
             from kiro_crew import mcp_cleanup
@@ -936,6 +943,30 @@ class KasHarness(MembershipHarness):
                 # ``_with_project_switch_offs``) is withdrawn from the session-level
                 # array too, or its broker stub would still mount it.
                 withdrawn = muted_stubs(spec, stubbed)
+                # The handed Crew stubs were picked on an earlier read of the spec.
+                # One Crew does not add to the spec consumed here (the author
+                # declares their own entry) is withdrawn, so that entry runs as
+                # written; so is one a config scope mutes now.
+                from kiro_crew.acp.default_crew_servers import (
+                    DEFAULT_CREW_SERVERS,
+                    crew_added_servers,
+                )
+
+                # Without the by-name read a handed Crew name cannot be told from
+                # an ordinary stub, so nothing is withdrawn (a double declaration
+                # rather than a server outside the broker).
+                handed_crew = (frozenset(stubbed) & frozenset(DEFAULT_CREW_SERVERS)) - by_name
+                if handed_crew and by_name_read:
+                    from kiro_crew.mcp_utils import mcp_server_alias
+
+                    added_now = frozenset(crew_added_servers(agent, spec))
+                    gone = {
+                        n
+                        for n in handed_crew
+                        if n not in added_now or mcp_server_alias(n) in scope_muted
+                    } - withdrawn
+                    stubbed = frozenset(stubbed) - gone
+                    withdrawn = frozenset(withdrawn) | gone
             if member_dispatch:
                 # The member's dashboard server arrives as a session-level entry
                 # too, so it joins the subtraction set for the same reason: an

@@ -668,7 +668,9 @@ folder list shows: where the name-by-name walk misses before creating anything,
 folder path (compared segment by segment, case-insensitive), and the MCP folder
 tools' `_resolve_artifact_folder_id` takes the folder whose listed `path` has the
 same segments. The walk runs first, so a path that resolves name by name resolves
-the same way. `POST /api/artifacts` with a `folder` path and `POST /api/artifact-folders`
+the same way. `resolve_path` cuts each segment as a create cuts a name (100 characters);
+the MCP tools match the path as typed first and, only when that names no folder, again
+with each segment cut that way and only a sole match taken, so the path that created a folder names it. `POST /api/artifacts` with a `folder` path and `POST /api/artifact-folders`
 with a `parent` path refuse what their create would refuse before they mkdir -p, so
 a refused field, slug, color or depth leaves no folder behind (a slug that a concurrent
 save claims between the check and the create is refused after it): the save asks

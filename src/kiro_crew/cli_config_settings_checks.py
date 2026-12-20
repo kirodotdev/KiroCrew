@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import math
 
+_JEV_ROUTE_MODEL = "auto:jev"
+
 
 def settings_value_error(key: str, value: object) -> str | None:
     """Why Settings would refuse this write of *key*, or None.
@@ -16,7 +18,9 @@ def settings_value_error(key: str, value: object) -> str | None:
     that stores one reads back as a different setting than the one the command printed
     (kirodotdev/KiroCrew#48647). A rule with a clamp function stays as it was:
     Settings stores the clamped value there, and so does the loader. An object
-    value is checked leaf by leaf, and a refusal names the leaf.
+    value is checked leaf by leaf, and a refusal names the leaf. ``agent.model``,
+    ``agent.role_models.<role>`` and ``agents.<name>.model`` refuse the chat picker's
+    Auto (decision model) entry, which no backend serves as a model id.
     """
     parts = key.split(".")
     if len(parts) == 3 and parts[0] == "agents" and parts[2] == "approval_mode":
@@ -36,6 +40,13 @@ def settings_value_error(key: str, value: object) -> str | None:
             error = settings_value_error(path, leaf)
             if error:
                 return error if error.startswith(f"{path}.") else f"{path}: {error}"
+        return None
+    if isinstance(value, str) and _is_model_pin(parts):
+        if value.strip().lower() == _JEV_ROUTE_MODEL:
+            return (
+                f"{_JEV_ROUTE_MODEL} is the chat picker's Auto (decision model) entry, not a "
+                "model id. Pick Auto (decision model) in a chat's model picker instead."
+            )
         return None
     # Deferred: they load the whole dashboard handlers package, which only a time zone or
     # a number pays for.
@@ -61,3 +72,11 @@ def settings_value_error(key: str, value: object) -> str | None:
         off = f", or {spec['off_value']}" if "off_value" in spec else ""
         return f"must be between {low} and {high}{off}"
     return None
+
+
+def _is_model_pin(parts: list[str]) -> bool:
+    if parts == ["agent", "model"]:
+        return True
+    if len(parts) == 3 and parts[:2] == ["agent", "role_models"]:
+        return True
+    return len(parts) == 3 and parts[0] == "agents" and parts[2] == "model"

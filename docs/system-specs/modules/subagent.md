@@ -898,7 +898,7 @@ exception: a nested start that shares its parent's runtime is checked with its
 own price at 0 (*Memory waits* below), so it can take the host to
 the floor less its shared price (the floor gives way by one shared start, not
 by a fan-out). The floor is not
-above `resource_critical_gb` (both 2.0 at defaults, and posture counts equal as
+above the critical line (the floor is 2.0 and the line at least 2.0 at defaults, and posture counts equal as
 critical), so a host admission has filled to the floor reads `critical`: cron
 defers its firings and the adaptive controller cuts and pauses the MCP spawn
 gate (never the subagent cap, [adaptive-concurrency.md](adaptive-concurrency.md))
