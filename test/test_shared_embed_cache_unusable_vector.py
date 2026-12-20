@@ -286,3 +286,29 @@ def test_a_backend_change_drops_a_kept_answer(
     fresh = _Model(UNUSABLE["zeros"])
     monkeypatch.setattr(emb, "get_shared_embedder", lambda: fresh)
     assert (embed(EPISODE), fresh.asked) == (UNUSABLE["zeros"], 1)
+
+
+#: A usable answer whose float32 norm overflows (1e20 squared is past the float32 range).
+LARGE = [1e20] + [0.1] * (DIM - 1)
+
+
+def test_a_large_valued_answer_is_stored_by_the_writer(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, opened
+) -> None:
+    """The writer takes the norm in float64, as the cache's check does, so it stores the row."""
+    model = _Model(always=LARGE)
+    store = _store(tmp_path, opened, monkeypatch, model)
+    store.write_episodic(EPISODE)
+    assert (store.has_pending_embeddings(), model.asked) == (False, 1)
+
+
+def test_a_large_valued_answer_is_stored_by_the_sweep(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, opened
+) -> None:
+    """The sweep takes the norm in float64 too, so one lap embeds the row."""
+    model = _Model(None, LARGE)
+    store = _store(tmp_path, opened, monkeypatch, model)
+    store.write_episodic(EPISODE)
+    assert store.has_pending_embeddings() is True
+    lap = store.backfill_missing_embeddings(pace=False)
+    assert (lap, store.has_pending_embeddings(), model.asked) == (1, False, 2)

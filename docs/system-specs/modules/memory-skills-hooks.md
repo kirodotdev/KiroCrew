@@ -6072,7 +6072,10 @@ infinity, only zeros, or a value the float32 packer refuses) is returned and
 handed to coalesced waiters as the model gave it, and the cache serves it for
 `_UNUSABLE_RETRY_SECS` (15 minutes) only: while the entry stays cached, the
 model is asked for that text at most once per window, and an evicted entry is
-asked for again on its next call, as any evicted answer is. Loading remains
+asked for again on its next call, as any evicted answer is. The episodic
+writer and the repair sweep take a vector's norm in float64, as
+`unit_vector` does, so a large-valued answer the cache keeps is one they
+store. Loading remains
 asynchronous: callers receive `None` until the shared model is resident. These are resource ceilings, not a
 claim of measured latency or RSS improvement on every supported platform.
 
