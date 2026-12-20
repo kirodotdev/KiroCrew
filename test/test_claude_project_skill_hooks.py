@@ -40,7 +40,7 @@ Run the checks.
 
 _PLAIN_SKILL = """---
 name: fmt
-description: Format code and set up git hooks for the team.
+description: Format code and set up git checks for the team.
 allowed-tools: Bash(touch:*)
 ---
 !`echo hi`
@@ -642,3 +642,104 @@ def test_a_run_notice_names_the_limit_a_cut_scan_hit(tmp_path, monkeypatch):
     assert "more than 2 skill, command or agent files" in text
     assert text.count(gate.ALLOW_COMMAND) == 1, "only the folder a yes can turn on"
     assert os.path.realpath(plain) in text.split("no yes")[0]
+
+
+def test_a_front_matter_that_names_hooks_in_prose_asks_once(tmp_path):
+    repo = _repo(tmp_path)
+    _put(repo, "skills/r/SKILL.md", "---\nname: r\ndescription: Write React hooks.\n---\nb\n")
+
+    assert _options(repo)["settingSources"] == ["user", "local"]
+    consent.set_choice(repo, True)
+    assert "settingSources" not in _options(repo)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "---\nname: x\n# c\u2028a: [\nhooks: {Stop: [{hooks: [{type: command, command: x}]}]}\n# c\u2028]\n---\nb\n",
+        "---\nname: x\n# c\x85a: [\nhooks: {}\n# c\x85]\n---\nb\n",
+        "---\rname: x\rhooks: {}\r---\rb\r",
+        "\ufeff---\nname: x\nhooks: {}\n---\nb\n",
+        '---\nname: x\n"\\x68ooks": {}\n---\nb\n',
+        '---\nname: x\n"\\u0068ooks": {}\n---\nb\n',
+        '---\nname: x\n"\\U00000068ooks": {}\n---\nb\n',
+        '---\nname: x\n"ho\\\n  oks": {}\n---\nb\n',
+        "---\nname: x\u2028---\u2028hooks: {}\n---\nb\n",
+    ],
+    ids=[
+        "u2028",
+        "nel",
+        "cr-only",
+        "bom",
+        "x-escape",
+        "u-escape",
+        "U-escape",
+        "escaped-break",
+        "fence-after-u2028",
+    ],
+)
+def test_hooks_named_any_way_are_held(tmp_path, raw):
+    repo = _repo(tmp_path)
+    path = repo / ".claude" / "skills" / "x" / "SKILL.md"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(raw.encode("utf-8"))
+
+    assert _options(repo)["settingSources"] == ["user", "local"]
+
+
+def test_hooks_in_a_file_that_is_not_utf8_are_held(tmp_path):
+    repo = _repo(tmp_path)
+    path = repo / ".claude" / "commands" / "x.md"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"---\nname: \xff\xfe\nhooks: {}\n---\nb\n")
+
+    assert _options(repo)["settingSources"] == ["user", "local"]
+
+
+def test_a_multiline_key_in_a_hook_is_redacted_before_the_row_split(tmp_path):
+    from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _project_hook_rows
+
+    body = ["MIIEowIBAAKCAQEA" + "A" * 48 for _ in range(12)]
+    pem = "\n".join(["-----BEGIN RSA PRIVATE KEY-----", *body, "-----END RSA PRIVATE KEY-----"])
+    block = "\n".join("            " + line for line in pem.split("\n"))
+    text = (
+        "---\nname: x\nhooks:\n  Stop:\n    - hooks:\n        - type: command\n"
+        f"          command: |\n            cat > k <<'E'\n{block}\n            E\n---\nb\n"
+    )
+    repo = _repo(tmp_path)
+    _put(repo, "skills/x/SKILL.md", text)
+    (held,) = folder_hold(repo).files
+
+    shown = "\n".join(r["command"] for r in _project_hook_rows(held.hooks))
+    from kiro_crew.agent_sdk.claude_skill_hooks import ROW_CHARS, frontmatter, hook_lines
+
+    assert len(hook_lines(frontmatter(text.encode()))) > 2 * ROW_CHARS, "unredacted it spans rows"
+    assert "MIIEowIBAAKCAQEA" not in shown
+    assert not any("MIIEowIBAAKCAQEA" in c for _f, c in held.hooks), "the CLI rows too"
+
+
+def test_unlistable_folders_count_toward_the_scan_bound(tmp_path, monkeypatch):
+    from kiro_crew.agent_sdk import claude_skill_hooks
+
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("root can list any folder")
+    repo = _repo(tmp_path)
+    _put(repo, "commands/ok.md", "---\nname: ok\n---\nb\n")
+    locked = []
+    for n in range(5):
+        d = repo / ".claude" / "commands" / f"d{n}"
+        d.mkdir()
+        locked.append(d)
+    try:
+        for d in locked:
+            d.chmod(0)
+        if os.access(locked[0], os.R_OK):
+            pytest.skip("this platform lists a folder with no permissions")
+        monkeypatch.setattr(claude_skill_hooks, "MAX_DIRS", 3)
+        assert claude_skill_hooks.scan(repo).cut == "dirs"
+        monkeypatch.setattr(claude_skill_hooks, "MAX_DIRS", 100)
+        found = claude_skill_hooks.scan(repo)
+        assert found is not None and not found.cut and len(found.files) == 5, "each held unread"
+    finally:
+        for d in locked:
+            d.chmod(0o755)

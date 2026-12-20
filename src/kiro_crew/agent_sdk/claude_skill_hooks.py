@@ -23,6 +23,7 @@ import errno
 import hashlib
 import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -113,11 +114,16 @@ def rows(files: tuple[tuple[str, str], ...]) -> tuple[tuple[tuple[str, str], ...
     :data:`ROW_CHARS`, so the card cuts none of them. A single line longer than that
     cannot be shown whole: the second value is then False.
     """
+    from kiro_crew.security.exfil import redact_exfiltration_urls_then_credentials
+
     out: list[tuple[str, str]] = []
     whole = True
     for name, text in files:
         chunk: list[str] = []
-        for line in hook_lines(text).split("\n"):
+        # Redacted whole before the split: a credential split across rows (a PEM
+        # key's body) would not be recognised in any one of them.
+        shown = redact_exfiltration_urls_then_credentials(hook_lines(text) or text)
+        for line in shown.split("\n"):
             whole = whole and len(line) <= ROW_CHARS
             if chunk and len("\n".join([*chunk, line])) > ROW_CHARS:
                 out.append((name, "\n".join(chunk)))
@@ -127,19 +133,81 @@ def rows(files: tuple[tuple[str, str], ...]) -> tuple[tuple[tuple[str, str], ...
     return tuple(out), whole
 
 
-def frontmatter(raw: bytes) -> str | None:
-    """The frontmatter text of a skill or command file, or None when it has none."""
-    text = raw[:_MAX_READ].decode("utf-8", errors="replace").lstrip("\ufeff")
-    lines = text.splitlines()
-    start = 0
-    while start < len(lines) and not lines[start].strip():
-        start += 1
-    if start >= len(lines) or lines[start].rstrip() != _FENCE:
+def _fence_spans(text: str, strict: bool) -> tuple[int, int] | None:
+    """``(start, end)`` offsets of the text between the front-matter fences of
+    *text*, split into lines on LF / CR only (*strict*, as YAML 1.2 and Claude Code
+    do) or on every Unicode line break, each fence line read loosely; None when this
+    reading finds no closed front matter."""
+    pieces = re.split(r"(\r\n|\r|\n)", text) if strict else text.splitlines(keepends=True)
+    lines: list[tuple[int, str]] = []
+    offset = 0
+    if strict:
+        for i in range(0, len(pieces), 2):
+            lines.append((offset, pieces[i]))
+            offset += len(pieces[i]) + (len(pieces[i + 1]) if i + 1 < len(pieces) else 0)
+    else:
+        for piece in pieces:
+            lines.append((offset, piece.rstrip("\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029")))
+            offset += len(piece)
+    first = 0
+    while first < len(lines) and not lines[first][1].strip():
+        first += 1
+    if first >= len(lines) or lines[first][1].strip() != _FENCE:
         return None
-    for end in range(start + 1, len(lines)):
-        if lines[end].rstrip() in (_FENCE, "..."):
-            return "\n".join(lines[start + 1 : end])
-    return _UNCLOSED if len(raw) > _MAX_READ else None
+    body = lines[first + 1][0] if first + 1 < len(lines) else len(text)
+    for start, line in lines[first + 1 :]:
+        if line.strip() in (_FENCE, "..."):
+            return body, start
+    return None
+
+
+def frontmatter(raw: bytes) -> str | None:
+    """The frontmatter text of a skill or command file, exactly as stored, or None
+    when it has none.
+
+    Read both as Claude Code reads it (lines end at LF / CR only) and with every
+    Unicode line break, and the wider of the two is kept, so no reading of where the
+    front matter ends can leave a line of it unscanned.
+    """
+    text = raw[:_MAX_READ].decode("utf-8", errors="replace").lstrip("\ufeff")
+    spans = [s for s in (_fence_spans(text, True), _fence_spans(text, False)) if s]
+    if not spans:
+        return _UNCLOSED if len(raw) > _MAX_READ else None
+    return text[min(s[0] for s in spans) : max(s[1] for s in spans)].rstrip("\r\n")
+
+
+#: A YAML or JSON escape that could spell a letter of ``hooks`` in a quoted key.
+_ESCAPE = re.compile(r"\\x([0-9a-fA-F]{2})|\\u([0-9a-fA-F]{4})|\\U([0-9a-fA-F]{8})")
+#: An escaped line break inside a double-quoted scalar, which YAML folds away.
+_ESCAPED_BREAK = re.compile(r"\\(?:\r\n|\r|\n|\x85|\u2028|\u2029)[ \t]*")
+
+
+def _bytes_name_hooks(raw: bytes) -> bool:
+    """Whether a file that is not valid UTF-8 holds ``hooks`` in its read bytes: its
+    front matter is then held whatever a decoder makes of it."""
+    head = raw[:_MAX_READ]
+    try:
+        head.decode("utf-8")
+    except UnicodeDecodeError:
+        return b"hooks" in head.lower()
+    return False
+
+
+def names_hooks(text: str) -> bool:
+    """Whether frontmatter *text* holds the word ``hooks``, in any case, read as
+    written and with every escape and escaped line break resolved. This alone
+    decides whether a file sets hooks: a front matter that never names the word
+    cannot set the key, whatever its YAML says."""
+    if "hooks" in text.lower():
+        return True
+
+    def char(m: re.Match[str]) -> str:
+        try:
+            return chr(int(next(g for g in m.groups() if g), 16))
+        except (ValueError, OverflowError):
+            return ""
+
+    return "hooks" in _ESCAPE.sub(char, _ESCAPED_BREAK.sub("", text)).lower()
 
 
 def _clean_mapping(text: str) -> tuple[Any, bool]:
@@ -189,34 +257,30 @@ def _hook_key(key: Any) -> bool:
 def hook_lines(text: str) -> str:
     """What the card shows for frontmatter *text*, or ``""`` when it sets no hooks.
 
-    *text* is read with a YAML loader. When it parses with no anchor, alias or
-    explicit tag, it sets hooks when a top-level key reads ``hooks`` in any case (or
-    holds it, or is a ``<<`` merge key), and the card shows those keys' lines as
-    stored. Otherwise (it does not parse, or an anchor could make a short line stand
-    for another) it sets hooks when its raw text holds ``hooks`` in any case or a
-    backslash escape, which could spell it; the card then shows the whole text.
+    Whether it sets hooks is :func:`names_hooks` alone. The YAML loader only picks
+    what the card shows: when *text* parses with no anchor, alias or explicit tag and
+    a top-level key reads ``hooks`` (or is a ``<<`` merge key), those keys' lines as
+    stored; otherwise the whole text.
     """
     if text == _UNCLOSED:
         return text
     if text == _UNREAD:
         return "(this file could not be read)"
+    if not names_hooks(text):
+        return ""
     node, clean = _clean_mapping(text)
-    if not clean:
-        return text if "hooks" in text.lower() or "\\" in text else ""
     import yaml  # type: ignore[import-untyped]
 
-    if not isinstance(node, yaml.MappingNode):
-        # Not a mapping, so it names no settings; held only if it names hooks at all.
-        return text if "hooks" in text.lower() else ""
+    if not clean or not isinstance(node, yaml.MappingNode) or node.flow_style:
+        return text
     lines = text.split("\n")
     spans = [
         (k.start_mark.line, v.end_mark.line if v.end_mark.column else v.end_mark.line - 1)
         for k, v in node.value
         if _hook_key(k.value if isinstance(k, yaml.ScalarNode) else k)
     ]
-    if not spans:
-        return ""
-    if node.flow_style:
+    if not spans or "\r" in text or any(c in text for c in "\x85\u2028\u2029"):
+        # The loader's line numbers count other breaks than "\n": show it all.
         return text
     kept: list[str] = []
     for start, end in spans:
@@ -225,7 +289,7 @@ def hook_lines(text: str) -> str:
 
 
 def declares_hooks(text: str) -> bool:
-    """Whether frontmatter *text* sets a top-level ``hooks`` key, or may (see :func:`hook_lines`)."""
+    """Whether frontmatter *text* sets hooks, or may (:func:`names_hooks`)."""
     return bool(hook_lines(text))
 
 
@@ -271,32 +335,54 @@ def _candidates(claude: Path, bound: str) -> tuple[list[Path], str]:
     unread: list[OSError] = []
     seen: set[str] = set()
     count = len(found)
-    for top in ("commands", "agents"):
-        # Each real folder is read once.
-        for root, dirs, names in os.walk(claude / top, onerror=unread.append, followlinks=True):
-            real = os.path.realpath(root)
-            if real in seen or not _inside(real, bound):
-                dirs[:] = []
-                continue
-            seen.add(real)
-            if len(seen) > MAX_DIRS:
+
+    def failed(error: OSError) -> None:
+        # A folder that cannot be listed counts toward the folder bound too.
+        if not isinstance(error, (FileNotFoundError, NotADirectoryError)):
+            unread.append(error)
+        if len(seen) + len(unread) > MAX_DIRS:
+            raise _ScanCut
+
+    try:
+        walked = _walk(claude, bound, seen, failed)
+        for root, names in walked:
+            if len(seen) + len(unread) > MAX_DIRS:
                 return found, "dirs"
-            dirs.sort()
             for name in sorted(names):
                 if name.endswith(".md"):
                     count += 1
                     if count > MAX_FILES:
                         return found, "files"
                     found.append(Path(root, name))
+    except _ScanCut:
+        return found, "dirs"
+    if count + len(unread) > MAX_FILES:
+        return found, "files"
     # A folder the walk could not list stays a candidate: its read marks it unread.
     found.extend(
         Path(e.filename)
         for e in unread
-        if not isinstance(e, (FileNotFoundError, NotADirectoryError))
-        and e.filename
-        and _inside(os.path.realpath(e.filename), bound)
+        if e.filename and _inside(os.path.realpath(e.filename), bound)
     )
     return found, ""
+
+
+class _ScanCut(Exception):
+    """The command and agent walks passed :data:`MAX_DIRS`."""
+
+
+def _walk(claude: Path, bound: str, seen: set[str], failed: Any) -> Any:
+    """``(folder, file names)`` for each real folder under *claude*'s ``commands``
+    and ``agents``, inside *bound*, each once; *failed* gets each listing error."""
+    for top in ("commands", "agents"):
+        for root, dirs, names in os.walk(claude / top, onerror=failed, followlinks=True):
+            real = os.path.realpath(root)
+            if real in seen or not _inside(real, bound):
+                dirs[:] = []
+                continue
+            seen.add(real)
+            dirs.sort()
+            yield root, names
 
 
 def scan(folder: Path) -> SkillHooks | None:
@@ -326,7 +412,9 @@ def scan(folder: Path) -> SkillHooks | None:
             continue
         raw = _head(path)
         text = raw if isinstance(raw, str) else frontmatter(raw) if raw is not None else None
-        if text is None or not declares_hooks(text):
+        if text is None:
+            continue
+        if not declares_hooks(text) and not (isinstance(raw, bytes) and _bytes_name_hooks(raw)):
             continue
         kept += len(text)
         if text == _UNCLOSED or kept > _MAX_KEPT:

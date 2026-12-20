@@ -1683,13 +1683,15 @@ sub-agent's front-matter hooks when it is used and runs them with no prompt, a
 `PreToolUse` one before a call Crew then refuses. So each folder from the work dir up to
 the repository root whose `.claude/skills/*/SKILL.md`, `.claude/commands/**/*.md` or
 `.claude/agents/**/*.md` may set hooks gets one held row, `<folder>/.claude/skills`,
-covered by that folder's own `on`. The front matter is read with a bounded YAML loader:
-when it parses with no anchor, alias or explicit tag, a top-level key that reads `hooks`
-in any case (or a `<<` merge key) sets hooks, and the row shows those keys' lines as
-stored. When it does not parse, or holds an anchor, alias or tag, it counts as setting
-hooks when its raw text holds `hooks` in any case or a backslash escape, and the row
-shows the whole front matter (`claude_skill_hooks.hook_lines`). A front matter without
-the word `hooks` that the loader refuses still loads as before. The lines are packed
+covered by that folder's own `on`. Whether a file sets hooks is a raw-text rule
+(`claude_skill_hooks.names_hooks`): its front matter, read both with LF / CR line ends
+(as Claude Code reads it) and with every Unicode line break, the wider of the two kept,
+holds the word `hooks` in any case, as written or with its escapes and escaped line
+breaks resolved; a file that is not valid UTF-8 is held when its bytes hold the word.
+A front matter that names the word only in prose asks once. A front matter that never
+names it loads as before. The YAML loader only picks what the row shows: the hooks
+section as stored when the text parses with no anchor, alias or tag, else the whole
+front matter. The row text is redacted whole before it is split into rows. The lines are packed
 whole into card rows of at most `ROW_CHARS`, so the card cuts none of them; a single
 longer line gives the row no Turn on, and `kirocrew project-settings status` / `allow`
 still show and cover it. The yes is bound
@@ -1705,8 +1707,8 @@ folder past `claude_skill_hooks.MAX_FILES` files or `MAX_DIRS` folders, past `_M
 characters of hook front matter, or with a hook front matter that does not close within
 the first MiB, is held with no digest (`cut_key`, which names the limit hit): no yes
 covers it, and neither the card, the CLI nor a run's notice (`held_settings_notice`, which
-names that limit) offers one for that folder. Any error the YAML loader raises reads as
-front matter it refuses, never as a failed session start. A skill, command or agent entry,
+names that limit) offers one for that folder. An error the YAML loader raises only makes the
+row show the whole front matter, never a failed session start. A skill, command or agent entry,
 or a commands / agents folder, that cannot be read (a permission error) stays in the
 scan as an unread row covered by the yes, so a later read of it asks again, and the
 scan goes on with the next entry. Skills Claude Code finds in `.claude/skills` folders below
