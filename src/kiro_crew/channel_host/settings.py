@@ -46,6 +46,16 @@ def valid_name(value: object) -> bool:
     return isinstance(value, str) and bool(_NAME.fullmatch(value))
 
 
+#: A bot id: a configured server's bot is a plain name; a Bot record's member id
+#: (``members.member_slug``) runs to 80 characters, the bot messaging server's own
+#: id rule (``kirocrew_channel_bot_messaging.common._ID``).
+_BOT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+
+
+def valid_bot_id(value: object) -> bool:
+    return isinstance(value, str) and bool(_BOT_ID.fullmatch(value))
+
+
 @dataclass(frozen=True)
 class BotSpec:
     name: str

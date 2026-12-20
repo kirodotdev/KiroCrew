@@ -11579,6 +11579,8 @@
         "installed_app_crew_api_desc": "Apps can use only the Bots you tick on each App's page. Turn this switch off to stop every App's access at once.",
         "widgets": "Phone widgets",
         "widgets_desc": "Bots can save home-screen widgets with their Dashboard. The Kiro Mobile app can't show them yet.",
+        "bot_messaging": "Bot messaging",
+        "bot_messaging_desc": "Channels and DMs where your bots and people talk. Restart {{productName}} after turning it on or off.",
         "crew_oauth": "MCP sign-in by {{productName}}",
         "crew_oauth_desc": "Chats on a supported harness, such as Kiro Agent, Claude or Codex, can use MCP servers that {{productName}} signs in to. Kiro CLI chats sign in on their own. Connect or disconnect servers in Settings → Connections.",
         "explore": "Explore",
