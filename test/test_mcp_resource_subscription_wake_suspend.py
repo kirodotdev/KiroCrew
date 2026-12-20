@@ -58,9 +58,9 @@ WHOLE_STRETCHES = 239
 
 
 @pytest.fixture(autouse=True)
-def _posix_sleeps(monkeypatch: pytest.MonkeyPatch) -> None:
+def _posix_sleeps(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     """Every case takes the stretched path; the Windows case selects its own."""
-    monkeypatch.setattr(rw, "IS_WINDOWS", False)
+    _floor_monkeypatch.setattr(rw, "IS_WINDOWS", False)
 
 
 @pytest.fixture
