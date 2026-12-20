@@ -502,8 +502,9 @@ async def _look_again_tonight(
 
     A version installed after the night's first look (an install manager's sweep
     at 01:46, say) still comes in that night rather than the next. No update check
-    runs here, so the looks add no network call: ``run_night`` reads what is
-    installed or staged. Returns the window end while it is still open, else None.
+    runs here: ``run_night`` reads what is installed or staged, and only a headless
+    Windows desktop install that finds a version stages its installer before the
+    restart. Returns the window end while it is still open, else None.
     """
     from kiro_crew import update_overnight
 

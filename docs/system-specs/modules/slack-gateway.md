@@ -659,6 +659,12 @@ task, so the check, a staging build and the restart never overlap:
   desktop app runs from the install then (`desktop_app_running`): its next start
   hands the signed installer to the silent helper (the boot hand-off below), which
   installs it and starts the gateway again, and that start resumes the cut chats.
+  Before the arm, while the gateway still serves, that night runs
+  `desktop_installer_update.prepare` for the version (the feed read, the download
+  and the digest and signature checks the start would run), so the start reuses
+  the verified file. A refusal there arms nothing and restarts nothing: the night
+  logs the reason, keeps it as `pending_apply_error` unless an update is armed
+  (`keep_error_unless_armed`), and returns `refused`.
   `overnight_update_applies` answers true there (decision entry of 2026-12-13).
 - guards: a version other than the running one; at most one restart a night
   (`overnight_update.json` in the data home; `settle_last_night` at the
@@ -667,7 +673,8 @@ task, so the check, a staging build and the restart never overlap:
   before what waits, so a spent night returns `done_tonight`, or `restarted onto
   <version> tonight` when the record's `to` is the running version (the first run
   after the night's restart), and does not look again; a
-  `restart_refusal()` or a `_resolve_restart_target` refusal ends the night.
+  `restart_refusal()` or a `_resolve_restart_target` refusal ends the night, and so
+  does a headless desktop install's staging refusal (above).
 - settling: when `note_boot` finds the running version is the record's `to`, it
   logs `Overnight update: now on <to> (from <from>, night <date>)` at INFO; the
   record keeps `settled_at` and `result` (`installed`, or `not_installed` for a
@@ -680,7 +687,8 @@ task, so the check, a staging build and the restart never overlap:
   manager installs after the night's first look (a Builder Toolbox sweep at 01:46,
   say) still comes in that night. A look runs no update check, so it adds no
   network call: `run_night` reads what is installed (the edition's
-  `overnight_target()`) or staged. A restart, a refusal, the switch off or a
+  `overnight_target()`) or staged; only a headless desktop install's look that finds
+  a version to restart onto reads the feed and stages its installer first. A restart, a refusal, the switch off or a
   closed window ends the looks; the once-a-night guard is unchanged. A look that
   finds the same nothing logs below the default level, so a night still logs one
   line. A night whose staging build was put off keeps its short retry instead.

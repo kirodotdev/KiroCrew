@@ -256,6 +256,24 @@ def finish(*, error: str = "") -> None:
         )
 
 
+def keep_error_unless_armed(error: str) -> None:
+    """Keep *error* as the last apply's error, unless an update is armed.
+
+    For the overnight update's check that refuses an update before it arms it:
+    an arm a person made stands. The check and the write share one hold of the
+    lock, as in :func:`arm_if_unarmed`.
+    """
+    from kiro_crew import __version__
+
+    with _lock:
+        if not _read_for_update().armed:
+            _write(
+                NextStartState(
+                    pending_apply_error=error[:_ERROR_MAX_CHARS], error_version=__version__
+                )
+            )
+
+
 def clear_error() -> None:
     """Forget the last apply's error (the person has seen it)."""
     with _lock:
