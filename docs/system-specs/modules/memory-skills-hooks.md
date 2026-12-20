@@ -2210,7 +2210,7 @@ SQLite table `semantic_memory` — structured key-value store with:
 - **Allowed keys**: `_BUILTIN_PREFIXES` is `pref.*`, `project.*`, `user.*`, `lesson.*` (+ user-configurable `extra_prefixes`). The first three are the fact prefixes the consolidation prompt offers the LLM; `lesson.*` is the lessons tier writing into the same table.
 - **Key format**: `^[a-z][a-z0-9_.]*[a-z0-9]$`, max 100 chars; value JSON max 4,096 bytes. The lower bound is a decoded one: a value that is null, empty, or only whitespace is refused as `VALUE_EMPTY`, so no row can hold a value that reads as absent. An automated consolidation write is also held to 2,000 characters per value as the facts block renders it (`_MAX_CONSOLIDATION_SEMANTIC_VALUE_CHARS`; a dict or list counts as its JSON text, non-ASCII as written), refused as `consolidation_value_size` in each write path, after kind routing, only when `validate_semantic` and the writer's metadata check would accept it, so a value the checks here refuse keeps their code and the conflict resolution below is not consulted; owner edits, imports and the dashboard keep the 4,096-byte ceiling alone, and a new lesson meets its own 500-character field cap instead ("Lesson length cap"); a stored lesson keeps the ceiling alone.
 - **Confidence gating**: writes whose source is not `user_explicit` require confidence ≥ `_DEFAULT_CONFIDENCE_THRESHOLD` (0.8); `user_explicit` bypasses the threshold
-- **V1 conflict resolution**: `user_explicit` replaces an existing value; an automated source cannot replace an active user-explicit fact, unless the stored value is itself degenerate (null, empty, or only whitespace) — that row holds nothing for precedence to protect, and only an automated writer would ever repair it, so such a write is allowed and logged. Otherwise higher confidence wins, or the newer value wins when the confidence difference is less than 0.1. A tombstone (deleted row) is not recreated by an automated source: the write is routed to the review queue as a conflict proposal and the row stays hidden; only a `user_explicit` write revives it. A lesson write refused this way carries the proposal's id (`LessonWriteResult.proposal_id`, with `proposal_restores` set), and `learn add`, `POST /api/lessons` and `learn_add` name that proposal and say that only the owner can restore the lesson, instead of a bare refusal; a supersede notice from an agent session says the same of a rule it removed. Every supersede notice sends the restore through the Memory page's Delete of the superseding rule's own row (an exact, one-row delete), never a substring `learn remove` of it, which would also take a longer lesson containing it. V1 consolidation retains direct stale-key deletion and its semantic prompt, while extracted lessons keep their automatic consolidation source. An LLM confidence claim is not user evidence. Reaffirmation still refreshes confidence/source and reaches the original embedding and retirement paths. Owner edits retain shared revision checks. A rejected write logs a best-effort `conflict_skip` event; an unavailable event log does not prevent a V1 data write.
+- **V1 conflict resolution**: `user_explicit` replaces an existing value; an automated source cannot replace an active user-explicit fact, unless the stored value is itself degenerate (null, empty, or only whitespace) — that row holds nothing for precedence to protect, and only an automated writer would ever repair it, so such a write is allowed and logged. Otherwise higher confidence wins, or the newer value wins when the confidence difference is less than 0.1. A tombstone (deleted row) is not recreated by an automated source: the write is routed to the review queue as a conflict proposal and the row stays hidden; only a `user_explicit` write revives it. The Memory page lists that removed record with its proposal, for the owner to accept or close (records history, below). A lesson write refused this way carries the proposal's id (`LessonWriteResult.proposal_id`, with `proposal_restores` set), and `learn add`, `POST /api/lessons` and `learn_add` name that proposal and say that only the owner can restore the lesson, instead of a bare refusal; a supersede notice from an agent session says the same of a rule it removed. Every supersede notice sends the restore through the Memory page's Delete of the superseding rule's own row (an exact, one-row delete), never a substring `learn remove` of it, which would also take a longer lesson containing it. V1 consolidation retains direct stale-key deletion and its semantic prompt, while extracted lessons keep their automatic consolidation source. An LLM confidence claim is not user evidence. Reaffirmation still refreshes confidence/source and reaches the original embedding and retirement paths. Owner edits retain shared revision checks. A rejected write logs a best-effort `conflict_skip` event; an unavailable event log does not prevent a V1 data write.
 - **Injection detection**: the `_INJECTION_PATTERNS` regex set (`vector_memory_constants.py`) is scanned on every value write. A run of invisible characters (Unicode `Default_Ignorable_Code_Point`, such as a zero-width space or a soft hyphen; `_DEFAULT_IGNORABLE_RE`) cannot hide a directive: `_contains_injection` turns each run into one word joiner and scans `_INJECTION_PATTERNS_INVISIBLE`, the same patterns rewritten to let that mark sit inside a word or stand for whitespace. Words fused with no invisible character between them still do not match
 - **Write-time embedding**: `_write_semantic()`'s publication tail embeds `"<key> <value_json>"` after the upsert (outside `_db_lock`, at `PRIORITY_BULK` — nothing blocks on it and the tail is reached from consolidation/import loops; same space-generation contract as `write_lesson`) and persists the struct-packed, un-normalized vector into the row's `embedding` column. The upsert's conflict clause keeps the stored vector when the value is unchanged (a re-affirmation — the tail then skips the redundant embed) and clears it when the value changed, so a row never ranks by a vector for text it no longer holds. `lesson.*` keys are excluded (`write_lesson` owns their vector — raw rule text). `set_semantic_if_absent()` (bulk import) defers embedding to the backfill sweep, like `write_episodic(defer_embedding=True)`. Rows missed while the model was absent — plus rows cleared by `reconcile_embedding_space()` — are repaired by `_backfill_semantic_kv_embeddings()` inside `backfill_missing_embeddings()`. A vector with a NaN, an infinity or only zeros, one `memory_item_identity.unit_vector` reads as none, is not stored, by this write, by `write_lesson` or by the sweep's fact and lesson loops: the row keeps a NULL vector (a WARNING at write, DEBUG in the sweep), so `has_pending_embeddings()` counts it and a later sweep embeds it again.
 - **Audit trail**: `memory_events` table logs every create/update/delete with old+new values, bounded at `_MAX_EVENTS = 10_000`. The dashboard events API recursively redacts credentials and unsafe URLs on response for Global V1, named V1 and private V2. Stored events and their identities remain unchanged.
@@ -12318,6 +12318,57 @@ journals `resolve` without changing content, provenance or vectors. Single-set
 previews bind pending proposal IDs; a newly arriving proposal forces a fresh
 review instead of being silently dismissed.
 
+A forgotten fact or lesson that holds a pending proposal (an automated write to a
+tombstone) is listed too, marked `removed`, and `records/refresh` of its identity finds
+it: the owner routes read `memory_edit._rows(..., reviewable=True)`, so every owner view of
+the owner list (the Memory page, a member's memory panel and the crew editor's Memories
+tab, all of which review proposals) lists the removed record; a copy, a send, a bot's own
+`crewmate.memory` card and `memory_list` tool (`dashboard/member_memory_records.py`), the
+memory graph and an edit over a whole search still read live rows only.
+The graph's detail panel reads a record by its ref through the owner list but treats a
+removed row as gone, as the graph's own reads leave it out. A removed record's Edit and
+Forget are disabled and its history offers no earlier version to restore; a
+forget or replacement that names it leaves it unchanged. No selection picks it, and the
+owner list's `removed` counts how many of its `total` are such rows, so Select all counts
+only the rows an edit over the whole search reaches. Select this page, the selection hint
+and Select all appear only when a row they would add can be picked. On a removed fact the
+accept reads "Use proposed value" and on a removed lesson "Bring back"; the close reads
+"Keep removed". The proposal's Before and the restore preview's Now column show the removed
+value with a "Removed" badge, the restore's confirm reads the same label as the accept, and
+Keep removed shows the value once, with the badge. Both previews of a removed record say how
+many pending proposals their confirm closes. On a removed record each proposal offers only
+its accept, and one Keep removed above the history's entries closes every pending proposal,
+with their count beside it. These actions show only once the history is read at the row's
+revision and shows as many pending proposals as the row lists; until then, while the
+history is read at the row's revision and has another page, it offers "Show all proposals"
+in their place, which reads page after page until each pending proposal shows. It stops
+sooner when the history ends, a read fails or leaves the row's revision, or a page adds no
+entry, and once the history shows another record or closes. The accept is a
+`restore` of the proposal, in a preview titled "Bring back this memory": on a removed record
+`restore` reads only a proposal still pending against its revision, never an earlier
+version, and a `set` of anything but its shown value (numbers compared as the page reads
+them, so `14.0` is `14`) is refused: 409 `memory_record_removed`, or the content
+editor's 400 first when it also changes a protected field. A lesson comes back exactly
+as stored (its rule, in-band NOT clause, tier, negative, writer and every other key):
+the restore writes none of its proposal's content. A fact comes back as its
+proposal's value, held to the protected-field check a `set` meets, so a proposal that
+would change its category, scopes or provenance is refused with that 400 at preview and
+the record stays removed. An accepted restore is an owner write that brings the record
+back as a `restore` revision. Its preview binds the pending proposal IDs as a `set` does. On the
+crew lineage the row comes back without the forgotten row's surface, crew, session key
+and `derived_from`, as `_SEMANTIC_UPSERT_CREW` clears them on a revival, and with the
+`scope` axis a lesson's `repo_scope` projects (`''` for any other record), as
+`write_lesson` stamps it. A record whose scope, subject and predicate (both set) another
+active fact or lesson now holds cannot come back: the preview answers 409
+`memory_identity_taken` instead of failing on `idx_memory_fact_identity`. Keep removed,
+a `set` of its shown value, closes the proposal as above and the record stays
+removed; it previews under "Keep this memory removed" with no edit to adjust. A refresh
+of a removed record's review, or one that finds the record removed, closes the review.
+A removed record's preview reports in `before.metadata.pending_conflicts` how many
+proposals it binds, and its confirm (Keep removed, or the accept's restore) is offered
+only when that matches the count its row listed; otherwise the preview is stale, offers only
+Refresh, and Refresh closes the review and returns the owner to the list.
+
 Any earlier accepted snapshot the history still keeps can be restored. The
 `restore` operation names a `memory_revisions.id`; the server reads that
 snapshot's stored content itself, so a value the scrubbed history displays never
@@ -12338,8 +12389,11 @@ unchanged, and with 409 `memory_proposal_redacted` when a pending proposal again
 this revision does not (`memory_edit._require_editable_record`): accepting the draft
 would store the view in place of the value. Submitting the shown form unchanged is a
 no-op that keeps the stored value (`_is_shown_form`), which is how "keep the current
-value" closes a proposal. Find-and-replace stays allowed, since it rewrites the stored
-value server side and only the matched span changes.
+value" closes a proposal. On every record, live or removed, its numbers compare as the
+page reads them, so a stored `14.0` sent back as `14` is unchanged; it is asked before
+the protected-field check, so a credential redacted from a protected field such as
+`source_ref` does not refuse it. Find-and-replace stays allowed, since it rewrites the
+stored value server side and only the matched span changes.
 
 Owner-only `POST /api/memory/bulk/preview` accepts one store and either explicit
 record identities with revisions (up to 500), or an all-matching filter with
