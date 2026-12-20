@@ -3605,6 +3605,30 @@ do are still checked. The run ends with a line naming every failing row and exit
 when there is one, so a red run names every row to fix, not only the first in name
 order.
 
+### Main's tests run with the runtime fabric on in their own advisory lane
+
+Every other lane runs the suite with the runtime fabric switch off: the test floor
+clears `KIROCREW_RUNTIME_FABRIC` before every test. `runtime-fabric-on.yml` loads
+`-p scripts.ci_runtime_fabric_on`, which sets the switch on the floor's own patch stack
+after that floor, so each test reads on as under a gateway started on
+([testing-conventions](../system-specs/common/testing-conventions.md#running-mains-tests-with-the-runtime-fabric-on)).
+Like `python-next.yml` it is absent from both of `pr-readiness.yml`'s lists, so a red
+run holds no merge; `test/test_runtime_fabric_on_workflow.py` pins that absence.
+
+| Job | When | What |
+|---|---|---|
+| `scope` | every non-draft pull request whose diff passes the workflow's `paths:` filter (`src/kiro_crew/**`, `test/**`, the floor, the plugin, the lane script, the switch-guard scripts, the workflow); nightly at 04:47 UTC; `workflow_dispatch` | diffs the merge commit with its first parent and runs `scripts/ci_runtime_fabric_on_lane.py scope`: the lane runs when a changed path is a `*fabric*` source file, a module `test/runtime_fabric_guard_data.py` names, the ledger or its tables, the guard data, one of the lane's own test files, the floor (`conftest.py`, `test/conftest_limits_on.py`, `edition_locks.py`), the plugin, the lane script or the workflow. The guard data names a few hundred modules, more than a `paths:` filter should copy, so the job reads them; a test pins that the filter lets through every path the script would run for. Any event but a pull request always runs |
+| `on-lane` | when `scope` says so | the files `ci_runtime_fabric_on_lane.py files` names (every test file with `fabric` in its name, the `NEVER_LEDGER` files and every file the ledger names) with the plugin, `--no-cov`, workers sized as in Backend Tests, on `kirocrew-linux-4-core`; then `compare` |
+
+`compare` reads the plugin's report and fails the job on a red no line of
+`test/runtime_fabric_on_differs.tsv` holds, on any red in a `NEVER_LEDGER` file (those
+are fixed, never ledgered), on a ledgered test that passed (delete its line) or did not
+run (renamed, deleted or deselected on main), and on a process that read the switch off
+or a run that did not finish. The verdict is the job summary, and the report, with the
+JUnit file, is kept 14 days. A red scheduled run reaches a human through
+`scheduled-failure-watch.yml`, which lists the workflow. Advisory answers the cost: a
+contributor on main gets a signal, not a block.
+
 ### A change to a nightly-only or release-only workflow says how it was verified
 
 PR CI never runs the jobs that only the nightly schedule, a release push or a

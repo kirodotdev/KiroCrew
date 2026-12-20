@@ -3606,8 +3606,9 @@ the sandbox and app ceiling pins, `test_denied_commands_security.py`, the harnes
 pins and `test_mcp_tool_modules_stateless.py`. A red in one of them is a defect to fix,
 never a line. `test/test_runtime_fabric_on_ledger.py` checks the three files' shape and
 needs no run with the switch on; whether each ledgered test still runs, and still fails
-on, is the switch-on lane's check, so a test main renames does not turn a pull request
-red.
+on, is the check of the
+[Runtime Fabric On lane](../../ci/ci-and-reviews.md#mains-tests-run-with-the-runtime-fabric-on-in-their-own-advisory-lane),
+so a test main renames does not turn a pull request red.
 
 ### Running on a machine with little RAM
 
