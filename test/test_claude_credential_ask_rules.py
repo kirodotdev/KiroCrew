@@ -749,13 +749,19 @@ class TestResavedSeedOnABareRequest:
     @pytest.mark.parametrize(
         ("budget", "gone", "warning"),
         [
-            (10**9, _FAKE_WRITE_ASKS, _WRITE_BUDGET_WARNING),
+            (None, _FAKE_WRITE_ASKS, _WRITE_BUDGET_WARNING),
             (200, [*_FAKE_WRITE_ASKS, *_CREDENTIAL_ASKS], _CREDENTIAL_BUDGET_WARNING),
         ],
     )
     def test_crews_own_asks_go_past_the_argument_limit_in_the_flag(
         self, tmp_path, monkeypatch, caplog, budget, gone, warning
     ):
+        if budget is None:
+            # The budget the settings meet once the write-protected asks alone are gone.
+            full = _aux_settings(tmp_path, "0.115.0")
+            rest = [r for r in full["permissions"]["ask"] if r not in _FAKE_WRITE_ASKS]
+            fitted = {**full, "permissions": {**full["permissions"], "ask": rest}}
+            budget = len(json.dumps(fitted, ensure_ascii=False, separators=(",", ":")).encode())
         monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", budget)
         with caplog.at_level(logging.WARNING):
             settings = _aux_settings(tmp_path, "0.113.0")
@@ -781,6 +787,30 @@ class TestResavedSeedOnABareRequest:
         ask = _aux_settings(tmp_path, version)["permissions"]["ask"]
 
         assert {*_FAKE_WRITE_ASKS, *_CREDENTIAL_ASKS} <= set(ask)
+
+    def test_a_seed_the_hold_marks_sensitive_is_not_read_again(self, tmp_path, monkeypatch):
+        """The hold never reads a seed that links to a sensitive path, so neither does the
+        fit when another held file's rules take the settings past the limit: the seed's
+        provenance is not checked, and every rule stays."""
+        from kiro_crew.agent_sdk import claude_project_settings_gate as gate
+
+        project = {
+            "env": {"A": "1"},
+            "permissions": {"ask": [*_FAKE_WRITE_ASKS, *_CREDENTIAL_ASKS]},
+        }
+        (tmp_path / ".claude" / "settings.json").write_text(json.dumps(project), encoding="utf-8")
+        seed = _settings(tmp_path)
+        monkeypatch.setattr(gate, "links_to_sensitive", lambda path: path == seed)
+
+        def _read(path):
+            raise AssertionError(f"reopened {path}")
+
+        monkeypatch.setattr(client_claude_session, "_holds_crew_seed_claude_code_resaved", _read)
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
+
+        settings = _aux_settings(tmp_path, "0.113.0")
+
+        assert {*_FAKE_WRITE_ASKS, *_CREDENTIAL_ASKS} <= set(settings["permissions"]["ask"])
 
     def test_an_ask_another_held_file_carries_stays(self, tmp_path, monkeypatch):
         project = {"env": {"A": "1"}, "permissions": {"ask": [_CREDENTIAL_ASKS[0]]}}

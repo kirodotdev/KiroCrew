@@ -1695,8 +1695,11 @@ and the adapter reports a release below 0.114.0, which puts settings on the comm
 settings past one spawn's argument limit go without that seed's copy of Crew's
 write-protected asks, then, if still past the budget, its credential-path asks, with the
 chat session's one warning naming the last set dropped
-(`claude_aux_settings._without_resaved_seed_asks`), so Crew's own rules no longer take the
-request to `E2BIG`. An ask another held file carries stays; on 0.114.0 and newer, or from
+(`claude_aux_settings._without_resaved_seed_asks`, through the chat path's own
+`client_claude_file_asks._fit_inline_own_file_asks`), so Crew's own rules no longer take the
+request to `E2BIG`. A seed the hold could not read safely (`restrictions_unread`, or one
+that links to a sensitive path) is not read again for that check, so nothing is dropped.
+An ask another held file carries stays; on 0.114.0 and newer, or from
 a caller with no handshake version, every rule rides as before.
 Only a session that holds a file needs the session options for it, so an adapter below
 `CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION` refuses only that session

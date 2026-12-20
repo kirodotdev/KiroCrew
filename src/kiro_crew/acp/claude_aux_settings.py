@@ -74,48 +74,48 @@ def _without_resaved_seed_asks(
     when they take the settings past one spawn's argument limit.
 
     For an adapter below 0.114.0, which puts them on the command line, where a start
-    fails with ``E2BIG``. As a chat session in that folder does, the write-protected
-    asks go first, the credential-path asks only if the rest is still past the budget,
-    with one warning naming the last set dropped. An ask another held file carries stays.
+    fails with ``E2BIG``. The asks are dropped as a chat session in that folder drops
+    them (``client_claude_file_asks._fit_inline_own_file_asks``); an ask another held
+    file carries stays. A seed the hold could not read safely (one that links to a
+    sensitive path, say) is not read here either, so nothing is dropped.
     """
-    import json
+    import copy
     from pathlib import Path
 
-    from kiro_crew import platform_compat
     from kiro_crew.acp import client_claude_file_asks as file_asks
     from kiro_crew.acp import client_claude_session as session
-    from kiro_crew.agent_sdk.claude_project_settings_gate import project_settings_hold
+    from kiro_crew.agent_sdk.claude_project_settings_gate import (
+        links_to_sensitive,
+        project_settings_hold,
+    )
 
-    text = json.dumps(settings, ensure_ascii=False, separators=(",", ":"))
-    if platform_compat.IS_WINDOWS:
-        size = len(text.encode("utf-16-le", "surrogatepass")) // 2
-    else:
-        size = len(text.encode("utf-8", "surrogatepass"))
     path = Path(work_dir) / ".claude" / "settings.local.json"
-    if size <= session._CLAUDE_SETTINGS_ARG_LIMIT or not (
-        session._holds_crew_seed_claude_code_resaved(path)
+    if (
+        session._within_settings_arg_limit(settings)
+        or path in hold.restrictions_unread
+        or links_to_sensitive(path)
+        or not session._holds_crew_seed_claude_code_resaved(path)
     ):
         return settings
     others = project_settings_hold(work_dir, local_is_crews=True, tiers_out=hold.tiers)
     kept = {rule for kind, rule in others.restrictions if kind == "ask"}
     try:
-        write = set(file_asks._claude_write_ask_rules()) - kept
-        credential = set(session._claude_credential_ask_rules()) - kept
+        own = (
+            set(session._claude_credential_ask_rules()),
+            set(file_asks._claude_write_ask_rules()),
+        )
     except (OSError, RuntimeError, ValueError):
         return settings
-
-    def without(carried: dict[str, Any], rules: set[str]) -> dict[str, Any]:
-        permissions = dict(carried.get("permissions") or {})
-        permissions["ask"] = [rule for rule in permissions.get("ask", ()) if rule not in rules]
-        return {**carried, "permissions": permissions}
-
-    settings = without(settings, write)
-    if session._fits_credential_ask_argv_budget(settings) or not credential:
-        if write:
-            file_asks._log_write_asks_over_argv_budget()
-        return settings
-    session._log_credential_asks_over_argv_budget()
-    return without(settings, credential)
+    fitted = copy.deepcopy(settings)
+    file_asks._fit_inline_own_file_asks(
+        own,
+        fitted,
+        kept,
+        side=False,
+        fits=session._fits_credential_ask_argv_budget,
+        log_credential_over=session._log_credential_asks_over_argv_budget,
+    )
+    return fitted
 
 
 def _apply(params: dict[str, Any], agent_version: str | None) -> dict[str, Any]:
