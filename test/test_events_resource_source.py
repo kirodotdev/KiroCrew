@@ -11,9 +11,14 @@ import pytest
 
 from kiro_crew.events.api import HEALTH_RETRYING
 from kiro_crew.events.local import LocalEvents
-from kiro_crew.events.resource_source import ResourceSource, default_wake_text, utc_day
+from kiro_crew.events.resource_source import (
+    ResourceSource,
+    _next_day_starts,
+    default_wake_text,
+    utc_day,
+)
 from kiro_crew.portable_events.store import SqliteStore
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 #: Ten minutes before a UTC day ends.
 T0 = 1_800_143_400.0
@@ -181,6 +186,48 @@ async def test_the_daily_cap_pauses_the_row_and_the_next_day_says_it_may_have_ch
     assert [e["data"]["text"] for e in got] == ["rs1 file:///a may "]
     assert utc_day(got[0]["data"]["due"]) != utc_day(T0)
     await rig.source.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("new_limit", [0, 2])
+async def test_a_paused_row_is_charged_again_after_a_restart_under_the_new_limit(
+    tmp_path: Path, new_limit: int
+) -> None:
+    rig = Rig(tmp_path, limit=2)
+    rig.holders.hold("chat-1", "files", "file:///a", "rs1")
+    for _ in range(2):
+        rig.source.handle(update())
+        await rig.settle()
+        rig.clock.now += 61
+    rig.drain()
+    stuck = asyncio.Event()
+
+    async def stops_once_paused(secs: float) -> None:
+        if rig.paused:
+            await stuck.wait()
+        await rig.clock.sleep(secs)
+
+    # The cap pauses the row until the next UTC day; the gateway stops before it ends.
+    before = rig.new_source(sleep=stops_once_paused)
+    before.handle(update(text="late"))
+    await async_wait_until(lambda: rig.paused, describe=lambda: "the cap never paused the row")
+    await before.close()
+    assert rig.paused and rig.drain() == []
+    # The owner restarts on the same UTC day, with the limit lifted (0) or unchanged (2).
+    rig.limit = new_limit
+    after = rig.new_source()
+    await after.start()
+    await rig.settle(after)
+    got = rig.drain()
+    if new_limit:
+        # Still reached: the charge pauses the row again and the wake comes the next day.
+        assert len(rig.paused) == 2
+        assert [e["data"]["due"] for e in got] == [_next_day_starts(utc_day(T0))]
+    else:
+        assert len(got) == 1
+        # Not held to the stored next-day deadline, which is 600 s after T0.
+        assert got[0]["data"]["due"] < T0 + 600
+    await after.close()
 
 
 @pytest.mark.asyncio
