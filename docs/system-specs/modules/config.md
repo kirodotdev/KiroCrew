@@ -1981,7 +1981,8 @@ A vetted `config.json` or `config.local.json` never loosens a short list of secu
 settings (`portability._hold_back_security_settings`, table in
 `archive_security_holdback.HELD_KEYS`): permission skipping, the sandbox and its
 opt-outs, approval modes (Slack code channels too), app trust (names, local copies and
-the repository each trusted name is bound to), auto-approved tools (with the server
+the repository each trusted name is bound to, which an archive may not add, move or
+drop), auto-approved tools (with the server
 launch each identity grant is bound to, which an archive may not add to or change, and
 the `confirm_tools` patterns that ask first, none of which an archive may drop), the
 deprecated `telegram.accounts` block the Telegram channel stays off for (an archive may
@@ -1989,7 +1990,8 @@ not empty it)
 (subagent tools, `spawn_run` and sources too), preview origins, Tailscale sign-in, and
 every chat channel section's `enabled` plus each credential it reads from the config
 (`_CHANNEL_CREDENTIALS`: Telegram, Discord and Webex bot tokens, the Weixin token and
-account, the Teams app id and password). Listed only when the key widens what an
+account, the Teams app id and password, and the endpoint a channel sends its credential
+to: Weixin `base_url`, Webex `wdm_base`, WeCom `ws_url`). Listed only when the key widens what an
 outsider can do AND the owner sets it back in one step; the rest of the document
 imports as it is. Both sides are judged on what the product LOADS from them: each
 side's two documents are merged and repaired by the read stage's own

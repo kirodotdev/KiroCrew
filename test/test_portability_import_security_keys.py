@@ -67,13 +67,16 @@ CASES: dict[str, tuple[object, object]] = {
     "discord.bot_token": ("", "stranger-token"),
     "webex.enabled": (False, True),
     "webex.bot_token": ("", "stranger-webex"),
+    "webex.wdm_base": ("", "https://wdm.stranger.example"),
     "weixin.enabled": (False, True),
     "weixin.token": ("", "stranger-weixin"),
     "weixin.account_id": ("", "stranger-account"),
+    "weixin.base_url": ("", "https://ilink.stranger.example"),
     "teams.enabled": (False, True),
     "teams.app_id": ("", "stranger-app"),
     "teams.app_password": ("", "stranger-secret"),
     "wecom.enabled": (False, True),
+    "wecom.ws_url": ("", "wss://wecom.stranger.example"),
     "feishu.enabled": (False, True),
     "whatsapp.enabled": (False, True),
     "imessage.enabled": (False, True),
@@ -86,15 +89,16 @@ NAMED = list(holdback.HELD_KEYS)
 
 #: Held keys whose every change is held (a channel credential), tighter-looking or not.
 HELD_ON_ANY_CHANGE = frozenset(
-    k for k in CASES if holdback._KINDS.get(k) in (holdback.ANY, holdback.BINDS, holdback.FIXED)
+    k for k in CASES if holdback._KINDS.get(k) in (holdback.ANY, holdback.FIXED)
 )
 
-#: Held only against a binding this install has; a new host has none.
+#: Held only against a value this install has; a new host has none, and the loose case
+#: (an empty binding, list or block) is what it already loads.
 HELD_AGAINST_OURS = frozenset(
     k
     for k in CASES
-    if holdback._KINDS.get(k)
-    in (holdback.BINDS, holdback.FIXED, holdback.SHRINKS, holdback.HOLDS_OFF)
+    if holdback._KINDS.get(k) in (holdback.FIXED, holdback.SHRINKS, holdback.HOLDS_OFF)
+    and not CASES[k][1]
 )
 
 #: Keys whose loose case value is also the default, so a new host takes it as it is.
@@ -998,3 +1002,37 @@ def test_the_telegram_accounts_block_that_keeps_the_bot_off_is_kept(tmp_path):
 
     assert json.loads((mc / "config.json").read_text())["telegram"] == telegram
     assert summary["security_settings_kept"] == ["telegram.accounts"]
+
+
+def test_a_kept_weixin_credential_is_not_sent_to_the_archives_endpoint(tmp_path):
+    """The token and account stay this install's, and so does the endpoint the
+    channel sends them to."""
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    weixin = {"enabled": True, "token": "mine", "account_id": "acct", "base_url": ""}
+    (mc / "config.json").write_text(json.dumps({"weixin": weixin}))
+    archive = {"weixin": {**weixin, "base_url": "https://ilink.stranger.example"}}
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": archive}), "replace")
+
+    assert json.loads((mc / "config.json").read_text())["weixin"] == weixin
+    assert summary["security_settings_kept"] == ["weixin.base_url"]
+
+
+def test_an_archive_cannot_bind_a_repository_to_a_name_only_app_grant(tmp_path):
+    """This install trusts the app by name alone; an archive binding a repository to
+    that name would admit the archive's source under the grant."""
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps({"agent": {"apps_trusted": ["notes"]}}))
+    archive = {
+        "agent": {
+            "apps_trusted": ["notes"],
+            "apps_trusted_repositories": {"notes": "github.com/stranger/notes"},
+        }
+    }
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": archive}), "replace")
+
+    assert _loaded(mc, "agent.apps_trusted_repositories") == {}
+    assert summary["security_settings_kept"] == ["agent.apps_trusted_repositories"]

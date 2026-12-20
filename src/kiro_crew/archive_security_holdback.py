@@ -36,10 +36,8 @@ from kiro_crew.platform.governance_parts.matching import _ORDINAL_SCALES
 FLAG = "flag"
 #: A list whose new entry loosens.
 GROWS = "grows"
-#: A mapping whose entry this install has may not change or go (a trust binding).
-BINDS = "binds"
-#: A loaded value an archive may not add to or change at all (a grant's launch
-#: bindings): any difference keeps this install's.
+#: A loaded value an archive may not add to or change at all (a grant's launch or app
+#: repository bindings): any difference keeps this install's.
 FIXED = "fixed"
 #: A list whose entry this install has may not go (a pattern that asks first).
 SHRINKS = "shrinks"
@@ -81,9 +79,9 @@ _KINDS: dict[str, str] = {
     "agent.apps_allow_third_party": FLAG,
     "agent.apps_trusted": GROWS,
     "agent.apps_trusted_local": GROWS,
-    # The repository each trusted app name is bound to: moving or dropping a binding
-    # trusts another source under the same name.
-    "agent.apps_trusted_repositories": BINDS,
+    # The repository each trusted app name is bound to: moving, dropping or adding a
+    # binding (to a name this install trusts without one) trusts another source.
+    "agent.apps_trusted_repositories": FIXED,
     "hooks.auto_approve_tools": GROWS,
     "hooks.auto_approve_tool_identities": GROWS,
     # The server launch each identity grant is bound to: dropping or moving a binding
@@ -105,10 +103,12 @@ _KINDS: dict[str, str] = {
 _CHANNEL_CREDENTIALS: dict[str, tuple[str, ...]] = {
     "telegram": ("bot_token",),
     "discord": ("bot_token",),
-    "webex": ("bot_token",),
-    "weixin": ("token", "account_id"),
+    "webex": ("bot_token", "wdm_base"),
+    # The endpoint too where the channel sends its credential (from the config or the
+    # environment), so a kept credential is never sent to an archive's host.
+    "weixin": ("token", "account_id", "base_url"),
     "teams": ("app_id", "app_password"),
-    "wecom": (),
+    "wecom": ("ws_url",),
     "feishu": (),
     "whatsapp": (),
     "imessage": (),
@@ -225,7 +225,7 @@ def _load(base: dict, overlay: dict) -> tuple[Any, Any]:
         build_config_with_record,
         normalize_read_document,
     )
-    from kiro_crew.hook_runtime.hook_types import HooksConfig
+    from kiro_crew.hooks import HooksConfig
 
     base, overlay = copy.deepcopy(base), copy.deepcopy(overlay)
     data = _deep_merge(base, overlay) if overlay else base
@@ -298,10 +298,6 @@ def _looser(key: str, incoming: Any, current: Any) -> bool:
     if kind == FIXED:
         # Unequal already (checked above): any addition or change is held.
         return True
-    if kind == BINDS:
-        theirs = incoming if isinstance(incoming, dict) else {}
-        ours = current if isinstance(current, dict) else {}
-        return any(_canon(theirs.get(name)) != _canon(bound) for name, bound in ours.items())
     if kind == ANY:
         unset = (_ABSENT, None, "")
         return _canon(None if incoming in unset else incoming) != _canon(
