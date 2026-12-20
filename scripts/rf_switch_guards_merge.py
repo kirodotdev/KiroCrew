@@ -65,8 +65,8 @@ MAIN_REFS = ("refs/remotes/origin/main", "refs/heads/main")
 def _holds_rows(repo: Path, rev: str) -> bool:
     """Whether *rev*'s tree names the rows file (read from trees, so a blobless clone
     that lacks the blob answers too)."""
-    listed = _git(repo, "ls-tree", "--name-only", rev, "--", ROWS_FILE)
-    return listed.returncode == 0 and listed.stdout.strip() == ROWS_FILE
+    listed = _git(repo, "ls-tree", "-z", "--name-only", rev, "--", ROWS_FILE)
+    return listed.returncode == 0 and ROWS_FILE in listed.stdout.split("\0")
 
 
 def _commit(repo: Path, rev: str) -> str | None:
