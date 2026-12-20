@@ -7893,7 +7893,7 @@
       "install_title": "Bunu telefonunuzda kullanmak için Tailscale yükleyin",
       "keep_awake_note": "Telefon erişimi açıkken bu bilgisayar uyku moduna geçmez. Ekranı yine de kapanabilir.",
       "no_peers": "Bu Tailscale ağına henüz başka bir cihaz katılmadı. Telefonunuza Tailscale yükleyin ve aynı hesapla oturum açın.",
-      "occupied_body": "Tailscale bu adreste zaten başka bir şey sunuyor. Burada yayımlamak onun yerini alır.",
+      "occupied_body": "Burada yayımlamak onun yerini alır.",
       "occupied_keep_both": "İkisini de korumak için önce diğer hizmeti <cmd/> ile kendi yoluna taşıyın.",
       "occupied_replace": "Değiştirmek güvenliyse <cmd/> komutunu çalıştırın",
       "occupied_title": "Burada zaten başka bir şey sunuluyor",
@@ -10458,7 +10458,7 @@
       "versions_failed_to_load": "Sürümler yüklenemedi",
       "via_dashboard": "pano üzerinden",
       "view_remote": "Uzaktakini görüntüle",
-      "your_current_edits_are_saved_as_a_version_first": "Mevcut düzenlemeleriniz önce bir sürüm olarak kaydedilir. Hiçbir şey kaybolmaz."
+      "your_current_edits_are_saved_as_a_version_first": "Mevcut düzenlemeleriniz önce bir sürüm olarak kaydedilir."
     },
     "artifactPopoutFrame": {
       "artifact": "Yapıt",
