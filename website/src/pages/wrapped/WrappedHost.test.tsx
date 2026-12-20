@@ -111,7 +111,9 @@ describe('Wrapped', () => {
 
     expect(screen.queryByTestId('wrapped-open')).toBeNull()
     expect(await screen.findByRole('dialog')).toHaveTextContent('2026')
-    expect(localStorage.getItem('kirocrew.wrapped.seen')).toBe('2026')
+    // The host marks the banner seen in its mount effect, which can run after the
+    // dialog is drawn: wait for the write, not for the next tick.
+    await waitFor(() => expect(localStorage.getItem('kirocrew.wrapped.seen')).toBe('2026'))
   })
 
   it('does not show the banner again once it was seen', async () => {
