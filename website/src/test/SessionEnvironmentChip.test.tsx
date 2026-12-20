@@ -453,7 +453,7 @@ describe('SessionEnvironmentChip', () => {
     const alert = await screen.findByRole('alert')
     expect(alert).toBeInTheDocument()
     // It names where the switch was going and where the chat still runs.
-    expect(alert).toHaveTextContent(/Couldn't switch to Coder MicroVM, so this chat still runs on This machine\./)
+    expect(alert).toHaveTextContent(/Couldn't switch to Coder MicroVM\. This chat still runs on This machine\./)
     // A known refusal says what it means, not the gateway's code.
     expect(alert).toHaveTextContent('That profile is no longer set up in Settings.')
     expect(alert).not.toHaveTextContent('unknown_profile')
@@ -488,7 +488,7 @@ describe('SessionEnvironmentChip', () => {
     await waitFor(() => expect(chipEl().tagName).toBe('SPAN'))
     await act(async () => { refuse(new ApiError(409, 'environment_locked', '{"code":"environment_locked"}')) })
     const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent(/Couldn't switch to Coder MicroVM, so this chat still runs on This machine\./)
+    expect(alert).toHaveTextContent(/Couldn't switch to Coder MicroVM\. This chat still runs on This machine\./)
     expect(alert).toHaveTextContent("A chat's environment is fixed once its first message is sent.")
   })
 
@@ -512,7 +512,7 @@ describe('SessionEnvironmentChip', () => {
     expect(within(chipEl()).getByTestId('provider-mark-coder')).toBeInTheDocument()
     await act(async () => { refuse(new ApiError(409, 'environment_locked', '{"code":"environment_locked"}')) })
     const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent(/Couldn't switch to This machine, so this chat still runs on Coder MicroVM\./)
+    expect(alert).toHaveTextContent(/Couldn't switch to This machine\. This chat still runs on Coder MicroVM\./)
     await u.hover(chipEl())
     await screen.findByTestId('environment-health-card')
     await waitFor(() => expect(health).toHaveBeenCalledWith('chat-1'))
