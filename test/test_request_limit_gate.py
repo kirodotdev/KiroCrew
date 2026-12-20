@@ -291,21 +291,28 @@ async def test_the_hold_listener_is_told_once():
     gate = _gate(clock)
     gate.note_throttle()
     told: list[float] = []
-    with rlg.hold_listener(told.append):
-        task = asyncio.create_task(gate.admit(object(), KAS))
-        await _settle()
-        assert told == []
-        clock.t += rlg.NOTICE_AFTER_SECS + 0.5
-        gate.poke()
-        await _settle()
-        assert len(told) == 1 and told[0] > 0
-        clock.t += 1
-        gate.poke()
-        await _settle()
-        assert len(told) == 1
-        clock.t = gate.cool_until + 0.1
-        gate.poke()
-        await _admitted(task)
+
+    async def bound_admit():
+        token = rlg.bind(rlg.PRIORITY_NORMAL, listener=told.append)
+        try:
+            return await gate.admit(object(), KAS)
+        finally:
+            rlg.unbind(token)
+
+    task = asyncio.create_task(bound_admit())
+    await _settle()
+    assert told == []
+    clock.t += rlg.NOTICE_AFTER_SECS + 0.5
+    gate.poke()
+    await _settle()
+    assert len(told) == 1 and told[0] > 0
+    clock.t += 1
+    gate.poke()
+    await _settle()
+    assert len(told) == 1
+    clock.t = gate.cool_until + 0.1
+    gate.poke()
+    await _admitted(task)
 
 
 @pytest.mark.asyncio
@@ -365,10 +372,12 @@ async def test_priority_comes_from_the_context():
     held = await _hold(gate, 4)
     gate.note_throttle()
     clock.t = gate.cool_until + 0.1
-    with rlg.request_priority(rlg.PRIORITY_INTERACTIVE):
-        ticket = await await_until(
-            asyncio.ensure_future(gate.admit(object(), KAS)), what="the gate admits"
-        )
+
+    async def typed_admit():
+        rlg.set_task_priority(rlg.PRIORITY_INTERACTIVE)
+        return await gate.admit(object(), KAS)
+
+    ticket = await await_until(asyncio.ensure_future(typed_admit()), what="the gate admits")
     assert ticket.counted and gate.in_flight == 5
     for t in held:
         t.release()
@@ -379,7 +388,7 @@ async def test_without_an_installed_gate_nothing_is_held_or_recorded():
     rlg.uninstall()
     rlg.note_throttle()
     ticket = await rlg.admit(object(), KAS)
-    assert not ticket.counted and rlg.gate() is None
+    assert not ticket.counted and rlg.snapshot() is None
     assert rlg.cool_until_wall() is None and not rlg.active()
 
 

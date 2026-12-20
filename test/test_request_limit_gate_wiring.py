@@ -88,7 +88,7 @@ def test_a_model_throttle_is_not_reported(gate):
 def test_with_no_gate_the_frame_reads_as_before():
     rlg.uninstall()
     err = _raised(_LIVE_FRAME)
-    assert err.user_rate_limit is True and rlg.gate() is None
+    assert err.user_rate_limit is True and rlg.snapshot() is None
 
 
 def test_a_per_user_throttle_parks_on_one_scope_until_the_gate_opens(gate, monkeypatch):
@@ -177,8 +177,8 @@ class _Handle:
 
         async def turn():
             handle.turns += 1
-            current = rlg.gate()
-            handle.in_flight_seen.append(current.in_flight if current else -1)
+            current = rlg.snapshot()
+            handle.in_flight_seen.append(current["in_flight"] if current else -1)
             for event in handle._events:
                 yield event
 

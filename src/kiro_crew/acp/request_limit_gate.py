@@ -51,8 +51,7 @@ import logging
 import random
 import threading
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -114,9 +113,6 @@ GATED_BACKENDS = frozenset({ACP_BACKEND_KAS, ACP_BACKEND_KIRO})
 _priority: contextvars.ContextVar[int] = contextvars.ContextVar(
     "kirocrew_request_priority", default=PRIORITY_NORMAL
 )
-_hold_listener: contextvars.ContextVar[Callable[[float], None] | None] = contextvars.ContextVar(
-    "kirocrew_request_hold_listener", default=None
-)
 #: ``(queued, done)``: ``queued()`` when a prompt starts to wait, ``done(waited_ms)``
 #: when it stops, however it stops. A sub-agent pauses its start clock with them.
 _wait_watch: contextvars.ContextVar[tuple[Callable[[], None], Callable[[float], None]] | None] = (
@@ -136,7 +132,8 @@ class _TaskBinding:
 
 #: A task copies its parent's context when it starts, so a task that a bound chat
 #: turn starts, such as a tool-risk check, carries this value too. Only the task
-#: that called :func:`bind` reads it. Every other task reads the three values above.
+#: that called :func:`bind` reads it. Every other task reads the two values above and
+#: has no hold listener.
 _task_binding: contextvars.ContextVar[_TaskBinding | None] = contextvars.ContextVar(
     "kirocrew_request_task_binding", default=None
 )
@@ -159,32 +156,12 @@ def _bound_here() -> _TaskBinding | None:
 
 def _current_listener() -> Callable[[float], None] | None:
     bound = _bound_here()
-    return bound.listener if bound is not None else _hold_listener.get()
+    return bound.listener if bound is not None else None
 
 
 def _current_watch() -> tuple[Callable[[], None], Callable[[float], None]] | None:
     bound = _bound_here()
     return bound.watch if bound is not None else _wait_watch.get()
-
-
-@contextmanager
-def request_priority(level: int) -> Iterator[None]:
-    """Run the block's Kiro prompts at *level* (a ``PRIORITY_*`` value)."""
-    token = _priority.set(int(level))
-    try:
-        yield
-    finally:
-        _priority.reset(token)
-
-
-@contextmanager
-def hold_listener(listener: Callable[[float], None] | None) -> Iterator[None]:
-    """Call *listener* with the expected wait once when the block's prompt is held."""
-    token = _hold_listener.set(listener)
-    try:
-        yield
-    finally:
-        _hold_listener.reset(token)
 
 
 def current_priority() -> int:
@@ -485,7 +462,7 @@ class RequestLimitGate:
             return any(w.owner is owner and not w.aborted for w in self._waiters)
 
     def poke(self) -> None:
-        """Make every waiter read the state again (a config flip, a test's clock step)."""
+        """Make every waiter read the state again now, as after a test's clock step."""
         with self._lock:
             self._wake_all()
 
@@ -645,11 +622,6 @@ def uninstall() -> None:
     _config_cache.clear()
 
 
-def gate() -> RequestLimitGate | None:
-    """The installed gate, or None."""
-    return _gate
-
-
 async def admit(owner: object, backend: str) -> Ticket:
     """:meth:`RequestLimitGate.admit` on the installed gate; admits at once with none."""
     current = _gate
@@ -764,15 +736,12 @@ __all__ = [
     "cool_remaining",
     "cool_until_wall",
     "current_priority",
-    "gate",
     "gate_enabled",
-    "hold_listener",
     "install",
     "note_throttle",
     "paces",
     "recovery_left",
     "recovery_open",
-    "request_priority",
     "retry_delay",
     "set_task_priority",
     "set_task_wait_watch",
