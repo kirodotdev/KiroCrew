@@ -67,7 +67,6 @@ import dataclasses
 import functools
 import logging
 import os
-import signal
 import subprocess
 import threading
 import time
@@ -77,7 +76,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from kiro_crew import recall_pool
+from kiro_crew import platform_compat, recall_pool
 from kiro_crew.consolidation_write_child import ChildUnavailable, _Conn
 from kiro_crew.embeddings_child import _CHILD_STOP_WAIT_SECS
 from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
@@ -122,9 +121,9 @@ CHILD_MAX_RSS_MB = 2048
 _REAP_EVERY_SECS = 5.0
 #: How often an idle child catches its index up with the change log.
 _FOLLOW_EVERY_SECS = 5.0
-#: The terminal status checked after a marked child ends (``-SIGKILL``, or 1 where there
-#: is no SIGKILL).
-_KILLED = -signal.SIGKILL if hasattr(signal, "SIGKILL") else 1
+#: The terminal status checked after a marked child ends: ``-SIGKILL``, or 1 on Windows,
+#: where ``Popen.kill()`` ends the process with exit code 1.
+_KILLED = 1 if platform_compat.IS_WINDOWS else -platform_compat.SIGKILL
 
 #: Off in the test suite (``test/conftest_resets_recall_pool.py``), where a recall
 #: must not start real children; tests of this module turn it back on.
