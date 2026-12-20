@@ -44,7 +44,7 @@ _dead: dict[str, str] = {}
 _raise_locks: dict[tuple[str, str], asyncio.Lock] = {}
 
 
-def _revision(slug: str) -> str | None:
+def grant_revision(slug: str) -> str | None:
     """The vault revision of the grant stored for *slug*, or ``None``. Blocking."""
     from kiro_crew.connections.crew_oauth import TokenStore
 
@@ -56,7 +56,7 @@ def _revision(slug: str) -> str | None:
 
 def note_dead_grant(slug: str) -> bool:
     """Remember that the grant stored for *slug* now was refused; whether one is stored. Blocking."""
-    revision = _revision(slug)
+    revision = grant_revision(slug)
     if revision is None:
         return False
     with _dead_lock:
@@ -71,7 +71,7 @@ def grant_needs_auth(slug: str) -> bool:
     """
     with _dead_lock:
         dead = _dead.get(slug)
-    return dead is not None and _revision(slug) == dead
+    return dead is not None and grant_revision(slug) == dead
 
 
 def _connectable(slug: str) -> bool:

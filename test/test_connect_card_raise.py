@@ -366,6 +366,12 @@ async def test_the_card_reads_a_refused_grant_as_needing_a_sign_in(monkeypatch, 
     assert cards.canonical(
         cards.comparable_state(catalog.KIND_CONNECTION_CONNECT, await read())
     ) == cards.canonical(cards.comparable_state(catalog.KIND_CONNECTION_CONNECT, dead))
+    # A sign-in made in Settings while the card waits is a conflict at Apply, even
+    # though the card's other fields (granted, the native fingerprint) read the same.
+    store.replace("slack", Tokens("b", "r2", 2.0, "chat:read"))
+    assert cards.canonical(
+        cards.comparable_state(catalog.KIND_CONNECTION_CONNECT, await read())
+    ) != cards.canonical(cards.comparable_state(catalog.KIND_CONNECTION_CONNECT, dead))
 
 
 def test_a_dead_grant_reads_as_a_reconnect_and_a_live_one_as_no_change():
