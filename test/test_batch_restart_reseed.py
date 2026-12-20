@@ -10,7 +10,9 @@ sends its stored seed again (or resumes it, when its seed row did land), counted
 
 The kill is a ``BaseException`` raised from the seed's send while the batch's starts
 run; the next boot is a fresh start queue, the worker's rows emptied or its slot gone,
-and a zero orphan grace. No clock, no sleep.
+and a zero orphan grace. No clock, no sleep. The create, the restore and the send are
+doubles here; ``test_batch_restart_birth_record`` runs the same kill through the real
+three, from the worker's birth record on disk.
 """
 
 from __future__ import annotations
