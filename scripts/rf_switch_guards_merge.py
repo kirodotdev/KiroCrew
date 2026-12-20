@@ -6,8 +6,7 @@ row's ``delta``, Guard 3's main copies) reads :func:`main_in_tree`, never the pi
 the branch merges main past ``MAIN_BASE``, or CI tests the merge of the PR head into
 main's tip, main's own edits since the pin are main's, not the branch's. Where that
 commit cannot be named (a depth-1 merge, no main ref and no merge of main) the check
-skips with the reason. A pin of the PR's own side reads :func:`pr_head` (the PR head
-in CI's merge, else the tree).
+skips with the reason.
 A check of the PIN itself (a row's ``main_digest``, a ``main`` row is main's function)
 reads ``MAIN_BASE``.
 
@@ -134,21 +133,6 @@ def _github_merge(repo: Path) -> str | None:
     if found is None or parents != [found.group(2), found.group(1)]:
         return None
     return parents[0]
-
-
-def pr_head(repo: Path) -> str | None:
-    """The PR head when HEAD is CI's merge of this PR into main: HEAD's second parent,
-    holding the rows file, where the first parent is main without it. None for every
-    other shape, where HEAD's own tree is the branch's: a branch's merge of main (its
-    second parent is main), a merge-queue squash, a plain commit, or a merge whose
-    parents this clone does not hold."""
-    first, _ = _merge_parent(repo)
-    if first is None:
-        return None
-    raw = _git(repo, "cat-file", "-p", "HEAD")
-    parents = [line.split()[1] for line in raw.stdout.splitlines() if line.startswith("parent ")]
-    second = _commit(repo, parents[1]) if len(parents) == 2 else None
-    return second if second is not None and _holds_rows(repo, second) else None
 
 
 def _merged_main(repo: Path, since: str | None) -> tuple[str, str] | None:

@@ -69,12 +69,6 @@ def main_parent() -> str | None:
     return _merge_module().main_past_pin(REPO, _pinned_main())
 
 
-def pr_head() -> str | None:
-    """The PR head's sha when HEAD is CI's merge of this PR into main (its second
-    parent), else None: a pin of the PR's own side then reads the tree."""
-    return _merge_module().pr_head(REPO)
-
-
 def _shown(ours, pin) -> str:
     if isinstance(ours, dict) and isinstance(pin, dict):
         keys = sorted(k for k in ours.keys() | pin.keys() if ours.get(k) != pin.get(k))

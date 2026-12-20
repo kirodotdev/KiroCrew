@@ -207,20 +207,6 @@ def test_pin_refuses_a_main_base_the_tree_has_moved_past(seed) -> None:
     assert g.stale_pin(seed.clone("ci", 1), seed.c0) is None  # not named: pin reads the pin
 
 
-def test_pr_head_is_the_second_parent_of_cis_merge_and_nothing_else(seed) -> None:
-    """The commit a twin-source pin judges when it does not judge the tree: the PR head,
-    which only CI's merge (first parent main) holds as a parent. A branch-shape merge's
-    second parent is main, so there, as on every other shape, the tree is judged."""
-    assert gm.pr_head(seed.clone("ci")) == seed.p2
-    assert gm.pr_head(seed.clone("ci", 2)) == seed.p2
-    assert gm.pr_head(seed.clone("ci", 1)) is None  # the parents are not in the clone
-    for branch in ("merged", "squash", "replayed", "pr"):
-        assert gm.pr_head(seed.clone(branch)) is None, branch
-    repo = seed.clone("merged", None, "--no-tags")  # a clone of its own to commit on
-    _commit(repo, "src/kiro_crew/n.py", "n = 1\n", "a commit after the merge")
-    assert gm.pr_head(repo) is None
-
-
 # ── M1: the guards across the landing of this PR ────────────────────────────────
 #
 # A second synthetic repo. Main ``m0`` holds ``f``, ``u`` and ``t``; the PR (``pr``, from
