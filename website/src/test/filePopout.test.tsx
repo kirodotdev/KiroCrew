@@ -5,7 +5,7 @@
  * that chat.
  */
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
-import { render, screen, fireEvent, act } from '@testing-library/react'
+import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
@@ -141,11 +141,13 @@ describe('popping a side-panel file out to its own window', () => {
     expect(fetchMock).toHaveBeenCalledWith('/api/file-write?slot=chat-1', expect.objectContaining({
       method: 'POST', body: JSON.stringify({ path: '/w/main.py', content: 'print(2)\n' }),
     }))
-    await vi.waitFor(() => expect(closeAsks()).toBe(false))
+    await waitFor(() => expect(closeAsks()).toBe(false))
   })
 
-  it('titles the window with the file name, so pop-outs can be told apart', () => {
+  it('titles the window with the file name, so pop-outs can be told apart', async () => {
     renderIn(<FilePopoutFrame />, '/popout/file?path=%2Fw%2Fsrc%2Fmain.py&sid=chat-1')
+    expect(document.title).toBe('main.py — Kiro Crew')
+    await screen.findByTestId('code-editor') // the file it is reading arrives
     expect(document.title).toBe('main.py — Kiro Crew')
   })
 
@@ -169,7 +171,7 @@ describe('popping a side-panel file out to its own window', () => {
     renderIn(<FilePopoutFrame />, '/popout/file?path=%2Fw%2Fmain.py&sid=chat-1')
     const add = await screen.findAllByRole('button', { name: i18nT('components.markdownPanel.add_to_artifact_library') })
     await act(async () => { fireEvent.click(add[0]) })
-    await vi.waitFor(() => expect(api.createArtifact).toHaveBeenCalledWith(
+    await waitFor(() => expect(api.createArtifact).toHaveBeenCalledWith(
       expect.objectContaining({ source_path: '/w/main.py', origin_session_key: 'chat-1' }), 'dashboard:chat-1'))
   })
 
@@ -181,7 +183,7 @@ describe('popping a side-panel file out to its own window', () => {
 
     disk = { text: 'TOKEN=[REDACTED]\n', status: 200 }
     act(() => { purgeDocumentBodiesForRedactionChange(qc) })
-    await vi.waitFor(() => expect(screen.getByTestId('code-editor')).toHaveValue('TOKEN=[REDACTED]\n'))
+    await waitFor(() => expect(screen.getByTestId('code-editor')).toHaveValue('TOKEN=[REDACTED]\n'))
 
     fireEvent.change(screen.getByTestId('code-editor'), { target: { value: 'TOKEN=mine\n' } })
     act(() => { purgeDocumentBodiesForRedactionChange(qc) })
@@ -196,10 +198,8 @@ describe('popping a side-panel file out to its own window', () => {
 
     disk = { text: '', status: 404 }
     fireEvent.click(screen.getAllByTestId('markdown-panel-more-options')[0])
-    await act(async () => {
-      fireEvent.click(await screen.findByTitle(i18nT('components.markdownPanel.refresh_file_re_read_from_disk')))
-    })
-    await vi.waitFor(() => expect(closeAsks()).toBe(true))
+    fireEvent.click(await screen.findByTitle(i18nT('components.markdownPanel.refresh_file_re_read_from_disk')))
+    await waitFor(() => expect(closeAsks()).toBe(true))
 
     act(() => { purgeDocumentBodiesForRedactionChange(qc) })
     expect(screen.getByTestId('code-editor')).toHaveValue('print(1)\n')
