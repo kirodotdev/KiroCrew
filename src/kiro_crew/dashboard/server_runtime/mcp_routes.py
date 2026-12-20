@@ -243,6 +243,9 @@ def _register_mcp_routes(app: web.Application) -> None:
     # The ``pinned_memory`` tool's gateway leg: strict internal, the caller's
     # attested session only.
     app.router.add_post("/api/pinned-memory", _deferred("pinned_memory", "api_pinned_memory"))
+    # The ``memory_rate`` tool's gateway leg: strict internal, the caller's own
+    # session, gated as a memory write (handlers/memory_rate.py).
+    app.router.add_post("/api/memory/rate", _deferred("memory_rate", "api_memory_rate"))
     # The ``submit_result`` tool's gateway leg: the result of the caller's own
     # ``json_schema`` turn of ``POST /v1/responses``. Strict internal, attested session.
     app.router.add_post(

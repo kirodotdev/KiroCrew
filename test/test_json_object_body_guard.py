@@ -546,6 +546,8 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/config_pending.py::_resolve": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # an op, one entry of at most 2,000 characters and an id
     "handlers/pinned_memory.py::api_pinned_memory": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # an id, a verdict and one more id, each at most 600 characters
+    "handlers/memory_rate.py::api_memory_rate": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # one ``submit_result`` call's arguments: a structured result held to
     # MAX_REPLY_BYTES (1 MiB) of UTF-8, which the tool posts ASCII-escaped
     "handlers/crew_api_turn_result.py::api_crew_api_turn_result": (
