@@ -1,13 +1,12 @@
 """``agent.cold_start_concurrency`` and ``agent.runtime_spawn_concurrency``.
 
-Both cold-start queues had fixed widths (4 background permits on
-``SessionManager._start_sem``, 2 on the per-loop runtime spawn + initialize
-admission). They are now read from config. The default ``"auto"`` leaves
-``_start_sem`` a barrier only (:data:`limits_off.UNLIMITED`) on a backend whose
-chats share processes: every start held it, a join to a running shared process
-included, so a burst of joins queued behind it 8 at a time. Every other backend
-keeps main's width, which follows the start width. The spawn admission's ``auto`` follows the effective
-``session_start_concurrency`` width, never below the old width.
+Both cold-start queues read their widths from config. ``"auto"``, the default, follows
+the effective ``session_start_concurrency`` width (``cold_start_sizing``), never below
+4 background permits on ``SessionManager._start_sem`` and 2 on the per-loop runtime
+spawn + initialize admission. On a backend whose chats share processes, ``"auto"``
+leaves ``_start_sem`` a barrier only (:data:`limits_off.UNLIMITED`): holding it on
+every start, a join to a running shared process included, would queue a burst of
+joins behind it 8 at a time. Every other backend keeps main's width.
 """
 
 from __future__ import annotations

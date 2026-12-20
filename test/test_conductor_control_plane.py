@@ -441,8 +441,8 @@ def test_a_template_value_keeps_its_type_and_a_missing_one_is_named():
 
 
 def test_the_rate_file_holds_a_4000_item_board_and_is_parsed_once_per_change(monkeypatch):
-    """A board of 4,000 items each woken once stays readable: past the old fixed
-    256,000-byte bound the file was ignored and every delivered report woke again."""
+    """A board of 4,000 items each woken once stays readable: past a fixed 256,000-byte
+    bound the file would be ignored and every delivered report would wake again."""
     key = "chat-rate-conductor"
     current = {
         f"it_{i:08x}": {"wakes": [1.0e9 + i], "seen": {"job1": [f"report:{i:032x}"]}}

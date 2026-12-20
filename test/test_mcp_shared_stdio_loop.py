@@ -249,7 +249,7 @@ class TestStdioLoopBusyQueue:
         from kiro_crew import mcp_shared_dispatch
 
         spy = _ReadSpy(monkeypatch)
-        # The old bound, past at once: only a server that opts in may answer busy.
+        # A zero wait bound, past at once: only a server that opts in may answer busy.
         monkeypatch.setattr(
             mcp_shared_dispatch, "PENDING_CALL_WAIT_MAX_SECONDS", 0.0, raising=False
         )

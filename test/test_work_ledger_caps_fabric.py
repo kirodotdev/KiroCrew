@@ -96,7 +96,7 @@ def _refused_create(title: str = "one too many") -> wl.WorkLedgerError:
 def test_with_no_user_bound_the_goal_cap_is_the_stores_open_bound():
     """No fixed number sits below the store's bound: resource_status sizes the wave.
 
-    Red on the old default of 6: the seventh open item was refused.
+    A fixed default of 6 would refuse the seventh open item.
     """
     wl.ensure_conductor(CONDUCTOR)
     wl.apply_conductor_action(CONDUCTOR, "goal", goal="g")

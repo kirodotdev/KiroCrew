@@ -46,8 +46,9 @@ async def _person_gets_a_slot_while(background) -> None:
     try:
         tasks = [_as(StartPriority.BACKGROUND, background) for _ in range(_QUEUED)]
         gate = cpu_lane._background_gate()
-        # Every background build is parked: at the person gate (holding nothing) or,
-        # before the fix, at the gate holding an admission slot.
+        # Every background build is parked at the person gate, holding nothing; a build
+        # that took its admission slot first would park there holding it, and starve the
+        # person below.
         await async_wait_until(lambda: len(gate._waiters) == _QUEUED)
 
         async def person() -> None:

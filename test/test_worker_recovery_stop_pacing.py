@@ -41,7 +41,8 @@ class _World:
             self.prepared.set()
             if self.prepare_gate is not None:
                 await self.prepare_gate.wait()  # the resume's own reads before its dispatch
-            if getattr(rec, "_claim", lambda _n, _p: True)(name, picked):  # before the fix: none
+            # With no _claim, every one is sent.
+            if getattr(rec, "_claim", lambda _n, _p: True)(name, picked):
                 self.sent.append(name)
 
         monkeypatch.setattr(rec, "_resume", fake_resume)

@@ -81,7 +81,7 @@ def _manager() -> tuple[SessionManager, list[tuple[StartPriority, bool, bool]]]:
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("runtime_fabric_on")  # a person's engine is the fabric's placement
 async def test_the_owners_return_to_a_saved_chat_takes_a_persons_engine():
-    """Red before the fix: the focus prefetch founded a background engine (CPUWeight=1)."""
+    """The focus prefetch founds a person's engine, never a background one (CPUWeight=1)."""
     mgr, seen = _manager()
     await mgr.get_or_create(_KEY, focus_resume=True)
     assert seen == [
@@ -106,7 +106,7 @@ async def test_an_automation_start_still_takes_a_background_engine():
 @pytest.mark.usefixtures("runtime_fabric_on")  # a person's engine is the fabric's placement
 @pytest.mark.parametrize("person", [True, False])
 async def test_only_a_persons_own_clear_respawns_on_a_persons_engine(person):
-    """Red before the fix, for a person: the respawn after their ``/clear`` was background."""
+    """For a person, the respawn after their ``/clear`` is a person's start, not background."""
     from kiro_crew.acp_backends import ACP_BACKEND_CODEX
     from kiro_crew.dashboard import chat_runner
     from kiro_crew.dashboard.chat_turn import slash_commands
@@ -131,7 +131,7 @@ async def test_only_a_persons_own_clear_respawns_on_a_persons_engine(person):
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("runtime_fabric_on")  # off, nothing sets the flag (eager_spawn)
 async def test_a_claim_without_the_flag_clears_one_its_task_inherited():
-    """Red before the fix: a task made inside a reopen's claim placed a later start as a person's."""
+    """A task made inside a reopen's claim does not place a later start as a person's."""
     mgr, seen = _manager()
     previous = cpu_lane.PERSON_PLACEMENT.get()
     cpu_lane.PERSON_PLACEMENT.set(True)  # what a task created inside that claim carries

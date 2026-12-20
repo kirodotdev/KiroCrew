@@ -1177,8 +1177,9 @@ def test_main_projection_finds_a_byte_moved_function_at_any_clone_depth(
 ) -> None:
     """The ``git grep`` fallback on a repo of its own, so no MAIN_BASE is needed: main's
     ``moved`` is found in the module it moved to. The pattern is a plain literal under
-    git's own ``-w`` word match: ``\\b`` is a GNU regex extension that Apple's git ERE
-    rejects, so there it found nothing and every byte-moved row read as new."""
+    git's own ``-w`` word match, because Apple's git ERE rejects the GNU ``\\b``
+    extension: there a ``\\b`` pattern finds nothing and reads every byte-moved row as
+    new."""
     import subprocess
 
     repo = tmp_path / "main"

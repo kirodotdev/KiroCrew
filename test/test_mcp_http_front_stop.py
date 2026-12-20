@@ -110,7 +110,7 @@ def _session(sid: str) -> Any:
 async def test_a_stop_with_an_open_event_stream_returns_at_once(front):
     async with aiohttp.ClientSession() as http:
         _sid, events = await _open_stream(http, front)
-        # Bounded far below the keepalive: before the fix this waited out the interval.
+        # Bounded far below the keepalive, so a stop that waits out the interval fails here.
         await finished(http_front.stop(), "http_front.stop()")
         assert await finished(events.content.read(), "the stream's end") == b""
         events.release()

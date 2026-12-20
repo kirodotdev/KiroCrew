@@ -80,7 +80,7 @@ def test_the_persons_stop_is_reported_even_when_its_conductor_is_gone(monkeypatc
 
 
 def test_a_death_no_person_caused_keeps_the_switch_off_report(monkeypatch) -> None:
-    """Off, a death nobody stopped: the old text, no reason (the conductor's to re-send)."""
+    """Off, a death nobody stopped: main's text, no reason (the conductor's to re-send)."""
     item_id = _bound_item()
     rec, _resumed, filed = _counting_harness(monkeypatch)
     _patch_ring(monkeypatch, [])

@@ -90,9 +90,10 @@ def _recorded(frame: dict, prepared: dict) -> tuple:
 
 
 async def _old_and_new(frame: dict) -> tuple:
-    """The grant recorded from every server asked (as before) and from the new path."""
+    """The grant recorded from every server asked (a frame without ``regrant``) and from
+    the regrant path."""
     every = dict(frame)
-    every.pop("regrant", None)  # the old path asked every server whatever the frame
+    every.pop("regrant", None)  # without it, every server is asked whatever the frame
     old = await http_front.prepare_per_chat(every, ME, ME)
     new = await http_front.prepare_per_chat(frame, ME, ME)
     return _recorded(frame, old), _recorded(frame, new)

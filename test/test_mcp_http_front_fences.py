@@ -133,7 +133,7 @@ async def test_a_connection_past_the_cap_is_closed_at_once(front, monkeypatch):
     ("limit", "cap"),
     [
         (65536, 32768),  # a thousand sessions of the person fit in half
-        (1024, 512),  # the old floor was the whole table
+        (1024, 512),  # the floor's own size: half, not the whole table
         (256, 128),
         (1, 1),  # never 0: a 0 cap would close every connection
         (0, http_front._MIN_CONNECTIONS),  # unlimited (RLIM_INFINITY), Windows, a failed read
