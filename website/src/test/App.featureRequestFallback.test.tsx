@@ -16,9 +16,10 @@
  * Same mocks as App.featureRequestFailure.test.tsx, so the two files drive the
  * same real flow: `createSlot` thunk, seed, `sendTurn`, receipt.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
 import { screen, fireEvent, act, renderHook } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
+import { loadShellParts } from './shellLazyParts'
 import { i18nT } from '../i18n/t'
 import { FEATURE_REQUEST_ROW_META_KEY } from '../prompts/featureRequest'
 import type { RootState } from '../store'
@@ -27,6 +28,7 @@ import { useTranscriptAnnouncement } from '../hooks/useTranscriptAnnouncement'
 import App from '../App'
 
 vi.mock('../pages/ChatPage', () => ({ default: () => <div data-testid="chat-page">ChatPage</div> }))
+vi.mock('../components/StartupModules', () => ({ default: () => null }))
 vi.mock('../pages/SystemPage', () => ({ default: () => null }))
 vi.mock('../pages/ProjectsPage', () => ({ default: () => null }))
 vi.mock('../pages/LogsPage', () => ({ default: () => null }))
@@ -85,9 +87,12 @@ const connectedState = {
   dashboard: { connected: true, status: { platform: 'darwin' }, slots: [], approvalMode: 'normal' } as unknown as RootState['dashboard'],
 }
 
+beforeAll(async () => { await loadShellParts() }, 30_000)
+
 /** Mount, click the feedback pill's Request-a-Feature action, and settle. */
 async function clickRequestFeature() {
   const rendered = renderWithProviders(<App />, { route: '/chat', preloadedState: connectedState })
+  await act(async () => { await loadShellParts() })
   const button = await screen.findByRole('button', { name: i18nT('app.request_a_feature_2') })
   await act(async () => {
     fireEvent.click(button)
@@ -187,6 +192,7 @@ describe('Request a Feature — the non-inference exit is wired (#13342)', () =>
     createChatSlotMock.mockImplementation(() => new Promise(resolve => { settleCreate = resolve }))
     sendChatMock.mockResolvedValue({ ok: true, json: vi.fn().mockResolvedValue({ ok: true }) })
     const rendered = renderWithProviders(<App />, { route: '/chat', preloadedState: connectedState })
+    await act(async () => { await loadShellParts() })
     const button = await screen.findByRole('button', { name: i18nT('app.request_a_feature_2') })
     await act(async () => { fireEvent.click(button); await Promise.resolve() })
     // While the create is in flight the user moves on and sends from another slot.
