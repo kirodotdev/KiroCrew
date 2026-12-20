@@ -305,6 +305,73 @@ def test_a_dashboard_turn_claims_its_session_for_the_interface_that_carries_it(
     assert record.allocations and named and set(named) == {source}
 
 
+@pytest.mark.parametrize(
+    ("source", "held", "pending", "reopened"),
+    [
+        ("slack", True, False, True),
+        (DASHBOARD, True, False, False),
+        ("slack", False, False, False),
+        ("slack", True, True, False),
+    ],
+    ids=["channel-turn-on-a-head", "dashboard-turn", "no-head", "sub-agents-pending"],
+)
+def test_only_a_channel_turn_on_a_head_session_is_re_opened(source, held, pending, reopened):
+    """A turn that is not the dashboard's re-opens the session it was handed when
+    that session holds a head, under its own claim, and adopts the new permit; a
+    dashboard turn, a session with no head and one with sub-agent work keep theirs."""
+    import asyncio
+
+    calls: list[str] = []
+    first = (SimpleNamespace(session_head_held=held), True, False)
+    again = (SimpleNamespace(session_head_held=False), True, True)
+
+    class _Sessions:
+        async def reset(self, key):
+            calls.append(f"reset {key}")
+
+        def adopt_turn(self, key):
+            calls.append(f"adopt {key}")
+
+    async def claim():
+        calls.append("claim")
+        return again
+
+    async def is_pending():
+        return pending
+
+    got = asyncio.run(
+        session_head.reclaim_without_head(_Sessions(), KEY, source, first, claim, is_pending)
+    )
+    assert got is (again if reopened else first)
+    assert calls == ([f"reset {KEY}", "claim", f"adopt {KEY}"] if reopened else [])
+
+
+@pytest.mark.parametrize(
+    ("run_kwargs", "claims"),
+    [
+        ({"_directive_channel_origin": True, "_directive_source_channels": ("C1",)}, 2),
+        ({}, 1),
+    ],
+    ids=["linked-slack-thread", "typed-in-the-dashboard"],
+)
+def test_a_linked_slack_turn_does_not_run_on_the_session_the_tab_prefetched(run_kwargs, claims):
+    """The prefetch starts its session for a dashboard turn, so it holds a head. A
+    real turn from the chat's linked Slack thread, handed that session, resets it and
+    claims again before it runs; a turn typed in the dashboard runs on it."""
+    import asyncio
+
+    from turn_harness import ScriptedProvider, SlotSpec, TurnScript, run_turn
+
+    class _Headed(ScriptedProvider):
+        session_head_held = True
+
+    record = asyncio.run(
+        run_turn(TurnScript(run_kwargs=run_kwargs, provider=_Headed), slot=SlotSpec())
+    )
+    resets = [call for call in record.session_calls if call.name == "reset"]
+    assert (len(record.allocations), len(resets)) == (claims, claims - 1)
+
+
 @pytest.mark.parametrize("held", [True, False], ids=["head", "no-head"])
 def test_an_mcp_reload_keeps_the_head_its_session_holds(fixed_readings, held):
     """The reload re-sends the session's projection mid-conversation: a session that
