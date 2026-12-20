@@ -1052,18 +1052,22 @@ def project(
     fn = copy.deepcopy(fn)
     fold = _Fold(names, copies, _aliases(fn, names), _assigned_once(fn))
     (out,) = fold.stmt(fn) or [ast.Pass()]
-    return Projection(ast.unparse(ast.fix_missing_locations(out)), canon=_canon(out))
+    text = ast.unparse(ast.fix_missing_locations(out))
+    return Projection(text, canon=_canon(out), lines=_gm.tree_lines(out, _canon))
 
 
 class Projection(str):
     """The projected function as text (``ast.unparse``, for people to read) carrying
-    :func:`_canon` of its tree, which is what the digest is taken over."""
+    :func:`_canon` of its tree, which is what the digest is taken over, and its
+    statements one :func:`_canon` line each, which is what a ``delta`` is taken over."""
 
     canon: str
+    lines: list[str]
 
-    def __new__(cls, text: str, canon: str) -> "Projection":
+    def __new__(cls, text: str, canon: str, lines: Sequence[str] = ()) -> "Projection":
         obj = super().__new__(cls, text)
         obj.canon = canon
+        obj.lines = list(lines)
         return obj
 
 

@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 import hashlib
 import importlib
+import importlib.util
 import logging
 import sys
 import types
@@ -570,9 +571,22 @@ class _FoldOff(ast.NodeTransformer):
         return node
 
 
+def _canon(node: ast.AST) -> str:
+    """``rf_switch_guards._canon`` of *node*: its tree spelled the same on every Python,
+    which ``ast.unparse`` text is not (before 3.12.9 it quotes some f-strings otherwise)."""
+    if "rf_switch_guards" not in sys.modules:
+        path = Path(__file__).resolve().parents[1] / "scripts" / "rf_switch_guards.py"
+        spec = importlib.util.spec_from_file_location("rf_switch_guards", path)
+        assert spec is not None and spec.loader is not None
+        sys.modules["rf_switch_guards"] = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sys.modules["rf_switch_guards"])
+    return sys.modules["rf_switch_guards"]._canon(node)
+
+
 def _off_projection(source: str, name: str, drop: Callable[[ast.stmt], bool]) -> str:
-    """The function *name* with the switch off: the read folded to False, dead branches,
-    docstrings and the switch import dropped, then the statements *drop* names."""
+    """The function *name* with the switch off, as :func:`_canon` spells it: the read
+    folded to False, dead branches, docstrings and the switch import dropped, then the
+    statements *drop* names."""
 
     def prune(body: list[ast.stmt]) -> list[ast.stmt]:
         out: list[ast.stmt] = []
@@ -598,7 +612,7 @@ def _off_projection(source: str, name: str, drop: Callable[[ast.stmt], bool]) ->
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
             node = _FoldOff().visit(node)
             node.body = prune(node.body)
-            return ast.unparse(node)
+            return _canon(node)
     raise AssertionError(f"{name} not found")
 
 
@@ -632,24 +646,24 @@ def _other_lanes_boot_lines(stmt: ast.stmt) -> bool:
     return False
 
 
-#: sha256 of main a0c32180523's function through ``_off_projection`` with the same drop;
-#: ``_turn_admit`` is main a855578c9d8f's (its last change is main 19a751f224f), ``start_dashboard`` main 23fefc1c0e2's (its last change in the off digest is main d62a67a725f).
-#: In CI's merge into main, main's function at that first parent is projected instead.
+#: sha256 of main a855578c9d8f's function (MAIN_BASE) through ``_off_projection`` with the
+#: same drop. Where the tree holds another main (CI's merge into main, a merge of main past
+#: MAIN_BASE), main's function there is projected instead.
 _MAIN_OFF_DIGESTS = {
     ("dashboard/chat_turn/turn_admission.py", "_turn_admit"): (
-        "9f6e964b6d2740dc72a3c1a28dd5630bb78ac219e3c33d52d808ff949c35a6b0",
+        "9d13d0712022c353c5afbd291e8229ef76ce1b51bfc37f11cf875f7db0773d0e",
         _timing_point,
     ),
     ("dashboard/chat_turn/turn_failures.py", "_on_acp_error_card"): (
-        "be189635c5ccf1242f0c4b347970b708c352ea7e1776e5a870b2f8c91ed8769d",
+        "1285f5879fd466ba5cef91a8766f169dcd683cc59a47beeacdaa93a4667f63fd",
         _keep,
     ),
     ("dashboard/chat_turn/turn_failures.py", "_on_error"): (
-        "46ad241ac5ab35f3a156b31245976ebd24967afc6acd53a9d9d66d865dd6b2c2",
+        "c17e4edb3f59e82f5bd34f40860f2a371583bdb8f471f416600aa60120beec28",
         _keep,
     ),
     ("dashboard/server.py", "start_dashboard"): (
-        "1f9aa41841fc303ecb6b06a71eefba9e8db862521efc12994f8945e86bfd01ad",
+        "2089a1ca82d6dda122973929869ecc242d707c654619b98f4f34ca652619906d",
         _other_lanes_boot_lines,
     ),
 }
@@ -674,7 +688,7 @@ def test_off_the_code_of_a_seam_without_a_harness_is_mains(path, name):
     else:
         digest = static_pin(got, digest, f"{path}:{name} off digest")
     assert got == digest, (
-        f"{path}:{name} with the switch off is no longer main {rev or 'a0c32180523'}'s "
+        f"{path}:{name} with the switch off is no longer main {rev or 'a855578c9d8f'}'s "
         "function. "
         "If this branch changed it, put main's lines back on the off path. If main "
         "changed it, recompute main's digest: run _off_projection on main's file with "

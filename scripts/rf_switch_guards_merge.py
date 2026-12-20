@@ -34,12 +34,14 @@ PR.
 
 from __future__ import annotations
 
+import copy
 import difflib
 import hashlib
 import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Callable
 
 ROWS_FILE = "test/runtime_fabric_guard4_rows.tsv"
 
@@ -215,13 +217,41 @@ def main_side_findings(found: list, rows: dict) -> list:
     ]
 
 
+#: The statement lists a node holds; :func:`tree_lines` gives each its own lines.
+_BLOCKS = ("body", "orelse", "finalbody", "handlers", "cases")
+
+
+def tree_lines(node: object, canon: Callable[[object], str]) -> list[str]:
+    """One line per statement of *node* in source order, each the *canon* spelling of it
+    with its own blocks emptied, prefixed by the blocks it sits in. A delta over these is
+    taken over the tree, as a digest is: ``ast.unparse`` text differs across Python
+    versions (before 3.12.9 it prints ``f"{d['k']}"`` as ``f'{d['k']}'``)."""
+    out: list[str] = []
+
+    def walk(stmts: list, where: str) -> None:
+        for stmt in stmts:
+            head = copy.copy(stmt)
+            for block in _BLOCKS:
+                if isinstance(getattr(head, block, None), list):
+                    setattr(head, block, [])
+            out.append(f"{where}:{canon(head)}")
+            for block in _BLOCKS:
+                walk(getattr(stmt, block, None) or [], f"{where}.{block}")
+
+    walk([node], "")
+    return out
+
+
 def delta_digest(main_text: str, ours: str) -> str:
-    """The ordered ``-``/``+`` lines of *ours* against *main_text*, as a digest."""
+    """The ordered ``-``/``+`` lines of *ours* against *main_text*, as a digest: over their
+    :func:`tree_lines` when both carry them (a projection does), else over their text."""
+    main_lines = getattr(main_text, "lines", None)
+    our_lines = getattr(ours, "lines", None)
+    if main_lines is None or our_lines is None:
+        main_lines, our_lines = main_text.splitlines(), ours.splitlines()
     lines = [
         line
-        for line in difflib.unified_diff(
-            main_text.splitlines(), ours.splitlines(), lineterm="", n=0
-        )
+        for line in difflib.unified_diff(main_lines, our_lines, lineterm="", n=0)
         if line[:1] in "+-" and not line.startswith(("+++", "---"))
     ]
     return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()[:16]

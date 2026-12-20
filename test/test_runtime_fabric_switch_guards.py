@@ -921,6 +921,34 @@ def test_rows_round_trip_through_the_tsv(tmp_path: Path) -> None:
     assert g.read_rows(tmp_path / "rows.tsv") == rows
 
 
+def _as_printed(projection: str, text: str) -> str:
+    """*projection* with its text printed as *text* and its tree kept."""
+    other = g.Projection(text, projection.canon)  # type: ignore[attr-defined]
+    vars(other).update(vars(projection))
+    return other
+
+
+def test_a_delta_does_not_move_with_the_printers_quotes() -> None:
+    """A row's ``delta`` is taken over the projected tree, as its digest is: CPython before
+    3.12.9 prints ``f"{d['k']}"`` as ``f'{d['k']}'``, which moved every delta holding such
+    a line on Ubuntu 24.04's Python 3.12.3. Which block a statement sits in still counts."""
+    main = g.project("def f(d):\n    return 1\n", "kiro_crew.m", "f")
+    ours = g.project("def f(d):\n    x = f\"{d['k']}\"\n    return 1\n", "kiro_crew.m", "f")
+    spellings = {"f\"{d['k']}\"", "f'{d['k']}'"}  # 3.12.9 and later, before 3.12.9
+    here = next(q for q in spellings if q in ours)
+    (there,) = spellings - {here}
+    other_printer = _as_printed(ours, str(ours).replace(here, there))
+    assert str(other_printer) != str(ours)
+    assert g._gm.delta_digest(main, other_printer) == g._gm.delta_digest(main, ours)
+    assert g._gm.delta_digest(main, ours) != g._gm.delta_digest(main, main)
+    branch = "def f(a):\n    if a:\n        x()\n    else:\n        y()\n"
+    after = "def f(a):\n    if a:\n        x()\n        y()\n"
+    base = g.project("def f(a):\n    pass\n", "kiro_crew.m", "f")
+    assert g._gm.delta_digest(base, g.project(branch, "kiro_crew.m", "f")) != g._gm.delta_digest(
+        base, g.project(after, "kiro_crew.m", "f")
+    )
+
+
 @_DRAFT
 def test_every_seam_keeps_its_pinned_off_projection() -> None:
     """Tree and data only, so it runs at any clone depth: every row, kind main too,
