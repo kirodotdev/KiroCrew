@@ -249,6 +249,59 @@ def test_a_windows_link_is_screened_before_anything_resolves_it(monkeypatch, tmp
     assert order and order[0] == "screen", order
 
 
+def _no_read(monkeypatch) -> None:
+    """Fail the test if the save asks the read ceiling or opens the page file."""
+    from kiro_crew.dashboard.handlers import governance_reads
+
+    def _read(*_a: Any, **_k: Any) -> Any:
+        pytest.fail("the page file was read")
+
+    monkeypatch.setattr(governance_reads, "read_permitted", _read)
+    monkeypatch.setattr(dashboard_view_file, "read_session_view_file", _read)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exists", [False, True], ids=["missing-file", "existing-file"])
+async def test_widgets_with_the_preview_off_are_refused_before_the_file_is_read(
+    monkeypatch, store, tmp_path, exists
+):
+    from kiro_crew import widgets_preview
+
+    work, provider = _work(tmp_path)
+    page = work / "page.html"
+    if exists:
+        page.write_bytes(_PAGE.encode("utf-8"))
+    monkeypatch.setattr(widgets_preview, "widgets_enabled", lambda: False)
+    _no_read(monkeypatch)
+
+    status, reply = await _save_with_provider(
+        monkeypatch, provider, {**_body_with_file(page), "widgets": []}
+    )
+
+    assert (status, reply["code"]) == (403, widgets_preview.PREVIEW_OFF_CODE)
+    assert store.records == {}
+
+
+@pytest.mark.asyncio
+async def test_a_credential_shaped_name_is_refused_before_the_file_is_read(
+    monkeypatch, store, tmp_path
+):
+    work, provider = _work(tmp_path)
+    page = work / "page.html"
+    page.write_bytes(_PAGE.encode("utf-8"))
+    body = _body_with_file(page)
+    body["model"]["types"]["npm_" + "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8"] = {
+        "type": "number",
+        "source": {"agentic": True},
+    }
+    _no_read(monkeypatch)
+
+    status, reply = await _save_with_provider(monkeypatch, provider, body)
+
+    assert (status, reply["code"]) == (400, "unsafe_declared_name")
+    assert store.records == {}
+
+
 @pytest.mark.asyncio
 async def test_every_refused_path_answers_as_a_missing_file(monkeypatch, store, tmp_path):
     work, provider = _work(tmp_path)

@@ -1988,7 +1988,8 @@ them); left out, the save carries the stored widgets forward and refuses a new
 model that would break them. All of this sits behind the `widgets` feature
 preview (`dashboard.feature_previews.widgets`, default off, `widgets_preview.py`):
 off, the `dashboard_save` schema has no `widgets`, the tool and the save route
-refuse one (`widgets_preview_off`) and store nothing, and a save that leaves it
+refuse one (`widgets_preview_off`) and store nothing (the route before it reads a
+`view_file`, as it refuses an `unsafe_declared_name`), and a save that leaves it
 out still keeps stored widgets. The guide an agent writes one from
 (`widgets_preview.GUIDE`, its example validated by a test) is not in the
 dashboard skill, which is copied to disk whole; it rides in the `widgets`

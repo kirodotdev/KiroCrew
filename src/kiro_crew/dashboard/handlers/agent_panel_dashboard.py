@@ -803,18 +803,6 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
             status=400,
         )
 
-    view, view_refusal = await _resolve_view(request, args)
-    if view_refusal is not None:
-        return view_refusal
-
-    binding = _page_binding(slug)
-    package = {
-        "kind": _dashboard.DASHBOARD_KIND,
-        "bound_to": binding,
-        "model": args.get("model"),
-        "view": view,
-        "theme": args.get("theme"),
-    }
     # Sent widgets REPLACE the stored ones (an empty list removes them); a save
     # that leaves the key out keeps what is stored, as before widgets existed.
     widgets_sent = "widgets" in args
@@ -822,7 +810,8 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
         from kiro_crew import widgets_preview
 
         # Behind the `widgets` feature preview: refused before anything is read or
-        # written. A save without `widgets` is not gated and keeps stored widgets.
+        # written, so ahead of the `view_file` read below. A save without `widgets`
+        # is not gated and keeps stored widgets.
         if not await asyncio.to_thread(widgets_preview.widgets_enabled):
             return web.json_response(
                 {
@@ -831,8 +820,8 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
                 },
                 status=403,
             )
-        package["widgets"] = args["widgets"]
-    where = _credential_shaped_names(package)
+    # Asked of the model and theme only, so it too runs before any read.
+    where = _credential_shaped_names({"model": args.get("model"), "theme": args.get("theme")})
     if where:
         # REFUSED HERE, before anything is written, and by the page's own rule. The
         # read refuses a package whose declared names a redactor would rewrite, and
@@ -856,6 +845,21 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
             },
             status=400,
         )
+
+    view, view_refusal = await _resolve_view(request, args)
+    if view_refusal is not None:
+        return view_refusal
+
+    binding = _page_binding(slug)
+    package = {
+        "kind": _dashboard.DASHBOARD_KIND,
+        "bound_to": binding,
+        "model": args.get("model"),
+        "view": view,
+        "theme": args.get("theme"),
+    }
+    if widgets_sent:
+        package["widgets"] = args["widgets"]
 
     def _save() -> tuple[Any, dict[str, int], dict[str, Any]]:
         from kiro_crew.dashboard_templates import instance as instance_store
