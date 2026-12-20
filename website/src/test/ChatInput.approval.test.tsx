@@ -122,9 +122,9 @@ describe('ChatInput approval flow', () => {
     expect(screen.queryByText('Tired of confirming every step?')).toBeNull()
     fireEvent.click(within(row).getByTestId('soft-confirm-allow-once'))
     expect(api.decideApproval).toHaveBeenCalledWith(expect.objectContaining({ id: 'ap-123' }), 'approve', expect.stringMatching(/^r_/))
-    // The answer lands: the card gives way to the one-shot receipt.
+    // The answer lands: the one-shot receipt shows at once, and the card fades out on its own clock.
     expect(await screen.findByTestId('approval-receipt')).toHaveTextContent('Allowed once')
-    expect(screen.queryByTestId('approval-actions-row')).toBeNull()
+    await waitFor(() => expect(screen.queryByTestId('approval-actions-row')).toBeNull())
   })
 
   it('an Always allow tier on a soft-confirm card approves the call with no "Allowed once" receipt', async () => {
