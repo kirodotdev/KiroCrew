@@ -720,6 +720,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _WORKSPACE_PATH_ARGUMENTS,
         CLAUDE_CREW_PLACED_MCP_SOURCE,
         GATE_ENVELOPE_MARKER,
+        OPENCODE_SIDE_READ_ONLY_REFUSAL,
         REFUSAL_FOREIGN_SERVER,
         REFUSAL_REUSED_CALL_ID,
         REFUSAL_UNCLASSIFIED_CALL,
@@ -732,6 +733,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _envelope_mcp_owner,
         _is_cached_command,
         _is_kas_remote_builtin,
+        _opencode_search_paths_proven,
         _pi_connection_identity,
         _posix_wrapped_script,
         _shell_words,
@@ -890,6 +892,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         Callable,
         Iterable,
         Iterator,
+        Mapping,
     )
     from dataclasses import (  # noqa: F401
         dataclass,
@@ -905,8 +908,12 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from urllib.request import url2pathname  # noqa: F401
 
-    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_SETTLED_TOOL_CALL  # noqa: F401
+    from kiro_crew.agent_sdk.backends import (  # noqa: F401
+        ACP_BACKEND_OPENCODE,
+        ACP_BACKENDS_SETTLED_TOOL_CALL,
+    )
     from kiro_crew.hook_output import SPEC_HOOK_OUTPUT_CHAR_CAP  # noqa: F401
+    from kiro_crew.platform.tool_names import OPENCODE_READ_ONLY_BUILTINS  # noqa: F401
     from kiro_crew.platform.tool_paths import _TARGET_PATH_MAX_NODES  # noqa: F401
 
 

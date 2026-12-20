@@ -373,7 +373,7 @@ def test_core_counts_per_harness_are_pinned() -> None:
         # an option, and a second session/prompt sent mid-turn was answered at once
         # without joining the running turn, so it is not a steer channel.
         "mimocode": 4,
-        "opencode": 6,
+        "opencode": 7,
         "pi": 6,
         # Crew's tools, read-only side chat, and effort and model (both moved by a
         # relaunch that reloads the session): no member dispatch, no steer, no compact.

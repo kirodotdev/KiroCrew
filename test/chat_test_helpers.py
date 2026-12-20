@@ -175,7 +175,7 @@ def stub_readonly_spec_publisher(monkeypatch) -> list[tuple[str, str | None]]:
         calls.append((base_name, project_dir))
         return PublishedSpec(name=f"{base_name}--readonly", digest="d" * 64)
 
-    monkeypatch.setattr("kiro_crew.dashboard.handlers.side.publish_readonly_spec", _fake_publish)
+    monkeypatch.setattr("kiro_crew.dashboard.side_confinement.publish_readonly_spec", _fake_publish)
     return calls
 
 

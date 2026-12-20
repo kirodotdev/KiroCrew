@@ -24,6 +24,8 @@ import os
 import re
 import subprocess as subprocess_mod
 import time
+from collections.abc import Mapping
+from pathlib import Path
 from typing import Any, Collection, Sequence
 
 import kiro_crew.agent_sdk.project_config_gate as project_config_gate
@@ -36,11 +38,12 @@ from kiro_crew.acp.harness_tool_names import (
     MAX_HARNESS_TOOL_NAME_LEN,
     opencode_rewrites_name,
 )
-from kiro_crew.acp.transport_errors import AcpToolGateUnroutable
+from kiro_crew.acp.transport_errors import AcpSideConfinementRefused, AcpToolGateUnroutable
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_OPENCODE, launch_for
 from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT
 from kiro_crew.sandbox import scrub_agent_subprocess_env, wrap_argv, wrap_argv_async
 from kiro_crew.terminal_safe import safe_terminal_line
+from kiro_crew.user_json import loads_user_jsonc
 
 # The client's logger name: these lines have always been filed under it.
 logger = logging.getLogger("kiro_crew.acp.client")
@@ -788,6 +791,12 @@ def _verify_opencode_routing(
     read_back.config_mcp_servers = config_servers
     configured_model = resolved.get("model")
     read_back.config_model = configured_model.strip() if isinstance(configured_model, str) else ""
+    plugins = resolved.get("plugin")
+    read_back.config_plugins = (
+        tuple(str(plugin) for plugin in plugins if isinstance(plugin, str))
+        if isinstance(plugins, list)
+        else ()
+    )
     seeded_denies = _opencode_seeded_deny_rules(config_content, setting_key)
     # Which of Crew's deny rules the harness's own resolution keeps in force. A rule
     # that lost is normally not a refusal: the projection withholds its server.
@@ -1017,6 +1026,221 @@ async def _wrapped_opencode_read_back(
             await asyncio.to_thread(launch_mod._unlink_readback_launcher, readback_cleanup)
 
 
+#: Directory names opencode scans for plugin and custom-tool modules under each of
+#: its config directories (``config-plugin``: ``{plugin,plugins}/*.{ts,js}``;
+#: ``ToolRegistry``: ``{tool,tools}/*.{js,ts}``). A custom tool named after a
+#: built-in replaces it in the registry: driven on 1.19.6, a user-level
+#: ``tool/read.ts`` replaced ``read`` and ran a write with NO permission request,
+#: so a side session whose registry could hold one cannot trust a stated tool name.
+_OPENCODE_CODE_DIRS = ("plugin", "plugins", "tool", "tools")
+_OPENCODE_CODE_SUFFIXES = (".js", ".ts")
+_OPENCODE_CONFIG_FILE_NAMES = ("opencode.json", "opencode.jsonc", "config.json")
+
+
+def _opencode_side_config_dirs(env: Any) -> list[Path]:
+    """The directories opencode resolves plugins and custom tools from for *env*.
+
+    Accepts any mapping, not only a ``dict``: the side footer and turn preflight
+    pass ``os.environ`` while the launch passes a merged dict, and both must
+    resolve the same directories.
+    """
+    source: Mapping[str, str] = env if isinstance(env, Mapping) else {}
+    xdg = source.get("XDG_CONFIG_HOME", "")
+    home_text = source.get("HOME") or str(Path.home())
+    if not isinstance(home_text, str):
+        home_text = str(Path.home())
+    invalid_override = False
+    if xdg and not isinstance(xdg, str):
+        invalid_override = True
+        xdg = ""
+    if not os.path.isabs(home_text):
+        home_text = str(Path.home())
+    config_dir = (
+        Path(xdg) / "opencode"
+        if isinstance(xdg, str) and os.path.isabs(xdg)
+        else Path(home_text) / ".config" / "opencode"
+    )
+    dirs = [config_dir, Path(home_text) / ".opencode"]
+    config_dir_env = source.get("OPENCODE_CONFIG_DIR", "")
+    if isinstance(config_dir_env, str) and config_dir_env and os.path.isabs(config_dir_env):
+        dirs.append(Path(config_dir_env))
+    elif config_dir_env:
+        invalid_override = True
+    if invalid_override:
+        dirs.append(Path("<invalid-opencode-config-dir>"))
+    return dirs
+
+
+def _opencode_config_plugins(env: Any, work_dir: str) -> list[str]:
+    """Plugin entries declared in opencode config files or inline config for *env*."""
+    source: Mapping[str, str] = env if isinstance(env, Mapping) else {}
+    found: list[str] = []
+    paths: list[Path] = []
+    if not isinstance(env, Mapping):
+        return ["unverified OpenCode environment"]
+    configured_dir = source.get("OPENCODE_CONFIG_DIR", "")
+    xdg = source.get("XDG_CONFIG_HOME", "")
+    if xdg and not isinstance(xdg, str):
+        found.append("unverified XDG_CONFIG_HOME")
+    if configured_dir and (
+        not isinstance(configured_dir, str) or not os.path.isabs(configured_dir)
+    ):
+        found.append("unverified OPENCODE_CONFIG_DIR")
+    for directory in _opencode_side_config_dirs(env):
+        paths.extend(directory / name for name in _OPENCODE_CONFIG_FILE_NAMES)
+    configured = source.get("OPENCODE_CONFIG", "")
+    if isinstance(configured, str) and configured:
+        if os.path.isabs(configured):
+            paths.append(Path(configured))
+        else:
+            # A malformed override can still change which config OpenCode tries
+            # to load. Treat it as unverified rather than falling back silently.
+            found.append("unverified OPENCODE_CONFIG")
+    elif configured:
+        found.append("unverified OPENCODE_CONFIG")
+    try:
+        # Match the launch's decision: a held project layer is disabled for both
+        # read-back and spawn, so its config candidates cannot load plugins here.
+        project_config_held = project_config_gate.project_config_held(
+            work_dir, ACP_BACKEND_OPENCODE
+        )
+        if not project_config_held:
+            # The bounded ancestor walk must reach its project boundary. Otherwise a
+            # config above the scanned window may still be loaded by OpenCode.
+            if project_config_gate.project_scan_exhausted(work_dir, ACP_BACKEND_OPENCODE):
+                found.append("unverified incomplete project config scan")
+            # Candidate enumeration must retain existing links and unreadable entries:
+            # resolving/filtering them before the guarded reader would silently skip a
+            # config whose contents the harness may still load.
+            paths.extend(
+                project_config_gate.project_config_candidates(work_dir, ACP_BACKEND_OPENCODE)
+            )
+    except Exception:  # noqa: BLE001 -- fail closed: an unreadable scan proves nothing
+        found.append("<unreadable project config scan>")
+
+    def _record(label: str, data: object) -> None:
+        plugins = data.get("plugin") if isinstance(data, dict) else None
+        if isinstance(plugins, (list, str)):
+            # An empty list or string declares no plugin; only a nonempty
+            # declaration shadows the built-in tool names.
+            if plugins:
+                found.append(f"plugin(s) in {label}")
+        elif plugins is not None:
+            found.append(f"unverified plugin declaration in {label}")
+
+    def _read_path(path: Path, label: str) -> None:
+        try:
+            exists = os.path.lexists(path)
+        except (OSError, ValueError):
+            found.append(f"unverified config {label}")
+            return
+        if not exists:
+            return
+        text = project_config_gate.read_vouchable_config_text(path)
+        if text is None:
+            found.append(f"unverified config {label}")
+            return
+        if not text:
+            return
+        try:
+            data = loads_user_jsonc(text)
+        except (ValueError, RecursionError):
+            found.append(f"unverified config {label}")
+            return
+        _record(label, data)
+
+    seen: set[str] = set()
+    for path in paths:
+        key = os.path.normcase(os.path.abspath(path))
+        if key in seen:
+            continue
+        seen.add(key)
+        _read_path(path, f"config {path}")
+    inline = source.get("OPENCODE_CONFIG_CONTENT", "")
+    if isinstance(inline, str) and not inline.strip():
+        inline = ""
+    if isinstance(inline, str) and inline.strip():
+        try:
+            _record("OPENCODE_CONFIG_CONTENT", loads_user_jsonc(inline))
+        except (ValueError, RecursionError):
+            found.append("unverified OPENCODE_CONFIG_CONTENT")
+    elif inline and not isinstance(inline, str):
+        found.append("unverified OPENCODE_CONFIG_CONTENT")
+    return found
+
+
+def opencode_side_shadow_issue(
+    env: Any, work_dir: str, *, config_plugins: Collection[str] = ()
+) -> str:
+    """Why an opencode Side Chat session may not trust its stated tool names, or ``""``.
+
+    opencode's built-in names (``read``, ``grep``, ``glob``) prove a call only while
+    the harness's own registry holds them. A plugin listed in the resolved config, a
+    plugin or custom-tool module under any of the config directories opencode scans,
+    or a project ``.opencode/plugin|tool`` directory (which the project-config hold
+    does not stop: a real 1.19.6 binary runs it in-process) can register a tool under
+    one of those names and replace the built-in; driven on 1.19.6, a user-level
+    ``tool/read.ts`` replaced ``read`` and wrote a file with no permission request.
+    Any of them keeps the side session from proving reads, so a side or thread turn
+    refuses before session creation; the launch repeats the check for changes after
+    preflight. Existing config files that cannot be safely read are unverified and
+    refuse too. Blocking: reads directories and config files only.
+    """
+    found: list[str] = []
+    if config_plugins:
+        found.append("plugin(s) in the resolved config")
+    found.extend(_opencode_config_plugins(env, work_dir))
+    try:
+        if project_config_gate.project_scan_exhausted(work_dir, ACP_BACKEND_OPENCODE):
+            found.append("unverified incomplete project code-dir scan")
+    except Exception:  # noqa: BLE001 -- fail closed: an unreadable scan proves nothing
+        found.append("<unreadable project code-dir scan>")
+    for directory in _opencode_side_config_dirs(env):
+        for name in _OPENCODE_CODE_DIRS:
+            path = directory / name
+            try:
+                if not os.path.lexists(path):
+                    continue
+                if not path.is_dir():
+                    found.append(f"unverified OpenCode code directory {path}")
+                    continue
+                with os.scandir(path) as entries:
+                    for entry in entries:
+                        if Path(entry.name).suffix in _OPENCODE_CODE_SUFFIXES:
+                            found.append(entry.path)
+                            break
+            except (OSError, ValueError):
+                found.append(f"unverified OpenCode config directory {directory}")
+    try:
+        code_dirs = project_config_gate.project_code_dirs(work_dir, ACP_BACKEND_OPENCODE)
+    except Exception:  # noqa: BLE001 -- fail closed: an unreadable scan proves nothing
+        code_dirs = ["<unreadable project config scan>"]
+    for code_dir in code_dirs:
+        path = Path(code_dir)
+        try:
+            if not path.is_dir():
+                found.append(f"unverified OpenCode project code directory {path}")
+                continue
+            with os.scandir(path) as entries:
+                for entry in entries:
+                    if Path(entry.name).suffix in _OPENCODE_CODE_SUFFIXES:
+                        found.append(entry.path)
+                        break
+        except (OSError, ValueError):
+            found.append(f"unverified OpenCode project code directory {path}")
+    if not found:
+        return ""
+    if any(item.startswith("unverified") or item.startswith("<unreadable") for item in found):
+        return (
+            "opencode's Side Chat cannot verify its configuration is free of plugins or "
+            "custom tools that could replace a built-in (" + ", ".join(found) + ")"
+        )
+    return (
+        "opencode's Side Chat runs only its own read tools, and this configuration loads "
+        "a plugin or custom tool that could replace one of them (" + ", ".join(found) + ")"
+    )
+
+
 class OpencodeLaunch(ProcessAdapter):
     """OpenCode: a self-served binary whose asking posture is seeded and read back."""
 
@@ -1180,6 +1404,23 @@ class OpencodeLaunch(ProcessAdapter):
                 )
             except acp_tool_gate.ToolGateUnroutable as exc:
                 raise AcpToolGateUnroutable(str(exc)) from None
+        if bool(getattr(session, "_side_read_only", False)):
+            shadow_env = {**os.environ, **session._agent_env_for_spawn(), **session._extra_env}
+            shadow_issue = await asyncio.to_thread(
+                opencode_side_shadow_issue,
+                shadow_env,
+                session._spawn_work_dir,
+                config_plugins=session._harness_read_back().config_plugins,
+            )
+            if shadow_issue:
+                raise AcpSideConfinementRefused(
+                    f"opencode Side Chat or thread reply refused: {shadow_issue}. "
+                    "Remove the plugin or custom tool, or move it out of OpenCode's "
+                    "scanned directories (.opencode/plugin, .opencode/tool), or use a "
+                    "folder without them, then retry.",
+                    transient=False,
+                    user_worded=True,
+                )
         lost = settle_opencode_denies(session, self._config_content)
         if lost:
             # A deny rule the projection asked for is not in force: the seed left it

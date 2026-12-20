@@ -20,18 +20,12 @@ from aiohttp import web
 
 from kiro_crew import name_grant, redaction_seams
 from kiro_crew.acp.client import AcpAuthRequired
-from kiro_crew.acp_backends import (
-    ACP_BACKEND_GOOSE,
-    ACP_BACKEND_STRANDS,
-    ACP_BACKENDS_SIDE_READONLY,
-)
+from kiro_crew.acp_backends import ACP_BACKENDS_SIDE_READONLY
 from kiro_crew.agent_discovery import warm_project_agent_names
 from kiro_crew.agent_sdk.backend_identity import is_claude_backend_name
 from kiro_crew.agent_sdk.drivers.acp import (
-    claude_adapter_honours_session_options,
     claude_adapter_install_command,
     claude_adapter_min_version,
-    goose_side_home_supported,
 )
 from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.config.loader import (
@@ -42,8 +36,10 @@ from kiro_crew.config.loader import (
 from kiro_crew.dashboard.handlers.prompts_authoring import _utf8_or_none
 from kiro_crew.dashboard.handlers.side_queue_body import read_side_queue_body
 from kiro_crew.dashboard.request_priority import owner_start_priority
+from kiro_crew.dashboard.side_confinement import SideConfinementError, side_confinement
+from kiro_crew.dashboard.side_confinement import side_read_only_tools as _side_read_only_tools
 from kiro_crew.dashboard.side_context import build_side_message
-from kiro_crew.dashboard.side_readonly_spec import ReadOnlySpecError, publish_readonly_spec
+from kiro_crew.dashboard.side_readonly_spec import ReadOnlySpecError
 from kiro_crew.dashboard.side_state import (
     MAX_SIDE_QUEUE,
     STEER_CONSUMED,
@@ -64,7 +60,6 @@ from kiro_crew.hooks import HookManager
 from kiro_crew.llm_helpers import (
     AcpError,
     PromptBusyExhaustedError,
-    ToolApprovalPolicy,
     stream_and_collect,
 )
 from kiro_crew.security import StreamRedactor, redact
@@ -389,24 +384,6 @@ async def _try_side_steer(
     return steer_id
 
 
-async def _side_read_only_tools(side_backend: str | None) -> bool:
-    """Whether a side turn on *side_backend* runs read-only tools.
-
-    One answer for the turn and for ``GET /api/chat/side/tools``, so the footer
-    states what the turn does. ``None`` is a config that did not load.
-    """
-    if side_backend is None or side_backend not in ACP_BACKENDS_SIDE_READONLY:
-        return False
-    if is_claude_backend_name(side_backend):
-        # The confinement rides _meta.claudeCode.options, which an adapter
-        # below the verified floor may ignore.
-        return await asyncio.to_thread(claude_adapter_honours_session_options)
-    if side_backend == ACP_BACKEND_GOOSE:
-        # The confinement is a separate goose home, which only POSIX hosts get.
-        return goose_side_home_supported()
-    return True
-
-
 @redaction_seams.in_seam(redaction_seams.CHAT)
 async def _run_side_turn(
     state: DashboardState,
@@ -659,76 +636,23 @@ async def _run_side_turn(
 
         # Whether this turn may EXECUTE read-only tools is a positive capability
         # of the harness (``ACP_BACKENDS_SIDE_READONLY``, harness-parity H6),
-        # never a negation. A harness's own pre-approval surface is one the gate
-        # cannot see, so each member confines its side session so that surface
-        # cannot reach a write: kiro-cli through the derived agent spec below,
-        # claude-agent-acp through the session options its client sends for
-        # ``side_read_only``, goose through the separate goose home its launch
-        # builds for ``side_read_only``, Strands through its gate module, which
-        # asks about every call, and a launch that mounts no MCP server for
-        # ``side_read_only``. Off the set — or with the harness unknown because
-        # the config never loaded — the turn runs the pre-allowance posture: the
-        # base agent under REJECT_ALL, and the prompt and fallback say tools are
-        # unavailable here.
-        tools_available = await _side_read_only_tools(side_backend)
-        claude_side = tools_available and is_claude_backend_name(side_backend)
-        goose_side = tools_available and side_backend == ACP_BACKEND_GOOSE
-        strands_side = tools_available and side_backend == ACP_BACKEND_STRANDS
-        side_session_kwargs: dict[str, Any] = {}
-        if strands_side:
-            # Strands reads no kiro agent spec. Every call asks through Crew's gate
-            # module; on a ``side_read_only`` session only the harness's own file
-            # read is proven, and every other call is refused before the gate.
-            side_agent: str | None = kiro_agent or slot_agent
-            approval_policy = ToolApprovalPolicy.READ_ONLY
-            binding: tuple[str, ...] = (side_agent or "", project or "", "strands_read_only")
-            side_session_kwargs["side_read_only"] = True
-        elif goose_side:
-            # goose reads no kiro agent spec either. Its launch starts the side
-            # session on a goose home of its own, where no permission.yaml can
-            # pre-approve a tool and no MCP server is mounted, so every call
-            # reaches the READ_ONLY gate below.
-            side_agent = kiro_agent or slot_agent
-            approval_policy = ToolApprovalPolicy.READ_ONLY
-            binding = (side_agent or "", project or "", "goose_read_only")
-            side_session_kwargs["side_read_only"] = True
-        elif claude_side:
-            # claude reads no kiro agent spec. Its client starts the session with
-            # only the read built-ins and no MCP server and pins the asking mode,
-            # so every web call reaches the READ_ONLY gate below. Read, Grep and
-            # Glob inside the work dir run natively, which is a read, and the
-            # session's deny rules keep them off the host's sensitive paths.
-            side_agent = kiro_agent or slot_agent
-            approval_policy = ToolApprovalPolicy.READ_ONLY
-            binding = (side_agent or "", project or "", "claude_read_only")
-            side_session_kwargs["side_read_only"] = True
-        elif tools_available:
-            # The side session runs under ``<agent>--readonly``: the resolved
-            # agent's spec with every backend-side grant emptied
-            # (``allowedTools: []``, no ``autoApprove``, no ``toolsSettings``
-            # ``allowed*``/``trusted*``/``auto*``, no ``includeMcpJson``, an
-            # empty KAS policy, no lifecycle hooks). kiro-cli approves a granted
-            # tool itself and never raises a permission request, so under the
-            # parent's own spec the READ_ONLY gate below would never see the
-            # user's main-chat grants — cron removals included. With the derived
-            # spec every call kiro-cli does not trust natively raises a request
-            # and the gate judges it (kiro-cli runs ``fs_read`` itself — a read,
-            # so the guarantee holds outside the gate). Derived
-            # from the live base spec on every turn (regenerated when the base
-            # changes, written only when the content differs) and published
-            # into the kiro agent registry, the only place kiro-cli loads agents
-            # from; see ``side_readonly_spec``. File I/O, so off the loop. FAIL
-            # CLOSED: a turn whose spec cannot be produced is refused below
-            # (``ReadOnlySpecError``) — it never runs under the base agent.
-            base_agent = kiro_agent or slot_agent or "kirocrew"
-            published = await asyncio.to_thread(publish_readonly_spec, base_agent, project)
-            side_agent = published.name
-            approval_policy = ToolApprovalPolicy.READ_ONLY
-            binding = (published.name, project or "", published.digest)
-        else:
-            side_agent = kiro_agent or slot_agent
-            approval_policy = ToolApprovalPolicy.REJECT_ALL
-            binding = (side_agent or "", project or "", "reject_all")
+        # never a negation. Each member confines its side session so its own
+        # pre-approval surface cannot reach a write; ``side_confinement`` holds
+        # that choice for both this handler and thread replies, together with
+        # the boundary-prompt flags. Off the set — or with the harness unknown
+        # because the config never loaded — the turn runs the pre-allowance
+        # posture: the base agent under REJECT_ALL, and the prompt and fallback
+        # say tools are unavailable here.
+        confinement = await side_confinement(
+            side_backend, kiro_agent=kiro_agent, slot_agent=slot_agent, project=project
+        )
+        tools_available = confinement.tools_available
+        side_agent = confinement.side_agent
+        approval_policy = confinement.approval_policy
+        binding: tuple[str, ...] = confinement.binding
+        side_session_kwargs: dict[str, Any] = (
+            {"side_read_only": True} if confinement.side_read_only_session else {}
+        )
         if slot.is_restricted:
             # Memory withheld as in the incognito or temporary parent (on claude,
             # Claude Code's auto-memory off); in the binding so a tightening rebinds.
@@ -821,7 +745,7 @@ async def _run_side_turn(
         # card to fall back to, so the boundary names no shell. The check stats
         # files, so it runs off the loop and only for a turn that sends the
         # boundary.
-        shell_available = not (claude_side or goose_side or strands_side)
+        shell_available = confinement.shell_available
         if send_envelope and shell_available:
             shell_available = await asyncio.to_thread(name_grant.environment_refusal) is None
         message = build_side_message(
@@ -830,8 +754,9 @@ async def _run_side_turn(
             is_first_turn=send_envelope,
             tools_available=tools_available,
             shell_available=shell_available,
-            file_reads_available=not goose_side,
-            searches_available=not strands_side,
+            file_reads_available=confinement.file_reads_available,
+            searches_available=confinement.searches_available,
+            web_available=confinement.web_available,
             cfg=cfg,
         )
         turn_t0 = time.monotonic()
@@ -977,6 +902,14 @@ async def _run_side_turn(
             exc,
         )
         _broadcast(role="assistant", content=str(exc), is_error=True, final=True)
+    except SideConfinementError as exc:
+        logger.warning(
+            "Side turn refused: confinement preflight for slot=%s run_id=%s: %s",
+            slot.key,
+            run_id,
+            exc,
+        )
+        _broadcast(role="assistant", content=redact(str(exc)), is_error=True, final=True)
     except ReadOnlySpecError as exc:
         # Terminal for this turn, and never a fallback to the base agent: without
         # the derived spec the READ_ONLY gate would not see the base agent's

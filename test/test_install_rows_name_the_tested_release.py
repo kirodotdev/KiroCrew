@@ -155,7 +155,9 @@ async def test_the_side_footer_names_the_tested_install(monkeypatch):
     """The footer an adapter below the options floor gets names the notice's command."""
     config = SimpleNamespace(agent=SimpleNamespace(acp_backend=ACP_BACKEND_CLAUDE))
     monkeypatch.setattr(side_mod.KiroCrewConfig, "load", staticmethod(lambda *a, **k: config))
-    monkeypatch.setattr(side_mod, "claude_adapter_honours_session_options", lambda: False)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.side_confinement.claude_adapter_honours_session_options", lambda: False
+    )
     response = await side_mod.api_side_tools(make_mocked_request("GET", "/api/chat/side/tools"))
     footer = json.loads(response.text)
     assert footer["claude_adapter_outdated"]

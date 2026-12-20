@@ -418,6 +418,26 @@ PI_READ_ONLY_BUILTINS: dict[str, str] = {
     "ls": "fs_read",
 }
 
+#: opencode's read-only built-ins, keyed by the tool name its initial ``tool_call``
+#: frame states in ``title`` (the later ``tool_call_update`` frames carry the
+#: command or target and do not rewrite ``harness_tool_name_cache``), mapped to
+#: ``(kiro-cli policy name, target parameter)``. Captured live on opencode 1.19.6
+#: (``test/fixtures/acp_frames/opencode/side-read-only-live.jsonl``): ``read`` (kind
+#: ``read``, rawInput ``filePath``), ``grep`` and ``glob`` (both kind ``search``,
+#: rawInput ``path``). The permission proof relies on opencode emitting that
+#: initial ``tool_call`` frame before ``session/request_permission``, which the
+#: capture shows for every tool (and a reused id is rewritten only by the next
+#: ``tool_call`` frame, never by a refinement). opencode resolves a relative or
+#: missing target against the session's work dir, which the gate cannot see, so
+#: only an absolute target is proved. The name proves the tool only while no
+#: plugin or custom tool can shadow the harness's own registry entry
+#: (``acp.harness.opencode``'s side refusal).
+OPENCODE_READ_ONLY_BUILTINS: dict[str, tuple[str, str]] = {
+    "read": ("fs_read", "filePath"),
+    "grep": ("grep", "path"),
+    "glob": ("glob", "path"),
+}
+
 #: Every harness whose permission TITLE is its bare tool name -> that name's
 #: kiro-cli name, so governance asks the title and ``harness_builtin_tool`` as one
 #: tool. claude is not here: its permission title carries the arguments

@@ -28,17 +28,8 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew import name_grant, redaction_seams
-from kiro_crew.acp_backends import (
-    ACP_BACKEND_GOOSE,
-    ACP_BACKEND_STRANDS,
-    ACP_BACKENDS_SIDE_READONLY,
-)
 from kiro_crew.agent_discovery import warm_project_agent_names
-from kiro_crew.agent_sdk.backend_identity import is_claude_backend_name
-from kiro_crew.agent_sdk.drivers.acp import (
-    claude_adapter_honours_session_options,
-    goose_side_home_supported,
-)
+from kiro_crew.agent_sdk.drivers.acp_vocab import is_side_confinement_refusal
 from kiro_crew.agent_sdk.host_auth import signed_out_message
 from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.config.loader import KiroCrewConfig, rescan_before_refusal, resolve_agent_bindings
@@ -51,7 +42,8 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.handlers._shared import read_bounded_json
 from kiro_crew.dashboard.request_priority import owner_start_priority
 from kiro_crew.dashboard.restored_rows import chained_older
-from kiro_crew.dashboard.side_readonly_spec import ReadOnlySpecError, publish_readonly_spec
+from kiro_crew.dashboard.side_confinement import SideConfinementError, side_confinement
+from kiro_crew.dashboard.side_readonly_spec import ReadOnlySpecError
 from kiro_crew.dashboard.side_turn_usage import persist_side_turn_usage
 from kiro_crew.dashboard.slot_ownership import deny_app_slot_access, slot_not_found
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -68,7 +60,6 @@ from kiro_crew.history import (
 from kiro_crew.hooks import HookManager
 from kiro_crew.llm_helpers import (
     PromptBusyExhaustedError,
-    ToolApprovalPolicy,
     stream_and_collect,
 )
 from kiro_crew.members import DM_SLOT_MODE
@@ -159,6 +150,18 @@ THREAD_BOUNDARY_PROMPT_LISTING = (
     "user asks for them. Never claim that a tool is unconfigured or suggest "
     "enabling it. If the user wants a change made, tell them to ask in the "
     "main chat." + _MAIN_CHAT_REASON
+)
+
+#: The read-only boundary for a thread session that reads files and searches the
+#: codebase but has no shell and no web or page-fetch tool (opencode).
+THREAD_BOUNDARY_PROMPT_FILE_READS_AND_SEARCH = (
+    "This thread is read-only: lookups work here, but changes don't. Reading files "
+    "by their absolute path and searching the codebase run without asking, so use "
+    "them when a reply needs them. There is no shell here and no web or page-fetch "
+    "tool. Writing or editing files, running commands, and MCP tools are refused "
+    "here, even when the user asks for them. Never claim that a tool is "
+    "unconfigured or suggest enabling it. If the user wants a change made, tell "
+    "them to ask in the main chat." + _MAIN_CHAT_REASON
 )
 
 #: The read-only boundary for a thread session whose one tool reads a file's text
@@ -461,6 +464,7 @@ def build_thread_message(
     shell_available: bool = True,
     file_reads_available: bool = True,
     searches_available: bool = True,
+    web_available: bool = True,
 ) -> str:
     """The whole envelope, every time: a thread turn always cold-starts its
     session, so nothing carries over between replies."""
@@ -495,15 +499,16 @@ def build_thread_message(
         parts.append(f"{_THREAD_HEADER}\n" + "\n".join(lines) + f"\n{_BLOCK_END}")
     if not tools_available:
         parts.append(THREAD_BOUNDARY_PROMPT_NO_TOOLS)
+    elif shell_available:
+        parts.append(THREAD_BOUNDARY_PROMPT)
+    elif not file_reads_available:
+        parts.append(THREAD_BOUNDARY_PROMPT_LISTING)
+    elif not searches_available:
+        parts.append(THREAD_BOUNDARY_PROMPT_FILE_READS)
+    elif not web_available:
+        parts.append(THREAD_BOUNDARY_PROMPT_FILE_READS_AND_SEARCH)
     else:
-        if shell_available:
-            parts.append(THREAD_BOUNDARY_PROMPT)
-        elif file_reads_available and not searches_available:
-            parts.append(THREAD_BOUNDARY_PROMPT_FILE_READS)
-        elif file_reads_available:
-            parts.append(THREAD_BOUNDARY_PROMPT_NO_SHELL)
-        else:
-            parts.append(THREAD_BOUNDARY_PROMPT_LISTING)
+        parts.append(THREAD_BOUNDARY_PROMPT_NO_SHELL)
     parts.append(f"User: {text}")
     return "\n\n".join(parts)
 
@@ -1201,31 +1206,19 @@ async def _thread_turn_body(
                 slot.key,
                 exc_info=True,
             )
-        tools_available = backend is not None and backend in ACP_BACKENDS_SIDE_READONLY
         # The same confinement per harness as a Side Chat turn
-        # (dashboard/handlers/side.py): claude, goose and Strands through the
-        # session shape their client starts for ``side_read_only``, kiro-cli
-        # through the derived spec.
-        claude_thread = tools_available and is_claude_backend_name(backend)
-        if claude_thread and not await asyncio.to_thread(claude_adapter_honours_session_options):
-            tools_available = claude_thread = False
-        if backend == ACP_BACKEND_GOOSE and not goose_side_home_supported():
-            tools_available = False
-        goose_thread = tools_available and backend == ACP_BACKEND_GOOSE
-        strands_thread = tools_available and backend == ACP_BACKEND_STRANDS
-        session_kwargs: dict[str, Any] = {}
-        if claude_thread or goose_thread or strands_thread:
-            agent: str | None = kiro_agent or slot_agent
-            approval_policy = ToolApprovalPolicy.READ_ONLY
-            session_kwargs["side_read_only"] = True
-        elif tools_available:
-            base_agent = kiro_agent or slot_agent or "kirocrew"
-            published = await asyncio.to_thread(publish_readonly_spec, base_agent, project)
-            agent = published.name
-            approval_policy = ToolApprovalPolicy.READ_ONLY
-        else:
-            agent = kiro_agent or slot_agent
-            approval_policy = ToolApprovalPolicy.REJECT_ALL
+        # (dashboard.side_confinement): claude, goose, Strands and opencode
+        # through the session shape their client starts for ``side_read_only``,
+        # kiro-cli/KAS through the derived spec, anything off the set REJECT_ALL.
+        confinement = await side_confinement(
+            backend, kiro_agent=kiro_agent, slot_agent=slot_agent, project=project
+        )
+        tools_available = confinement.tools_available
+        agent: str | None = confinement.side_agent
+        approval_policy = confinement.approval_policy
+        session_kwargs: dict[str, Any] = (
+            {"side_read_only": True} if confinement.side_read_only_session else {}
+        )
         if slot.is_restricted:
             # Memory withheld as in the incognito or temporary parent (on claude,
             # Claude Code's auto-memory off), as on a Side Chat.
@@ -1250,7 +1243,7 @@ async def _thread_turn_body(
         # BASH_ENV, an ambiguous PATH) each one is declined and a thread has no
         # card to fall back to, so the boundary names no shell. The check stats
         # files, so it runs off the loop.
-        shell_available = not (claude_thread or goose_thread or strands_thread)
+        shell_available = confinement.shell_available
         if tools_available and shell_available:
             shell_available = await asyncio.to_thread(name_grant.environment_refusal) is None
         message = build_thread_message(
@@ -1260,8 +1253,9 @@ async def _thread_turn_body(
             text,
             tools_available=tools_available,
             shell_available=shell_available,
-            file_reads_available=not goose_thread,
-            searches_available=not strands_thread,
+            file_reads_available=confinement.file_reads_available,
+            searches_available=confinement.searches_available,
+            web_available=confinement.web_available,
         )
         turn_t0 = time.monotonic()
         try:
@@ -1358,6 +1352,14 @@ async def _thread_turn_body(
     except HistoryLockTimeout:
         logger.warning("Thread turn: store lock timeout for slot=%s mid=%s", slot.key, mid)
         _final(_FAILED_FALLBACK, is_error=True)
+    except SideConfinementError as exc:
+        logger.warning(
+            "Thread turn refused: confinement preflight for slot=%s mid=%s: %s",
+            slot.key,
+            mid,
+            exc,
+        )
+        _final(redact(str(exc)), is_error=True)
     except ReadOnlySpecError as exc:
         logger.warning(
             "Thread turn refused: read-only agent spec unavailable (%s) for slot=%s mid=%s: %s",
@@ -1395,6 +1397,14 @@ async def _thread_turn_body(
 
             _mark_kiro_signed_out(state)
             _final(signed_out_message(backend or ""), is_error=True)
+        elif is_side_confinement_refusal(exc):
+            logger.warning(
+                "Thread turn refused: side confinement unavailable for slot=%s mid=%s: %s",
+                slot.key,
+                mid,
+                exc,
+            )
+            _final(redact(str(exc)), is_error=True)
         else:
             logger.exception("Thread turn failed: slot=%s mid=%s run_id=%s", slot.key, mid, run_id)
             _final(_FAILED_FALLBACK, is_error=True)

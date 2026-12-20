@@ -609,7 +609,11 @@ async def _handle_permission(self: AcpClient, msg: JsonRpcMessage) -> None:
     unrecorded, while its reject id is kept so a floor refusal answers with the
     advertised reject option.
     """
-    event = self._build_permission_event(msg)
+    # Only an OpenCode Side Chat turn runs its search-root proof off the loop.
+    if self.backend == ACP_BACKEND_OPENCODE and getattr(self, "_side_read_only", False):
+        event = await asyncio.to_thread(self._build_permission_event, msg)
+    else:
+        event = self._build_permission_event(msg)
     if event is None:
         if msg.id is not None:
             await self._send_error(msg.id, -32600, "invalid request id")
