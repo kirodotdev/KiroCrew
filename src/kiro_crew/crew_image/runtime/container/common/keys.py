@@ -162,9 +162,7 @@ def next_incarnation(previous: str) -> str:
     """
     prev_counter = 0
     if previous:
-        head, _, _rest = previous.partition("-")
-        if head.isdigit():
-            prev_counter = int(head)
+        prev_counter = incarnation_counter(previous)
     return f"{prev_counter + 1:020d}-{secrets.token_hex(8)}"
 
 
@@ -179,7 +177,9 @@ def incarnation_counter(token: str) -> int:
     if not token:
         return 0
     head, _, _rest = token.partition("-")
-    return int(head) if head.isdigit() else 0
+    # ASCII only and bounded: str.isdigit() is true for "\u00b2" and int() of a long run
+    # raises, and this reads a token another task wrote to shared storage.
+    return int(head) if head.isascii() and head.isdigit() and len(head) <= 30 else 0
 
 
 def incarnation_supersedes(committed: str, this_task: str) -> bool:

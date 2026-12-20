@@ -40,9 +40,11 @@ DELETE /api/projects/{id}
 DELETE /api/workflows/kas/recipes
 DELETE /v1/crew/artifacts/{artifact_id}
 DELETE /v1/conversations/{conversation_id}
+DELETE /v1/crew/owner/bots/{slug}
 DELETE /v1/crew/owner/bots/{slug}/goals/items/{goal_id}
 DELETE /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}
 DELETE /v1/crew/owner/grants/{grant_id}
+DELETE /v1/crew/schedules/{schedule_id}
 DELETE /v1/files/{file_id}
 GET /.well-known/oauth-authorization-server
 GET /api/admin/compliance/yolo-status
@@ -301,9 +303,11 @@ GET /v1/crew/grant
 GET /v1/crew/info
 GET /v1/crew/owner/approvals
 GET /v1/crew/owner/approvals/{approval_id}
+GET /v1/crew/owner/cards
 GET /v1/crew/owner/grant-requests
 GET /v1/crew/owner/grant-requests/{request_id}
 GET /v1/crew/owner/grants
+GET /v1/crew/schedules
 GET /v1/crew/workflows/runs
 GET /v1/crew/workflows/runs/{run_id}
 GET /v1/models
@@ -317,7 +321,9 @@ PATCH /api/knowledge/sources/{id}
 PATCH /api/memory/provider/items/{id}
 PATCH /api/security/soft-confirm-allows
 PATCH /v1/crew/artifacts/{artifact_id}
+PATCH /v1/crew/owner/bots/{slug}
 PATCH /v1/crew/owner/grants/{grant_id}
+PATCH /v1/crew/schedules/{schedule_id}
 POST /api/agent-ask/open
 POST /api/agent-ask/{ask_id}/wait
 POST /api/agent-ask/{ask_id}/withdraw
@@ -447,6 +453,7 @@ POST /api/chat/slots/{slot}/question/dismiss
 POST /api/chat/slots/{slot}/question/steer
 POST /api/chat/slots/{slot}/terminal-run
 POST /api/chat/work-items/pull
+POST /api/computer-use/desktop-agent/addressed
 POST /api/computer-use/desktop-agent/ask
 POST /api/computer-use/desktop-agent/panel-input
 POST /api/computer-use/desktop-agent/pause
@@ -474,6 +481,7 @@ POST /api/guide/agent/observe
 POST /api/guide/agent/start
 POST /api/hooks/agent
 POST /api/instances/{id}/crew-turn
+POST /api/kas-bundle/kiro-cli-notice/dismiss
 POST /api/knowledge/agent-document
 POST /api/knowledge/import
 POST /api/knowledge/ingest
@@ -627,10 +635,14 @@ POST /v1/crew/knowledge/search
 POST /v1/crew/memory/recall
 POST /v1/crew/notifications
 POST /v1/crew/owner/approvals/{approval_id}/decision
+POST /v1/crew/owner/bots/{slug}/avatar
 POST /v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore
 POST /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore
+POST /v1/crew/owner/cards/{card_id}/decision
 POST /v1/crew/owner/grant-requests/{request_id}/decision
 POST /v1/crew/owner/grants/{grant_id}/resume
+POST /v1/crew/schedules
+POST /v1/crew/schedules/{schedule_id}/run
 POST /v1/crew/workflows/runs
 POST /v1/crew/workflows/runs/{run_id}/cancel
 POST /v1/files

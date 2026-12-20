@@ -17,8 +17,8 @@ For installation and the first run, see
 Three layers sit beneath Kiro Crew, and the distinction matters:
 
 1. **An ACP harness** is an agent *runtime*, not an agent. The default is KAS,
-   kiro-cli's v3 engine (`kiro-cli acp --agent-engine v3`), and the Kiro CLI
-   harness is the selectable floor. A harness owns the LLM connection, tool execution
+   Kiro Crew's own bundled engine (`acp/kas_route.py`), which is also the
+   selectable floor; a saved Kiro CLI pick runs on it. A harness owns the LLM connection, tool execution
    (bash, file read/write, grep, glob), MCP server management, session
    persistence, context compaction, and **ACP** (the Agent Client Protocol): a
    JSON-RPC 2.0 stdio interface any orchestrator can drive. Other selectable
@@ -344,8 +344,11 @@ order, and the order is load-bearing:
 4. Wait for the update coordinator's stop (bounded), then cancel in-flight
    handler tasks.
 5. Stop the cron service, then the heartbeat service.
-6. Stop the pooled MCP gateway broker and its backends (spawned in their own
-   session, so they would otherwise outlive the gateway).
+6. Start stopping the pooled MCP gateway broker and its backends (spawned in
+   their own session, so they would otherwise outlive the gateway). The stop's
+   own bound is longer than the whole graceful budget, so it runs beside step 7
+   and the steps after it, and is awaited last; a deadline cut leaves it running
+   through the exit's tail.
 7. Concurrently: stop the adaptive controller, cancel subagents, close all
    sessions, close WebSocket connections and then the dashboard runner, close
    each channel client, and cancel background tasks (model download, feature
@@ -470,7 +473,8 @@ Outer to inner:
 4. **OS sandbox** (`sandbox.py`). `agent.sandbox` defaults to `auto`, engaging
    OS-level isolation (user namespaces on Linux, `sandbox-exec`/Seatbelt on
    macOS) at the **standard** tier, which masks `~/.gnupg`, `~/.docker`,
-   `~/.azure`, `~/.config/gcloud` and the crew vault but deliberately leaves
+   `~/.azure`, `~/.config/gcloud`, the crew vault and the desktop app's cookie
+   jar but deliberately leaves
    `~/.aws`, `~/.ssh` and `~/.kube` visible so the `aws` CLI,
    `credential_process`, git-over-SSH and `kubectl` work inside the agent. Set
    `strict` to also mask those (at the cost of those tools); set `off` to skip

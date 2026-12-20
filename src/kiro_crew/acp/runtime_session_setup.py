@@ -65,7 +65,6 @@ from kiro_crew.acp.types import (
     ACP_BACKENDS_USER_LEVEL_AGENT_SPECS_ONLY,
     overlay_project_scope,
 )
-from kiro_crew.agent_files import LITE_AGENT_FILENAME
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CODEX,
     ACP_BACKENDS_CREW_OAUTH_BRIDGE,
@@ -167,18 +166,16 @@ def _pooled_session_servers_and_ref_spec(
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None, tuple[str, ...], tuple[PrunedServer, ...]]:
     """The pooled stub array AND the guard's spec snapshot, from one off-loop hop.
 
-    The third element names the ``mcp.json`` servers that spec's opt-in mounts on
-    *backend* (:func:`mcp_json_server_names`), read in the same hop for the same
-    reason, and empty when there is no snapshot. The fourth is the servers the spec
-    writer dropped from *agent*'s spec for a command not found
-    (:func:`~kiro_crew.acp.mcp_prune.spec_dropped_servers`), read here too so the
+    The third element names the ``mcp.json`` servers that spec's opt-in mounts on *backend*
+    (:func:`mcp_json_server_names`), read in the same hop for the same reason, and empty when there
+    is no snapshot. The fourth is the servers the spec writer dropped from *agent*'s spec for a
+    command not found (:func:`~kiro_crew.acp.mcp_prune.spec_dropped_servers`), read here too so the
     session's report can name them as failed with no hop of its own.
 
-    Module-level so the hop is one ``to_thread`` call with no closure, and so the
-    two reads stay together: adding the snapshot as a second hop would be the
-    scheduling point H13 forbids on the kiro path. The array is resolved FIRST
-    and the snapshot is the passenger: a snapshot failure resolves to ``None``
-    and cannot cost the session its array.
+    Module-level so the hop is one ``to_thread`` call with no closure, and so the two reads stay
+    together: adding the snapshot as a second hop would be the scheduling point H13 forbids on the
+    kiro path. The array is resolved FIRST and the snapshot is the passenger: a snapshot failure
+    resolves to ``None`` and cannot cost the session its array.
 
     The overlay lookup's scope is :func:`overlay_project_scope`'s answer for
     *backend*, splatted at the call itself: the ``session_servers`` ratchet reads
@@ -186,10 +183,9 @@ def _pooled_session_servers_and_ref_spec(
     both of the runtime's session-array paths. The snapshot is read project-nearest,
     and on KAS by the rule KAS resolves a user-level name by (:func:`user_level_ref_spec`).
 
-    *ref_spec* is that spec when the session runs an app's launch copy, read by its
-    path at spawn (``AcpRuntime._pool_lookup``). Then *agent* is the registered spec's
-    overlay name, and the lookup is user-level: kiro-cli reads no checkout spec for a
-    launch copy, so a checkout's file of that name says nothing about this session.
+    *ref_spec* is that spec when the session runs an app's launch copy, read by its path at spawn
+    (``AcpRuntime._pool_lookup``). Then *agent* is the registered spec's overlay name, and the
+    lookup is user-level: kiro-cli reads no checkout spec for a launch copy.
 
     *session_key* reaches the lookup on KAS only (a positive ``backend == kas`` check), the one
     non-mirrored host a crewmate's worker runs on: its stubs are the session's crewmate's
@@ -200,6 +196,8 @@ def _pooled_session_servers_and_ref_spec(
     grant (:func:`whole_server_stubs`): every agent of a KAS chat reaches the session's one stub,
     and KAS narrows each agent to its own ``tools`` itself.
     """
+    from kiro_crew.apps.agent_launch import unattended_session_stubs
+
     scope_dir = None if ref_spec is not None else work_dir
     kas = backend == ACP_BACKEND_KAS
     worker: dict[str, Any] = {"worker_session_key": session_key} if session_key and kas else {}
@@ -207,6 +205,7 @@ def _pooled_session_servers_and_ref_spec(
         overlay, agent, **overlay_project_scope(backend, scope_dir), **worker
     )
     servers = whole_server_stubs(servers) if kas else servers
+    servers = unattended_session_stubs(session_key, servers, ref_spec)
     if ref_spec is None and backend in ACP_BACKENDS_USER_LEVEL_AGENT_SPECS_ONLY:
         ref_spec = user_level_ref_spec(agent, work_dir)
     spec = ref_spec if ref_spec is not None else _ref_spec_snapshot(agent, work_dir)
@@ -226,15 +225,14 @@ def _kas_worker_stub_names(
     The names of the entries :func:`_pooled_session_servers_and_ref_spec` just
     returned for this session, so KAS withholds from its projection exactly the
     servers ``session/new`` injects: one lookup answers both, and a crewmate edit
-    or an overlay refresh landing in between cannot make them differ. Handed in
-    for a crewmate worker session, and for the background helper, whose
-    projection withdraws every stub its spec does not mount. ``None`` for every
-    other host, agent, or a worker session with no key: the projection then asks
-    the overlay by agent name, as before.
+    or an overlay refresh landing in between cannot make them differ. A second
+    lookup can: the boot's first overlay rewrite landing between the two would
+    leave a chat that starts before the broker with its servers on neither side,
+    instead of running them per chat. Handed in for every KAS session. ``None``
+    for every other host, or a worker session with no key: the projection then
+    asks the overlay by agent name.
     """
-    if backend == ACP_BACKEND_KAS and (
-        (agent == MATE_WORKER_AGENT and session_key) or agent == Path(LITE_AGENT_FILENAME).stem
-    ):
+    if backend == ACP_BACKEND_KAS and (agent != MATE_WORKER_AGENT or session_key):
         return frozenset(
             str(entry["name"]) for entry in pooled if isinstance(entry, dict) and entry.get("name")
         )
@@ -472,6 +470,9 @@ def _refuse_if_loader_unreachable(self: AcpRuntime, active_agent: str, kas_agent
     # ``getattr``: a bare runtime built with ``object.__new__`` for the
     # projection alone (the same shape ``_kas_custom_agents`` tolerates for
     # ``_work_dir``) has never handshaken and so has nothing to enforce.
+    # The one reader of ``_tool_search_wire``. A process deferring behind KAS's own
+    # loader (``kas_engine_loader``) sent ``enabled`` false, which KAS ignores, so
+    # this lets its session start; that is safe only while this stays the one reader.
     wire = getattr(self, "_tool_search_wire", {}).get("toolSearch")
     if not (isinstance(wire, dict) and wire.get("enabled")) or not kas_agents:
         return
@@ -603,7 +604,7 @@ async def _kas_custom_agents(
     is a double registration.
 
     *worker_stub_names* is :func:`_kas_worker_stub_names`' answer, handed down
-    only when it is one (a KAS crewmate worker), so every other host's call is
+    only when it is one (a KAS session), so every other host's call is
     unchanged. *session_cwd* is the session's own directory, for a host that reads
     workspace settings beside the session.
 

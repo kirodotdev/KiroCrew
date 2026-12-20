@@ -183,7 +183,7 @@ VARIANTS: tuple[Variant, ...] = (
                 },
             ),
         ),
-        expected=VERDICT_NOT_BOUNDED,
+        expected=VERDICT_BOUNDED,
     ),
     Variant(
         "wildcard",

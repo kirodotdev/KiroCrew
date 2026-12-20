@@ -1,7 +1,7 @@
 # KiroCrew gateway — compose example.
 #
 #   docker compose up -d
-#   docker compose exec kirocrew kiro-cli login          # one-time agent login
+#   docker compose exec kirocrew kirocrew kas login      # one-time Kiro sign-in
 #   docker compose exec kirocrew kirocrew token --ttl 2h # mint a dashboard link
 #
 # Then open the printed link at http://localhost:5476/?token=...
@@ -22,8 +22,8 @@ services:
       # TLS reverse proxy. See docs/guides/docker.md "Networking and security".
       - "127.0.0.1:5476:5476"
     volumes:
-      # One named volume persists everything: gateway state (~/.kiro/crew),
-      # kiro-cli credentials, agents, skills. Named volume (not bind mount)
+      # One named volume persists everything: gateway state (~/.kiro/crew,
+      # Kiro Crew's own sign-in included), agents, skills. Named volume (not bind mount)
       # so ownership matches the image's non-root user on first use.
       - kirocrew-home:/home/kirocrew
     environment:
@@ -42,9 +42,11 @@ services:
       WECOM_BOT_ID: ${WECOM_BOT_ID:-}
       WECOM_SECRET: ${WECOM_SECRET:-}
       WEBEX_BOT_TOKEN: ${WEBEX_BOT_TOKEN:-}
-      # kiro-cli's own model credential — the alternative to the one-time
-      # `kiro-cli login` above. Scrubbed into the data home's .env like the
-      # channel credentials; the gateway hands it back to kiro-cli itself.
+      # Model credential, the alternative to the one-time `kirocrew kas login`
+      # above. The engine uses it only with agent.kas_api_key_sign_in set to
+      # true, which a first run with the key seeds (an existing config.json
+      # gets a startup note instead). Scrubbed into the data home's .env like
+      # the channel credentials.
       KIRO_API_KEY: ${KIRO_API_KEY:-}
       # Sandbox consent: if this runtime blocks user namespaces (no inner
       # sandbox), agent command execution stays disabled unless you

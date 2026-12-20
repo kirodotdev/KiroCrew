@@ -107,8 +107,9 @@ and each facade composes cohesive owners under `runtime/<area>/`:
 Three rules keep this layout safe to change:
 
 - Consumers require only the facades, except the update owners `main.js`
-  (`gateway-probe.js`, `install-splash.js`) and `ipc-registrar.js`
-  (`policy-channel.js`, `update-arm.js`, `gateway-arm.js`, `overnight.js`) require directly,
+  (`gateway-probe.js`, `install-splash.js`), `ipc-registrar.js`
+  (`policy-channel.js`, `update-arm.js`, `gateway-arm.js`, `overnight.js`) and
+  `gateway-supervisor.js` (`overnight.js`, for the spawn environment) require directly,
   and `runtime/desktop-agent/index.js` and `runtime/permission-guide/index.js`, which
   `main.js` composes as each area's own facade (see [Desktop agent](#desktop-agent)
   and [Permission guide](#permission-guide)). Their export names, factory options,
@@ -188,11 +189,12 @@ runs the gateway, so a reserved chord can always be given back.
   this app's, and at quit.
 - `panel-window.js`: a `type: "panel"` window, content-protected, always on top
   and on every Space, at the top center of the display under the pointer, shown
-  with `showInactive()`. Kiro Crew keeps its Dock tile while the panel shows and
-  after it hides: the `setVisibleOnAllWorkspaces` call with
-  `visibleOnFullScreen` makes Electron take the app out of the Dock, so the
-  panel makes it Regular and shows the tile again right after that call
-  (`keep-in-dock.js`, which `app-window-host.js` uses too). A shortcut press
+  with `showInactive()`. Kiro Crew keeps its Dock tile, and stays the active
+  app, while the panel shows and after it hides: the panel's
+  `setVisibleOnAllWorkspaces` call passes `skipTransformProcessType`, because
+  without it Electron turns the app into an accessory, which takes the tile out
+  of the Dock and hands activation to the next app (`app-window-host.js` still
+  makes the call without it and puts the tile back with `keep-in-dock.js`). A shortcut press
   or the tray's Ask with nothing live also calls `focus()`, so typing reaches
   the panel; a panel-type window takes
   key without activating the app (a click in the panel does activate it, as a
@@ -200,7 +202,14 @@ runs the gateway, so a reserved chord can always be given back.
   route on the dashboard's own session, signed in as the dashboard window is,
   and is created on first use and reused. It hides when the agent is turned off
   or the gateway stops being this app's, except during a run, whose Stop stays
-  on screen until the run ends. The local-dashboard gate admits its sender through
+  on screen until the run ends. Every hide, whatever made it (macOS included),
+  reaches the owner through the window's own `hide` event, which sends the
+  panel `desktop-agent:panel-hidden`, never kept for a later document, so the
+  panel ends its listening; a screen lock, which leaves the window on screen,
+  and a panel that reports listening while its window is hidden or the screen
+  is locked are told the same. Either notice drops a press still waiting for
+  the panel's document to load, and behind a locked screen a press or the
+  tray's Ask starts nothing (a press during a run still stops it). The local-dashboard gate admits its sender through
   `ipcRegistrar.admitLocalSurface`, and its mic requests never raise the macOS
   prompt (`mayAskForMic`). The window is frameless and transparent, with no
   vibrancy and the window's own shadow, redrawn after each fit: the page
@@ -429,10 +438,10 @@ Notes:
   localized instructions remain native. Page boundaries use a short Win32
   alpha-blended cross-fade that follows the system client-area animation setting;
   extraction itself stays on the native progress page without timer-driven art.
-- A fresh install's native Finish page discloses that the default Kiro agent
-  needs a separately installed and authenticated Kiro CLI, names `kiro-cli
-  login`, and links to <https://kiro.dev/cli/>. It never runs either step.
-  Auto-updates skip the Finish page and keep their existing automatic relaunch.
+- A fresh install's native Finish page offers to launch the app; it names no
+  Kiro CLI prerequisite, since the default agent runs the KAS engine the app
+  carries. Auto-updates skip the Finish page and keep their existing automatic
+  relaunch.
 
 See `../../docs/guides/windows-install.md` for the CI-built installer and the
 current Windows support status.

@@ -31,7 +31,50 @@ def test_the_200_lesson_store_report_is_pinned() -> None:
         startup_chars=38535,
         questions=5,
         reached={path: 5 for path in bench.PATHS},
+        questions_user=0,
+        reached_user={path: 0 for path in bench.PATHS},
     )
+
+
+def test_each_path_counts_user_taught_and_inferred_rules_apart() -> None:
+    """On 400 lessons the user-taught rules fill the rule block, so it holds no inferred rule.
+
+    The block built for a first message then holds each user-taught rule the message names and no
+    inferred one, while the per-message read and the recall call bring back both kinds. One count
+    for both kinds would be the share of user-taught rules in the sample.
+    """
+    bench = _bench()
+    report = bench.run_lesson_budget(400, seed=0)
+    inferred = report.questions - report.questions_user
+
+    assert report.rules_inferred[0] == 0
+    assert report.questions_user > 0 and inferred > 0, "the sample must hold both kinds"
+    assert report.reached_user["first_message"] == report.questions_user
+    assert report.reached["first_message"] == report.questions_user, "no inferred rule came back"
+    for path in ("per_message", "recall"):
+        assert report.reached[path] == report.questions
+        assert report.reached_user[path] == report.questions_user
+    assert (
+        f"brought back by first_message  {report.questions_user} of {report.questions}"
+        f" (user-taught {report.questions_user} of {report.questions_user},"
+        f" inferred 0 of {inferred})"
+    ) in bench.format_lesson_budget_report([report])
+
+
+def test_a_path_that_brings_nothing_back_counts_no_user_taught_rule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The user-taught count is of the rules a path brought back, not of the ones it was asked."""
+    from kiro_crew.vector_memory import VectorMemoryStore
+
+    bench = _bench()
+    monkeypatch.setattr(VectorMemoryStore, "recall", lambda self, *_args, **_kwargs: {})
+    report = bench.run_lesson_budget(400, seed=0)
+
+    assert report.questions_user > 0
+    assert report.reached["recall"] == 0
+    assert report.reached_user["recall"] == 0
+    assert report.reached_user["per_message"] == report.questions_user
 
 
 def test_the_same_seed_gives_the_same_report() -> None:
@@ -89,7 +132,7 @@ def test_the_action_is_listed_and_runs_from_the_cli(
     out = capsys.readouterr().out
     assert "STORE 200 lessons (seed 0):" in out
     assert "standing rules, inferred     19 of 24" in out
-    assert "brought back by recall         5 of 5" in out
+    assert "brought back by recall         5 of 5 (user-taught 0 of 0, inferred 5 of 5)" in out
     assert "topic_index" not in out
 
     seeded = _parser().parse_args(["bench", "lesson-budget", "--size", "200", "--seed", "1"])

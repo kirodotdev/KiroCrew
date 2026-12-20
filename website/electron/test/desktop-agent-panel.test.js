@@ -80,7 +80,7 @@ test("the panel is a hidden, frameless, non-activating macOS panel on top of eve
   assert.deepEqual(win.calls.find(([name]) => name === "setAlwaysOnTop"), ["setAlwaysOnTop", true, "floating"]);
   assert.deepEqual(
     win.calls.find(([name]) => name === "setVisibleOnAllWorkspaces"),
-    ["setVisibleOnAllWorkspaces", true, { visibleOnFullScreen: true }],
+    ["setVisibleOnAllWorkspaces", true, { visibleOnFullScreen: true, skipTransformProcessType: true }],
   );
   assert.ok(calls.includes("showInactive"));
   assert.ok(!calls.includes("show"), "never the activating show");
@@ -125,8 +125,9 @@ test("a press during a run is the shell's one stop: the panel shows if hidden, k
   await h.agent.whenStopSettled();
   assert.deepEqual(h.gateway.seen(), [`POST ${STOP_PATH}`], "one press, one stop request");
   assert.deepEqual(sentChannels(win.webContents), [
-    "desktop-agent:shortcut", "desktop-agent:shell-stop", "desktop-agent:shell-stop", "desktop-agent:shell-stop",
-  ], "the panel hears the shell's stop and is never asked to stop the run itself");
+    "desktop-agent:shortcut", "desktop-agent:shell-stop", "desktop-agent:shell-stop",
+    "desktop-agent:panel-hidden", "desktop-agent:shell-stop",
+  ], "the panel hears the shell's stop and its hide, and is never asked to stop the run itself");
   // A press once that stop answered is a second, deliberate one.
   press();
   (await h.gateway.next()).respond({ body: { run: { state: "stopped", reason: "person", target_app: "Notes" } } });
@@ -287,6 +288,7 @@ test("the panel answers the preload's remote check from the window's own localit
   panel.show();
   const wc = made[0].webContents;
   assert.equal(wc.askSync("dashboard:is-remote-gateway"), false);
+  assert.equal(wc.askSync("dashboard:linux-frameless"), false, "the preload's sync ask is answered, so it never blocks");
   local = false;
   assert.equal(wc.askSync("dashboard:is-remote-gateway"), true);
   local = "throw";
@@ -315,90 +317,30 @@ test("off macOS the panel is an ordinary window", () => {
 // --- the Dock ---------------------------------------------------------------
 //
 // On macOS, `setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })`
-// makes Electron turn the app into an accessory, which takes its tile out of
-// the Dock until the app is opened again. That tile is how a person brings
-// the main window back.
+// without `skipTransformProcessType` turns the app into an accessory: its tile
+// leaves the Dock until the app is opened again, and an app that was active
+// gives that up, so a panel summoned from the main window loses the keys. The
+// tile is how a person brings the main window back.
 
-/** The panel owner alone on `platform`; `appFor(made)` is Electron's `app`, given the windows it made. */
-function panelOn(platform, appFor) {
-  const { FakeBrowserWindow, made } = fakeBrowserWindowClass();
-  const panel = createPanelWindow({
-    BrowserWindow: FakeBrowserWindow,
-    app: appFor(made),
-    screen: { getCursorScreenPoint: () => ({ x: 0, y: 0 }), getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }) },
-    platform,
-    backendUrl: BACKEND_URL,
-    preloadPath: "/p.js",
-    mintLocalToken: async () => "",
-    isLocalSurface: () => true,
-    admitLocalSurface: () => () => {},
-  });
-  return { panel, made };
-}
-
-test("on macOS a shortcut press that creates and shows the panel keeps Kiro Crew Regular and in the Dock", BOUNDED, async () => {
+test("on macOS making, showing, hiding and remaking the panel never changes the activation policy or the Dock", BOUNDED, async () => {
   const { h, press } = await turnedOn();
-  assert.deepEqual(h.dock, [], "nothing before the panel exists");
   press();
-  const back = [["setActivationPolicy", "regular"], ["dock.show"]];
-  assert.deepEqual(h.dock, back);
-  // Showing, focusing and hiding the panel again do not take the tile away,
-  // so they do not put it back either.
   const win = h.panel();
   await h.send("desktop-agent:hide", win.webContents);
   press();
   press();
   assert.equal(win.visible, true);
-  assert.deepEqual(h.dock, back);
-  // A renderer that died is replaced by a new window, which makes the call again.
+  // A renderer that died is replaced by a new window, which makes the same call.
   win.webContents.emit("render-process-gone", {}, { reason: "crashed" });
   press();
   assert.equal(h.made.length, 2);
-  assert.deepEqual(h.dock, [...back, ...back]);
-});
-
-test("the panel puts the app back in the Dock after the call that takes it out, before the panel shows", () => {
-  // Recorded on the panel's own calls, so the order between them shows.
-  const { panel, made } = panelOn("darwin", (windows) => ({
-    setActivationPolicy: (policy) => windows[0].record("app.setActivationPolicy", policy),
-    dock: { show: () => windows[0].record("app.dock.show") },
-  }));
-  panel.show({ focus: true });
-  const calls = made[0].calls;
-  const names = calls.map(([name]) => name);
-  assert.deepEqual(calls.filter(([name]) => name.startsWith("app.")), [["app.setActivationPolicy", "regular"], ["app.dock.show"]]);
-  assert.ok(names.indexOf("setVisibleOnAllWorkspaces") < names.indexOf("app.setActivationPolicy"), "after the call that demotes the app");
-  assert.ok(names.indexOf("app.setActivationPolicy") < names.indexOf("app.dock.show"), "Regular, then the tile");
-  assert.ok(names.indexOf("app.dock.show") < names.indexOf("showInactive"), "back in the Dock before the panel shows");
-  panel.dispose();
-});
-
-test("off macOS the panel leaves the activation policy and the Dock alone", () => {
-  for (const platform of ["linux", "win32"]) {
-    const calls = [];
-    const app = { setActivationPolicy: (policy) => calls.push(policy), dock: { show: () => calls.push("dock.show") } };
-    const { panel, made } = panelOn(platform, () => app);
-    panel.show({ focus: true });
-    panel.hide();
-    panel.show();
-    assert.ok(made[0].calls.some(([name]) => name === "showInactive"), platform);
-    assert.deepEqual(calls, [], platform);
-    panel.dispose();
+  for (const made of h.made) {
+    assert.deepEqual(
+      made.calls.filter(([name]) => name === "setVisibleOnAllWorkspaces"),
+      [["setVisibleOnAllWorkspaces", true, { visibleOnFullScreen: true, skipTransformProcessType: true }]],
+    );
   }
-});
-
-test("on macOS a Dock call that throws, or an app without one, still shows the panel", () => {
-  const throwing = {
-    setActivationPolicy() { throw new Error("no activation policy"); },
-    dock: { show() { throw new Error("no Dock"); } },
-  };
-  for (const app of [throwing, {}, { dock: null }, undefined]) {
-    const { panel, made } = panelOn("darwin", () => app);
-    assert.doesNotThrow(() => panel.show({ focus: true }));
-    const names = made[0].calls.map(([name]) => name);
-    assert.ok(names.includes("showInactive") && names.at(-1) === "focus", "shown and made key");
-    panel.dispose();
-  }
+  assert.deepEqual(h.dock, [], "nothing to put back: the process type never changed");
 });
 
 test("the panel is admitted to the local gate while it is open, and only then", BOUNDED, async () => {
@@ -888,4 +830,125 @@ test("losing the gateway hides an idle panel", BOUNDED, async () => {
   h.state.ownership = "none";
   await h.agent.refresh();
   assert.equal(win.visible, false);
+});
+
+// --- the panel never listens while its window is hidden ------------------------
+
+const HIDDEN = "desktop-agent:panel-hidden";
+const hiddenNotices = (wc) => sentChannels(wc).filter((channel) => channel === HIDDEN).length;
+
+/** A shown, loaded panel whose document reports it is listening. */
+async function listeningPanel() {
+  const { h, press } = await turnedOn();
+  press();
+  const win = h.panel();
+  await win.webContents.loaded;
+  win.webContents.emit("did-finish-load");
+  await report(h, win.webContents, { live: false, listening: true });
+  assert.equal(hiddenNotices(win.webContents), 0, "a shown panel that listens is told nothing");
+  return { h, win };
+}
+
+test("every way the panel window hides tells its document once, so its listening ends", BOUNDED, async () => {
+  const hides = {
+    // Settings' Clear shortcut turns the agent off.
+    "turning the agent off": (h) => h.invoke(SET, h.dashboard(), { enabled: false }),
+    "losing the gateway": (h) => {
+      h.state.ownership = "none";
+      return h.agent.refresh();
+    },
+    "a run that ends with the agent off": async (h, win) => {
+      await report(h, win.webContents, { live: true, listening: true });
+      await h.invoke(SET, h.dashboard(), { enabled: false });
+      assert.equal(hiddenNotices(win.webContents), 0, "a live run keeps the panel");
+      await report(h, win.webContents, { live: false, listening: true });
+    },
+    "the panel's own hide": (h, win) => h.send("desktop-agent:hide", win.webContents),
+    "macOS": (_h, win) => win.emit("hide"),
+  };
+  for (const [name, hide] of Object.entries(hides)) {
+    const { h, win } = await listeningPanel();
+    await hide(h, win);
+    assert.equal(hiddenNotices(win.webContents), 1, name);
+    // A hidden window hides no further.
+    await h.agent.refresh();
+    assert.equal(hiddenNotices(win.webContents), 1, `${name}, then a refresh`);
+  }
+});
+
+test("a screen lock tells the panel's document as a hide does, and nothing once the agent is disposed", BOUNDED, async () => {
+  const { h, win } = await listeningPanel();
+  h.powerMonitor.emit("lock-screen");
+  assert.equal(hiddenNotices(win.webContents), 1, "the lock ends the listening behind it");
+  assert.equal(win.visible, true, "the lock hides nothing itself");
+  h.agent.dispose();
+  assert.equal(h.powerMonitor.listenerCount("lock-screen"), 0, "dispose stops the watch");
+});
+
+test("a document that reports listening behind a hidden window is told so; the notice is never kept for later", BOUNDED, async () => {
+  const { h, press } = await turnedOn();
+  // A press still waiting for the document to load when its window hid.
+  press();
+  const win = h.panel();
+  const wc = win.webContents;
+  await h.invoke(SET, h.dashboard(), { enabled: false });
+  assert.equal(win.visible, false);
+  assert.equal(hiddenNotices(wc), 1, "told as the window hid, before the document loaded");
+  await wc.loaded;
+  wc.emit("did-finish-load");
+  assert.deepEqual(sentChannels(wc), [HIDDEN], "the hide dropped the press, and the load tells no hide again");
+  await report(h, wc, { live: false, listening: true });
+  assert.equal(hiddenNotices(wc), 2, "listening behind the hidden window, it is told again");
+  await report(h, wc, { live: false, listening: false });
+  assert.equal(hiddenNotices(wc), 2, "a document that does not listen is told nothing");
+});
+
+test("a screen lock drops a press still waiting for the document, and a press behind it starts nothing", BOUNDED, async () => {
+  const { h, press } = await turnedOn();
+  press();
+  const win = h.panel();
+  const wc = win.webContents;
+  h.powerMonitor.emit("lock-screen");
+  await wc.loaded;
+  wc.emit("did-finish-load");
+  const presses = () => sentChannels(wc).filter((channel) => channel === "desktop-agent:shortcut").length;
+  assert.deepEqual(sentChannels(wc), [HIDDEN], "the press waiting for the load is dropped");
+  press();
+  h.agent.trayItems()[0].click();
+  assert.equal(presses(), 0, "a press or the tray's Ask behind the lock sends nothing");
+  h.powerMonitor.emit("unlock-screen");
+  press();
+  assert.equal(presses(), 1, "after the unlock a press is a press again");
+});
+
+test("a document that reports listening behind a locked screen is told so, until the screen unlocks", BOUNDED, async () => {
+  const { h, win } = await listeningPanel();
+  h.powerMonitor.emit("lock-screen");
+  assert.equal(hiddenNotices(win.webContents), 1);
+  await report(h, win.webContents, { live: false, listening: true });
+  assert.equal(hiddenNotices(win.webContents), 2, "listening behind the lock, it is told again");
+  h.powerMonitor.emit("unlock-screen");
+  await report(h, win.webContents, { live: false, listening: true });
+  assert.equal(hiddenNotices(win.webContents), 2, "a shown panel listening after the unlock is told nothing");
+  h.agent.dispose();
+  assert.equal(h.powerMonitor.listenerCount("unlock-screen"), 0, "dispose stops the watch");
+});
+
+test("a press behind a locked screen during a run still stops it", BOUNDED, async () => {
+  const { h, win } = await listeningPanel();
+  await report(h, win.webContents, { live: true, listening: false });
+  h.powerMonitor.emit("lock-screen");
+  h.globalShortcut.registered.get(SUGGESTED_HOTKEY)();
+  assert.equal(sentChannels(win.webContents).includes("desktop-agent:shell-stop"), true);
+});
+
+test("a replaced window's hide tells the new panel nothing", BOUNDED, async () => {
+  const { h, win: old } = await listeningPanel();
+  old.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+  h.globalShortcut.registered.get(SUGGESTED_HOTKEY)();
+  const fresh = h.panel();
+  assert.notEqual(fresh, old);
+  old.emit("hide");
+  assert.equal(hiddenNotices(fresh.webContents), 0);
+  assert.equal(hiddenNotices(old.webContents), 0);
 });

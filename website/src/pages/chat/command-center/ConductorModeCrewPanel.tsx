@@ -6,6 +6,7 @@
  *  number comes from reads the dashboard already makes: the crew list route,
  *  the work-ledger board, the session summary (GET only), the live slot rows
  *  and the pending question cards. No model call. */
+import { sliceCodePoints } from '../../../utils/codePoints'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ArrowDown, ArrowUpDown, Check, ChevronLeft, ChevronRight, Loader, Loader2, MessageCircleQuestionMark, MessageSquare, Pause, PencilLine, CircleStop, EyeOff, X } from 'lucide-react'
@@ -27,6 +28,7 @@ import { errMessage } from '../../../utils/thunkError'
 import { reportForError } from '../../../utils/errorReport'
 import { closeActivityPanel, pendingQuestionFor } from '../../../store/chatSlice'
 import { useAppDispatch, useAppSelector, useAppStore } from '../../../store'
+import { useInterruptedRowLabel, type Slot } from '../../ChatSidebar'
 import { useIsMobile } from '../../../hooks/useIsMobile'
 import { i18nT } from '../../../i18n/t'
 import { registerModuleStateReset } from '../../../lib/moduleStateReset'
@@ -115,14 +117,16 @@ export function milestoneSentence(done: number, total: number, waiting: string[]
 }
 
 /** One member in the Workers tree, with what its subtree holds: the members
- *  waiting on an approval (`needsYou`) and running (`running`) below it, its
- *  size counting itself, and whether all of it is finished. */
+ *  waiting on an approval (`needsYou`), running (`running`) and whose last turn
+ *  got no reply (`interrupted`, the List's own group) below it, its size
+ *  counting itself, and whether all of it is finished. */
 export interface CrewTreeNode {
   w: CrewWorker
   depth: number
   kids: CrewTreeNode[]
   needsYou: number
   running: number
+  interrupted: number
   size: number
   allDone: boolean
 }
@@ -159,15 +163,16 @@ export function crewTree(workers: readonly CrewWorker[], root: string, sort: Cre
     seen.add(w.key)
     const below: CrewTreeNode[] = []
     for (const k of kids.get(w.key) ?? []) if (!seen.has(k.key)) below.push(build(k, depth + 1))
-    let needsYou = 0, running = 0, size = 1, allDone = crewWorkerGroup(w) === 'done'
+    let needsYou = 0, running = 0, interrupted = 0, size = 1, allDone = crewWorkerGroup(w) === 'done'
     for (const c of below) {
       const g = crewWorkerGroup(c.w)
       needsYou += c.needsYou + (g === 'approval' ? 1 : 0)
       running += c.running + (g === 'working' ? 1 : 0)
+      interrupted += c.interrupted + (g === 'interrupted' ? 1 : 0)
       size += c.size
       allDone = allDone && c.allDone
     }
-    return { w, depth, kids: below, needsYou, running, size, allDone }
+    return { w, depth, kids: below, needsYou, running, interrupted, size, allDone }
   }
   const out: CrewTreeNode[] = []
   for (const w of tops) if (!seen.has(w.key)) out.push(build(w, 0))
@@ -577,10 +582,23 @@ function MilestoneSortMenu({ sort, onChange, pushRight }: { sort: MilestoneSort;
   )
 }
 
-function MilestoneRow({ item, state, waitingOn, now, onOpen, onRemove }: { item: WorkBoardItem; state: MilestoneState; waitingOn: string; now: number; onOpen?: () => void; onRemove?: () => void }) {
+function MilestoneRow({ item, state, waitingOn, interrupted, now, onOpen, onRemove }: { item: WorkBoardItem; state: MilestoneState; waitingOn: string
+  /** The key of the item's member when its last turn got no reply. */
+  interrupted?: string; now: number; onOpen?: () => void; onRemove?: () => void }) {
   let sub: JSX.Element | string = ''
   const talk = state === 'discussing' ? discussionOf(item) : null
-  if (talk) {
+  if (interrupted && (state === 'waiting' || state === 'quiet' || state === 'next')) {
+    // Its member's last turn got no reply (the List's Turn interrupted group): an
+    // idle row says so, what moves it and the PR it named, ahead of the worker's
+    // own last words. The words wrap (a locale's longer line in a narrow panel);
+    // only the PR number never shrinks, as on a quiet row.
+    const said = firstSentence(item.summary)
+    sub = <>
+      <span className={WRAP} data-testid="conductor-mode-interrupted"><InterruptedMark worker={interrupted} /></span>
+      {item.pr != null && <span className="shrink-0">{i18nT('components.crewMode.conductor_mode_ms_pr', { n: item.pr })}</span>}
+      {said && <span className={WRAP} title={said}>· {said}</span>}
+    </>
+  } else if (talk) {
     const mins = Number(talk.minutes) || 0
     const live = talkLive(item, talk)
     const text = [
@@ -779,7 +797,8 @@ function RunLine({ state, run }: { state: ConductorModeRunState; run: ConductorM
 
 /** One member card. A member with a crew of its own gets a chevron (`onToggle`;
  *  absent while a search unfolds everything); folded, the card carries its child
- *  count and its subtree's needs-you and running counts, with the sidebar's glyphs.
+ *  count and its subtree's needs-you, running and turn-interrupted counts, the
+ *  first two with the sidebar's glyphs.
  *  `gutter` keeps childless rows aligned beside rows that have a chevron.
  *  `pausedIn` (the paused root) marks a member Pause all stopped: its card shows
  *  "Paused" and its own Continue instead of the status dot. Under a Newest or
@@ -834,6 +853,12 @@ function MemberRow({ node, open, gutter, onToggle, onOpen, current, pausedIn, so
                 <Loader2 size={10} className="lucide-inline shrink-0 motion-safe:animate-spin" aria-hidden />{node.running}
               </span>
             )}
+            {folded && node.interrupted > 0 && (
+              <span className="inline-flex items-center gap-0.5 px-1 rounded bg-bg-hover text-muted tabular-nums"
+                title={i18nT('pages.chat.recoveryCard.turn_interrupted')} data-testid="conductor-mode-member-interrupted">
+                <AlertTriangle size={10} className="lucide-inline shrink-0" aria-hidden />{node.interrupted}
+              </span>
+            )}
             {!pausedIn && <CrewStatusDot group={crewWorkerGroup(w)} />}
           </span>
         </span>
@@ -846,6 +871,20 @@ function MemberRow({ node, open, gutter, onToggle, onOpen, current, pausedIn, so
       {pausedIn && <span className="pt-2 pl-1 shrink-0"><CrewMemberContinue root={pausedIn} worker={w.key} /></span>}
     </li>
   )
+}
+
+/** A Board row's mark for a member whose last turn got no reply (the List's
+ *  `interrupted` group): the sidebar's interrupted line for the member's own
+ *  slot row (`useInterruptedRowLabel`: Turn interrupted, then what moves it,
+ *  with no instruction where the composer offers no Resume). A member whose slot
+ *  row the store does not hold gets the words alone. */
+function InterruptedMark({ worker }: { worker: string }) {
+  const slot = useAppSelector(s => s.dashboard.slots.find(x => x.key === worker))
+  return slot ? <SlotInterruptedLabel slot={slot} /> : <>{i18nT('pages.chat.recoveryCard.turn_interrupted')}</>
+}
+
+function SlotInterruptedLabel({ slot }: { slot: Slot }) {
+  return <>{useInterruptedRowLabel(slot)}</>
 }
 
 /** The open ledger items that wait on the PERSON: the board read's own
@@ -864,7 +903,7 @@ function hasAsk(item: WorkBoardItem): boolean {
 }
 
 function clip(text: string, n: number): string {
-  return text.length > n ? `${text.slice(0, n - 1)}…` : text
+  return text.length > n ? `${sliceCodePoints(text, 0, n - 1)}…` : text
 }
 
 /** One item that waits on the person, from the conductor's current ask record
@@ -1155,7 +1194,8 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct, o
   const milestones = items.map(item => {
     const state = milestoneState(item, approvalByItem.has(item.item_id))
     const waitingOn = approvalByItem.get(item.item_id) || firstSentence(item.summary) || i18nT('components.crewMode.conductor_mode_needs_you')
-    return { item, state, waitingOn }
+    const member = workers.find(w => w.ledger_item === item.item_id)
+    return { item, state, waitingOn, interrupted: member && crewWorkerGroup(member) === 'interrupted' ? member.key : undefined }
   })
   const doneMs = milestones.filter(m => m.state === 'done')
   // Needs-you milestones with no approval card of their own count too (an

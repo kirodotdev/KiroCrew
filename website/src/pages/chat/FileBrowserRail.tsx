@@ -236,7 +236,7 @@ function ContentResults({ query, projectDir, active, onOpen }: {
     // key itself is shared with two other surfaces and registered as a plural, so
     // the unit is named here instead of relabelled there.
     if (results.length > 0) notes.push(t('pages.chat.fileBrowserRail.content_one_row_per_file'))
-    if (data.truncated) notes.push(t('pages.chat.fileBrowserRail.content_capped'))
+    // A partial list is said once, by the sentence under this row.
     if (data.skipped_docs > 0) {
       notes.push(t('pages.chat.fileBrowserRail.content_docs_skipped', { count: data.skipped_docs }))
     }

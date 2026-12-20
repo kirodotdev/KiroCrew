@@ -1,6 +1,6 @@
 """The overnight update: once a night, restart onto a waiting update and resume what it cut.
 
-``overnight_update`` (on by default) has the update coordinator wake each night
+``overnight_update`` (off by default; a person turns it on) has the update coordinator wake each night
 just after 00:00 in the person's time zone (the configured ``timezone`` when it
 loads, else the host's), run its normal update check, and, when a newer version
 is waiting for a restart, restart onto it.
@@ -54,6 +54,7 @@ import asyncio
 import inspect
 import json
 import logging
+import os
 import random
 import time as _time
 from datetime import datetime, time, timezone, tzinfo
@@ -72,6 +73,10 @@ JITTER_MAX_SECS = 20 * 60
 _MAX_SLEEP_SECS = 15 * 60
 #: The record of the last overnight restart, in the data home.
 RECORD_FILE = "overnight_update.json"
+#: The version the desktop app's own overnight restart did not bring in, set on
+#: the first gateway the app starts after it (``runtime/update/overnight.js``):
+#: the app runs the night of a gateway it hosts, so that gateway posts the bell entry.
+DESKTOP_NOT_INSTALLED_ENV = "KIROCREW_OVERNIGHT_NOT_INSTALLED"
 _MAX_FAILED_VERSIONS = 20
 #: How often a night that found nothing looks again, until the window ends: an
 #: install manager may install the update after the night's first look (Builder
@@ -255,16 +260,19 @@ async def retry_in_window(delay: float, window_end: float) -> float | None:
 
 
 def status_fields() -> dict[str, object]:
-    """``overnight_update_next_at``, ``overnight_update_tz`` and ``overnight_update_applies``.
+    """``overnight_update_next_at``, ``overnight_update_tz``, ``overnight_update_applies`` and
+    ``overnight_update_last`` (the record's ``result``, :func:`note_boot`; else ``None``).
 
-    BLOCKING (a file read, and the update effect's derivation).
+    BLOCKING (file reads, and the update effect's derivation).
     """
     name, zone = overnight_zone()
     trigger, _end = next_trigger(_wall(), zone, jitter_secs())
+    last = read_record().get("result")
     return {
         "overnight_update_next_at": datetime.fromtimestamp(trigger, tz=zone).isoformat(),
         "overnight_update_tz": name,
         "overnight_update_applies": applies(),
+        "overnight_update_last": last if isinstance(last, str) else None,
     }
 
 
@@ -329,17 +337,26 @@ def note_boot(running: str) -> str:
     on the version it left), else ``""``. That version is kept in the record's
     ``failed`` list, which the About page and the bell entry read; the next night
     tries it again, and a person's own restart or Update brings it in sooner.
+    The record also keeps ``settled_at`` and the ``result`` (``installed``, which
+    is logged, or ``not_installed``; none for a start on a third version).
     """
     record = read_record()
     target, source = record.get("to"), record.get("from")
     if not isinstance(target, str) or not target or record.get("settled"):
         return ""
     record["settled"] = True
+    record["settled_at"] = _wall()
     lost = ""
     if running == source and running != target:
         lost = target
+        record["result"] = "not_installed"
         record["failed"] = [v for v in _failed(record) if v != target][-_MAX_FAILED_VERSIONS + 1 :]
         record["failed"].append(target)
+    elif running == target:
+        record["result"] = "installed"
+        logger.info(
+            "Overnight update: now on %s (from %s, night %s)", target, source, record.get("night")
+        )
     try:
         _write_record(record)
     except OSError:
@@ -582,9 +599,16 @@ async def run_night(
     if not await asyncio.to_thread(overnight_enabled):
         return "off"
     running = kiro_crew.__version__
-    version = await asyncio.to_thread(waiting_version, running)
     record = await asyncio.to_thread(read_record)
     night = _night_key(deadline)
+    # One restart a night, so a spent night has nothing to look for. A record an
+    # older build wrote for its same-version relaunch (``relaunched``) did not
+    # spend it.
+    if record.get("night") == night and not record.get("relaunched"):
+        if record.get("to") == running:
+            return f"restarted onto {running} tonight"
+        return "done_tonight"
+    version = await asyncio.to_thread(waiting_version, running)
     # A gateway that runs through the stable link cannot build beside itself, and
     # a headless Windows desktop install cannot replace the files it runs from
     # (``relaunch_first``): its one restart arms the update, and the next start
@@ -602,10 +626,6 @@ async def run_night(
             note = update_restart_ready.current()
             # Says whether an update was found but nothing staged, the case a person asks about.
             return f"nothing (ready: {note.reason if note else 'none'})"
-    # One restart a night. A record an older build wrote for its same-version
-    # relaunch (``relaunched``) did not spend it.
-    if record.get("night") == night and not record.get("relaunched"):
-        return "done_tonight"
     refusal = update_ownership.restart_refusal()
     target_refusal = None if refusal else (await updates._resolve_restart_target())[2]
     if refusal or target_refusal:
@@ -614,6 +634,27 @@ async def run_night(
             refusal or (target_refusal[1] if target_refusal else ""),
         )
         return "refused"
+    if relaunch and await asyncio.to_thread(update_boot_apply._headless_desktop):
+        # The next start installs this update before it serves, and refuses an
+        # installer it cannot fetch or verify. Stage and verify it now, while this
+        # gateway serves, so that refusal costs no restart; the start reuses the file.
+        from kiro_crew import update_next_start
+        from kiro_crew.platform import desktop_installer_update as desktop
+
+        try:
+            await desktop.prepare(running, expected_version=target)
+        except (desktop.DesktopUpdateError, OSError) as exc:
+            logger.warning(
+                "overnight update: the installer for %s could not be staged (%s); "
+                "not restarting, trying the next night",
+                target,
+                exc,
+            )
+            # Shown where the start's own refusal shows (``pending_apply_error``).
+            await asyncio.to_thread(
+                update_next_start.keep_error_unless_armed, str(exc) or type(exc).__name__
+            )
+            return "refused"
     if relaunch:
         logger.warning(
             "overnight update: restarting onto %s; the next start installs it before it serves",
@@ -782,11 +823,14 @@ async def _take_back(state: Any, armed_at: float | None, spent: dict[str, Any] |
 async def settle_last_night(state: Any) -> str:
     """At the coordinator's first cycle: note a restart that did not bring its version in.
 
-    Posts the one bell entry this feature has, for that failure only.
+    Posts the one bell entry this feature has, for that failure only, or for the
+    one the desktop app hands on (:data:`DESKTOP_NOT_INSTALLED_ENV`). Popped, so
+    a restart of this process does not post it again.
     """
     import kiro_crew
 
-    lost = await asyncio.to_thread(note_boot, kiro_crew.__version__)
+    handed = os.environ.pop(DESKTOP_NOT_INSTALLED_ENV, "")
+    lost = await asyncio.to_thread(note_boot, kiro_crew.__version__) or handed
     if lost and state is not None:
         try:
             state.notify(

@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import mcp_cleanup
+from kiro_crew.acp.default_crew_servers import kas_server_exclusion
 from kiro_crew.acp.kas_tool_limits import kas_globs, unmatched_disabled_globs
 from kiro_crew.mcp_cleanup import (  # noqa: F401 - include_mcp_json is re-exported
     KIROCREW_BIN_MCP_SERVERS,
@@ -452,7 +453,8 @@ def finish_settings_mcp(agent: dict[str, Any]) -> dict[str, Any]:
         out["mcpServers"] = {n: _with_timeout(e, stamp["timeout"]) for n, e in block.items()}
     own = _declared_names(agent)
     whole = excluded_whole(agent)
-    exclusions = [f"@{name}" for name in stamp["fileServers"] if name in whole]
+    # Not a bare ``@mcp`` for a server named ``mcp``: KAS reads that as every MCP tool.
+    exclusions = [kas_server_exclusion(name) for name in stamp["fileServers"] if name in whole]
     for name, globs in stamp["fileServers"].items():
         if name in own or name in whole:
             continue

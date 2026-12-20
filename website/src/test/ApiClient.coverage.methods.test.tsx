@@ -646,6 +646,7 @@ describe('every api method issues one well-formed /api request', () => {
     'projectTree',
     'sessionFiles',
     'sessionFileDiff',
+    'desktopAgentAddressed',
   ])
   const CALLER_SIGNAL = new AbortController().signal
 
@@ -708,6 +709,8 @@ describe('every api method issues one well-formed /api request', () => {
     removeMcpBodyField: [{ server: 'sw-1', tool: 'sw-2', field: 'sw-3' }],
     // `setSlackSharedPerson(userId, change)`: the body is the change, a role or a name.
     setSlackSharedPerson: ['sw-1', { name: 'sw-2' }],
+    // `unpublishArtifact(slug, confirmed)`: the query names the confirmed publication.
+    unpublishArtifact: ['sw-1', { artifact_id: 'sw-2', published_at: 'sw-3' }],
   }
 
   it('covers the whole surface (guards against the table silently shrinking)', () => {

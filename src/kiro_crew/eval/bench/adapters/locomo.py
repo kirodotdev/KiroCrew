@@ -27,9 +27,11 @@ the same discipline ``corpus.BenchTurn`` documents for LongMemEval's
 ``answer_``-prefixed session ids, and for the same reason: structure parsed out
 of an id is structure that can be wrong without anyone noticing.
 
-Dangling evidence refs (7 of 2 815 name a ``dia_id`` present in no conversation)
-are passed straight through and dropped by ``BenchInstance.resolve_gold()``,
-which this loader calls before returning. Filtering them here would hide from the
+An evidence entry may join several refs in one string; :func:`_evidence_refs`
+splits it into opaque parts. Dangling evidence refs (5 of the 2 824 parts of the
+2 815 entries name a ``dia_id`` present in no conversation) are passed straight
+through and dropped by ``BenchInstance.resolve_gold()``, which this loader calls
+before returning. Filtering them here would hide from the
 report the fact that the dataset shipped them; ``resolve_gold`` is the one place
 that owns "gold that names nothing in this haystack".
 """
@@ -58,6 +60,9 @@ from ..safepath import guard_read_path, read_text_nofollow
 # Only a key of exactly this shape carries turns. Anchored on both ends so
 # `session_20_date_time` cannot match — that orphan-key family is trap #1.
 _SESSION_KEY = re.compile(r"^session_(\d+)$")
+
+# One evidence entry may join several refs with `;` or whitespace.
+_EVIDENCE_SPLIT = re.compile(r"[;\s]+")
 
 # LoCoMo's `category` is a bare int with no legend in the data.
 #   5 = adversarial  — confirmed in upstream hf_llm_utils.py:251
@@ -160,6 +165,24 @@ def _turn_text(turn: dict[str, object], *, include_blip_captions: bool) -> str:
     return f"{text}\n{marked}" if text else marked
 
 
+def _evidence_refs(item: dict[str, object]) -> tuple[str, ...]:
+    """The ``dia_id`` refs one QA item's ``evidence`` list names, in order.
+
+    A few entries join several refs in one string, with ``;`` or with spaces
+    (``"D8:6; D9:17"``, ``"D9:1 D4:4 D4:6"``). Kept whole, such a string names no
+    turn and ``resolve_gold`` drops it as dangling, so each entry is split on
+    ``;`` and whitespace, its parts stripped and empty parts dropped. Each part is
+    still looked up as an opaque id: nothing here parses a ``dia_id``, so a
+    malformed or absent id still dangles.
+    """
+    return tuple(
+        part
+        for entry in (_as_str(e) for e in (_as_list(item.get("evidence")) or []))
+        for part in _EVIDENCE_SPLIT.split(entry)
+        if part
+    )
+
+
 def _category(raw_value: object) -> tuple[str, str]:
     """Return ``(normalized_category, raw_category_as_string)``.
 
@@ -243,9 +266,7 @@ def _queries_for(
     queries: list[BenchQuery] = []
     for index, item in enumerate(qa_items):
         category, raw_category = _category(item.get("category"))
-        evidence = tuple(
-            ref for ref in (_as_str(e) for e in (_as_list(item.get("evidence")) or [])) if ref
-        )
+        evidence = _evidence_refs(item)
         gold_sessions: list[str] = []
         for ref in evidence:
             session_id = turn_session.get(ref)
@@ -321,12 +342,7 @@ def load_locomo(
         # Turn-level ground truth is the union of every question's evidence for
         # THIS conversation. corpus.BenchTurn is explicit that is_evidence is a
         # diagnostic, not the thing scoring joins on.
-        evidence_ids = frozenset(
-            ref
-            for item in qa_items
-            for ref in (_as_str(e) for e in (_as_list(item.get("evidence")) or []))
-            if ref
-        )
+        evidence_ids = frozenset(ref for item in qa_items for ref in _evidence_refs(item))
 
         sessions, turn_session, session_notes = _sessions_for(
             conversation,

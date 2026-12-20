@@ -1065,8 +1065,7 @@ def kas_engine_start_verdict(
     (:func:`kas_engine_verdict`) cannot tell those hosts apart. ``starts`` is
     ``False``, with the refusal as *reason*, when the start printed that refusal;
     ``True`` when it exited without it; ``None`` for every unknown (no pinned
-    binary, a failed spawn, a start that never exited). Read by the gateway's KAS
-    floor, by ``ensure_kiro_cli_kas_verdict`` and by ``kirocrew doctor``. *binary*
+    binary, a failed spawn, a start that never exited). Read by ``kirocrew doctor``. *binary*
     is the one :func:`kas_engine_verdict` probes when omitted
     (:func:`kas_engine_start_binary`); doctor passes the binary its help probe read.
     The start runs outside the sandbox, so only the pinned install is started. For
@@ -1310,6 +1309,19 @@ def codex_adapter_resolves() -> bool:
 
     adapter_argv, _searched_path = _resolve_codex_acp_bin()
     return bool(adapter_argv)
+
+
+def host_codex_resolves() -> bool:
+    """Whether the host's own ``codex`` CLI resolves, through the spawn's resolver.
+
+    For the install row only, which names it when the adapter is what is missing.
+    It says nothing about which Codex a session runs: the spawn decides that against
+    the adapter's bundled version (``acp/harness/codex.py``). Blocking (one bounded
+    ``mise`` call and a PATH walk).
+    """
+    from kiro_crew.acp.harness.codex import _resolve_host_codex
+
+    return bool(_resolve_host_codex())
 
 
 def codex_adapter_disk_install() -> tuple[str, str]:

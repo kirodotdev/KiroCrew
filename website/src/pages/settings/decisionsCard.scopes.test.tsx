@@ -54,9 +54,10 @@ const SCOPE_POINT: Record<string, string> = {
   compaction: 'Which tool calls a compaction would keep (measured only)',
   memory_text: 'Which recalled memories reach the prompt',
   nudge_evidence: 'Quiet check-ins: wake or skip',
+  desktop_text: 'Voice: speech meant for Kiro Crew',
 }
 
-type ScopeName = 'tool_args' | 'compaction' | 'memory_text' | 'nudge_evidence'
+type ScopeName = 'tool_args' | 'compaction' | 'memory_text' | 'nudge_evidence' | 'desktop_text'
 
 /**
  * Open the panel that owns a scope and hand back its switch.
@@ -93,7 +94,7 @@ async function scopeSwitchOnPanel(scope: ScopeName) {
   openPoint(SCOPE_POINT[scope])
   await waitFor(
     () => {
-      expect(screen.getByText(/logged as/i)).toBeInTheDocument()
+      expect(screen.getByTitle(/logged as/i)).toBeInTheDocument()
     },
     POINT_PANEL_DRAWS,
   )
@@ -191,7 +192,7 @@ describe('the whole-transcript consent scope', () => {
     await openScope('compaction')
     // The identifier a reader greps the decision log for, on the panel for the point
     // it belongs to.
-    expect(screen.getByTitle('compaction.keep')).toBeInTheDocument()
+    expect(screen.getByTitle('logged as compaction.keep')).toBeInTheDocument()
     cleanup()
     // And a gateway that does not ship the point names it nowhere: the card holds a
     // label per id and no list of its own, so the row and the identifier both go.
@@ -202,9 +203,9 @@ describe('the whole-transcript consent scope', () => {
     )
     renderSection()
     await waitFor(() => {
-      expect(screen.getByTitle('skills.select')).toBeInTheDocument()
+      expect(screen.getByTitle('logged as skills.select')).toBeInTheDocument()
     })
-    expect(screen.queryByTitle('compaction.keep')).toBeNull()
+    expect(screen.queryByTitle('logged as compaction.keep')).toBeNull()
     expect(
       screen.queryByRole('tab', { name: /Which tool calls a compaction would keep/i }),
     ).toBeNull()
@@ -538,7 +539,7 @@ describe('a refused scope write says so', () => {
     await openScope('memory_text')
     const text = document.body.textContent ?? ''
     expect(text).toContain('Which recalled memories reach the prompt')
-    expect(text).toContain('memory.recall')
+    expect(screen.getByTitle('logged as memory.recall')).toBeInTheDocument()
   })
 
   it('reports memory.recall as needing your OK while its scope is not granted', async () => {
@@ -574,7 +575,7 @@ describe('a refused scope write says so', () => {
       .filter(row => row.needs_scope !== null)
       .map(row => row.needs_scope)
       .sort()
-    expect(scoped).toEqual(['browser', 'compaction', 'memory_text', 'nudge_evidence', 'tool_args'])
+    expect(scoped).toEqual(['browser', 'compaction', 'desktop_text', 'memory_text', 'nudge_evidence', 'tool_args'])
     // The browser point's switch is pinned by its own describe at the end of this file.
     for (const scope of scoped.filter(s => s !== 'browser') as ScopeName[]) {
       expect(await openScope(scope)).toBeInTheDocument()
@@ -673,6 +674,64 @@ describe("the wake judge's point on the card", () => {
     stubGateway(consentOf(false))
     renderSection()
     expect(await scopeSwitchOnPanel('nudge_evidence')).toBeNull()
+  })
+})
+
+describe("the desktop agent's addressee point on the card", () => {
+  /* The hands-free desktop agent asks `voice.addressed` whether an utterance was
+   * meant for it, and that point needs its own strict scope: what was heard near
+   * the desktop can be people talking to each other, so it is never covered by a
+   * yes given for any other category.
+   */
+
+  it('draws the desktop_text switch off on the voice.addressed panel', async () => {
+    stubGateway(consentOf(true))
+    renderSection()
+    const toggle = await openScope('desktop_text')
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+  })
+
+  it('shows the switch already on when the scope is granted', async () => {
+    stubGateway(consentOf(true, { desktop_text: true }))
+    renderSection()
+    const toggle = await openScope('desktop_text')
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('saves the switch as the desktop_text scope', async () => {
+    stubGateway(consentOf(true))
+    const save = vi.spyOn(api, 'saveDecisionsScope').mockResolvedValue(consentOf(true, { desktop_text: true }))
+    renderSection()
+    const toggle = await openScope('desktop_text')
+    toggle.click()
+    await waitFor(() => {
+      expect(save).toHaveBeenCalledWith('desktop_text', true)
+    })
+  })
+
+  it('names the point in plain words rather than as a raw id', async () => {
+    stubGateway(consentOf(true))
+    renderSection()
+    await waitFor(() => {
+      expect(pointRow(SCOPE_POINT.desktop_text)).toBeInTheDocument()
+    })
+    expect(screen.queryByRole('tab', { name: /^voice\.addressed$/ })).not.toBeInTheDocument()
+  })
+
+  it('says on the row what leaves the machine, and keeps the rest in its tip', async () => {
+    stubGateway(consentOf(true))
+    renderSection()
+    const toggle = await openScope('desktop_text')
+    const description = document.getElementById(toggle.getAttribute('aria-describedby') ?? '')
+    expect(description?.textContent).toBe("Sends what Kiro Crew hears, its last line and the front app's name. It may be other people talking.")
+    const tip = toggle.closest('[data-setting-label]')?.querySelector('[data-settings-hint] button')
+    expect(tip?.getAttribute('title')).toBe('Speech not meant for it is never kept. When off, only named speech or a quick answer to its question is taken.')
+  })
+
+  it('withholds the switch entirely while Decisions consent is off', async () => {
+    stubGateway(consentOf(false))
+    renderSection()
+    expect(await scopeSwitchOnPanel('desktop_text')).toBeNull()
   })
 })
 

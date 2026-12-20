@@ -470,7 +470,7 @@ Out-of-band lanes that never gate a PR:
   `build-windows.yml`, `sign-and-notarize.yml`, `publish-cli.yml`,
   `publish-linux.yml`, `publish-windows.yml`, `publish-docker.yml`,
   `publish-installer.yml`, `publish-helm.yml`, `publish-crew-sdk-ts.yml`,
-  `publish-client-py.yml`,
+  `publish-crew-ui-ts.yml`, `publish-client-py.yml`, `publish-crew-sdk-rs.yml`,
   `pages.yml` (the marketing site in `site/`, path-scoped so it never runs for
   backend or dashboard changes).
 - **Verification that is too slow or too expensive for a PR:** `ota-test.yml`
@@ -1391,7 +1391,7 @@ yet decided: install from a committed constraints file, or set
 | `electron-test` | The Electron shell's own node:test suite (`website/electron`). NOT diff-gated: the test suite reads `packaging/` paths and `src/kiro_crew/` files classified as backend by the catch-all filter, so any `only_backend` gate would skip it on exactly the backend-only diffs that can break it |
 | `electron-test-windows` | Runs the native Windows port-owner identity tests against real NTFS junction and `Win32_Process` behavior, and `find-bin-real-ssh.test.js`, which resolves the in-box OpenSSH client through the kernel's real `\SystemRoot` link, `managed-exec-real-tree.test.js`, which proves a managed update timeout ends a real `cmd.exe` tree, and `gateway-stop.test.js`, whose Windows-only case checks that a SIGTERM-ignoring gateway child is gone once the graceful stop resolves; no npm install is needed because the tested modules use Node's standard library only. NOT diff-gated for the same reason as `electron-test` |
 | `frontend-test` | `vitest run --coverage`. **CodeBuild-hosted runner, `instance-size:large`** (pilot, below) except for forks. A test file a dead fork never started is run once on its own and must pass; its blob joins the merge, and only then are the worker-exit errors dropped from the shard blob. Any other failure, or a failing re-run, stays red (procedure and limits: [website/docs/testing.md, CI gates](../../website/docs/testing.md#ci-gates)). A failed or recovered shard also prints `free -m` and any kernel OOM-kill line ("Kernel log on a failed or recovered shard"), because Vitest 4's "Worker exited unexpectedly" names no signal (#23640). A clean kernel log does not rule out a native crash: Node re-raises SIGSEGV from its own handler, so the kernel logs no `segfault at` line for it |
-| `frontend-coverage-merge` | Merges the frontend coverage shards so the gate reads one report. **CodeBuild-hosted runner** (pilot, below) except for forks. Skipped on a backend-only diff (`only_backend`) |
+| `frontend-coverage-merge` | Merges the frontend coverage shards so the gate reads one report. It reads only each shard's newest attempt, so a shard that passes on a `--failed` re-run replaces its failed blob. **CodeBuild-hosted runner** (pilot, below) except for forks. Skipped on a backend-only diff (`only_backend`) |
 | `cfn-lint` | Lints the artifact-deploy templates with a pinned `cfn-lint`. **Runs on the CodeBuild-hosted runner** (pilot, below) except for fork PRs |
 | `metrics-schema-history` | "Metric Schema Only Grows". `scripts/check_metrics_schema_history.py` (self-test first) fails when `src/kiro_crew/metrics/schema_manifest.json` loses a row, attribute key or allowed value that it had at the merge base, or changes a row's kind, unit, scope or temporality. It loads the comparison rule from the base commit, so one change cannot loosen the rule and drop a row together. Its own job because it judges a change against a base, which the Main Ratchet Audit cannot replay. Stdlib only, so no dependency install. See [Metric schema](../guides/telemetry-otlp-export.md) for the append-only rule |
 | `linux-packaging` | "Linux Packaging (build + smoke-install)". Builds all three Linux desktop formats from one backend tree through `packaging/build-desktop.sh`, then installs them in their target distros with `scripts/smoke-linux-packages.sh`. Path-filtered on the packaging surface |
@@ -3653,8 +3653,7 @@ PR-time proof only, no publishing.
   engine handed to it (`KIROCREW_BUNDLED_KAS_DIR` read off the gateway child,
   and the installed `kirocrew kas status` reporting `(built into the app)` from
   that root; `BUNDLE_KAS=0` skips the KAS part with a logged line), and refuses
-  a tree that carries a bundled kiro-cli the build was not asked for
-  (`BUNDLE_KIRO_CLI=1` turns the bundled assertions on instead).
+  a tree that carries a kiro-cli, which the app never ships.
   `build-desktop.yml` in the release lane runs the same script.
 - **`build-windows-installer`** assembles the real python-build-standalone backend
   payload, builds and silently installs the NSIS artifact, then runs the installed
@@ -5312,7 +5311,9 @@ a finding it judged a false positive or over-engineering, and must report it
 afterwards; it never posts one for a security, data-loss, corruption, crash or
 removed-guard finding, which goes to a person. Its reason starts with `agent:`, so
 the record still names the writer whose account posted it and accountable for it,
-while a reader can tell the agent's call from a person's ruling.
+while a reader can tell the agent's call from a person's ruling. For any other
+finding, an agent posts a labelled agent sign-off under the writer's recorded
+grant instead: see [Agent sign-off](#agent-sign-off).
 
 `scope` targets the [Security Scope Review](#security-scope-review-what-a-tightening-newly-refuses) lanes. Each target names a lane by its command spelling, and `pr_status.py` resolves that spelling to a reviewer through the lane's comment key — so `gpt` is the `codex-ai-review` lane's reviewer `GPT`, and `fable` is the `claude-ai-review` lane's reviewer `OPUS`. `scope` is the exception: its lane consumes the record like any other, but it has no reviewer binding, so the script has no row to report it under.
 
@@ -5646,7 +5647,10 @@ undo. Each answer needs at least three words. Either record counts:
   calls the comment workflow, which re-runs the check.
 
 Bots, another user's comment, and a comment or approval for an older commit do
-not count, and there is no waiver label. A new push resets the check. Merging
+not count, and there is no waiver label. The author's comment may be an agent
+sign-off posted from the author's account under the author's recorded grant
+([Agent sign-off](#agent-sign-off)); it is labelled as such and is never an
+approval. A new push resets the check. Merging
 still needs a second person's approval: the `main` ruleset enforces that, not
 this gate. CI never runs the sandbox here; it only checks the text. The
 workflow runs on `pull_request_target`, so both it and its checker come from
@@ -6719,7 +6723,9 @@ permission can record a release decision, named by a class, with the command
 below. A writer's agent may post it on that writer's
 behalf only under the [Human override](#human-override) rule: never for a
 security, data-loss, corruption, crash or removed-guard finding, always with an
-`agent:` reason, and the writer whose account posted it stays accountable.
+`agent:` reason, and the writer whose account posted it stays accountable. For
+any finding, security class included, an agent may post it instead as a
+labelled [Agent sign-off](#agent-sign-off) under that writer's recorded grant.
 
 ```text
 /ai-review override <fable|gpt|design|ux|first-principles|scope|all> <current-sha> <class>[ #N]: <reason>
@@ -6824,6 +6830,106 @@ incomplete and leaves no current-SHA reviewed marker, so the gate fails
 closed. The fork lane names each failed pass and its cause (the per-pass time
 limit at `exit 124`, a review CLI error at `exit 1`, or the exit code) in its
 comment and in the check-run summary.
+
+## Agent sign-off
+
+An `/ai-review override` and a Sensitive Change review record each say that a
+named person decided something. An AI agent may post either from its owner's
+own account, but only as a labelled **agent sign-off**, so the record never
+says the owner decided in person. Rules: `.github/scripts/agent_signoff.py`.
+Decisions:
+[the design](../decisions/2026-12-18-agents-sign-off-from-the-owners-account-under-a-grant.md)
+and [the first grant](../decisions/2026-12-18-agents-may-sign-off-for-bolichen97.md).
+
+**The grant.** An owner first records a decision entry under `docs/decisions/`
+that holds the line `Agent sign-off grant: @<login>`. Entries are immutable and
+land through review, so the permission is on record before an agent uses it.
+The grant adds no authority: the account already holds it.
+
+**The marker.** The agent's comment carries two lines of its own, beside the
+command or the template:
+
+```text
+<!-- agent-signoff on_behalf_of=<login> grant=https://github.com/<owner>/<repo>/blob/<default-branch>/docs/decisions/<entry>.md -->
+Agent sign-off on behalf of @<login>.
+```
+
+A marker counts only when `on_behalf_of` is the comment's own author, the
+visible line names the same login, and the link names an entry on the default
+branch of this repository whose text holds that login's grant line. A
+malformed, mismatched or unbacked marker is refused: it is never read as the
+person's own record. Presence is detected loosely (any case or spacing, inline,
+or only the visible line), so a near-miss is refused rather than passed as a
+person's record; the visible line must sit outside any HTML comment. Markdown
+code is taken out first, by one function both the accept and the near-miss
+reads use, so a person who quotes the syntax in code is neither accepted as an
+agent nor refused. Only the plainest Markdown is read: a body holding a
+character outside printable ASCII, a lone carriage return, a backslash, any `<`
+that does not open an HTML comment, a line indented by a tab or four spaces, or
+a fence run that does not start its line is read whole. Otherwise two shapes are
+code: a fence opened at column 0, at the start of the body or after a blank
+line and closed by a matching column-0 fence (a body with any other fence line,
+or an HTML comment that runs past its line, is read whole); and an inline span
+that is the only pair of backtick runs in its paragraph, bounded by spaces,
+plain punctuation or the line's ends, with none of `<`, `>`, `[`, `]`, `|`,
+`://` or `www.` elsewhere in that paragraph. Anything else is kept as text, so a
+misread refuses a quoted marker, as before, rather than hiding a real one. A comment
+with nothing of the kind is a person's own record and is judged exactly as
+before. Lines may end in CRLF.
+
+**Override.** `ai-review-human-override.yml` applies every rule it applies to a
+person (writer permission, grammar, class, current head, deferral issue), then
+judges the marker. It reads the grant entry at the commit the workflow runs
+from; 404 means no such entry, and any other failure is retried three times and
+then refused as a retry. An agent sign-off is refused on a fork pull request and
+for lane `all`. The record keeps lines 1 and 2 byte-identical, so every reader
+of `OVERRIDE_MARKER_RE` and `OVERRIDE_CLASS_RE` reads it unchanged, and adds:
+
+```text
+<!-- ai-review-agent-signoff on_behalf_of=<login> grant=docs/decisions/<entry>.md -->
+```
+
+Its heading is `## Agent sign-off recorded`. Each same-repo lane's resolve step
+reads line 3 into a `by` output, so its note reads "Agent sign-off on behalf of
+@login" instead of "Human judgment by @login". The `human override accepted`
+verdict token stays, because other steps match on it. The Opus and GPT footers
+name the record too ("an agent sign-off under a standing grant" or "an
+authorized human decision"), and so does the handler's notice when a lane cannot
+be re-run ("Agent sign-off recorded, but ..."). Fork lanes are unchanged:
+no agent sign-off is recorded on a fork pull request. `pr_status.py` still
+reports the record as `OVERRIDDEN by @<login>`.
+
+**Runs from before the rollout.** A re-run repeats a run at its own workflow
+revision, and GitHub cannot start a fresh `pull_request` or
+`pull_request_target` run for the handler. A run created before
+`SIGNOFF_SINCE` in `agent_signoff.py` (when agent sign-off reached the default
+branch) counts as old, and so does a run whose `created_at` cannot be read.
+When the handler re-runs an old lane run for an agent sign-off, the lane still
+passes on line 1 of the record, but its note says "Human judgment", so the
+handler posts one notice saying so; after a push, a sign-off for the fresh runs
+names the new head.
+When the author's Sensitive Change comment carries a marker and the newest
+check run is old, the comment workflow still re-runs it, so the check reflects
+the comment as it now reads, and then fails, telling the author to edit the PR
+title or body to start a fresh run, or to push and post the record again for
+the new head (the old checkout has no grant
+entries, so its re-run refuses a valid grant for the wrong reason). The same
+guidance follows a re-run GitHub refuses (a run past its re-run window), and
+the handler says so for a lane it could not re-run. Nothing in the guidance
+can stop the re-run: `agent_signoff.py` is read only after it, and a failed
+load only drops the guidance. A
+review is never judged for a marker there. A pull request into a branch cut before the
+rollout runs that branch's workflows and is judged as before.
+
+**Sensitive Change.** The author's template comment may carry the marker. The
+checker reads the grant entry from its own default-branch checkout
+(`docs/decisions/` is in the sparse checkout), and the verdict reads "Agent
+sign-off on behalf of @author ... It is not an approval." A review whose body
+carries the marker never counts as an approval.
+
+**What does not change.** Merging still needs another maintainer's approval
+under the `main` ruleset. A fork pull request keeps every refusal. A person's
+own override and Sensitive Change record work exactly as before.
 
 ## Readiness: what the aggregate does and does not mask
 

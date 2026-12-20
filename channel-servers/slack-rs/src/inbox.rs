@@ -18,7 +18,7 @@ use tokio::sync::watch;
 
 use crate::files::{file_rows, files_line};
 use crate::owner::{atomic_write, read_state};
-use crate::util::{as_f64, clip, clip_v, log, py_str, truthy, utc_stamp};
+use crate::util::{as_f64, clip, clip_v, display_name, log, py_str, truthy, utc_stamp};
 
 pub const MAX_TIMEOUT_MS: i64 = 60_000;
 pub const PAGE: usize = 50;
@@ -208,7 +208,11 @@ impl Inbox {
             "channel_type": self.channel,
             "account": self.account,
             "user_id": clip_v(m.get("user"), MAX_ID),
+            // Names for memory and addressing, "" when not known; every check
+            // (sender list, owner, approver) reads the ids, never these.
+            "user_name": display_name(m.get("user_name")),
             "conversation_id": clip_v(m.get("conversation"), MAX_ID),
+            "channel_name": display_name(m.get("conversation_name")),
             "thread_id": clip_v(m.get("thread"), MAX_ID),
             "message_id": message_id,
             "text": clip_v(m.get("text"), text_room) + &file_text,
@@ -426,6 +430,30 @@ mod tests {
         assert_eq!(e["eventId"], "slack:acct:51.0");
         assert_eq!(e["data"]["kind"], "message");
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Names ride as fields; the sender check reads the id, so a person named after
+    /// an allowed id is still not heard.
+    #[tokio::test]
+    async fn names_are_fields_and_never_decide_who_is_heard() {
+        let allow = allow(&[("momo", &["W_OWNER"])]);
+        let (inbox, _) = Inbox::new("slack", "a", allow, None, HashSet::new()).unwrap();
+        inbox.take(&[
+            json!({"update_id": 1, "message": {"message_id": "1.0", "user": "W_OWNER",
+                   "conversation": "C1", "user_name": "Zezhen\u{1b} Xu",
+                   "conversation_name": "general"}}),
+            json!({"update_id": 2, "message": {"message_id": "2.0", "user": "W_MALLORY",
+                   "conversation": "C1", "user_name": "W_OWNER"}}),
+        ]);
+        let got = inbox.poll("momo", 0, Duration::ZERO).await;
+        let events = got["events"].as_array().unwrap();
+        assert_eq!(events.len(), 1);
+        let d = &events[0]["data"];
+        assert_eq!(
+            (d["user_id"].as_str(), d["user_name"].as_str()),
+            (Some("W_OWNER"), Some("Zezhen Xu"))
+        );
+        assert_eq!(d["channel_name"], "general");
     }
 
     #[tokio::test]

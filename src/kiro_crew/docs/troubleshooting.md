@@ -116,29 +116,22 @@ installation with Kiro Pro. It does not establish the
 underlying root cause and may not resolve every model
 entitlement issue.
 
-### kiro-cli is not on PATH
+### Kiro is not signed in, or the engine does not start
 
 `agent.provider` is fixed to ACP, while `agent.acp_backend` selects the ACP
-harness. With the default blank backend, the gateway runs the KAS harness
-through `kiro-cli`'s ACP relay when `kiro-cli` is installed and can sign in, and
-through Kiro Crew's own bundled KAS engine otherwise (the `route:` line under
-KAS backend in `kirocrew doctor` names which). A stored `kiro` pick needs `kiro-cli`: it uses the relay when `kiro-cli`
-offers v3, and `kiro-cli acp --agent <name>` when it does not. If you selected
-another ACP backend,
-`kirocrew doctor` reports that backend's executable and setup instead.
+harness. The default KAS harness, and a saved `kiro` pick, always run Kiro
+Crew's own bundled engine with Kiro Crew's own sign-in, so no `kiro-cli` is
+needed (the `route:` line under KAS backend in `kirocrew doctor` names the
+engine). If you selected another ACP backend, `kirocrew doctor` reports that
+backend's executable and setup instead.
 
 ```bash
-which kiro-cli   # should print a path; empty means it is not on PATH
+kirocrew kas whoami   # who Kiro Crew is signed in as
+kirocrew kas login    # sign in with a device code
+kirocrew kas install  # install the engine this release pins
 ```
 
-If that prints nothing, install `kiro-cli` per its docs and add its install
-location to your `PATH`. Then log in, which is separate from being installed:
-
-```bash
-kiro-cli login
-```
-
-`kirocrew doctor` reports the binary and the login state on separate lines, so
+`kirocrew doctor` reports the engine and the sign-in on separate lines, so
 check both.
 
 **macOS desktop app:** if a command resolves in Terminal but not inside the
@@ -150,15 +143,14 @@ for the recipe and how to persist it across reboots.
 To add only a few directories, a `PATH=` line in `~/.kiro/crew/.env` does it
 without touching launchd; see [Credentials](configuration.md#credentials).
 
-### Dashboard asks for sign-in but `kiro-cli` is already authenticated
+### Dashboard asks for sign-in on a host that signs in with an API key
 
-Typical on a headless host that authenticates `kiro-cli` with an API key rather
-than `kiro-cli login`. `kirocrew doctor` prints a signed-in state while the
+Typical on a headless host that signs in with `KIRO_API_KEY` rather than a
+device login. `kirocrew doctor` prints a signed-in state while the
 dashboard's setup gate still asks for a device login, and `/api/models` plus
 usage polling answer 503.
 
-The readiness probe forwards `KIRO_API_KEY` to `kiro-cli whoami`, but only from
-the **gateway's own** environment. Exporting it in a shell after the gateway is
+The engine reads `KIRO_API_KEY` only from the **gateway's own** environment. Exporting it in a shell after the gateway is
 running does not reach it, and neither launchd nor systemd passes the installing
 shell's environment to the service. Put it where the gateway reads it at boot:
 
@@ -181,8 +173,7 @@ skipped. Do not put the key in the systemd unit or in
 `kirocrew service install` warns when it sees a key in your shell that the
 service will not inherit.
 
-Kiro Agent's built-in engine (`agent.kas_bundle`, or the route taken when
-`kiro-cli` cannot run) ignores the key unless `agent.kas_api_key_sign_in` is on
+Kiro Agent's built-in engine ignores the key unless `agent.kas_api_key_sign_in` is on
 and no Kiro Crew sign-in is stored, and the Kiro account tab in Settings says so:
 turn it on with `kirocrew config set agent.kas_api_key_sign_in true` and restart
 the gateway. A stored Kiro Crew sign-in is used first, even an expired one. When
@@ -337,7 +328,9 @@ not found on this computer is dropped at the rebuild; the gateway log names it
 where the gateway already searches, start a new chat: the next default-agent
 session start rebuilds the spec with the server. A program found only through the
 server's own `env.PATH`, or under a Node version installed after the gateway
-started, needs a gateway restart. The agent's `diagnose_settings` check names a
+started, needs a gateway restart. A scheduled job whose runs used such a server
+names it on its row on the Schedule page, in the answer when the job is changed,
+and in one bell note after an update. The agent's `diagnose_settings` check names a
 server dropped this way, so you can ask the agent why a server is missing. A
 server whose command is `npx`, `npm` or `node` needs Node.js: install Node.js
 22.12 or later, then restart the gateway.
@@ -468,7 +461,13 @@ not start or check that server itself.
 
 Kiro Crew passes the pointer on to every Kiro CLI session unchanged. To see
 whether it connected, run `kiro-cli mcp list`, or ask an agent to use one of its
-tools. Sessions on the Claude or KAS backends do not load registry servers.
+tools. Sessions on the Claude backend do not load registry servers. On the KAS
+backend the engine starts the server once your organization's registry lists
+it, but only for an agent that loads it. The `kirocrew` agent does. Any other
+agent needs the server in its own `mcpServers` or `"includeMcpJson": true` in
+its file (or `"useLegacyMcpJson": true` if it has that key; never both), and
+`tools` that reach it. Details: "Your own MCP servers in registry mode" in
+`docs/guides/enterprise-mcp-governance.md`.
 
 ### A remote MCP server shows "Not verified"
 

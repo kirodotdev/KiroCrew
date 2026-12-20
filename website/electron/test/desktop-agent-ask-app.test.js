@@ -54,24 +54,15 @@ test("an ask shows the panel with the keys and the panel hears a summon, never t
   assert.deepEqual(h.gateway.seen(), [], "an ask asks the gateway for nothing");
 });
 
-test("an ask that makes the panel keeps the app in the Dock before its front check, which still gives the keys", BOUNDED, async () => {
-  // The panel puts the app back in the Dock as its window is made
-  // (keep-in-dock.js). The check reads the front after that, so a put-back
-  // that moved the front would leave the keys with the app in front.
-  const back = [["setActivationPolicy", "regular"], ["dock.show"]];
-  let dockAtCheck = null;
-  const h = await turnedOn({
-    frontApp: async () => {
-      dockAtCheck = h.dock.slice();
-      return FRONT_APP;
-    },
-  });
-  assert.deepEqual(h.dock, [], "no panel window yet");
+test("an ask that makes the panel leaves the activation policy alone and still gives the keys", BOUNDED, async () => {
+  // Making the panel's window never changes the process type, so the app the
+  // check reads is still the one the link came from.
+  const h = await turnedOn({ frontApp: async () => FRONT_APP });
   assert.equal(h.agent.ask({ front: Promise.resolve(FRONT_APP) }), true);
   await h.agent.whenAskSettled();
-  assert.deepEqual(dockAtCheck, back);
   assert.equal(focused(h.panel()), 1);
-  assert.deepEqual(h.dock, back, "the check's show makes no second window");
+  assert.equal(h.made.length, 1, "the check's show makes no second window");
+  assert.deepEqual(h.dock, []);
 });
 
 test("an ask whose front app changed before the panel shows leaves the keys with that app", BOUNDED, async () => {
@@ -189,7 +180,10 @@ test("an ask during a run only shows the panel: no summon, no stop, the keys sta
   assert.equal(h.agent.ask(), true);
   assert.equal(win.visible, true);
   assert.equal(focused(win), before);
-  assert.deepEqual(sentChannels(win.webContents), ["desktop-agent:summon"]);
+  assert.deepEqual(
+    sentChannels(win.webContents), ["desktop-agent:summon", "desktop-agent:panel-hidden"],
+    "the first ask's summon and the hide, and no summon for this ask",
+  );
   assert.deepEqual(h.gateway.seen(), []);
 });
 

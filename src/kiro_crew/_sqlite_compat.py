@@ -1,4 +1,4 @@
-"""SQLite import shim + FTS5 capability probe.
+"""SQLite import shim + FTS5 capability probe, and the rollback a failed write runs.
 
 KiroCrew's memory and knowledge stores require SQLite's FTS5 full-text
 extension. We prefer ``pysqlite3`` (which bundles a recent SQLite with FTS5)
@@ -181,6 +181,7 @@ __all__ = [
     "is_cjk_char",
     "is_kana_char",
     "script_runs",
+    "rollback_if_open",
 ]
 
 #: ``setup.cfg``'s ``pysqlite3-binary`` spec without its marker. Install hints print it, since
@@ -226,3 +227,18 @@ def require_fts5() -> None:
     """Raise RuntimeError with an actionable hint if FTS5 is unavailable."""
     if not fts5_available():
         raise RuntimeError(FTS5_UNAVAILABLE_HINT)
+
+
+def rollback_if_open(conn: sqlite3.Connection) -> None:
+    """Roll back *conn*'s transaction unless SQLite has already ended it.
+
+    For a writer's ``except`` block, before it re-raises. On some errors (a full
+    disk, an I/O error) SQLite rolls the whole transaction back itself before the
+    error reaches Python ("Response To Errors Within A Transaction",
+    https://www.sqlite.org/lang_transaction.html). A ``ROLLBACK`` after that fails
+    with "cannot rollback - no transaction is active", which would replace the
+    error that names the cause. Other errors leave the transaction open, so this
+    checks rather than assumes; a ``ROLLBACK`` that then fails still raises.
+    """
+    if conn.in_transaction:
+        conn.execute("ROLLBACK")

@@ -18,6 +18,7 @@ import pytest
 from config_loader_helpers import _load_from_dict
 
 from kiro_crew import update_overnight
+from kiro_crew.config import KiroCrewConfig
 from kiro_crew.testing.wait import await_until
 
 UTC = timezone.utc
@@ -925,6 +926,20 @@ class TestRunNight:
         assert _run() == "done_tonight"
         night.restart.assert_not_awaited()
 
+    def test_the_first_run_after_the_nights_restart_names_it_and_stops_looking(self, night):
+        # The record the night's restart left, settled by the start it brought in.
+        import kiro_crew
+
+        running = kiro_crew.__version__
+        night.record.write_text(
+            json.dumps({"night": "2026-12-09", "from": "0.0.1", "to": running, "settled": True})
+        )
+        night.waiting = ""
+        outcome = _run()
+        assert outcome == f"restarted onto {running} tonight"
+        assert update_overnight.look_again_tonight(outcome) is False
+        night.restart.assert_not_awaited()
+
     def test_a_version_that_did_not_come_in_is_tried_again_the_next_night(self, night):
         # The night skips nothing it can do (the maintainer's ruling).
         night.record.write_text(json.dumps({"night": "2026-12-08", "failed": ["9.9.9"]}))
@@ -1089,12 +1104,22 @@ def test_a_skip_record_does_not_block_the_unattended_build():
 
 
 class TestOvernightUpdateKey:
-    def test_absent_is_on(self):
-        assert _load_from_dict({}).overnight_update is True
+    def test_absent_is_off(self):
+        assert _load_from_dict({}).overnight_update is False
+        assert KiroCrewConfig().overnight_update is False
 
-    def test_old_auto_update_false_does_not_turn_it_off(self):
+    def test_new_true_turns_it_on(self):
+        assert _load_from_dict({"overnight_update": True}).overnight_update is True
+
+    def test_new_true_survives_a_save_and_reload(self):
+        cfg = _load_from_dict({"overnight_update": True})
+        assert _load_from_dict(cfg.to_dict()).overnight_update is True
+
+    def test_old_auto_update_does_not_carry_over(self):
+        cfg = _load_from_dict({"auto_update": True})
+        assert cfg.overnight_update is False
         cfg = _load_from_dict({"auto_update": False})
-        assert cfg.overnight_update is True
+        assert cfg.overnight_update is False
         # The old field stays for a release, for readers outside the core.
         assert cfg.auto_update is False
 
@@ -1578,6 +1603,66 @@ class TestTheNightsArm:
         assert events == ["admit", "release"]
         assert not update_next_start.read().armed
         relaunch.restart.assert_not_awaited()
+
+
+class TestTheHeadlessDesktopNightStagesFirst:
+    """The night fetches and verifies the installer before it arms, while the gateway serves."""
+
+    @pytest.fixture
+    def headless(self, night, monkeypatch):
+        from kiro_crew.platform import desktop_installer_update as desktop
+
+        night.waiting = ""
+        night.relaunch_first = "9.9.9"
+        night.prepared = []
+        night.stage_refusal = None
+        monkeypatch.setattr("kiro_crew.update_boot_apply._headless_desktop", lambda: True)
+
+        async def prepare(running, *, expected_version=None):
+            night.prepared.append(expected_version)
+            if night.stage_refusal is not None:
+                raise night.stage_refusal
+            return SimpleNamespace()
+
+        monkeypatch.setattr(desktop, "prepare", prepare)
+        return night
+
+    def test_an_installer_the_next_start_would_refuse_restarts_nothing(self, headless, caplog):
+        from kiro_crew import update_next_start
+        from kiro_crew.platform import desktop_installer_update as desktop
+
+        headless.stage_refusal = desktop.DesktopUpdateError(
+            desktop.ERR_FEED_UNREACHABLE, "The release feed answered HTTP 503."
+        )
+        with caplog.at_level("WARNING", logger=update_overnight.logger.name):
+            assert _run() == "refused"
+        assert headless.prepared == ["9.9.9"]
+        headless.restart.assert_not_awaited()
+        state = update_next_start.read()
+        assert not state.armed
+        # Where the start's own refusal shows: the About page reads it.
+        assert state.pending_apply_error == "The release feed answered HTTP 503."
+        assert not headless.record.exists()
+        assert "The release feed answered HTTP 503." in caplog.text
+
+    def test_a_refusal_leaves_a_person_s_arm_as_it_is(self, headless):
+        from kiro_crew import update_next_start
+        from kiro_crew.platform import desktop_installer_update as desktop
+
+        mine = update_next_start.arm("9.9.8")
+        headless.stage_refusal = desktop.DesktopUpdateError(desktop.ERR_DIGEST, "mismatch")
+        assert _run() == "refused"
+        state = update_next_start.read()
+        assert state.armed_at == mine.armed_at and state.armed_version == "9.9.8"
+        assert state.pending_apply_error == ""
+        headless.restart.assert_not_awaited()
+
+    def test_a_staged_installer_is_armed_and_restarted_onto(self, headless):
+        from kiro_crew import update_next_start
+
+        assert _run() == "restarted"
+        assert headless.prepared == ["9.9.9"]
+        assert update_next_start.read().armed_version == "9.9.9"
 
 
 def test_a_cancel_waiting_on_failed_work_still_cancels():

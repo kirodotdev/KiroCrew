@@ -85,7 +85,6 @@ from __future__ import annotations
 
 import contextlib
 import html
-import locale
 import logging
 import os
 import subprocess
@@ -776,9 +775,8 @@ def finish_boot(cfg: PodConfig, name: str, record: dict, code: int, *, certify: 
 
     The result is written on every exit of a claimed boot, so ``unit_state`` can
     report the failure ``pod up`` is waiting on. The receipt certifies that this
-    boot spawned no gateway; it does not cover a descendant of a process the boot
-    started before any lifetime Job existed (the child-viability probe), the same
-    residual the ready path's Job proof accepts. The receipt is published only
+    boot spawned no gateway, and the boot starts no agent child before the
+    lifetime Job exists. The receipt is published only
     over this producer's own still-`preparing` record and only with *certify*: a
     boot that reached `ready` has a `drained` or `ready` record and gets none, a
     supervisor whose drain is unproven and an exception that escaped the boot
@@ -1506,7 +1504,7 @@ def journal_mark(cfg: PodConfig, name: str) -> dict[str, int]:
 def _read_since(path: Path, offset: int) -> str:
     """Text appended to *path* past *offset*; the whole file if it shrank."""
     data = log_mark.read_since(path, offset)
-    return data.decode(locale.getpreferredencoding(False), errors="replace")
+    return data.decode("utf-8", errors="replace")
 
 
 def recent_journal(
@@ -1523,7 +1521,7 @@ def recent_journal(
     for path in (err_log, out_log):
         try:
             if since is None:
-                text = path.read_text(errors="replace")
+                text = path.read_text(encoding="utf-8", errors="replace")
             else:
                 text = _read_since(path, since.get(path.name, 0))
         except OSError:

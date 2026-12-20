@@ -14,6 +14,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from local_asyncio_helpers import asyncio_with_sleep
 
 from kiro_crew import autonudge as _an
 from kiro_crew.autonudge import MONITOR_TERMINAL_REASON, AutoNudgeService, NudgeLoop
@@ -85,7 +86,7 @@ def slept(monkeypatch) -> list[float]:
     """Record every sleep and return at once, so a chunked sleep is countable."""
     calls: list[float] = []
 
-    async def _sleep(secs: float) -> None:
+    async def _sleep(secs: float, _due: float = 0.0) -> None:
         calls.append(secs)
 
     monkeypatch.setattr(subject_reads, "_nap", _sleep)
@@ -792,3 +793,174 @@ async def test_time_spent_reading_counts_toward_the_sleep(slept, monkeypatch) ->
     monkeypatch.setattr(subject_reads, "_timed_read", _slow_read)
     await sleep_until_cycle(_fake_svc(), _ungated(), 1800.0)
     assert sum(slept) + 120.0 * (len(slept) - 1) == pytest.approx(1800.0)
+
+
+# ── a host suspended during the sleep ────────────────────────────────────────
+
+
+class _Host:
+    """A host's two clocks under a scripted sleep that can suspend it once.
+
+    ``awake`` is the clock ``asyncio.sleep`` counts on, which stands still through a
+    suspend on Linux and macOS; ``wall`` is ``time.time()``, which does not. The
+    suspend lands in the sleep that carries ``awake`` to *suspend_at* and moves the
+    wall clock alone by *suspend_secs*; a negative one is that clock stepped back.
+    """
+
+    def __init__(self, *, suspend_at: float | None = None, suspend_secs: float = 0.0) -> None:
+        self.awake = 0.0
+        self.wall = 1_700_000_000.0
+        self.naps: list[float] = []
+        self._suspend_at = suspend_at
+        self._suspend_secs = suspend_secs
+
+    async def sleep(self, secs: float) -> None:
+        self.naps.append(secs)
+        self.awake += secs
+        self.wall += secs
+        if self._suspend_at is not None and self.awake >= self._suspend_at:
+            self._suspend_at = None
+            self.wall += self._suspend_secs
+
+    def install(self, monkeypatch, *, windows: bool = False) -> _Host:
+        monkeypatch.setattr(subject_reads, "asyncio", asyncio_with_sleep(self.sleep))
+        monkeypatch.setattr(
+            subject_reads,
+            "time",
+            SimpleNamespace(time=lambda: self.wall, monotonic=lambda: self.awake),
+        )
+        monkeypatch.setattr(subject_reads, "IS_WINDOWS", windows, raising=False)
+        return self
+
+
+def _monitor(evidence_due: float = 0.0) -> SimpleNamespace:
+    """A monitor's record as the sleep reads it."""
+    state = SimpleNamespace()
+    state.completion_evidence_deadline = evidence_due
+    return state
+
+
+_SLEEPERS = [
+    pytest.param({"gate": True}, id="gated"),
+    pytest.param({"message": "keep going"}, id="no-pull-request"),
+    pytest.param({"monitor": _monitor()}, id="monitor"),
+    pytest.param({}, id="ungated-pull-request"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("overrides", _SLEEPERS)
+async def test_a_sleep_whose_time_passed_while_the_host_slept_ends_soon_after_it_wakes(
+    overrides, monkeypatch
+) -> None:
+    """Ten minutes into an hour's sleep the host is suspended for two hours."""
+    host = _Host(suspend_at=600.0, suspend_secs=7200.0).install(monkeypatch)
+    reads = _Reads(_obs())
+    monkeypatch.setattr(subject_reads, "_read_state", reads)
+    loop = _ungated(idle_secs=3600, next_due_ts=host.wall + 3600.0, **overrides)
+
+    await sleep_until_cycle(_fake_svc(), loop, 3600.0)
+
+    assert host.awake <= 600.0 + 120.0, "the rest of the hour was not waited out after the wake"
+    assert len(reads.messages) <= 2, "the overdue sleep ends without reading its way there"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("overrides", _SLEEPERS)
+async def test_a_sleep_on_a_host_that_stays_awake_runs_its_whole_delay(
+    overrides, monkeypatch
+) -> None:
+    host = _Host().install(monkeypatch)
+    monkeypatch.setattr(subject_reads, "_read_state", _Reads(_obs()))
+    loop = _ungated(idle_secs=3600, next_due_ts=host.wall + 3600.0, **overrides)
+
+    await sleep_until_cycle(_fake_svc(), loop, 3600.0)
+
+    assert host.awake == 3600.0
+    assert len(host.naps) <= 3600 / 30, "looking at the wall clock is not a busy wake"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("overrides", _SLEEPERS)
+async def test_a_wall_clock_stepped_back_never_lengthens_the_sleep(overrides, monkeypatch) -> None:
+    host = _Host(suspend_at=600.0, suspend_secs=-86_400.0).install(monkeypatch)
+    monkeypatch.setattr(subject_reads, "_read_state", _Reads(_obs()))
+    loop = _ungated(idle_secs=3600, next_due_ts=host.wall + 3600.0, **overrides)
+
+    await sleep_until_cycle(_fake_svc(), loop, 3600.0)
+
+    assert host.awake == 3600.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("overrides", _SLEEPERS)
+@pytest.mark.parametrize(
+    ("suspend_secs", "awake"),
+    [(0.0, 1801.0), (2700.0, 900.0), (600.0, 1801.0)],
+    ids=["awake", "suspended-past-the-deadline", "suspended-short-of-it"],
+)
+async def test_a_sleep_armed_short_of_the_deadline_is_not_ended_ahead_of_it(
+    overrides, suspend_secs, awake, monkeypatch
+) -> None:
+    """A runtime budget's wake: 1801 awake seconds toward a deadline an hour out.
+
+    A suspend that carries the wall clock past the 1801 seconds but not past the
+    deadline ends nothing: the budget is awake time, so the sleep ending early
+    would hand over a tick with the budget unspent and the cycle not yet due.
+    """
+    host = _Host(suspend_at=300.0, suspend_secs=suspend_secs).install(monkeypatch)
+    monkeypatch.setattr(subject_reads, "_read_state", _Reads(_obs()))
+    deadline = host.wall + 3600.0
+    loop = _ungated(idle_secs=3600, next_due_ts=deadline, **overrides)
+
+    await sleep_until_cycle(_fake_svc(), loop, 1801.0)
+
+    assert host.awake == pytest.approx(awake)
+
+
+@pytest.mark.asyncio
+async def test_a_monitor_waiting_on_its_turns_report_counts_that_wait_awake(monkeypatch) -> None:
+    """The turn made no progress while the host slept, so the suspend is not its time."""
+    host = _Host(suspend_at=600.0, suspend_secs=3 * 7260.0).install(monkeypatch)
+    deadline = host.wall + 7260.0
+    loop = _ungated(idle_secs=7260, next_due_ts=deadline, monitor=_monitor(deadline))
+
+    await sleep_until_cycle(_fake_svc(), loop, 7260.0)
+
+    assert host.awake == 7260.0
+
+
+@pytest.mark.asyncio
+async def test_a_sleep_of_no_time_still_yields_once(monkeypatch) -> None:
+    """A replayed tick is armed with no delay and must still let the loop run."""
+    host = _Host().install(monkeypatch)
+    await sleep_until_cycle(_fake_svc(), _ungated(gate=True), 0.0)
+    assert host.naps == [0.0]
+
+
+@pytest.mark.asyncio
+async def test_on_windows_the_sleep_is_one_sleep(monkeypatch) -> None:
+    host = _Host().install(monkeypatch, windows=True)
+    await sleep_until_cycle(_fake_svc(), _ungated(gate=True), 3600.0)
+    assert host.naps == [3600.0]
+
+
+@pytest.mark.asyncio
+async def test_a_loop_due_while_the_host_slept_fires_soon_after_it_wakes(svc, monkeypatch) -> None:
+    fired: list[float] = []
+    await svc.start()
+    loop = await svc.add(slot_key="chat-1-123", message="keep going", idle_secs=3600)
+    svc._cancel_timer(loop.id)
+    host = _Host(suspend_at=600.0, suspend_secs=7200.0).install(monkeypatch)
+    loop.next_due_ts = host.wall + 3600.0
+
+    async def on_fire(_loop):
+        fired.append(host.awake)
+        return True
+
+    svc._on_fire = on_fire
+
+    await svc._timer(loop)
+
+    assert len(fired) == 1 and fired[0] <= 600.0 + 120.0
+    await _stop_and_drain(svc)

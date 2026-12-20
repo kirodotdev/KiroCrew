@@ -118,6 +118,47 @@ def test_adopt_leaves_a_value_that_changed_since_it_was_listed(home):
     assert _stored(home)["session"]["autocompact_pct"] == 55.0
 
 
+def test_adopt_leaves_a_value_that_moved_to_another_old_default_of_its_key(home):
+    """A key can have a row per old default. The locked pass drops the row that was
+    listed, so a value moved to another of them meanwhile is kept as a new choice."""
+    from kiro_crew import cli_config
+    from kiro_crew.cli_config import _config_cmd
+
+    (home / "config.json").write_text(
+        json.dumps({"agent": {"subagent_timeout_secs": 10800}}), encoding="utf-8"
+    )
+
+    def _steal(existing: dict) -> dict:
+        existing["agent"]["subagent_timeout_secs"] = 1800
+        return existing
+
+    real = SD.superseded_default_drift
+    calls: list[int] = []
+
+    def _drift(base_data, acked=None):
+        # First call is the snapshot read; mutate the file before the locked pass.
+        calls.append(1)
+        if len(calls) == 1:
+            from kiro_crew.config.loader import update_config_locked
+
+            update_config_locked(home / "config.json", mutate=_steal)
+        return real(base_data, acked)
+
+    with (
+        patch("kiro_crew.cli_config.config_path", return_value=home / "config.json"),
+        patch(
+            "kiro_crew.cli_config.config_local_path",
+            return_value=home / "config.local.json",
+        ),
+        patch("kiro_crew.config.loader.config_dir", return_value=home),
+        patch("kiro_crew.cli_config.sel"),
+        patch.object(cli_config, "superseded_default_drift", _drift),
+    ):
+        _config_cmd(_args(keys=["agent.subagent_timeout_secs"], adopt=True))
+
+    assert _stored(home)["agent"]["subagent_timeout_secs"] == 1800
+
+
 def test_keep_records_the_stored_values_and_silences_the_report(home, capsys):
     _run(_args(keep=True), home)
     with patch("kiro_crew.config.loader.config_dir", return_value=home):

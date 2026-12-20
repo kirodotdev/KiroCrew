@@ -1307,6 +1307,21 @@ def effective_uid() -> int | None:
     return os.geteuid()
 
 
+#: Where systemd keeps this host's id.
+MACHINE_ID_PATH = "/etc/machine-id"
+
+
+def machine_id() -> str:
+    """This host's systemd machine id, or ``""`` where there is none or it cannot be read."""
+    if sys.platform != "linux":
+        return ""
+    try:
+        with open(MACHINE_ID_PATH, encoding="ascii") as fh:
+            return fh.read().strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
 #: Linux ``struct ucred``, as ``SO_PEERCRED`` returns it: pid_t pid, uid_t uid, gid_t gid.
 _UCRED_FORMAT = "=iII"
 

@@ -45,6 +45,7 @@ import { PILL_ACTIVITY_KEY, type PillActivityKind } from './pillActivity'
 import { useSlotActivity } from './useSlotActivity'
 import { AWAITING_REPLY_ACTIVITY } from '../../components/chat/useCrewmateAwaitingReply'
 import ChatPane from '../../components/ChatPane'
+import { ClosedSessionCtx } from '../../components/markdown/contexts'
 import MateEntrance from './MateEntrance'
 import CrewmateImportDialog from './CrewmateImportDialog'
 import CrewComposer from './CrewComposer'
@@ -70,6 +71,7 @@ import { type MembersPageRosterRead, type MembersPageRosterSignals } from './use
 import { type MembersPageTeamsRead, type MembersPageTeamView } from './useMembersPageTeams'
 import { slotRowByKey } from '../../store/slotIndex'
 import { showsSubagentWork } from '../chat/sessionLane'
+import { CREW_GROUP_LABEL_KEY, isWakeOf } from '../../lib/crewWorkers'
 
 /** The notice for a refused Fresh start, by the route's refusal code: queued
  *  work says to wait, a turn that would not stop says to stop it first. */
@@ -467,22 +469,39 @@ export function useMembersPageThreadView({
     delegatedOnly: (showsSubagentWork(pillLiveSlot) || pillQueued) && !pillLiveSlot?.running,
     stopping: !!pillLiveSlot?.stopping,
   })
+  // A turn an app woke this Bot in runs on a session of its own (`isWakeOf`):
+  // while the thread itself rests, the pill says what that turn is doing.
+  const pillBot = pillLiveSlot?.mode === 'member' ? pillLiveSlot.agent || '' : ''
+  const pillWake = useAppSelector((s) => (pillBot
+    ? s.dashboard.slots.find((r) => isWakeOf(r, pillBot) && r.running && r.pending_approval)
+      ?? s.dashboard.slots.find((r) => isWakeOf(r, pillBot) && r.running)
+    : undefined))
+  const pillWakeAct = useSlotActivity(pillWake?.key || '', { running: !!pillWake, stopping: !!pillWake?.stopping })
   // Preparation outside a turn reads as working, never as the last turn's status.
-  const pillAct = pillTurnAct.kind === 'idle' && pillLiveSlot?.preparing ? AWAITING_REPLY_ACTIVITY : pillTurnAct
+  const pillAct = pillTurnAct.kind === 'idle' && pillLiveSlot?.preparing
+    ? AWAITING_REPLY_ACTIVITY
+    : pillTurnAct.kind === 'idle' && pillWake ? pillWakeAct : pillTurnAct
   // A resting pill's line carries its age ("Idle · 6m ago"), and the age's
   // clock lives in `PillIdleLine`: a tick re-renders that text, never this
   // page. A separate clock from the Schedules card, because it runs under a
   // different condition.
   const pillResting = !!active && !isRunning(active) && pillStreamState === 'idle'
   const pillLastActive = (activeView ?? active)?.last_active_ts
+  // The pill names no app: it reads only the live slot's state, never app labels.
+  const pillWakeKey = pillAct === pillWakeAct && pillWake ? pillWake.key : ''
   const pillActivity = useMemo(() => {
-    const label = pillAct.text !== undefined
+    const label = pillAct.kind === 'tool' && pillAct.text !== undefined && !(pillWakeKey && pillWake?.pending_approval)
       ? pillAct.text
-      : pillAct.kind === 'idle' && pillResting && pillLastActive
-        ? <PillIdleLine since={pillLastActive} />
-        : t(PILL_ACTIVITY_KEY[pillAct.kind as Exclude<PillActivityKind, 'tool' | 'thinking'>])
+      : pillWakeKey
+        // A woken turn's other phases read as working, or as waiting on an approval.
+        ? pillWake?.pending_approval ? t(CREW_GROUP_LABEL_KEY.approval) : t(PILL_ACTIVITY_KEY.working)
+        : pillAct.text !== undefined
+          ? pillAct.text
+          : pillAct.kind === 'idle' && pillResting && pillLastActive
+            ? <PillIdleLine since={pillLastActive} />
+            : t(PILL_ACTIVITY_KEY[pillAct.kind as Exclude<PillActivityKind, 'tool' | 'thinking'>])
     return { kind: pillAct.kind, label }
-  }, [pillAct, t, pillResting, pillLastActive])
+  }, [pillAct, t, pillResting, pillLastActive, pillWakeKey, pillWake?.pending_approval])
   // Reactive document visibility AND focus, so the read effect below re-runs
   // when the user returns to a hidden tab or focuses the window — a plain
   // document.hidden read would leave the effect settled and the reveal
@@ -649,7 +668,7 @@ export function MembersPageThreadColumn({
   const {
     openMemberSideChat, openCrewWorkLog, sessionRoster, retryThreadsFlag, threadsFlagFailed,
     threadsFlagRetrying, threadsOn, threadsQuery, threadHooks, actionError, setActionError, actionInfo,
-    openFileGuarded, openFolderGuarded, openSessionGuarded,
+    openFileGuarded, openFolderGuarded, openSessionGuarded, closedSessionActions,
   } = sidePanel
   const { headerInset, betweenHeaderH, betweenHeaderRef } = threadView
   const { patrol } = rosterSignals
@@ -1164,6 +1183,7 @@ export function MembersPageThreadColumn({
 
                           The crewmate identity opts this pane into a normal Send
                           at every runtime state; the gateway owns prioritization. */}
+                      <ClosedSessionCtx.Provider value={closedSessionActions}>
                       <ChatPane
                         slotKey={activeSlot}
                         agentLocked
@@ -1213,6 +1233,7 @@ export function MembersPageThreadColumn({
                         activeSession={activeSlot}
                         appSessionControls
                       />
+                      </ClosedSessionCtx.Provider>
                     </ErrorBoundary>
                   </div>
                 ) : (

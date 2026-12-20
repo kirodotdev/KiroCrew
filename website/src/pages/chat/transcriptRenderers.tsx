@@ -60,6 +60,7 @@ import { isSubagentCompletionMessage, type ParsedSubagentCompletion } from '../.
 import { CrewReplyStatus } from '../../components/crew/CrewReplyStatus'
 import { REASONING_ROLES, hasReasoningContent, opensRunTurn } from './groupDisplayItems'
 import { FileCard } from '../../components/FileCard'
+import { joinProjectRelative } from '../../components/markdown/pathReferences'
 import { parseFileRecord } from '../../lib/fileRecord'
 import { isModelUnavailable } from '../../lib/modelUnavailable'
 import UserMessage from './UserMessage'
@@ -195,6 +196,11 @@ export interface TranscriptRendererOptions {
    *  the named crew member where that code's fix lives. Omitted on a surface
    *  with no crew editor. */
   onOpenCapabilities?: (member: string, fix: CapabilityFix) => void
+  /** Fix affordances for a `project_identity_changed` row: switch this chat
+   *  to the project the row names, or open the project picker when it names
+   *  none. Omitted on a surface that does not own the chat's project picker. */
+  onSwitchProject?: (project: string) => void
+  onOpenProjectPicker?: () => void
   /** Fix affordance for a `turn_timeout` row: deep-link to the Turn Time Limit
    *  setting. Omitted on a surface with no settings route. */
   onOpenTurnLimit?: () => void
@@ -909,6 +915,15 @@ export function createTranscriptRenderers(
         const openCapabilities = refusalFix && o.onOpenCapabilities
           ? () => o.onOpenCapabilities!(capabilitiesMember, refusalFix)
           : undefined
+        // The row names the hiding file by basename and its project; the
+        // backend found it at `<project>/.kiro/agents/<file>` (`project_agents_dir`).
+        // A project that is not absolute joins to nothing, so no button.
+        const shadowMeta = refusal?.code === 'private_template_shadowed' ? m.meta as { file?: unknown; project?: unknown } | undefined : undefined
+        const shadowRel = typeof shadowMeta?.file === 'string' && shadowMeta.file ? `.kiro/agents/${shadowMeta.file}` : ''
+        const shadowPath = shadowRel && typeof shadowMeta?.project === 'string' ? joinProjectRelative(shadowRel, shadowMeta.project) : null
+        const openShadowFile = shadowPath && shadowPath !== shadowRel && o.onFileOpen
+          ? () => o.onFileOpen!(shadowPath)
+          : undefined
         // The form is offered on the seeded turn's own refusal and nowhere else:
         // a #4198 refused-send row in the same slot carries no kind (the send
         // never went out, so a retry CAN help); a usage limit under a user row
@@ -957,6 +972,10 @@ export function createTranscriptRenderers(
         // Signed in since this row: Resume, with the kept sign-in button,
         // reruns its turn in this chat, with copy that says so.
         const signInWorks = authRequired && onContinue !== undefined
+        // The project switch fixes the chat's current state, so only the newest
+        // unresolved project-changed row offers it; an older one is settled.
+        const projectSwitch =
+          refusal?.code === 'project_identity_changed' && newest && capabilityRefusalIsNewest(ctx.messages)
         return ctx.row(
           <ErrorCard
             content={transient ? transient.text : m.content}
@@ -991,6 +1010,9 @@ export function createTranscriptRenderers(
             limitContinueSlot={isUsageLimit(m) && newest ? o.slot : undefined}
             kiroCliMissing={featureRequestFormUrl ? isKiroCliMissing(m) : undefined}
             onOpenCapabilities={openCapabilities}
+            onOpenFile={openShadowFile}
+            onSwitchProject={projectSwitch ? o.onSwitchProject : undefined}
+            onOpenProjectPicker={projectSwitch ? o.onOpenProjectPicker : undefined}
             onOpenTurnLimit={isTurnTimeout(m) ? o.onOpenTurnLimit : undefined}
             turnLimitSlot={isTurnTimeout(m) ? o.slot : undefined}
             onFreshSession={

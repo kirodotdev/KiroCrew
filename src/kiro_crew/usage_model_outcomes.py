@@ -57,12 +57,11 @@ from typing import Any
 
 from kiro_crew import model_registry
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
+    LIMIT_STOP_REASONS,
     STOP_CLASS_CANCELLED,
     STOP_CLASS_RECOVERING,
     STOP_CLASS_STALLED,
     STOP_CLASS_SUCCEEDED,
-    STOP_REASON_MAX_TOKENS,
-    STOP_REASON_MAX_TURN_REQUESTS,
     classify_stop_reason,
 )
 from kiro_crew.cli_commands_usage import _MONEY_DECIMALS, _UNATTRIBUTED_LABEL, _figure
@@ -80,9 +79,6 @@ from kiro_crew.jsonl_util import bounded_records
 SUBAGENT_SURFACE = "subagent"
 #: Stop classes of a run cut before it finished.
 _PARTIAL_CLASSES = frozenset({STOP_CLASS_STALLED, STOP_CLASS_RECOVERING, STOP_CLASS_CANCELLED})
-#: The limit stops: the reply reached the model's output limit, or the turn made the most
-#: requests one turn may make. Both class as ``failed``, so each is one of a row's errors.
-_LIMIT_STOPS = frozenset({STOP_REASON_MAX_TOKENS, STOP_REASON_MAX_TURN_REQUESTS})
 #: Decimals a credits figure keeps in the result.
 _CREDIT_DECIMALS = 6
 
@@ -157,7 +153,8 @@ def model_outcomes(
         order = (-math.inf if ts is None else ts, index)
         if run["order"] is None or order > run["order"]:
             run["order"], run["ending"] = order, _ending(row)
-            run["limit"] = _text(row, "stop_reason") in _LIMIT_STOPS
+            # A limit stop classes as ``failed``, so it is also one of the row's errors.
+            run["limit"] = _text(row, "stop_reason") in LIMIT_STOP_REASONS
     cells: dict[tuple[str, str, str, str], dict[str, Any]] = {}
     for (model, effort, kind, tier, _key), run in runs.items():
         cell = cells.setdefault(

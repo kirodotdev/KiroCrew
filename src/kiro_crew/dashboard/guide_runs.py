@@ -1107,7 +1107,7 @@ class GuideStore:
 
 def _coerce_header_int(value: object) -> object:
     """A header revision arrives as text; anything but plain digits stays invalid."""
-    if isinstance(value, str) and value.isdigit() and len(value) <= 12:
+    if isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= 12:
         return int(value)
     return value
 

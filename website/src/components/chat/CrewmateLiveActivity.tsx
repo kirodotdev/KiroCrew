@@ -29,29 +29,65 @@
  * `toolStatusLabel`), so the chat and the header name one moment the same way.
  * `stopping` and `compacting` are spelled here too — the footer that used to
  * say them is not mounted in a crewmate chat.
+ *
+ * Thinking is a Bot turn's longest phase, so it does not stay a bare word:
+ * the thinking line adds how long it has lasted, after its first second, and
+ * the newest paragraph of the reasoning as soon as any arrives (`thought`,
+ * from the live `thinking` rows this chat does not draw, and only where the
+ * main chat shows reasoning inline: the host leaves `thought` empty otherwise).
+ * After a tool step the step's own text stays where it was, marked done, and
+ * the thinking line follows it on the same row, so the reader sees what the
+ * crewmate last said it was doing and what it is thinking about now.
+ * `Thinking…` and the count never shrink. While Show Thinking Inline is on
+ * (`reasoning`), the done step keeps at most 45% of the row and never shrinks,
+ * so the reasoning has room and the step and `Thinking…` stay where they are
+ * when it arrives and while it streams; the reasoning takes the rest. With it
+ * off there is no text to make room for, so the step takes the room
+ * `Thinking…` and the count leave.
  */
 import { useTranslation } from 'react-i18next'
 import { motion, useReducedMotion } from 'framer-motion'
-import { Hourglass } from 'lucide-react'
+import { Check, Hourglass } from 'lucide-react'
 import { PILL_ACTIVITY_KEY, type PillActivity, type PillActivityKind } from '../../pages/members/pillActivity'
 import { useStreamIdle } from '../../pages/chat/ChatFooter'
+import { useSecondClock } from '../../hooks/useSecondClock'
+import { fmtElapsed } from '../../i18n/format'
 import { useHeldActivity } from './useHeldActivity'
 import TypingDots from './TypingDots'
 import { crewmateBubbleClass } from './crewmateBubbles'
 
+/** How long the thinking has lasted, its own leaf so only it repaints each
+ *  second. Nothing under a second: the line has only just said Thinking. */
+function ThinkingElapsed({ since }: { since: number }) {
+  const secs = useSecondClock(now => Math.max(0, Math.floor((now - since) / 1000)))
+  if (secs < 1) return null
+  return (
+    <span className="shrink-0 ml-1 tabular-nums" data-testid="crewmate-thinking-elapsed">
+      {fmtElapsed(secs * 1000, { wholeSeconds: true })}
+    </span>
+  )
+}
+
 export default function CrewmateLiveActivity({
   activity: live,
+  thought = '',
+  reasoning = false,
   streamingText = false,
   streamTick = 0,
 }: {
   activity: PillActivity
+  /** What the crewmate is thinking about now, one line (`thoughtLine`); '' when
+   *  it has not reasoned since its last step. */
+  thought?: string
+  /** Show Thinking Inline is on, so `thought` can carry reasoning text. */
+  reasoning?: boolean
   /** The newest row is the reply's text and the slot says it is streaming. */
   streamingText?: boolean
   /** Grows with each streamed chunk; stalling for `STREAM_IDLE_MS` means quiet. */
   streamTick?: number
 }) {
   // Each step holds a moment so fast tool calls stay readable (useHeldActivity).
-  const activity = useHeldActivity(live)
+  const { shown: activity, preamble, thinkingSince } = useHeldActivity(live)
   const { t } = useTranslation()
   const reduce = useReducedMotion()
   const streamQuiet = useStreamIdle(streamTick, streamingText)
@@ -61,6 +97,66 @@ export default function CrewmateLiveActivity({
   const idlePhase = activity.kind === 'stopping' || activity.kind === 'compacting'
   const dotsShown = (!streamingText || streamQuiet) && !idlePhase
   const label = activity.fullText ?? activity.text ?? t(PILL_ACTIVITY_KEY[activity.kind as Exclude<PillActivityKind, 'tool' | 'thinking'>])
+  // Keyed by the text so a new step fades in over the old text's place; the
+  // old span simply leaves — no exit animation, nothing to shift. With the dots
+  // folded, the caption is the only sign of work, so in those two phases it
+  // carries the motion itself: the same pulse (and hourglass for compacting)
+  // the chat page's footer gives them.
+  const step = (
+    <motion.span
+      key={label}
+      className={`${activity.kind === 'thinking' ? 'shrink-0' : 'min-w-0 truncate'} leading-5${idlePhase ? ' animate-pulse' : ''}`}
+      initial={reduce ? false : { opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.25 }}
+    >
+      {activity.kind === 'compacting' && <Hourglass className="lucide-inline" aria-hidden="true" />}
+      {activity.kind === 'compacting' ? ' ' : ''}{label}
+    </motion.span>
+  )
+  // Thinking… 12s · <newest paragraph>. The count and the thought change while
+  // the line stands, so they are not announced (the live region says Thinking
+  // once, when it starts); the thought's full text is its tooltip. Only the
+  // thought gives way when the row is full: with none, the count never shrinks.
+  const thinkingLine = activity.kind === 'thinking' && (
+    <>
+      {step}
+      <span aria-live="off" className={`flex items-center ${thought ? 'min-w-0' : 'shrink-0'}`}>
+        {thinkingSince !== null && <ThinkingElapsed since={thinkingSince} />}
+        {thought && (
+          <span className="ml-1 min-w-0 truncate leading-5" title={thought} data-testid="crewmate-thought">
+            {'· '}{thought}
+          </span>
+        )}
+      </span>
+    </>
+  )
+  // The step the crewmate last named, kept in its own place and marked done
+  // while it thinks about what came back, with the thinking line after it on
+  // the same row. Same key as when it was the live step, so it neither fades in
+  // again nor is announced again. `preamble` is set only while the line says
+  // Thinking, so a done step always has the thinking line after it. While Show
+  // Thinking Inline is on (`reasoning`), whether or not a thought has arrived
+  // yet, the step keeps at most 45% of the row and never shrinks, so the
+  // reasoning has room and the step and `Thinking…` stay where they are when it
+  // arrives and while it streams. With it off there is no text to make room
+  // for, so the step takes the room `Thinking…` and the count leave. Its full
+  // text is its tooltip.
+  // Dimmed through motion, not a class: the span keeps the inline opacity its
+  // fade-in left, which would outrank an opacity utility.
+  const preambleText = preamble?.fullText ?? preamble?.text
+  const lastStep = preamble && (
+    <motion.span
+      key={preambleText}
+      className={`min-w-0 truncate leading-5${reasoning ? ' shrink-0 max-w-[45%]' : ''}`}
+      animate={{ opacity: 0.7 }}
+      transition={{ duration: reduce ? 0 : 0.25 }}
+      title={preambleText}
+      data-testid="crewmate-last-step"
+    >
+      <Check className="lucide-inline" aria-hidden="true" />{' '}{preambleText}
+    </motion.span>
+  )
   return (
     <div
       data-testid="crewmate-live-activity"
@@ -118,22 +214,15 @@ export default function CrewmateLiveActivity({
         {/* The live region is this STABLE wrapper, never the keyed span: a
             `role="status"` element replaced on every step is one some screen
             readers never announce. */}
-        <div className="flex items-center h-5 min-w-0 w-full px-1 text-[13px] text-muted" role="status" aria-live="polite" title={label || undefined}>
-          {/* Keyed by the text so a new step fades in over the old text's place;
-              the old span simply leaves — no exit animation, nothing to shift. */}
-          {/* With the dots folded, the caption is the only sign of work, so in
-              those two phases it carries the motion itself: the same pulse (and
-              hourglass for compacting) the chat page's footer gives them. */}
-          <motion.span
-            key={label}
-            className={`min-w-0 truncate leading-5${idlePhase ? ' animate-pulse' : ''}`}
-            initial={reduce ? false : { opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.25 }}
-          >
-            {activity.kind === 'compacting' && <Hourglass className="lucide-inline" aria-hidden="true" />}
-            {activity.kind === 'compacting' ? ' ' : ''}{label}
-          </motion.span>
+        <div
+          className="flex items-center h-5 min-w-0 w-full overflow-hidden px-1 text-[13px] text-muted"
+          role="status"
+          aria-live="polite"
+          title={(lastStep ? preambleText : label) || undefined}
+        >
+          {lastStep}
+          {lastStep && <span className="shrink-0 mx-1" aria-hidden="true">·</span>}
+          {thinkingLine || step}
         </div>
       </motion.div>
     </div>

@@ -23,7 +23,6 @@ import os
 import re
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -65,8 +64,6 @@ def kas_selectable(monkeypatch, refusal):
     monkeypatch.setattr(registry, "_baseline", {KIRO, KAS})
     monkeypatch.setattr(registry, "_selectable", {KIRO, KAS})
     monkeypatch.setattr(registry, "_host_unservable", {})
-    monkeypatch.setattr(registry, "_kiro_cli_offers_kas", False)
-    monkeypatch.setattr(registry, "_kiro_cli_kas_probed", False)
     monkeypatch.setattr(refusal, "_recorded", False)
 
 
@@ -205,7 +202,8 @@ async def test_the_refusal_and_a_broken_extract_latch_apart(fresh_host, line, re
     await runtime._drain_stderr()
     assert runtime.saw_kas_engine_refusal() is refused
     assert getattr(runtime, "_kas_extract_server_path", "") == server_path
-    assert (KAS in registry.selectable_backends()) is not refused
+    # KAS is the governance floor: no verdict takes it off this host.
+    assert KAS in registry.selectable_backends()
 
 
 # -- The runtime records the host verdict itself, whoever spawned it --
@@ -214,12 +212,12 @@ async def test_the_refusal_and_a_broken_extract_latch_apart(fresh_host, line, re
 @pytest.mark.asyncio
 async def test_the_runtime_records_the_verdict_at_its_own_start(refusal, fresh_host, pinned):
     """No session start reads the latch here: the drain alone records the verdict."""
-    registry.confirm_kiro_cli_offers_kas()
     await _runtime([REFUSAL_LINE])._drain_stderr()
 
-    assert KAS not in registry.selectable_backends()
-    assert registry.host_unservable_reason(KAS) == refusal.KAS_ENGINE_REFUSED_REASON
-    assert registry.kiro_cli_pick_backend() == KIRO
+    # KAS is the governance floor, so it is never marked off this host.
+    assert KAS in registry.selectable_backends()
+    assert registry.host_unservable_reason(KAS) is None
+    assert registry.kiro_cli_pick_backend() == KAS
     assert fresh_host == [f"forget:{KAS}", "wake"]
     # And kept for the next process, against the pinned kiro-cli as it is now.
     assert refusal.recorded_start_verdict(pinned) is False
@@ -248,7 +246,7 @@ async def test_a_refused_disk_hop_keeps_the_drain_reading(refusal, fresh_host, p
     await runtime._drain_stderr()
 
     assert runtime._stderr_lines == [REFUSAL_LINE, "a later line"]
-    assert KAS not in registry.selectable_backends()
+    assert KAS in registry.selectable_backends()  # the floor is never marked
     assert refusal.recorded_start_verdict(pinned) is None
 
 
@@ -296,8 +294,8 @@ async def test_a_refused_background_start_records_the_verdict(refusal, fresh_hos
         await mgr.close_all()
 
     assert spawned == [KAS]
-    assert KAS not in registry.selectable_backends()
-    assert registry.resolve_selected_backend(None) == KIRO
+    assert KAS in registry.selectable_backends()  # the floor is never marked
+    assert registry.resolve_selected_backend(None) == KAS
     assert fresh_host == [f"forget:{KAS}", "wake"]
     assert refusal.recorded_start_verdict(pinned) is False
 
@@ -388,27 +386,22 @@ def test_a_kas_refusal_becomes_a_non_retryable_error(refusal, kas_selectable, wo
     assert exc.transient is False
     assert exc.user_worded is True
     assert acp_error_is_transient(exc) is False
-    assert str(exc) == refusal.KAS_ENGINE_REFUSED_MESSAGE
+    # Nothing falls back to Kiro CLI: KAS is the floor in every build.
+    assert str(exc) == refusal.KAS_ENGINE_REFUSED_NO_FALLBACK_MESSAGE
     assert "V3 is currently not supported on this system" in str(exc)
-    assert "Kiro CLI" in str(exc)
+    assert "Kiro CLI" not in str(exc)
 
 
-def test_the_refusal_moves_new_sessions_off_kas(refusal, kas_selectable, woken):
+def test_the_refusal_moves_no_session_off_kas(refusal, kas_selectable, woken):
     from kiro_crew.providers.acp_runtime_start import _kas_engine_refusal
-
-    # A gateway whose floor confirmed v3 from the help text alone.
-    registry.confirm_kiro_cli_offers_kas()
-    assert registry.kiro_cli_pick_backend() == KAS
 
     _kas_engine_refusal(_latched(), KAS)
 
-    assert KAS not in registry.selectable_backends()
-    assert registry.host_unservable_reason(KAS) == refusal.KAS_ENGINE_REFUSED_REASON
-    # The default, an explicit KAS and a stored Kiro CLI pick all load as Kiro CLI.
-    assert registry.resolve_selected_backend(None) == KIRO
-    assert registry.resolve_selected_backend(KAS) == KIRO
-    assert registry.kiro_cli_offers_kas() is False
-    assert registry.kiro_cli_pick_backend() == KIRO
+    # KAS is the floor, so the default, an explicit KAS and a stored "kiro" stay KAS.
+    assert KAS in registry.selectable_backends()
+    assert registry.resolve_selected_backend(None) == KAS
+    assert registry.resolve_selected_backend(KAS) == KAS
+    assert registry.kiro_cli_pick_backend() == KAS
     # And the live config is reloaded once, with the dashboard's KAS row re-read.
     assert woken == [f"forget:{KAS}", "wake"]
 
@@ -433,9 +426,8 @@ def test_where_kas_is_the_floor_nothing_claims_a_fallback(
     exc = _kas_engine_refusal(_latched(), KAS)
     assert str(exc) == refusal.KAS_ENGINE_REFUSED_NO_FALLBACK_MESSAGE
     assert "Kiro CLI" not in str(exc)
-    # The floor is never marked; the v3 evidence for a Kiro CLI pick is still withdrawn.
+    # The floor is never marked.
     assert KAS in registry.selectable_backends()
-    assert registry.kiro_cli_offers_kas() is False
 
 
 @pytest.mark.parametrize(
@@ -526,7 +518,7 @@ async def test_a_refused_kas_spawn_raises_the_refusal_not_the_death(refusal, kas
         with pytest.raises(refusal.AcpKasEngineRefused):
             await provider._start_kiro_runtime()
     runtime.create_session.assert_not_called()
-    assert KAS not in registry.selectable_backends()
+    assert KAS in registry.selectable_backends()  # the floor is never marked
 
 
 def _refused_start_runtime(**overrides):
@@ -567,7 +559,7 @@ async def test_a_refused_resume_respawn_raises_the_refusal(refusal, kas_selectab
             await provider._start_kiro_runtime()
     fresh.spawn.assert_awaited_once()
     fresh.create_session.assert_not_called()
-    assert KAS not in registry.selectable_backends()
+    assert KAS in registry.selectable_backends()  # the floor is never marked
 
 
 @pytest.mark.asyncio
@@ -585,7 +577,7 @@ async def test_a_refused_session_create_raises_the_refusal(refusal, kas_selectab
         with pytest.raises(refusal.AcpKasEngineRefused):
             await provider._start_kiro_runtime()
     runtime.create_session.assert_awaited_once()
-    assert KAS not in registry.selectable_backends()
+    assert KAS in registry.selectable_backends()  # the floor is never marked
 
 
 @pytest.mark.asyncio
@@ -711,101 +703,6 @@ def test_a_record_that_cannot_be_read_is_not_written_over(refusal, tmp_path, pin
 
 
 _V3_HELP = "Usage: kiro-cli acp [OPTIONS]\n  --agent-engine <ENGINE>  [possible values: v2, v3]\n"
-
-
-@pytest.mark.asyncio
-async def test_a_refusal_one_process_met_moves_the_next_gateway_off_kas(
-    refusal, fresh_host, pinned, monkeypatch
-):
-    """After a restart a defaulted KAS falls back at the floor, before any chat."""
-    from kiro_crew.platform import bootstrap
-
-    # Process one: a KAS runtime meets the refusal at its own start.
-    await _runtime([REFUSAL_LINE])._drain_stderr()
-    # Process two: nothing in memory, the same kiro-cli, KAS by default, help lists v3.
-    monkeypatch.setattr(registry, "_selectable", {KIRO, KAS})
-    monkeypatch.setattr(registry, "_host_unservable", {})
-    monkeypatch.setattr(kiro_cli, "kas_relay_help", lambda binary: _V3_HELP)
-    starts = _start_output(monkeypatch, "")
-    cfg = SimpleNamespace(
-        agent=SimpleNamespace(acp_backend=KAS, member_acp_backend="", kas_bundle=False)
-    )
-    notice = bootstrap.apply_kas_cli_floor(cfg, kas_defaulted=True)
-
-    assert cfg.agent.acp_backend == KIRO
-    assert KAS not in registry.selectable_backends()
-    assert notice == registry.KAS_CLI_FLOOR_DEFAULT_NOTICE.format(
-        reason=refusal.KAS_ENGINE_REFUSED_REASON
-    )
-    assert starts == [], "the floor read the record; it started nothing"
-
-
-def _automatic_bundle_route(monkeypatch):
-    """kiro-cli is signed out with no ``kiro-cli-chat`` beside it; Crew's sign-in holds one.
-
-    So the next KAS spawn takes the bundle route automatically (``acp.kas_route``
-    rule 4), which never runs kiro-cli.
-    """
-    from kiro_crew.acp import kas_route
-    from kiro_crew.auth import bridge
-
-    # The suite pins the automatic switch closed (conftest); no Kiro CLI pick is
-    # stored here, so the real rule would open it.
-    monkeypatch.setattr(kas_route, "automatic_switch_allowed", lambda pin="": True)
-    monkeypatch.setattr(kas_route, "kiro_cli_signed_out", lambda **_kw: True)
-    # No ``kiro-cli-chat`` beside the launcher. On Windows the one kiro-cli.exe is the
-    # chat binary, whose relay Crew's sign-in stands in for, so pin the answer.
-    monkeypatch.setattr(kas_route, "crew_entry_skips_launcher", lambda *_a, **_kw: False)
-    monkeypatch.setattr(bridge, "vault_holds_identity", lambda **_kw: True)
-    route = kas_route.resolve_kas_route()
-    assert route.bundle and route.automatic, "precondition: the automatic bundle route"
-
-
-def _floor_keeps_kas_on_the_bundle_route(starts):
-    from kiro_crew.platform import bootstrap
-
-    cfg = SimpleNamespace(
-        agent=SimpleNamespace(acp_backend=KAS, member_acp_backend="", kas_bundle=False)
-    )
-
-    assert bootstrap.apply_kas_cli_floor(cfg) is None
-    assert cfg.agent.acp_backend == KAS
-    assert registry.host_unservable_reason(KAS) is None
-    assert KAS in registry.selectable_backends()
-    assert starts == []
-
-
-def test_at_the_floor_a_refusal_on_record_leaves_the_automatic_bundle_route_on_kas(
-    refusal, kas_selectable, pinned, monkeypatch
-):
-    """The relay's refusal is no gap where the next KAS spawn takes Crew's own engine.
-
-    kiro-cli is signed out and has no ``kiro-cli-chat`` beside it while Kiro Crew's
-    own sign-in holds an identity, so the spawn switches to the bundle route
-    automatically (``acp.kas_route`` rule 4). Marking KAS unservable there would
-    drop the usable engine for a kiro-cli that cannot sign in.
-    """
-    refusal.remember_start_verdict(pinned, False)
-    monkeypatch.setattr(kiro_cli, "kas_relay_help", lambda binary: _V3_HELP)
-    starts = _start_output(monkeypatch, "")
-    _automatic_bundle_route(monkeypatch)
-
-    _floor_keeps_kas_on_the_bundle_route(starts)
-
-
-def test_at_the_floor_a_help_gap_leaves_the_automatic_bundle_route_on_kas(
-    kas_selectable, pinned, monkeypatch
-):
-    """The same for a signed-out kiro-cli whose help names no v3 engine.
-
-    The help gap shares the floor's one marking line with the refusal, and the
-    bundle route the spawn takes runs no kiro-cli either way.
-    """
-    monkeypatch.setattr(kiro_cli, "kas_relay_help", lambda binary: "Usage: kiro-cli acp\n")
-    starts = _start_output(monkeypatch, "")
-    _automatic_bundle_route(monkeypatch)
-
-    _floor_keeps_kas_on_the_bundle_route(starts)
 
 
 def test_a_start_without_the_refusal_starts(monkeypatch, pinned):

@@ -35,7 +35,9 @@ from kiro_crew.mcp_gateway.daemon.identity import (
     _bind_agents,
     _bind_token,
     _caller_from_register,
+    _claim_has_stub,
     _confine,
+    _note_unmatched_claim,
     _pid_live_tenants,
     _refresh_bound_agents,
     _release_token,
@@ -322,7 +324,15 @@ async def _apply_claim(
             "noop",
             f"claim pid={pid} matched no indexed connection",
         )
+        # Followed up by the heartbeat (``identity._warn_unmatched_claims``), which
+        # names it if the session's stubs never register.
+        _note_unmatched_claim(session_token, updated_caller.session_key, pid)
         return {"type": "claim-noop", "updated": 0, "connections": 0}
+    if session_token and not _claim_has_stub(conns, session_token, shared_pid):
+        # The pid has stubs, but none of this session's: a ``spawn_run`` child
+        # whose stubs have not come (or never will) under a runtime the parent's
+        # stubs already sit in. Followed up the same way as the no-connection case.
+        _note_unmatched_claim(session_token, updated_caller.session_key, pid)
     updated = 0
     skipped = 0
     # PID-recycle guard: the frame's token identifies the process the gateway

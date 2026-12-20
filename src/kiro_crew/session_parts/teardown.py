@@ -48,6 +48,7 @@ async def reset(
     ends_conversation: bool = False,
     stop_shared_children: bool = False,
     forget_unused_start: bool = False,
+    refuse_if: Callable[[], bool] | None = None,
     scope: Any | None = None,
 ) -> bool:
     """Reset a live session while preserving its persistence entry.
@@ -73,6 +74,7 @@ async def reset(
             ends_conversation=ends_conversation,
             stop_shared_children=stop_shared_children,
             forget_unused_start=forget_unused_start,
+            refuse_if=refuse_if,
             scope=opened,
         )
 
@@ -146,11 +148,15 @@ async def remove(self: SessionManager, key: str, *, forget_unused_start: bool = 
 
 
 async def retire_kiro_identity_sessions(
-    self: SessionManager, fingerprint: str = "", *, spare_children: bool = False
+    self: SessionManager,
+    fingerprint: str = "",
+    *,
+    spare_children: bool = False,
+    defer_sessions: bool = False,
 ) -> tuple[list[str], bool]:
     """Retire idle processes that loaded a superseded Kiro identity."""
     return await self._lifecycle_boundary().retire_kiro_identity_sessions(
-        fingerprint, spare_children=spare_children
+        fingerprint, spare_children=spare_children, defer_sessions=defer_sessions
     )
 
 

@@ -294,7 +294,8 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
     for (const [slug, entry] of Object.entries(statusBySlug)) {
       if (entry.status === 'awaiting_consent' || entry.mintInFlight === true) next[slug] = true
     }
-    setReloadWaits(next)
+    // A later read can render before this set does and run this again: the first read's set stays.
+    setReloadWaits(current => current ?? next)
   }, [reloadWaits, statusFetched, statusSucceeded, statusBySlug])
 
   // Minted approval URLs, keyed by slug. Fetched only while a connect is pending:

@@ -1,0 +1,205 @@
+name: Publish kiro-crew to crates.io
+
+# Packages packages/crew-sdk/rust and publishes it to crates.io as `kiro-crew`.
+# Runs on a pushed tag `kiro-crew-rs-v<version>`, or by hand on such a tag
+# (workflow_dispatch with "Use workflow from" set to the tag), to retry a
+# publish that failed after the tag was pushed. crates.io refuses a version it
+# already has, so a retry after a successful publish fails and changes nothing.
+#
+# A tag push runs this file from the tagged commit, so no check in it can stop
+# a tag on an unmerged commit. Before the first tag, in this order (see
+# docs/build/release.md, the kiro-crew section):
+#   1. the tag ruleset `release-tags-admin-only` covers
+#      `refs/tags/kiro-crew-rs-v*`, so only admins can create such a tag;
+#   2. the `crates-io` environment admits only tags matching `kiro-crew-rs-v*`
+#      and has required reviewers;
+#   3. only then, the trusted publisher is added on crates.io.
+# With the publisher in place first, any user with push access could publish.
+#
+# The publish uses crates.io trusted publishing: crates.io trusts this
+# repository, this file name and the `crates-io` environment, and the publish
+# job proves that with a short-lived OIDC token, which
+# rust-lang/crates-io-auth-action trades for a 30-minute publish token and
+# revokes when the job ends. No crates.io token or secret is stored anywhere.
+# The build job, which runs the tests, has no `id-token`. The publish job runs
+# no code from the repository: it packages the same commit again without
+# building it (`--no-verify` runs no build script), refuses a `.crate` whose
+# SHA-256 differs from the one the build job checked, and only then asks for
+# the token.
+
+on:
+  push:
+    tags: ["kiro-crew-rs-v*"]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  # One publish per tag at a time, and never cancel one half way through.
+  group: publish-crew-sdk-rs-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and check kiro-crew
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      crate: ${{ steps.pack.outputs.crate }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    defaults:
+      run:
+        working-directory: packages/crew-sdk/rust
+    steps:
+      - name: Refuse a run that is not on a kiro-crew-rs tag
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        working-directory: .
+        run: |
+          case "$REF_TYPE:$REF_NAME" in
+            tag:kiro-crew-rs-v?*) ;;
+            *)
+              echo "::error::run this workflow on a kiro-crew-rs-v<version> tag, not $REF_TYPE '$REF_NAME'"
+              exit 1
+              ;;
+          esac
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # No cargo cache: these are the bytes that go to crates.io, and an Actions
+      # cache is writable from any branch (zizmor cache-poisoning).
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # default-branch tip 2026-10-16
+        with:
+          toolchain: stable
+
+      - name: Check the tag matches the crate version
+        id: version
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG_VERSION="${REF_NAME#kiro-crew-rs-v}"
+          CRATE_VERSION=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "kiro-crew") | .version')
+          if [ "$TAG_VERSION" != "$CRATE_VERSION" ]; then
+            echo "::error::tag version $TAG_VERSION does not match Cargo.toml version $CRATE_VERSION"
+            exit 1
+          fi
+
+      - name: Run the offline tests
+        run: cargo test --locked
+
+      - name: Copy the repository's LICENSE and NOTICE into the crate
+        run: cp ../../../LICENSE ../../../NOTICE .
+
+      # cargo refuses to package uncommitted files without --allow-dirty. The
+      # two copies above must be the only ones, so nothing else rides along.
+      - name: Check only LICENSE and NOTICE are uncommitted
+        working-directory: .
+        run: |
+          set -euo pipefail
+          git status --porcelain --untracked-files=all > "$RUNNER_TEMP/dirty.txt"
+          cat "$RUNNER_TEMP/dirty.txt"
+          printf '%s\n' '?? packages/crew-sdk/rust/LICENSE' '?? packages/crew-sdk/rust/NOTICE' | diff - "$RUNNER_TEMP/dirty.txt"
+
+      - name: List the files the crate will hold
+        run: |
+          set -euo pipefail
+          cargo package --list --locked --allow-dirty | sort > "$RUNNER_TEMP/entries.txt"
+          cat "$RUNNER_TEMP/entries.txt"
+          # Only the library sources, the spec stamp and the top-level files:
+          # no tests, no tools, nothing from the rest of the repository.
+          if grep -v -x -E '\.cargo_vcs_info\.json|Cargo\.lock|Cargo\.toml|Cargo\.toml\.orig|LICENSE|NOTICE|README\.md|src/[a-z_/]+\.rs|src/generated/spec\.sha256' "$RUNNER_TEMP/entries.txt"; then
+            echo "::error::the crate holds files outside the allowlist (above)"
+            exit 1
+          fi
+          for f in Cargo.toml README.md LICENSE NOTICE src/lib.rs src/generated/spec.sha256; do
+            grep -qx "$f" "$RUNNER_TEMP/entries.txt" || { echo "::error::the crate has no $f"; exit 1; }
+          done
+
+      # `cargo package` also builds the packaged crate on its own, from the
+      # .crate's files, so a file missing from `include` fails here.
+      - name: Package
+        id: pack
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/target
+        run: |
+          set -euo pipefail
+          cargo package --locked --allow-dirty
+          CRATE=$(cd "$CARGO_TARGET_DIR/package" && ls kiro-crew-*.crate)
+          [ "$(echo "$CRATE" | wc -l)" -eq 1 ]
+          mkdir "$RUNNER_TEMP/x"
+          tar -xzf "$CARGO_TARGET_DIR/package/$CRATE" -C "$RUNNER_TEMP/x"
+          # LICENSE and NOTICE ship byte-identical to the repository's own.
+          cmp ../../../LICENSE "$RUNNER_TEMP/x/${CRATE%.crate}/LICENSE"
+          cmp ../../../NOTICE "$RUNNER_TEMP/x/${CRATE%.crate}/NOTICE"
+          SHA256=$(sha256sum "$CARGO_TARGET_DIR/package/$CRATE" | cut -d' ' -f1)
+          mkdir "$RUNNER_TEMP/crate"
+          cp "$CARGO_TARGET_DIR/package/$CRATE" "$RUNNER_TEMP/crate/"
+          echo "crate=$CRATE" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          echo "$CRATE $SHA256"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: kiro-crew-rs-crate
+          path: ${{ runner.temp }}/crate/${{ steps.pack.outputs.crate }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish kiro-crew to crates.io
+    needs: build
+    # A fork's copy of this file has no trusted publisher on crates.io; skip it there.
+    if: github.repository == 'kirodotdev/KiroCrew'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # crates.io's trusted publisher for kiro-crew names this environment.
+    environment:
+      name: crates-io
+      url: https://crates.io/crates/kiro-crew
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: packages/crew-sdk/rust
+    steps:
+      # cargo publish uploads what it packages itself, so it needs the source.
+      # Nothing below builds or runs it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # default-branch tip 2026-10-16
+        with:
+          toolchain: stable
+
+      - name: Package again and compare with the checked crate
+        env:
+          CRATE: ${{ needs.build.outputs.crate }}
+          WANT: ${{ needs.build.outputs.sha256 }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/target
+        run: |
+          set -euo pipefail
+          cp ../../../LICENSE ../../../NOTICE .
+          cargo package --locked --allow-dirty --no-verify
+          GOT=$(sha256sum "$CARGO_TARGET_DIR/package/$CRATE" | cut -d' ' -f1)
+          if [ "$GOT" != "$WANT" ]; then
+            echo "::error::the crate packaged here ($GOT) is not the one the build job checked ($WANT)"
+            exit 1
+          fi
+
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+
+      - name: Publish with trusted publishing
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/target
+        run: cargo publish --locked --allow-dirty --no-verify

@@ -200,7 +200,7 @@ class TestOwnedAppliers:
         class Manager:
             def __init__(self) -> None:
                 self.cfgs: list[Any] = []
-                self._sub = w.watch_object(self, "agent.subagent_max_turns", "subagent")
+                self._sub = w.watch_object(self, "agent.subagent_max_credits", "subagent")
 
             def reconfigure(self, cfg: Any) -> None:
                 self.cfgs.append(cfg)
@@ -209,7 +209,7 @@ class TestOwnedAppliers:
         for degraded in ({"agent"}, {"subagent"}):
             cfg = replace(KiroCrewConfig(), _degraded_sections=frozenset(degraded))
             with caplog.at_level("WARNING", logger="kiro_crew.config.live"):
-                await w._dispatch(self._change(cfg, "agent.subagent_max_turns"))
+                await w._dispatch(self._change(cfg, "agent.subagent_max_credits"))
             assert "degraded" in caplog.text
         assert m.cfgs == []
         # A section it does not read from does not gate it, and neither does the
@@ -218,7 +218,7 @@ class TestOwnedAppliers:
         # process-long memory of a tear that has since been repaired.
         for degraded in ({"slack"}, {"*", "*config.json"}):
             cfg = replace(KiroCrewConfig(), _degraded_sections=frozenset(degraded))
-            await w._dispatch(self._change(cfg, "agent.subagent_max_turns"))
+            await w._dispatch(self._change(cfg, "agent.subagent_max_credits"))
             assert m.cfgs[-1] is cfg
         assert len(m.cfgs) == 2
 

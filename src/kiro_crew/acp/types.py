@@ -644,6 +644,7 @@ def rejection_reason_meta(reason: str) -> dict[str, Any] | None:
 # stays importable from here.
 from kiro_crew.acp.types_stop import (  # noqa: E402,F401 - re-exported for importers
     _STOP_REASON_ERROR_PREFIX,
+    LIMIT_STOP_REASONS,
     STOP_CLASS_CANCELLED,
     STOP_CLASS_FAILED,
     STOP_CLASS_RECOVERING,

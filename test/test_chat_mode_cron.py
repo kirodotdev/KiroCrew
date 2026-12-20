@@ -31,7 +31,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 
-from kiro_crew.dashboard import chat_handlers
+from kiro_crew.dashboard import chat_handlers, chat_yolo, mode_scope
 from kiro_crew.dashboard.chat_handlers import api_chat_mode
 from kiro_crew.dashboard.state import SlotOrigin
 from kiro_crew.safety_override import reset_singleton
@@ -530,7 +530,9 @@ async def test_the_owner_still_reaches_a_cron_created_slot(state, override, audi
 
 
 @pytest.mark.asyncio
-async def test_the_owner_still_arms_yolo(state, override, audit, attested):
+async def test_the_owner_still_arms_yolo(state, override, audit, attested, monkeypatch):
+    # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
+    monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
     _owner_slot(state)
     with patch.object(chat_handlers, "yolo_policy_permits", return_value=True):
         status, body = await _as_owner(state, {"mode": "yolo"})
@@ -541,7 +543,42 @@ async def test_the_owner_still_arms_yolo(state, override, audit, attested):
 
 
 @pytest.mark.asyncio
-async def test_the_owners_own_trust_carries_the_owner_marker(state, override, audit):
+async def test_a_stale_yolo_pick_is_refused_while_yolo_is_off_in_settings(
+    state, override, audit, attested, monkeypatch
+):
+    # A second tab still shows the chat's YOLO item after YOLO was turned Off.
+    _owner_slot(state)
+    begun: list[object] = []
+    monkeypatch.setattr(mode_scope, "begin_pick", lambda *a, **k: begun.append(a))
+    refusals: list[tuple] = []
+    monkeypatch.setattr(
+        chat_yolo, "audit_off_refusal", lambda *a, **k: refusals.append((*a, k.get("source")))
+    )
+    with patch.object(chat_handlers, "yolo_policy_permits", return_value=True):
+        status, body = await _as_owner(state, {"mode": "yolo"})
+
+    assert status == 409 and body["code"] == chat_yolo.YOLO_OFF_CODE
+    assert override.activate_calls == []
+    # The refusal is in the security event log.
+    assert [r[1] for r in refusals] == ["mode_change:yolo"]
+    # Refused before a pick begins, so another chat's pick in flight is not superseded.
+    assert begun == []
+
+
+@pytest.mark.asyncio
+async def test_a_stale_yolo_pick_with_a_malformed_slot_is_still_audited(
+    state, override, audit, attested, monkeypatch
+):
+    _owner_slot(state)
+    refusals: list[tuple] = []
+    monkeypatch.setattr(chat_yolo, "audit_off_refusal", lambda *a, **k: refusals.append(a))
+    with patch.object(chat_handlers, "yolo_policy_permits", return_value=True):
+        status, body = await _as_owner(state, {"mode": "yolo", "slot": {"a": 1}})
+
+    assert status == 409 and body["code"] == chat_yolo.YOLO_OFF_CODE
+    # Only a string reaches the audit row, so the redactor cannot drop it.
+    assert refusals == [(refusals[0][0], "mode_change:yolo", "")]
+
     slot = _owner_slot(state)
 
     status, body = await _as_owner(state, {"slot": slot.key, "mode": "trust"})

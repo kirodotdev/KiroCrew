@@ -403,7 +403,7 @@ def test_a_missing_artifact_directory_is_a_definitive_absence(isolated_status, m
         "kiro_oauth_cache_dir",
         lambda **kw: isolated_status / "absent",
     )
-    assert status._grant_presence_map([dict(_NOTION)]) == {"notion": False}
+    assert status.grant_presence_map([dict(_NOTION)]) == {"notion": False}
 
 
 def test_pair_semantics_from_one_stat_pass(isolated_status, monkeypatch):

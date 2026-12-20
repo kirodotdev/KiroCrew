@@ -147,6 +147,7 @@ _LISTING_IMPORTS = (
     "monitoring/targets.py",
     "platform/__init__.py",
     "platform_compat.py",
+    "preflight.py",
     "remote_dispatch.py",
     "resource_status.py",
     "security/__init__.py",

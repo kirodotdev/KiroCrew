@@ -376,10 +376,13 @@ def init_turns_fields(self: _ChatSlot) -> None:
     self._trust_card_scoped = False
     # True only while ``_trust`` is the one the machine owner set from their own
     # dashboard (mode picker or a card's Trust press). Every other writer of
-    # ``_trust`` (an app, a cron, a teammate, inheritance, a restart restore)
-    # leaves it False, and only it lets Trust stand in for the owner's click on
-    # an override card (``grant_answers.grant_answering``).
+    # ``_trust`` (an app, a cron, a teammate, inheritance) leaves it False, and
+    # only it lets Trust stand in for the owner's click on an override card
+    # (``grant_answers.grant_answering``). A restart restore of the owner's own
+    # Trust keeps it (``chat_trust_restart``).
     self._trust_owner_set = False
+    # The mode is the chat's own pick, so All chats leaves it (``all_chats_mode``).
+    self._mode_own_pick = False
     # SafetyOverride scope key holding an EXPIRING, SEL-audited auto-approve
     # grant, for an unattended app worker with no human present to click
     # "trust this session". Empty on an ordinary session, and empty is what

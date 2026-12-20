@@ -27,6 +27,8 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+from kiro_crew import _sqlite_compat
+
 if TYPE_CHECKING:
     from kiro_crew.knowledge.store import KnowledgeStore
 
@@ -310,8 +312,12 @@ def add_entity(self: KnowledgeStore, name, entity_type, description=None, aliase
         )
         index_entity_aliases(self.db, eid, aliases or [], replace=False)
     except BaseException:
-        self.db.execute("ROLLBACK TO add_entity")
-        self.db.execute("RELEASE add_entity")
+        # On a full disk or an I/O error SQLite may have ended the transaction
+        # itself, and the savepoint with it: undoing it then would raise "no such
+        # savepoint" in place of the error that names the cause.
+        if self.db.in_transaction:
+            self.db.execute("ROLLBACK TO add_entity")
+            self.db.execute("RELEASE add_entity")
         raise
     # Hold ``_graph_lock`` across BOTH the commit and the in-memory add, as one
     # critical section. ``_load_graph`` and ``mark_graph_stale`` -- which the
@@ -414,7 +420,7 @@ def add_entity_aliases(self: KnowledgeStore, entity_id: str, new_aliases: list[s
             index_entity_aliases(self.db, entity_id, persisted + accepted)
         self.db.execute("COMMIT")
     except BaseException:
-        self.db.execute("ROLLBACK")
+        _sqlite_compat.rollback_if_open(self.db)
         raise
 
 
@@ -636,7 +642,7 @@ def merge_entities(self: KnowledgeStore, keep_id, merge_id):
         self.db.execute("DELETE FROM entities WHERE id = ?", (merge_id,))
         self.db.execute("COMMIT")
     except BaseException:
-        self.db.execute("ROLLBACK")
+        _sqlite_compat.rollback_if_open(self.db)
         raise
     self.mark_graph_stale()
 

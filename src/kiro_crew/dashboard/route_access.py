@@ -73,6 +73,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner dashboard only (handlers/job_deny_rules.py): allow a deny rule for one
     # cron job, remove it, or allow it once and run the job now.
     ("PUT", "/api/crons/{job_id}/deny-rules"): RouteAccess("crons.deny_rules.write", UNSTABLE),
+    # Owner dashboard only (handlers/deny_scope_route.py). The write sets deny
+    # rules' scope stops in the keystone denied_commands.json.
+    ("PATCH", "/api/security/denied-commands/scope"): RouteAccess(
+        "security.denied_commands.scope", UNSTABLE
+    ),
     # Owner dashboard only (handlers/soft_confirm_rows.py). The write turns one
     # soft-confirm row on or off in the keystone denied_commands.json.
     ("GET", "/api/security/soft-confirm"): RouteAccess("security.soft_confirm.list", UNSTABLE),
@@ -206,6 +211,13 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/session-control/worker-capabilities"): RouteAccess(
         "session_control.worker_capabilities.read", UNSTABLE
     ),
+    # Owner dashboard only (file_diff/handlers.py), refused for a remote chat's slot. The
+    # summary starts or joins a diff computation and writes its cache entry; the pages
+    # read that entry and write nothing.
+    ("GET", "/api/file-diff/summary"): RouteAccess("file_diff.summary.compute", UNSTABLE),
+    ("GET", "/api/file-diff/hunks"): RouteAccess("file_diff.hunks.read", UNSTABLE),
+    ("GET", "/api/file-diff/lines"): RouteAccess("file_diff.lines.read", UNSTABLE),
+    ("GET", "/api/file-diff/blob"): RouteAccess("file_diff.blob.read", UNSTABLE),
     # Owner dashboard only (handlers/optimizer.py); the built-in prompt text, writes nothing.
     ("GET", "/api/optimizer/instructions"): RouteAccess("optimizer.instructions.read", UNSTABLE),
     # Owner dashboard only (handlers/mcp_project_file.py); adds one server to a chat
@@ -287,6 +299,24 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("GET", "/v1/crew/owner/artifacts/{artifact_id}/comments"): RouteAccess(
         "crew_api.owner_artifacts.comments.list", PREVIEW
+    ),
+    # Owner gate, then the machine owner alone (crew_api_owner_cards): the twin of
+    # GET /api/cards/pending, same handler, and the owner's answer to one change card.
+    # Contract test: test_crew_api_owner_cards.py.
+    ("GET", "/v1/crew/owner/cards"): RouteAccess("crew_api.owner_cards.list", PREVIEW),
+    ("POST", "/v1/crew/owner/cards/{card_id}/decision"): RouteAccess(
+        "crew_api.owner_cards.decide", PREVIEW
+    ),
+    # Owner gate, then the machine owner alone (crew_api_owner_bot_config): the twins of
+    # the Bot profile's /api/members and /api/agents routes, same handlers. The Crew API
+    # RFC marks the Owner tier experimental.
+    # Contract test: test_crew_api_owner_bot_config.py.
+    # Not `.read`: the roster it reads may record a Bot's config drift (reconcile_member_config).
+    ("GET", "/v1/crew/owner/bots/{slug}"): RouteAccess("crew_api.owner_bots.resolve", PREVIEW),
+    ("PATCH", "/v1/crew/owner/bots/{slug}"): RouteAccess("crew_api.owner_bots.update", PREVIEW),
+    ("DELETE", "/v1/crew/owner/bots/{slug}"): RouteAccess("crew_api.owner_bots.delete", PREVIEW),
+    ("POST", "/v1/crew/owner/bots/{slug}/avatar"): RouteAccess(
+        "crew_api.owner_bots.avatar", PREVIEW
     ),
     # Owner gate, then the machine owner alone (crew_api_owner_goals): the twins of the
     # Goals tab's /api/members/{slug}/goals routes, same handlers.
@@ -479,6 +509,15 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # The owner or a Shared Crew teammate (dashboard/handlers/yolo_off.py); an app token
     # and every internal-auth caller get 403. Ends YOLO for every session.
     ("POST", "/api/chat/yolo-off"): RouteAccess("chat.yolo.turn_off", UNSTABLE),
+    # Machine owner only (dashboard/mode_scope.py); 403 for anyone else.
+    # Sets the All chats mode and applies it to every open chat with no own pick.
+    ("POST", "/api/chat/all-chats-mode"): RouteAccess("chat.all_chats_mode.set", UNSTABLE),
+    # Machine owner only; moves YOLO to off, the whole gateway or per chat.
+    ("POST", "/api/chat/yolo-scope"): RouteAccess("chat.yolo_scope.set", UNSTABLE),
+    # Machine owner only; closes the one-time banner of an old YOLO moved to Trust.
+    ("POST", "/api/chat/yolo-migration-notice/dismiss"): RouteAccess(
+        "chat.yolo_migration_notice.dismiss", UNSTABLE
+    ),
     # Owner dashboard only (dashboard/handlers/title_prompt.py); built-in prompt text,
     # reads no conversation and writes nothing.
     ("GET", "/api/chat/title-prompt"): RouteAccess("chat.title_prompt.read", UNSTABLE),
@@ -621,6 +660,20 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/v1/crew/workflows/runs/{run_id}/cancel"): RouteAccess(
         "crew_api.workflows.runs.cancel", PREVIEW
     ),
+    # The machine owner, and an app credential that holds schedules.manage and
+    # schedules:manage (crew_api_scopes judges it), each on its own schedules.
+    # Contract test: test_crew_api_schedules.py.
+    ("GET", "/v1/crew/schedules"): RouteAccess("crew_api.schedules.list", PREVIEW),
+    ("POST", "/v1/crew/schedules"): RouteAccess("crew_api.schedules.create", PREVIEW),
+    ("PATCH", "/v1/crew/schedules/{schedule_id}"): RouteAccess(
+        "crew_api.schedules.update", PREVIEW
+    ),
+    ("DELETE", "/v1/crew/schedules/{schedule_id}"): RouteAccess(
+        "crew_api.schedules.delete", PREVIEW
+    ),
+    ("POST", "/v1/crew/schedules/{schedule_id}/run"): RouteAccess(
+        "crew_api.schedules.run", PREVIEW
+    ),
     # Connected computers, this computer's own side (feature preview). Owner dashboard
     # only (connected_computers/local_routes.py `_owner`); the action names are the
     # handlers' own audit operation names.
@@ -654,7 +707,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # stop, pause and resume move the run; panel-input marks a click or key down on the
     # panel as its own, so the takeover check passes it over; settings-window reads System
     # Settings' window frame (bounds, layer and owner pid only) for the permission guide,
-    # null unless the keystone is on.
+    # null unless the keystone is on; addressed asks whether an utterance the voice
+    # session heard was meant for the agent, and stores nothing.
     ("GET", "/api/computer-use/desktop-agent"): RouteAccess("desktop_agent.read", UNSTABLE),
     ("POST", "/api/computer-use/desktop-agent/summon"): RouteAccess(
         "desktop_agent.summon", UNSTABLE
@@ -667,6 +721,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("POST", "/api/computer-use/desktop-agent/panel-input"): RouteAccess(
         "desktop_agent.panel_input", UNSTABLE
+    ),
+    ("POST", "/api/computer-use/desktop-agent/addressed"): RouteAccess(
+        "desktop_agent.addressed", UNSTABLE
     ),
     ("GET", "/api/computer-use/desktop-agent/settings-window"): RouteAccess(
         "desktop_agent.settings_window", UNSTABLE
@@ -761,6 +818,15 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner dashboard only (handlers/kas_login.py). Lists the stored company sign-in's
     # Kiro profiles and registers a login that waits for a pick; stores nothing itself.
     ("POST", "/api/kas-login/profiles"): RouteAccess("kas_login.begin_profile_choice", UNSTABLE),
+    # Owner dashboard only (handlers/kas_api_key.py): save the KIRO_API_KEY the
+    # built-in engine signs in with, with its settings, or take it out again.
+    ("POST", "/api/kas-login/api-key"): RouteAccess("kas_login.api_key_save", UNSTABLE),
+    ("POST", "/api/kas-login/api-key/remove"): RouteAccess("kas_login.api_key_remove", UNSTABLE),
+    # Owner dashboard only (handlers/kas_bundle.py). Writes the data home's one marker
+    # that the Kiro CLI removal notice was read (kiro_cli_removed_notice).
+    ("POST", "/api/kas-bundle/kiro-cli-notice/dismiss"): RouteAccess(
+        "kas_bundle.kiro_cli_notice.dismiss", UNSTABLE
+    ),
     # The gateway's Do Not Disturb (messaging_api/notifications.py): the read is open
     # like the channel list; the write takes the channel settings gate (owner or
     # teammate, never another dashboard session).
@@ -775,6 +841,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("PUT", "/api/slack/shared-access/users/{user_id}"): RouteAccess(
         "slack.shared_access.set_person", UNSTABLE
     ),
+    # Gateway auth middleware, a dashboard session only (an app token is refused),
+    # and only the credential family that lent the link (mobile_link_status.py).
+    # Reads whether that link has been opened; mints and writes nothing.
+    ("POST", "/api/auth/mobile-link/status"): RouteAccess("mobile_link.status", UNSTABLE),
 }
 
 

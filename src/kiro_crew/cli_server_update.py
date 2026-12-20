@@ -355,7 +355,12 @@ def _update(force: bool = False, release: str | None = None) -> None:
     # A policy-defined provider OWNS the update on this host. Checked before any
     # layout dispatch so a manual `kirocrew update` cannot run the built-in
     # git/CDN mechanism the administrator excluded.
-    from kiro_crew.platform.update_provider import apply_policy_update, resolve_provider
+    from kiro_crew.platform.update_capability import UNAVAILABLE_COMMANDS_UNSUPPORTED
+    from kiro_crew.platform.update_provider import (
+        apply_policy_update,
+        commands_refused_here,
+        resolve_provider,
+    )
 
     # A provider that is not configured to apply -- check-only, or on Windows, where
     # every provider command refuses -- is not about to rewrite anything.
@@ -369,7 +374,10 @@ def _update(force: bool = False, release: str | None = None) -> None:
             print("\n  Restart the gateway to use the new version:")
             print("    kirocrew restart")
         else:
-            print("\n❌ The policy-defined update command failed — see the log above.")
+            if commands_refused_here():
+                print(f"\n❌ {EXTERNALLY_MANAGED_MESSAGES[UNAVAILABLE_COMMANDS_UNSUPPORTED]}")
+            else:
+                print("\n❌ The policy-defined update command failed — see the log above.")
             print("  Not falling back to the built-in updater: this host's policy")
             print("  selects its own update mechanism.")
             sys.exit(1)
@@ -853,7 +861,9 @@ def _update(force: bool = False, release: str | None = None) -> None:
         no_kiro_cli_role = not crewmate_harness.kiro_cli_runs_anywhere(KiroCrewConfig.load())
     except Exception:
         no_kiro_cli_role = False
-    if kas_bundle.kas_bundle_route():
+    # The KAS reason is printed only when no configured role names kiro-cli
+    # (``crewmate_harness.kiro_cli_runs_anywhere``); otherwise the step runs.
+    if no_kiro_cli_role and kas_bundle.kas_selected_for_a_role():
         print(
             "  ℹ️  kiro-cli update skipped: KAS runs Kiro Crew's own engine bundle, not kiro-cli."
         )

@@ -1244,6 +1244,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
         "dashboard/chat_turn/turn_failures.py",
         "dashboard/chat_turn/turn_ledgers.py",
         "dashboard/chat_turn/turn_reply_seams.py",
+        "dashboard/chat_turn/turn_settle.py",
         "dashboard/chat_turn/turn_spec_hooks.py",
         "dashboard/chat_turn/turn_stats.py",
     ),
@@ -1322,6 +1323,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
     ),
     r"create_task\(": (
         "dashboard/chat_turn/account_identity.py",
+        "dashboard/chat_turn/background_compaction.py",
         "dashboard/chat_turn/decisions_hooks.py",
         "dashboard/chat_turn/eager_spawn.py",
         "dashboard/chat_turn/mcp_session.py",
@@ -1396,7 +1398,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
         "dashboard/chat_turn/prompt_assembly.py",
         "dashboard/chat_turn/turn_admission.py",
     ),
-    r"compaction_settled=_compaction_completed,": ("dashboard/chat_turn/segment_flush.py",),
+    r"compaction_settled=_compaction_completed,": ("dashboard/chat_turn/turn_settle.py",),
     r"await _post_native_question_card\(": ("dashboard/chat_turn/tool_rows.py",),
     r"\brun_bg_oneliner\(": ("dashboard/chat_turn/turn_failures.py",),
 }

@@ -115,6 +115,7 @@ class TestCatalog:
                 "managed": True,
                 "valid": True,
                 "allow_senders": [OWNER],
+                "allow_conversations": [],
                 "denied": False,
                 "restart_needed": True,
                 "has_bot_token": True,
@@ -351,31 +352,6 @@ class _Patched:
             p.stop()
 
 
-class TestTrustHold:
-    """The host holds every message for a chat that trusts all tools; the page says so."""
-
-    def _ask(self, approval_mode: str, *, binding=None, slots=None):
-        from kiro_crew.dashboard.handlers import bot_channels as route
-
-        cfg = SimpleNamespace(agents={MOMO: SimpleNamespace(approval_mode=approval_mode)})
-        state = SimpleNamespace(_slots=slots or {})
-        with patch("kiro_crew.members.read_dm_binding", return_value=binding):
-            return route._chat_trusts_all_tools(state, cfg, MOMO, MOMO)
-
-    def test_a_bot_with_no_approval_mode_opens_in_trust_and_is_held(self):
-        assert self._ask("") is True
-
-    def test_a_bot_set_to_ask_is_not_held(self):
-        assert self._ask("normal") is False
-
-    def test_the_open_chat_answers_over_the_record(self):
-        binding = {"member": MOMO, "slot_key": "member-momo"}
-        trusted = SimpleNamespace(_trust=True)
-        asks = SimpleNamespace(_trust=False)
-        assert self._ask("normal", binding=binding, slots={"member-momo": trusted}) is True
-        assert self._ask("", binding=binding, slots={"member-momo": asks}) is False
-
-
 class TestRoute:
     @pytest.mark.asyncio
     async def test_add_read_edit_remove(self):
@@ -396,8 +372,8 @@ class TestRoute:
                 assert BOT_TOKEN not in json.dumps(got)
                 assert got["preview"] is True
                 assert got["connections"][0]["restart_needed"] is True
-                # The test Bot names no approval mode, so its chat opens in Trust.
-                assert got["trust_holds_messages"] is True
+                # A chat that trusts all tools holds nothing, so the read has no warning.
+                assert "trust_holds_messages" not in got
                 edit = await client.put(
                     f"/api/members/{MOMO}/channels/slack",
                     json={"member": MOMO, **_request(tokens={}, allow_senders=[OWNER, "U0ABC"])},

@@ -1053,9 +1053,8 @@ On every exit of a claimed boot the producer, not the task wrapper, writes
 spawning a gateway then publishes a `finished` receipt with its exit code,
 under the claim lock and only over its own unchanged `preparing` record. An
 escaped exception or an unproven Job drain withholds that receipt and leaves
-`preparing`. `finished` certifies that no gateway was spawned; it does not
-cover a descendant of a process started before any lifetime Job existed (the
-child-viability probe), the same residual the ready path accepts.
+`preparing`. `finished` certifies that no gateway was spawned; the boot starts
+no agent child before the lifetime Job exists.
 
 `stop` retires an unspawned (`preparing` or `finished`) generation only after
 proving its producer gone. It opens the producer by pid and creation identity
@@ -1105,7 +1104,23 @@ so:
   written.
 
 Rule: start a program the user chose with an environment built from `os.environ`.
-When it goes through an OS opener that takes no environment, call
+
+A bare name that resolves to a `.cmd` or `.bat` (the user's editor `code`, the task
+runner's test command) is started by its absolute `shutil.which` hit
+(`windows_programs.windows_batch_argv`), because `CreateProcess` appends only `.exe`.
+`cmd.exe` runs a batch file and parses its command line again, so
+`windows_programs.editor_launch` hands that argv, or an editor named with a folder, to
+`deploy.engine.aws_spawn_command`, which starts a batch head through the system `cmd.exe` on
+the line `shell_quoting.windows_batch_command_line` writes and hands the staged path on as
+given. Any other bare editor name keeps its argv. An MCP server whose command resolves to a
+`.cmd` or `.bat` starts the same way, from the gateway's pooled backend
+(`mcp_gateway.backend._spawn_backend_process`, through
+`platform_compat_offloop_spawn.create_subprocess_command_line`, which hands the line to the
+loop's subprocess transport as written, whose debug log names only the program, as for an argv
+start) and from the stub's fallback child, so each argument reaches the server as written in
+its config.
+
+When a program the user chose goes through an OS opener that takes no environment, call
 `startfile_with_user_lookup(os.startfile, target)` or
 `browser_open_with_user_lookup(webbrowser.open, url, new=...)`. On Windows, when
 `os.environ` holds no value, they run the opener in a short-lived child Python started

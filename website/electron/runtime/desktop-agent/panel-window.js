@@ -26,11 +26,13 @@
 //   tray's Ask also makes it the key window, so typing reaches it while the app
 //   in front stays in front. A click in the panel does activate the app as a
 //   rule; the gateway's takeover check allows for both.
-// - Kiro Crew keeps its Dock tile while the panel shows and after it hides.
-//   On macOS the call that puts the panel on every Space and over full-screen
-//   apps makes Electron take the app out of the Dock, so the panel puts it back
-//   right after that call (keep-in-dock.js). Showing, focusing or hiding the
-//   panel does not take the tile away again.
+// - Kiro Crew keeps its Dock tile, and stays the active app, while the panel
+//   shows and after it hides. On macOS the call that puts the panel on every
+//   Space and over full-screen apps would otherwise turn the app into an
+//   accessory: its tile leaves the Dock, and an app that was active gives
+//   that up, so the panel made from the main window loses the keys. The call
+//   passes `skipTransformProcessType`, so the process type never changes; the
+//   panel style alone keeps the panel over full-screen apps.
 // - It is content-protected, so it never shows in a screenshot, a recording or
 //   a screen share, as the desktop window host's windows are.
 // - Its title stays "Kiro Crew" whatever the page sets, which the Computer Use
@@ -40,6 +42,9 @@
 //   token-retry.js, on the default session every dashboard window shares).
 // - It is created on first use and reused; a renderer that dies is replaced on
 //   the next show.
+// - Every way its window hides reaches the owner through the window's own
+//   `hide` event (`onHidden`): this file's hide() and macOS alike. `notify`
+//   tells the document the panel shows now, and never one that loads later.
 // - A display added, removed or changed while it is shown (a dock undocked, a
 //   resolution changed) places it again as a show does, at the top center of
 //   the display under the pointer, so it never stays where a display was.
@@ -49,7 +54,6 @@
 
 const { createTokenRetryHandler, dashboardUrlFor, loadDashboardWithToken } = require("../../token-retry");
 const { EXTERNAL_URLS } = require("../../external-scheme");
-const { keepHostInDock } = require("../../keep-in-dock");
 
 /** The input pill's width, and the widest the panel gets. Also its first width. */
 const PANEL_MAX_WIDTH = 480;
@@ -119,8 +123,6 @@ function originOf(url) {
 /**
  * @param {object} deps
  * @param {Function} deps.BrowserWindow Electron's class
- * @param {object} [deps.app] Electron's `app`, which keep-in-dock.js puts back
- *   in the Dock on macOS
  * @param {{ getCursorScreenPoint: Function, getDisplayNearestPoint: Function,
  *   on?: Function, removeListener?: Function }} deps.screen
  * @param {string} deps.platform `process.platform`
@@ -134,11 +136,11 @@ function originOf(url) {
  * @param {(url: string) => void} [deps.openExternal] for a link the page opens
  * @param {() => void} [deps.onGone] the panel's document went away (closed,
  *   reloading, its renderer died)
+ * @param {() => void} [deps.onHidden] the panel's window hid, whatever hid it
  * @param {(line: string) => void} [deps.log]
  */
 function createPanelWindow({
   BrowserWindow,
-  app,
   screen,
   platform,
   backendUrl,
@@ -148,6 +150,7 @@ function createPanelWindow({
   admitLocalSurface,
   openExternal = () => {},
   onGone = () => {},
+  onHidden = () => {},
   log = () => {},
 }) {
   const dashboardOrigin = originOf(backendUrl);
@@ -228,13 +231,15 @@ function createPanelWindow({
     // The window facade's locality check reads the backend a window shows.
     panel._mcBackendUrl = backendUrl;
     panel.setAlwaysOnTop(true, "floating");
-    panel.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-    // On macOS that call takes the app out of the Dock: put it back, so a click
-    // on its tile still shows the main window.
-    keepHostInDock({ app, platform });
+    // Without skipTransformProcessType, macOS makes the app an accessory here:
+    // no Dock tile, and an active app hands the keys to the next app.
+    panel.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
     // Never in the person's screenshots, recordings or screen shares.
     panel.setContentProtection(true);
     panel.on("resize", () => redrawShadow());
+    panel.on("hide", () => {
+      if (panel === win) onHidden();
+    });
 
     const wc = panel.webContents;
     unadmit = admitLocalSurface(wc, panel);
@@ -248,6 +253,11 @@ function createPanelWindow({
         log(`desktop agent panel: locality check failed: ${err && err.message}`);
       }
       event.returnValue = remote;
+    });
+    // The preload asks this too, synchronously, so it must be answered. The
+    // panel has no caption controls to reserve space for.
+    wc.ipc.on("dashboard:linux-frameless", (event) => {
+      event.returnValue = false;
     });
     panel.on("page-title-updated", (event) => event.preventDefault());
     // A web link, or one of the System Settings panes the main window's handler
@@ -407,6 +417,25 @@ function createPanelWindow({
       if (!alive()) return false;
       pending.add(channel);
       flush();
+      return true;
+    },
+    /** Forget a `send` of `channel` still waiting for the document to load. */
+    drop(channel) {
+      pending.delete(channel);
+    },
+    /**
+     * Deliver `channel` (no payload) to the document the panel shows now, at
+     * once. Never kept for a document that loads later: it says what the
+     * window is doing now.
+     */
+    notify(channel) {
+      if (!alive()) return false;
+      try {
+        win.webContents.send(channel);
+      } catch (err) {
+        log(`desktop agent panel: send ${channel} failed: ${err && err.message}`);
+        return false;
+      }
       return true;
     },
     isPanelContents,

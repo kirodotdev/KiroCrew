@@ -660,6 +660,7 @@ test("the guide's page sees a local gateway only when the window facade says so"
     const h = harness({ local });
     h.guide.show("accessibility");
     assert.equal(h.current().webContents.askSync("dashboard:is-remote-gateway"), !local);
+    assert.equal(h.current().webContents.askSync("dashboard:linux-frameless"), false, "the preload's sync ask is answered, so it never blocks");
   }
 });
 

@@ -22,6 +22,7 @@ import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import type { ClientRect, Collision, CollisionDetection, DroppableContainer } from '@dnd-kit/core'
 import { createTestStore } from './helpers'
+import { ApiError } from '../api/apiError'
 import { ThemeProvider } from '../hooks/useTheme'
 
 // Captures the sidebar's drag handlers so a case can script a session drag
@@ -255,11 +256,15 @@ describe('with the setting off the tree lane is unchanged (characterization)', (
     expect(rootLane.className.split(/\s+/)).toEqual(expect.arrayContaining(['flex', 'flex-col', 'flex-1', 'min-h-0']))
     const bucket = hint(container).parentElement as HTMLElement
     expect([...rootLane.children]).toEqual([folderBlock(container, 'fa'), folderBlock(container, 'fb'), bucket])
-    // `flex-1` is what makes the bucket the whole-lower-area drop target.
-    expect(bucket.className.split(/\s+/)).toEqual(expect.arrayContaining(['flex-1', 'min-h-0']))
+    // `flex-1` is what makes the bucket the whole-lower-area drop target. No
+    // `min-h-0`: the root lane is only as tall as the sidebar, so once the
+    // folders fill it a shrinkable bucket collapses to zero height and its rows
+    // paint outside every unfile target.
+    expect(bucket.className.split(/\s+/)).toContain('flex-1')
+    expect(bucket.className.split(/\s+/)).not.toContain('min-h-0')
     // The off-mode bucket carries exactly one attribute, its class list.
     expect([...bucket.attributes].map(a => a.name)).toEqual(['class'])
-    expect(bucket.className).toBe('flex flex-col flex-1 min-h-0 rounded-md transition-all ')
+    expect(bucket.className).toBe('flex flex-col flex-1 rounded-md transition-all ')
     expect(dnd.mounted.get('root-group')).toBe(1)
     expect(dnd.data.get('root-group')).toEqual({ type: 'folder-drop', folderId: null })
     expect(dnd.mounted.has('root-lane-tail')).toBe(false)
@@ -297,7 +302,8 @@ describe('with the setting on, unfiled sessions sit above the folders', () => {
     expect(before(row(container, 'u2'), folderBlock(container, 'fa'))).toBe(true)
     expect(before(folderBlock(container, 'fb'), tail)).toBe(true)
     expect(bucket.className.split(/\s+/)).not.toContain('flex-1')
-    expect(tail.className.split(/\s+/)).toEqual(expect.arrayContaining(['flex-1', 'min-h-0']))
+    expect(tail.className.split(/\s+/)).toContain('flex-1')
+    expect(tail.className.split(/\s+/)).not.toContain('min-h-0')
     // The dormant section stays with the unfiled rows. The hint moves to the
     // tail, still after the dormant expander and still the lane's last row
     // (no crew groups in this fixture).
@@ -416,6 +422,19 @@ describe('the Folder order section offers the setting as a checkbox row', () => 
     fireEvent.click(toggle(container) as HTMLElement)
     await waitFor(() => expect(r.queryByTestId('unfiled-above-folders-error')).toBeNull())
     await waitFor(() => expect(serverConfig.dashboard.unfiled_sessions_above_folders).toBe(true))
+  })
+
+  it('a save refused over an unreadable config.json names the file on its own notice', async () => {
+    const r = await renderSidebar(EVERYTHING, FOLDERS, undefined)
+    patchConfig.mockRejectedValueOnce(new ApiError(500, 'failed to read config file', JSON.stringify({
+      error: 'failed to read config file', code: 'config_unreadable',
+    })))
+    openMenu(r)
+    const rowEl = await waitFor(() => { const t = toggle(r.container); expect(t).toBeTruthy(); return t as HTMLElement })
+    fireEvent.click(rowEl)
+    const notice = await r.findByTestId('unfiled-above-folders-error')
+    expect(notice.textContent).toContain("Failed to save. config.json can't be read.")
+    expect(notice.textContent).not.toContain('failed to read config file')
   })
 
   it('is present in a tree with no folders yet, and absent in the flat and conductor lanes', async () => {
