@@ -2983,7 +2983,9 @@ One grant keeps at most the larger of 32 and twice its servers open MCP sessions
 closing the oldest past that.
 The gateway sends `http_revoke` with the session's stub token when the session
 unregisters (`runtime_session_registry.unregister_session`), and gatewayd drops
-every grant carrying that token. A start whose grant went out before `session/new`
+every grant carrying that token, and with them the token's claim and agent bindings
+and, unless another live session names its key, its folder
+(`identity_fabric.release_session`). A start whose grant went out before `session/new`
 and that then fails or is cancelled sends it too (`http_session.revoke_on_failed_start`,
 on `create_session` and `load_session`); a start that timed out sends it once its
 late-start collector settles, unless the session it adopted holds the grant. The start

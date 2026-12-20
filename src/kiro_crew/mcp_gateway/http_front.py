@@ -669,7 +669,9 @@ def apply_revoke(frame: dict[str, Any], peer_pid: Optional[int], owner_pid: int)
 
     The gateway revokes by ``stub_session_token`` when the session ends
     (``acp.runtime_session_registry.unregister_session``): it never holds the
-    HTTP token itself, which only rides the session's MCP element.
+    HTTP token itself, which only rides the session's MCP element. A stub token's
+    revoke also releases what the session left in the daemon's identity tables
+    (``identity_fabric.release_session``).
     """
     if owner_pid <= 0 or peer_pid != owner_pid:
         return {"type": "http-refused", "reason": "not the owner"}
@@ -681,8 +683,13 @@ def apply_revoke(frame: dict[str, Any], peer_pid: Optional[int], owner_pid: int)
         _REVOKED_STUBS[stub] = None
         if len(_REVOKED_STUBS) > _MAX_GRANTS:
             del _REVOKED_STUBS[next(iter(_REVOKED_STUBS))]
-        for digest in [d for d, g in _GRANTS.items() if g.stub_session_token == stub]:
+        ended = [d for d, g in _GRANTS.items() if g.stub_session_token == stub]
+        keys = {_GRANTS[d].caller.session_key for d in ended}
+        for digest in ended:
             _drop(digest, "revoked")
+        from kiro_crew.mcp_gateway.identity_fabric import release_session  # noqa: PLC0415
+
+        release_session(stub, keys)
     return {"type": "http-revoked"}
 
 

@@ -4,14 +4,16 @@ With the runtime fabric on, :func:`folder_scope.record_session_folder` hands its
 here. The folder stays in ``folder_scope._FOLDERS`` (main's ``session key -> folder``);
 :data:`_RUNTIMES` keeps, in the same order, the runtime that named each session, so
 past the bound only an entry whose runtime is gone is dropped (``live_bound``) and a
-live session in a long turn keeps its folder. Nothing here loads with the switch off.
+live session in a long turn keeps its folder. A session's end drops its own entry
+(:func:`forget_ended`), since a shared engine outlives its sessions and so never
+counts as gone. Nothing here loads with the switch off.
 """
 
 from __future__ import annotations
 
 import os
 from collections import OrderedDict
-from typing import Optional
+from typing import Iterable, Optional
 
 from kiro_crew.mcp_gateway import folder_scope, live_bound
 
@@ -43,6 +45,14 @@ def record(
             del folders[key]
     folder_scope._EVICTED[0] += dropped
     return True
+
+
+def forget_ended(session_keys: Iterable[str]) -> None:
+    """Drop the folders of *session_keys*, whose sessions ended (``identity_fabric``)."""
+    with folder_scope._LOCK:
+        for key in session_keys:
+            _RUNTIMES.pop(key, None)
+            folder_scope._FOLDERS.pop(key, None)
 
 
 def forget() -> None:
