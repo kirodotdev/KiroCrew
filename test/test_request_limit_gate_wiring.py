@@ -651,6 +651,31 @@ async def test_a_wait_shorter_than_the_cool_down_ends_the_turn_unsent(gate, tmp_
 
 
 @pytest.mark.asyncio
+async def test_two_turns_that_kiro_throttles_keep_the_conversation(gate, tmp_path, monkeypatch):
+    """Kiro's per-user limit is no evidence against the conversation: no canary, no discard."""
+    from unittest.mock import AsyncMock, patch
+
+    from test_chat_requeue_resolved_stop import _state
+
+    from kiro_crew.dashboard import chat_runner
+
+    state = _state(tmp_path, monkeypatch)
+    monkeypatch.setattr(chat_runner, "_agent_fallback_chain", lambda: ())
+    monkeypatch.setattr(rlg, "wait_secs", lambda: 1.0)  # flake-ok: a test clock, no real wait
+    slot = state.get_or_create_slot("s1")
+    slot._titled = True
+    with patch.object(
+        chat_runner, "run_bg_oneliner", new_callable=AsyncMock, return_value="OK"
+    ) as canary:
+        for _ in range(2):
+            assert await _throttled_once(state, slot) == ["hello"]
+            assert _ends_on_the_throttle_card(slot)
+    canary.assert_not_awaited()
+    state.sessions.discard_conversation.assert_not_awaited()
+    assert slot._prestream_exhausted_cycles == 0
+
+
+@pytest.mark.asyncio
 async def test_a_cool_down_that_grows_past_the_wait_during_the_backoff_ends_the_turn(
     gate, tmp_path, monkeypatch
 ):
