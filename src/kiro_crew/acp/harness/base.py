@@ -201,6 +201,7 @@ class ProcessSession(Protocol):
     _unasked_shell_tripwire: bool
     _copilot_mcp_config_path: str
     _launch_mcp_servers: list[Any] | None
+    _mcp_launch_left_out: tuple[Any, ...]
     _mcp_relaunch_pending: bool
 
     @property
