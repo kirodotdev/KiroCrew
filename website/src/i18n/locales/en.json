@@ -1057,7 +1057,7 @@
         "empty_body": "Register one of this machine's AWS profiles under Add accounts below, and its account appears here.",
         "error_title": "Couldn't load your accounts.",
         "error_body": "Something went wrong reading the account list. Try again in a moment.",
-        "error_forbidden_body": "Only the owner can manage AWS accounts. Sign in as the owner, then press Retry.",
+        "error_forbidden_body": "Only the owner can manage AWS accounts. Sign in as the owner, then press Try again.",
         "retry": "Try again",
         "disabled_title": "AWS Control is turned off",
         "disabled_body": "Enable the app from the App Store to see your accounts.",
