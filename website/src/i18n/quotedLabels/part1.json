@@ -1,0 +1,135 @@
+[
+  {
+    "message": "appSdk.fileTree.status_failed",
+    "label": "components.workspaceTree.folder_listing_retry"
+  },
+  {
+    "message": "apps.awsControl.console.backup_failed",
+    "label": "apps.awsControl.console.backup_run_now",
+    "exempt": [
+      "hi",
+      "bn"
+    ]
+  },
+  {
+    "message": "apps.awsControl.page.error_forbidden_body",
+    "label": "apps.awsControl.page.retry",
+    "exempt": [
+      "hi",
+      "bn"
+    ]
+  },
+  {
+    "message": "apps.workflows.workflowSourcePanel.rerun_failed",
+    "label": "apps.workflows.workflowSourcePanel.rerun_with_edits",
+    "exempt": [
+      "hi"
+    ]
+  },
+  {
+    "message": "components.agentImportFlow.found_setup_but_could_not_read_it",
+    "label": "components.agentImportFlow.try_again",
+    "exempt": [
+      "bn"
+    ]
+  },
+  {
+    "message": "components.appstore.trustAppModal.failed_generic_next_offline",
+    "label": "components.appstore.trustAppModal.confirm_after_failure"
+  },
+  {
+    "message": "components.canvas.conflict_masked_message",
+    "label": "components.canvas.conflict_copy_mine"
+  },
+  {
+    "message": "components.canvas.conflict_masked_message",
+    "label": "components.canvas.conflict_reload"
+  },
+  {
+    "message": "components.canvas.masked_edited_message",
+    "label": "components.canvas.conflict_reload"
+  },
+  {
+    "message": "components.canvas.masked_refused_message",
+    "label": "components.canvas.conflict_reload"
+  },
+  {
+    "message": "components.canvas.masked_restored_message",
+    "label": "components.canvas.conflict_reload"
+  },
+  {
+    "message": "components.canvas.masked_stale_message",
+    "label": "components.canvas.conflict_copy_mine"
+  },
+  {
+    "message": "components.canvas.masked_stale_message",
+    "label": "components.canvas.conflict_reload"
+  },
+  {
+    "message": "components.crewWakeSection.could_not_load_this_crew_s_schedules_so_what_wak",
+    "label": "components.crewWakeSection.retry",
+    "exempt": [
+      "hi",
+      "bn"
+    ]
+  },
+  {
+    "message": "components.crewWebhookSection.could_not_load_webhooks",
+    "label": "components.crewWebhookSection.retry",
+    "exempt": [
+      "hi",
+      "bn"
+    ]
+  },
+  {
+    "message": "components.firstRunHarnessSetup.setup_read_failed",
+    "label": "components.kiroPrerequisiteGate.try_again",
+    "exempt": [
+      "bn"
+    ]
+  },
+  {
+    "message": "components.jobForm.chat_folder_hidden_in_chat",
+    "label": "components.jobForm.hide_in_chat",
+    "exempt": [
+      "bn"
+    ]
+  },
+  {
+    "message": "components.jobForm.chat_folder_list_unavailable",
+    "label": "components.jobForm.chat_folder_retry",
+    "exempt": [
+      "hi"
+    ]
+  },
+  {
+    "message": "components.kiroAccountModal.credit_usage_config_unreadable",
+    "label": "components.kiroAccountModal.refresh_balance"
+  },
+  {
+    "message": "components.kiroAccountModal.owner_check_failed",
+    "label": "components.agentImportFlow.try_again",
+    "exempt": [
+      "bn"
+    ]
+  },
+  {
+    "message": "components.kiroAccountModal.teammate_name_failed",
+    "label": "components.agentImportFlow.try_again",
+    "exempt": [
+      "bn"
+    ]
+  },
+  {
+    "message": "components.markdownPanel.close_unverified_body",
+    "label": "components.markdownPanel.download"
+  },
+  {
+    "message": "components.modelEffortDropdown.harness_models_failed",
+    "label": "pages.settings.chatPanel.retry",
+    "exempt": [
+      "hi",
+      "bn"
+    ]
+  }
+]
