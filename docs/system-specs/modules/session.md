@@ -251,7 +251,8 @@ frame, so repeated focus frames stay cheap. The brief's original request is the
 newest genuine user request at or before the task's durable start (its open work
 items' first creation, else the conductor record's, else the session's), else the
 newest genuine request. The history read is the live chain; only for that
-request and the owner's last message time is the chain read again with each
+request, the owner's last message time and the owner's newest genuine message
+(the goal line's answer after the two ledger goals) is the chain read again with each
 member's size-rotated archive head first
 (`derive_messages_chained_full_with_keys`), when no live genuine request is
 at or before the start (none at all, for a task with no start) and the transcript
