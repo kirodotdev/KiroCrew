@@ -863,7 +863,15 @@ def test_a_block_that_sets_a_destination_key_for_the_hop_refuses(config_dir, ssh
         _STOCK_SYSTEM_CONFIGS["debian"] + section
     )
     ssh_g.stdout = _effective(**{form: _FORM_VALUES[form]})
-    assert ssh_config_route.route_is_not_self(HOST) is False
+    # An `ssh -W` hop whose own route is one plain ProxyCommand is the supported
+    # bastion route, so it clears once the hop is answered with that route. The stub
+    # otherwise answers the hop with the target's route, a chain, which stays refused.
+    hop_is_plain_proxy = form == "proxycommand" and "ProxyCommand" in section and "%h %p" in section
+    if hop_is_plain_proxy:
+        ssh_g.stdout_by_host = {
+            "jump.example": _effective(hostname="jump.example", proxycommand="dial %h %p")
+        }
+    assert ssh_config_route.route_is_not_self(HOST) is hop_is_plain_proxy
 
 
 def test_a_bastion_layout_that_marks_its_bastions_proxycommand_none_clears(config_dir, ssh_g):
