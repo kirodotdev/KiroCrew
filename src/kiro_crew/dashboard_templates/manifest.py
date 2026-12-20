@@ -477,7 +477,7 @@ def wire_manifest(raw: Any) -> Any:
     A field past :data:`MAX_FIELDS` is never loaded, so nothing it declares is
     checked; sending its body would put unchecked data in the response. Its name is
     the one thing that leaves, in the same sample and count the loader keeps. A
-    stored record is served even when it no longer parses (an ERROR record, a staged
+    stored record is served even when it does not parse (an ERROR record, a staged
     preview), so a non-finite number is replaced here too rather than trusted to the
     loader.
     """
