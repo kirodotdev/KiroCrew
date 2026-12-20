@@ -17,7 +17,8 @@ The input the key sits in decides how the value is read:
   blanks, optional ``export``/``set``/``setx``/``declare`` word, YAML ``- ``, Markdown
   ``*``), separator ``=`` or ``:``; ``KEY=value`` glued after a blank, ``;``, ``&``,
   ``|``, ``(``, ``,``, a quote, ``[`` or ``{``, or after ``:`` (a log line's
-  ``LEVEL:logger:`` lead), an unquoted value only, which also ends at a ``:``;
+  ``LEVEL:logger:`` lead), an unquoted value only, which also ends at a ``:`` (after
+  PowerShell's ``$env:`` drive a quoted one too, read as after ``export``);
   ``KEY = value`` after a blank on a longer line; or, for a gate that reads a fixed
   shape (``aws_secret_40``, ``b64_run``), ``KEY: value`` or ``KEY=value`` anywhere on a
   line (a table cell ``| *SecretAccessKey:* ...``, a URL query, an HTML element's text
@@ -84,7 +85,9 @@ _COLON_STOPS = _INLINE_STOPS | frozenset(":")
 # Glued after a ``:``, a value starting with one of these is not read: a quoted one there is
 # a binding or a pattern (``:api-key="apiKey"``, ``s:token="[^"]*":...:``), ``=>`` is a
 # Ruby hash key (``{:password=>pw}``) and ``=|`` ends a search's alternative
-# (``grep -E 'ERROR:db:password=|ERROR:db:token='``).
+# (``grep -E 'ERROR:db:password=|ERROR:db:token='``). After PowerShell's ``$env:`` drive a
+# quoted value is read as after ``export``, but not a double-quoted whole scoped variable
+# (``"$env:OTHER"``), or one the drive's string closes before (:func:`_quoted_on_the_env_drive`).
 _AFTER_COLON_UNREAD = frozenset(">|\"'\\")
 # An unquoted value holding one of these is an expression (a call, an index, a block).
 _CODE_CHARS = frozenset("()[]{}")
@@ -465,6 +468,45 @@ def _ends_a_group_opener(text: str, ks: int) -> bool:
     return i >= 1 and text[i - 1 : i + 1] == "(?"
 
 
+def _one_scoped_variable(rd: _Reader, vs: int, closer: str) -> bool:
+    """Whether the value at *vs* is one whole scoped variable up to *closer* (``$env:OTHER``,
+    ``$global:apiKey``), which a double-quoted string expands: nothing is written there."""
+    if rd.at(vs) != "$":
+        return False
+    e = vs + 1
+    while e - vs <= LITERAL_MAX and rd.at(e).isascii() and rd.at(e).isalpha():
+        e += 1
+    head = rd.at(e + 1) if e > vs + 1 and rd.at(e) == ":" else ""
+    if head not in _IDENT_CHARS or head in _DIGIT_SET:
+        return False
+    e += 2
+    while e - vs <= LITERAL_MAX and rd.at(e) in _IDENT_CHARS:
+        e += 1
+    return _closes(rd, e, closer)
+
+
+def _quoted_on_the_env_drive(rd: _Reader, ks: int, ke: int) -> bool:
+    """Whether the ``:`` before a key ends PowerShell's ``$env`` drive (``$Env``, ``$ENV``)
+    and the value after its ``=`` opens with ``'``, ``"`` or ``\\"`` (``$env:API_KEY='...'``),
+    to be read as after ``export``; not when the drive's string closes right after the ``=``
+    or the value's opening quote (``"$env:PASSWORD=" + pw``, ``"$env:API_KEY='" + key``), nor
+    for a double-quoted whole scoped variable such as ``"$env:OTHER"``, which is not read."""
+    ds = ks - 5
+    if ds < 0 or ascii_lower(rd.text[ds : ks - 1]) != "$env":
+        return False
+    after = rd.at(ke + 1)
+    if after == "\\" and rd.at(ke + 2) == '"':
+        opener = '\\"'
+    elif after in ("'", '"'):
+        opener = after
+    else:
+        return False
+    if opener != "'" and _one_scoped_variable(rd, ke + 1 + len(opener), opener):
+        return False
+    ends = (ke, ke + len(opener))
+    return not ds or not any(_closes_its_string(rd.text, ds, e, rd.text[ds - 1]) for e in ends)
+
+
 def _read_input(
     rd: _Reader, ks: int, ke: int, key: str, row: KnownKeyRow
 ) -> tuple[int, int, str] | None:
@@ -548,7 +590,9 @@ def _read_input(
         and nxt == "="
         and rd.at(ke + 1) != "="
         and not (
-            prev == ":" and (rd.at(ke + 1) in _AFTER_COLON_UNREAD or _ends_a_group_opener(text, ks))
+            prev == ":"
+            and (rd.at(ke + 1) in _AFTER_COLON_UNREAD or _ends_a_group_opener(text, ks))
+            and not _quoted_on_the_env_drive(rd, ks, ke)
         )
         and not _closes_its_string(text, ks, ke, prev)
     ):
