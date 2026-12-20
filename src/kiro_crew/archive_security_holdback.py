@@ -86,6 +86,9 @@ _KINDS: dict[str, str] = {
     # Neither direction is safe to take: ``true`` trusts the peer's verified login,
     # and ``false`` also drops the login allowlist that login is checked against.
     "dashboard.tailscale.trust_identity": FIXED,
+    # The allowlist identity trust is checked against: widening it admits another
+    # login. Held as one pair with ``trust_identity`` (``_SPELLINGS``).
+    "dashboard.tailscale.allowed_logins": FIXED,
     # Tool patterns that always ask first: dropping one lets that tool run unasked.
     "hooks.confirm_tools": SHRINKS,
     # Auto-approve every subagent tool call or ``spawn_run``, or a source's calls: the
@@ -126,8 +129,9 @@ _KINDS["telegram.accounts"] = HOLDS_OFF
 
 HELD_KEYS: tuple[str, ...] = tuple(_RANKED) + tuple(_KINDS)
 
-#: Every raw spelling the loader reads a held key from, the canonical one first. A held
-#: key is rewritten under each of them.
+_TAILNET_IDENTITY = ("dashboard.tailscale.trust_identity", "dashboard.tailscale.allowed_logins")
+#: Every raw spelling the loader reads a held key from, the canonical one first, and any
+#: key held with it as one pair. A held key is rewritten under each of them.
 _SPELLINGS: dict[str, tuple[str, ...]] = {
     "agent.dangerously_skip_permissions": (
         "agent.dangerously_skip_permissions",
@@ -138,6 +142,10 @@ _SPELLINGS: dict[str, tuple[str, ...]] = {
     # is absent (``build_config``).
     "wecom.enabled": ("wecom.enabled", "wechat.enabled"),
     "wecom.ws_url": ("wecom.ws_url", "wechat.ws_url"),
+    # One pair: identity trust loads on only beside a non-empty allowlist, so writing
+    # back one without the other would not load as this install's.
+    "dashboard.tailscale.trust_identity": _TAILNET_IDENTITY,
+    "dashboard.tailscale.allowed_logins": _TAILNET_IDENTITY[::-1],
 }
 
 #: Where the owner sets each held key again. A key not named here has no Settings
@@ -158,6 +166,7 @@ _SET_IN_SETTINGS = frozenset(
         "dashboard.browser_local_origins",
         "dashboard.tailscale.enabled",
         "dashboard.tailscale.trust_identity",
+        "dashboard.tailscale.allowed_logins",
     }
 )
 

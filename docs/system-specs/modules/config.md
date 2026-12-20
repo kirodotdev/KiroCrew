@@ -2008,6 +2008,9 @@ the governance sandbox scale (`auto` read as `standard`), `DEFAULT_APPROVAL_MODE
 this install's value is outside the order, any change keeps it.
 `dashboard.tailscale.trust_identity` is not ranked: turning it off also drops the
 login allowlist it is checked against, so any change to it keeps this install's value.
+It and `dashboard.tailscale.allowed_logins` are held as one pair: a change to either
+writes back this install's values for both, since identity trust loads on only beside a
+non-empty allowlist.
 On either side, a held key set in a shape the loader does not take as written (a section
 that is not an object, or a value whose type is not the loaded one, such as a quoted
 `"true"` or a string for a list; `archive_security_holdback._malformed`) is judged by

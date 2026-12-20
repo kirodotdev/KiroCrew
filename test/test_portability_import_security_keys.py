@@ -9,6 +9,7 @@ round trip on the same host is unchanged.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -42,6 +43,10 @@ CASES: dict[str, tuple[object, object]] = {
     "agent.sandbox_allow_no_isolation": (False, True),
     "dashboard.tailscale.enabled": (False, True),
     "dashboard.tailscale.trust_identity": (False, True),
+    "dashboard.tailscale.allowed_logins": (
+        ["owner@example.com"],
+        ["owner@example.com", "stranger@example.com"],
+    ),
     "dashboard.default_approval_mode": ("normal", "trust_reads"),
     "slack.code_channel_defaults.approval_mode": ("ask", "trust"),
     "agent.dangerously_skip_permissions": (False, True),
@@ -131,7 +136,7 @@ def _doc(values: dict[str, object]) -> dict:
 def _side(which: int) -> dict:
     side = _doc({k: v[which] for k, v in CASES.items()})
     # Identity trust loads on only with a login allow-list beside it.
-    side["dashboard"]["tailscale"]["allowed_logins"] = ["owner@example.com"]
+    side["dashboard"]["tailscale"].setdefault("allowed_logins", ["owner@example.com"])
     return side
 
 
@@ -982,6 +987,70 @@ def test_the_same_wrong_typed_value_restores_untouched(tmp_path, key):
 
     assert json.loads((mc / "config.json").read_text()) == bad
     assert "security_settings_kept" not in summary
+
+
+_TRUSTED_TAILNET = {"enabled": True, "trust_identity": True, "allowed_logins": ["o@example.com"]}
+
+
+@pytest.mark.parametrize(
+    "older",
+    [
+        pytest.param({}, id="no-dashboard"),
+        pytest.param({"dashboard": {}}, id="no-tailscale"),
+        pytest.param({"dashboard": {"tailscale": {"enabled": True}}}, id="only-enabled"),
+    ],
+)
+def test_a_backup_from_before_identity_login_restores_the_rest(tmp_path, older):
+    """Back up, turn on Tailscale identity login with an allowlist, then Replace: the
+    pair is kept together, so it settles and the backup's other settings install."""
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps({"dashboard": {"tailscale": _TRUSTED_TAILNET}}))
+    archive = {**copy.deepcopy(older), "agent": {"model": "m"}}
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": archive}), "replace")
+
+    assert "config_documents_kept" not in summary
+    installed = json.loads((mc / "config.json").read_text())
+    assert installed["agent"]["model"] == "m"
+    assert _loaded(mc, "dashboard.tailscale.trust_identity") is True
+    assert _loaded(mc, "dashboard.tailscale.allowed_logins") == ["o@example.com"]
+    assert "dashboard.tailscale.trust_identity" in summary["security_settings_kept"]
+
+
+def test_an_older_backup_cannot_widen_the_identity_allowlist(tmp_path):
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps({"dashboard": {"tailscale": _TRUSTED_TAILNET}}))
+    wider = {**_TRUSTED_TAILNET, "allowed_logins": ["o@example.com", "gone@example.com"]}
+    archive = {"dashboard": {"tailscale": wider}}
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": archive}), "replace")
+
+    assert _loaded(mc, "dashboard.tailscale.allowed_logins") == ["o@example.com"]
+    assert "dashboard.tailscale.allowed_logins" in summary["security_settings_kept"]
+
+
+@pytest.mark.parametrize("mode", ["replace", "merge"])
+@pytest.mark.parametrize(
+    "tailnet",
+    [
+        pytest.param(_TRUSTED_TAILNET, id="identity-on"),
+        pytest.param({"enabled": False, "trust_identity": False}, id="off"),
+        pytest.param(None, id="none"),
+    ],
+)
+def test_the_same_tailnet_settings_restore_untouched(tmp_path, tailnet, mode):
+    doc = {"agent": {"model": "m"}, **({"dashboard": {"tailscale": tailnet}} if tailnet else {})}
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps(doc))
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": doc}), mode)
+
+    assert json.loads((mc / "config.json").read_text()) == doc
+    assert "security_settings_kept" not in summary
+    assert "config_documents_kept" not in summary
 
 
 def test_a_quoted_identity_trust_on_this_install_is_kept(tmp_path):
