@@ -415,33 +415,50 @@ def _hold_back_security_settings(
     if not installed:
         return
     live: dict[str, dict] = {}
-    reason = ""
+    cause = ""
     for name in ("config.json", "config.local.json"):
         try:
             live[name] = read_config_for_update(mc / name)
         except ConfigReadError:
-            reason = "this install's config could not be read; fix it, then import again"
-    if not reason:
+            cause = _KEPT_UNREADABLE
+            live[name] = {}
+    if not cause:
         try:
             held = holdback.hold_back(installed, live)
         except holdback.Unsettled:
-            reason = "the archive's security settings could not be matched to this install's"
-    if reason:
+            cause = _KEPT_UNSETTLED
+    # The overlay this install reads after the import: the archive's when installed.
+    overlay = live["config.local.json"]
+    if cause:
         # Nothing this install's own value is known for, or could be kept, is installed:
         # its config documents stay as they are, byte for byte.
         _keep_live_config_documents(snap, installed)
         held = [k for k in holdback.HELD_KEYS if holdback.sets_key(installed.values(), k)]
-        summary["items"].append(f"config (kept as it is: {reason})")
-        summary["config_documents_kept"] = True
+        summary["items"].append(f"config (kept as it is: {_KEPT_REASONS[cause]})")
+        summary["config_documents_kept"] = cause
         for name in installed:
             vetted.pop(name, None)
+    else:
+        overlay = installed.get("config.local.json", overlay)
     if not held:
         return
-    if not reason:
+    if not cause:
         for name, document in installed.items():
             atomic_write(snap / name, json.dumps(document, indent=2), restrict_to_owner=True)
-    summary["items"].extend(holdback.summary_lines(held))
+    files = holdback.config_files(held, overlay)
+    summary["items"].extend(holdback.summary_lines(held, files))
     summary["security_settings_kept"] = held
+    summary["security_settings_kept_files"] = sorted(set(files.values()))
+
+
+#: Why an import kept this install's config documents whole
+#: (``summary["config_documents_kept"]``), and the summary item's words for it.
+_KEPT_UNREADABLE = "unreadable"
+_KEPT_UNSETTLED = "unsettled"
+_KEPT_REASONS = {
+    _KEPT_UNREADABLE: "this install's config could not be read; fix it, then import again",
+    _KEPT_UNSETTLED: "the archive's security settings could not be matched to this install's",
+}
 
 
 def _keep_live_config_documents(snap: Path, names: Iterable[str]) -> None:

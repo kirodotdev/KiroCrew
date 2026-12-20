@@ -500,7 +500,7 @@ describe('PortabilityTab restoring browser settings', () => {
     // The channels place is the Settings tab's own label.
     expect(i18nT('settings.tabs.channels.label')).toBe('Messaging Channels')
     expect(lines[0].textContent).toBe(
-      'This install kept its own security settings, so a backup cannot loosen them: agent.sandbox and telegram.enabled. '
+      'This install kept its own security settings, so a backup cannot loosen them: sandbox and Telegram. '
       + "To use the archive's values, set them again in Settings, in Settings → Messaging Channels for chat channels, "
       + 'or in config.json.',
     )
@@ -511,13 +511,31 @@ describe('PortabilityTab restoring browser settings', () => {
   it('says on the page that this install kept its config files', async () => {
     await importWith({
       items: ["config (kept as it is: this install's config could not be read; fix it, then import again)", 'full replace'],
-      config_documents_kept: true,
+      config_documents_kept: 'unreadable',
     })
     const lines = await screen.findAllByTestId('portability-import-warning')
     expect(lines.map((line) => line.textContent)).toEqual([
-      "This install kept its own config files as they are, so the archive's settings were not restored. "
-      + "If this install's config cannot be read, fix it, then import again.",
+      "This install kept its own config files as they are because its config could not be read, "
+      + "so the archive's settings were not restored. Fix the config, then import again.",
     ])
+  })
+
+  it('names held settings in plain words and the file that now holds each', async () => {
+    await importWith({
+      items: ['full replace'],
+      security_settings_kept: [
+        'agent.sandbox', 'agent.dangerously_skip_permissions', 'hooks.auto_approve_tools',
+        'hooks.auto_approve_tool_identity_launches', 'webex.enabled', 'webex.bot_token',
+      ],
+      security_settings_kept_files: ['config.local.json', 'elsewhere.json'],
+    })
+    const [line] = await screen.findAllByTestId('portability-import-warning')
+    expect(line.textContent).toBe(
+      'This install kept its own security settings, so a backup cannot loosen them: '
+      + 'sandbox, skipping every approval, auto-approved tools, and Webex. '
+      + "To use the archive's values, set them again in Settings, in Settings → Messaging Channels for chat channels, "
+      + 'or in config.local.json.',
+    )
   })
 
   it('says on the page that the archive MCP server list was skipped', async () => {

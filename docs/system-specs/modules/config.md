@@ -2009,15 +2009,20 @@ read, the archive's config documents are not installed at all: their staged copi
 are removed, so the swap skips them and this install's files stay exactly as they are
 on disk (pending edits included; nothing reads them), the summary says
 `config (kept as it is: <reason>)`, names every held key the archive set and sets
-`config_documents_kept`, which the dashboard shows as its own warning line
-(`import_config_documents_kept`). A Replace compares and swaps under the config write
-locks of both documents (`loader_document.config_write_lock`, nested in the other
-stores' locks), so a settings save to either cannot land between the two. The import names the keys in
+`config_documents_kept` to the cause (`unreadable` or `unsettled`), which the dashboard
+states as its own warning line (`import_config_documents_kept_<cause>`). A Replace
+compares and swaps under the config write locks of both documents
+(`loader_document.config_write_lock`, nested in the other stores' locks), so a settings
+save to either cannot land between the two. The import names the keys in
 `security_settings_kept` and one summary item per place to set them again
-(`Security settings (kept as they are: <keys>; set them again in <Settings | Settings -> Messaging Channels | config.json>)`),
-and the dashboard shows one warning line (`import_security_settings_kept`), which
-names the channels tab by its own label (`settings.tabs.channels.label`) for chat
-channels. A skipped `mcp.json` sets `mcp_server_list_skipped`, which the dashboard
+(`Security settings (kept as they are: <keys>; set them again in <Settings | Settings -> Messaging Channels | config.json | config.local.json>)`);
+a config-file-only key is sent to the file that holds it after the import
+(`archive_security_holdback.config_files`: `config.local.json` when the installed
+overlay sets it), listed in `security_settings_kept_files`. The dashboard shows one
+warning line (`import_security_settings_kept`) that names each setting in plain words
+(`held_setting_*`, a chat channel by its Services-tab name, `heldSettingNames`), the
+channels tab by its own label (`settings.tabs.channels.label`) for chat channels, and
+those files. A skipped `mcp.json` sets `mcp_server_list_skipped`, which the dashboard
 shows as its own warning line (`import_mcp_server_list_skipped`). Channel allow-lists
 are not held. `kirocrew restore` is not affected.
 

@@ -173,7 +173,8 @@ def test_crafted_archive_cannot_loosen_any_held_key_on_replace(tmp_path, name):
         assert _value(installed, key) == tight, key
     assert installed["session"] == {"timeout_secs": 77}
     assert summary["security_settings_kept"] == NAMED
-    for line in holdback.summary_lines(NAMED):
+    overlay = loose if name == "config.local.json" else {}
+    for line in holdback.summary_lines(NAMED, holdback.config_files(NAMED, overlay)):
         assert line in summary["items"]
 
 
@@ -802,7 +803,7 @@ def test_a_kept_config_is_flagged_for_the_page(tmp_path):
     )
 
     assert (mc / "config.json").read_text() == "not json"
-    assert summary["config_documents_kept"] is True
+    assert summary["config_documents_kept"] == "unreadable"
     assert "security_settings_kept" not in summary
 
 
@@ -830,7 +831,7 @@ def test_keeping_config_whole_never_reads_or_rewrites_this_installs_files(tmp_pa
 
     assert (mc / "config.json").read_text() == base
     assert overlay.read_text() == '{"agent": {}}'
-    assert summary["config_documents_kept"] is True
+    assert summary["config_documents_kept"] == "unreadable"
 
 
 class _RecordingSet(set):
@@ -915,3 +916,27 @@ def test_an_unchanged_launch_binding_is_not_reported(tmp_path):
     summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": archive}), "replace")
 
     assert "security_settings_kept" not in summary
+
+
+def test_the_warning_names_the_file_a_held_key_now_lives_in(tmp_path):
+    """This install sets a config-file-only key in its overlay and the archive's overlay
+    loosens it: the kept value stays in the overlay, so the owner is sent to
+    config.local.json, where the loader reads it last, not config.json."""
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(json.dumps({"agent": {}}))
+    (mc / "config.local.json").write_text(
+        json.dumps({"hooks": {"auto_approve_subagent_tools": False}})
+    )
+    archive = {
+        "config.json": {"agent": {}},
+        "config.local.json": {"hooks": {"auto_approve_subagent_tools": True}},
+    }
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", archive), "replace")
+
+    assert summary["security_settings_kept_files"] == ["config.local.json"]
+    assert (
+        "Security settings (kept as they are: hooks.auto_approve_subagent_tools; "
+        "set them again in config.local.json)"
+    ) in summary["items"]

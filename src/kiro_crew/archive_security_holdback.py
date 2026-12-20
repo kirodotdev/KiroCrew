@@ -356,14 +356,31 @@ def sets_key(docs: Any, key: str) -> bool:
     return any(_get(doc, path) is not _ABSENT for doc in docs for path in paths)
 
 
-def summary_lines(held: list[str]) -> list[str]:
-    """One import summary item per place the held keys are set again. The ``(kept``
-    opener keeps each out of the dashboard's applied count (``importedItemCount``)."""
-    lines = []
-    for place in (SETTINGS, CHANNELS, CONFIG_FILE):
-        keys = [k for k in held if where_to_set(k) == place]
-        if keys:
-            lines.append(
-                f"Security settings (kept as they are: {', '.join(keys)}; set them again in {place})"
-            )
-    return lines
+def config_files(held: list[str], overlay: dict) -> dict[str, str]:
+    """For each held key set only in a config file, the file that sets it after the
+    import: ``config.local.json`` when the installed overlay names it (the loader reads
+    it last), else ``config.json``."""
+    return {
+        key: _LOCAL if sets_key([overlay], key) else _JSON
+        for key in held
+        if where_to_set(key) == CONFIG_FILE
+    }
+
+
+def summary_lines(held: list[str], files: dict[str, str] | None = None) -> list[str]:
+    """One import summary item per place the held keys are set again (*files*, from
+    :func:`config_files`, splits the config-file keys by the file that holds each). The
+    ``(kept`` opener keeps each out of the dashboard's applied count
+    (``importedItemCount``)."""
+    files = files or {}
+    places: list[tuple[str, list[str]]] = []
+    for place in (SETTINGS, CHANNELS):
+        places.append((place, [k for k in held if where_to_set(k) == place]))
+    for name in (_JSON, _LOCAL):
+        keys = [k for k in held if where_to_set(k) == CONFIG_FILE and files.get(k, _JSON) == name]
+        places.append((name, keys))
+    return [
+        f"Security settings (kept as they are: {', '.join(keys)}; set them again in {place})"
+        for place, keys in places
+        if keys
+    ]

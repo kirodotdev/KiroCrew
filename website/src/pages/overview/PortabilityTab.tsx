@@ -251,6 +251,48 @@ export function keptSecuritySettings(raw: unknown): string[] {
   return distinctNames(raw).slice(0, KEPT_SECURITY_SETTINGS_CAP)
 }
 
+/** The chat channels a held key can name, by the names the Services tab shows. */
+const CHANNEL_NAMES: Record<string, () => string> = {
+  telegram: () => i18nT('pages.servicesTab.telegram'),
+  discord: () => i18nT('pages.servicesTab.discord'),
+  webex: () => i18nT('pages.servicesTab.webex'),
+  weixin: () => i18nT('pages.servicesTab.weixin'),
+  teams: () => i18nT('pages.servicesTab.teams'),
+  wecom: () => i18nT('pages.servicesTab.wecom'),
+  feishu: () => i18nT('pages.servicesTab.feishu'),
+  whatsapp: () => i18nT('pages.servicesTab.whatsapp'),
+  imessage: () => i18nT('pages.servicesTab.imessage'),
+}
+
+/** The words the owner knows each held setting by, per config key prefix (longest first). */
+const HELD_SETTING_LABELS: [string, () => string][] = [
+  ['agent.sandbox_allow_unsandboxed_exec', () => i18nT('pages.overview.portabilityTab.held_setting_unsandboxed_exec')],
+  ['agent.dangerously_skip_permissions', () => i18nT('pages.overview.portabilityTab.held_setting_skip_permissions')],
+  ['agent.sandbox', () => i18nT('pages.overview.portabilityTab.held_setting_sandbox')],
+  ['agent.approval_mode', () => i18nT('pages.overview.portabilityTab.held_setting_approval')],
+  ['dashboard.default_approval_mode', () => i18nT('pages.overview.portabilityTab.held_setting_approval')],
+  ['agent.apps_', () => i18nT('pages.overview.portabilityTab.held_setting_apps')],
+  ['hooks.auto_approve_subagent_', () => i18nT('pages.overview.portabilityTab.held_setting_subagents')],
+  ['hooks.auto_approve_', () => i18nT('pages.overview.portabilityTab.held_setting_tools')],
+  ['dashboard.browser_local_origins', () => i18nT('pages.overview.portabilityTab.held_setting_browser_origins')],
+  ['dashboard.tailscale.', () => i18nT('pages.overview.portabilityTab.held_setting_tailscale')],
+  ['slack.', () => i18nT('pages.overview.portabilityTab.held_setting_slack')],
+]
+
+/**
+ * The held settings in plain words, once each: a chat channel by its name, every other
+ * key by what it does. A key this page has no words for is shown as it is.
+ */
+export function heldSettingNames(keys: string[]): string[] {
+  const names = keys.map((key) => {
+    const channel = CHANNEL_NAMES[key.split('.', 1)[0]]
+    if (channel) return channel()
+    const label = HELD_SETTING_LABELS.find(([prefix]) => key.startsWith(prefix))
+    return label ? label[1]() : key
+  })
+  return [...new Set(names)]
+}
+
 /**
  * What a kept settings file is called in the warning: the thing it holds, in the
  * reader's words, not its file name. A name the server does not send today falls
@@ -567,15 +609,21 @@ export default function PortabilityTab() {
         if (unmoved) {
           warnings.push(i18nT('pages.overview.portabilityTab.import_home_paths_unmoved', { unmoved: fmtNumber(unmoved) }))
         }
-        if (summary.config_documents_kept === true) {
-          warnings.push(i18nT('pages.overview.portabilityTab.import_config_documents_kept'))
+        if (summary.config_documents_kept === 'unreadable') {
+          warnings.push(i18nT('pages.overview.portabilityTab.import_config_documents_kept_unreadable'))
+        } else if (summary.config_documents_kept === 'unsettled') {
+          warnings.push(i18nT('pages.overview.portabilityTab.import_config_documents_kept_unsettled'))
         }
         const mcpSkipped = summary.mcp_server_list_skipped === true
         const keptSecurity = keptSecuritySettings(summary.security_settings_kept)
         if (keptSecurity.length) {
+          // The files the config-only keys now live in; config.json when none says.
+          const files = distinctNames(summary.security_settings_kept_files)
+            .filter((name) => name === 'config.json' || name === 'config.local.json')
           warnings.push(i18nT('pages.overview.portabilityTab.import_security_settings_kept', {
-            keys: fmtList(keptSecurity),
+            keys: fmtList(heldSettingNames(keptSecurity)),
             channels: i18nT('settings.tabs.channels.label'),
+            files: fmtList(files.length ? files : ['config.json']),
           }))
         }
         const msg = i18nT('pages.overview.portabilityTab.import_complete_restart_gateway', { count: importedItemCount(summary.items) })
