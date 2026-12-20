@@ -3,7 +3,7 @@
 With the switch on, the spawn memory floor is lifted by default where chats share
 a process, so a spawn is never deferred and the queue tests of main cannot set
 their scene. An owner who stores ``agent.spawn_min_memory_gb`` gets the floor back
-(``limits_off.lifted_unless_set``). This file runs the five queue groups on that
+(``gate_execution.floor_lifted``, judged on the floor the gate loads). This file runs the five queue groups on that
 path: the queued-depth reconcile, ``spawn_release`` on a queued row, the max-wait
 bound, a re-check held mid-flight, and task-queue admission. Each case defers a
 spawn, queues it, re-checks it and releases it (or ends it at the bound), reusing
@@ -59,7 +59,7 @@ pytestmark = [
     pytest.mark.xdist_group("runtime_fabric_queue_on"),
 ]
 
-#: Not the shipped default, so ``limits_off`` reads it as the owner's choice.
+#: Not the shipped default, so the gate reads it as the owner's choice.
 _STORED_FLOOR_GB = KiroCrewConfig().agent.spawn_min_memory_gb + 1.5
 
 
@@ -69,9 +69,15 @@ def _store_floor(home: Path) -> None:
     (home / "config.json").write_text(json.dumps(body), encoding="utf-8")
     _invalidate_config_cache()
     assert limits_off.lifted(limits_off.MEMORY_GATE), "fixture: the default lift is in force"
-    assert not limits_off.lifted_unless_set(
-        limits_off.MEMORY_GATE, "agent.spawn_min_memory_gb"
-    ), "fixture: the stored floor is back"
+    assert not _floor_lifted(), "fixture: the stored floor is back"
+
+
+def _floor_lifted() -> bool:
+    """Whether the spawn gate lifts the floor it loads (``gate_execution.floor_lifted``)."""
+    from kiro_crew.subagent_manager.admission import gate_execution
+
+    floor = KiroCrewConfig.load().agent.spawn_min_memory_gb
+    return gate_execution.floor_lifted(None, floor)  # type: ignore[arg-type]
 
 
 @pytest.fixture(autouse=True)
@@ -103,7 +109,7 @@ async def test_without_a_stored_floor_nothing_is_deferred(
     monkeypatch.setenv("KIROCREW_HOME", str(home))
     (home / "config.json").write_text(json.dumps({"agent": {}}), encoding="utf-8")
     _invalidate_config_cache()
-    assert limits_off.lifted_unless_set(limits_off.MEMORY_GATE, "agent.spawn_min_memory_gb")
+    assert _floor_lifted()
     mgr = await _manager(monkeypatch, pump_off_loop=True)
     try:
         with patch.object(subagent_mod, "check_memory_available", memory_below_floor):

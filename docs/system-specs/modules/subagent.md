@@ -409,24 +409,31 @@ are main-capped themselves count (`fairness_fabric.waits_for_main_cap`: a KAS ru
 its slot, do not). A run's backend is the one it starts on, read once and kept
 (`SubagentInfo.start_backend`; a failover hop drops it, so a run moved off KAS counts where it now
 runs); a queued row's is kept on the row (`_start_backend`, process-local like `_lane`: popped
-before `spawn` and left out of the stored row), and a row with none, a refill or a re-queued one,
-is resolved once at its first pick. A resident run's resume asks the same cap as a nested start
+before `spawn` and left out of the stored row). The gate keeps it on a start that shares its
+parent's process (`fairness_fabric.keep_start_backend`), and any other row, a refill or a
+re-queued one, is resolved once at its first pick. A resident run's resume asks the same cap as a nested start
 (`fairness.resume_ready`): a held one stays queued in its place, the pump's resume phase goes on
 to the next ready one and then the pick, and it is granted once a main-capped run ends or yields.
 Where the gateway keeps main's auto cap (`unless_unshared`: the fabric off, a claude or codex
 gateway) none of this reads anything, since the gateway's own cap is main's. A KAS start meets only
 the gateway's own cap, as before. On macOS the pressure hold is
 not read for a start whose floor is lifted (a KAS one), so it leaves the gateway-wide episode and the
-held claude rows alone. A start that shares its parent's process is judged for that process's
-backend, not the gateway's default: on a KAS gateway, a sub-agent sharing a Kiro CLI parent's
-process keeps the spawn floor (`fairness_fabric.floor_lifted_for`) and the pressure hold
-(`fairness_fabric.pressure_for`). With the runtime fabric on, the manager also watches
+held claude rows alone. The gateway's own read (the chat pre-warm's, `memory_pressure_hold_active`)
+is lifted too, and it also leaves a held row's label, the hold and its episode as they are
+(`gate_pressure._memory_pressure_hold_impl`); the read for that row's own backend ends them. A
+start that shares its parent's process is judged for that process's backend, not the gateway's
+default, at the gate, the pump's pick and the release alike (`fairness_fabric._judged_backend`):
+on a KAS gateway, a sub-agent sharing a Kiro CLI parent's process keeps the spawn floor
+(`fairness_fabric.floor_lifted_for`) and the pressure hold (`fairness_fabric.pressure_for`), and
+the pick passes over it while held without re-entering the gate. A shared row refilled from the
+store carries no kept backend: its first pick reads its own, and the gate's re-entry keeps its
+parent's. With the runtime fabric on, the manager also watches
 `agent.acp_backend`, `agent.chat_runtime_sharing_harnesses` and `dashboard.feature_previews`
 and re-resolves the cap on a live switch of them; off it watches main's `LIVE_CONFIG_PATHS`, and
 `SIZING_CONFIG_PATHS` is main's six keys.
 
 With the runtime fabric off, admission, the run and the turn take main's path. The
-`_FairnessMixin` seams (`resume_ready`, `root_start_ok`, `floor_lifted_for`, `pressure_for`)
+`_FairnessMixin` seams (`resume_ready`, `root_start_ok`, `keep_start_backend`, `floor_lifted_for`, `pressure_for`)
 answer main's value without importing the fabric, and their fabric half lives in
 `subagent_manager/admission/fairness_fabric.py`. A run's agent-budget slot is
 `admission/start_backend.run_held`, which `run_lifecycle._run_impl` enters only with the fabric on.
@@ -1569,9 +1576,12 @@ Spawns a background agent. Accepted running or queued work returns a stable
 originating session for completion injection.
 
 The spawn gate is `_GateMixin` in `subagent_manager/admission/gate.py`, which holds
-`spawn_impl` and binds its other members by name from three sibling owners:
+`spawn_impl` and binds its other members by name from four sibling owners:
 `gate_execution.py` (`resolve_spawn_execution`, the execution a spawn runs under),
-`gate_pressure.py` (the macOS kernel memory-pressure hold) and `gate_reporting.py`
+`gate_memory_read.py` (`floor_verdict`: whether the floor is off for a start, the
+per-lane memory share, and the host reading, or the `MemoryReadPoint` that takes it
+off the loop), `gate_pressure.py` (the macOS kernel memory-pressure hold) and
+`gate_reporting.py`
 (the done-callback announce, the crew-log pin and entries of a dispatch, a start
 and a spawn approval prompt, and a first-pass spawn's origin pins). Each owner's member is a module-level function taking
 `self`, so its `__qualname__` is the bare function name and its `__module__` the
@@ -4551,7 +4561,10 @@ Specified in [taskq.md](taskq.md); this section is the manager's side of it.
   row's included), and again when the pump drains a stored row (the re-check
   before dispatch). Only the `_store_accepted` row's first pass skips them,
   straight after `prepare_spawn` ran them: it never starts the run itself, it
-  stops at the memory read or leaves the row queued. The claim await
+  stops at the memory read or leaves the row queued. With the runtime fabric on,
+  a floor lifted by default still stops it at the read
+  (`gate_memory_read.floor_verdict`), so its re-entry vets it again; the lift
+  only leaves the reading unjudged. The claim await
   (`store.run(self.taskq_claim)`) is NOT re-vetted: its second half re-enters
   with `_claimed` set, and the gates do not run again. A refusal of a row that
   already exists -- a committed `_store_accepted` row not yet claimed, or a

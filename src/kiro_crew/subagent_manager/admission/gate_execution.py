@@ -149,13 +149,20 @@ def lean_price(self: _GateMixin, parent_session_key: str, dedicated_gb: float) -
     return shared_session_price_gb(host) or _shared_start_price_gb(dedicated_gb)
 
 
-def floor_lifted(self: _GateMixin) -> bool:
-    """Whether ``agent.spawn_min_memory_gb`` is lifted (``limits_off.MEMORY_GATE``, off by
-    default on this line) and not set by the operator. Never with the runtime fabric off."""
+def floor_lifted(self: _GateMixin, floor_gb: float | None) -> bool:
+    """Whether the spawn floor *floor_gb* is lifted (``limits_off.MEMORY_GATE``, off by
+    default on this line): only at its shipped default. *floor_gb* is the floor the gate
+    prices from (``KiroCrewConfig.load()``), so a value the operator set wherever that
+    load reads it keeps the floor, and ``None`` (an unreadable config) keeps it too.
+    Never with the runtime fabric off."""
     from kiro_crew.edition_locks import runtime_fabric_on
 
     if not runtime_fabric_on():
         return False
     from kiro_crew import limits_off  # noqa: PLC0415 -- on only
 
-    return limits_off.lifted_unless_set(limits_off.MEMORY_GATE, "agent.spawn_min_memory_gb")
+    return (
+        floor_gb is not None
+        and limits_off.lifted(limits_off.MEMORY_GATE)
+        and floor_gb == limits_off._default("agent.spawn_min_memory_gb")
+    )

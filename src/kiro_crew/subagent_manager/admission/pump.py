@@ -1741,8 +1741,9 @@ class _PumpMixin(ManagerComponent):
                 continue
             if self.entry_is_child(params):
                 break
+            shared = info.parent_session_key if info._admitted_shared else None
             level = self._manager._admission.pressure_for(
-                pressure, info.execution_context, info.backend
+                pressure, info.execution_context, info.backend, shared_parent=shared
             )
             verdict = (
                 "release"

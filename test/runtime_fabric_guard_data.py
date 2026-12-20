@@ -140,6 +140,7 @@ BYTE_MOVE: dict[str, str] = {
     "kiro_crew.session_cleanup_idle": "L7b",
     "kiro_crew.session_cleanup_reconcile": "L7b",
     "kiro_crew.session_cleanup_sweeps": "L7b",
+    "kiro_crew.subagent_manager.admission.gate_memory_read": "L4",
     "kiro_crew.workflows.runner_errors": "L4",
 }
 
@@ -332,6 +333,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_tools.spawn_parts.wave", "_SubAgentsStep._submit_one"),
         ("kiro_crew.mcp_tools.spawn_parts.wave", "spawn_sub_agents"),
         ("kiro_crew.subagent_manager.admission.fairness", "_FairnessMixin.floor_lifted_for"),
+        ("kiro_crew.subagent_manager.admission.fairness", "_FairnessMixin.keep_start_backend"),
         ("kiro_crew.subagent_manager.admission.fairness", "_FairnessMixin.pick_window_index"),
         ("kiro_crew.subagent_manager.admission.fairness", "_FairnessMixin.pressure_for"),
         ("kiro_crew.subagent_manager.admission.fairness", "_FairnessMixin.resume_ready"),
@@ -1394,6 +1396,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/subagent_manager/admission/fairness.py": "L4",
     "src/kiro_crew/subagent_manager/admission/gate.py": "L4",
     "src/kiro_crew/subagent_manager/admission/gate_execution.py": "L4",
+    "src/kiro_crew/subagent_manager/admission/gate_memory_read.py": "L4",
     "src/kiro_crew/subagent_manager/admission/gate_pressure.py": "L4",
     "src/kiro_crew/subagent_manager/admission/pump.py": "L4",
     "src/kiro_crew/subagent_manager/admission/start_backend.py": "L4",

@@ -178,13 +178,15 @@ def test_a_claude_scope_keeps_mains_soft_memory_ceiling(kas_gateway, backend):
 def test_a_claude_spawn_keeps_the_memory_floor(kas_gateway, backend):
     from types import SimpleNamespace
 
+    from kiro_crew.constants import DEFAULT_SPAWN_MIN_MEMORY_GB
     from kiro_crew.subagent_manager.admission import gate_execution, start_backend
     from kiro_crew.subagent_manager.admission.fairness import _FairnessMixin
 
     assert start_backend.spawn_backend(None, backend) == backend
-    gate = SimpleNamespace(floor_lifted=lambda: gate_execution.floor_lifted(None))  # type: ignore[arg-type]
+    gate = SimpleNamespace(floor_lifted=lambda floor_gb: gate_execution.floor_lifted(None, floor_gb))  # type: ignore[arg-type]
+    floor = DEFAULT_SPAWN_MIN_MEMORY_GB
     for start, lifted in ((backend, False), (ACP_BACKEND_KAS, True), (None, True)):
-        assert _FairnessMixin.floor_lifted_for(gate, None, start) is lifted  # type: ignore[arg-type]
+        assert _FairnessMixin.floor_lifted_for(gate, None, start, None, floor) is lifted  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("backend", NON_KAS)

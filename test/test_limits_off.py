@@ -271,10 +271,43 @@ def test_the_per_creator_cap_the_user_set_refuses(monkeypatch, tmp_path):
 
 
 #: Every memory-only cap a stored value can hold back (``lifted_unless_set``).
-_STORED_CAPS = (
-    (limits_off.SESSIONS_PER_CREATOR, "session.max_per_creator"),
-    (limits_off.MEMORY_GATE, "agent.spawn_min_memory_gb"),
-)
+_STORED_CAPS = ((limits_off.SESSIONS_PER_CREATOR, "session.max_per_creator"),)
+#: The spawn floor yields to a value too, judged on the floor the gate prices from.
+_FLOOR_KEY = "agent.spawn_min_memory_gb"
+
+
+def _floor_lifted(floor_gb: float | None = None) -> bool:
+    """Whether the spawn gate lifts its floor: *floor_gb*, else the loaded config's."""
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.subagent_manager.admission import gate_execution
+
+    if floor_gb is None:
+        floor_gb = KiroCrewConfig.load().agent.spawn_min_memory_gb
+    return gate_execution.floor_lifted(None, floor_gb)  # type: ignore[arg-type]
+
+
+def test_the_spawn_floor_lifts_only_at_its_shipped_default(monkeypatch):
+    """The gate prices the floor from ``KiroCrewConfig.load()`` and the lift is judged
+    on that same number: a floor set wherever the gate reads it (a patched load, a
+    ``config.local.json``) is the owner's and keeps the floor. An unreadable config
+    (``None``) keeps it too, and so do a backend that does not share and the switch
+    off."""
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
+    from kiro_crew.subagent_manager.admission import gate_execution
+
+    default = KiroCrewConfig().agent.spawn_min_memory_gb
+    monkeypatch.setattr(limits_off, "_shares", lambda: True)
+    monkeypatch.setattr(limits_off, "_stored", lambda dotted_key: False)
+    assert _floor_lifted(default) is True
+    assert _floor_lifted(default + 2.0) is False
+    assert _floor_lifted(default / 2) is False
+    assert gate_execution.floor_lifted(None, None) is False  # type: ignore[arg-type]
+    monkeypatch.setattr(limits_off, "_shares", lambda: False)
+    assert _floor_lifted(default) is False
+    monkeypatch.setattr(limits_off, "_shares", lambda: True)
+    monkeypatch.setenv(RUNTIME_FABRIC_ENV, "0")
+    assert _floor_lifted(default) is False
 
 
 def _write_home(monkeypatch, tmp_path, body):
@@ -313,6 +346,7 @@ def test_a_stored_default_is_lifted_on_a_shared_engine(monkeypatch, tmp_path):
     try:
         for name, key in _STORED_CAPS:
             assert limits_off.lifted_unless_set(name, key), key
+        assert _floor_lifted(), _FLOOR_KEY
     finally:
         _invalidate_config_cache()
 
@@ -329,11 +363,13 @@ def test_a_stored_value_that_differs_from_the_default_is_kept(monkeypatch, tmp_p
     try:
         for name, key in _STORED_CAPS:
             assert not limits_off.lifted_unless_set(name, key), key
+        assert not _floor_lifted(), _FLOOR_KEY
         # The one switch back to main keeps the caps at the default too.
         _write_home(monkeypatch, tmp_path, _full_default_set())
         monkeypatch.setattr(limits_off, "_shares", lambda: False)
         for name, key in _STORED_CAPS:
             assert not limits_off.lifted_unless_set(name, key), key
+        assert not _floor_lifted(), _FLOOR_KEY
     finally:
         _invalidate_config_cache()
 
@@ -353,7 +389,9 @@ def _dig(doc: dict, dotted_key: str) -> object:
 
 
 def test_every_stored_cap_key_is_in_the_table():
-    """Each key a lifted cap reads through ``lifted_unless_set`` is covered here."""
+    """Each key a lifted cap reads through ``lifted_unless_set`` is covered here. The
+    spawn floor is not one: the gate judges the floor it prices from
+    (``gate_execution.floor_lifted``)."""
     import re
 
     src = Path(limits_off.__file__).parent
@@ -362,11 +400,8 @@ def test_every_stored_cap_key_is_in_the_table():
         text = path.read_text(encoding="utf-8")
         for m in re.finditer(r"lifted_unless_set\(\s*limits_off\.(\w+),\s*(\"[^\"]+\"|\w+)", text):
             found.add(m.group(1))
-    assert found == {"SESSIONS_PER_CREATOR", "MEMORY_GATE"}, found
-    assert {name for name, _ in _STORED_CAPS} == {
-        limits_off.SESSIONS_PER_CREATOR,
-        limits_off.MEMORY_GATE,
-    }
+    assert found == {"SESSIONS_PER_CREATOR"}, found
+    assert {name for name, _ in _STORED_CAPS} == {limits_off.SESSIONS_PER_CREATOR}
 
 
 def test_mains_default_is_one_of_each_caps_shipped_defaults():
@@ -381,7 +416,7 @@ def test_mains_default_is_one_of_each_caps_shipped_defaults():
     main = json.loads(_MAIN_CONFIG.read_text(encoding="utf-8"))
     cfg = KiroCrewConfig()
     rows = {e.dotted_key: e for e in SD.SUPERSEDED_DEFAULTS if e.auto_adopt}
-    for key in [k for _, k in _STORED_CAPS] + list(_NUMBER_CAPS):
+    for key in [k for _, k in _STORED_CAPS] + [_FLOOR_KEY] + list(_NUMBER_CAPS):
         section, field = key.split(".")
         value = _dig(main, key)
         today = getattr(getattr(cfg, section), field)
@@ -409,6 +444,7 @@ def test_a_home_main_wrote_has_every_cap_lifted(monkeypatch, tmp_path):
         cfg = KiroCrewConfig.load()
         for name, key in _STORED_CAPS:
             assert limits_off.lifted_unless_set(name, key), key
+        assert _floor_lifted(cfg.agent.spawn_min_memory_gb), _FLOOR_KEY
         shown = cfg.agent.chat_runtime_sharing_max_sessions
         assert shown == 10
         assert (
@@ -536,6 +572,7 @@ def test_a_value_no_release_shipped_is_kept(monkeypatch, tmp_path):
     try:
         for name, key in _STORED_CAPS:
             assert not limits_off.lifted_unless_set(name, key), key
+        assert not _floor_lifted(), _FLOOR_KEY
         assert chat_runtime_cap(sharing_enabled=True, configured=12) == 12
     finally:
         _invalidate_config_cache()
@@ -546,7 +583,8 @@ def test_an_owner_number_is_read_from_the_live_snapshot_not_the_file(monkeypatch
     live watcher's snapshot: the seat check, the create caps (``creator_slot_cap_refusal``),
     the per-engine session cap (``chat_runtime_cap``) and the memory floor run on the
     gateway loop and read no config file there. A live edit is seen at the next
-    snapshot the watcher publishes."""
+    snapshot the watcher publishes. The floor's lift reads no file at all: it judges
+    the floor the gate priced from, here the snapshot's."""
     import dataclasses
 
     from kiro_crew.config import live, loader_pipeline
@@ -566,8 +604,10 @@ def test_an_owner_number_is_read_from_the_live_snapshot_not_the_file(monkeypatch
     state = SimpleNamespace(creator_slot_count=lambda key: 10**6)
 
     def answers() -> tuple:
+        floor = live.snapshot().agent.spawn_min_memory_gb  # type: ignore[union-attr]
         return (
-            [limits_off.lifted_unless_set(name, key) for name, key in _STORED_CAPS],
+            [limits_off.lifted_unless_set(name, key) for name, key in _STORED_CAPS]
+            + [_floor_lifted(floor)],
             slot_directory.creator_slot_cap_refusal(state, "conductor-1") is None,
             chat_runtime_cap(
                 sharing_enabled=True, configured=base.agent.chat_runtime_sharing_max_sessions

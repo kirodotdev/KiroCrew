@@ -362,16 +362,32 @@ class _FairnessMixin(ManagerComponent):
 
         return (child or self.root_may_start()) and not waits_for_main_cap(self, row, child, None)
 
+    def keep_start_backend(
+        self, row: dict, execution: Any, backend: str | None, shared_parent: str | None
+    ) -> None:
+        """Keep on a shared start's queue *row* the backend the gate judges its pressure
+        hold for, so the pick reads the same one: nothing with the runtime fabric off (main
+        judges no backend); on, ``fairness_fabric.keep_start_backend``."""
+        if not runtime_fabric_on():
+            return
+        from .fairness_fabric import keep_start_backend  # noqa: PLC0415 -- on only
+
+        keep_start_backend(self, row, execution, backend, shared_parent)
+
     def floor_lifted_for(
-        self, execution: Any, backend: str | None, shared_parent: str | None = None
+        self,
+        execution: Any,
+        backend: str | None,
+        shared_parent: str | None = None,
+        floor_gb: float | None = None,
     ) -> bool:
-        """Whether the spawn floor is lifted for this start: never with the runtime fabric
-        off (main has no lift); on, ``fairness_fabric.floor_lifted_for``."""
+        """Whether the spawn floor *floor_gb* is lifted for this start: never with the
+        runtime fabric off (main has no lift); on, ``fairness_fabric.floor_lifted_for``."""
         if not runtime_fabric_on():
             return False
         from .fairness_fabric import floor_lifted_for  # noqa: PLC0415 -- on only
 
-        return floor_lifted_for(self, execution, backend, shared_parent)
+        return floor_lifted_for(self, execution, backend, shared_parent, floor_gb)
 
     def pressure_for(
         self,
