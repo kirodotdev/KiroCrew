@@ -185,12 +185,16 @@ const renderChatPage = () => {
 
 const latest = () => panelSnapshots[panelSnapshots.length - 1]
 
+/** The warm-up's wait for the panel covers its cold lazy import and first commit,
+ *  which a loaded worker can stretch past findBy's default second. */
+const COLD_PANEL_TIMEOUT_MS = 5000
+
 // The page and its open panel draw four lazily loaded parts, and the first mount waits for them. That mount is this one.
 beforeAll(async () => {
   await Promise.all([import('../pages/chat/page/UnrestoredTabsNotice'), import('../pages/chat/ThinkingTip'), import('../components/chat/PreparingReplyBubbleView')])
   renderChatPage()
   fireEvent.click(screen.getByText('reveal-pr'))
-  await screen.findByTestId('side-panel')
+  await screen.findByTestId('side-panel', {}, { timeout: COLD_PANEL_TIMEOUT_MS })
   cleanup()
 })
 
