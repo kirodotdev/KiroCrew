@@ -880,6 +880,18 @@ def _fresh_mcp_oauth_provenance(_floor_monkeypatch):
 
 
 @per_test_guard
+def _no_running_cron_tool_calls(_floor_monkeypatch):
+    """Give every test an empty record of what the cron tool workers run.
+
+    A call one test left running must not be named in the next test's stuck-call
+    line. Patched only when the module is already imported.
+    """
+    module = sys.modules.get("kiro_crew.dashboard.cron_tools_pool")
+    if module is not None:
+        _floor_monkeypatch.setattr(module, "_running", {})
+
+
+@per_test_guard
 def _no_kiro_telemetry_destination(_floor_monkeypatch):
     """Keep the built-in Kiro telemetry destination out of every test.
 
