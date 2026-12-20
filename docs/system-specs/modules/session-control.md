@@ -3400,7 +3400,7 @@ Wave 1 of [rfc-conductor-remote-dispatch.md](../../request-for-change/rfc-conduc
 
 | Verb | Peer call |
 |---|---|
-| create | `POST api/chat/slots` `{memory_mode, agent?, model?}`, then `PATCH api/chat/slots/{s}/title` when a title was given |
+| create | `POST api/chat/slots` `{memory_mode, agent?, model?}`; with a work item the title rides it, otherwise `PATCH api/chat/slots/{s}/title` follows when a title was given |
 | send | `POST api/chat?ws=1` `{message, slot, turn_origin: "agent", steer?}` |
 | read | `GET api/chat/slots/{s}?limit=N` (1-100); with `since=S`, `?before=S+N&limit=N` |
 | stop | `POST api/chat/slots/{s}/stop` |
