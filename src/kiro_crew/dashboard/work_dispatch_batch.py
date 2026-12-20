@@ -23,7 +23,8 @@ is stopping the queue starts nothing more, and a start in flight that has not bo
 ends not started (its new session closed); a bind whose commit crosses the stop is
 started and keeps today's path. After the restart :func:`restart_unstarted` starts each
 live conductor's unstarted items by the same rule, including one the conductor meant to
-leave unstarted but did not close.
+leave unstarted but did not close; a pass the tool gate refuses tells the conductor's
+chat once.
 """
 
 from __future__ import annotations
@@ -102,15 +103,76 @@ def spent_decision(limit: int) -> str:
     )
 
 
+#: Refusals the conductor's own ``retry_unbound`` meets too: closing is all that is left.
+_CLOSE_ONLY = frozenset(
+    {
+        "code channel",
+        "channel session",
+        "not recognised",
+        "restricted",
+        "denied",
+        "member_scope_denied",
+    }
+)
+
+
 def unstarted_decision(why: str) -> str:
     """The decide on an item the restart pass did not start because *why* refused it."""
-    close_only = ("code channel", "channel session", "not recognised", "restricted", "denied")
-    if why in (*close_only, "member_scope_denied"):
+    if why in _CLOSE_ONLY:
         return f"The gateway did not start this item after its restart ({why}); close it."
     return (
         f"The gateway did not start this item after its restart ({why}); start it with "
         "work_dispatch retry_unbound=true or close it."
     )
+
+
+#: The ``meta.kind`` of the notice a refused restart pass writes in the conductor's chat.
+RESTART_NOTICE_KIND = "batch_restart_unstarted"
+
+#: The tool gate's answers as a person reads them; any other answer is shown as written.
+_REFUSAL_WORDS = {
+    "needs a person": "starting them needs your approval, and neither YOLO nor Trust is on "
+    "in this chat",
+    "hook": "a PreToolUse hook has to run on that call first",
+    "denied": "a rule denies work_dispatch in this chat",
+    "held": "a Bot rule holds work_dispatch in this chat",
+    "gate error": "the tool check could not answer",
+}
+
+
+def unstarted_notice(count: int, why: str) -> str:
+    """The one notice a restart pass refused for *why* writes in the conductor's chat."""
+    items = "1 work item" if count == 1 else f"{count} work items"
+    head = (
+        f"Kiro Crew restarted and did not start {items} this chat dispatched: "
+        f"{_REFUSAL_WORDS.get(why, why)}."
+    )
+    if why in _CLOSE_ONLY:
+        return f"{head} Close them on the Crew board."
+    return (
+        f"{head} To start them, ask this chat to run work_dispatch with "
+        "retry_unbound=true, or close them on the Crew board."
+    )
+
+
+async def _tell_unstarted(state: Any, slot: Any, count: int, why: str) -> None:
+    """One notice row in the conductor's chat for a refused restart pass. Best-effort.
+
+    Shown once per text and reason (``session_notice_marks``, kept on the chat's
+    metadata line), so a restart loop over the same refusal does not repeat it. It
+    starts no turn: the conductor reads its items' decides at its next board read.
+    """
+    text = unstarted_notice(count, why)
+    try:
+        from kiro_crew.dashboard.session_notice_marks import _session_notice_is_new
+        from kiro_crew.dashboard.state import append_and_surface, load_window_off_loop
+
+        await load_window_off_loop(slot)
+        if _session_notice_is_new(slot, text, RESTART_NOTICE_KIND, why):
+            meta = {"kind": RESTART_NOTICE_KIND}
+            append_and_surface(state, slot, "notice", text, "msg msg-warn", meta=meta)
+    except Exception:  # noqa: BLE001 - the decides on the items still say it
+        logger.debug("batch dispatch: the restart notice was not written", exc_info=True)
 
 
 def _stopping() -> bool:
@@ -1002,7 +1064,9 @@ async def restart_unstarted(state: Any) -> int:
     Acts for a conductor that asked for nothing, so only for a session open here, on
     its own board (the directory its key names), past the route's session gate and
     fence and the conductor's own tool gate (:func:`_tool_gate_refusal`), through the
-    route's own writes. Returns how many items it queued.
+    route's own writes. A board it refuses gets a decide on each item it leaves and
+    one notice in the conductor's chat (:func:`_tell_unstarted`). Returns how many
+    items it queued.
     """
     from kiro_crew import session_ledger
     from kiro_crew.dashboard import worker_recovery
@@ -1035,6 +1099,8 @@ async def restart_unstarted(state: Any) -> int:
                     state, key, fence, "restart", refused=why, max_starts=limit
                 )
                 logger.info("batch dispatch: %d item(s) of a board left unstarted: %s", left, why)
+                if left:
+                    await _tell_unstarted(state, slot, left, why)
                 continue
             retried, _ = await fabric.retry_unbound_as(
                 state, key, fence, "restart", max_starts=limit

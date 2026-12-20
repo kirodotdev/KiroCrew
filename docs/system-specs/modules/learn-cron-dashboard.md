@@ -765,7 +765,16 @@ land is a miss (below): it is tried again, and the bell rings from the
   carries (`spec_hooks.crew_fired_spec_hooks`), never a hook. The cost: with any
   enabled PreToolUse hook the gateway starts nothing after a restart; each unstarted
   item gets the `decide` above, which does not wake the conductor: it reads it at its
-  next turn's board read, and its own `retry_unbound` runs the hook then. A plain install carries
+  next turn's board read, and its own `retry_unbound` runs the hook then. A refused
+  board with any item left also gets one `notice` row in the conductor's own chat
+  (`unstarted_notice`, `meta.kind` `batch_restart_unstarted`, best-effort): how many
+  items were not started, the refusal in plain words (`needs a person` reads as
+  needing the person's approval with neither YOLO nor Trust on; `kirocrew restart`
+  starts the gateway again without its `--approval yolo`), and the way forward
+  (ask the chat to run `work_dispatch` with `retry_unbound=true`, or only close them
+  for the close-only reasons above). It is shown once per text and reason
+  (`session_notice_marks`), so a restart loop does not repeat it, also when the
+  decides were refused, and it starts no turn either. A plain install carries
   none (its built-in specs have one `postToolUse` hook). A parent's limits (`spec_parent_limits`) are not read: every
   spec-limit row passes a call with an MCP server behind it, so none can refuse
   `work_dispatch`. Not checked: whether the conductor's agent spec still mounts
