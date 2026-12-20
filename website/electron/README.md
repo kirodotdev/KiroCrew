@@ -49,21 +49,15 @@ The app will:
    extended cold-start window on every platform; a child that actually exits
    still fails immediately with its launch-log cause.
 5. Load the dashboard
-6. Point the user at Kiro CLI installation and sign-in on the gateway host when
-   either prerequisite is missing
+6. On a first run, or on a locked LTS gateway, show the gateway's Kiro sign-in
+   screen when Kiro Crew is not signed in. Outside a locked LTS gateway, an
+   install that finished setup opens the dashboard even when signed out; sign in
+   again from Settings → Kiro account.
 
 The Electron shell uses the same gateway-hosted setup screen as every browser;
-it has no separate installer or login runner, and it performs neither step. The
-screen links out to <https://kiro.dev/cli/> for the CLI, and names the commands
-the user runs to sign in: `kiro-cli login` for a personal account, or
-`kiro-cli login --use-device-flow --license pro` for organization SSO. Both are
-shown because the portal the bare command opens offers a free Builder ID
-alongside organization SSO, and picking the wrong one still succeeds — the
-mismatch only surfaces later as missing models. The app observes completion
-through the read-only `kiro-cli whoami` probe. Candidate selection is
-fail-closed: a broken higher-priority Kiro CLI is shown as needing repair and is
-not skipped in favor of a later candidate. Remote tunnel sessions check the
-remote gateway host.
+it has no separate installer or login runner. The screen signs Kiro Crew in to
+Kiro, or says why the engine cannot start; kiro-cli is not needed. Remote tunnel
+sessions check the remote gateway host.
 
 A user who will only use crews on other machines can connect to one instead of
 that setup: the screen's "Connect to a crew on another machine" link opens the

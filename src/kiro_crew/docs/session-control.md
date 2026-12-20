@@ -569,7 +569,7 @@ Skills**. What a worker can load depends on what was added to it:
 | A Bot's worker, no skill added under Abilities | every installed skill |
 | A Bot's worker, skills added under Abilities | only the added skills |
 | `kirocrew-worker` | what the default agent maps, or every installed skill when it maps none |
-| Any other agent | what it maps; with none mapped, the `~/.kiro/skills` and trusted workspace `.kiro/skills` folders on Kiro CLI and KAS, and none elsewhere |
+| Any other agent | what it maps; with none mapped, the `~/.kiro/skills` and trusted workspace `.kiro/skills` folders on KAS, and none elsewhere |
 
 On KAS a worker that maps no skill also loads the `~/.kiro/skills` and trusted
 workspace folders, which KAS reads by itself. A Bot's worker never runs on Kiro

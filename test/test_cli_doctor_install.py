@@ -930,10 +930,11 @@ class TestCliInstallerResidue:
         assert "kiro-cli installer residue" in out
         assert "2 in" in out
         assert "2.0 MiB" in out
-        # The remedy must name the setting AND its cost, so a user is not talked
-        # into silently disabling their own security updates.
-        assert "app.disableAutoupdates true" in out
-        assert "per-user" in out
+        # Kiro Crew does not run kiro-cli, so the remedy is the delete alone: no
+        # kiro-cli command or setting is suggested.
+        assert "Fix: delete kiro-installer* from" in out
+        assert "kiro-cli update" not in out
+        assert "disableAutoupdates" not in out
         assert issues == ["kiro-cli installer residue in temp"]
 
     def test_unusable_temp_volume_does_not_crash_doctor(self, monkeypatch, capsys) -> None:
@@ -1001,7 +1002,7 @@ class TestCliInstallerResidue:
         out = capsys.readouterr().out
         assert f"⚠️  2 in the runtime folders under {root}\n" in out
         assert "reclaimable: 2.0 MiB\n" in out
-        assert f"Fix: delete kiro-installer* from the runtime folders under {root}," in out
+        assert f"Fix: delete kiro-installer* from the runtime folders under {root}." in out
         assert str(temp) not in out
         assert issues == ["kiro-cli installer residue in temp"]
 
@@ -1018,7 +1019,7 @@ class TestCliInstallerResidue:
         out = capsys.readouterr().out
         assert f"⚠️  2 in {temp} and the runtime folders under {root}\n" in out
         assert (
-            f"Fix: delete kiro-installer* from {temp} and the runtime folders under {root}," in out
+            f"Fix: delete kiro-installer* from {temp} and the runtime folders under {root}." in out
         )
 
     def test_runtime_folders_share_one_cap_and_print_floors(

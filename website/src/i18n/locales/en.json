@@ -7109,7 +7109,7 @@
         "directory": "Directory",
         "embedding": "Embedding",
         "embedding_provider": "Embedding Provider",
-        "enable_dynamic_mcp_tool_discovery_via_kiro_cli_t": "Enable dynamic MCP tool discovery via kiro-cli. Takes effect on next session.",
+        "enable_dynamic_mcp_tool_discovery_via_kiro_cli_t": "Enable dynamic MCP tool discovery. Takes effect on the next Kiro Agent session.",
         "immediate_auto_approves_all_tools_interactive_as": "Applies after a gateway restart. 'auto' approves all tools; 'interactive' asks before each.",
         "kirocrew_agents": "Bots",
         "max_channel_agents": "Max Channel Agents",

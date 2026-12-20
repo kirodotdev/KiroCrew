@@ -2306,13 +2306,12 @@ The wrapper sets `KIROCREW_PROJECT_DIR` and routes to the right runtime based on
 **Install order:**
 1. Node.js (via `ensure-node.sh`)
 2. Optional tools (git-lfs, ffmpeg for voice)
-3. kiro-cli (`npm i -g`)
-4. kiro-cli login (guided authentication)
-5. Frontend build (`npm install && npm run build`)
-6. Backend build (`pip install -e .`)
-7. PATH setup + shell profile persistence
-8. `kirocrew setup --agent-only` (install kiro-cli agent config)
-9. Optional Slack credential configuration (`kirocrew setup --slack`)
+3. The optional Claude ACP adapter (`npm i -g`) and the default agent's sign-in
+   hint (`kirocrew kas login`)
+4. Frontend build (`npm install && npm run build`) and backend build
+   (`pip install -e .`), then the built-in KAS engine (`kirocrew kas install`)
+5. PATH setup + shell profile persistence
+6. `kirocrew setup --agent-only` (install the agent config)
 
 Each step checks if the tool is already installed and skips if present.
 

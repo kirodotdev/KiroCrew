@@ -819,10 +819,10 @@ Crew does not apply that rule, on purpose: the app bridge
 `file://` URI, and refusing the form would leave that agent without its prompt.
 On KAS the engine still refuses the file when it scans the agents directory,
 but Crew sends the text it read over the wire under the same name, and the
-session runs that definition. A saved Kiro CLI pick runs on KAS too; the removed
-Kiro CLI harness, whose launch pinned `--agent-engine v2` (an engine that reads
-an absolute prompt), is no longer reached. So such an agent runs in Crew, but fails to load in a v3 session kiro-cli starts from the
-file itself, such as `kiro-cli chat --agent <name>`. For a prompt that loads everywhere,
+session runs that definition. A Kiro CLI pick runs on KAS too.
+So such an agent runs in Crew, but fails to load when standalone kiro-cli
+reads the file itself, such as `kiro-cli chat --agent <name>`. For a prompt
+that loads everywhere,
 use a path relative to the agents directory that stays inside it.
 
 ### Tools and permissions
@@ -1488,13 +1488,9 @@ otherwise run its own code. Only the switch-off keys of the project spec's
 the user-level spec of the same name, or kept on a project-only spec whose other
 fields still apply (`acp/session_mcp.py`, `_project_mcp_trusted`).
 
-On the Kiro CLI backend, kiro-cli reads the project spec itself, so the same rule
-takes the form of a refusal: a session whose agent is a project spec that declares
-an MCP server or a hook does not start, and the chat names the file. To run that
-agent, copy its spec into your own agents folder (`~/.kiro/agents`) under a name the
-project does not use and choose that agent, or choose an agent Kiro Crew installs. A
-project spec whose `mcpServers` holds only switch-off keys, or that has no
-`mcpServers` and no `hooks`, still runs (`acp/project_agent_commands.py`).
+The Kiro CLI harness code still carries a refusal form of the same rule
+(`acp/project_agent_commands.py`), but no chat reaches it: a saved Kiro CLI pick
+runs on KAS, where the rule above applies.
 
 The worker and heartbeat specs each have a freshness contract, because each
 copies the default spec. The heartbeat spec copies only the `kirocrew-core`

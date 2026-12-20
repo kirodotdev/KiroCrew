@@ -100,7 +100,7 @@ build` does both steps plus a `.venv`.
 ### Agent backend: KAS
 
 The default harness is KAS (`agent.acp_backend: kas`), which runs Kiro Crew's
-own bundled engine; a saved `kiro` runs on it too, so no `kiro-cli` is needed.
+own bundled engine; a saved `kiro` runs on it too.
 Sign in to Kiro on the dashboard's **Kiro account** page, or run:
 
 ```bash
@@ -206,7 +206,7 @@ an account check runs in between, so prefer **Switch account** when sub-agents
 are running.
 
 Already a kiro-cli user? [Coming from kiro-cli](coming-from-kiro-cli.md) covers
-what carries over (agents, MCP servers, steering, your login), why a Crew chat
+what carries over (agents, MCP servers, steering), why a Crew chat
 behaves differently from `kiro-cli chat`, and how to get CLI-style behaviour.
 Coming from Claude Code? [Coming from Claude Code](coming-from-claude-code.md)
 says what Kiro Crew adds around it and how to run Claude Code as the harness.
@@ -294,8 +294,8 @@ conversation.
 kirocrew doctor
 ```
 
-Reports, among other checks, the resolved platform edition, the `kiro-cli` binary
-and login state, the project directory, the agent config and its MCP entries,
+Reports, among other checks, the resolved platform edition, the KAS engine
+and the Kiro sign-in, the project directory, the agent config and its MCP entries,
 confinement and the sandbox, services, channels and access, workload, Slack
 credentials, gateway status, and the embedding runtime and model. It repairs
 missing MCP entries where it can, and prints a specific fix hint for anything it
