@@ -699,9 +699,31 @@ describe("dashboard window wiring order", () => {
     assert.equal(ask(), true, "an unreadable store still answers, as remote");
   });
 
+  it("a frameless Linux window answers the preload's frameless ask with true", async (t) => {
+    const { ipcBeforeLoad } = await wireDashboardWindow(t, { platform: "linux", frameless: true });
+    const event = {};
+    ipcBeforeLoad.get("dashboard:linux-frameless")(event);
+    assert.equal(event.returnValue, true);
+  });
+
+  it("a framed Linux window answers the preload's frameless ask with false", async (t) => {
+    const { ipcBeforeLoad } = await wireDashboardWindow(t, { platform: "linux", frameless: false });
+    const event = {};
+    ipcBeforeLoad.get("dashboard:linux-frameless")(event);
+    assert.equal(event.returnValue, false);
+  });
+
+  it("a macOS window answers the preload's frameless ask with false", async (t) => {
+    const { ipcBeforeLoad } = await wireDashboardWindow(t, { platform: "darwin" });
+    const event = {};
+    ipcBeforeLoad.get("dashboard:linux-frameless")(event);
+    assert.equal(event.returnValue, false);
+  });
+
+
   it("a frameless Linux window injects caption controls after the drag band", async (t) => {
     const { wiring, onLoad, win } = await wireDashboardWindow(t, { platform: "linux", frameless: true });
-    assert.equal(wiring[0], "new WebContentsView:[\"--kc-linux-frameless\"]");
+    assert.equal(wiring[0], "new WebContentsView:[]");
     assert.ok(!wiring.includes("view.on:zoom-changed"), "zoom tracking is macOS/Windows only");
     assert.deepEqual(onLoad, [
       "view.send:fullscreen-changed",

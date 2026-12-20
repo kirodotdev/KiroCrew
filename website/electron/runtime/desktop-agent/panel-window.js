@@ -246,6 +246,11 @@ function createPanelWindow({
       }
       event.returnValue = remote;
     });
+    // The preload asks this too, synchronously, so it must be answered. The
+    // panel has no caption controls to reserve space for.
+    wc.ipc.on("dashboard:linux-frameless", (event) => {
+      event.returnValue = false;
+    });
     panel.on("page-title-updated", (event) => event.preventDefault());
     // A web link, or one of the System Settings panes the main window's handler
     // opens too (the Permissions card's Open System Settings): the same
