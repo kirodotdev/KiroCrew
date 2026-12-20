@@ -363,9 +363,13 @@ async def test_a_host_without_a_side_home_keeps_goose_side_turns_tool_free(monke
     answer no tools, and a launch asked for one refuses."""
     from kiro_crew.dashboard.handlers import side as side_mod
 
-    monkeypatch.setattr(side_mod, "goose_side_home_supported", lambda: False)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.side_confinement.goose_side_home_supported", lambda: False
+    )
     assert await side_mod._side_read_only_tools(ACP_BACKEND_GOOSE) is False
-    monkeypatch.setattr(side_mod, "goose_side_home_supported", lambda: True)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.side_confinement.goose_side_home_supported", lambda: True
+    )
     assert await side_mod._side_read_only_tools(ACP_BACKEND_GOOSE) is True
 
 

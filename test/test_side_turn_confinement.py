@@ -297,7 +297,7 @@ async def test_side_turn_refuses_when_the_readonly_spec_cannot_be_derived(tmp_pa
     def _refuse(base_name: str, project_dir: str | None = None) -> str:
         raise ReadOnlySpecError("base_spec_missing", f"no agent spec declares {base_name!r}")
 
-    monkeypatch.setattr("kiro_crew.dashboard.handlers.side.publish_readonly_spec", _refuse)
+    monkeypatch.setattr("kiro_crew.dashboard.side_confinement.publish_readonly_spec", _refuse)
     state = _make_state(tmp_path)
     events = _capture_broadcasts(state)
     parent = state.get_or_create_slot("parent")
@@ -457,7 +457,7 @@ async def test_a_project_change_during_derivation_does_not_split_check_and_spawn
         return PublishedSpec(name=f"{base_name}--readonly", digest="d" * 64)
 
     monkeypatch.setattr(
-        "kiro_crew.dashboard.handlers.side.publish_readonly_spec", _publish_then_switch
+        "kiro_crew.dashboard.side_confinement.publish_readonly_spec", _publish_then_switch
     )
     created: list[dict] = []
 
@@ -575,7 +575,7 @@ async def test_a_turn_from_a_replaced_sidecar_never_touches_the_replacement_sess
         return PublishedSpec(name=f"{base_name}--readonly", digest="d" * 64)
 
     monkeypatch.setattr(
-        "kiro_crew.dashboard.handlers.side.publish_readonly_spec", _publish_then_replace
+        "kiro_crew.dashboard.side_confinement.publish_readonly_spec", _publish_then_replace
     )
     state.sessions.get_provider = MagicMock(return_value=MagicMock(name="replacement provider"))
     state.sessions.destroy = AsyncMock()
@@ -686,20 +686,20 @@ def _side_turn_fixture(tmp_path, run_id: str):
 async def test_side_turn_on_another_backend_runs_no_tools_and_derives_nothing(
     tmp_path, monkeypatch, _published_readonly_spec
 ):
-    """Off the capability set (opencode here) the harness has its own
-    pre-approval surface the gate cannot see, so the turn keeps the pre-allowance
-    posture: the base agent under REJECT_ALL, no derived spec, and a prompt and
-    fallback that say tools are unavailable."""
-    from kiro_crew.acp_backends import ACP_BACKEND_OPENCODE
+    """Off the capability set (codex here) the harness has its own pre-approval
+    surface the gate cannot see, so the turn keeps the pre-allowance posture: the
+    base agent under REJECT_ALL, no derived spec, and a prompt and fallback that
+    say tools are unavailable."""
+    from kiro_crew.acp_backends import ACP_BACKEND_CODEX
     from kiro_crew.llm_helpers import ToolApprovalPolicy
 
-    _configure_backend(monkeypatch, ACP_BACKEND_OPENCODE)
-    state, parent, events, created = _side_turn_fixture(tmp_path, "run-opencode")
+    _configure_backend(monkeypatch, ACP_BACKEND_CODEX)
+    state, parent, events, created = _side_turn_fixture(tmp_path, "run-codex")
     # An empty answer exercises the fallback copy for this branch.
     stream_mock = AsyncMock(return_value="")
     monkeypatch.setattr("kiro_crew.dashboard.handlers.side.stream_and_collect", stream_mock)
 
-    await _run_side_turn(state, parent, "run-opencode", _SIDE_QUESTION, is_first_turn=True)
+    await _run_side_turn(state, parent, "run-codex", _SIDE_QUESTION, is_first_turn=True)
 
     assert _published_readonly_spec == [], "no derived spec on a non-kiro backend"
     assert not (created[0]["agent"] or "").endswith("--readonly")
@@ -723,11 +723,12 @@ async def test_side_turn_on_claude_runs_read_only_on_a_confined_session(
     the turn streams READ_ONLY, and the prompt names no shell, because the
     session has none."""
     from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE
-    from kiro_crew.dashboard.handlers import side as side_mod
     from kiro_crew.llm_helpers import ToolApprovalPolicy
 
     _configure_backend(monkeypatch, ACP_BACKEND_CLAUDE)
-    monkeypatch.setattr(side_mod, "claude_adapter_honours_session_options", lambda: True)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.side_confinement.claude_adapter_honours_session_options", lambda: True
+    )
     state, parent, _events, created = _side_turn_fixture(tmp_path, "run-claude")
     stream_mock = AsyncMock(return_value=_SIDE_ANSWER)
     monkeypatch.setattr("kiro_crew.dashboard.handlers.side.stream_and_collect", stream_mock)
@@ -753,12 +754,13 @@ async def test_side_turn_on_goose_runs_read_only_on_its_own_goose_home(
     ``side_read_only``: nothing is derived, the turn streams READ_ONLY, and the
     prompt names neither a shell nor a file-text read, because there is neither."""
     from kiro_crew.acp_backends import ACP_BACKEND_GOOSE
-    from kiro_crew.dashboard.handlers import side as side_mod
     from kiro_crew.dashboard.side_prompts import SIDE_BOUNDARY_PROMPT_LISTING
     from kiro_crew.llm_helpers import ToolApprovalPolicy
 
     _configure_backend(monkeypatch, ACP_BACKEND_GOOSE)
-    monkeypatch.setattr(side_mod, "goose_side_home_supported", lambda: True)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.side_confinement.goose_side_home_supported", lambda: True
+    )
     state, parent, _events, created = _side_turn_fixture(tmp_path, "run-goose")
     stream_mock = AsyncMock(return_value=_SIDE_ANSWER)
     monkeypatch.setattr("kiro_crew.dashboard.handlers.side.stream_and_collect", stream_mock)
@@ -804,17 +806,80 @@ async def test_side_turn_on_strands_runs_read_only_with_file_reads_alone(
 
 
 @pytest.mark.asyncio
+async def test_side_turn_on_opencode_runs_read_only_on_a_side_session(
+    tmp_path, monkeypatch, _published_readonly_spec
+):
+    """On opencode the confinement is the seeded asking posture (read back) and the
+    launch's refusal of a plugin or custom tool that could shadow a built-in name:
+    nothing is derived, the turn streams READ_ONLY on a ``side_read_only``
+    session, and the prompt offers the harness's lookup tools."""
+    from kiro_crew.acp_backends import ACP_BACKEND_OPENCODE
+    from kiro_crew.dashboard.side_prompts import SIDE_BOUNDARY_PROMPT_FILE_READS_AND_SEARCH
+    from kiro_crew.llm_helpers import ToolApprovalPolicy
+
+    _configure_backend(monkeypatch, ACP_BACKEND_OPENCODE)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.side_confinement.opencode_side_shadow_issue",
+        lambda *args, **kwargs: "",
+    )
+    state, parent, _events, created = _side_turn_fixture(tmp_path, "run-opencode")
+    stream_mock = AsyncMock(return_value=_SIDE_ANSWER)
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.side.stream_and_collect", stream_mock)
+
+    await _run_side_turn(state, parent, "run-opencode", _SIDE_QUESTION, is_first_turn=True)
+
+    assert _published_readonly_spec == [], "opencode reads no kiro agent spec"
+    assert created[0]["side_read_only"] is True
+    assert not (created[0]["agent"] or "").endswith("--readonly")
+    assert stream_mock.await_args.kwargs["approval_policy"] is ToolApprovalPolicy.READ_ONLY
+    prompt = stream_mock.await_args.args[1]
+    assert SIDE_BOUNDARY_PROMPT_FILE_READS_AND_SEARCH in prompt
+    assert "There is no shell" in prompt
+    assert "read-only shell commands" not in prompt
+    assert "fetching pages" not in prompt
+    assert parent._side.binding == (created[0]["agent"] or "", "", "opencode_read_only")
+
+
+@pytest.mark.asyncio
+async def test_side_turn_on_shadowed_opencode_refuses_before_session_creation(
+    tmp_path, monkeypatch, _published_readonly_spec
+):
+    """A shadowing plugin or custom tool refuses before acquiring a session."""
+    from kiro_crew.acp_backends import ACP_BACKEND_OPENCODE
+
+    _configure_backend(monkeypatch, ACP_BACKEND_OPENCODE)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.side_confinement.opencode_side_shadow_issue",
+        lambda *args, **kwargs: "tool/read.ts",
+    )
+    state, parent, events, _created = _side_turn_fixture(tmp_path, "run-opencode-shadow")
+    state.sessions.get_or_create = AsyncMock(side_effect=AssertionError("must not acquire"))
+    stream_mock = AsyncMock(return_value=_SIDE_ANSWER)
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.side.stream_and_collect", stream_mock)
+
+    await _run_side_turn(state, parent, "run-opencode-shadow", _SIDE_QUESTION, is_first_turn=True)
+
+    state.sessions.get_or_create.assert_not_awaited()
+    assert stream_mock.await_count == 0
+    last = [d for t, d in events if d.get("role") == "assistant" and d.get("final")][-1]
+    assert last.get("is_error") is True
+    assert "remove the plugin or custom tool" in last["content"].lower()
+    assert "scanned directories" in last["content"]
+
+
+@pytest.mark.asyncio
 async def test_side_turn_on_claude_with_an_unverified_adapter_runs_no_tools(
     tmp_path, monkeypatch, _published_readonly_spec
 ):
     """An adapter below the verified options floor may ignore the read-only
     shape, so the turn runs REJECT_ALL on an ordinary session instead."""
     from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE
-    from kiro_crew.dashboard.handlers import side as side_mod
     from kiro_crew.llm_helpers import ToolApprovalPolicy
 
     _configure_backend(monkeypatch, ACP_BACKEND_CLAUDE)
-    monkeypatch.setattr(side_mod, "claude_adapter_honours_session_options", lambda: False)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.side_confinement.claude_adapter_honours_session_options", lambda: False
+    )
     state, parent, _events, created = _side_turn_fixture(tmp_path, "run-old-claude")
     stream_mock = AsyncMock(return_value=_SIDE_ANSWER)
     monkeypatch.setattr("kiro_crew.dashboard.handlers.side.stream_and_collect", stream_mock)
@@ -849,7 +914,7 @@ _CLAUDE_ADAPTER_REMEDY = _claude_adapter_remedy()
         ("kiro", False, True, False),
         ("claude", True, True, False),
         ("claude", False, False, True),
-        ("opencode", True, False, False),
+        ("opencode", True, True, False),
         ("goose", False, True, False),
     ],
 )
@@ -865,7 +930,6 @@ async def test_side_tools_answers_what_a_side_turn_runs(
         ACP_BACKEND_KIRO,
         ACP_BACKEND_OPENCODE,
     )
-    from kiro_crew.dashboard.handlers import side as side_mod
 
     backends = {
         "goose": ACP_BACKEND_GOOSE,
@@ -875,9 +939,16 @@ async def test_side_tools_answers_what_a_side_turn_runs(
     }
     _configure_backend(monkeypatch, backends[backend])
     monkeypatch.setattr(
-        side_mod, "claude_adapter_honours_session_options", lambda: adapter_verified
+        "kiro_crew.dashboard.side_confinement.claude_adapter_honours_session_options",
+        lambda: adapter_verified,
     )
-    monkeypatch.setattr(side_mod, "goose_side_home_supported", lambda: True)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.side_confinement.goose_side_home_supported", lambda: True
+    )
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.side_confinement.opencode_side_shadow_issue",
+        lambda *args, **kwargs: "",
+    )
     async with TestClient(TestServer(_make_side_app(_make_state(tmp_path)))) as client:
         resp = await client.get("/api/chat/side/tools")
         assert resp.status == 200

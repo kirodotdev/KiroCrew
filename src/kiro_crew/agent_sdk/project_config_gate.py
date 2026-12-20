@@ -134,6 +134,13 @@ def is_gated_backend(backend: str | None) -> bool:
     return backend in DISABLE_ENV_VAR
 
 
+def project_scan_exhausted(work_dir: str, backend: str) -> bool:
+    """Whether the bounded ancestor scan for a gated backend is incomplete."""
+    if not is_gated_backend(backend) or not work_dir:
+        return False
+    return _project_dirs(work_dir)[1]
+
+
 def _project_dirs(work_dir: str) -> tuple[list[Path], bool]:
     """``(dirs, exhausted)``: *work_dir* and each ancestor up to the git worktree root.
 
@@ -601,6 +608,16 @@ def _read_config_text(path: Path) -> str | None:
         os.close(fd)
 
 
+def read_vouchable_config_text(path: str | Path) -> str | None:
+    """Read an existing config file only when its target is safe and bounded.
+
+    Shares the project-config reader's sensitive-path screen, no-reparse final
+    open, regular-file check and byte limit with callers that inspect harness
+    config without participating in the consent digest.
+    """
+    return _read_config_text(Path(path))
+
+
 def _cut_blocked_text(cut: str) -> str:
     """The owner-facing reason a cut scan cannot be vouched for, by its cause.
 
@@ -732,6 +749,38 @@ def project_config_blocked(work_dir: str, backend: str) -> str:
 #: ``command`` / ``agent`` / ``mode`` are markdown the model invokes through the asked
 #: tool gate, so they are data, not code, and do not trigger the refusal.
 _PROJECT_CODE_SUBDIRS = ("plugin", "plugins", "tool", "tools")
+
+
+def project_config_candidates(work_dir: str, backend: str) -> list[Path]:
+    """Existing named config candidates, retaining links for safe inspection.
+
+    For a caller that must fail closed when a harness-visible config exists but cannot
+    be safely read. It does not resolve a candidate or follow it while deciding whether
+    it exists.
+    """
+    names = _PROJECT_FILES.get(backend, ())
+    proj_dir = _PROJECT_DIR.get(backend)
+    if not names or proj_dir is None or not work_dir:
+        return []
+    out: list[Path] = []
+    seen: set[str] = set()
+    dirs, _exhausted = _project_dirs(work_dir)
+    for base in dirs:
+        candidates = [base / name for name in names]
+        candidates.extend(base / proj_dir / name for name in names)
+        for candidate in candidates:
+            try:
+                if not os.path.lexists(candidate):
+                    continue
+            except (OSError, ValueError):
+                # The caller cannot identify which candidate failed, so mark the
+                # scan incomplete and let its fail-closed exception path handle it.
+                raise
+            key = os.path.normcase(os.path.abspath(candidate))
+            if key not in seen:
+                seen.add(key)
+                out.append(candidate)
+    return out
 
 
 def project_code_dirs(work_dir: str, backend: str) -> list[str]:

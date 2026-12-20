@@ -73,6 +73,28 @@ from kiro_crew.agent_sdk.backends import (
 #   ``side-read-ask-live.jsonl``): without the rules four in-cwd reads ran unasked;
 #   with them all five asked. Its routing (``Routing.SEEDED_SETTINGS``) is declared
 #   but not enforced by this core.
+# * opencode: every call asks through its seeded ``permission`` setting, which
+#   the launch reads back out of the harness's own resolved config
+#   (``Routing.VERIFIED_SEEDED_SETTINGS``): a native allow rule in the operator's
+#   config is outranked by the seed's trailing ``"*": "ask"`` (accepted only with
+#   no deny before it), and a permissive per-agent override or unparseable mask
+#   refuses the session. On a Side Chat session the tool name the first
+#   ``tool_call`` frame states maps through ``OPENCODE_READ_ONLY_BUILTINS``
+#   (``read``, ``grep``, ``glob``) only when its target is an absolute path, and
+#   only where the side launch proved no plugin or custom tool can shadow a
+#   built-in name in opencode's registry (a custom tool named ``read`` replaces
+#   the built-in and can run without asking, measured on 1.19.6). A relative or
+#   missing target is not proved and is refused. A shadow found at preflight
+#   refuses the side or thread turn before session creation, and the launch
+#   repeats the check, so a shadow that appears later refuses the session. The
+#   owner clears it by removing the plugin or custom tool, or by keeping it out of
+#   the config directories and the project's ``.opencode`` that the scan reads.
+#   Any other side call, a read-only shell
+#   command included, carries ``side_read_only_refusal`` and is refused before
+#   the gate. Captured on opencode 1.19.6
+#   (``test/fixtures/acp_frames/opencode/side-read-only-live.jsonl``): a side turn
+#   under READ_ONLY approved ``read``, ``grep`` and ``glob`` of absolute targets,
+#   and rejected ``write`` and ``bash``, leaving no file.
 # * goose: its pre-approval store is ``permission.yaml``, whose
 #   ``user.always_allow`` tools run unasked in ``approve`` mode. The side session
 #   gets its own goose home (``GOOSE_PATH_ROOT``,
@@ -109,18 +131,17 @@ from kiro_crew.agent_sdk.backends import (
 # footer says tools are unavailable:
 # * codex: no side session is measured to ask for every call it does not run as a
 #   read.
-# * opencode: its calls do ask, but through its own ``permission`` setting; it
-#   reads no kiro agent spec, so the derived spec cannot express a read-only posture.
 # * pi: Crew's gate extension asks about every call but expresses no read-only
 #   posture.
-# * mimocode: for opencode's reason, and one of its own: its ``memory``, ``history``
-#   and ``task`` tools run without asking (``ACP_BACKENDS_UNASKED_NATIVE_TOOLS``), so
-#   a side turn could not be confined to reads even if every asked call were.
+# * mimocode: its ``memory``, ``history`` and ``task`` tools run without asking
+#   (``ACP_BACKENDS_UNASKED_NATIVE_TOOLS``), so a side turn could not be confined to
+#   reads even if every asked call were.
 ACP_BACKENDS_SIDE_READONLY = frozenset(
     {
         ACP_BACKEND_KIRO,
         ACP_BACKEND_KAS,
         ACP_BACKEND_CLAUDE,
+        ACP_BACKEND_OPENCODE,
         ACP_BACKEND_GOOSE,
         ACP_BACKEND_DEEPSEEK,
         ACP_BACKEND_STRANDS,

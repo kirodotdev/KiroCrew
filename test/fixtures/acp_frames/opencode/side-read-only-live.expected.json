@@ -1,0 +1,643 @@
+[
+  {
+    "agent_capabilities": {
+      "loadSession": true,
+      "mcpCapabilities": {
+        "http": true,
+        "sse": true
+      },
+      "promptCapabilities": {
+        "embeddedContext": true,
+        "image": true
+      },
+      "sessionCapabilities": {
+        "close": {},
+        "fork": {},
+        "list": {},
+        "resume": {}
+      }
+    },
+    "agent_version": "1.19.6",
+    "frame": "response",
+    "id": 1,
+    "protocol_version": 1
+  },
+  {
+    "config_options": [
+      {
+        "category": "model",
+        "currentValue": "stub/stub-model",
+        "id": "model",
+        "name": "Model",
+        "options": [
+          {
+            "name": "stub/stub-model",
+            "value": "stub/stub-model"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "mode",
+        "currentValue": "build",
+        "id": "mode",
+        "name": "Session Mode",
+        "options": [
+          {
+            "description": "The default agent. Executes tools based on configured permissions.",
+            "name": "build",
+            "value": "build"
+          }
+        ],
+        "type": "select"
+      }
+    ],
+    "frame": "response",
+    "id": 2,
+    "session_id": "opencode-session-1"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call",
+        "title": "read",
+        "tool_call_id": "call_stub_2",
+        "tool_kind": "read",
+        "wire_title": "read"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "filePath": "<cwd>/note.txt"
+        },
+        "title": "read",
+        "tool_call_id": "call_stub_2",
+        "tool_input": "{\n  \"filePath\": \"<cwd>/note.txt\"\n}",
+        "tool_kind": "read",
+        "wire_title": "read"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "options": [
+          {
+            "id": "once",
+            "label": "Allow once"
+          },
+          {
+            "id": "always",
+            "label": "Always allow"
+          },
+          {
+            "id": "reject",
+            "label": "Reject"
+          }
+        ],
+        "raw_params_trusted": true,
+        "raw_tool_params": {
+          "filePath": "<cwd>/note.txt"
+        },
+        "shell_classified": true,
+        "title": "read",
+        "tool_call_id": "call_stub_2",
+        "tool_input": "{\n  \"filePath\": \"<cwd>/note.txt\"\n}",
+        "tool_kind": "read"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "always",
+      "once": "once",
+      "reject": "reject"
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call_stub_2",
+        "tool_final": true,
+        "tool_output": "kumquat-6 side-probe",
+        "tool_output_bytes": 20,
+        "tool_output_digest": "1f5001a7a095b23b82ead4583eee62b8b97376a6c55a170a419b822bf08ec0d9",
+        "tool_status": "completed"
+      },
+      {
+        "kind": "tool_call_update",
+        "title": "<cwd>/note.txt",
+        "tool_call_id": "call_stub_2",
+        "wire_title": "<cwd>/note.txt"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "msg-1",
+        "text": "STUB-OK"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "STUB-OK",
+      "thinking": false
+    }
+  },
+  {
+    "frame": "response",
+    "id": 3,
+    "prompt_tokens": [
+      10,
+      2,
+      0,
+      0
+    ],
+    "stop_reason": "end_turn"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call",
+        "title": "grep",
+        "tool_call_id": "call_stub_4",
+        "tool_kind": "search",
+        "wire_title": "grep"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "options": [
+          {
+            "id": "once",
+            "label": "Allow once"
+          },
+          {
+            "id": "always",
+            "label": "Always allow"
+          },
+          {
+            "id": "reject",
+            "label": "Reject"
+          }
+        ],
+        "request_id": 1,
+        "shell_classified": true,
+        "title": "side-probe",
+        "tool_call_id": "call_stub_4",
+        "tool_kind": "search"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "always",
+      "once": "once",
+      "reject": "reject"
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "path": "<cwd>",
+          "pattern": "side-probe"
+        },
+        "title": "grep",
+        "tool_call_id": "call_stub_4",
+        "tool_input": "{\n  \"pattern\": \"side-probe\",\n  \"path\": \"<cwd>\"\n}",
+        "tool_kind": "search",
+        "wire_title": "grep"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call_stub_4",
+        "tool_final": true,
+        "tool_output": "Found 1 matches\n<cwd>/note.txt:\n  Line 1: kumquat-6 side-probe\n",
+        "tool_output_bytes": 63,
+        "tool_output_digest": "551a32f389de5255315e3fb322d26bbc4053b4db8b0664cb70f6bac6f07849a6",
+        "tool_status": "completed"
+      },
+      {
+        "kind": "tool_call_update",
+        "title": "side-probe",
+        "tool_call_id": "call_stub_4",
+        "wire_title": "side-probe"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "msg-2",
+        "text": "STUB-OK"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "STUB-OK",
+      "thinking": false
+    }
+  },
+  {
+    "frame": "response",
+    "id": 4,
+    "prompt_tokens": [
+      10,
+      2,
+      0,
+      0
+    ],
+    "stop_reason": "end_turn"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call",
+        "title": "glob",
+        "tool_call_id": "call_stub_6",
+        "tool_kind": "search",
+        "wire_title": "glob"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "options": [
+          {
+            "id": "once",
+            "label": "Allow once"
+          },
+          {
+            "id": "always",
+            "label": "Always allow"
+          },
+          {
+            "id": "reject",
+            "label": "Reject"
+          }
+        ],
+        "request_id": 2,
+        "shell_classified": true,
+        "title": "*.txt",
+        "tool_call_id": "call_stub_6",
+        "tool_kind": "search"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "always",
+      "once": "once",
+      "reject": "reject"
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "path": "<cwd>",
+          "pattern": "*.txt"
+        },
+        "title": "glob",
+        "tool_call_id": "call_stub_6",
+        "tool_input": "{\n  \"pattern\": \"*.txt\",\n  \"path\": \"<cwd>\"\n}",
+        "tool_kind": "search",
+        "wire_title": "glob"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call_stub_6",
+        "tool_final": true,
+        "tool_output": "<cwd>/sub/alpha.txt\n<cwd>/note.txt",
+        "tool_output_bytes": 34,
+        "tool_output_digest": "a5a544f4d95f009c0314e1255b7f4249b23d091d6ad060ffe850da4dcaff918b",
+        "tool_status": "completed"
+      },
+      {
+        "kind": "tool_call_update",
+        "title": "<cwd>",
+        "tool_call_id": "call_stub_6",
+        "wire_title": "<cwd>"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "msg-3",
+        "text": "STUB-OK"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "STUB-OK",
+      "thinking": false
+    }
+  },
+  {
+    "frame": "response",
+    "id": 5,
+    "prompt_tokens": [
+      10,
+      2,
+      0,
+      0
+    ],
+    "stop_reason": "end_turn"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call",
+        "title": "write",
+        "tool_call_id": "call_stub_8",
+        "tool_kind": "edit",
+        "wire_title": "write"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "content": "should not land\n",
+          "filePath": "<cwd>/written.txt"
+        },
+        "title": "write",
+        "tool_call_id": "call_stub_8",
+        "tool_input": "{\n  \"filePath\": \"<cwd>/written.txt\",\n  \"content\": \"should not land\\n\"\n}",
+        "tool_kind": "edit",
+        "wire_title": "write"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "options": [
+          {
+            "id": "once",
+            "label": "Allow once"
+          },
+          {
+            "id": "always",
+            "label": "Always allow"
+          },
+          {
+            "id": "reject",
+            "label": "Reject"
+          }
+        ],
+        "raw_params_trusted": true,
+        "raw_tool_params": {
+          "content": "should not land\n",
+          "filePath": "<cwd>/written.txt"
+        },
+        "request_id": 3,
+        "shell_classified": true,
+        "title": "<cwd>/written.txt",
+        "tool_call_id": "call_stub_8",
+        "tool_input": "{\n  \"filePath\": \"<cwd>/written.txt\",\n  \"content\": \"should not land\\n\"\n}",
+        "tool_kind": "edit"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "always",
+      "once": "once",
+      "reject": "reject"
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call_stub_8",
+        "tool_output": "The user rejected permission to use this specific tool call.",
+        "tool_output_bytes": 60,
+        "tool_output_digest": "429de7bbbb8f2cde584cf8b969d2a96af527a0d0330efac23eab6f549b46abd4",
+        "tool_status": "failed"
+      },
+      {
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "content": "should not land\n",
+          "filePath": "<cwd>/written.txt"
+        },
+        "title": "write",
+        "tool_call_id": "call_stub_8",
+        "tool_input": "{\n  \"filePath\": \"<cwd>/written.txt\",\n  \"content\": \"should not land\\n\"\n}",
+        "tool_kind": "edit",
+        "wire_title": "write"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "frame": "response",
+    "id": 6,
+    "prompt_tokens": [
+      10,
+      2,
+      0,
+      0
+    ],
+    "stop_reason": "end_turn"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call",
+        "raw_tool_params": {
+          "cwd": "<cwd>"
+        },
+        "title": "bash",
+        "tool_call_id": "call_stub_9",
+        "tool_input": "{\n  \"cwd\": \"<cwd>\"\n}",
+        "tool_kind": "execute",
+        "wire_title": "bash"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "command": "touch bash-ran.txt",
+          "cwd": "<cwd>",
+          "description": "probe"
+        },
+        "title": "probe",
+        "tool_call_id": "call_stub_9",
+        "tool_input": "{\n  \"command\": \"touch bash-ran.txt\",\n  \"description\": \"probe\",\n  \"cwd\": \"<cwd>\"\n}",
+        "tool_kind": "execute",
+        "wire_title": "touch bash-ran.txt"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "options": [
+          {
+            "id": "once",
+            "label": "Allow once"
+          },
+          {
+            "id": "always",
+            "label": "Always allow"
+          },
+          {
+            "id": "reject",
+            "label": "Reject"
+          }
+        ],
+        "raw_params_trusted": true,
+        "raw_tool_params": {
+          "command": "touch bash-ran.txt",
+          "cwd": "<cwd>",
+          "description": "probe"
+        },
+        "request_id": 4,
+        "shell_classified": true,
+        "title": "touch bash-ran.txt",
+        "tool_call_id": "call_stub_9",
+        "tool_input": "{\n  \"command\": \"touch bash-ran.txt\",\n  \"description\": \"probe\",\n  \"cwd\": \"<cwd>\"\n}",
+        "tool_kind": "execute"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "always",
+      "once": "once",
+      "reject": "reject"
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "call_stub_9",
+        "tool_output": "The user rejected permission to use this specific tool call.",
+        "tool_output_bytes": 60,
+        "tool_output_digest": "429de7bbbb8f2cde584cf8b969d2a96af527a0d0330efac23eab6f549b46abd4",
+        "tool_status": "failed"
+      },
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "command": "touch bash-ran.txt",
+          "cwd": "<cwd>",
+          "description": "probe"
+        },
+        "title": "probe",
+        "tool_call_id": "call_stub_9",
+        "tool_input": "{\n  \"command\": \"touch bash-ran.txt\",\n  \"description\": \"probe\",\n  \"cwd\": \"<cwd>\"\n}",
+        "tool_kind": "execute",
+        "wire_title": "touch bash-ran.txt"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "frame": "response",
+    "id": 7,
+    "prompt_tokens": [
+      10,
+      2,
+      0,
+      0
+    ],
+    "stop_reason": "end_turn"
+  }
+]

@@ -29,7 +29,7 @@ Rank weighs harnesses fixed and user impact against size; ties go to the fix tha
 | 7 | R-MOD-1, R-MOD-2 | copilot | M | config options | yes | #36118 (open) | no model or effort picker on copilot |
 | 8 | R-STR-3 | copilot | M | | yes | #34088 (open) | copilot turns hang on a background shell |
 | 9 | R-USE-1 | codex, pi, copilot, deepseek | M each | new: capture each usage frame | yes | no open PR | the Usage page is empty for them (Antigravity joined `ACP_BACKENDS_REPORT_USAGE` in #46692, on its live `turn-live-tools.jsonl` capture) |
-| 10 | R-SIDE-1 | codex, opencode, pi, copilot | M each | new captures | yes | pi: #21744 (open) | no Side Chat tools |
+| 10 | R-SIDE-1 | codex, pi, copilot | M each | new captures | yes | pi: #21744 (open) | no Side Chat tools |
 | 11 | R-MCP-8 | claude, codex, opencode, goose, copilot, deepseek | S | reuse the notice at `dashboard/chat_turn/turn_spec_hooks.py` for every harness outside `REMOTE_MCP_OAUTH` | no | no open PR | low value: a dropped `oauth` block is silent |
 | 12 | R-MCP-2 | copilot | M | member dispatch mount | yes | no open PR | copilot cannot host member chats |
 | 13 | R-STR-1 | copilot, deepseek | M | new captures | yes | no open PR | no mid-turn steer |
@@ -45,12 +45,12 @@ The largest ❓ clusters, where one install per harness clears many cells at onc
 | KAS | 72 | 0 | 1 | 0 | 72/73 (99%) |
 | claude | 45 | 7 | 13 | 8 | 45/65 (69%) |
 | codex | 44 | 8 | 12 | 9 | 44/64 (69%) |
-| opencode | 32 | 9 | 21 | 11 | 32/62 (52%) |
+| opencode | 33 | 8 | 21 | 11 | 33/62 (53%) |
 | goose | 37 | 7 | 18 | 11 | 37/62 (60%) |
 | pi | 31 | 8 | 21 | 13 | 31/60 (52%) |
 | copilot | 28 | 13 | 18 | 14 | 28/59 (47%) |
 | deepseek | 31 | 8 | 19 | 15 | 31/58 (53%) |
-| all 9 | 380 | 60 | 129 | 88 | 73 rows × 9 = 657 cells |
+| all 9 | 381 | 59 | 129 | 88 | 73 rows × 9 = 657 cells |
 
 Counts cover the 73 rows shown in the matrix. The 10 rows marked 🔒 are left out of the counts.
 
@@ -117,7 +117,7 @@ Legend: ✅ met, ❌ not met, ❓ unknown (not measured), ➖ does not apply, �
 | R-STR-1 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | card `mid_turn_steer` |
 | R-STR-2 | ✅ | ✅ | ✅ | ✅ | ✅ | ❓ | ✅ | ➖ | ➖ | claude capture `claude/steering-live.jsonl`; goose steer capture still allowlisted `scripts/check_harness_parity.py` |
 | R-STR-3 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❓ | ❌ | ❓ | per-fix tests |
-| R-SIDE-1 | ✅ | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ | ❌ | ✅ | card `side_chat_tools`; `SIDE_READONLY` `agent_sdk/backends_routing.py` |
+| R-SIDE-1 | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ | ❌ | ❌ | ✅ | card `side_chat_tools`; `SIDE_READONLY` `agent_sdk/backends_routing.py`; opencode capture `acp_frames/opencode/side-read-only-live.jsonl` |
 | R-MOD-1 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | card `model_switch` |
 | R-MOD-2 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | card `reasoning_effort` |
 | R-MOD-3 | ❓ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | KAS #30003; advertised-selection harnesses `ADVERTISED_MODEL_SELECTION` `backends_models.py` |
@@ -193,7 +193,7 @@ Unknown (❓, not measured): R-LAU-8, R-LAU-11, R-AUTH-2, R-SPEC-13, R-MCP-4, R-
 
 ### opencode
 
-✅ 32, ❌ 9, ❓ 21, ➖ 11.
+✅ 33, ❌ 8, ❓ 21, ➖ 11.
 
 | Req | Size | Where | Reuse or new design | Install to verify | User impact | Owner |
 |---|---|---|---|---|---|---|
@@ -203,7 +203,6 @@ Unknown (❓, not measured): R-LAU-8, R-LAU-11, R-AUTH-2, R-SPEC-13, R-MCP-4, R-
 | R-SPEC-7 | S | shared `_load_agent_prompt` `context_assembly/agent_spec.py`: `data.get('prompt')` only, `expanduser()` only, returns `''` on a bad file | reuse KAS reader `acp/kas_prompt.py` | no | a kiro-cli agent with `systemPrompt` or `$HOME` in `file://` runs with no persona | no open PR |
 | R-SPEC-10 | S | `dashboard/chat_turn/turn_dispatch_gates.py` `_on_kas(client)` | reuse: key on `CREW_FIRES_SPEC_OBSERVER_HOOKS` (`backends_routing.py`) | no | agentSpawn context lost after Crew-driven compaction | no open PR |
 | R-MCP-8 | S | `dashboard/chat_turn/turn_spec_hooks.py` (`on_kas and discards_mcp_oauth(client)`) | reuse: compute for every non-`REMOTE_MCP_OAUTH` harness | no | a dropped `oauth` block is silent; low value | no open PR |
-| R-SIDE-1 | M | opencode not in `SIDE_READONLY` | new capture | yes | same | no open PR |
 | R-LIFE-5 | M | `dashboard/session_transfer_layers.py` reads only kiro-cli `<sid>.json/.jsonl` and KAS session dirs | new reader per harness store | yes | Send session carries the transcript only; low value, by design today | no open PR |
 | R-ERR-3 | S | `undelivered_call_watch.py` matches only `KAS_TOOL_UNAVAILABLE_RE` (`agent_sdk/kas_tool_names.py`) | reuse the watcher with a per-harness pattern row | yes (capture each harness's 'tool not available' text) | a non-KAS worker's lost `work_report` is never flagged to its conductor | no open PR |
 
