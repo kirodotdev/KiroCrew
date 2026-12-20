@@ -1511,13 +1511,14 @@ class TestAnAgentReAddOfARemovedLessonNamesItsProposal:
         assert "removing this rule first" not in text
         assert "kirocrew learn add" not in text
 
-    def test_every_supersede_restore_instruction_names_the_scope_to_remove(self, tmp_path, capsys):
-        """A remove with no scope selector also tombstones a same-text row elsewhere.
+    def test_every_supersede_restore_instruction_deletes_only_this_rules_row(
+        self, tmp_path, capsys
+    ):
+        """A substring remove of this rule also tombstones a longer lesson containing it.
 
-        Supersede is scope-local, so the rule to remove lives in the scope this save
-        wrote. Each restore instruction names that scope as the remove selector: the
-        CLI writes a global row, so ``--repo-scope=``; the tool names this save's
-        ``repo_scope``, ``""`` when it had none.
+        Each restore instruction sends the reader to the Memory page's Delete, which
+        names this rule's one row, and never to a substring ``learn remove`` /
+        ``learn_remove`` of this rule.
         """
         import argparse
 
@@ -1546,7 +1547,9 @@ class TestAnAgentReAddOfARemovedLessonNamesItsProposal:
                 cli_commands._learn(args)
             out = capsys.readouterr().out
             assert "REMOVED 1 stored lesson" in out
-            assert "`learn remove --repo-scope=` this rule" in out, in_agent_session
+            assert "own row on the Memory page" in out, in_agent_session
+            assert "`learn remove` this rule" not in out, in_agent_session
+            assert "--repo-scope=" not in out, in_agent_session
 
         from kiro_crew.mcp_tools import learn
 
@@ -1571,7 +1574,6 @@ class TestAnAgentReAddOfARemovedLessonNamesItsProposal:
                 ):
                     text = learn.learn_add("learn_add", call)
                 assert "REMOVED 1 stored lesson" in text
-                assert f"repo_scope={selector} so only this scope is touched" in text, (
-                    needs_owner,
-                    scope,
-                )
+                assert "own row on the Memory page" in text, (needs_owner, scope)
+                assert "learn_remove with this rule" not in text, (needs_owner, scope)
+                assert f"repo_scope={selector}" not in text, (needs_owner, scope)

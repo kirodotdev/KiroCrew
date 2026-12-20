@@ -334,19 +334,20 @@ def _learn_add_reply(d: Any, rule: str, repo_scope: Any) -> str:
         shown = "".join(f"\n  - {s}" for s in dropped)
         # The route sets ``restore_needs_owner`` when this save was not the owner's:
         # a re-add on such a turn is refused too, so only a turn the user typed
-        # restores one, in this same store and scope. The scope is named as a
-        # learn_remove selector: without one the remove reaches every scope.
-        this_scope = json.dumps(repo_scope if isinstance(repo_scope, str) else "")
+        # restores one. Either way this rule's own row goes first, through the
+        # Memory page's Delete, which names one row: learn_remove matches a
+        # substring and would also take a longer lesson that contains this rule.
         restore = (
             "and a re-add on a turn the user did not type is refused, so only the "
-            "owner can restore one: on a turn they type, call learn_remove with this "
-            f"rule as query and repo_scope={this_scope} so only this scope is "
-            "touched, then re-add that one with the same repo_scope."
+            "owner can restore one: they delete this rule's own row on the Memory "
+            "page (that Delete removes only that row), then ask for that one in a "
+            "message they type."
             if d.get("restore_needs_owner") is True
-            else "so restoring one exactly means calling learn_remove with this rule "
-            f"as query and repo_scope={this_scope} so only this scope is touched, "
-            "then re-adding that one with the same repo_scope; wording that shares "
-            "few significant words with it can coexist."
+            else "so restoring one exactly takes the user deleting this rule's own "
+            "row on the Memory page first (that Delete removes only that row; "
+            "learn_remove matches a substring and can take other lessons too), and "
+            "then a re-add of that one; wording that shares few significant words "
+            "with it can coexist."
         )
         lost = (
             f"\n\nWARNING -- saving this REMOVED {len(dropped)} stored "

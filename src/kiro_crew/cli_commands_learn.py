@@ -343,14 +343,18 @@ def _learn(args: argparse.Namespace) -> None:
                 lines = "".join(f"\n    - {_safe(s)}" for s in result.superseded)
                 # Inside an agent session a re-add of a removed lesson is refused
                 # too, so the restore path is the owner's own terminal.
+                # The restore deletes this rule's own row on the Memory page: that
+                # Delete names one row, where `learn remove` matches a substring and
+                # would also take a longer lesson that contains this rule.
                 restore = (
                     "and a re-add from an agent session is refused, so only the owner "
-                    "can restore one: `learn remove --repo-scope=` this rule (the empty "
-                    "scope removes only its global copy), then `learn add` that one "
-                    "from their own terminal."
+                    "can restore one: they delete this rule's own row on the Memory "
+                    "page (that Delete removes only that row), then `learn add` that "
+                    "one from their own terminal."
                     if origin is not None and origin.source != "user_explicit"
-                    else "so to restore one exactly, `learn remove --repo-scope=` this "
-                    "rule first (the empty scope removes only its global copy); "
+                    else "so to restore one exactly, first delete this rule's own row "
+                    "on the Memory page (that Delete removes only that row; `learn "
+                    "remove` matches a substring and can take other lessons too); "
                     "wording that shares few significant words with it can coexist."
                 )
                 lost = (
