@@ -532,9 +532,9 @@ class TestWorkflowRunIntegration:
         runner._apersist_runs = AsyncMock(side_effect=lambda: timeline.append("persist"))
         original_finish = workflows.finish
 
-        async def finish(run_id, result):
+        async def finish(run_id, result, *, duration_s=0.0):
             timeline.append("finish")
-            await original_finish(run_id, result)
+            await original_finish(run_id, result, duration_s=duration_s)
 
         workflows.finish = AsyncMock(side_effect=finish)
 

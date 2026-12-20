@@ -15,6 +15,7 @@ Instance fields read: ``_run_session_keys``.
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import TYPE_CHECKING, Any, Protocol
 
 from kiro_crew.execution_context import ExecutionContext
@@ -79,11 +80,11 @@ class WorkflowRunPublisher(Protocol):
         error: str = "",
     ) -> None: ...
 
-    async def pause(self, run_id: str) -> bool: ...
+    async def pause(self, run_id: str, *, reopen_task_id: str | None = None) -> bool: ...
 
     async def rebind(self, run_id: str, task: asyncio.Task[Any], *, task_id: str = "") -> bool: ...
 
-    async def finish(self, run_id: str, result: Any) -> None: ...
+    async def finish(self, run_id: str, result: Any, *, duration_s: float = 0.0) -> None: ...
 
     async def fail(self, run_id: str, error: str, *, where: str = "host") -> None: ...
 
@@ -220,8 +221,12 @@ async def _workflow_set_plan(
                 rendered_source,
                 source_format="task-plan",
             )
-        if pause:
-            await service.pause(run.workflow_run_id)
+        if pause and not await service.pause(run.workflow_run_id):
+            # A failed or cancelled run whose plan was replaced is planned again
+            # (``update_plan_tasks``), but its workflow run is still terminal and
+            # refuses the pause: reopen that same record paused, as a fresh plan's
+            # record is, with no driver task bound (a Stop must not reach this request).
+            await service.pause(run.workflow_run_id, reopen_task_id=run.task_id)
     except Exception:
         logger.warning("TaskRunner workflow plan publication failed", exc_info=True)
 
@@ -263,19 +268,24 @@ async def _workflow_rebind(self: TaskRunner, run: Project) -> None:
             ):
                 return
             await service.rebind(run.workflow_run_id, task, task_id=run.task_id)
+        # Kept off the dataclass fields, like ``_MonotonicAge``, so runs.json never carries it.
+        run.__dict__["_workflow_bound_at"] = time.monotonic()
         await service.phase(run.workflow_run_id, "Execution")
     except Exception:
         logger.warning("TaskRunner workflow publication failed to bind", exc_info=True)
 
 
 async def _workflow_finalize(self: TaskRunner, run: Project) -> None:
+    bound_at = run.__dict__.pop("_workflow_bound_at", None)
     service = self._workflow_service
     if service is None or not run.workflow_run_id:
         return
     try:
         result = {"task_id": run.task_id, "status": run.status}
         if run.status == "completed":
-            await service.finish(run.workflow_run_id, result)
+            # shortcut: a run bound before a restart has no start here and reads 0.0.
+            elapsed = 0.0 if bound_at is None else time.monotonic() - bound_at
+            await service.finish(run.workflow_run_id, result, duration_s=elapsed)
         elif run.status == "paused":
             await service.pause(run.workflow_run_id)
         elif run.status == "cancelled":

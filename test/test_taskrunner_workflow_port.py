@@ -47,7 +47,7 @@ class _Service:
         self._record("set_source", run_id, source, **kwargs)
         return True
 
-    async def pause(self, run_id: str) -> bool:
+    async def pause(self, run_id: str, *, reopen_task_id: str | None = None) -> bool:
         self._record("pause", run_id)
         return True
 
@@ -55,7 +55,7 @@ class _Service:
         self._record("rebind", run_id, task_id=task_id)
         return True
 
-    async def finish(self, run_id: str, result: Any) -> None:
+    async def finish(self, run_id: str, result: Any, *, duration_s: float = 0.0) -> None:
         self._record("finish", run_id, result)
 
     async def fail(self, run_id: str, error: str, *, where: str = "host") -> None:

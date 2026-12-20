@@ -565,7 +565,9 @@ class WorkflowService:
             )
         await self.registry.record_event_async(run_id, event)
 
-    async def pause(self, run_id: str) -> bool:
+    async def pause(self, run_id: str, *, reopen_task_id: Optional[str] = None) -> bool:
+        if reopen_task_id is not None:  # a plan edit holds an ended run paused, no task bound
+            self.registry.reopen_host_run(run_id, task_id=reopen_task_id, persist=False)
         handle = self.registry.get(run_id)
         if handle is not None:
             handle.task = None
@@ -581,12 +583,12 @@ class WorkflowService:
         self._host_stream(run_id)
         return await self.bind_task(run_id, task, task_id=task_id)
 
-    async def finish(self, run_id: str, result: Any) -> None:
+    async def finish(self, run_id: str, result: Any, *, duration_s: float = 0.0) -> None:
         stream = self._terminal_stream(run_id)
         if stream is not None:
             await self.registry.record_event_async(
                 run_id,
-                stream.run_finished(self._now_fn(), result=result, duration_s=0.0),
+                stream.run_finished(self._now_fn(), result=result, duration_s=duration_s),
             )
         await self.registry.mark_terminal_async(run_id, STATUS_FINISHED, result=result)
 
