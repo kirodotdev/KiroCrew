@@ -64,12 +64,19 @@ interface PopStep {
 // Steps 3-5 anchor to real left-rail nav items (see `data-onboarding-nav`
 // on <NavItem> in shell/nav/navRow.tsx). The client's Sessions surface is the Chat rail
 // item (navId 'chat').
-/** The "more below" fade on the step 3-5 text box, MORE_BELOW_MASK's shape
- *  with a 32px ramp instead of 20px. On a short screen the box is ~50px tall,
- *  where a 20px ramp dims only half a line and reads as no cue at all; 32px
- *  dims the whole last visible line towards the fold. Same 0.35 floor. */
-const POP_TEXT_MORE_BELOW_MASK =
+/** The edge fades on the step 3-5 text box: MORE_BELOW_MASK's shape (0.35
+ *  floor) with a 32px ramp instead of 20px. On a short screen the box is ~50px
+ *  tall, where a 20px ramp dims only half a line and reads as no cue at all;
+ *  32px dims the whole line at the cut. The top fade shows once the reader has
+ *  scrolled, so a cut first line does not read as the start of the text. */
+const POP_TEXT_MASK_BELOW =
   '[mask-image:linear-gradient(to_bottom,black_calc(100%-32px),rgba(0,0,0,0.35))] [-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%-32px),rgba(0,0,0,0.35))]'
+const POP_TEXT_MASK_ABOVE =
+  '[mask-image:linear-gradient(to_bottom,rgba(0,0,0,0.35),black_32px)] [-webkit-mask-image:linear-gradient(to_bottom,rgba(0,0,0,0.35),black_32px)]'
+// Both edges at once: each ramp is held to 40% of the box, so a ~50px box keeps
+// a band of full-opacity text between the two fades.
+const POP_TEXT_MASK_BOTH =
+  '[mask-image:linear-gradient(to_bottom,rgba(0,0,0,0.35),black_min(32px,40%),black_calc(100%-min(32px,40%)),rgba(0,0,0,0.35))] [-webkit-mask-image:linear-gradient(to_bottom,rgba(0,0,0,0.35),black_min(32px,40%),black_calc(100%-min(32px,40%)),rgba(0,0,0,0.35))]'
 
 const POPS: Record<number, PopStep> = {
   3: { navId: 'schedule', route: '/schedule' },
@@ -276,6 +283,7 @@ export default function OnboardingFlow({
   // copy all swap its text, and the capped box itself never changes size.
   const [attachPopText, popTextEdges, remeasurePopText] = useScrollEdgesY<HTMLDivElement>()
   useEffect(remeasurePopText)
+  const popTextOverflows = popTextEdges.top || popTextEdges.bottom
   // The focus trap queries the dialog element. Inside a persistent shell host
   // the dialog is host-owned, so use its ref; standalone we own it locally.
   const shellHost = useContext(OnboardingShellContext)
@@ -907,8 +915,25 @@ export default function OnboardingFlow({
             Zoom Level is as short as ~330 CSS px): the box keeps its overhanging
             mascot and ring, and the buttons stay in view. 150 is the card's
             padding and border plus the action row, wrapped. */}
-        <div ref={attachPopText} data-testid="onboarding-pop-text" className={`overflow-y-auto ${popTextEdges.bottom ? POP_TEXT_MORE_BELOW_MASK : ''}`} style={{ maxHeight: Math.max(48, window.innerHeight - coords.top - 12 - 150) }}>
-        <h3 className="text-[18px] font-semibold text-text-strong leading-tight">{i18nT(POP_TITLE_KEY[pop.navId])}</h3>
+        {/* While the text overflows, the box is a Tab stop named by the card's
+            heading, so a keyboard user can scroll it with the arrow keys (Safari
+            focuses no scroller without a tabIndex). Once it fits it keeps -1,
+            not no tabIndex: a box that stops overflowing under focus would
+            otherwise drop focus to the page. The mask would clip a ring
+            drawn on the box itself, so the wrapper draws the house accent ring.
+            `key={step}` gives each card a fresh box that opens at the top. */}
+        <div className="rounded-[6px] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent">
+        <div
+          key={step}
+          ref={attachPopText}
+          data-testid="onboarding-pop-text"
+          // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- the tab stop IS the fix: an overflowing scroller with nothing focusable inside is unreachable by keyboard in Safari.
+          tabIndex={popTextOverflows ? 0 : -1}
+          {...(popTextOverflows ? { role: 'region', 'aria-labelledby': 'onboarding-pop-title' } : {})}
+          className={`overflow-y-auto focus-visible:outline-none ${popTextEdges.top && popTextEdges.bottom ? POP_TEXT_MASK_BOTH : popTextEdges.top ? POP_TEXT_MASK_ABOVE : popTextEdges.bottom ? POP_TEXT_MASK_BELOW : ''}`}
+          style={{ maxHeight: Math.max(48, window.innerHeight - coords.top - 12 - 150) }}
+        >
+        <h3 id="onboarding-pop-title" className="text-[18px] font-semibold text-text-strong leading-tight">{i18nT(POP_TITLE_KEY[pop.navId])}</h3>
         <p className="text-[13px] text-muted mt-2.5 leading-relaxed">
           {/* A policy that denies every harness: no chat can start, so the card
               says why instead of "your agent is ready". */}
@@ -922,6 +947,7 @@ export default function OnboardingFlow({
               : i18nT('components.onboardingFlow.pop_chat_body_sign_in_first'))
             : i18nT(POP_BODY_KEY[pop.navId])}
         </p>
+        </div>
         </div>
         <div className="flex flex-wrap items-center gap-y-2 mt-[18px]">
           <div className="flex items-center gap-1.5">

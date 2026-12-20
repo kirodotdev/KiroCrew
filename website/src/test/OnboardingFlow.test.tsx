@@ -828,6 +828,64 @@ describe('OnboardingFlow — end of the tour', () => {
     await waitFor(() => expect(screen.getByTestId('onboarding-pop-text').className).toContain('mask-image'))
   })
 
+  it('Next opens the next card with its text scrolled to the top', async () => {
+    stubPopTextHeights(300, 48)
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    const first = screen.getByTestId('onboarding-pop-text')
+    first.scrollTop = 200
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    expect(await screen.findByText(/^Extend what you can do with/)).toBeInTheDocument()
+
+    const second = screen.getByTestId('onboarding-pop-text')
+    expect(second).not.toBe(first)
+    expect(second.scrollTop).toBe(0)
+  })
+
+  it('overflowing text is a Tab stop named by the card heading', async () => {
+    stubPopTextHeights(300, 48)
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Work that runs on time' })).toHaveAttribute('tabindex', '0'))
+  })
+
+  it('text that fits is not in the Tab order', async () => {
+    stubPopTextHeights(48, 48)
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+
+    const box = screen.getByTestId('onboarding-pop-text')
+    expect(box).toHaveAttribute('tabindex', '-1')
+    expect(box).not.toHaveAttribute('role')
+  })
+
+  it('focus stays on the text box when it stops overflowing', async () => {
+    stubPopTextHeights(300, 48)
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    advanceToStep2()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Work that runs on time')).toBeInTheDocument()
+    const box = screen.getByTestId('onboarding-pop-text')
+    await waitFor(() => expect(box).toHaveAttribute('tabindex', '0'))
+    box.focus()
+    expect(document.activeElement).toBe(box)
+
+    vi.restoreAllMocks()
+    stubPopTextHeights(48, 48)
+    fireEvent.scroll(box)
+
+    await waitFor(() => expect(box).toHaveAttribute('tabindex', '-1'))
+    expect(document.activeElement).toBe(box)
+  })
+
   it('the fade clears once the text fits', async () => {
     stubPopTextHeights(300, 48)
     renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
