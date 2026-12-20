@@ -386,54 +386,33 @@ def _has_text_writers(db: sqlite3.Connection) -> bool:
     )
 
 
-def _unreadable_writer_sql(scope: Scope) -> tuple[str, list[Any]]:
-    """True for an ``entity_text_writers w`` row whose document *scope* may not read.
+def text_writer_audiences(db: sqlite3.Connection, item_id: str) -> set[str]:
+    """The audiences to record for document *item_id* as a writer of entity text.
 
-    A writer no longer stored counts as unreadable: its row is kept on delete
-    only when some reader could not read it (:func:`retire_text_writers`).
+    ``''`` is Global: an item with a Global holder, or with no holder at all, is
+    one every reader may read. Otherwise its holders' audiences (one, since a
+    holder may join only an item of its own audience: :func:`may_share_holder`).
     """
-    hidden, params = hidden_item_sql("wi", scope)
-    return (
-        f"NOT EXISTS (SELECT 1 FROM items wi WHERE wi.id = w.item_id AND NOT {hidden})",
-        params,
-    )
+    held = holder_audiences(db, [item_id])
+    return {""} if not held or None in held else {a for a in held if a}
 
 
 def entity_text_sql(db: sqlite3.Connection, scope: Scope) -> tuple[str, list[Any]]:
-    """Whether *scope* may read every document that wrote entity ``e``'s own text.
+    """Whether *scope* may read every audience that wrote entity ``e``'s own text.
 
     The one rule for an entity's description and aliases, beside "no hidden
     document mentions it": an entity row is shared, and the document that wrote
     its text may be another bot's, still stored or since deleted. Entities with
-    no recorded writer (imported before this table, or legacy) pass. The owner
-    reads everything.
+    no recorded writer (written before this table) pass. The owner reads
+    everything.
     """
     if not scope.boundary or not _has_text_writers(db):
         return "1", []
-    cond, params = _unreadable_writer_sql(scope)
     return (
-        f"NOT EXISTS (SELECT 1 FROM entity_text_writers w WHERE w.entity_id = e.id AND {cond})",
-        params,
+        "NOT EXISTS (SELECT 1 FROM entity_text_writers w "
+        "WHERE w.entity_id = e.id AND w.audience NOT IN ('', ?))",
+        [scope.reader.member_id or ""],
     )
-
-
-def retire_text_writers(db: sqlite3.Connection, item_ids: list[str]) -> None:
-    """Forget the text writers among *item_ids* that every reader may read; keep the rest.
-
-    Call before the items' rows go, while their holders are still stored. A
-    deleted writer only some readers could see keeps its row, so the text it
-    wrote stays hidden from the others (:func:`entity_text_sql`); a Global one
-    is forgotten, so what Global readers see does not change.
-    """
-    hidden, params = hidden_item_sql("i", scope_for(GLOBAL_ONLY))
-    for start in range(0, len(item_ids), _ID_CHUNK):
-        chunk = item_ids[start : start + _ID_CHUNK]
-        marks = ",".join("?" * len(chunk))
-        db.execute(
-            f"DELETE FROM entity_text_writers WHERE item_id IN ("  # noqa: S608
-            f"SELECT i.id FROM items i WHERE i.id IN ({marks}) AND NOT {hidden})",
-            [*chunk, *params],
-        )
 
 
 def visible_entities(db: sqlite3.Connection, scope: Scope) -> dict[str, bool]:

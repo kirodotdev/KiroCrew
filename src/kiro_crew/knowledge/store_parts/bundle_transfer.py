@@ -22,7 +22,7 @@ from uuid import uuid4
 
 from kiro_crew import _sqlite_compat
 from kiro_crew.knowledge.audience import normalize_audience, outside_reserved_space
-from kiro_crew.knowledge.store_parts.entity_graph import index_entity_aliases
+from kiro_crew.knowledge.store_parts.entity_graph import index_entity_aliases, record_text_writer
 from kiro_crew.knowledge.store_parts.item_ownership import _DOC_STATE_KEY_COL
 from kiro_crew.knowledge.store_parts.source_rows import (
     _ACCOUNT_BOUND_SOURCE_TYPE,
@@ -829,11 +829,10 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
         # An entity this import made carries text the bundle's documents wrote:
         # the ones that mention it are its writers (knowledge/audience.py).
         for entity_id in sorted(inserted_entities):
-            self.db.execute(
-                "INSERT OR IGNORE INTO entity_text_writers (entity_id, item_id) "
-                "SELECT entity_id, item_id FROM mentions WHERE entity_id = ?",
-                (entity_id,),
-            )
+            for row in self.db.execute(
+                "SELECT item_id FROM mentions WHERE entity_id = ?", (entity_id,)
+            ).fetchall():
+                record_text_writer(self.db, entity_id, row[0])
         state_rows_imported, dropped_state_rows = self._import_bundle_state(
             bundle, source_id_map, inserted_items, now
         )

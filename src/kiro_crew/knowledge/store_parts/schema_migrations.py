@@ -97,18 +97,16 @@ def _init_schema(self: KnowledgeStore):
                 DELETE FROM entity_aliases WHERE entity_id = old.id;
             END;
 
-            -- One row per (entity, document that wrote its description or
-            -- aliases): knowledge/audience.py shows that text to a bot or an
-            -- app only when it may read every writer. No foreign key to items:
-            -- a deleted writer only some readers could see keeps its row, so
-            -- its text stays hidden from the rest (audience.retire_text_writers).
+            -- One row per (entity, audience of a document that wrote its
+            -- description or aliases; '' is Global): knowledge/audience.py
+            -- shows that text to a bot or an app only when it may read every
+            -- audience listed. A row outlives its document, so the text stays
+            -- hidden from readers that never could read the writer.
             CREATE TABLE IF NOT EXISTS entity_text_writers (
                 entity_id TEXT NOT NULL,
-                item_id TEXT NOT NULL,
-                PRIMARY KEY (entity_id, item_id)
+                audience TEXT NOT NULL,
+                PRIMARY KEY (entity_id, audience)
             ) WITHOUT ROWID;
-
-            CREATE INDEX IF NOT EXISTS idx_entity_text_writers_item ON entity_text_writers(item_id);
 
             CREATE TRIGGER IF NOT EXISTS entity_text_writers_del AFTER DELETE ON entities
             FOR EACH ROW BEGIN

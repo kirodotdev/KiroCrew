@@ -23,7 +23,6 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from kiro_crew import _sqlite_compat
-from kiro_crew.knowledge import audience
 from kiro_crew.knowledge.store_parts.item_ownership import _DOC_STATE_TABLES
 
 if TYPE_CHECKING:
@@ -205,7 +204,6 @@ def update_item(self: KnowledgeStore, item_id, **fields):
 
 def _delete_item_cascade(self: KnowledgeStore, item_id):
     """Delete item and its dependents without commit/graph reload (for batch use)."""
-    audience.retire_text_writers(self.db, [item_id])
     row = self.db.execute(
         "SELECT rowid, title, content, tags FROM items WHERE id = ?", (item_id,)
     ).fetchone()
@@ -462,7 +460,6 @@ def delete_source_cascade(
             q = ",".join("?" for _ in chunk)
             if prune == "own":
                 touched.update(_entities_referenced_by(self.db, chunk))
-            audience.retire_text_writers(self.db, chunk)
             # FTS is external-content, so the old column values must be handed to
             # the 'delete' command BEFORE the rows go -- and only for the rows going.
             for row in self.db.execute(

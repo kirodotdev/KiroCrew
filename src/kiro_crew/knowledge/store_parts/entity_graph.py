@@ -28,7 +28,13 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from kiro_crew import _sqlite_compat
-from kiro_crew.knowledge.audience import EVERYTHING, Scope, entity_mention_sql, entity_text_sql
+from kiro_crew.knowledge.audience import (
+    EVERYTHING,
+    Scope,
+    entity_mention_sql,
+    entity_text_sql,
+    text_writer_audiences,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.knowledge.store import KnowledgeStore
@@ -299,16 +305,17 @@ def reload_graph(self: KnowledgeStore) -> None:
 
 
 def record_text_writer(db, entity_id: str, item_id: str | None) -> None:
-    """Record that document *item_id* wrote entity *entity_id*'s description or aliases.
+    """Record whose document *item_id* is, as a writer of *entity_id*'s description or aliases.
 
     ``knowledge/audience.py`` shows that text to a bot or an app only when it may
-    read every writer. Called in the same transaction as the text it records.
+    read every recorded audience. Called in the same transaction as the text.
     """
     if item_id:
-        db.execute(
-            "INSERT OR IGNORE INTO entity_text_writers (entity_id, item_id) VALUES (?, ?)",
-            (entity_id, item_id),
-        )
+        for writer in text_writer_audiences(db, item_id):
+            db.execute(
+                "INSERT OR IGNORE INTO entity_text_writers (entity_id, audience) VALUES (?, ?)",
+                (entity_id, writer),
+            )
 
 
 def add_entity(
@@ -684,8 +691,8 @@ def merge_entities(self: KnowledgeStore, keep_id, merge_id):
         )
         # The kept row now carries the merged row's description: its writers too.
         self.db.execute(
-            "INSERT OR IGNORE INTO entity_text_writers (entity_id, item_id) "
-            "SELECT ?, item_id FROM entity_text_writers WHERE entity_id = ?",
+            "INSERT OR IGNORE INTO entity_text_writers (entity_id, audience) "
+            "SELECT ?, audience FROM entity_text_writers WHERE entity_id = ?",
             (keep_id, merge_id),
         )
         self.db.execute("DELETE FROM entities WHERE id = ?", (merge_id,))

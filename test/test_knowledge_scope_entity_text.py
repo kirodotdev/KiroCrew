@@ -3,7 +3,7 @@
 An entity row is shared: bot A's document may write its description and aliases,
 and a Global document may later mention the same name. Once A's document is gone
 (its source removed, or the item deleted) only the Global mention is left, and
-nothing but ``entity_text_writers`` remembers who wrote the text. Each test reads
+nothing but ``entity_text_writers`` remembers whose document wrote the text. Each test reads
 one path class (page reads, alias lookup, export) and fails without that record.
 """
 
@@ -127,10 +127,7 @@ def test_a_library_from_before_the_writer_table_upgrades_and_reads_as_before(tmp
     store.add_mention(a_item, shared)
     store.add_mention(g_item, open_)
     # The schema before this change: no writer table, trigger or index.
-    store.db.executescript(
-        "DROP TRIGGER entity_text_writers_del; DROP INDEX idx_entity_text_writers_item; "
-        "DROP TABLE entity_text_writers;"
-    )
+    store.db.executescript("DROP TRIGGER entity_text_writers_del; DROP TABLE entity_text_writers;")
     counts = {
         t: store.db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]  # noqa: S608
         for t in ("items", "entities", "mentions", "entity_aliases")
@@ -156,5 +153,62 @@ def test_a_library_from_before_the_writer_table_upgrades_and_reads_as_before(tmp
         assert store.find_entity("Salias", scope=APP) is None
         bot_a = audience.scope_for(audience.for_member("member-a"))
         assert audience.visible_entities(store.db, bot_a) == {shared: True, open_: True}
+    finally:
+        store._close_all_for_tests()
+
+
+BOT_A = audience.scope_for(audience.for_member("member-a"))
+
+
+def test_a_bot_keeps_its_own_text_when_its_changed_file_is_re_ingested(tmp_path):
+    """A re-ingest adds the new items first and deletes the old ones after."""
+    store, ids, items = _library(tmp_path, "member-a")
+    try:
+        new_item = store.add_item("writer note", "the changed note", "chunk", ids["writer"])
+        store.db.commit()
+        _ingest(store, new_item, {"name": "Driftwood", "type": "thing"})
+        store.delete_items_batch([items["writer"]])
+        entity = store.find_entity("Driftwood")
+        assert audience.visible_entities(store.db, BOT_A) == {entity["id"]: True}
+        assert store.find_entity(SECRETS[1], scope=BOT_A)["id"] == entity["id"]
+        assert audience.visible_entities(store.db, APP) == {entity["id"]: False}
+    finally:
+        store._close_all_for_tests()
+
+
+def test_a_merge_carries_the_merged_entitys_writers(tmp_path):
+    store = KnowledgeStore(str(tmp_path / "knowledge.db"))
+    try:
+        g = store.add_source("Global docs", "local_folder", "/g")
+        a = store.add_source("A docs", "local_folder", "/a", audience="member-a")
+        g_item = store.add_item("g note", "the g note", "chunk", g)
+        a_item = store.add_item("a note", "the a note", "chunk", a)
+        store.db.commit()
+        _ingest(store, g_item, {"name": "Keeper", "type": "thing"})
+        _ingest(store, a_item, {"name": "Merged", "type": "thing", "description": SECRETS[0]})
+        keep, merged = store.find_entity("Keeper")["id"], store.find_entity("Merged")["id"]
+        store.merge_entities(keep, merged)
+        store.delete_source_cascade(a)
+        assert SECRETS[0] in store.find_entity("Keeper")["description"]
+        assert audience.visible_entities(store.db, APP) == {keep: False}
+        assert audience.visible_entities(store.db, BOT_A) == {keep: True}
+    finally:
+        store._close_all_for_tests()
+
+
+def test_an_alias_a_bot_document_added_stays_hidden_after_its_source_goes(tmp_path):
+    store = KnowledgeStore(str(tmp_path / "knowledge.db"))
+    try:
+        g = store.add_source("Global docs", "local_folder", "/g")
+        a = store.add_source("A docs", "local_folder", "/a", audience="member-a")
+        g_item = store.add_item("g note", "the g note", "chunk", g)
+        a_item = store.add_item("a note", "the a note", "chunk", a)
+        store.db.commit()
+        _ingest(store, g_item, {"name": "Driftwood", "type": "thing"})
+        _ingest(store, a_item, {"name": "Driftwood", "type": "thing", "aliases": [SECRETS[1]]})
+        store.delete_source_cascade(a)
+        assert store.find_entity(SECRETS[1])["name"] == "Driftwood"
+        assert store.find_entity(SECRETS[1], scope=APP) is None
+        assert store.find_entity(SECRETS[1], scope=BOT_A)["name"] == "Driftwood"
     finally:
         store._close_all_for_tests()
