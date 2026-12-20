@@ -709,7 +709,7 @@ def chats_note_body(mode: str, count: int) -> str:
     button = "Turn Trust back on" if mode == "trust" else "Turn Reads back on"
     return (
         f"Kiro Crew restarted and {count} chats came back out of {label} mode. Their "
-        f"tools ask for approval again. Press {button} in each chat."
+        f"tools ask for approval again. Use {button} in each chat where it is offered."
     )
 
 

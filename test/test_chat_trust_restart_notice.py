@@ -279,6 +279,22 @@ def test_the_many_chats_note_names_its_dashboard_copy(
     ) == chat_trust_restart.chats_note_body(mode, 149)
 
 
+@pytest.mark.parametrize(("mode", "copy_id"), [("trust", "trust"), ("trust_reads", "reads")])
+def test_the_counted_note_names_the_button_only_where_a_chat_offers_it(
+    mode: str, copy_id: str
+) -> None:
+    """Policy can hide the button in every counted chat, so the note never orders a press."""
+    english = _english_notes()
+    bodies = [
+        chat_trust_restart.chats_note_body(mode, 149),
+        english[f"{copy_id}_turned_off_in_chats_body_one"],
+        english[f"{copy_id}_turned_off_in_chats_body_other"],
+    ]
+    for body in bodies:
+        assert "Press" not in body
+        assert body.endswith(("where it is offered.", "if it is offered."))
+
+
 class TestAUserStopEndsTheMode:
     @pytest.mark.asyncio
     async def test_a_user_stop_ends_the_mode_and_owes_no_notice(self, home: Path) -> None:
