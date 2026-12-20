@@ -3993,7 +3993,9 @@ any other folder keeps its check.
 - Windows Credential Manager and DPAPI are per-user, not per-level: a Low process
   of the same user reads them. Copilot CLI's own sign-in lives there.
 - The agent socket that carries a gateway capability into a masked child is
-  POSIX-only, and a Low process cannot open the gateway's owner-only pipe. So
+  POSIX-only, and a Low process can neither open the gateway's owner-only pipe
+  nor stand in for the daemon under its name: a client refuses a pipe server
+  below Medium and below its own level (`socketsec.check_server_is_self`). So
   `session_confinement.uses_shared_backends` is False for these sessions (their MCP
   servers run per chat) and a Kiro Crew tool that calls the gateway is refused
   with `internal_secret_missing`.
