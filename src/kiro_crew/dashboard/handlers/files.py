@@ -88,7 +88,12 @@ from kiro_crew.config.sections import (  # noqa: F401
     LINK_PATTERN_URL_MAX_LEN,
     LINK_PATTERNS_MAX,
     PREFERRED_LANGUAGES,
+    SESSION_FAVORITES_MAX,
+    SESSION_FAVORITES_MAX_JSON_BYTES,
     link_pattern_url_ok,
+    session_favorite_from_raw,
+    session_favorite_key,
+    session_favorites_unchanged,
 )
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS  # noqa: F401
 from kiro_crew.dashboard import git_repo_touches as _git_repo_touches  # noqa: F401
@@ -358,6 +363,7 @@ from kiro_crew.dashboard.file_index import _SKIP_DIRS as _WALK_SKIP_DIRS  # noqa
 from kiro_crew.dashboard.file_index import _dot_dir_walk_plan  # noqa: F401
 from kiro_crew.dashboard.git_repo_touches import _GIT_ROOT_WALK_LIMIT  # noqa: F401
 from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
+    _MAX_BODY_BYTES,
     _probe_persisted_session,
     read_bounded_json,
     require_owner_dashboard_request,

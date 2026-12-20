@@ -551,6 +551,9 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
         crew_mode_agent?: string
         /** Every conductor template; a normal chat's picker leaves these out. */
         conductor_agents?: string[]
+        /** The owner's read of a chat only: that chat's agent, its kind and its
+         *  project as its slot held them when these rows were listed ('' none). */
+        session_source?: { agent?: string; agent_kind?: string; project?: string }
       }>,
     /** `extra` carries per-request headers (a guided create's `X-Guide-*`);
      *  it rides THIS request only, never the shared transport. */

@@ -2719,10 +2719,13 @@ chat, a warm-pool process, or an agent-less schedule runs when nothing names
 one, and the runtime's own `kirocrew` when unset. The Custom agents tab reads
 that choice through `GET /api/config/default-agent` (see
 [learn-cron-dashboard](learn-cron-dashboard.md)). Its body is
-`{default_agent, default_template, overridden, override_path?}`:
+`{default_agent, default_template, default_template_stamp, overridden, override_path?}`:
 `default_agent` is the roster's default Bot alias; `default_template` is
 the effective template, including the managed-template fallback when a stored
-spec is gone; `overridden` says whether `config.local.json` pins
+spec is gone; `default_template_stamp` is the name an agent-less slot is
+stamped with, that template as its spec declares it (resolved off the event
+loop, as the create's own stamp is), which differs when `agent.default_agent`
+spells a file stem; `overridden` says whether `config.local.json` pins
 `agent.default_agent`; and the absolute `override_path` appears only for the
 owner so an open read cannot disclose the owner's home-directory path. The
 picker writes the template through `PUT /api/config/default-agent` with

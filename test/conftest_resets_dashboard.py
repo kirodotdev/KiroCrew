@@ -251,6 +251,9 @@ _CLEARED_IN_PLACE = {
     _DASH + "background_tasks": ("_GRANT_CALLS", "_CARD_CALLS"),
     # Each test sees its own first scoped-hook miss logged.
     "kiro_crew.hook_scope": ("_LOGGED_MISSES",),
+    # The over-cap ``dashboard.session_favorites`` WARNING is said once per count, so one
+    # test's over-long list would otherwise silence it for a later test.
+    "kiro_crew.config.sections_dashboard_favorites": ("_OVERFLOW_WARNED",),
 }
 
 #: Module -> name -> what it holds when emptied: a fresh dict (a callable), ``None`` or ``()``.

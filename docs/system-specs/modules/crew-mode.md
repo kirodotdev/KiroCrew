@@ -144,7 +144,12 @@ and source; they do not claim a member memory binding or expose spec paths.
 
 Project discovery uses only the requesting chat's project, selected through
 `X-Session-Key`. An unscoped chat or a request without a chat key never borrows
-another slot's project. An unknown slot and an app request for a foreign slot
+another slot's project. On the owner's own (unmasked) read of a chat the answer
+also carries `session_source`, that chat's `agent`, `agent_kind` and `project`
+exactly as its slot held them in the same step the scope was read ('' for
+none), so a caller can pair a template's `scope` with the agent and the
+directory it was listed for; a masked read and a read with no chat key carry
+none. An unknown slot and an app request for a foreign slot
 return `404 slot_not_found`. A request that names no chat may name a directory
 instead with `?project_path=` (the folder settings modal's Default agent picker,
 for a folder's own or inherited project directory); it is honoured for the owner

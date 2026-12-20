@@ -629,7 +629,12 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "file_api/grep.py::api_file_grep": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # a capped list of paths, each a FILE_READ_SCHEMA path
     "file_api/pinned_io.py::api_file_kinds": ("<default>", _BOUNDED_CONTROL_FIELDS),
-    "file_api/dashboard_config.py::api_dashboard_config": ("<default>", _BOUNDED_CONTROL_FIELDS),
+    # the dashboard toggles and numbers, plus a favorites save's two lists
+    # (the new one and its base), each sized to the largest the validator accepts
+    "file_api/dashboard_config.py::api_dashboard_config": (
+        "_MAX_BODY_BYTES + 2 * SESSION_FAVORITES_MAX_JSON_BYTES",
+        _BOUNDED_EXPLICIT,
+    ),
     # a parent directory and one folder name
     "file_api/browse.py::api_browse_create_dir": ("<default>", _BOUNDED_CONTROL_FIELDS),
     # The four module-local body guards, which read through the helper.
