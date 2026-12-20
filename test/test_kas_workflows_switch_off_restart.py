@@ -6,8 +6,11 @@ Once ``agent.kas_workflows`` is off, the chat's next turn resets that session be
 its claim, as it resets a session on another model, harness or agent, so the turn runs
 on a session started without the tools. The turn that was running when the switch went
 off keeps them to its end, and a run's own end turn is not reset: it reads the summary
-Kiro Agent posted on that session, and the reset lands on the turn after it. The launch
-route gets the same step through the function both call before their claim.
+Kiro Agent posted on that session, and the reset lands on the turn after it. A chat
+whose run works or waits on a person keeps its session too, since the reset would end
+the process the run's Stop goes through; the first message after the run ends resets
+it. The launch route gets the same step through the function both call before their
+claim.
 
 The turns are real ``_run_chat`` turns on a real ``SessionManager``; each session it
 starts is a real Kiro Agent ``session/load`` on a faked process, so the frame shows
@@ -23,11 +26,20 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from chat_runner_coverage_helpers import _async_iter, _complete, _drive, _slot
 from chat_test_helpers import _make_ready_kiro_prerequisite
-from kas_workflow_helpers import ChatProvider, FakeRuntime
+from kas_workflow_helpers import (
+    ChatProvider,
+    FakeRuntime,
+    driven,
+    make_router,
+    name_chat_session,
+    parallel_state,
+    step_node,
+)
 from test_kas_workflows_chat_session import _kas_runtime
 from test_kas_workflows_launch_settle import _resolved_as
 from test_kas_workflows_parity_routes import kas  # noqa: F401 -- the routes' fixture
 from test_kas_workflows_parity_routes import _Chat, _launch
+from test_kas_workflows_step_gate import PERM, _sent, _shell
 
 from kiro_crew.acp.types import EVENT_TEXT_CHUNK, METHOD_SESSION_LOAD
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
@@ -35,9 +47,9 @@ from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.kas_workflows import chat as kas_chat
 from kiro_crew.kas_workflows import router as router_mod
 from kiro_crew.kas_workflows import wire
-from kiro_crew.kas_workflows.router import KasWorkflowRouter
+from kiro_crew.kas_workflows.router import KasWorkflowError, KasWorkflowRouter
 from kiro_crew.providers.base import LLMEvent
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 pytestmark = pytest.mark.asyncio
 
@@ -79,7 +91,8 @@ class _KiroAgent:
     Each start is a real ``session/load`` of a new session id on a faked process
     (``frames`` holds each one's params). ``prompts`` lists ``(session id, prompt)``
     for each prompt a turn sent and ``observed`` the session ids an observe turn read.
-    ``during_turn`` runs while a prompt streams.
+    ``during_turn`` runs while a prompt streams, and ``on_end`` with a session's id when
+    the session manager shuts that session's process down.
     """
 
     def __init__(self, monkeypatch) -> None:
@@ -89,6 +102,7 @@ class _KiroAgent:
         self.prompts: list[tuple[str, str]] = []
         self.observed: list[str] = []
         self.during_turn = None
+        self.on_end = None
 
     def factory(self, session_key=None, agent=None, channel_id=None, **_kwargs):
         session_id = f"acp-{len(self.session_ids) + 1}"
@@ -139,7 +153,12 @@ class _KiroAgent:
                 [LLMEvent(kind=EVENT_TEXT_CHUNK, text="The run ended."), _complete()]
             )
 
+        def shutdown() -> None:
+            if self.on_end is not None:
+                self.on_end(session_id)
+
         provider.start = AsyncMock(side_effect=start)
+        provider.shutdown = AsyncMock(side_effect=shutdown)
         provider.stream = MagicMock(side_effect=lambda prompt, *_a, **_kw: reply(prompt))
         provider.stream_command = MagicMock(side_effect=lambda prompt, *_a, **_kw: reply(prompt))
         provider.stream_observe = MagicMock(side_effect=observe)
@@ -250,6 +269,159 @@ async def test_a_runs_end_turn_is_not_reset_and_the_turn_after_it_is(
     assert any("The run ended." in (row.get("content") or "") for row in slot.messages)
     assert agent.session_ids == ["acp-1", "acp-2"]
     assert [sid for sid, _prompt in agent.prompts] == ["acp-1", "acp-2"]
+
+
+@pytest.fixture
+def run_router(monkeypatch, switch):
+    """A router whose switch is ``switch``; ``audits`` holds its security log rows."""
+    audits: list[dict] = []
+    router = make_router(audit=lambda **kw: audits.append(kw), workflows_on=lambda: switch.on)
+    monkeypatch.setattr(router_mod, "_ROUTER", router)
+    return SimpleNamespace(router=router, audits=audits)
+
+
+def _running_run() -> dict:
+    """Run w1 of the chat's session acp-1, its steps sa and sb working."""
+    return {**parallel_state(), "parentSessionId": "acp-1"}
+
+
+def _waiting_run() -> dict:
+    """Run w1 of the chat's session acp-1, paused on step sa's question to a person."""
+    return {
+        "status": "paused",
+        "workflowName": "x",
+        "parentSessionId": "acp-1",
+        "root": {
+            "nodeId": "w1",
+            "type": "sequence",
+            "status": "paused",
+            "children": [step_node("a", "paused", "sa")],
+        },
+        "attention": [{"kind": "question", "nodeId": "a", "sessionId": "sa"}],
+    }
+
+
+def _ended_run() -> dict:
+    """Run w1 of the chat's session acp-1, completed."""
+    return {
+        "status": "completed",
+        "workflowName": "x",
+        "parentSessionId": "acp-1",
+        "root": {
+            "nodeId": "w1",
+            "type": "parallel",
+            "status": "completed",
+            "children": [step_node("a", "completed", "sa"), step_node("b", "completed", "sb")],
+        },
+    }
+
+
+async def _chat_with_a_run(tmp_path, monkeypatch, router, run: dict):
+    """A chat whose first turn ran on acp-1 with the switch on, then *run* of that session.
+
+    The run's driver ends when the session manager shuts acp-1's process down, as
+    the chat's real Kiro Agent process would. Returns the agent, state, slot and driver.
+    """
+    agent = _KiroAgent(monkeypatch)
+    state = _state(tmp_path, agent)
+    slot = _slot()
+    state._slots[slot.key] = slot
+    assert state.get_slot(slot.key) is slot
+    await asyncio.wait_for(_drive(state, slot, "start"), FALLBACK_TIMEOUT_SECS)
+    assert "run_workflow" in agent.tools(0)
+    name_chat_session(router, slot.key, "acp-1")
+    driver = driven(router, run)
+
+    def end(session_id: str) -> None:
+        if session_id == "acp-1":
+            driver.alive = False
+
+    agent.on_end = end
+    return agent, state, slot, driver
+
+
+@pytest.mark.parametrize("run", [_running_run, _waiting_run], ids=["running", "waiting"])
+async def test_a_message_while_the_chats_run_is_unfinished_keeps_the_session_and_stop(
+    tmp_path, monkeypatch, switch, run_router, run
+):
+    # Given: a chat on acp-1 with the workflow tools, a run of it working or waiting on
+    # a person, and then the switch off
+    router = run_router.router
+    agent, state, slot, driver = await _chat_with_a_run(tmp_path, monkeypatch, router, run())
+    switch.on = False
+    try:
+        # When: the person sends a message, then presses Stop on the run
+        await asyncio.wait_for(_drive(state, slot, "next"), FALLBACK_TIMEOUT_SECS)
+        session_ids = list(agent.session_ids)
+        stop_error = None
+        try:
+            await router.control("w1", "cancel")
+        except KasWorkflowError as exc:
+            stop_error = str(exc)
+    finally:
+        await state.sessions.close_all()
+
+    # Then: the message ran on acp-1, and Stop reached the run's process
+    assert session_ids == ["acp-1"]
+    assert [sid for sid, _prompt in agent.prompts] == ["acp-1", "acp-1"]
+    assert stop_error is None
+    assert [m for m, _p in driver.calls if m == wire.METHOD_CANCEL] == [wire.METHOD_CANCEL]
+
+
+async def test_the_first_message_after_the_chats_run_ended_resets_the_session(
+    tmp_path, monkeypatch, switch, run_router
+):
+    # Given: a chat on acp-1 with the workflow tools, its run working, the switch off,
+    # and a message the run kept on acp-1
+    router = run_router.router
+    agent, state, slot, _driver = await _chat_with_a_run(
+        tmp_path, monkeypatch, router, _running_run()
+    )
+    switch.on = False
+    try:
+        await asyncio.wait_for(_drive(state, slot, "next"), FALLBACK_TIMEOUT_SECS)
+        router.mirror.apply_load({"workflowId": "w1", "state": _ended_run(), "nodePlan": []})
+        assert [row["status"] for row in router.rows()] == ["completed"]
+
+        # When: the person sends a message after the run ended
+        await asyncio.wait_for(_drive(state, slot, "after"), FALLBACK_TIMEOUT_SECS)
+    finally:
+        await state.sessions.close_all()
+
+    # Then: only that message moved to a new session, started without the workflow tools
+    assert [sid for sid, _prompt in agent.prompts] == ["acp-1", "acp-1", "acp-2"]
+    assert agent.session_ids == ["acp-1", "acp-2"]
+    assert "run_workflow" not in agent.tools(1)
+
+
+async def test_a_step_request_while_the_reset_waits_on_the_run_is_refused(
+    tmp_path, monkeypatch, switch, run_router
+):
+    # Given: a chat whose working run kept its session acp-1 through a message sent
+    # with the switch off
+    router = run_router.router
+    agent, state, slot, driver = await _chat_with_a_run(
+        tmp_path, monkeypatch, router, _running_run()
+    )
+    switch.on = False
+    try:
+        await asyncio.wait_for(_drive(state, slot, "next"), FALLBACK_TIMEOUT_SECS)
+        session_ids = list(agent.session_ids)
+
+        # When: a step of the run asks to run a command
+        router._step_runtime["sa"] = router._run_runtime["w1"]
+        router.sink_for(driver).on_step_request(1, "sa", PERM, {**_shell("ls"), "sessionId": "sa"})
+        await async_wait_until(lambda: driver.responses and not router._tasks)
+    finally:
+        await state.sessions.close_all()
+
+    # Then: the session was kept, and the request was refused unasked with one log row
+    assert session_ids == ["acp-1"]
+    assert _sent(driver) == ["no"]
+    assert router.approvals() == []
+    assert [(a["outcome"], a["metadata"]["reason"]) for a in run_router.audits] == [
+        ("auto_rejected", "Kiro Workflows is turned off")
+    ]
 
 
 @pytest.mark.usefixtures("kas")

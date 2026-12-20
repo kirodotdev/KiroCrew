@@ -3,7 +3,8 @@
 :func:`_settle_live_session` holds those steps in the turn's order: a model pick the
 chat owes is committed, a session started on another model than the one the chat
 inherits, on another harness or on another agent, or a Kiro Agent session with workflow
-tools a start would leave off, gets the session reset, a model
+tools a start would leave off, gets the session reset (a chat whose run works or waits
+on a person keeps it until the run ends), a model
 pick deferred from a running turn lands, the owed reset is consumed, a session on a
 previous Kiro account is retired, the chat of a goal agent or dispatched worker over
 its context mark is trimmed, a session whose agent batch auto-approves what a
@@ -162,8 +163,19 @@ async def _settle_live_session(
     # So does a Kiro Agent session started or loaded with the workflow tools once the
     # switch is off, so the chat's model loses run_workflow from this turn on. A run's
     # end turn is left alone: it reads the summary Kiro Agent posted on this session,
-    # and the reset lands on the turn after it.
-    if not observes_a_run and await _kas_workflows_outlive_the_switch(state, session_key):
+    # and the reset lands on the turn after it. So is a chat whose run works or waits
+    # on a person in this session's process (``kas_run_held``, the check background
+    # compaction's session discard and the idle chat sweep read): the reset would
+    # end the process the run's Stop goes through, so it lands at the first message
+    # after the run ends. Meanwhile the router refuses every step request while the
+    # switch is off.
+    from kiro_crew.dashboard.slot_retention import kas_run_held  # circular
+
+    if (
+        not observes_a_run
+        and await _kas_workflows_outlive_the_switch(state, session_key)
+        and not kas_run_held(state, slot)
+    ):
         arm_model_switch_reset(state, slot)
     # A model pick the picker took while a turn ran on this session, not yet
     # landed: normally the end of that turn lands it (``_end_turn_tail``), and
