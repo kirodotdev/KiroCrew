@@ -10660,7 +10660,7 @@
         "open_in_editor_2": "{{path}} এডিটরে খোলো",
         "open_side_panel_tab": "সাইড প্যানেল ট্যাব খুলুন",
         "pick_a_panel_to_view": "দেখার জন্য একটি প্যানেল বাছুন",
-        "reset_tab_order": "ট্যাবের ক্রম রিসেট করুন",
+        "reset_tab_order": "ট্যাবের ক্রম রিসেট করো",
         "resize_panel": "প্যানেলের আকার বদলান",
         "show_line_numbers": "লাইন নম্বর দেখাও",
         "switch_to_split_view": "স্প্লিট ভিউতে যাও",
