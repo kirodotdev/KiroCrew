@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from conftest import requires_symlinks
+from conftest import make_dir_link, requires_symlinks
 from kiro_crew.artifact_store import records
 from kiro_crew.artifacts import (
     STORED_READ_FAILURES,
@@ -160,6 +160,22 @@ def test_every_read_failure_is_a_stored_read_failure(tmp_path: Path, data: bytes
 
 @requires_symlinks
 def test_it_refuses_a_linked_meta_that_get_follows(tmp_path: Path) -> None:
+    # The link's target stays in the record's own folder: get follows a link that
+    # stays inside the store, and this read refuses any link at that name.
+    store = _store(tmp_path)
+    art = store.create(name="Board", content="<p>one</p>")
+    target = store.root / art.slug / "meta.json"
+    moved = store.root / art.slug / "moved-meta.json"
+    rename_with_retry(target, moved)
+    os.symlink(moved, target)
+
+    assert _outcome(lambda: store.get(art.slug)) == ("content", "<p>one</p>")
+    with pytest.raises(ArtifactError):
+        _read(store, art.slug)
+
+
+@requires_symlinks
+def test_a_meta_linked_out_of_the_store_is_refused_by_get_too(tmp_path: Path) -> None:
     store = _store(tmp_path)
     art = store.create(name="Board", content="<p>one</p>")
     target = store.root / art.slug / "meta.json"
@@ -167,7 +183,8 @@ def test_it_refuses_a_linked_meta_that_get_follows(tmp_path: Path) -> None:
     rename_with_retry(target, moved)
     os.symlink(moved, target)
 
-    assert _outcome(lambda: store.get(art.slug)) == ("content", "<p>one</p>")
+    with pytest.raises(ArtifactError, match="refusing to read"):
+        store.get(art.slug)
     with pytest.raises(ArtifactError):
         _read(store, art.slug)
 
@@ -184,6 +201,77 @@ def test_a_linked_current_html_is_answered_as_get_answers_it(tmp_path: Path) -> 
     os.symlink(moved, target)
 
     assert _outcome(lambda: _read(store, art.slug)) == _outcome(lambda: store.get(art.slug))
+
+
+@requires_symlinks
+def test_a_current_html_linked_out_of_the_store_is_refused_not_read(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    art = store.create(name="Board", content="<p>one</p>")
+    target = store.root / art.slug / "current.html"
+    outside = tmp_path / "elsewhere.html"
+    outside.write_text("<p>a made-up line</p>", encoding="utf-8")
+    target.unlink()
+    os.symlink(outside, target)
+
+    with pytest.raises(ArtifactError, match="refusing to read") as refused:
+        _read(store, art.slug)
+
+    assert "made-up line" not in str(refused.value)
+
+
+@requires_symlinks
+def test_a_current_html_linked_inside_the_store_is_read_as_get_reads_it(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    art = store.create(name="Board", content="<p>one</p>")
+    target = store.root / art.slug / "current.html"
+    moved = store.root / art.slug / "moved-current.html"
+    rename_with_retry(target, moved)
+    os.symlink(moved, target)
+
+    assert store.get(art.slug).content == "<p>one</p>"
+    assert _read(store, art.slug).content == "<p>one</p>"
+
+
+@requires_symlinks
+def test_a_dangling_current_html_link_out_of_the_store_is_refused(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    art = store.create(name="Board", content="<p>one</p>")
+    target = store.root / art.slug / "current.html"
+    target.unlink()
+    os.symlink(tmp_path / "gone.html", target)
+
+    with pytest.raises(ArtifactError, match="refusing to read"):
+        _read(store, art.slug)
+
+
+def test_a_record_folder_linked_out_of_the_store_is_refused_like_get(tmp_path: Path) -> None:
+    # A junction on Windows (no privilege needed), a symlink elsewhere: both are links.
+    store = _store(tmp_path)
+    art = store.create(name="Board", content="<p>one</p>")
+    assert _read(store, art.slug).content == "<p>one</p>"  # the control: a real folder
+    outside = tmp_path / "outside-record"
+    rename_with_retry(store.root / art.slug, outside)
+    make_dir_link(store.root / art.slug, outside)
+
+    with pytest.raises(STORED_READ_FAILURES) as from_get:
+        store.get(art.slug)
+    with pytest.raises(STORED_READ_FAILURES) as from_read:
+        _read(store, art.slug)
+
+    assert type(from_read.value) is type(from_get.value)
+
+
+def test_a_store_under_a_linked_data_home_is_still_read(tmp_path: Path) -> None:
+    # The root's own realpath is what a resolved path is compared with, so a data
+    # home that is itself a link keeps reading.
+    real_home = tmp_path / "real-home"
+    real_home.mkdir()
+    make_dir_link(tmp_path / "linked-home", real_home)
+    store = ArtifactStore(tmp_path / "linked-home" / "artifacts")
+    art = store.create(name="Board", content="<p>one</p>")
+
+    assert store.get(art.slug).content == "<p>one</p>"
+    assert _read(store, art.slug).content == "<p>one</p>"
 
 
 def test_a_live_pointer_is_read_from_the_stores_own_copy(tmp_path: Path) -> None:

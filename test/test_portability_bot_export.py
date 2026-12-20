@@ -56,6 +56,10 @@ NOT_CARRIED = {
     "notes/scratch.md",
 }
 
+#: A bell note a private chat published (marked), and one that any export may carry.
+MARKED_NOTE = b'{"ts": "1", "kind": "agent", "title": "private", "restricted": true}\n'
+PLAIN_NOTE = b'{"ts": "2", "kind": "agent", "title": "kept", "slot": "kept"}\n'
+
 
 @pytest.fixture
 def mates_dir(tmp_path, monkeypatch):
@@ -298,6 +302,24 @@ class TestCarriedStores:
         names = _names(create_export_zip()[0])
 
         assert not [n for n in names if "artifacts/" in n]
+
+    def test_a_private_chat_note_never_rides_with_a_bot(self, patched_config_dir, mates_dir):
+        # The bell's note history is one file at the data home's root. The export writes
+        # it without its marked lines, and a Bot's stores never hold a file of that name.
+        mc = patched_config_dir
+        _write_roster(mc, {"Atlas": _bot("Atlas", "atlas")})
+        _member_store(mc, "atlas", None)
+        member = mc / "members" / "atlas"
+        (mc / "notifications.jsonl").write_bytes(MARKED_NOTE + PLAIN_NOTE)
+        (member / "notifications.jsonl").write_bytes(MARKED_NOTE)
+        (member / "dashboard" / "notifications.jsonl").write_bytes(MARKED_NOTE)
+
+        zip_bytes, _manifest = create_export_zip()
+
+        with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+            (name,) = [n for n in zf.namelist() if n.endswith("/notifications.jsonl")]
+            assert zf.read(name) == PLAIN_NOTE
+        assert _under(_names(zip_bytes), "bot-members/atlas") == CARRIED
 
 
 class TestFootprint:

@@ -397,7 +397,7 @@ def read_stored_record(root: Path, slug: str, *, max_meta_bytes: int) -> StoredR
             raise ArtifactNotFoundError(f"artifact not found: {slug}")
         text = _artifacts_disk._read_store_text_at_most(meta_path, max_meta_bytes)
         document = json.loads(text)
-        content = _artifacts_disk._read_store_text(adir / "current.html")
+        content = _artifacts_disk._read_store_text(adir / "current.html", root)
         return StoredRecord(document, meta_path, content)
 
 

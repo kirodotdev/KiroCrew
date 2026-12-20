@@ -579,23 +579,24 @@ def _read_meta_file(self: ArtifactStore, path: Path) -> Artifact:
 
 def _read_text(self: ArtifactStore, path: Path) -> str:
     """Read a store-internal text file through a pinned descriptor (:func:`_read_store_text`)."""
-    return _read_store_text(path)
+    return _read_store_text(path, self._root)
 
 
-def _read_store_text(path: Path) -> str:
-    """Read a store-internal text file through a pinned descriptor.
+def _read_store_text(path: Path, root: Path) -> str:
+    """Read a text file of the store at *root* through a pinned descriptor.
 
     The fence is asked with the ``realpath`` computed on the line above (see
-    :func:`_fence_refuses` for which gate answers, and why). The opened
-    descriptor is checked again so a replacement at the final name cannot
-    redirect the read after that first decision. It reads no store state, so a
-    read that builds no store (``artifacts.read_stored_record``, for ``current.html``)
-    reads through it too.
+    :func:`_fence_refuses` for which gate answers, and why), and a path asked
+    under *root* must still be in it once resolved (:func:`_refuse_outside`).
+    The opened descriptor is checked again so a replacement at the final name
+    cannot redirect the read after that first decision. The root is the only
+    store state it reads, so a read that builds no store
+    (``artifacts.read_stored_record``, for ``current.html``) reads through it too.
     """
     resolved = Path(os.path.realpath(path))
     if reason := _fence_refusal(resolved, "read"):
         raise ArtifactError(reason)
-    self._refuse_outside_root(path, resolved, "read")
+    _refuse_outside(root, path, resolved, "read")
     fd = _open_pinned_for_read(resolved)
     with os.fdopen(fd, "r", encoding="utf-8") as fh:
         return fh.read()
@@ -719,8 +720,17 @@ def _refuse_outside_root(self: ArtifactStore, asked: Path, resolved: Path, verb:
     that, and a store whose data folder is set in that long form asks for
     prefixed paths.
     """
-    root = Path(platform_compat.strip_extended_length_prefix(os.path.realpath(self._root)))
-    configured = Path(platform_compat.strip_extended_length_prefix(os.path.abspath(self._root)))
+    _refuse_outside(self._root, asked, resolved, verb)
+
+
+def _refuse_outside(store_root: Path, asked: Path, resolved: Path, verb: str) -> None:
+    """:func:`_refuse_outside_root` for the store at *store_root*, asked without a store.
+
+    A read that builds no store (:func:`_read_store_text`, for
+    ``artifacts.read_stored_record``) asks the same question of the same root.
+    """
+    root = Path(platform_compat.strip_extended_length_prefix(os.path.realpath(store_root)))
+    configured = Path(platform_compat.strip_extended_length_prefix(os.path.abspath(store_root)))
     asked_abs = Path(platform_compat.strip_extended_length_prefix(os.path.abspath(asked)))
     if root not in asked_abs.parents and configured not in asked_abs.parents:
         return
