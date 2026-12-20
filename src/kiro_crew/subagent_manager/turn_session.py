@@ -1052,11 +1052,17 @@ async def persist_spawn_records(
     # Persist the cleanup identity captured immediately after session
     # acquisition, together with mutable retention intent.
     try:
+        _harness_session_id = str(getattr(info, "_session_id", ""))
+        _harness = str(getattr(info, "_session_provider", "")) or (
+            info.backend if isinstance(getattr(info, "backend", None), str) else ""
+        )
         state_update: dict[str, object] = {
             # Diagnostics only; continuation uses the protected agent.json.
             "agent": agent,
-            "session_id": str(getattr(info, "_session_id", "")),
+            "session_id": _harness_session_id,
             "provider": str(getattr(info, "_session_provider", "")),
+            **({"harness": _harness} if _harness else {}),
+            **({"harness_session_id": _harness_session_id} if _harness_session_id else {}),
             # Model provenance (requested_model/resolved_model) is NOT
             # re-written here: the crash-safe write BEFORE the
             # subagent_spawn event above is the single owner of those two

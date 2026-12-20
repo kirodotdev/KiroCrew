@@ -2319,6 +2319,12 @@ client when it fires.
 | `list_subagents()` | `SubagentInfo[]` | List all subagents |
 | `get_subagent_status(agent_id)` | the run's status (`dict`: `id`, `task`, `done`, `result`, …) | Get subagent output |
 
+> **Subagent records on disk.** `sessions/subagent_<id>.jsonl` currently stores
+> metadata only (not turn or tool-call rows). To locate a subagent's underlying
+> harness session, read `harness` and `harness_session_id` (alongside `provider`
+> and `session_id`) from `subagents/<id>/state.json` while running or
+> `subagents/<id>/tombstone.json` after it ends.
+
 ### Cron Jobs
 
 | Method | Returns | Description |
