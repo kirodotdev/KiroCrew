@@ -303,6 +303,7 @@ class StorePool:
     def _bring_up(self) -> None:
         conn: _Conn | None = None
         closed = False
+        refused = False
         try:
             conn = recall_pool.spawn_child(
                 CHILD_MAX_RSS_MB,
@@ -320,6 +321,7 @@ class StorePool:
                 conn, self._warm_job(), 0, timeout=WARM_TIMEOUT_SECS, serve={}
             )
             if not frame.get("ok"):
+                refused = True
                 raise ChildUnavailable(str(frame.get("message") or "warm-up failed"))
         except Exception as exc:  # noqa: BLE001 - any failure hands the slot back
             own_stop = False
@@ -329,8 +331,9 @@ class StorePool:
                     self._warming.discard(conn)
                 conn.close()
                 # No backoff: the pool was closed before warm-up, or the connection was marked
-                # and its terminal status is ``_KILLED``.
-                own_stop = closed or (marked and conn.proc.returncode == _KILLED)
+                # and its terminal status is ``_KILLED``. A warm-up the child itself refused
+                # always backs off, whatever stopped it later.
+                own_stop = not refused and (closed or (marked and conn.proc.returncode == _KILLED))
             _budget.give()
             with self._cond:
                 self._starting -= 1

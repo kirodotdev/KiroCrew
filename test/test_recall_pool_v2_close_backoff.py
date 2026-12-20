@@ -79,8 +79,9 @@ class _Scene:
         self.events: list[threading.Event] = []
 
     def spawn(self, max_rss_mb: int, **_options: Any) -> _Child:
-        self.conns.append(_Child())
-        return self.conns[-1]
+        child = _Child()
+        self.conns.append(child)
+        return child
 
     def exchange(self, conn: _Child, job: dict, job_id: int, **_options: Any) -> dict:
         conn.ended.clear()
@@ -211,7 +212,8 @@ def test_the_next_pool_starts_its_children_on_its_second_recall(scene) -> None:
     _closed_with_recalls_in_flight(scene)
     second, tier = scene.pool(), _gateway_tier()[0]
     assert [_call(tier), _call(tier)] == [{"from": "gateway"}] * 2
-    assert sum(second.counts()[k] for k in ("starting", "idle")) == rp2.START_CHILDREN
+    counts = second.counts()
+    assert counts["starting"] + counts["idle"] == rp2.START_CHILDREN
 
 
 def test_a_pool_closed_while_its_children_warm_up_leaves_no_backoff(scene) -> None:
@@ -335,6 +337,16 @@ def test_a_warming_child_dead_when_the_pool_closed_backs_off(scene) -> None:
     assert _backed_off(pool)
 
 
+def test_a_warm_up_the_child_refused_backs_off_though_the_close_killed_it(scene) -> None:
+    resume = scene.event()
+    scene.warm, pool = scene.after(resume, {"ok": False}), scene.pool(ceiling=1)
+    scene.warming(pool)
+    pool.close()  # marks the live child and kills it before its refusal is read
+    resume.set()
+    _settled(pool)
+    assert _backed_off(pool)
+
+
 def test_a_busy_child_that_ends_by_itself_after_the_close_read_it_backs_off(scene) -> None:
     pool, answers, _calls = _closed_with_recalls_in_flight(scene, ends=1)
     assert answers == [{"from": "gateway"}] * _COUNT
@@ -347,3 +359,16 @@ def test_a_warming_child_that_ends_by_itself_after_the_close_read_it_backs_off(s
     pool.close()
     _settled(pool)
     assert (_backed_off(pool), rp2._budget.used) == (True, 0)
+
+
+def test_a_closed_connection_is_killed_before_its_stdin_closes(monkeypatch) -> None:
+    # A child that read EOF first could exit 0 by itself, which reads as a lost recall.
+    from kiro_crew import consolidation_write_child as cwc
+
+    order: list[str] = []
+    conn = object.__new__(cwc._Conn)
+    conn.proc = object()
+    conn.outbox = type("_Outbox", (), {"put": lambda _self, item: order.append("stdin")})()
+    monkeypatch.setattr(cwc, "_kill", lambda _proc: order.append("kill"))
+    conn.close()
+    assert order == ["kill", "stdin"]
