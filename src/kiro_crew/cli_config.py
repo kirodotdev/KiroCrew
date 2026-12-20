@@ -403,9 +403,11 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                 sys.exit(1)
 
             local_warnings: list[str] = []
+            file_before: list[dict] = []
 
             def _mutate_from_file(cur: dict) -> dict:
                 local_warnings.clear()
+                file_before[:] = [cur]
                 # Every new or changed workspace dir must exist, as on a base write.
                 # The overlay wins over config.json, so for ``--local`` an entry is
                 # "unchanged" against what is in force now: the base with this
@@ -480,6 +482,19 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     print(f"⚠  {warning}", file=sys.stderr)
             else:
                 print(f"✅ Config loaded from {file_path}")
+            # Per top-level key, as the keyed writes judge theirs: for ``--local``
+            # the value that loads, merged over config.json. A top-level key with a
+            # literal dot names no section the loader reads, so it moves nothing.
+            moves = [
+                (top, file_before[0].get(top, _MISSING), data.get(top, _MISSING))
+                for top in dict.fromkeys([*file_before[0], *data])
+                if "." not in top
+            ]
+            if use_local:
+                moves = [
+                    (top, _loaded_at(top, old), _loaded_at(top, new)) for top, old, new in moves
+                ]
+            _print_restart_hint(moves, base=not use_local)
             gateway_section = data.get("mcp_gateway")
             if isinstance(gateway_section, dict):
                 _warn_unapproved_share_names(_SHARE_LIST_KEY, gateway_section.get("stub_servers"))
@@ -664,7 +679,9 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     resources=f"{key}={json.dumps(parsed)}",
                 )
                 print(f"✅ {key} = {json.dumps(parsed)} (saved to config.local.json)")
-                _print_restart_hint(key, _loaded_at(key, local_before[0]), _loaded_at(key, parsed))
+                _print_restart_hint(
+                    [(key, _loaded_at(key, local_before[0]), _loaded_at(key, parsed))]
+                )
                 if dropped:
                     _print_dropped_overlay_keys(key, dropped)
                 _warn_if_bot_name_altered(key, parsed)
@@ -707,10 +724,10 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     resources=f"{key}={json.dumps(parsed)}",
                 )
                 print(f"✅ {key} = {json.dumps(parsed)}")
-                shadowed = _overlay_shadowing_keys(_written_leaf_paths(key, parsed))
+                shadowed = _written_leaves_overlay_decides(key, parsed)
                 if shadowed:
                     _print_overlay_shadowed_keys(sorted({_addressable_key(s) for s in shadowed}))
-                _print_restart_hint(key, base_before[0], parsed, base=True)
+                _print_restart_hint([(key, base_before[0], parsed)], base=True)
                 bot_name = ("agent", "bot_name")
                 if not any(bot_name[: len(s)] == s for s in shadowed):
                     # A shadowed name never loads, so its sanitized spelling
@@ -1243,6 +1260,22 @@ def _written_leaf_paths(key: str, value: object) -> list[tuple[str, ...]]:
     return out
 
 
+def _written_leaves_overlay_decides(key: str, value: object) -> set[tuple[str, ...]]:
+    """The overlay key paths that decide a leaf a base ``config set <key> <value>`` wrote.
+
+    :func:`_overlay_shadowing_keys` over :func:`_written_leaf_paths`, less an empty
+    object written where the overlay holds an object: the deep merge keeps the
+    overlay's keys over it, so the write still clears every other key there.
+    """
+    overlay = _read_overlay()
+    depth = len(key.split("."))
+    return {
+        path
+        for path in _overlay_shadowing_keys(_written_leaf_paths(key, value))
+        if not (_leaf_at(value, path[depth:]) == {} and isinstance(_leaf_at(overlay, path), dict))
+    }
+
+
 def _addressable_key(path: tuple[str, ...]) -> str:
     """Spell *path* as a dotted key ``config get``/``config set`` can address.
 
@@ -1276,14 +1309,14 @@ def _print_overlay_shadowed_keys(keys: list[str]) -> None:
 
 
 def _print_restart_hint(
-    key: str,
-    before: object,
-    after: object,
+    moves: list[tuple[str, object, object]],
     base: bool = False,
 ) -> None:
     """Say that a running gateway keeps the old value of the ``restart=True`` keys a set moved.
 
-    The config watcher reloads such a key but no applier adopts it, so each leaf the
+    *moves* holds one ``(key, before, after)`` per key the write replaced: one for a
+    keyed ``config set``, one per top-level key for a ``--file`` document. The config
+    watcher reloads such a key but no applier adopts it, so each leaf the
     write set or dropped whose value moved and that the overlay does not shadow (a
     shadowed one never loads) is checked on its own, as ``config defaults --adopt``
     does per key. A leaf dropped from the overlay counts too: the base value it
@@ -1294,20 +1327,22 @@ def _print_restart_hint(
     # the other config actions never need.
     from kiro_crew.config.schema import requires_restart
 
-    depth = len(key.split("."))
     keys: list[str] = []
-    # Both sides: replacing an object can drop a leaf the write never names.
-    leaves = _written_leaf_paths(key, after)
-    if before is not _MISSING:
-        leaves += [leaf for leaf in _written_leaf_paths(key, before) if leaf not in leaves]
-    for leaf in leaves:
-        if base and _overlay_shadowing_keys([leaf]):
-            continue
-        if _leaf_at(before, leaf[depth:]) == _leaf_at(after, leaf[depth:]):
-            continue
-        dotted = _addressable_key(leaf)
-        if requires_restart(dotted) and dotted not in keys:
-            keys.append(dotted)
+    for key, before, after in moves:
+        depth = len(key.split("."))
+        # Both sides: replacing an object can drop a leaf the write never names.
+        leaves: list[tuple[str, ...]] = []
+        for side in (after, before):
+            if side is not _MISSING:
+                leaves += [leaf for leaf in _written_leaf_paths(key, side) if leaf not in leaves]
+        for leaf in leaves:
+            if base and _overlay_shadowing_keys([leaf]):
+                continue
+            if _leaf_at(before, leaf[depth:]) == _leaf_at(after, leaf[depth:]):
+                continue
+            dotted = _addressable_key(leaf)
+            if requires_restart(dotted) and dotted not in keys:
+                keys.append(dotted)
     if keys:
         print(
             "Restart the gateway for a running instance to pick up: "
