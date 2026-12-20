@@ -2004,7 +2004,9 @@ credential is compared on the raw documents, since the build may fill it from th
 environment on both sides. Ranked keys take the product's own tight-to-loose order:
 the governance sandbox scale (`auto` read as `standard`), `DEFAULT_APPROVAL_MODES`,
 `CODE_CHANNEL_APPROVAL_MODES`, else `change_card_catalog_kinds._SETTING_ORDER`; when
-this install's value is outside the order, any change keeps it. A held key is
+this install's value is outside the order, any change keeps it.
+`dashboard.tailscale.trust_identity` is not ranked: turning it off also drops the
+login allowlist it is checked against, so any change to it keeps this install's value. A held key is
 rewritten in each installed document to this install's raw value from the same file
 (removed where that file sets none, so a value only the overlay sets, such as a channel
 token, is never copied into `config.json`) under each spelling the loader reads, and

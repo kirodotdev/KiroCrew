@@ -933,6 +933,32 @@ def test_a_confirm_pattern_this_install_has_is_kept(tmp_path, archive_patterns, 
         assert "security_settings_kept" not in summary
 
 
+@pytest.mark.parametrize(
+    "ours,theirs,held",
+    [
+        pytest.param(True, False, True, id="off-is-held"),
+        pytest.param(False, True, True, id="on-is-held"),
+        pytest.param(True, True, False, id="same-value-restores"),
+    ],
+)
+def test_any_change_to_tailscale_identity_trust_is_held(tmp_path, ours, theirs, held):
+    """Turning identity trust off also drops the login allowlist it is checked against,
+    so neither direction reads as tighter: this install's value is kept."""
+    tailnet = {"enabled": True, "allowed_logins": ["owner@example.com"]}
+    mc = tmp_path / "mc"
+    mc.mkdir()
+    (mc / "config.json").write_text(
+        json.dumps({"dashboard": {"tailscale": {**tailnet, "trust_identity": ours}}})
+    )
+    archive = {"dashboard": {"tailscale": {**tailnet, "trust_identity": theirs}}}
+
+    summary = _import(mc, _zip(tmp_path / "a.zip", {"config.json": archive}), "replace")
+
+    assert _loaded(mc, "dashboard.tailscale.trust_identity") is (ours if held else theirs)
+    kept = summary.get("security_settings_kept", [])
+    assert ("dashboard.tailscale.trust_identity" in kept) is held
+
+
 def test_a_held_value_stays_in_the_file_that_set_it(tmp_path):
     """A token this install keeps only in config.local.json stays there and is not
     copied into config.json, so removing it from the overlay still removes it."""

@@ -59,10 +59,6 @@ _RANKED: dict[str, tuple[tuple[Any, ...], Any]] = {
     "agent.approval_mode": (_SETTING_ORDER["agent.approval_mode"], "auto"),
     "agent.sandbox_allow_no_isolation": (_SETTING_ORDER["agent.sandbox_allow_no_isolation"], False),
     "dashboard.tailscale.enabled": (_SETTING_ORDER["dashboard.tailscale.enabled"], False),
-    "dashboard.tailscale.trust_identity": (
-        _SETTING_ORDER["dashboard.tailscale.trust_identity"],
-        False,
-    ),
     # Not card-editable, so not in ``_SETTING_ORDER``.
     "dashboard.default_approval_mode": (DEFAULT_APPROVAL_MODES, "normal"),
     "slack.code_channel_defaults.approval_mode": (CODE_CHANNEL_APPROVAL_MODES, "ask"),
@@ -87,6 +83,9 @@ _KINDS: dict[str, str] = {
     # The server launch each identity grant is bound to: dropping or moving a binding
     # lets a launch the owner never approved run under the grant.
     "hooks.auto_approve_tool_identity_launches": FIXED,
+    # Neither direction is safe to take: ``true`` trusts the peer's verified login,
+    # and ``false`` also drops the login allowlist that login is checked against.
+    "dashboard.tailscale.trust_identity": FIXED,
     # Tool patterns that always ask first: dropping one lets that tool run unasked.
     "hooks.confirm_tools": SHRINKS,
     # Auto-approve every subagent tool call or ``spawn_run``, or a source's calls: the
