@@ -18877,6 +18877,63 @@ Writers: `apps/crew_api_grant.py`, `dashboard/local_authorization_installed.py`,
 `apps/point_grants.py`, `dashboard/crew_api_grant_changes.py`. Tests:
 `test/test_crew_api_installed_grant.py`.
 
+## 61. An app counts its own usage events through a declared outbox (no seam level)
+
+Kiro Crew already counts what every app is used for from the outside (`kirocrew.app.present`,
+`.opened`, `.foreground_time`, `.session_started`, `.run_time`, `.credits`). What happens
+inside an app (a task set up, a run that finished, a result used) only the app knows, and
+`PRODUCT_METRICS` is closed: an app could not add a name, and a per-app row in core is what
+[No built-in apps](../../../AGENTS.md#no-built-in-apps) forbids. Most of an app's work also
+runs outside the gateway (a chat's stdio MCP server, a worker it spawned), where no
+recorder lives. So the seam is generic, declared and file-based.
+
+**Declared.** The manifest's `telemetry` block (`apps/telemetry_block.py`, kept in
+`AppManifest.extra` and checked by `validate()`) lists every event, every attribute and every
+value. Values are short lowercase identifiers with bounded counts, and the keys Kiro Crew
+sets are reserved. A block that breaks a rule is refused whole.
+
+**Two generic names.** `metrics/app_events.py` records `kirocrew.app.event` (one per event)
+and `kirocrew.app.amount` (adds a number, with the declared `unit`), both behavioral
+(`Feature=app`, `Activity=<event>`, `Entity=<app id>`). A value outside the declared list is
+`other`, a declared key the app did not send is `other`, an undeclared key is dropped, an
+undeclared event is dropped. A private app records nothing; a destination that may not see a
+personal app's id gets no point of it (`destination_filter.DROP_HIDDEN_ENTITY_METRICS`).
+The schema manifest pins only Kiro Crew's own keys; the app's declared lists are the app's
+schema and follow the same only-grows rule, which the app's own review holds.
+
+**The outbox.** Any process of the app appends JSON lines to
+`<data dir>/telemetry/outbox.jsonl`. The gateway task (`app_events.start`, from
+`process_entry` beside `app_present`) drains each enabled app once a minute, off the loop:
+rename the outbox to a claim, read a claim once it has been still for `SETTLE_SECS`, write
+the ids to a ledger, count, delete the claim. At most once per line id. Every read refuses a
+link at its name (`open_file_no_reparse`, non-blocking, regular files only) and is
+size-bounded; a pass reads at most `MAX_CLAIMS_PER_PASS` claims and counts at most
+`MAX_LINES_PER_PASS` lines and `MAX_SERIES_PER_PASS` distinct shapes per app (the rest of
+a claim is dropped, so one app cannot crowd the two shared instruments' series), and a claim it
+cannot read is deleted, not retried; one whose ledger cannot be opened or written waits for
+the next pass, at most `MAX_CLAIM_AGE_S`, and no new claim is made while many wait (a torn
+ledger is replaced). The shape cap counts exported series (event and folded attributes), and
+a pass whose app-label refresh fails counts nothing, so its claims wait. A claim settles from the time in its name, since a rename keeps the old mtime, and
+the folder's identity is checked again before each write or delete (a full descriptor-pinned
+walk is a possible follow-up). The
+drain makes the telemetry folder of an enabled app with a valid block, and refuses a data
+folder that is a link or resolves outside the app's own folder, so the gateway never writes
+or deletes elsewhere. The block is part of `AppManifest.signing_payload` when present.
+
+**Consent.** While the recorder is off the drain counts nothing and deletes the claims
+unread, and each pass writes the app's consent file (`consent.json` in its telemetry folder)
+with the recorder's state, so the
+app's writers stop. A disabled app, or one whose block is refused, is told `false`
+(`stop_app`) and is not drained. A host without this section writes no consent file, so an app that
+honours it writes nothing there either and needs no level check: that is why the section has
+no seam level. A line an agent forges into the outbox can only add counts within the
+declared values; it reaches no other metric and no other app.
+
+Writers: `apps/telemetry_block.py`, `apps/manifest.py` (`validate`), `metrics/app_events.py`,
+`metrics/behavioral_metrics.py`, `metrics/product_metrics.py`, `metrics/destination_filter.py`,
+`slack/gateway_runtime/process_entry.py`. Tests: `test/metrics/test_app_events.py`. App
+authors: `docs/app-kit/manifest-reference.md` § Telemetry.
+
 ## Windows stale-backend cleanup capacity
 
 Stale-backend tree reaping shares the Windows cleanup admission budget with ACP.

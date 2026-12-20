@@ -504,7 +504,7 @@ every attribute value on it comes from a closed set. Histograms,
 | Sessions and turns | `session.started`, `session.idle_expired`, `subagent.spawned`, `subagent.completed`, `context.compactions`, `turn.completed`, `turn.timeout.cause` |
 | Crew sessions | `crew.session.started`, `crew.turn.started`, `crew.session.tree.depth`, `crew.session.tree.child`, `crew.session_control.calls` |
 | Work ledger and conductor mode | `work.created`, `work.item_closed`, `work.dispatches`, `work.reports`, `crew_mode.turned_on`, `crew_mode.new_chats`, `crew_mode.runs_finished`, `crew_mode.steers_per_run`, `crew_mode.worker_waits` |
-| Features | `cron.fires`, `artifact.created`, `workflow.runs`, `approval.decisions`, `autonudge.loops.started`, `autonudge.loops.stopped`, `autonudge.ticks`, `monitor.decisions`, `webhook.requests`, `memory.recalled`, `lesson.injected`, `skill.lazy_load.count`, `app.installed`, `app.updated`, `app.uninstalled`, `app.session_started`, `app.run_time`, `app.credits`, `app.present`, `app.opened`, `app.foreground_time`, `channel.message.received`, `approval_mode.turns`, `ui.control.clicked`, `onboarding.step`, `feature.used` |
+| Features | `cron.fires`, `artifact.created`, `workflow.runs`, `approval.decisions`, `autonudge.loops.started`, `autonudge.loops.stopped`, `autonudge.ticks`, `monitor.decisions`, `webhook.requests`, `memory.recalled`, `lesson.injected`, `skill.lazy_load.count`, `app.installed`, `app.updated`, `app.uninstalled`, `app.session_started`, `app.run_time`, `app.credits`, `app.present`, `app.opened`, `app.foreground_time`, `app.event`, `app.amount`, `channel.message.received`, `approval_mode.turns`, `ui.control.clicked`, `onboarding.step`, `feature.used` |
 | Inventory (gauges) | `inventory.crons.active`, `inventory.monitor_loops.active`, `inventory.skills.installed`, `inventory.memory.migrated`, `inventory.knowledge.documents`, `inventory.lessons`, `inventory.mcp.servers`, `inventory.config.toggle`, `inventory.probe.failures`, `inventory.members`, `inventory.voice.provider` |
 | Voice | `voice.stt.started`, `voice.stt.ended`, `voice.stt.errors`, `voice.unavailable`, `voice.tts.replies` |
 | Recommendations | `tips.feedback`, `tips.context_pick`, `feature_video.status`, `milestone.panel_opened`, `milestone.starter_clicked`, `milestone.reached`, `milestone.skipped`, `milestone.mark_all_done`, `milestone.notice_shown`, `milestone.features_completed` |
@@ -566,6 +566,24 @@ collector can admit user behavior by scope without taking the inventory gauges.
 Every other metric uses the scope `kiro_crew`. `Feature` and `Activity` are
 constants or values the emit site already closed; `Entity` carries the closed
 target id that earlier releases sent as `feature` or `milestone`.
+
+`kirocrew.app.event` and `kirocrew.app.amount`, from the features group, are
+behavioral metrics too: an app's own usage events, which it declares in the
+`telemetry` block of its `app.json` ([manifest reference](../app-kit/manifest-reference.md#telemetry)).
+`Feature` = `app`, `Entity` and `entity_version` as on the other app metrics, and
+`Activity` = the event name the app declared. `event` counts one per event the app
+reported; `amount` adds the number the app reported (credits, minutes, a count),
+with `unit` (`credit` / `minute` / `second` / `count`) from the manifest. Every
+other attribute is one the app declared, with the values it declared, and anything
+else it sends is recorded as `other`; an attribute it declared but did not send is
+`other` too, and one it did not declare is dropped. So these two rows have keys
+that differ from app to app: `schema_manifest.json` pins only the keys Kiro Crew
+sets (`Feature`, `Activity`, `Entity`, `entity_version`, `unit`), and each app's
+declared lists are that app's own schema, which it only ever adds to. An app with no
+public id (`private`) records neither metric, and a destination that may not see
+an app's name (a `personal.<id>`, or a `<namespace>.<name>` it does not list) receives
+no point of either for it, rather than one labelled `private`. Nothing is recorded while recording is off: the gateway then
+deletes what an app wrote to its outbox without reading it.
 
 `kirocrew.onboarding.step`, from the features group, is a behavioral metric too.
 It counts each first-run step a person finished: `Feature` = `onboarding`,

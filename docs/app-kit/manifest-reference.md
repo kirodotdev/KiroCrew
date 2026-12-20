@@ -2597,6 +2597,76 @@ and the owner edits them on your app's page in Kiro Crew
   (`backend.hooks`). A spawned backend runs in the sandbox, which hides the file from it.
 - Hosts at App Kit seam level 59 or later honour the field.
 
+## Telemetry
+
+### `telemetry`: Usage Events Your App Counts
+
+Declare each usage event your app counts, with every attribute it carries and every
+value an attribute may take. Kiro Crew counts them as `kirocrew.app.event` (one per
+event) or `kirocrew.app.amount` (adds a number), under your app's name, and sends them
+wherever it sends its own usage data, under the same switch
+([OTLP export guide](../guides/telemetry-otlp-export.md#the-product_metrics-preset)):
+
+```json
+{
+  "telemetry": {
+    "lists": { "size": ["0", "1", "2_10", "gt10"] },
+    "events": {
+      "run_started": { "attributes": { "kind": ["search", "demo"], "agents": "size", "resumed": "bool" } },
+      "run_credits": { "unit": "credit", "attributes": { "kind": ["search", "demo"] } }
+    }
+  }
+}
+```
+
+- An event name is up to four dot-separated lowercase parts (`run_started`,
+  `el.run_started`). At most 64 events.
+- An attribute is a list of values, the name of a list under `lists`, or `"bool"`
+  (`true` / `false`). A value is a short lowercase identifier: letters, digits, `_`,
+  `.` and `-`, at most 32 characters and with no run of 12 hex digits, so it cannot
+  hold a path, a sentence or an id.
+  At most 24 attributes per event, 64 values per list, 4,000 values in all. `app`,
+  `event`, `unit` and `entity_version` are Kiro Crew's own and cannot be declared.
+- An event with `unit` (`credit`, `minute`, `second` or `count`) is an amount: report
+  the number to add. One without is a count.
+- A block that breaks a rule is refused whole and `kirocrew app validate` says why. A
+  signed app's signature covers the block.
+
+To report an event, append one JSON line to `<data dir>/telemetry/outbox.jsonl`, from
+any process your app runs (its backend, its MCP server, a worker it spawned):
+
+```json
+{"v": 1, "id": "<32 lowercase hex, new for each line>", "event": "run_started", "attrs": {"kind": "search", "agents": "2_10"}}
+{"v": 1, "id": "<32 lowercase hex>", "event": "run_credits", "amount": 12.5, "attrs": {"kind": "search"}}
+```
+
+- Open the outbox, append one line in one write, and close it, for every event: the
+  gateway moves the outbox aside to read it, so a writer that keeps it open can lose
+  lines. The gateway makes the `telemetry` folder for an enabled app that declares a
+  block.
+- The gateway reads the outbox about once a minute and counts each `id` once, at most
+  5,000 lines and 500 distinct event-and-attribute shapes per app per pass: lines past
+  either cap are dropped, not kept for later. A line over 4 KiB, a line that is not this
+  shape and an undeclared event are dropped, and an amount over 1,000,000 adds nothing, as does any amount past
+  1,000,000 in all for one app in one pass. A value
+  you did not declare is counted as `other`, an attribute you declared but did not send
+  is `other` too, and one you did not declare is dropped.
+- Write a line only while `<data dir>/telemetry/consent.json` reads
+  `{"v": 1, "recording": true}` and was written in the last few minutes. Kiro Crew writes
+  that file on each pass, about once a minute, and it reads
+  `false` while the person has usage data off; the gateway then deletes the outbox
+  unread. A host without this feature writes no such file, so your app writes nothing.
+  Keep the outbox small: stop appending past a few MiB.
+- Only an app with a public id (a store or registry install, or a personal app's
+  `personal.<id>` while the build sends those) is counted, and only a destination that
+  may see that id gets its counts: one that may not gets none, rather than counts
+  labelled `private`. Never put content in a value:
+  no prompt, code, path, file name, task name, model output or email. Map an error to a
+  class you declared, never its message.
+- Your declared lists are a schema the people reading the data build on: only add to
+  them. Removing or renaming a value or attribute breaks their charts.
+- Say in your app's store text that it sends usage counts, and under which switch.
+
 ## Notification channels
 
 ```json

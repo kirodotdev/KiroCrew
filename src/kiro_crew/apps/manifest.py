@@ -664,6 +664,11 @@ class AppManifest:
         errors.extend(self.credential_masks_errors)
         errors.extend(self.agent_readonly_dirs_errors)
         errors.extend(self.owner_ceilings_errors)
+        if "telemetry" in self.extra:
+            # Usage events the app counts (kiro_crew.metrics.app_events); imported only for one.
+            from kiro_crew.apps import telemetry_block  # noqa: PLC0415
+
+            errors.extend(telemetry_block.errors(self.extra["telemetry"]))
 
         # Path containment check on all app-root-relative resource paths.
         # Canonical (screened canonicalisation + is_relative_to) when app_root is known; lexical
@@ -1019,6 +1024,10 @@ class AppManifest:
         if self.ownerCeilings:
             # Which data-home file the owner's page writes, and what it may hold.
             body["ownerCeilings"] = self.ownerCeilings
+        if self.extra.get("telemetry") is not None:
+            # What the app's usage counts may send (telemetry_block). Only when
+            # present, so a manifest signed before the block existed keeps its payload.
+            body["telemetry"] = self.extra["telemetry"]
         if self.notifications.channels:
             # Channel declarations gate what an app may push and at which
             # default priority -- tampering must invalidate the signature.

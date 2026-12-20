@@ -77,6 +77,12 @@ PRIVATE = "private"
 #: Another metric's ``Entity`` (a tip's document name) may hold a ``.`` too.
 APP_METRIC_PREFIX = "kirocrew.app."
 
+#: App metrics whose other attributes are the app's own declared names
+#: (``metrics/app_events.py``). A point whose ``Entity`` this destination may not
+#: see is DROPPED, not sent as ``private``: its event and values would still
+#: describe the app, under a name nobody can group them by.
+DROP_HIDDEN_ENTITY_METRICS = frozenset({"kirocrew.app.event", "kirocrew.app.amount"})
+
 
 def validate_point_attributes(attributes: Optional[Mapping[str, str]]) -> "dict[str, str]":
     """Return *attributes* as a plain dict, or raise on an unreviewed key.
@@ -288,6 +294,8 @@ class FilteredMetricExporter:
         if self._allow is not None and metric.name not in self._allow:
             return None
         metric = self._hide_entities(metric)
+        if metric is None:
+            return None
         if not self._point_attributes:
             return metric
         data = getattr(metric, "data", None)
@@ -302,6 +310,9 @@ class FilteredMetricExporter:
 
     def _hide_entities(self, metric: Any) -> Any:
         """*metric* with each hidden ``Entity`` sent as ``private``, or *metric* itself.
+
+        On a :data:`DROP_HIDDEN_ENTITY_METRICS` metric a hidden point is dropped
+        instead, and ``None`` is returned when no point is left.
 
         A point whose ``Entity`` is namespaced and not named by this destination gets ``Entity`` and
         ``entity_version`` set to ``private``. It can then share its attributes
@@ -323,14 +334,18 @@ class FilteredMetricExporter:
             if sent == entity:
                 out.append(point)
                 continue
+            hidden = True
+            if metric.name in DROP_HIDDEN_ENTITY_METRICS and sent == PRIVATE:
+                continue  # sent as personal.other past the daily cap: kept, like other app metrics
             new = dict(attrs)
             new["Entity"] = sent
             if "entity_version" in new:
                 new["entity_version"] = PRIVATE
             out.append(dataclasses.replace(point, attributes=new))
-            hidden = True
         if not hidden:
             return metric
+        if not out:
+            return None
         # Only a Sum (a counter) adds: every metric that carries Entity is one
         # (``test_product_metrics``). shortcut: another kind keeps its points
         # unmerged; merge it too if a gauge ever carries Entity.
