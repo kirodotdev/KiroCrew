@@ -566,3 +566,154 @@ def test_d5_an_own_row_is_a_ratchet_on_the_tree(landing) -> None:
     (repo / "src/kiro_crew/own.py").write_text("def o(a):\n    return a + 1\n", "utf-8")
     (why,) = _twin_red(repo, landing.m0)
     assert "kiro_crew.own:o changed since" in why and "pin-twins kiro_crew.own:o" in why, why
+
+
+# ── D6: repin, the one re-pin after a merge of main ─────────────────────────────
+#
+# A third synthetic repo. Main ``r0`` holds ``f``, ``s``, ``w``, ``k`` and a test file.
+# The PR makes ``f`` a seam (kind main), ``s`` a seam whose off path adds ``+ 0`` (a
+# shaped row with a reason), edits ``w`` with no switch read (an ungated row) and adds a
+# test to the test file, all pinned against ``r0`` (MAIN_BASE). Main ``r1`` edits ``f``,
+# the untouched lines of ``s`` and the test file; ``pr_merged`` is the PR's merge of it,
+# and ``pr_merged_k`` a commit on that which edits ``k``. ``main_clean`` edits only ``f``
+# and ``pr_clean`` merges it.
+
+_R_MAIN = (
+    "def f(a):\n    b = a + 1\n    return b\n\n\n"
+    "def s(a):\n    x = a * 2\n    z = x - 0\n    y = z + 1\n    return y\n\n\n"
+    "def w(a):\n    return a - 1\n\n\ndef k(a):\n    return a + 9\n"
+)
+_R_PR = (
+    "from kiro_crew.edition_locks import runtime_fabric_on\n\n\n"
+    "def f(a):\n    if runtime_fabric_on():\n        return 0\n    b = a + 1\n    return b\n\n\n"
+    "def s(a):\n    if runtime_fabric_on():\n        return 1\n    x = a * 2\n    z = x - 0\n"
+    "    y = z + 1\n    return y + 0\n\n\n"
+    "def w(a):\n    return a - 2\n\n\ndef k(a):\n    return a + 9\n"
+)
+_R_TEST = "def test_m():\n    assert 1\n"
+_R_DATA = "test/runtime_fabric_guard_data.py"
+_R_SEAMS = {("kiro_crew.m", "f"): "L1", ("kiro_crew.m", "s"): "L1"}
+gr = _script("rf_switch_guards_repin")
+
+
+def _r_data(main_base: str) -> SimpleNamespace:
+    return SimpleNamespace(
+        MAIN_BASE=main_base[:12],
+        SWITCH_SEAMS=dict(_R_SEAMS),
+        SWITCH_COPIES={},
+        OFF_PINNED={},
+        FILE_LANE={},
+        GUARD3_KNOWN=(),
+        MUST_BE_ZERO=frozenset(),
+    )
+
+
+@pytest.fixture
+def repinning(tmp_path: Path, monkeypatch) -> SimpleNamespace:
+    repo = tmp_path / "repinning"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "test").mkdir()
+    (repo / "test/test_m.py").write_text(_R_TEST, encoding="utf-8")
+    _git(repo, "add", "test/test_m.py")
+    r0 = _commit(repo, "src/kiro_crew/m.py", _R_MAIN, "r0")
+    _git(repo, "checkout", "-q", "-b", "pr")
+    (repo / "src/kiro_crew/m.py").write_text(_R_PR, encoding="utf-8")
+    (repo / "test/test_m.py").write_text(_R_TEST + "\n\ndef test_pr():\n    assert 1\n", "utf-8")
+    (repo / _R_DATA).write_text(f'MAIN_BASE = "{r0[:12]}"\n', encoding="utf-8")
+    monkeypatch.setattr(g, "REPO", repo)
+    seams = set(_R_SEAMS) | {("kiro_crew.m", "w")}
+    rows, _ = g.pin(seams, {}, _r_data(r0), r0, repo)
+    rows[("kiro_crew.m", "s")].reason = "ruled: the off path adds zero"
+    rows[("kiro_crew.m", "w")].kind = gu.UNGATED
+    rows[("kiro_crew.m", "w")].reason = "read: our edit of w"
+    g.write_rows(rows, repo / gm.ROWS_FILE)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "pr: rows pinned at r0")
+    _git(repo, "checkout", "-q", "-b", "main_clean", r0)
+    _edit(repo, "src/kiro_crew/m.py", "    return b\n", "    return b * 2\n", "main edits f")
+    _git(repo, "checkout", "-q", "main")
+    (repo / "test/test_m.py").write_text("import os\n\n\n" + _R_TEST, encoding="utf-8")
+    _git(repo, "add", "test/test_m.py")
+    text = _R_MAIN.replace("    return b\n", "    return b * 2\n").replace("x - 0", "x - 1")
+    r1 = _commit(repo, "src/kiro_crew/m.py", text, "r1: main edits f, s and the test")
+    for branch, other in (("pr_merged", "main"), ("pr_clean", "main_clean")):
+        _git(repo, "checkout", "-q", "-b", branch, "pr")
+        _git(repo, "merge", "-q", "--no-ff", "-m", f"merge {other}", other)
+    _git(repo, "checkout", "-q", "-b", "pr_merged_k", "pr_merged")
+    _edit(repo, "src/kiro_crew/m.py", "    return a + 9\n", "    return a + 10\n", "edit k")
+    _git(repo, "checkout", "-q", "main")
+
+    def clone(branch: str, depth: int | None = None, main: str | None = None) -> Path:
+        dest = tmp_path / f"r-{branch}-{depth}-{main}"
+        more = ["--depth", str(depth)] if depth else []
+        _git(tmp_path, "clone", "-q", *more, "--branch", branch, repo.as_uri(), str(dest))
+        if main is not None:
+            _git(dest, "update-ref", "refs/remotes/origin/main", f"refs/remotes/origin/{main}")
+        monkeypatch.setattr(g, "REPO", dest)
+        return dest
+
+    return SimpleNamespace(clone=clone, r0=r0, r1=r1)
+
+
+def _repin(repo: Path, data: SimpleNamespace, capsys) -> tuple[int, str]:
+    code = gr.repin(g, data, repo, repo / gm.ROWS_FILE, repo / _R_DATA, None)
+    return code, capsys.readouterr().out
+
+
+def test_d6_repin_bumps_main_base_and_prints_only_what_a_person_reads(repinning, capsys) -> None:
+    """After a merge of main: MAIN_BASE moves to the main the tree holds, ``f`` (main's
+    edit merged) is only counted, ``s`` (main edited its function) gets ``TODO`` back and
+    is printed, and the test file main changed is named for Guard 3."""
+    repo = repinning.clone("pr_merged")
+    data = _r_data(repinning.r0)
+    code, out = _repin(repo, data, capsys)
+    assert code == 1, out
+    assert f"MAIN_BASE {repinning.r0[:12]} -> {repinning.r1[:12]}" in out, out
+    assert (repo / _R_DATA).read_text(encoding="utf-8") == f'MAIN_BASE = "{repinning.r1[:12]}"\n'
+    printed = [line for line in out.splitlines() if not line.startswith(("MAIN_BASE", "repin:"))]
+    assert printed == [
+        "reason kiro_crew.m:s (shaped): main's function changed; was: ruled: the off path "
+        "adds zero",
+        "guard3 to run: python3 scripts/rf_switch_guards.py main-tests --paths test/test_m.py",
+    ], out
+    assert "1 moved only with main's edit" in out and "2 item(s) need a person" in out, out
+    rows = g.read_rows(repo / gm.ROWS_FILE)
+    seams = set(_R_SEAMS) | {("kiro_crew.m", "w")}
+    red, _aside, _why = g.judge_tree(repo, data, rows, seams, data.MAIN_BASE)
+    assert [(f.rule, f.detail.split(":", 2)[1]) for f in red] == [("G4-no-reason", "s")]
+
+
+def test_d6_repin_again_once_the_reasons_are_read_needs_no_one(repinning, capsys) -> None:
+    repo = repinning.clone("pr_merged")
+    data = _r_data(repinning.r0)
+    _repin(repo, data, capsys)
+    rows = g.read_rows(repo / gm.ROWS_FILE)
+    rows[("kiro_crew.m", "s")].reason = "ruled again: the off path still adds zero"
+    g.write_rows(rows, repo / gm.ROWS_FILE)
+    code, out = _repin(repo, data, capsys)
+    assert code == 0 and out.splitlines()[-1].endswith("nothing needs a person"), out
+    assert "MAIN_BASE" not in out and g.read_rows(repo / gm.ROWS_FILE) == rows
+
+
+def test_d6_repin_of_a_clean_merge_of_main_needs_no_one(repinning, capsys) -> None:
+    repo = repinning.clone("pr_clean", None, "main_clean")
+    code, out = _repin(repo, _r_data(repinning.r0), capsys)
+    assert code == 0 and "1 moved only with main's edit" in out, out
+    assert "nothing needs a person" in out, out
+
+
+def test_d6_repin_adds_an_ungated_row_for_a_new_edit_of_a_main_function(repinning, capsys) -> None:
+    code, out = _repin(repinning.clone("pr_merged_k"), _r_data(repinning.r0), capsys)
+    assert code == 1 and f"new    kiro_crew.m:k (ungated): {g.TODO_REASON}" in out, out
+
+
+def test_d6_repin_where_no_main_is_named_refuses_and_once_landed_has_nothing_to_do(
+    repinning, landing, capsys
+) -> None:
+    code, out = _repin(repinning.clone("pr", 1), _r_data(repinning.r0), capsys)
+    assert code == 2 and "not named here" in out and gm.SPEC in out, out
+    repo = landing.clone("seam_edit", 2)
+    code = gr.repin(g, _r_data(landing.m0), repo, repo / gm.ROWS_FILE, repo / _R_DATA, None)
+    out = capsys.readouterr().out
+    assert code == 0 and "nothing to re-pin, landed:" in out, out

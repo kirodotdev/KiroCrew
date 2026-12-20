@@ -722,7 +722,7 @@ RFC D7 moved "Minimum sandbox level" to Green: the organisation's `crew_sandbox_
 
 ## Runtime Fabric switch
 
-`edition_locks.runtime_fabric_on()` is the Runtime Fabric switch. The gateway freezes it once at start (`freeze_runtime_fabric`, see config.md, `dashboard.feature_previews.runtime_fabric`), and an LTS build reads it off. The contract is that **with the switch off, Kiro Crew is main**: the same code paths, served settings, texts and test results as the main commit the branch was cut from. The switch-on code lives beside main's code and is reached only through a read of the switch. This section names the parts of that contract and the guards that hold it. The guards are `scripts/rf_switch_guards.py` and its siblings (`rf_switch_guards_g3.py`, `rf_switch_guards_g4.py`, `rf_switch_guards_merge.py`, `rf_switch_guards_settings.py`, `rf_switch_guards_twins.py`, `rf_switch_guards_ungated.py`), their data is `test/runtime_fabric_guard_data.py`, and their tests are the `test/test_runtime_fabric_*` files. Every guard failure message names this section.
+`edition_locks.runtime_fabric_on()` is the Runtime Fabric switch. The gateway freezes it once at start (`freeze_runtime_fabric`, see config.md, `dashboard.feature_previews.runtime_fabric`), and an LTS build reads it off. The contract is that **with the switch off, Kiro Crew is main**: the same code paths, served settings, texts and test results as the main commit the branch was cut from. The switch-on code lives beside main's code and is reached only through a read of the switch. This section names the parts of that contract and the guards that hold it. The guards are `scripts/rf_switch_guards.py` and its siblings (`rf_switch_guards_g3.py`, `rf_switch_guards_g4.py`, `rf_switch_guards_merge.py`, `rf_switch_guards_repin.py`, `rf_switch_guards_settings.py`, `rf_switch_guards_twins.py`, `rf_switch_guards_ungated.py`), their data is `test/runtime_fabric_guard_data.py`, and their tests are the `test/test_runtime_fabric_*` files. Every guard failure message names this section.
 
 ### Seams and twins
 
@@ -739,7 +739,7 @@ RFC D7 moved "Minimum sandbox level" to Green: the organisation's `crew_sandbox_
 | Guard 2, `off-start` | same file | A fresh interpreter with the switch off imports `OFF_START_ENTRIES` and loads no fabric-only module; with `--against-base`, nothing main does not load beyond `OFF_LOAD_ALLOWED`. |
 | `off-settings` | `rf_switch_guards_settings.py` | The settings served with the switch off are main's, beyond `OFF_SETTINGS_EXTRA`. |
 | Guard 3, `main-tests` | the guard script, on a heavy box | Main's own copy of each test file the branch changed runs against the tree with the switch off. Each failing id is in `GUARD3_KNOWN` with a class, and the classes `OFF-BEHAVIOUR` and `UNKNOWN` hold no id. |
-| Guard 4, `off-projection` | `test_every_seam_keeps_its_pinned_off_projection` and its neighbours | Each seam folded off (the switch read replaced by `False`) has the digest pinned in `test/runtime_fabric_guard4_rows.tsv`. A `main` row equals main's function, a `shaped` row names why it is not (`G4-no-reason` while it reads `TODO`), and an `ungated` row is a main function the branch edits without a switch read. A seam with no row is `G4-unpinned`, a row that names no seam is `G4-stale`, and a fold the guard cannot do exactly is `G4-inexact`. |
+| Guard 4, `off-projection` | `test_every_seam_keeps_its_pinned_off_projection` and its neighbours | Each seam folded off (the switch read replaced by `False`) has the digest pinned in `test/runtime_fabric_guard4_rows.tsv`. A `main` row equals main's function, a `shaped` row names why it is not, and an `ungated` row is a main function the branch edits without a switch read, with a reason too (`G4-no-reason` while either reads `TODO`). A seam with no row is `G4-unpinned`, a row that names no seam is `G4-stale`, and a fold the guard cannot do exactly is `G4-inexact`. |
 | Twin pins | `test_fabric_copies_follow_main.py` | Main's own function a twin was written from still has the digest it had at the main commit the twin was last reconciled with. So an edit of main's reaches the person who must port it, at every clone shape, and the branch's own edit of that function does not count. |
 | Static pins | `runtime_fabric_main_parent.static_pin` and its callers | A value of main's (a text, a list, a digest) that a switch-off test compares with is main's. |
 
@@ -763,6 +763,26 @@ python3 scripts/rf_switch_guards.py pin-twins all
 ```
 
 Carry main's change into each twin first, or note why it does not apply. `pin-twins` writes main's digest at `main_in_tree()` and sets `reconciled` to that commit. An own row is pinned to the tree.
+
+### Re-pinning after a merge of main
+
+After the branch merges main, the main the tree holds is newer than `MAIN_BASE`, and `pin` refuses until the two agree. One command does the re-pin:
+
+```bash
+python3 scripts/rf_switch_guards.py repin -n 8
+python3 scripts/rf_switch_guards.py repin --no-guard3
+```
+
+`repin` sets `MAIN_BASE` to `main_in_tree()`, re-pins every Guard 4 row against it and recomputes the `ungated` rows. A `shaped` or `ungated` row whose main function changed gets `TODO` back in its reason, so `G4-no-reason` asks a person to read it again. A row that stores no `main_digest` keeps its reason. The command prints only what a person reads: a new or dropped row, a changed kind or `delta`, and a reason set back to `TODO`. It only counts a row whose digest moved with main's edit merged. It then lists each twin row whose main function main changed. Last, it runs Guard 3 on the test files that both the branch and main changed since the old `MAIN_BASE` (`--no-guard3` prints that command instead). It exits 1 while something needs a person, 2 where the main the tree holds is not named, and 0 once this PR has landed.
+
+Then a person does the rest:
+
+1. Read each printed row and write its reason.
+2. Port each listed twin, then run `pin-twins` for its row.
+3. Give each new Guard 3 id a class in `GUARD3_KNOWN`, and drop each id that passes now.
+4. Run the `test_runtime_fabric_*` tests. A static pin whose value main moved fails there with the value to pin.
+
+The re-pin goes in a commit of its own.
 
 ### Landed mode
 

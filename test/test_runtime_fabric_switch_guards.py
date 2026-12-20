@@ -911,9 +911,12 @@ def test_an_operand_before_the_switch_still_runs_off() -> None:
     )
 
 
-def test_pin_keeps_a_shaped_reason_and_prints_a_main_row_that_stopped_being_main(
+def test_pin_keeps_a_reason_until_mains_function_changes_and_prints_a_main_row_that_left(
     tmp_path: Path, monkeypatch
 ) -> None:
+    """A shaped row's reason is about our lines against main's function: ``pin`` keeps it
+    while main's function is the one it was read against, and puts ``TODO_REASON`` back
+    once main's function changes, so ``G4-no-reason`` asks a person to read it again (D6)."""
     root = _tree(tmp_path, SEAM_SRC)
     main_now = {"text": MAIN_SRC}
 
@@ -922,19 +925,48 @@ def test_pin_keeps_a_shaped_reason_and_prints_a_main_row_that_stopped_being_main
 
     monkeypatch.setattr(g, "main_projection", fake_main)
     seams = {("kiro_crew.main_mod", "f")}
+    key = ("kiro_crew.main_mod", "f")
     rows, log = g.pin(seams, {}, G4, "m1", root)
-    assert rows[("kiro_crew.main_mod", "f")].kind == "main" and log[0].startswith("new main")
+    assert rows[key].kind == "main" and log[0].startswith("new main")
     main_now["text"] = MAIN_SRC.replace("a + 1", "a + 2")
     rows, log = g.pin(seams, rows, G4, "m2", root)
-    assert rows[("kiro_crew.main_mod", "f")].kind == "shaped"
+    assert rows[key].kind == "shaped"
     assert log == ["main -> shaped kiro_crew.main_mod:f: no longer main's at m2"]
-    rows[("kiro_crew.main_mod", "f")].reason = "a ruled reason"
-    main_now["text"] = MAIN_SRC
+    rows[key].reason = "a ruled reason"
     rows, log = g.pin(seams, rows, G4, "m3", root)
-    assert rows[("kiro_crew.main_mod", "f")].reason == "a ruled reason"
-    assert rows[("kiro_crew.main_mod", "f")].kind == "shaped" and log[0].startswith(
-        "shaped -> main?"
-    )
+    assert rows[key].reason == "a ruled reason" and log == []
+    main_now["text"] = MAIN_SRC
+    rows, log = g.pin(seams, rows, G4, "m4", root)
+    assert rows[key].reason == g.TODO_REASON and rows[key].kind == "shaped"
+    assert log[0] == "reason reset kiro_crew.main_mod:f: main's function changed at m4"
+    assert log[1].startswith("shaped -> main?")
+    assert [r for r, _ in _g4(tmp_path / "b", SEAM_SRC, rows)] == ["G4-no-reason"]
+
+
+def test_pin_resets_an_ungated_reason_once_mains_function_changes(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """An ungated row's reason reads our edit against main's function too: the same reset,
+    and the same ``G4-no-reason`` while it reads ``TODO``."""
+    root = _tree(tmp_path, SEAM_SRC)
+    main_now = {"text": MAIN_SRC.replace("a + 1", "a + 2")}
+
+    def fake_main(rev, module, qual, want=""):
+        return f"{module}:{qual}", g.project(main_now["text"], module, qual)
+
+    monkeypatch.setattr(g, "main_projection", fake_main)
+    seams = {("kiro_crew.main_mod", "f")}
+    key = ("kiro_crew.main_mod", "f")
+    rows, _ = g.pin(seams, {}, G4, "m1", root)
+    rows[key].kind, rows[key].reason = "ungated", "our edit, read"
+    assert _g4(tmp_path / "b", SEAM_SRC, rows) == []
+    rows, log = g.pin(seams, rows, G4, "m2", root)
+    assert rows[key].reason == "our edit, read" and log == []
+    main_now["text"] = MAIN_SRC.replace("a + 1", "a + 3")
+    rows, log = g.pin(seams, rows, G4, "m3", root)
+    assert rows[key].kind == "ungated" and rows[key].reason == g.TODO_REASON
+    assert log == ["reason reset kiro_crew.main_mod:f: main's function changed at m3"]
+    assert [r for r, _ in _g4(tmp_path / "c", SEAM_SRC, rows)] == ["G4-no-reason"]
 
 
 def test_rows_round_trip_through_the_tsv(tmp_path: Path) -> None:

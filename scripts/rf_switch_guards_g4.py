@@ -57,6 +57,8 @@ ROW_FIELDS = (
     "delta",
 )
 TODO_REASON = "TODO: why the off projection is not main's"
+#: The kinds whose ``reason`` a person wrote reading our lines against main's function.
+_READ_KINDS = ("shaped", "ungated")
 
 
 @dataclass
@@ -605,9 +607,11 @@ def check_projection(
                     f"{module}:{qual}: off projection {digest_of(text)}, pinned {row.digest}",
                 )
             )
-        if row.kind == "shaped" and (not row.reason or row.reason.startswith("TODO")):
+        if row.kind in _READ_KINDS and (not row.reason or row.reason.startswith("TODO")):
             out.append(
-                Finding(where, 0, "G4-no-reason", f"{module}:{qual}: a shaped row needs a reason")
+                Finding(
+                    where, 0, "G4-no-reason", f"{module}:{qual}: a {row.kind} row needs a reason"
+                )
             )
         if row.kind == "main" and main_rev is not None:
             at = row.main_at or f"{module}:{qual}"
@@ -651,7 +655,11 @@ def pin(
     lane_of: Callable[[str], str] = lambda m: "?",
 ) -> tuple[dict[tuple[str, str], Row], list[str]]:
     """Write or refresh a row per seam against main at *main_rev*. Returns the new rows
-    and one printed line per change; a shaped row's reason is never rewritten."""
+    and one printed line per change. A shaped or ungated row's reason reads our lines
+    against main's function, so it is kept while that function keeps the ``main_digest``
+    it was read against, and set back to :data:`TODO_REASON` once it does not (D6):
+    ``G4-no-reason`` then asks a person to read it again. A row that stores no
+    ``main_digest`` (``main_at`` names another function) keeps its reason."""
     copies = getattr(data, "SWITCH_COPIES", {})
     new = dict(rows)
     log: list[str] = []
@@ -700,6 +708,9 @@ def pin(
             )
             if old.digest != digest:
                 log.append(f"digest {module}:{qual} {old.digest} -> {digest}")
+            if old.kind in _READ_KINDS and old.main_digest and base[0] != old.main_digest:
+                row.reason = TODO_REASON
+                log.append(f"reason reset {module}:{qual}: main's function changed at {main_rev}")
             if old.kind == "main" and not is_main:
                 row.kind, row.reason = "shaped", TODO_REASON
                 log.append(f"main -> shaped {module}:{qual}: no longer main's at {main_rev}")
@@ -786,7 +797,8 @@ def stale_pin(root: Path, base: str) -> str | None:
     if held is None or held == _gm._commit(root, base):
         return None
     return (
-        f"pin: this tree holds main {held[:12]} ({how}), not MAIN_BASE {base}: set "
-        f'MAIN_BASE = "{held[:12]}" in test/runtime_fabric_guard_data.py, then pin '
-        "(or pass --main)"
+        f"pin: this tree holds main {held[:12]} ({how}), not MAIN_BASE {base}: run "
+        "python3 scripts/rf_switch_guards.py repin, which sets "
+        f'MAIN_BASE = "{held[:12]}" in test/runtime_fabric_guard_data.py and pins '
+        f"(or pass --main) ({_gm.SPEC})"
     )

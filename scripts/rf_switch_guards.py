@@ -23,6 +23,10 @@ The guards, one data module (``test/runtime_fabric_guard_data.py``, the seam tab
 ``off-projection`` / ``pin`` (Guard 4, ``rf_switch_guards_g4.py``)
     Each seam's function folded off equals its pinned row in
     ``test/runtime_fabric_guard4_rows.tsv``; ``pin`` writes the rows.
+``repin`` (after a merge of main, ``rf_switch_guards_repin.py``)
+    Sets ``MAIN_BASE`` to the main the tree holds, re-pins Guard 4 and its ungated rows,
+    lists the twins main changed and runs Guard 3 on the test files main changed, printing
+    only what a person must read; exit 1 while something needs one.
 ``pin-twins ROW...`` (the twin pins, ``rf_switch_guards_twins.py``)
     Re-pins the named rows (``module:qual``, or ``all``) of
     ``test/runtime_fabric_twin_sources.tsv`` and its own-source table, after their twins
@@ -50,7 +54,7 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Callable, Iterable, Iterator, Sequence
 
 if TYPE_CHECKING:  # bound by _compose below
-    from rf_switch_guards_g4 import _projection_cli
+    from rf_switch_guards_g4 import ROWS_PATH, _projection_cli
 
 REPO = Path(__file__).resolve().parents[1]
 SRC = REPO / "src"
@@ -773,6 +777,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "off-projection",
             "pin",
             "pin-twins",
+            "repin",
         ],
     )
     parser.add_argument(
@@ -794,7 +799,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--against-base", action="store_true", help="off-start: also diff with main's start"
     )
     parser.add_argument(
-        "-n", dest="workers", default="4", help="main-tests: xdist workers, 0 for none"
+        "-n", dest="workers", default="4", help="main-tests / repin: xdist workers, 0 for none"
+    )
+    parser.add_argument(
+        "--no-guard3", action="store_true", help="repin: print the Guard 3 command, do not run it"
     )
     parser.add_argument(
         "pytest_args",
@@ -829,6 +837,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _projection_cli(args, data, paths)
     if args.guard == "pin-twins":
         return _pin_twins_cli(args, data)
+    if args.guard == "repin":
+        workers = None if args.no_guard3 else args.workers
+        repin = _sibling("rf_switch_guards_repin").repin
+        return repin(sys.modules[__name__], data, REPO, ROWS_PATH, DATA_PATH, workers)
     if args.guard == "switch-reads":
         found = [
             f
