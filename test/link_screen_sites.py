@@ -276,6 +276,7 @@ DECLARED_SITES = frozenset(
         ("sel_trust_root.py", "_load_or_create_hmac_key"),
         ("service/linux_uninstall.py", "_is_mask_of_our_name"),
         ("service/linux_uninstall.py", "_owned_unit"),
+        ("session_mounts.py", "_kiro_config_entry"),
         ("session_storage_parts/crew_staging.py", "_discard_crew_staging"),
         ("session_storage_parts/crew_staging.py", "_read_crew_holds"),
         ("session_storage_parts/crew_staging.py", "_staged_crew_dirs"),
