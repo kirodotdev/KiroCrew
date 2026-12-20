@@ -857,7 +857,7 @@ def test_connection_read_state_carries_the_grant_fingerprint(monkeypatch):
     got = asyncio.run(
         cards.read_state("connection.connect", {"slug": "github"}, [], state=None, app=None)
     )
-    assert got == {"known": True, "granted": True, "grant": [7, 42]}
+    assert got == {"known": True, "granted": True, "needs_auth": False, "grant": [7, 42]}
 
 
 def test_connection_grant_fingerprint_reads_the_provider_token_artifact(monkeypatch):

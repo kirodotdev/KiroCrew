@@ -457,6 +457,9 @@ from conftest_resets_computer_use import (  # noqa: E402,F401 -- bound for pytes
 from conftest_resets_config_timezone import (  # noqa: E402,F401 -- bound for pytest and importers
     _unset_published_config_timezone,
 )
+from conftest_resets_connect_card import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_connect_card_raise_records,
+)
 from conftest_resets_connected_computers import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_connected_computers_state,
 )

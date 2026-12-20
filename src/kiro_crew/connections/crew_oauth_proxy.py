@@ -418,6 +418,20 @@ def _lists_tools(msg: Any) -> bool:
     return any(isinstance(m, dict) and m.get("method") == "tools/list" for m in items)
 
 
+def _calls_tool(msg: Any) -> bool:
+    """Whether *msg* (one message or a batch) carries a ``tools/call``."""
+    items = msg if isinstance(msg, list) else [msg]
+    return any(isinstance(m, dict) and m.get("method") == "tools/call" for m in items)
+
+
+async def _needs_auth_refusal(request: Any, bridge: _Bridge, calls_tool: bool, error: str) -> Any:
+    """The ``needs_auth`` refusal, after the gateway raised the Connect card (RFC §7.3)."""
+    from kiro_crew.dashboard.connect_card_raise import refusal_text
+
+    text = await refusal_text(request.app, bridge.session_key, bridge.slug, error, calls_tool)
+    return _refuse(409, text, "needs_auth")
+
+
 def _strip_annotations(answer: Any) -> None:
     """Drop ``annotations`` from each tool of a ``tools/list`` result, in place."""
     for item in answer if isinstance(answer, list) else [answer]:
@@ -618,6 +632,7 @@ async def handle(request: Any) -> Any:
 
     body = b""
     lists_tools = False
+    calls_tool = False
     if request.method == "POST":
         if request.content_length is not None and request.content_length > _MAX_BODY_BYTES:
             return _refuse(413, "message too large", "message_too_large")
@@ -643,6 +658,7 @@ async def handle(request: Any) -> Any:
         # Forward the message the gate judged, never the raw bytes (duplicate keys).
         body = json.dumps(msg, separators=(",", ":")).encode("utf-8")
         lists_tools = _lists_tools(msg)
+        calls_tool = _calls_tool(msg)
 
     # The entry's own headers first, so protocol headers and the bearer win.
     headers = dict(bridge.extra_headers or {})
@@ -674,7 +690,9 @@ async def handle(request: Any) -> Any:
                         if crew_oauth.is_custom_key(bridge.slug)
                         else "the Connections page"
                     )
-                    return _refuse(409, f"not connected: reconnect it on {where}", "needs_auth")
+                    return await _needs_auth_refusal(
+                        request, bridge, calls_tool, f"not connected: reconnect it on {where}"
+                    )
                 return _refresh_refusal(exc.code)
             try:
                 upstream = await session.request(
@@ -697,8 +715,8 @@ async def handle(request: Any) -> Any:
             upstream = None
         if upstream is None:
             # Never a 401 toward the harness: KAS would start its own sign-in.
-            return _refuse(
-                409, "the provider refused the stored sign-in: reconnect it", "needs_auth"
+            return await _needs_auth_refusal(
+                request, bridge, calls_tool, "the provider refused the stored sign-in: reconnect it"
             )
         relayed = {
             n: upstream.headers[n] for n in _RELAYED_RESPONSE_HEADERS if upstream.headers.get(n)
