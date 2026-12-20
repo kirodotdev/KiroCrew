@@ -31,6 +31,42 @@ def _row_backend(row: Any) -> str | None:
     return row["_start_backend"]
 
 
+def _judged_backend(
+    fair: _FairnessMixin,
+    row: Any,
+    execution: Any,
+    backend: str | None,
+    shared_parent: str | None,
+) -> str | None:
+    """The backend a start is judged for: the one its queued *row* keeps
+    (``_start_backend``), else, for a start that shares its parent's process
+    (*shared_parent*, the parent's session key), that process's backend whatever the
+    gateway's default is, else the one it starts on (:func:`_row_backend` for a *row*).
+    So a shared start on a Kiro CLI parent keeps the floor and the pressure hold on a KAS
+    gateway, at the gate, the pick and the release alike."""
+    if row is not None and "_start_backend" in row:
+        return row["_start_backend"]
+    if shared_parent is not None:
+        found = getattr(fair._manager._get_parent_runtime(shared_parent), "acp_backend", None)
+        return found if isinstance(found, str) else None
+    return _row_backend(row) if row is not None else spawn_backend(execution, backend)
+
+
+def keep_start_backend(
+    fair: _FairnessMixin,
+    row: dict,
+    execution: Any,
+    backend: str | None,
+    shared_parent: str | None,
+) -> None:
+    """Keep on the queue *row* of a start that shares its parent's process
+    (*shared_parent*) that process's backend (:func:`_judged_backend`), so the pick judges
+    it as the gate does. Any other row's backend is the pick's own read of the row
+    (:func:`_row_backend`), the gate's answer too, so its row keeps main's shape."""
+    if shared_parent is not None:
+        row["_start_backend"] = _judged_backend(fair, None, execution, backend, shared_parent)
+
+
 def resume_ready(fair: _FairnessMixin, row: Mapping[str, Any]) -> bool:
     """A resident run's resume (``entry_is_resident_resume``) that may take its slot back
     now: its run does not wait for main's sub-agent cap, asked as a nested start on the
@@ -96,16 +132,8 @@ def floor_lifted_for(
     floor_gb: float | None,
 ) -> bool:
     """``floor_lifted`` of *floor_gb* (the floor the gate prices from) judged for the
-    backend the spawn starts on. A start that shares its parent's process
-    (*shared_parent*, the parent's session key) runs on that process's backend, whatever
-    the gateway's default is: a shared start on a Kiro CLI parent keeps the floor on a
-    KAS gateway."""
-    if shared_parent is not None:
-        host = fair._manager._get_parent_runtime(shared_parent)
-        start_backend = getattr(host, "acp_backend", None)
-    else:
-        start_backend = spawn_backend(execution, backend)
-    with arriving(start_backend if isinstance(start_backend, str) else None):
+    backend the spawn starts on (:func:`_judged_backend`)."""
+    with arriving(_judged_backend(fair, None, execution, backend, shared_parent)):
         return bool(fair.floor_lifted(floor_gb))  # type: ignore[attr-defined]
 
 
@@ -122,17 +150,14 @@ def pressure_for(
     backend in *memo* (a pump pass keeps one). Not read where that backend's floor is
     lifted, so a KAS start leaves the gateway-wide episode and held rows alone. Where the
     gateway lifts no floor (a claude or codex gateway) no arrival can (``arriving`` only
-    takes lifts away): every start reads the hold, once. A queued *row* answers with its
-    kept start backend (:func:`_row_backend`)."""
+    takes lifts away): every start reads the hold, once. The backend is the one the start
+    is judged for (:func:`_judged_backend`): a queued *row*'s kept one, so the pick asks
+    what the gate asked."""
     if "lifts" not in memo:
         memo["lifts"] = gateway_lifted(MEMORY_GATE)
     start_backend = None
-    if memo["lifts"] and shared_parent is not None:  # it runs on its parent's process
-        start_backend = getattr(
-            fair._manager._get_parent_runtime(shared_parent), "acp_backend", None
-        )
-    elif memo["lifts"]:
-        start_backend = _row_backend(row) if row is not None else spawn_backend(execution, backend)
+    if memo["lifts"]:
+        start_backend = _judged_backend(fair, row, execution, backend, shared_parent)
     if start_backend not in memo:
         with arriving(start_backend):
             read = not lifted(MEMORY_GATE)

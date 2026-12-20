@@ -1465,6 +1465,7 @@ class _GateMixin(ManagerComponent):
             should_queue = False
         if memory_wait is not None:
             should_queue = True
+        adm.keep_start_backend(queue_params, execution, backend, sp)  # what the pick judges
         # Child reserve (RFC §6, Q3): a depth-0 start may not take the last
         # reserved slot(s) while nested work is pending or a parent waits on
         # its children; only children and resuming parents may. The gate

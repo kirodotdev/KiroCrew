@@ -333,6 +333,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_tools.spawn_parts.wave", "_SubAgentsStep._submit_one"),
         ("kiro_crew.mcp_tools.spawn_parts.wave", "spawn_sub_agents"),
         ("kiro_crew.subagent_manager.admission.fairness", "_FairnessMixin.floor_lifted_for"),
+        ("kiro_crew.subagent_manager.admission.fairness", "_FairnessMixin.keep_start_backend"),
         ("kiro_crew.subagent_manager.admission.fairness", "_FairnessMixin.pick_window_index"),
         ("kiro_crew.subagent_manager.admission.fairness", "_FairnessMixin.pressure_for"),
         ("kiro_crew.subagent_manager.admission.fairness", "_FairnessMixin.resume_ready"),
