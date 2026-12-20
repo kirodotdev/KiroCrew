@@ -1452,8 +1452,8 @@ async def start_dashboard(
     _kick_pinned_order_load(state)
     # (No _export_bound_port republish here: the reservation above already
     # exported this same socket's name before the spawn pass — the one
-    # authoritative write on this path. The headless entrypoint, which binds
-    # via _start_site with no reservation step, still exports post-listen.)
+    # authoritative write on this path. The headless entrypoint, which spawns
+    # no app backends before it serves, still exports post-listen.)
     _kick_default_app_installs(state)
     _kick_builtin_adoption_staging(state)
     _kick_interrupted_update_sweep(state)

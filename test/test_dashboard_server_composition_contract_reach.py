@@ -638,7 +638,6 @@ def test_the_whole_census_holds_the_known_rebinds_and_an_owner_s_definitions() -
         "KiroCrewConfig",
         "DashboardState",
         "_bind_once",
-        "_start_site",
         "_reserve_dashboard_port",
         "_start_unix_site",
         "_extra_frame_ancestors",
@@ -911,7 +910,7 @@ _API_BOOT = tuple("""
     _register_listener_guard_shutdown
     _register_browser_harness_lifecycle _register_connections_warm_lifecycle _register_workflow_lifecycle
     _register_unix_socket_cleanup register_agent_site_cleanup build_hardened_runner
-    register_pre_exec_stop register_pre_exec_stop bind_address_for _start_site
+    register_pre_exec_stop register_pre_exec_stop bind_address_for _reserve_dashboard_port
     _arm_listener_guard _kick_pinned_order_load _export_bound_port _resolved_bound_port
     _resolved_bound_port _start_unix_site _resolved_bound_host _start_secondary_loopback_site
     subprocess_executor _resolved_bound_host _resolved_bound_host _note_listener_sidecar

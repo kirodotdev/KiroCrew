@@ -391,7 +391,7 @@ async def test_api_server_without_a_login_exits_before_the_bind(
     monkeypatch.setattr(_srv, "data_home", lambda: tmp_path)
     monkeypatch.setattr(_loader, "config_dir", lambda: tmp_path)
     site_start = AsyncMock()
-    monkeypatch.setattr(web.TCPSite, "start", site_start)
+    monkeypatch.setattr(web.SockSite, "start", site_start)
 
     from kiro_crew.dashboard.server import start_api_server
 

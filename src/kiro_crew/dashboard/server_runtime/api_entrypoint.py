@@ -61,11 +61,11 @@ if TYPE_CHECKING:
         _register_stt_hooks,
         _register_unix_socket_cleanup,
         _register_workflow_lifecycle,
+        _reserve_dashboard_port,
         _resolve_tailnet_trust,
         _resolved_bound_host,
         _resolved_bound_port,
         _start_secondary_loopback_site,
-        _start_site,
         _start_unix_site,
         _tailnet_origin_enabled,
         _write_instance_credentials,
@@ -436,8 +436,16 @@ async def start_api_server(
     # documented `gateway --slack-only` container path would silently bind
     # loopback and be unreachable through a published Docker port.
     bind_addr = state._bind_asked = bind_address_for(local_only)
-    site = web.TCPSite(runner, bind_addr, port)
-    await _start_site(site, port)
+    # Same reserved socket as start_dashboard: on Windows it holds the port
+    # exclusively, so no other process can bind 127.0.0.1 on it beside a
+    # widened bind.
+    _api_sock = await _reserve_dashboard_port(bind_addr, port)
+    try:
+        site = web.SockSite(runner, _api_sock)
+        await site.start()
+    except BaseException:
+        _api_sock.close()
+        raise
     # After the bind, never on the boot path (no-new-work-on-gateway-boot-path):
     # from here an app cron naming a missing folder creates it through the
     # dashboard's own folder service. Boot-time registration stays read-only.

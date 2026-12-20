@@ -187,7 +187,7 @@ custom-rules:
       - `start_dashboard()` (the gateway's default dashboard) up to
         `await site.start()` on the reserved `SockSite`
       - `start_api_server()` (the `--no-dashboard` API-only path) up to
-        `await _start_site(site, port)`
+        `await site.start()` on its reserved `SockSite`
       - any `_init_*()`, `setup_*_routes()`, `register()` / `register_all()` /
         `register_routes()` route registrar reached from those
       - `cli.py`'s gateway command before `asyncio.run()`, and
