@@ -93,10 +93,45 @@ def test_act_by_status_gives_a_stale_or_unanswered_row_an_action() -> None:
     bullet = rules[rules.index("A `stale` row") :]
     for words in ("THIS turn", "session_read_message", "search_chat_history", "action=decide"):
         assert words in bullet, words
-    # An escalated ask or a person's hold is answered for now, not re-asked.
-    assert "`ask`" in bullet
+    # An escalated ask or a person's hold is answered for now, not re-asked: the
+    # compact row's ``awaits_person`` is what tells it from an unanswered report.
+    assert "`awaits_person: true`" in bullet and "`awaits_person: false`" in bullet
     assert "leave that item alone until the person speaks" in bullet
     assert "idle worker" not in bullet
+
+
+def test_the_history_search_is_for_a_stale_item_and_the_retro_and_may_be_skipped() -> None:
+    """The search is not auto-approved for a conductor, so the prompt asks for it
+    only when chasing a stale item or writing the daily retro, and says to go on
+    from the ledger when it would wait on an approval nobody is there to give."""
+    bullet = _flat(spec_prompts._LEDGER_CONDUCTOR_RULES["act_by_status"])
+    bullet = bullet[bullet.index("A `stale` row") :]
+    search = bullet.index("search_chat_history")
+    assert "For a `stale` item you chase" in bullet[:search]
+    assert "Before you rule, read" in bullet and bullet.index("Before you rule") < search
+    assert "would need an approval and nobody is there to give it, skip it" in bullet
+    handoff = _flat(goal_reminder._HEARTBEAT_WORKERS_LEDGER)
+    assert "for a stale item also your own past turns about it (search_chat_history)" in handoff
+    assert "skipped when it would need an approval nobody is there to give" in handoff
+    retro = _flat(goal_reminder._RETRO_REVIEW)
+    assert "would need an approval nobody is there to give, review from the ledger alone" in retro
+
+
+def test_every_board_sweep_tells_an_ask_from_an_unanswered_report() -> None:
+    skill = (
+        Path(spec_prompts.__file__).resolve().parent.parent / "builtin_skills" / "goal-conductor"
+    )
+    texts = {
+        "act_by_status": spec_prompts._LEDGER_CONDUCTOR_RULES["act_by_status"],
+        "worker_report.board": crewmate_prompts.text("worker_report.board"),
+        "heartbeat": goal_reminder._HEARTBEAT_WORKERS_LEDGER,
+        "patrol-statuses.md": (skill / "references" / "patrol-statuses.md").read_text(
+            encoding="utf-8"
+        ),
+        "ledger-fields.md": (skill / "references" / "ledger-fields.md").read_text(encoding="utf-8"),
+    }
+    for name, text in texts.items():
+        assert "awaits_person" in text, name
 
 
 def test_a_ledger_heartbeat_reads_the_board_before_it_may_end_quietly() -> None:

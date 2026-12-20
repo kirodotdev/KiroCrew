@@ -3871,7 +3871,8 @@ view: a stage opened for another of its sessions closes the older one.
   the count is left out only when the store raises) and
   `goal_reminder.daily_retro`: a review of how it worked since the last reminder, read from the ledger and
   from its own chat history (`search_chat_history`, `get_chat_session`, which
-  reach past its context window), looking for a stale or unanswered item acted
+  reach past its context window; from the ledger alone when that history cannot
+  be read or would need an approval nobody is there to give), looking for a stale or unanswered item acted
   on late, a quiet turn that showed text, a ruling that replaced an earlier one
   by mistake, a message to someone else with a wrong line, link or name, and
   something told to the user that was wrong; one `learn_add` lesson per real
@@ -3881,9 +3882,11 @@ view: a stage opened for another of its sessions closes the older one.
   goes into the reminder's one thread message. Such a Bot's Heartbeat says its
   silent end over the open ledger items as well as the goals
   (`_HEARTBEAT_QUIET_END_LEDGER`), and its hand-off line starts with a read of
-  the whole open board: every stale item and unanswered report gets its pull
-  request (when it has one), the worker's last lines and the Bot's own past
-  turns about it read, then a ruling or a close in that wake.
+  the whole open board: every stale item and unanswered report (a row whose
+  `awaits_person` reads true waits on a person instead) gets its pull request
+  (when it has one) and the worker's last lines read, a stale item also the
+  Bot's own past turns about it when the history search is there without an
+  approval nobody can give, then a ruling or a close in that wake.
 - the **`crewmate.memory` card** (`propose_memory_changes`, `change_card_memory.py`):
   how a Bot cleans up its own facts, experiences and lessons on the user's word. It reads
   them first with `memory_list` (`POST /api/member/self/memory/list`,

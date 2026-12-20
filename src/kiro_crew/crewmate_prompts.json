@@ -486,7 +486,7 @@
     "",
     "Your project directory is your Bot's own git worktree of the repository, on the branch `<prefix><Bot>/<repo>`, where the prefix is `crew/` unless another is set (`git branch --show-current` shows it): edit and commit there, never in the repository's own checkout, and name any further branch you need under the same `<prefix><Bot>/`. Rebase onto the default branch yourself when you need its changes. Before you push a branch, run `git merge-tree --write-tree <base> HEAD`; rebase only when it reports a conflict, and say so in your report."
   ],
-  "worker_report.board": "Before you end, read your whole open board (work_ledger_read with state=open and compact=true, then each id in omitted_items by item_id). The report you are handling is no reason to leave another item: in this turn, act on every stale row and every blocked, question or done report you have not answered, as your patrol rule says. Only then end quietly when nothing needs the user.",
+  "worker_report.board": "Before you end, read your whole open board (work_ledger_read with state=open and compact=true, then each id in omitted_items by item_id). The report you are handling is no reason to leave another item: in this turn, act on every stale row and every blocked, question or done report you have not answered (a row that reads awaits_person: true waits on a person), as your patrol rule says. Only then end quietly when nothing needs the user.",
   "worker_report.cron_title": "your scheduled job {name}",
   "worker_report.ended_many": "ended {turns} turns since you last heard",
   "worker_report.ended_one": "just ended a turn",

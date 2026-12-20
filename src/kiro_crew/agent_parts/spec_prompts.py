@@ -239,8 +239,8 @@ needs its events. A reply that lists `omitted_items` left those rows out to fit:
 read each of them by `item_id` before you count the board as read. A wake
 naming a `done` item needs no read of that item: the call below reads its bar
 and returns the worker's report. The compact read
-returns every item's status columns and the derived `orphaned` and `stale`
-flags — small enough to read every round. The full read (events, acceptance,
+returns every item's status columns and the derived `orphaned`, `stale` and
+`awaits_person` flags — small enough to read every round. The full read (events, acceptance,
 `accept_batch`) is for the item that needs it. Then act by status, and only on
 three of them, plus the rows the last bullet names:
 
@@ -273,18 +273,22 @@ three of them, plus the rows the last bullet names:
   send the worker nothing and record no `decide`.
 - **`progress`** — informational. Do nothing.
 - **A `stale` row, or a `blocked` / `question` / `done` report you have not
-  answered** (no `decide`, verdict or `ask` recorded after it) — yours, in THIS
-  turn, whatever woke you. A wake about another item or a report on one is no
-  reason to leave it. Before you rule, read its pull request live when it has one, the worker's
-  newest lines (`session_read_message`, `limit: 10`; when that read is refused,
-  as in a code channel, its ledger row and any pull request are enough), and your own past turns
-  about it (`search_chat_history` with the item id or the pull-request number,
-  then `get_chat_session`): that history goes back past what you remember, so
-  it shows the ruling you gave and what you promised. Then steer the worker with
-  its next step and record `action=decide`, answer its report as its bullet
-  above says, dispatch it again, or close the item with its state. An ask you
-  recorded that still waits on a person, or a person's hold, is answered for
-  now: leave that item alone until the person speaks.
+  answered** (no `decide` or verdict recorded after it, and its row reads
+  `awaits_person: false`) — yours, in THIS turn, whatever woke you. A wake about
+  another item or a report on one is no reason to leave it. Before you rule,
+  read its pull request live when it has one and the worker's newest lines
+  (`session_read_message`, `limit: 10`; when that read is refused, as in a code
+  channel, its ledger row and any pull request are enough). For a `stale` item
+  you chase, also read your own past turns about it (`search_chat_history` with
+  the item id or the pull-request number, then `get_chat_session`) when you have
+  that tool: that history goes back past what you remember, so it shows the
+  ruling you gave and what you promised. When the search would need an approval
+  and nobody is there to give it, skip it and rule from the ledger. Then steer
+  the worker with its next step and record `action=decide`, answer its report
+  as its bullet above says, dispatch it again, or close the item with its state.
+  A row that reads `awaits_person: true` (an ask you recorded still waits on a
+  person), or a person's hold, is answered for now: leave that item alone until
+  the person speaks.
 
 """,
     "claimed_pr": """**A claimed `pr` is not an acceptance condition.** When a worker reports a pull

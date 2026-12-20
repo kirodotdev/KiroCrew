@@ -69,7 +69,10 @@ person's hold ("wait for my next instruction") is not an answer: the conductor
 leaves the ask standing and the item open, records no `decide` and sends the
 worker nothing until the person gives that instruction. A patrol
 cycle reads it with `compact=true`
-(status columns and derived flags only); `item_id`, `state`, `since` and
+(status columns and derived flags only). Among the flags, `awaits_person` is the
+Board's own "needs you" test: the conductor's `ask` still stands (no report and
+no person's `steer` after it) and the worker's turn is not running, so a patrol
+tells an ask it passed to a person from a report nobody answered; `item_id`, `state`, `since` and
 `events` narrow a full read. A compact or `item_id` read carries only the goal's
 first line, at most 200 characters and ending in `…` when cut; a read without
 either carries the whole goal, and `goal_id` / `goal_version` say whether it
