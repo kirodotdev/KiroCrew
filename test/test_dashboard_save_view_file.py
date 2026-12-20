@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 from test_dashboard_save_tool import _client, _package_body, _Store
 
-from kiro_crew import mcp_panel
+from kiro_crew import mcp_panel, platform_compat
 from kiro_crew.artifact_store.dashboard_package import MAX_MODEL_FIELDS, parse_package
 from kiro_crew.dashboard.handlers import agent_panel as routes
 from kiro_crew.dashboard.handlers import dashboard_view_file
@@ -30,6 +30,7 @@ from kiro_crew.dashboard_templates.manifest import (
     parse_manifest,
 )
 from kiro_crew.messaging import outbound_files
+from kiro_crew.testing.links import make_dir_link
 
 _PAGE = (
     '<p data-dashboard-field="open_prs"></p>\n<p data-dashboard-field="headline"></p>\n'
@@ -136,10 +137,7 @@ async def test_a_link_to_a_path_the_read_ceiling_denies_is_refused(monkeypatch, 
     work, provider = _work(tmp_path)
     (work / "secrets").mkdir()
     (work / "secrets" / "page.html").write_bytes(_PAGE.encode("utf-8"))
-    try:
-        (work / "ok").symlink_to(work / "secrets", target_is_directory=True)
-    except OSError:
-        pytest.skip("this host cannot create a symlink")
+    make_dir_link(work / "ok", work / "secrets")
     _deny_under(monkeypatch, (work / "secrets").resolve())
 
     status, reply = await _save_with_provider(
@@ -193,10 +191,7 @@ def test_a_link_swapped_after_the_check_reads_only_the_file_judged(tmp_path):
     (work / "secrets").mkdir()
     (work / "secrets" / "page.html").write_bytes(b"SECRET")
     link = work / "cur"
-    try:
-        link.symlink_to(work / "pub", target_is_directory=True)
-    except OSError:
-        pytest.skip("this host cannot create a symlink")
+    make_dir_link(link, work / "pub")
     denied = str((work / "secrets").resolve())
     calls: list[str] = []
 
@@ -204,8 +199,9 @@ def test_a_link_swapped_after_the_check_reads_only_the_file_judged(tmp_path):
         calls.append(path)
         if len(calls) == 2:
             # The swap lands after the path in hand was judged.
-            link.unlink()
-            link.symlink_to(work / "secrets", target_is_directory=True)
+            # A junction is a directory on Windows, so it goes with rmdir.
+            os.rmdir(link) if platform_compat.IS_WINDOWS else link.unlink()
+            make_dir_link(link, work / "secrets")
         return not path.startswith(denied)
 
     html, refusal = dashboard_view_file.read_view_file(

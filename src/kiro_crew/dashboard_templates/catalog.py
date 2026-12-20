@@ -53,6 +53,7 @@ from kiro_crew.dashboard_templates.manifest import (
     TemplateManifest,
     load_template,
 )
+from kiro_crew.dashboard_templates.shown import shown
 
 __all__ = [
     "BUILTIN_SOURCE",
@@ -290,7 +291,7 @@ def _scan(root: Path, origin: str) -> tuple[list[CatalogEntry], list[tuple[str, 
             sink = page_sink(html)
             if sink is not None:
                 problems.append(
-                    (name, f"template.html uses {sink!r}; write values with textContent")
+                    (name, f"template.html uses {shown(sink)}; write values with textContent")
                 )
                 continue
         entries.append(CatalogEntry(manifest, html, directory, origin))
@@ -404,5 +405,5 @@ def load_one(template_id: str) -> CatalogEntry:
     except KeyError:
         known = sorted(catalog.by_id)
         raise UnknownTemplate(
-            f"no dashboard template {template_id!r}; available: {known}"
+            f"no dashboard template {shown(template_id)}; available: {known}"
         ) from None

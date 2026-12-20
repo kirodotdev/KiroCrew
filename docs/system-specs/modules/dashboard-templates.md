@@ -134,7 +134,11 @@ each rule is also asserted against a deliberately broken input in the same run.
    requested left-out names that are in the sample. A requested name past the sample is
    reported as not loaded, and the reply says it may be one of the left-out fields. A
    parity refusal names at most five fields in each direction and counts the rest. The
-   gateway logs the count and the sample once.
+   gateway logs the count and the sample once. Every value a refusal quotes from a
+   manifest, a page or a stored record goes through `dashboard_templates/shown.py`:
+   cut to 80 characters with the cut marked, at most five items per list, and at most
+   20 problem lines per `ManifestError`, so a 300,000-character binding or tag still
+   gives a short refusal in the catalog, the log and the Bot's reply.
 4. Run the skill's `scaffold.py` with that list. Edit the provider where the fold spells a
    value differently; lay the page out properly.
 5. Add the registration line, run `mypy` and the scoped tests, open the pull request

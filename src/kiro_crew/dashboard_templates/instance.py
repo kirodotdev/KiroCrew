@@ -82,6 +82,7 @@ from kiro_crew.dashboard_templates.manifest import (
     parse_checked,
     parse_manifest,
 )
+from kiro_crew.dashboard_templates.shown import shown
 from kiro_crew.lock_deadline_record import try_lock_at_deadline
 from kiro_crew.owner_only_files import mkdirs_owner_only
 from kiro_crew.platform_compat import (
@@ -915,14 +916,14 @@ def _state_of(template_id: str, copied_version: int, manifest: Any, html: str) -
         # The copy is complete and still renders -- nothing is missing from it -- but it
         # cannot be compared against or refreshed from its source, which is
         # precisely what the frame's stale band exists to say.
-        return STATE_STALE, f"template {template_id!r} is no longer in the registry"
+        return STATE_STALE, f"template {shown(template_id)} is no longer in the registry"
     if current.version > copied_version:
         return (
             STATE_STALE,
-            f"template {template_id!r} is now version {current.version}; "
+            f"template {shown(template_id)} is now version {current.version}; "
             f"this copy is version {copied_version}",
         )
-    return STATE_LIVE, f"copied from {template_id!r} version {copied_version}"
+    return STATE_LIVE, f"copied from {shown(template_id)} version {copied_version}"
 
 
 def read(slug: str) -> Instance:
@@ -966,7 +967,7 @@ def _instance_from_raw(slug: str, raw: dict[str, Any] | None) -> Instance:
             manifest={},
             state=STATE_ERROR,
             state_reason=(
-                f"the record is schema {raw.get('schema')!r}, and this gateway reads "
+                f"the record is schema {shown(raw.get('schema'))}, and this gateway reads "
                 f"schema {SCHEMA_VERSION}"
             ),
             updated_ms=0,

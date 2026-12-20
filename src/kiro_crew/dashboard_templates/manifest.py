@@ -76,6 +76,7 @@ from kiro_crew.crew_log.projection import (
     TREE_PROJECTION_NAMES,
 )
 from kiro_crew.dashboard_templates.parity import ExtractionRefused, html_fields
+from kiro_crew.dashboard_templates.shown import ITEMS_SHOWN, kept_problems, shown, shown_list
 from kiro_crew.user_json import loads_user_json
 
 __all__ = [
@@ -135,10 +136,6 @@ MAX_FIELDS: Final[int] = 64
 #: sample, because a manifest may declare any number past the ceiling and every reply
 #: and log line that names them would otherwise grow with it.
 LEFT_OUT_SAMPLE: Final[int] = 20
-#: How much of a refused name a problem line quotes: a bad name may be any length.
-_NAME_SHOWN: Final[int] = 80
-#: How many names one parity problem line spells out before it says how many more.
-_PARITY_NAMED: Final[int] = 5
 #: The keys a shape may carry beside ``type``.
 SHAPE_KEYS: Final[frozenset[str]] = frozenset({"items", "properties", "required", "values", "enum"})
 #: A key inside an object value. Wider than a field name because the page reads
@@ -188,13 +185,13 @@ class Upkeep:
 
 def _upkeep(name: str, raw: Any, problems: list[str]) -> Upkeep | None:
     """Parse a field's ``upkeep`` object; every problem is appended, never raised."""
-    where = f"field {name!r}: upkeep"
+    where = f"field {shown(name)}: upkeep"
     if not isinstance(raw, dict):
         problems.append(f"{where} must be an object with {list(UPKEEP_KEYS)}")
         return None
     extra = sorted(str(k) for k in raw if k not in UPKEEP_KEYS and k != "helper")
     if extra:
-        problems.append(f"{where}: unknown key(s) {extra}")
+        problems.append(f"{where}: unknown key(s) {shown_list(extra)}")
     texts: dict[str, str] = {}
     for key in UPKEEP_KEYS:
         value = raw.get(key)
@@ -217,8 +214,10 @@ class ManifestError(ValueError):
     """A manifest or page the loader refuses, with every reason at once."""
 
     def __init__(self, problems: list[str]) -> None:
-        self.problems = problems
-        super().__init__("; ".join(problems))
+        # Kept, logged and sent to the Bot, so a manifest with any number of bad
+        # entries still answers with a bounded refusal.
+        self.problems = kept_problems(problems)
+        super().__init__("; ".join(self.problems))
 
 
 @dataclass(frozen=True, eq=False)
@@ -277,7 +276,7 @@ def _shape(where: str, raw: Mapping[str, Any], problems: list[str], depth: int) 
     """Parse the shape keys of *raw*; every problem is appended, never raised."""
     stype = raw.get("type")
     if not isinstance(stype, str) or stype not in FIELD_TYPES:
-        problems.append(f"{where}: type {stype!r} is not one of {sorted(FIELD_TYPES)}")
+        problems.append(f"{where}: type {shown(stype)} is not one of {sorted(FIELD_TYPES)}")
         return Shape(type=str(stype))
     if depth > MAX_SHAPE_DEPTH:
         problems.append(f"{where}: shape nests deeper than {MAX_SHAPE_DEPTH} levels")
@@ -289,7 +288,7 @@ def _shape(where: str, raw: Mapping[str, Any], problems: list[str], depth: int) 
             return None
         extra = sorted(str(k) for k in sub if k != "type" and k not in SHAPE_KEYS)
         if extra:
-            problems.append(f"{label}: unknown shape key(s) {extra}")
+            problems.append(f"{label}: unknown shape key(s) {shown_list(extra)}")
         return _shape(label, sub, problems, depth + 1)
 
     items = properties = values = None
@@ -313,7 +312,9 @@ def _shape(where: str, raw: Mapping[str, Any], problems: list[str], depth: int) 
             parsed: dict[str, Shape] = {}
             for key, sub in props.items():
                 if not isinstance(key, str) or not _PROPERTY.match(key):
-                    problems.append(f"{where}: property {key!r} must match {_PROPERTY.pattern}")
+                    problems.append(
+                        f"{where}: property {shown(key)} must match {_PROPERTY.pattern}"
+                    )
                     continue
                 got = nested(sub, f"{where}.{key}")
                 if got is not None:
@@ -330,7 +331,9 @@ def _shape(where: str, raw: Mapping[str, Any], problems: list[str], depth: int) 
         else:
             unknown = sorted(set(req) - set(properties))
             if unknown:
-                problems.append(f"{where}: required names undeclared properties {unknown}")
+                problems.append(
+                    f"{where}: required names undeclared properties {shown_list(unknown)}"
+                )
             required = tuple(dict.fromkeys(req))
     if "enum" in raw:
         members = raw["enum"]
@@ -379,14 +382,14 @@ class TemplateManifest:
 
 def _field(name: str, raw: Any, problems: list[str]) -> FieldSpec | None:
     if not _FIELD.match(name):
-        problems.append(f"field {name[:_NAME_SHOWN]!r}: name must match {_FIELD.pattern}")
+        problems.append(f"field {shown(name)}: name must match {_FIELD.pattern}")
         return None
     if not isinstance(raw, dict):
         problems.append(f"field {name!r}: spec must be an object")
         return None
     ftype = raw.get("type")
     if not isinstance(ftype, str) or ftype not in FIELD_TYPES:
-        problems.append(f"field {name!r}: type {ftype!r} is not one of {sorted(FIELD_TYPES)}")
+        problems.append(f"field {name!r}: type {shown(ftype)} is not one of {sorted(FIELD_TYPES)}")
     source = raw.get("source")
     if not isinstance(source, dict):
         problems.append(f"field {name!r}: source must be an object")
@@ -416,9 +419,9 @@ def _field(name: str, raw: Any, problems: list[str]) -> FieldSpec | None:
         problems.append(f"field {name!r}: only an agentic field declares upkeep")
     fold, path = source.get("fold"), source.get("path")
     if not isinstance(fold, str) or fold not in FOLD_NAMES:
-        problems.append(f"field {name!r}: fold {fold!r} is not one of {sorted(FOLD_NAMES)}")
+        problems.append(f"field {name!r}: fold {shown(fold)} is not one of {sorted(FOLD_NAMES)}")
     if not isinstance(path, str) or not _PATH.match(path):
-        problems.append(f"field {name!r}: path {path!r} must be dotted keys")
+        problems.append(f"field {name!r}: path {shown(path)} must be dotted keys")
     return FieldSpec(name, str(ftype), str(fold), str(path), False)
 
 
@@ -429,14 +432,14 @@ def parse_manifest(raw: Any) -> TemplateManifest:
         raise ManifestError(["manifest must be a JSON object"])
     tid, version, tsource = raw.get("id"), raw.get("version"), raw.get("source")
     if not isinstance(tid, str) or not _ID.match(tid):
-        problems.append(f"id {tid!r} must match {_ID.pattern}")
+        problems.append(f"id {shown(tid)} must match {_ID.pattern}")
     if not isinstance(version, int) or isinstance(version, bool) or version < 1:
-        problems.append(f"version {version!r} must be a positive integer")
+        problems.append(f"version {shown(version)} must be a positive integer")
     for key in ("title", "description"):
         if not isinstance(raw.get(key), str) or not raw[key].strip():
             problems.append(f"{key} must be a non-empty string")
     if not isinstance(tsource, str) or tsource not in SOURCES:
-        problems.append(f"source {tsource!r} is not one of {sorted(SOURCES)}")
+        problems.append(f"source {shown(tsource)} is not one of {sorted(SOURCES)}")
     raw_fields = raw.get("fields")
     fields: dict[str, FieldSpec] = {}
     past: list[str] = []
@@ -451,9 +454,7 @@ def parse_manifest(raw: Any) -> TemplateManifest:
         bad = [n for n in past if not _FIELD.match(n)]
         if bad:
             more = f" (and {len(bad) - 1} more past the limit)" if len(bad) > 1 else ""
-            problems.append(
-                f"field {bad[0][:_NAME_SHOWN]!r}{more}: name must match {_FIELD.pattern}"
-            )
+            problems.append(f"field {shown(bad[0])}{more}: name must match {_FIELD.pattern}")
         for name in names[:MAX_FIELDS]:
             spec = raw_fields[name]
             parsed = _field(str(name), spec, problems)
@@ -480,11 +481,11 @@ def parse_manifest(raw: Any) -> TemplateManifest:
 
 
 def _parity_problems(names: set[str], says: str) -> list[str]:
-    """One line per name up to :data:`_PARITY_NAMED`, then one line counting the rest."""
+    """One line per name up to :data:`ITEMS_SHOWN`, each cut by :func:`shown`, then a count."""
     ordered = sorted(names)
-    lines = [says.format(repr(n)) for n in ordered[:_PARITY_NAMED]]
-    if len(ordered) > _PARITY_NAMED:
-        lines.append(says.format(f"{len(ordered) - _PARITY_NAMED} more fields"))
+    lines = [says.format(shown(n)) for n in ordered[:ITEMS_SHOWN]]
+    if len(ordered) > ITEMS_SHOWN:
+        lines.append(says.format(f"{len(ordered) - ITEMS_SHOWN} more fields"))
     return lines
 
 
