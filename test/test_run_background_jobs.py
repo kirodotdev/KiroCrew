@@ -172,6 +172,32 @@ def test_a_jobs_description_and_notice_reach_the_dashboard_redacted(held, cron_o
     assert secret not in (shown["notice"] or "")
 
 
+def test_a_crew_api_schedules_run_lists_and_stops_its_sessions_jobs(provider, cron_open):
+    """A Crew API schedule runs as a dashboard turn on its own session: no tracked run
+    holds its key, so the tab reads the live session the key names."""
+    resp_key = "dashboard:resp-0f3a"
+    state = SimpleNamespace(
+        crons=SimpleNamespace(job_session_keys=lambda job_id: [resp_key]),
+        sessions=SimpleNamespace(get_provider=lambda key: provider if key == resp_key else None),
+    )
+    body = _json(asyncio.run(routes.api_cron_background_jobs(_request(state, {"job_id": "n"}))))
+    assert sorted(j["id"] for j in body["jobs"]) == ["a", "b", "c"]
+    match = {"job_id": "n", "task_id": "a"}
+    resp = asyncio.run(routes.api_cron_background_job_stop(_request(state, match, "POST")))
+    assert resp.status == 202 and provider.cancels == [{"jobId": "a"}]
+
+
+def test_an_untracked_cron_key_does_not_read_its_kept_session(provider, cron_open):
+    """An ordinary cron key not yet tracked (registered, not yet started) or a kept
+    session's next run lists nothing from the session: its earlier jobs are not its own."""
+    state = SimpleNamespace(
+        crons=SimpleNamespace(job_session_keys=lambda job_id: [KEY]),
+        sessions=SimpleNamespace(get_provider=lambda key: provider),
+    )
+    body = _json(asyncio.run(routes.api_cron_background_jobs(_request(state, {"job_id": "n"}))))
+    assert body["jobs"] == []
+
+
 def test_with_the_preview_off_a_cron_run_lists_nothing_and_stops_nothing(
     held, cron_open, monkeypatch
 ):

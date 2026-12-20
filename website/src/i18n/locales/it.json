@@ -8848,6 +8848,7 @@
       "list_failed": "Impossibile leggere le attività in background di questa esecuzione",
       "scope_note": "Stop termina solo quell’attività. L’esecuzione continua.",
       "stop_failed_named": "Impossibile fermare {{name}}",
+      "stop_unknown_named": "Non è chiaro se {{name}} si sia fermato",
       "stop_unconfirmed": "Arresto in corso… non ancora confermato"
     }
   },

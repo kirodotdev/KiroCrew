@@ -8526,6 +8526,7 @@
       "list_failed": "无法读取此次运行的后台任务",
       "scope_note": "Stop 只结束这一个任务，运行会继续。",
       "stop_failed_named": "无法停止 {{name}}",
+      "stop_unknown_named": "无法确定 {{name}} 是否已停止",
       "stop_unconfirmed": "正在停止… 尚未确认"
     }
   },

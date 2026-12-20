@@ -8687,6 +8687,7 @@
       "list_failed": "Die Hintergrundaufgaben dieses Laufs konnten nicht gelesen werden",
       "scope_note": "Stop beendet nur diese Aufgabe. Der Lauf geht weiter.",
       "stop_failed_named": "{{name}} konnte nicht gestoppt werden",
+      "stop_unknown_named": "Unklar, ob {{name}} gestoppt wurde",
       "stop_unconfirmed": "Wird gestoppt… noch nicht bestätigt"
     }
   },

@@ -8848,6 +8848,7 @@
       "list_failed": "Não foi possível ler as tarefas em segundo plano desta execução",
       "scope_note": "Stop encerra só essa tarefa. A execução continua.",
       "stop_failed_named": "Não foi possível parar {{name}}",
+      "stop_unknown_named": "Não foi possível saber se {{name}} parou",
       "stop_unconfirmed": "Parando… ainda não confirmado"
     }
   },

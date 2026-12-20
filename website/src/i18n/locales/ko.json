@@ -8526,6 +8526,7 @@
       "list_failed": "이 실행의 백그라운드 작업을 읽을 수 없습니다",
       "scope_note": "Stop은 그 작업만 끝냅니다. 실행은 계속됩니다.",
       "stop_failed_named": "{{name}}을(를) 중지할 수 없습니다",
+      "stop_unknown_named": "{{name}}이(가) 중지되었는지 알 수 없습니다",
       "stop_unconfirmed": "중지하는 중… 아직 확인되지 않음"
     }
   },

@@ -8848,6 +8848,7 @@
       "list_failed": "No se pudieron leer las tareas en segundo plano de esta ejecución",
       "scope_note": "Stop solo termina esa tarea. La ejecución sigue.",
       "stop_failed_named": "No se pudo detener {{name}}",
+      "stop_unknown_named": "No se sabe si {{name}} se detuvo",
       "stop_unconfirmed": "Deteniendo… aún sin confirmar"
     }
   },
