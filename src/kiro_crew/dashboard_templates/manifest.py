@@ -63,7 +63,9 @@ sources.
 
 from __future__ import annotations
 
+import itertools
 import json
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -76,7 +78,13 @@ from kiro_crew.crew_log.projection import (
     TREE_PROJECTION_NAMES,
 )
 from kiro_crew.dashboard_templates.parity import ExtractionRefused, html_fields
-from kiro_crew.dashboard_templates.shown import ITEMS_SHOWN, kept_problems, shown, shown_list
+from kiro_crew.dashboard_templates.shown import (
+    ITEMS_SHOWN,
+    NAME_SHOWN,
+    kept_problems,
+    shown,
+    shown_list,
+)
 from kiro_crew.user_json import loads_user_json
 
 __all__ = [
@@ -425,6 +433,64 @@ def _field(name: str, raw: Any, problems: list[str]) -> FieldSpec | None:
     return FieldSpec(name, str(ftype), str(fold), str(path), False)
 
 
+def _loaded_part(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """*raw* with ``fields`` cut to the first :data:`MAX_FIELDS`, the ones loaded."""
+    kept = dict(raw)
+    if isinstance(raw_fields := raw.get("fields"), dict):
+        kept["fields"] = dict(itertools.islice(raw_fields.items(), MAX_FIELDS))
+    return kept
+
+
+def _non_finite_at(raw: Mapping[str, Any]) -> str | None:
+    """Where the loaded part of *raw* holds NaN or an infinity, or ``None``.
+
+    Python's ``json`` reads ``NaN`` and ``Infinity`` and writes them back out, so a
+    manifest carrying one would make every response that serves it invalid JSON.
+    Fields past :data:`MAX_FIELDS` are not walked: they are never loaded or served.
+    """
+    stack: list[tuple[str, Any]] = [("manifest", _loaded_part(raw))]
+    while stack:
+        where, value = stack.pop()
+        if isinstance(value, float) and not math.isfinite(value):
+            return where
+        if isinstance(value, Mapping):
+            stack.extend(reversed([(f"{where}.{key}", item) for key, item in value.items()]))
+        elif isinstance(value, (list, tuple)):
+            stack.extend(reversed([(f"{where}[{i}]", item) for i, item in enumerate(value)]))
+    return None
+
+
+def _finite(value: Any) -> Any:
+    """*value* with every NaN or infinity replaced by ``None``, so it serializes as JSON."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, Mapping):
+        return {key: _finite(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite(item) for item in value]
+    return value
+
+
+def wire_manifest(raw: Any) -> Any:
+    """The manifest a page is sent: the loaded fields, and only the names of the rest.
+
+    A field past :data:`MAX_FIELDS` is never loaded, so nothing it declares is
+    checked; sending its body would put unchecked data in the response. Its name is
+    the one thing that leaves, in the same sample and count the loader keeps. A
+    stored record is served even when it no longer parses (an ERROR record, a staged
+    preview), so a non-finite number is replaced here too rather than trusted to the
+    loader.
+    """
+    if not isinstance(raw, Mapping) or not isinstance(raw_fields := raw.get("fields"), dict):
+        return _finite(raw)
+    kept = _loaded_part(raw)
+    past = [str(name) for name in itertools.islice(raw_fields, MAX_FIELDS, None)]
+    if past:
+        kept["left_out"] = [name[:NAME_SHOWN] for name in past[:LEFT_OUT_SAMPLE]]
+        kept["left_out_count"] = len(past)
+    return _finite(kept)
+
+
 def parse_manifest(raw: Any) -> TemplateManifest:
     """Validate a decoded ``manifest.json``. Refuses with every problem, never a part."""
     problems: list[str] = []
@@ -460,6 +526,8 @@ def parse_manifest(raw: Any) -> TemplateManifest:
             parsed = _field(str(name), spec, problems)
             if parsed is not None:
                 fields[parsed.name] = parsed
+    if (where := _non_finite_at(raw)) is not None:
+        problems.append(f"{shown(where)}: a number must be finite (NaN and Infinity are not JSON)")
     if problems:
         raise ManifestError(problems)
     helpers = sorted(n for n, f in fields.items() if f.upkeep and f.upkeep.helper)

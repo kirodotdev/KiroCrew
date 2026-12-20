@@ -138,7 +138,13 @@ each rule is also asserted against a deliberately broken input in the same run.
    manifest, a page or a stored record goes through `dashboard_templates/shown.py`:
    cut to 80 characters with the cut marked, at most five items per list, and at most
    20 problem lines per `ManifestError`, so a 300,000-character binding or tag still
-   gives a short refusal in the catalog, the log and the Bot's reply.
+   gives a short refusal in the catalog, the log and the Bot's reply. Nothing from a
+   left-out field leaves the server except its name: `manifest.wire_manifest` gives the
+   dashboard read (live and preview) only the loaded fields plus the `left_out` sample and
+   `left_out_count`. The loader refuses NaN or an infinity anywhere in the loaded part,
+   because Python's `json` writes them back out and the read would no longer be JSON;
+   `wire_manifest` also replaces any it finds with `null`, since a stored record that no
+   longer parses is still served.
 4. Run the skill's `scaffold.py` with that list. Edit the provider where the fold spells a
    value differently; lay the page out properly.
 5. Add the registration line, run `mypy` and the scoped tests, open the pull request
