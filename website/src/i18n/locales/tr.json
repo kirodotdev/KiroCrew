@@ -8662,6 +8662,12 @@
       "message": "Eski YOLO'nuz artık tüm sohbetlerde Güven oldu ve 6 saatlik zamanlayıcısı yok. Güven; tutulan kurallar, buluttaki silmeler, alt ajan kartları ve açtığınız engelleme kuralları için hâlâ sorar. Yeni YOLO, Ayarlar > Güvenlik'te bulunur ve her şeyi onaylar.",
       "message_normal": "YOLO, Ayarlar > Güvenlik bölümüne taşındı ve orada kapalı. Kuruluşunuzun politikası Güven'e izin vermiyor, bu yüzden sohbetleriniz Normal'de kalır ve her araçtan önce sorar.",
       "dismiss_failed": "Bu bildirimi kapattığınız kaydedilemedi, bu yüzden yeniden görünebilir."
+    },
+    "runBackgroundJobs": {
+      "list_failed": "Bu çalıştırmanın arka plan görevleri okunamadı",
+      "scope_note": "Stop yalnızca o görevi bitirir. Çalıştırma sürer.",
+      "stop_failed_named": "{{name}} durdurulamadı",
+      "stop_unconfirmed": "Durduruluyor… henüz onaylanmadı"
     }
   },
   "connectedComputers": {

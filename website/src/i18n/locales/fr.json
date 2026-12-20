@@ -8843,6 +8843,12 @@
       "message": "Ton ancien YOLO est désormais Confiance dans toutes les discussions, sans minuteur de 6 heures. Confiance demande toujours pour les règles retenues, les suppressions dans le cloud, les cartes de sous-agents et les règles de blocage que tu as activées. Le nouveau YOLO se trouve dans Réglages > Sécurité et approuve tout.",
       "message_normal": "YOLO a été déplacé dans Paramètres > Sécurité, où il est désactivé. La politique de ton organisation n'autorise pas Confiance, donc tes discussions restent en Normal et demandent avant chaque outil.",
       "dismiss_failed": "Impossible d’enregistrer la fermeture de cet avis : il peut réapparaître."
+    },
+    "runBackgroundJobs": {
+      "list_failed": "Impossible de lire les tâches en arrière-plan de cette exécution",
+      "scope_note": "Stop arrête seulement cette tâche. L’exécution continue.",
+      "stop_failed_named": "Impossible d’arrêter {{name}}",
+      "stop_unconfirmed": "Arrêt en cours… pas encore confirmé"
     }
   },
   "hooks": {
