@@ -306,7 +306,7 @@ and tells you what it finds, rather than calling the worker stalled.
 
 **What still waits on the conductor comes back every turn.** Each report and
 each stall wakes the conductor once, so a conductor busy with other work when
-one landed hears of the item again while it waits. Every patrol turn, and
+one landed hears of the item again while it waits. Every patrol turn on a dashboard thread, and
 every heartbeat of a Bot with a work ledger, carries a `[needs you]` list:
 each open item that is `stale` or has a `blocked`, `question` or `done` report
 the conductor has not answered (no `decide` or person's steer after it, as on

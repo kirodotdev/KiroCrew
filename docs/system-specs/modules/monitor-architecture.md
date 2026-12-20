@@ -235,7 +235,7 @@ check. A missing or future stamp skips the check, so the floor delivers as it
 did without one. Report and stall
 wakes are untouched: they are `WAKE` verdicts and never reach the floor branch.
 
-Every full patrol turn of a `work-ledger` watch, wake or floor, carries the
+Every full patrol turn of a `work-ledger` watch on a dashboard thread, wake or floor, carries the
 `[needs you]` list, under the cycle header (`ledger_attention.block_for`,
 inserted by `nudge_dashboard_fire._work_ledger_needs_you`): each open item that is `stale`
 or carries an unanswered `blocked` / `question` / `done` report, oldest first,
