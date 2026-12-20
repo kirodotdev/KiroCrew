@@ -922,6 +922,122 @@ OFF_PROCESS_ENTRIES: tuple[str, ...] = (
     "kiro_crew.stt.decoder",
 )
 
+#: With the switch off, the names a module's ``__all__`` lists that the ``__all__`` of the
+#: main this tree holds does not. Most of these modules derive ``__all__`` from every public
+#: name they bind or serve from their owners, so a name this PR binds there is listed: an
+#: owner's module-scope switch import, a module or typing name it imports, a helper its
+#: fabric twin or its callers reach through it. The others list a name this PR exports.
+#: Main's names stay, in main's order, and each added name resolves.
+#: ``test_off_all_is_mains_plus_the_written_additions`` pins this exactly.
+OFF_ALL_ADDED: dict[str, frozenset[str]] = {
+    "kiro_crew.acp.chat_runtime_sharing": frozenset(
+        {
+            "SHARING_ON_BY_DEFAULT",
+            "chat_runtime_sharing_preview_on",
+            "last_kas_ready",
+            "set_share_principal_reader",
+            "share_principal_of",
+        }
+    ),
+    "kiro_crew.acp.client": frozenset({"liveness_executor"}),
+    "kiro_crew.agent_sdk.kas_subagent_runs": frozenset(
+        {"own_agents_keep_their_servers", "parent_places_capped", "settled_unconfirmed_teardowns"}
+    ),
+    "kiro_crew.apps.manager": frozenset({"runtime_fabric_on"}),
+    "kiro_crew.config.sections": frozenset(
+        {
+            "DEFAULT_CHAT_RUNTIME_SHARING_MAX_SESSIONS",
+            "DEFAULT_SUBAGENT_AUTO_MAX",
+            "FABRIC_CHAT_RUNTIME_SHARING_MAX_SESSIONS",
+            "FABRIC_MAX_PER_CREATOR",
+            "FABRIC_SUBAGENT_AUTO_MAX",
+            "RUNTIME_FABRIC_PREVIEW",
+            "UNSHARED_MAX_PER_CREATOR",
+            "UNSHARED_SUBAGENT_AUTO_MAX",
+            "resolve_effort",
+            "resolve_model",
+        }
+    ),
+    "kiro_crew.crew_log.store": frozenset({"SpawnWindow"}),
+    "kiro_crew.dashboard.handlers.crew_log": frozenset({"runtime_fabric_on"}),
+    "kiro_crew.dashboard.handlers.work_ledger": frozenset(
+        {"api_work_dispatch_batch", "runtime_fabric_on"}
+    ),
+    "kiro_crew.dashboard.session_control": frozenset(
+        {"functools", "max_broadcast_targets", "runtime_fabric_on", "spawn_edge"}
+    ),
+    "kiro_crew.dashboard.session_transfer": frozenset({"live_slot_cap"}),
+    "kiro_crew.dashboard.stall_enrichment": frozenset({"describe_busy_threads"}),
+    "kiro_crew.dashboard.state": frozenset(
+        {
+            "DiffBase",
+            "FULL_FRAME_REASONS",
+            "SLOT_PASS_SLICE_S",
+            "broadcast",
+            "live_slot_cap",
+            "push_slots_reading_failure",
+        }
+    ),
+    "kiro_crew.embeddings": frozenset({"query_priority"}),
+    "kiro_crew.executors": frozenset({"LIVENESS_THREAD_PREFIX", "liveness_executor"}),
+    "kiro_crew.history_consolidation": frozenset({"runtime_fabric_on"}),
+    "kiro_crew.history_listing_index": frozenset({"OFF_RETRY_SECS"}),
+    "kiro_crew.history_projection": frozenset({"runtime_fabric_on"}),
+    "kiro_crew.llm_helpers": frozenset(
+        {
+            "TRANSIENT_DELAY_CAP",
+            "WIDE_FANOUT_TRANSIENT_RETRIES",
+            "acp_error_resume_cause",
+            "contextlib",
+            "runtime_fabric_on",
+            "wide_fanout_transient_retries",
+        }
+    ),
+    "kiro_crew.mcp_dashboard": frozenset({"runtime_fabric_on"}),
+    "kiro_crew.mcp_shared": frozenset({"PENDING_CALL_WAIT_MAX_SECONDS"}),
+    "kiro_crew.mcp_tools.control": frozenset({"runtime_fabric_on"}),
+    "kiro_crew.mcp_tools.spawn": frozenset({"runtime_fabric_on"}),
+    "kiro_crew.messaging.dispatch": frozenset(
+        {
+            "Coroutine",
+            "cast",
+            "contextlib",
+            "continue_timed_out_calls",
+            "conv_gen_at_claim",
+            "end_person_window",
+            "in_person_window",
+            "person_turn_kwargs",
+            "person_window",
+            "resent",
+            "turn_still_due",
+        }
+    ),
+    "kiro_crew.platform_compat": frozenset({"linux_process_environ"}),
+    "kiro_crew.runtime_ownership": frozenset({"table"}),
+    "kiro_crew.sandbox": frozenset(
+        {"background_scope_argv", "scope_parent_slice_name", "scope_slice_of"}
+    ),
+    "kiro_crew.session_allocation": frozenset({"runtime_fabric_on"}),
+    "kiro_crew.validation": frozenset(
+        {"FABRIC_MAX_BROADCAST_TARGETS", "max_broadcast_targets", "runtime_fabric_on"}
+    ),
+    "kiro_crew.work_ledger": frozenset(
+        {
+            "FABRIC_DEFAULT_GOAL_CONCURRENCY_CAP",
+            "FABRIC_MAX_GOAL_CONCURRENCY_CAP",
+            "FABRIC_MAX_ITEMS_PER_CONDUCTOR",
+            "PAST_DEFAULTS_GOAL_CONCURRENCY_CAP",
+            "UNSHARED_MAX_ITEMS_PER_CONDUCTOR",
+            "apply_recovery_report",
+            "apply_setup_failure_report",
+            "default_goal_concurrency_cap",
+            "max_goal_concurrency_cap",
+            "max_items_per_conductor",
+            "runtime_fabric_on",
+        }
+    ),
+}
+
 #: Which lane owns each product file, for the per-lane report (audit rows, M5 sites,
 #: the added-module table). A file with no row reports as ``?``.
 FILE_LANE: dict[str, str] = {

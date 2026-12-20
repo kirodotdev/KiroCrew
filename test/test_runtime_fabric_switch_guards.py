@@ -1172,6 +1172,58 @@ def test_each_switch_off_process_loads_only_what_mains_loads(
     assert not found, "\n".join(found)
 
 
+def _modules_naming_all(src: Path) -> dict[str, bool]:
+    """Each ``kiro_crew`` module under *src*, by dotted name: whether its source names
+    ``__all__``."""
+    found = {}
+    for path in (src / "kiro_crew").rglob("*.py"):
+        parts = list(path.relative_to(src).with_suffix("").parts)
+        if parts[-1] == "__main__" or "_vendor" in parts:
+            continue
+        name = ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+        found[name] = "__all__" in path.read_text(encoding="utf-8", errors="replace")
+    return found
+
+
+def test_off_all_is_mains_plus_the_written_additions(held_main: tuple[Path, Path]) -> None:
+    """Switch off, for every module both trees hold that names ``__all__``: this tree's
+    ``__all__`` lists main's names in main's order plus exactly ``OFF_ALL_ADDED``, each
+    listed name resolves unless it does not on main either, and a module imports alone
+    where main's does."""
+    main_src, home = held_main
+    ours_named, mains_named = _modules_naming_all(g.SRC), _modules_naming_all(main_src)
+    modules = sorted(
+        n for n in set(ours_named) & set(mains_named) if ours_named[n] or mains_named[n]
+    )
+    head, main = g.off_all_listings(g.SRC, modules, home), g.off_all_listings(
+        main_src, modules, home
+    )
+    found, added = [], {}
+    for name in modules:
+        ours, theirs = head.get(name, {}), main.get(name, {})
+        if ours.get("error") != theirs.get("error"):
+            found.append(
+                f"{name}: imports {ours.get('error', 'ok')}, main {theirs.get('error', 'ok')}"
+            )
+            continue
+        if ("all" in ours) != ("all" in theirs):
+            found.append(f"{name}: has __all__ {'all' in ours}, main {'all' in theirs}")
+            continue
+        unresolved = set(ours.get("unresolved", [])) - set(theirs.get("unresolved", []))
+        found += [f"{name}: lists {n!r}, which does not resolve" for n in sorted(unresolved)]
+        mine, mains = ours.get("all") or [], theirs.get("all") or []
+        if [n for n in mine if n in mains] != mains:
+            found.append(f"{name}: lacks or reorders main's names {sorted(set(mains) - set(mine))}")
+        if extra := set(mine) - set(mains):
+            added[name] = frozenset(extra)
+    found += [
+        f"{name}: adds {sorted(added.get(name, ()))}, written {sorted(DATA.OFF_ALL_ADDED.get(name, ()))}"
+        for name in sorted(set(added) | set(DATA.OFF_ALL_ADDED))
+        if added.get(name) != DATA.OFF_ALL_ADDED.get(name)
+    ]
+    assert not found, "\n".join(found)
+
+
 def test_off_the_served_settings_are_mains_plus_the_switchs_key(tmp_path: Path) -> None:
     """S1 live: a switch-off interpreter on this tree serves the settings paths of the main
     it holds plus ``OFF_SETTINGS_EXTRA`` and nothing else (``off-settings``)."""

@@ -555,21 +555,13 @@ print(json.dumps(sorted(m for m in sys.modules if m == "kiro_crew" or m.startswi
 """
 
 
-def off_start_modules(
-    src: Path, entries: Sequence[str], home: Path, timeout: float = 180.0
-) -> list[str]:
-    """``kiro_crew`` modules a fresh switch-off interpreter holds after importing *entries*."""
+def _off_probe(probe: str, src: Path, args: Sequence[str], home: Path, timeout: float) -> str:
+    """The last line *probe* prints with *args* in a switch-off interpreter on *src*."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("KIROCREW_")}
-    env.update(
-        {
-            "KIROCREW_HOME": str(home),
-            ENV_LITERAL: "0",
-            "PYTHONPATH": str(src),
-            "PYTHONDONTWRITEBYTECODE": "1",
-        }
-    )
+    env.update(KIROCREW_HOME=str(home), PYTHONPATH=str(src), PYTHONDONTWRITEBYTECODE="1")
+    env[ENV_LITERAL] = "0"
     proc = subprocess.run(
-        [sys.executable, "-c", _PROBE, *entries],
+        [sys.executable, "-c", probe, *args],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -577,11 +569,45 @@ def off_start_modules(
         env=env,
         cwd=str(home),
         timeout=timeout,
+        stdin=subprocess.DEVNULL,
         check=False,
     )
     if proc.returncode != 0:
-        raise RuntimeError(f"off-start probe exited {proc.returncode}: {proc.stderr[-2000:]}")
-    return list(json.loads(proc.stdout.strip().splitlines()[-1]))
+        raise RuntimeError(f"switch-off probe exited {proc.returncode}: {proc.stderr[-2000:]}")
+    return proc.stdout.strip().splitlines()[-1]
+
+
+def off_start_modules(
+    src: Path, entries: Sequence[str], home: Path, timeout: float = 180.0
+) -> list[str]:
+    """``kiro_crew`` modules a fresh switch-off interpreter holds after importing *entries*."""
+    return list(json.loads(_off_probe(_PROBE, src, entries, home, timeout)))
+
+
+#: Prints, as one JSON line, each named module's ``__all__`` and the names it lists that it
+#: does not resolve, or the exception that stops its import (no entry: no ``__all__``).
+_ALL_PROBE = """
+import importlib, json, sys
+out = {}
+for name in sys.argv[1:]:
+    try:
+        module = importlib.import_module(name)
+    except Exception as exc:
+        out[name] = {"error": type(exc).__name__}
+        continue
+    names = getattr(module, "__all__", None)
+    if names is not None:
+        names = list(names)
+        out[name] = {"all": names, "unresolved": [n for n in names if not hasattr(module, n)]}
+print(json.dumps(out))
+"""
+
+
+def off_all_listings(
+    src: Path, modules: Sequence[str], home: Path, timeout: float = 300.0
+) -> dict[str, dict[str, object]]:
+    """What :data:`_ALL_PROBE` prints for *modules* in a switch-off interpreter on *src*."""
+    return dict(json.loads(_off_probe(_ALL_PROBE, src, modules, home, timeout)))
 
 
 def judge_off_start(
