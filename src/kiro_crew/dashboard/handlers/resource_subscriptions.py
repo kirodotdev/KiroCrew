@@ -137,8 +137,12 @@ def _store_unreadable(
     )
 
 
-def _row(record: "HolderRecord", uri: str) -> dict[str, Any]:
-    """One subscription as the tools and the CLI show it."""
+def _row(record: "HolderRecord", uri: str, wakes_per_day: Optional[int]) -> dict[str, Any]:
+    """One subscription as the tools and the CLI show it.
+
+    *wakes_per_day* is the daily budget in force (0 = no limit); None when the
+    caller cannot know it, and then no budget pause is inferred from the count.
+    """
     meta = record.subscriptions.get(uri)
     if record.paused_reason:
         state, reason = "paused", record.paused_reason
@@ -146,11 +150,12 @@ def _row(record: "HolderRecord", uri: str) -> dict[str, Any]:
         state, reason = "paused", record.paused_uris[uri]
     else:
         state, reason = "active", ""
-    from kiro_crew.dashboard.resource_wakes import WAKES_PER_DAY, utc_day
+    from kiro_crew.dashboard.resource_wakes import utc_day
 
     wakes = meta.wakes if meta is not None and meta.wake_day == utc_day() else 0
-    if state == "active" and wakes >= WAKES_PER_DAY:
-        state, reason = "paused", f"{WAKES_PER_DAY} wakes today; resumes at the next UTC day"
+    if state == "active" and wakes_per_day and wakes >= wakes_per_day:
+        state = "paused"
+        reason = f"daily limit of {wakes_per_day} wakes reached; resumes at the next UTC day"
     return {
         "id": meta.id if meta is not None else "",
         "server": record.server,
@@ -162,12 +167,12 @@ def _row(record: "HolderRecord", uri: str) -> dict[str, Any]:
     }
 
 
-def rows_for(records: "list[HolderRecord]") -> list[dict[str, Any]]:
+def rows_for(records: "list[HolderRecord]", wakes_per_day: Optional[int]) -> list[dict[str, Any]]:
     """Every subscription in *records*, each as :func:`_row`, in a stable order."""
     rows = []
     for record in records:
         for uri in [*record.uris, *(u for u in record.paused_uris if u not in record.uris)]:
-            row = _row(record, uri)
+            row = _row(record, uri, wakes_per_day)
             row["session_key"] = record.session_key
             rows.append(row)
     return sorted(rows, key=lambda r: (r["session_key"], r["server"], r["uri"]))
@@ -367,7 +372,7 @@ async def api_resource_subscriptions_list(request: web.Request) -> web.Response:
         return _still_starting(sk, operation)
     if service.store_unreadable:
         return _store_unreadable(sk, operation)
-    rows = rows_for(service.records(sk))
+    rows = rows_for(service.records(sk), service.wakes_per_day)
     for row in rows:
         row.pop("session_key")
     return web.json_response({"ok": True, "subscriptions": rows})

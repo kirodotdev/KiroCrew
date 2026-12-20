@@ -11,7 +11,8 @@ reads them and delivers one ``[Webhook wake]`` per coalescing window through
   queued behind a turn, a new update folds into the queued entry and adds
   nothing. A full queue leaves the wake owed: it opens a fresh window on its own
   and is tried again when that closes.
-* **Budget.** 48 wakes per subscription per UTC day, counted in the
+* **Budget.** 48 wakes per subscription per UTC day by default
+  (``mcp_gateway.resource_subscriptions.wakes_per_day``, 0 = no limit), counted in the
   subscription record so a restart keeps the count. Each wake is charged before
   it is delivered and given back when it could not be; a store that cannot take
   the charge delivers nothing. The 49th pauses the
@@ -35,6 +36,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Awaitable, Callable, Optional
@@ -439,7 +441,7 @@ class ResourceWakeDispatcher:
             return
         day = self._today()
         used = meta.wakes if meta.wake_day == day else 0
-        if used >= self._limit:
+        if self._limit and used >= self._limit:
             self._missed.add(key)
             pending.may_have_changed = True
             self._owe(key, pending, delay_secs=self._delay_until_day_after(day))
@@ -455,7 +457,9 @@ class ResourceWakeDispatcher:
         # The budget is charged before the wake goes out, so a store that cannot
         # take the charge delivers nothing and the wake stays owed as it was.
         charge = asyncio.create_task(
-            self._service.charge_wake(session_key, server, uri, meta.id, day=day, limit=self._limit)
+            self._service.charge_wake(
+                session_key, server, uri, meta.id, day=day, limit=self._limit or sys.maxsize
+            )
         )
         try:
             charged = await asyncio.shield(charge)

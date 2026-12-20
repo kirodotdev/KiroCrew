@@ -494,6 +494,16 @@ class McpResourceSubscriptionsConfig:
             "pin one more is refused with a reason. Default 16.",
         ),
     )
+    wakes_per_day: int = field(
+        default=48,
+        metadata=_meta(
+            "Wakes Per Day",
+            "How many wakes one subscription may deliver per UTC day before it "
+            "pauses until the next day. 0 means no daily limit. Read when the "
+            "gateway starts, so a change takes effect after a restart. Default 48.",
+            restart=True,
+        ),
+    )
 
 
 @dataclass

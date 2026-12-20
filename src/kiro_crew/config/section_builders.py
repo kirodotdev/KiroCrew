@@ -689,6 +689,9 @@ def _build_mcp_gateway_config(mcp_gateway_data: dict) -> McpGatewayConfig:
         resource_subscriptions=McpResourceSubscriptionsConfig(
             enabled=subscriptions_data.get("enabled") is True,
             max_pinned_backends=subscriptions.read("max_pinned_backends", _safe_int, 0),
+            # 0 means no daily limit, so a negative falls back to the default
+            # instead of clamping to 0 and lifting the limit.
+            wakes_per_day=subscriptions.read("wakes_per_day", _safe_nonnegative_int),
         ),
     )
 
