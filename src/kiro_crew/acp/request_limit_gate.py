@@ -336,6 +336,18 @@ class RequestLimitGate:
 
     def note_throttle(self) -> None:
         """Kiro throttled one request for the per-user limit."""
+        if not self._enabled():
+            # Switched off, the gate only counts the throttle. It learns no cap and
+            # opens no cool-down, so a gate turned on during a burst starts clean.
+            with self._lock:
+                self.throttles_total += 1
+                in_flight = self.in_flight
+            logger.debug(
+                "Kiro per-user request limit: throttled with %d prompt(s) in flight; "
+                "the gate is off, so nothing is held",
+                in_flight,
+            )
+            return
         with self._lock:
             now = self._clock()
             self.throttles_total += 1
@@ -359,15 +371,6 @@ class RequestLimitGate:
                 self.in_flight,
             )
             self._wake_all()
-        if not self._enabled():
-            # Switched off, the gate still records the throttle for the status
-            # snapshot, but holds nothing: no cool-down or cap to announce.
-            logger.debug(
-                "Kiro per-user request limit: throttled with %d prompt(s) in flight; "
-                "the gate is off, so nothing is held",
-                in_flight,
-            )
-            return
         logger.warning(
             "Kiro per-user request limit: %d prompt(s) in flight; cooling for %.0fs, "
             "then a soft cap of %d in flight (throttled window %d in a row)",

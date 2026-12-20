@@ -547,7 +547,11 @@ async def test_a_waiter_left_on_a_closed_loop_does_not_hold_the_queue():
 
 @pytest.mark.asyncio
 async def test_switched_off_the_gate_records_a_throttle_without_announcing_a_cool_down(caplog):
-    gate = _gate(_Clock(), enabled=False)
+    switch = {"on": False}
+    clock = _Clock()
+    gate = rlg.RequestLimitGate(
+        clock=clock, wall=lambda: clock.t, rng=random.Random(7), enabled=lambda: switch["on"]
+    )
     held = await _hold(gate, 4)
     with caplog.at_level("DEBUG", logger=rlg.__name__):
         gate.note_throttle()
@@ -555,5 +559,9 @@ async def test_switched_off_the_gate_records_a_throttle_without_announcing_a_coo
     warned = [r for r in caplog.records if r.name == rlg.__name__ and r.levelname == "WARNING"]
     assert warned == []
     assert any("the gate is off" in r.getMessage() for r in caplog.records)
+    # Nothing was learned, so a gate turned on during the burst starts clean.
+    assert gate.limit is None and gate.cool_remaining() == 0.0 and gate.streak == 0
+    switch["on"] = True
+    assert gate.snapshot()["state"] == "open"
     for t in held:
         t.release()
