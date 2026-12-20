@@ -791,15 +791,18 @@ async def test_a_wake_question_still_waiting_when_the_wake_stops_opens_no_card(m
     from kiro_crew.dashboard.state_parts import dashboard_services
 
     shown = AsyncMock(return_value=1)
-    monkeypatch.setattr(
-        dashboard_services, "_questions_for", lambda _s: SimpleNamespace(open_agent_ask=shown)
-    )
+
+    class _Questions(dashboard_services.QuestionCoordinator):
+        open_agent_ask = shown
+
     slot = _make_slot("member-alice")
     provider = SimpleNamespace(agent_turn_pending=lambda: False)
     state = SimpleNamespace(
         _slots={"member-alice": slot},
         _agent_asks={},
         sessions=SimpleNamespace(get_provider=lambda _key: provider),
+        # The coordinator the state holds; ``_questions_for`` reads it from here.
+        _question_coordinator=_Questions(),
     )
     state.open_agent_ask = lambda *a: dashboard_services.open_agent_ask(state, *a)
     stop_the_wake = {"now": False}
