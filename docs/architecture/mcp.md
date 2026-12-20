@@ -1294,10 +1294,11 @@ one (`test/test_mcp_probe_stale_error.py`).
   **Either store reads as Signed in, so the row also says when a KAS chat cannot
   use the grant.** While ordinary chats run on KAS, every MCP list stamps
   `kasChatSignIn` on a row that asked for OAuth and whose sign-in Crew does not
-  hold: `chat` when the row's Sign in runs on kiro-cli (persistence off, an
-  `oauth` block, headers, a non-ASCII url, a pre-registered provider), `again`
-  when it runs on the KAS engine but the grant the row holds is one the vault
-  lacks. The table shows one line under the row's sign-in control for each: sign
+  hold: `chat` when the row's Sign in is not saved for KAS chats (it runs on
+  kiro-cli for an `oauth` block, headers, a non-ASCII url or a pre-registered
+  provider; with persistence off it runs on a KAS engine process that keeps it
+  in memory only), `again` when it is saved for KAS chats but the grant the row
+  holds is one the vault lacks. The table shows one line under the row's sign-in control for each: sign
   in from the chat, or sign in again here. Any other row carries no key. The
   vault read behind `again` is the audited `kas_grant_observed`, made only for a
   row that reads Signed in.

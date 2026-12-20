@@ -870,7 +870,7 @@ async def test_a_preregistered_provider_that_asks_no_sign_in_is_not_granted(monk
         mint, "_write_mint_agent_spec", lambda slug, pinned=None: ("agent", "/tmp/spec.json")
     )
     monkeypatch.setattr(mint, "_agent_spec_entry_missing", lambda slug: False)
-    monkeypatch.setattr(mint_kas, "kas_sign_in_entry", lambda slug, pinned=None: None)
+    monkeypatch.setattr(mint_kas, "kas_connect_entry", lambda slug, pinned=None: None)
     logged: list[str] = []
     monkeypatch.setattr(
         mint,
