@@ -1529,13 +1529,13 @@ class TestPeerSteerOnCodex:
         self, tmp_path, monkeypatch, _patch_sel
     ):
         """A hard stop drops the turn's pending steers. A peer's steer that already answered
-        steered is owed a notice; one still in its RPC answers unavailable and is queued."""
+        steered is owed a notice; one still in its RPC answers discarded and is queued."""
         import asyncio
 
         from kiro_crew.dashboard import chat_handlers as ch
         from kiro_crew.dashboard.chat_delivery import (
+            STEER_DISCARDED,
             STEER_STEERED,
-            STEER_UNAVAILABLE,
             steer_into_running_turn,
         )
         from kiro_crew.testing.wait import async_wait_until, await_until
@@ -1566,7 +1566,7 @@ class TestPeerSteerOnCodex:
         await ch.stop_slot_turn(state, slot)
         assert slot._stop_state == "killing" and slot._pending_steers == []
         release.set()
-        assert await await_until(held, what="the held steer") == STEER_UNAVAILABLE
+        assert await await_until(held, what="the held steer") == STEER_DISCARDED
 
         notices = [m["content"] for m in sender.messages if m.get("role") == "notice"]
         assert len(notices) == 1

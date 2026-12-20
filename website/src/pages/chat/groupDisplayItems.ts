@@ -113,6 +113,44 @@ export function isSupersededSteerRow(m: ChatMessage): boolean {
 }
 
 /**
+ * A resource-steer `nudge` row the running turn never took: `requeued`,
+ * `retracted` or `superseded`. A requeued wake has its own queue card and, if it
+ * drains, its own `inject` row; one cancelled, dropped by containment or the
+ * stale-wake sweep, or cleared by a Force Stop never runs at all. Either way this
+ * row stands for nothing, so it is hidden by its state, whichever path left it
+ * (a requeued wake waiting to drain is shown by its queue card meanwhile).
+ * A `user` row and a loop's steer keep their own rules.
+ */
+const UNDRAWN_RESOURCE_STEER_STATES = new Set(['requeued', 'retracted', 'superseded'])
+
+export function isDroppedResourceSteerRow(m: ChatMessage): boolean {
+  const meta = m.meta as { steer?: unknown; steerState?: unknown } | undefined
+  return (
+    m.role === 'nudge' &&
+    meta?.steer === true &&
+    typeof meta.steerState === 'string' &&
+    UNDRAWN_RESOURCE_STEER_STATES.has(meta.steerState) &&
+    // A superseded row naming its successor follows `supersededSuccessorIdx`, so
+    // a view that cuts the successor off still draws the only copy it has.
+    !(meta.steerState === 'superseded' && (m.meta as Record<string, unknown>).supersededBy) &&
+    isResourceSteerNudge(m)
+  )
+}
+
+/** Whether the given nudge row is a resource steer (loop_id starts with 'resource:'). */
+export function isResourceSteerNudge(m: ChatMessage): boolean {
+  const meta = m.meta as { nudge?: { loop_id?: string } } | undefined
+  const loopId = meta?.nudge?.loop_id
+  return typeof loopId === 'string' && loopId.startsWith('resource:')
+}
+
+/** Whether the given inject row is a resource wake (injectKind === 'resource'). */
+function isResourceInject(m: ChatMessage): boolean {
+  const meta = m.meta as { injectKind?: string } | undefined
+  return m.role === 'inject' && meta?.injectKind === 'resource'
+}
+
+/**
  * The index of the row drawn in place of the superseded steer at `idx`, or -1
  * when that row is not in `messages`.
  *
@@ -124,6 +162,12 @@ export function isSupersededSteerRow(m: ChatMessage): boolean {
  * `nudge` steer's place, and a `nudge` row never takes a `user` steer's place.
  * Rows that fail the checks do not stop the scan.
  *
+ * **Exception for resource wakes:** a superseded `nudge` row that is a resource
+ * steer (`meta.nudge.loop_id` starts with `resource:`) may be hidden by an
+ * `inject` row with `meta.injectKind === 'resource'` and the same text. This
+ * covers the normal drain path where a steered resource wake requeues as a
+ * `resource_wake` entry and drains as an `inject` row.
+ *
  * In a live tab the successor of a `user` steer is the row `queue_pop`
  * rebuilt. It has no `mid` until a refresh, so the fallback is the first later
  * non-steer row with the same role, no `mid` and the same text. The server
@@ -134,26 +178,36 @@ export function supersededSuccessorIdx(messages: ChatMessage[], idx: number): nu
   if (!row || !isSupersededSteerRow(row)) return -1
   const next = (row.meta as Record<string, unknown> | undefined)?.supersededBy
   if (typeof next !== 'string' || !next) return -1
+  const isResourceNudge = row.role === 'nudge' && isResourceSteerNudge(row)
+  // First pass: exact mid match with role pairing
   for (let i = idx + 1; i < messages.length; i++) {
     const m = messages[i]
     const meta = m.meta as Record<string, unknown> | undefined
+    // Same-role match (original rule)
     if (m.role === row.role && !meta?.steer && meta?.mid === next && m.content === row.content) return i
+    // Resource nudge -> inject pairing: a resource steer's successor may be an
+    // inject row with injectKind 'resource' and the same text
+    if (isResourceNudge && isResourceInject(m) && meta?.mid === next && m.content === row.content) return i
   }
+  // Second pass: no mid, same content (live tab before refresh)
   for (let i = idx + 1; i < messages.length; i++) {
     const m = messages[i]
     const meta = m.meta as Record<string, unknown> | undefined
     if (m.role === row.role && !meta?.steer && !meta?.mid && m.content === row.content) return i
+    if (isResourceNudge && isResourceInject(m) && !meta?.mid && m.content === row.content) return i
   }
   return -1
 }
 
 /**
  * Whether the row at `idx` is left undrawn: a superseded steer whose successor
- * is in the same list. The successor always comes later, so any view that cuts
- * it off (a fork made above it, a bounded page) still draws the old row, the
- * only copy of the text in that view.
+ * is in the same list, or a dropped resource steer that has none. The successor
+ * always comes later, so any view that cuts it off (a fork made above it, a
+ * bounded page) still draws the old row, the only copy of the text in that view.
  */
 export function isHiddenSupersededSteer(messages: ChatMessage[], idx: number): boolean {
+  const row = messages[idx]
+  if (row && isDroppedResourceSteerRow(row)) return true
   return supersededSuccessorIdx(messages, idx) >= 0
 }
 

@@ -74,6 +74,9 @@ class SubscriptionMeta:
     wakes: int = 0
     #: The UTC day the budget pause was last reported, so it is reported once.
     budget_reported_day: str = ""
+    #: Opt-in, set by the subscribing session: a wake for a session that is running
+    #: a turn is steered into that turn instead of queued behind it.
+    steer: bool = False
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -82,6 +85,7 @@ class SubscriptionMeta:
             "wake_day": self.wake_day,
             "wakes": self.wakes,
             "budget_reported_day": self.budget_reported_day,
+            "steer": self.steer,
         }
 
     @classmethod
@@ -94,12 +98,15 @@ class SubscriptionMeta:
         wakes = raw.get("wakes", 0)
         if not isinstance(wakes, int) or isinstance(wakes, bool) or wakes < 0:
             return None
+        if not isinstance(raw.get("steer", False), bool):
+            return None
         return cls(
             id=raw["id"],
             instruction=raw.get("instruction", ""),
             wake_day=raw.get("wake_day", ""),
             wakes=wakes,
             budget_reported_day=raw.get("budget_reported_day", ""),
+            steer=raw.get("steer", False),
         )
 
 

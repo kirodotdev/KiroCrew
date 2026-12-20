@@ -38,7 +38,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     SUBAGENT_HEALTH_PROMPT_KIND,
     TEXT_INJECTED_META_KEY,
 )
-from kiro_crew.dashboard.session_deliver import WAKE_GENERATION
+from kiro_crew.dashboard.session_deliver import RESOURCE_STEER_IDENTITY, WAKE_GENERATION
 from kiro_crew.dashboard.slot_queue_repository import (
     RESTORED_QUEUE_KEY,
     RESTORED_SEND_CHOSEN_KEY,
@@ -58,6 +58,10 @@ if TYPE_CHECKING:
         settle_consumed_steers,
     )
     from kiro_crew.dashboard.chat_turn.queue_drain import _RECOVERED_WAKE_KEY
+    from kiro_crew.dashboard.chat_turn.superseded_steer import (
+        _requeued_steer_row,
+        _retire_superseded_steer_row,
+    )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
 
 
@@ -475,6 +479,14 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
         # process-local `_RECOVERED_WAKE_KEY` below.
         _nudge = getattr(slot, "_steer_automation", {}).pop(steer_msg, None)
         _wake = _steered_wake(_nudge)
+        # A steered resource wake requeues as the queued resource wake it would
+        # have been (``session_deliver._queue_entry``): its kind names the
+        # `resource` actor, and its identity lets an unsubscribe drop it.
+        _resource = (_nudge or {}).get(RESOURCE_STEER_IDENTITY)
+        _kind = ""
+        if isinstance(_resource, dict):
+            _kind, _nudge = RESOURCE_WAKE_KIND, None
+            _meta.update(_resource)
         if _nudge is not None:
             _meta[AUTOMATION_STEER_META] = {k: v for k, v in _nudge.items() if k != WAKE_GENERATION}
             # Automation wake text is context, not the owner's words, on its own turn too.
@@ -557,6 +569,7 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
         qid = slot.queue_insert(
             0,
             steer_msg,
+            kind=_kind,
             meta=_meta,
             directive_user_origin=_requeue_user_origin,
             directive_channel_origin=_channel,
@@ -625,6 +638,8 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
             # card (matched by `queue_id`) can tie its row to the steer row. A
             # card only: the entry and the row it drains into never carry it.
             _push_meta["requeuedSteer"] = True
+            if _kind:
+                _push_meta["kind"] = _kind
             if _nudge is not None:
                 # Automation text: a crewmate chat must not draw its card as the
                 # person's own bubble (`queue_entry_view` tags a listed entry alike).
@@ -951,9 +966,15 @@ def _drop_stale_resource_wakes(state: DashboardState, slot: _ChatSlot) -> None:
         if current is None:
             doomed.append(entry)
     for entry in doomed:
+        # A requeued steer's `nudge` row is the wake's only other copy, and no
+        # turn will take it now: retire it with the entry so the client stops
+        # drawing a wake that will never run.
+        steer_row = _requeued_steer_row(slot, [entry], entry.get("content") or "", "nudge")
         slot.queue_remove_by_id(entry["id"])
         _remove_queued_by_id(slot.messages, entry["id"])
         state.broadcast_ws("queue_pop", {"slot": slot.key, "content": "", "queue_id": entry["id"]})
+        if steer_row is not None:
+            _retire_superseded_steer_row(state, slot, steer_row, None)
     if doomed:
         logger.info("Dropped %d stale queued resource wake(s) for slot %s", len(doomed), slot.key)
 

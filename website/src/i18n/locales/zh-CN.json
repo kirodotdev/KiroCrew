@@ -10261,6 +10261,7 @@
         "expand": "展开指令",
         "hide_nudge_instructions": "隐藏推动指令",
         "loop": "查看循环",
+        "resource_update": "资源更新",
         "show_nudge_instructions": "显示推动指令",
         "view_loop_title": "打开这个自动推动循环的状态与控制"
       },

@@ -10665,6 +10665,7 @@
         "expand": "Mostrar instrucción",
         "hide_nudge_instructions": "Ocultar las instrucciones del empujón",
         "loop": "Ver bucle",
+        "resource_update": "Actualización de recurso",
         "show_nudge_instructions": "Mostrar las instrucciones del empujón",
         "view_loop_title": "Abrir el estado y los controles de este bucle de empujón automático"
       },

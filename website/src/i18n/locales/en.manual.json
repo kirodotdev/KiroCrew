@@ -5992,6 +5992,7 @@
         "collapse": "Hide instruction",
         "expand": "Show instruction",
         "hide_nudge_instructions": "Hide nudge instructions",
+        "resource_update": "Resource update",
         "show_nudge_instructions": "Show nudge instructions",
         "view_loop_title": "Open this auto-nudge loop's status and controls"
       },
