@@ -309,9 +309,11 @@ def installed_version() -> str | None:
     """The version a start from this install would run, or ``None`` when unknown.
 
     A managed venv answers with the tree its stable link resolves to
-    (``crew-venv-<version>``); any other install with its installed metadata,
-    read fresh from disk. A policy-command install that cannot be read answers
-    ``None``, and the caller treats that as "not known to differ".
+    (``crew-venv-<version>``); any other install with the installed metadata of
+    the distribution it installs as (``kirocrew``, or ``kirocrew-lts`` for an
+    LTS build: :func:`kiro_crew.release_channel.distribution_name`), read fresh
+    from disk. A policy-command install that cannot be read answers ``None``,
+    and the caller treats that as "not known to differ".
     """
     try:
         from kiro_crew.platform import wheel_engine
@@ -329,7 +331,9 @@ def installed_version() -> str | None:
     try:
         from importlib import metadata
 
-        return metadata.version("kirocrew")
+        from kiro_crew.release_channel import distribution_name
+
+        return metadata.version(distribution_name())
     except Exception:
         return None
 
