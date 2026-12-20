@@ -69,7 +69,7 @@ import os
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 
 from kiro_crew import platform_compat
 from kiro_crew.agent_sdk.backend_mcp_ability import ability_for
@@ -1808,7 +1808,7 @@ async def _observer_turn_spec_hooks(provider: object, agent_id: str) -> TurnSpec
 
 
 async def hook_projection_stale(
-    provider: object, agent_id: str, *, project_hooks: bool = True
+    provider: object, agent_id: str, *, project_hooks: bool = True, store_hooks: bool = True
 ) -> bool:
     """Whether *provider*'s live session auto-approves a capability a PreToolUse hook
     now covers.
@@ -1819,14 +1819,13 @@ async def hook_projection_stale(
     session has to be re-projected before its next turn. False on a backend that
     runs the spec's hooks itself, and when the session records no batch. An agent
     with no spec on disk (a KAS built-in mode) has no spec hooks, so only the Hooks
-    page's hooks count; a spec that exists but cannot be read answers True:
-    re-projecting is the safe direction. A crewmate's worker is read
+    page's hooks count (none with *store_hooks* False); a spec that exists but cannot
+    be read answers True: re-projecting is the safe direction. A crewmate's worker is read
     as the provider's own session's merged spec (:func:`_agent_spec`). Each entry
     of the batch is checked on its own, a registered sub-agent target's included:
     its calls run inside this agent's turn under its own entry's permissions.
-    Stale too when a registered target's own PreToolUse hooks, as its file stands
-    now, are not all ones this agent's turn fires
-    (``kas_target_hooks.native_targets_stale``).
+    Stale too when a registered target's own PreToolUse hooks, as its file stands now, are not all
+    ones this agent's turn fires (``kas_target_hooks.native_targets_stale``).
     """
     if not capabilities_of(provider).crew_fires_spec_hooks:
         return False
@@ -1838,7 +1837,9 @@ async def hook_projection_stale(
 
     agent_id = session_agent(provider, agent_id)
     session_key = provider_session_key(provider)
-    if await asyncio.to_thread(native_targets_stale, provider, agent_id, session_key):
+    if await asyncio.to_thread(
+        native_targets_stale, provider, agent_id, session_key, project_hooks=project_hooks
+    ):
         return True
     parts = registered_unprompted(approved, getattr(provider, "kas_registered_agents", None))
     if not parts:
@@ -1862,7 +1863,7 @@ async def hook_projection_stale(
         folder = kas_session_folder(provider)
         spec = _agent_spec(agent_id, None, session_key, kas_checkout=checkout, kas_folder=folder)
         matchers = pre_tool_hook_matchers(
-            agent_id, spec, session_key=session_key or "", checkout=checkout
+            agent_id, spec, session_key=session_key, checkout=checkout, store_hooks=store_hooks
         )
         still: set[str] = set()
         for part in parts:
@@ -1895,6 +1896,9 @@ _MAX_REPROJECTIONS = 2
 class StaleProjectionError(RuntimeError):
     """A claimed KAS session still auto-approves what a PreToolUse hook covers."""
 
+    # Terminal by type: the text names the agent, so a text match could read it as transient.
+    transient = False
+
 
 def running_agent(provider: Any, fallback: str) -> str:
     """The agent *provider*'s session runs now, else *fallback*.
@@ -1919,8 +1923,12 @@ async def refuse_stale_switch(provider: Any, agent_id: str) -> None:
     and resets it (:func:`invalidate_stale_kas_session`). A switch that leaves
     nothing a hook covers auto-approved lets the turn go on.
     """
-    if not await hook_projection_stale(provider, agent_id):
-        return
+    if await hook_projection_stale(provider, agent_id):
+        await stop_stale_switch(provider, agent_id)
+
+
+async def stop_stale_switch(provider: Any, agent_id: str) -> NoReturn:
+    """Cancel the turn a mid-turn switch to *agent_id* left stale, and raise its refusal."""
     logger.warning(
         "agent %r: a mid-turn switch runs a batch that auto-approves a capability "
         "a PreToolUse hook covers; ending the turn",

@@ -25,7 +25,10 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+if TYPE_CHECKING:
+    from kiro_crew.agent_sdk.spec_hooks import StaleProjectionError
 
 logger = logging.getLogger("kiro_crew.agent_sdk.spec_hooks")
 
@@ -157,15 +160,25 @@ async def reproject_claimed_session(
     :data:`_MAX_REPROJECTIONS` resets, rather than running the turn on a batch
     that would auto-approve a call a hook covers.
     """
-    from kiro_crew.agent_sdk.spec_hooks import StaleProjectionError
-
     claimed, stale = await _reproject(sessions, session_key, agent_id, claimed, claim)
     if stale:
-        raise StaleProjectionError(
-            f"agent {agent_id!r}: the session could not be re-projected for the "
-            "PreToolUse hooks now in place; the turn was not run"
-        )
+        raise stale_turn_refusal(agent_id)
     return claimed
+
+
+def stale_turn_refusal(agent_id: str) -> StaleProjectionError:
+    """The refusal of a turn whose claimed session is still stale for *agent_id*.
+
+    A dashboard chat, a sub-agent and a task step raise it at their claim
+    (:func:`reproject_claimed_session`), and a cron run before its prompt
+    (``cron_service.turn_hooks.CronTurnHooks.prepare``).
+    """
+    from kiro_crew.agent_sdk.spec_hooks import StaleProjectionError
+
+    return StaleProjectionError(
+        f"agent {agent_id!r}: the session could not be re-projected for the "
+        "PreToolUse hooks now in place; the turn was not run"
+    )
 
 
 async def reproject_person_turn(
@@ -203,8 +216,9 @@ class UnattendedClaim(NamedTuple):
     #: The replay gap was opened (a reset was attempted); the caller closes it
     #: after its release.
     reprojected: bool
-    #: Still stale after :data:`_MAX_REPROJECTIONS` resets: the caller keeps its
-    #: stale-batch fallback, it does not refuse the turn.
+    #: Still stale after :data:`_MAX_REPROJECTIONS` resets. This helper does not
+    #: refuse the turn: a cron turn's own hook check does (:func:`stale_turn_refusal`),
+    #: and a channel turn keeps its stale-batch fallback.
     still_stale: bool
     #: A hard Stop replaced the claimed session with a successor another turn
     #: owns during the staleness probe: nothing was reset or re-claimed, and the
@@ -316,8 +330,8 @@ async def reproject_unattended_claim(
         raise
     if still_stale:
         logger.warning(
-            "agent %r: the session is still stale after %d re-projections; this "
-            "turn keeps the stale-batch fallback",
+            "agent %r: the session is still stale after %d re-projections; a cron "
+            "turn is refused, a channel turn keeps the stale-batch fallback",
             agent_id,
             _MAX_REPROJECTIONS,
         )
