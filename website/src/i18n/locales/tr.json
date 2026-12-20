@@ -16944,6 +16944,7 @@
         "import_reloading_display_settings": "İçe aktarma tamamlandı — görüntü ayarlarınızı uygulamak için yeniden yükleniyor…",
         "import_settings_kept": "Bu kurulum şunları kendi haliyle korudu: {{files}}. Bunların yerine arşivdekileri kullanmak için “Dosya seç” yanındaki “Birleştir” seçeneğini “Değiştir” yapın ve yeniden içe aktarın. “Değiştir” önce bu kurulumu yedekler, ardından ayarlarının üzerine arşivdekileri yazar.",
         "held_setting_approval": "onay modu",
+        "held_setting_chat_approval": "tüm sohbetlerin onay modu (bir sohbetin onay menüsünde → {{allChats}} bölümünden ayarlanır)",
         "held_setting_apps": "güvenilen uygulamalar",
         "held_setting_browser_origins": "tarayıcı yerel önizleme adresleri",
         "held_setting_confirm_tools": "her zaman önce soran araçlar",

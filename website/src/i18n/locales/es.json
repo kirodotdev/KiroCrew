@@ -15529,6 +15529,7 @@
         "import_items_refused": "Algunos elementos no se pudieron importar y se dejaron sin cambios: {{names}}.",
         "import_settings_kept": "Esta instalación conservó sus propios ajustes: {{files}}. Para usar los del archivo, cambia Combinar a Reemplazar junto a Elegir archivo e importa de nuevo. Reemplazar primero hace una copia de seguridad de esta instalación y después sobrescribe sus ajustes con los del archivo.",
         "held_setting_approval": "modo de aprobación",
+        "held_setting_chat_approval": "modo de aprobación de todos los chats (se ajusta en el menú de aprobación de un chat → {{allChats}})",
         "held_setting_apps": "apps de confianza",
         "held_setting_browser_origins": "direcciones locales de vista previa del navegador",
         "held_setting_confirm_tools": "herramientas que siempre preguntan antes",

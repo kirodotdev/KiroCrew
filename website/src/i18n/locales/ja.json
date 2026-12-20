@@ -14761,6 +14761,7 @@
         "import_items_refused": "一部の項目はインポートできず、変更されていません: {{names}}。",
         "import_settings_kept": "このインストールは自身の{{files}}を保持しました。代わりにアーカイブのものを使うには、「ファイルを選択」の横の「マージ」を「置換」に変えて、もう一度インポートしてください。「置換」はまずこのインストールをバックアップしてから、その設定をアーカイブの設定で上書きします。",
         "held_setting_approval": "承認モード",
+        "held_setting_chat_approval": "すべてのチャットの承認モード（チャットの承認メニュー → {{allChats}} で設定）",
         "held_setting_apps": "信頼済みアプリ",
         "held_setting_browser_origins": "ブラウザーのローカルプレビューアドレス",
         "held_setting_confirm_tools": "常に先に確認するツール",

@@ -15529,6 +15529,7 @@
         "import_items_refused": "Alcuni elementi non sono stati importati e sono rimasti invariati: {{names}}.",
         "import_settings_kept": "Questa installazione ha mantenuto le proprie impostazioni: {{files}}. Per usare quelle dell'archivio, cambia Unisci in Sostituisci accanto a Scegli file e importa di nuovo. Sostituisci prima fa un backup di questa installazione, poi ne sovrascrive le impostazioni con quelle dell'archivio.",
         "held_setting_approval": "modalità di approvazione",
+        "held_setting_chat_approval": "modalità di approvazione di tutte le chat (si imposta nel menu di approvazione di una chat → {{allChats}})",
         "held_setting_apps": "app attendibili",
         "held_setting_browser_origins": "indirizzi locali di anteprima del browser",
         "held_setting_confirm_tools": "strumenti che chiedono sempre prima",

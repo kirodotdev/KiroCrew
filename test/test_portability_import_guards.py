@@ -718,6 +718,16 @@ def test_merge_crons_returns_the_outcome_on_every_path(tmp_path):
             id="refused-merge-logs-partial",
         ),
         pytest.param(
+            {
+                "items": ["config (kept as it is: x)", "full replace"],
+                "config_documents_kept": "unreadable",
+                "staging": "unpinned",
+            },
+            "partial",
+            False,
+            id="kept-config-logs-partial",
+        ),
+        pytest.param(
             {"items": ["crons (merged)"], "staging": "unpinned"},
             "ok",
             False,
@@ -769,6 +779,8 @@ async def test_import_handler_outcome_reflects_a_refused_merge(
     assert len(events) == 1, events
     assert events[0]["outcome"] == expected_outcome
     assert ("refused=crons" in events[0]["resources"]) is expect_refused_tag
+    kept = summary.get("config_documents_kept")
+    assert (f"config_kept={kept}" in events[0]["resources"]) is bool(kept)
 
 
 @pytest.mark.asyncio

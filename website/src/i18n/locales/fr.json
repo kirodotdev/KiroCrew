@@ -15529,6 +15529,7 @@
         "import_items_refused": "Certains éléments n'ont pas pu être importés et sont restés inchangés : {{names}}.",
         "import_settings_kept": "Cette installation a conservé ses propres réglages : {{files}}. Pour utiliser ceux de l'archive, passe Fusionner à Remplacer à côté de Choisir un fichier, puis importe à nouveau. Remplacer sauvegarde d'abord cette installation, puis écrase ses réglages avec ceux de l'archive.",
         "held_setting_approval": "mode d'approbation",
+        "held_setting_chat_approval": "mode d'approbation de toutes les discussions (à régler dans le menu d'approbation d'une discussion → {{allChats}})",
         "held_setting_apps": "applications de confiance",
         "held_setting_browser_origins": "adresses locales d'aperçu du navigateur",
         "held_setting_confirm_tools": "outils qui demandent toujours avant",

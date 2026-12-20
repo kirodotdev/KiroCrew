@@ -365,6 +365,12 @@ def test_the_summary_says_where_to_set_each_key_again():
     ):
         assert holdback.where_to_set(key) == "config.json", key
     assert holdback.where_to_set("slack.code_channel_defaults.approval_mode") == holdback.CHANNELS
+    # The new-chat default is saved from a chat's approval menu, not from Settings.
+    assert holdback.summary_lines(["agent.approval_mode", "dashboard.default_approval_mode"]) == [
+        "Security settings (kept as they are: agent.approval_mode; set them again in Settings)",
+        "Security settings (kept as they are: dashboard.default_approval_mode; "
+        "set them again in a chat's approval menu -> All chats)",
+    ]
 
 
 def _export(home: Path, tmp_path: Path) -> Path:

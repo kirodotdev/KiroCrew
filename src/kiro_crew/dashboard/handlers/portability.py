@@ -644,11 +644,14 @@ async def api_portability_import(request: web.Request) -> web.Response:
         # A refused component merge (the cron merge can refuse and import nothing)
         # is logged as `partial`, not `ok` -- a flat ok would make the audit trail
         # agree with a summary that claims a merge that never happened.
+        # The archive's config documents left uninstalled (`config_documents_kept`) is
+        # partial for the same reason, with its cause named.
         refused = summary.get("refused_merges") or []
+        config_kept = summary.get("config_documents_kept") or ""
         _sel().log_api_access(
             caller=caller,
             operation="portability.import",
-            outcome="partial" if refused else "ok",
+            outcome="partial" if refused or config_kept else "ok",
             resources=(
                 f"mode={mode},items={len(summary.get('items', []))},"
                 f"staging={summary.get('staging', 'unknown')}"
@@ -659,6 +662,7 @@ async def api_portability_import(request: web.Request) -> web.Response:
                     else ""
                 )
                 + (f",refused={';'.join(refused)}" if refused else "")
+                + (f",config_kept={config_kept}" if config_kept else "")
             ),
         )
 

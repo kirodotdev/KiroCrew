@@ -283,7 +283,8 @@ const HELD_SETTING_LABELS: [string, () => string][] = [
   ['agent.dangerously_skip_permissions', () => i18nT('pages.overview.portabilityTab.held_setting_skip_permissions')],
   ['agent.sandbox', () => i18nT('pages.overview.portabilityTab.held_setting_sandbox')],
   ['agent.approval_mode', () => i18nT('pages.overview.portabilityTab.held_setting_approval')],
-  ['dashboard.default_approval_mode', () => i18nT('pages.overview.portabilityTab.held_setting_approval')],
+  // The new-chat default, saved by the All chats row of a chat's approval menu.
+  ['dashboard.default_approval_mode', () => i18nT('pages.overview.portabilityTab.held_setting_chat_approval', { allChats: i18nT('components.approvalModePicker.all_chats_pill') })],
   ['agent.apps_', () => i18nT('pages.overview.portabilityTab.held_setting_apps')],
   ['hooks.confirm_tools', () => i18nT('pages.overview.portabilityTab.held_setting_confirm_tools')],
   ['hooks.auto_approve_subagent_', () => i18nT('pages.overview.portabilityTab.held_setting_subagents')],

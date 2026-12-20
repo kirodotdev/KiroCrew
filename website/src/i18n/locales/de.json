@@ -15145,6 +15145,7 @@
         "import_items_refused": "Einige Elemente konnten nicht importiert werden und blieben unverändert: {{names}}.",
         "import_settings_kept": "Diese Installation hat ihre eigenen {{files}} behalten. Um stattdessen die aus dem Archiv zu verwenden, stelle neben „Datei auswählen“ „Zusammenführen“ auf „Ersetzen“ um und importiere erneut. „Ersetzen“ sichert diese Installation zuerst und überschreibt dann ihre Einstellungen mit denen aus dem Archiv.",
         "held_setting_approval": "Freigabemodus",
+        "held_setting_chat_approval": "Freigabemodus für alle Chats (einstellen im Freigabemenü eines Chats → {{allChats}})",
         "held_setting_apps": "vertrauenswürdige Apps",
         "held_setting_browser_origins": "lokale Vorschauadressen im Browser",
         "held_setting_confirm_tools": "Tools, die immer zuerst fragen",

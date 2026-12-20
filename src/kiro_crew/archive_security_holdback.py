@@ -146,12 +146,14 @@ _SPELLINGS: dict[str, tuple[str, ...]] = {
 SETTINGS = "Settings"
 #: The tab is the English catalog's ``settings.tabs.channels.label``; a test pins it.
 CHANNELS = "Settings -> Messaging Channels"
+#: The new-chat default is saved by the All chats row of a chat's approval menu
+#: (``ApprovalModePicker``), not by a Settings control.
+CHAT_APPROVAL = "a chat's approval menu -> All chats"
 CONFIG_FILE = "config.json"
 _SET_IN_SETTINGS = frozenset(
     {
         "agent.sandbox",
         "agent.approval_mode",
-        "dashboard.default_approval_mode",
         "agent.apps_allow_third_party",
         "agent.apps_trusted",
         "dashboard.browser_local_origins",
@@ -162,9 +164,12 @@ _SET_IN_SETTINGS = frozenset(
 
 
 def where_to_set(key: str) -> str:
-    """Where the owner sets *key* again: Settings, its Messaging Channels tab, or config.json."""
+    """Where the owner sets *key* again: Settings, its Messaging Channels tab, a chat's
+    approval menu, or config.json."""
     if key in _SET_IN_SETTINGS:
         return SETTINGS
+    if key == "dashboard.default_approval_mode":
+        return CHAT_APPROVAL
     if key == "telegram.accounts":
         # Deprecated: the Messaging Channels tab has no control for it.
         return CONFIG_FILE
@@ -405,7 +410,7 @@ def summary_lines(held: list[str], files: dict[str, str] | None = None) -> list[
     (``importedItemCount``)."""
     files = files or {}
     places: list[tuple[str, list[str]]] = []
-    for place in (SETTINGS, CHANNELS):
+    for place in (SETTINGS, CHANNELS, CHAT_APPROVAL):
         places.append((place, [k for k in held if where_to_set(k) == place]))
     for name in (_JSON, _LOCAL):
         keys = [k for k in held if where_to_set(k) == CONFIG_FILE and files.get(k, _JSON) == name]

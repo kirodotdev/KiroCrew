@@ -14761,6 +14761,7 @@
         "import_items_refused": "部分项目无法导入，已保持不变：{{names}}。",
         "import_settings_kept": "此安装保留了自己的{{files}}。如需改用归档中的，请把“选择文件”旁的“合并”改为“替换”，然后重新导入。“替换”会先备份此安装，再用归档中的设置覆盖它的设置。",
         "held_setting_approval": "审批模式",
+        "held_setting_chat_approval": "所有对话的审批模式（在对话的审批菜单 → {{allChats}} 中设置）",
         "held_setting_apps": "受信任的应用",
         "held_setting_browser_origins": "浏览器本地预览地址",
         "held_setting_confirm_tools": "总是先询问的工具",

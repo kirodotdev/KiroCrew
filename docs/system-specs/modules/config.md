@@ -2019,7 +2019,7 @@ on disk (pending edits included; nothing reads them), the summary says
 `config_documents_kept` to the cause (`unreadable` or `unsettled`), which the dashboard
 states as an error (`ErrorNotice`, `import_config_documents_kept_<cause>`; the unreadable
 one names the data-home folder from the response's `config_folder`), and the result line
-is not shown as a plain success while any error or held setting is listed. A Replace
+is not shown as a plain success while any error or held setting is listed; the import's audit entry is `partial` with `config_kept=<cause>`. A Replace
 compares before its swap and takes no config write lock, as before this check: holding
 one across the swap would invert the namespace-then-config order of the memory-store
 writers, and would put a lock file beside a config linked into a read-only folder. A
@@ -2030,7 +2030,7 @@ so a pending removal is still compared). Each side is loaded by the disk
 read's rule: a `config.json` that is there loads even when empty (and takes the platform
 defaults), a missing one only through a non-empty overlay. The import names the keys in
 `security_settings_kept` and one summary item per place to set them again
-(`Security settings (kept as they are: <keys>; set them again in <Settings | Settings -> Messaging Channels | config.json | config.local.json>)`);
+(`Security settings (kept as they are: <keys>; set them again in <Settings | Settings -> Messaging Channels | a chat's approval menu -> All chats | config.json | config.local.json>)`; `dashboard.default_approval_mode` is the All chats row, named apart from the approval mode on the page);
 a config-file-only key is sent to the file that holds it after the import
 (`archive_security_holdback.config_files`: `config.local.json` when the installed
 overlay sets it), listed in `security_settings_kept_files`. The dashboard shows one

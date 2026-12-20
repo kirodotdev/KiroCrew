@@ -8605,6 +8605,7 @@
         "import_items_refused": "Some items could not be imported and were left unchanged: {{names}}.",
         "import_settings_kept": "This install kept its own {{files}}. To use the archive's instead, change Merge to Replace next to Choose file, then import again. Replace backs up this install first, then overwrites its settings with the archive's.",
         "held_setting_approval": "approval mode",
+        "held_setting_chat_approval": "approval mode for all chats (set it in a chat's approval menu → {{allChats}})",
         "held_setting_apps": "trusted apps",
         "held_setting_browser_origins": "browser local preview addresses",
         "held_setting_confirm_tools": "tools that always ask first",

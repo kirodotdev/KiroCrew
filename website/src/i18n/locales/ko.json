@@ -14761,6 +14761,7 @@
         "import_items_refused": "일부 항목을 가져오지 못해 변경되지 않았습니다: {{names}}.",
         "import_settings_kept": "이 설치는 자체 {{files}}을(를) 유지했습니다. 대신 아카이브의 것을 사용하려면 파일 선택 옆의 병합을 덮어쓰기로 바꾼 뒤 다시 가져오세요. 덮어쓰기는 먼저 이 설치를 백업한 뒤 설정을 아카이브의 설정으로 덮어씁니다.",
         "held_setting_approval": "승인 모드",
+        "held_setting_chat_approval": "모든 채팅의 승인 모드(채팅의 승인 메뉴 → {{allChats}}에서 설정)",
         "held_setting_apps": "신뢰하는 앱",
         "held_setting_browser_origins": "브라우저 로컬 미리보기 주소",
         "held_setting_confirm_tools": "항상 먼저 묻는 도구",

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 
-import PortabilityTab, { IMPORT_RESULT_KEY, KEPT_SECURITY_SETTINGS_CAP, agentsFolderHeader, chatImportLines, importedItemCount, keptSecuritySettings, keptSettingsFiles, refusalText, settingsFileLabel, refusedItems, unbundledTemplates } from './PortabilityTab'
+import PortabilityTab, { IMPORT_RESULT_KEY, KEPT_SECURITY_SETTINGS_CAP, agentsFolderHeader, chatImportLines, heldSettingNames, importedItemCount, keptSecuritySettings, keptSettingsFiles, refusalText, settingsFileLabel, refusedItems, unbundledTemplates } from './PortabilityTab'
 import { __resetUiPrefsSyncForTests, resumeUiPrefsSync } from '../../lib/uiPrefs'
 import { i18nT } from '../../i18n/t'
 import { confirmAction } from '../../test/confirmAction'
@@ -520,6 +520,13 @@ describe('PortabilityTab restoring browser settings', () => {
     )
     expect(screen.queryAllByTestId('portability-import-warning')).toHaveLength(0)
     expect(screen.getByTestId('portability-import-status').className).not.toContain('text-ok')
+  })
+
+  it('names the all-chats approval default apart from the approval mode, with its control', () => {
+    expect(heldSettingNames(['agent.approval_mode', 'dashboard.default_approval_mode'])).toEqual([
+      'approval mode',
+      "approval mode for all chats (set it in a chat's approval menu → All chats)",
+    ])
   })
 
   it('shows a plain import as a green success', async () => {
