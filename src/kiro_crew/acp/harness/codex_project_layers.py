@@ -110,7 +110,9 @@ def _linked_main_checkout(project_root: Path) -> Path | None:
             return None
         # Absolute by default; relative to the admin folder with worktree.useRelativePaths.
         back = (admin / (admin / "gitdir").read_text(encoding="utf-8").strip()).resolve()
-        if back != dot_git.resolve():
+        # Compare with this folder's own ``.git`` path, not where it resolves to: a
+        # ``.git`` symlink to a real worktree's ``.git`` file must not pass.
+        if back != project_root.resolve() / ".git":
             return None
     except (OSError, ValueError, RuntimeError):
         return None

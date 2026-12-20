@@ -374,6 +374,15 @@ async def test_a_hand_made_git_file_does_not_borrow_an_approved_repo(store, stub
         assert gate.codex_repository(str(folder)) != repo_key, name
         with pytest.raises(AcpHeldProjectConfig):
             await _start(codex_home, folder, tmp_path)
+    # A ``.git`` symlink to a real worktree's ``.git`` file is not that worktree.
+    linked = tmp_path / "dl" / "e"
+    linked.mkdir(parents=True)
+    (linked / ".git").symlink_to(tmp_path / "runs" / "wt1" / ".git")
+    (linked / ".kiro").symlink_to(work / ".kiro")
+    _copy_codex(work, linked)
+    assert gate.codex_repository(str(linked)) != repo_key
+    with pytest.raises(AcpHeldProjectConfig):
+        await _start(codex_home, linked, tmp_path)
     # git's own worktree.useRelativePaths back-link still counts.
     rel = _linked_worktree(work, tmp_path / "runs" / "rel")
     (work / ".git" / "worktrees" / "rel" / "gitdir").write_text(
