@@ -1192,7 +1192,9 @@ async def carry_on(state: Any, worker: str, conductor_key: str, item_id: str) ->
         if why:
             return why
         async with STARTS.lane():
-            if not await asyncio.to_thread(fabric.batch_note_start, conductor_key, item_id):
+            async with STARTS.record_lane():  # appended by one start at a time, as _start_one's
+                noted = await asyncio.to_thread(fabric.batch_note_start, conductor_key, item_id)
+            if not noted:
                 return "its start could not be recorded on the board"
             try:
                 await sc.send_to_target(

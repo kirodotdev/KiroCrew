@@ -34,6 +34,7 @@ from kiro_crew.dashboard import chat_persistence
 from kiro_crew.dashboard import work_dispatch_batch as batch
 from kiro_crew.dashboard import worker_recovery as wr
 from kiro_crew.dashboard.handlers import work_ledger as routes
+from kiro_crew.testing.wait import finished, until_parked
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
@@ -184,6 +185,31 @@ def test_a_crash_loop_is_bounded_by_max_tries(monkeypatch) -> None:
     assert item.status == "blocked" and item.summary.startswith(wr.UNSEEDED_SUMMARY)
     assert "Not started again: it was started 3 times." in item.summary
     assert boot.sends == [] and _starts(item_id) == 3
+
+
+def test_a_reseeds_start_record_waits_for_the_boards_record_lane(monkeypatch) -> None:
+    """The start lane holds several starts at once, so a reseed appends its start record
+    under the record lane, as every batch start does: one append at a time."""
+    gateway = _Gateway(monkeypatch)
+    item_id = _kill_at_the_seed(monkeypatch, gateway)
+    _next_boot(monkeypatch, gateway, worker_back=True)
+    boot = _Boot(monkeypatch, gateway)
+
+    async def run() -> int:
+        record = batch.STARTS.record_lane()
+        async with record:  # another start appending its record
+            sweep = asyncio.ensure_future(wr.report_orphans(gateway.state))
+            await until_parked(record, describe=lambda: boot.sends)
+            assert boot.sends == [] and _starts(item_id) == 1
+        return await finished(sweep, "the orphan sweep")
+
+    try:
+        assert asyncio.run(run()) == 0
+    finally:
+        crew_log_emit.flush()
+    worker = wl.read_work_item(CONDUCTOR, item_id).worker_session_key
+    assert [sent["target"] for sent in boot.sends] == [worker]
+    assert _starts(item_id) == 2
 
 
 def test_auto_resume_off_files_todays_exact_report(monkeypatch) -> None:
