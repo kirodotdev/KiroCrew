@@ -17,6 +17,10 @@ vi.mock('../pages/knowledge/api', () => ({
 vi.mock('../pages/knowledge/KnowledgeGraph', () => ({ default: () => <div>graph-body</div> }))
 vi.mock('../pages/knowledge/SettingsTab', () => ({ SettingsTab: () => <div>settings-body</div> }))
 
+// The Graph tab loads KnowledgeGraph through React.lazy. Load the mocked
+// module here first, so the lazy import resolves from the module cache and
+// the Graph queries do not race a module load.
+await import('../pages/knowledge/KnowledgeGraph')
 const { default: KnowledgePage } = await import('../pages/knowledge/index')
 
 function api(path: string): Promise<unknown> {
