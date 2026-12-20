@@ -390,11 +390,10 @@ def render_unit(*, user_scope: bool = False, headless: bool = False) -> str:
         + selinux_line
         + f"WorkingDirectory={home}\n"
         f"ExecStart={exec_start}\n"
-        # `always`, not `on-failure`: the stale-asset watchdog exits 0 when an
-        # update prunes the running install and relies on the supervisor to start
-        # a fresh process; `on-failure` never restarts an exit 0, so the gateway
-        # would stay down. `always` still honors an explicit `systemctl
-        # stop`/`disable`, and StartLimit* above caps a tight loop.
+        # `always`, not `on-failure`: systemd also starts the gateway again
+        # after an exit 0 it did not ask for (a SIGTERM from outside systemd,
+        # which the gateway ends with 0). `always` still honors an explicit
+        # `systemctl stop`/`disable`, and StartLimit* above caps a tight loop.
         "Restart=always\n"
         "RestartSec=10\n"
         # systemd 219 (<= 228) reads StartLimit* only from [Service]; the
