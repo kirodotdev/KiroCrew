@@ -633,7 +633,14 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   or the session's own per-chat YOLO (`deliver._yolo_holds`); another chat's own
   YOLO holds nothing here. A session that cannot
   take it (closed, no dashboard) leaves the cursor before that event, and the shim
-  retries with back-off.
+  retries with back-off: the wait doubles from 0.5 s to 30 s (`shim.RETRY_FIRST_SECS`,
+  `RETRY_CAP_SECS`) and starts again from 0.5 s once an event of the page was
+  taken before the held one (`EventsShim.run`, the auto events shim's too). A wait
+  behind a running turn ends when that turn ends: the host hands the shim the
+  chat's running turn (`running_turn` in `boot.start_channel_host`, the slot's task), read as the message
+  is refused, and `EventsShim._wait_held` waits on it and the timer. A hold with
+  no running turn (a closed or paused session, a live grant) waits the timer out.
+  Whether the message is taken on that try is still `deliver_to_session`'s answer.
 
 ## Auto events shim (prototype)
 

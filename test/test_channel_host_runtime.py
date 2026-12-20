@@ -844,7 +844,7 @@ class TestBootWiring:
         release = asyncio.Event()
 
         class FakeHost:
-            def __init__(self, *args: Any) -> None:
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
                 captured["args"] = args
 
             async def run(self) -> None:
@@ -924,7 +924,7 @@ class TestBootWiring:
         parked = asyncio.Event()
 
         class FakeHost:
-            def __init__(self, *args: Any) -> None:
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
                 pass
 
             async def run(self) -> None:
@@ -985,7 +985,7 @@ class TestPreExecStop:
         parked = asyncio.Event()
 
         class FakeHost:
-            def __init__(self, *args: Any) -> None:
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
                 pass
 
             async def run(self) -> None:
