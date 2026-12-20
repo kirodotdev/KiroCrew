@@ -379,7 +379,8 @@ def _warn_slow_preparation(
 # off (with *func* itself for ``pool_call``, None for ``prep_window_open`` and
 # ``stage_open``); with both on it runs the same-named function of
 # :mod:`kiro_crew.turn_timing_fabric`. ``fabric_mark`` and ``fabric_phase`` run this
-# module's own :func:`mark` and :func:`phase` for a name main does not record.
+# module's own :func:`mark` and :func:`phase` for a name main does not record, and
+# ``fabric_start_step`` runs :func:`phase` for a step of main's session start.
 
 
 def fabric_mark(name: str) -> None:
@@ -390,6 +391,22 @@ def fabric_mark(name: str) -> None:
 def fabric_phase(name: str, ms: float) -> None:
     if ENABLED and runtime_fabric_on():
         phase(name, ms)
+
+
+#: Main's ``session_new`` steps (``acp.runtime_session_create._add_start_phase``) by
+#: the fabric phase each one times: the request's preparation, the request, the mode
+#: switch, and the wait for the session's MCP servers.
+_FABRIC_START_STEPS = {
+    "session_new.compose": "session_prep",
+    "session_new.rpc": "session_new_rpc",
+    "session_new.mode": "mode_switch",
+    "session_new.mcp_ready": "mcp_wait",
+}
+
+
+def fabric_start_step(name: str, started: float) -> None:
+    if ENABLED and runtime_fabric_on() and name in _FABRIC_START_STEPS:
+        phase(_FABRIC_START_STEPS[name], (time.monotonic() - started) * 1000.0)
 
 
 def own_first_ready(readiness: Any, start: float) -> None:

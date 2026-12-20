@@ -329,6 +329,7 @@ _TIMING_POINTS = [
     ("segment", ("x",)),
     ("prep_window_open", ()),
     ("prep_window_close", (object(),)),
+    ("fabric_start_step", ("session_new.rpc", 0.0)),
     ("note_runtime", (object(),)),
     ("note_first_event", ()),
     ("stage_open", ()),

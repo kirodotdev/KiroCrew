@@ -66,8 +66,9 @@ _PRE_CLAIM_FIELDS = (
 #: Provider start phase -> record field, for the phases main's table does not name: the
 #: parts of ``session_new``.
 FABRIC_PHASE_FIELDS = {
-    # Parts of ``session_new`` (``acp.runtime_session_create``): the request itself,
-    # the mode switch after it, and the wait for the managed MCP servers' reports.
+    # Parts of ``session_new``, timed by main's steps (``acp.runtime_session_create``,
+    # ``session_new.rpc``, ``.mode`` and ``.mcp_ready``): the request itself, the mode
+    # switch after it, and the wait for the session's MCP servers' reports.
     "session_new_rpc": "session_new_rpc_ms",
     "mode_switch": "mode_switch_ms",
     "mcp_wait": "mcp_wait_ms",
@@ -79,9 +80,9 @@ FABRIC_PHASE_FIELDS = {
     # first of those servers reporting ready; ``-`` when every one was ready at the start.
     "mcp_own_first": "mcp_own_first_ms",
     # The gateway's own parts of ``session_new``: building the request before the
-    # session/new gate (server array, memory mode, steering documents, budget), and
-    # registering the answered session before its mode switch (queue, handle,
-    # watchdog, model and permission setup).
+    # session/new gate (server array, memory mode, steering documents, budget; main's
+    # ``session_new.compose`` step), and registering the answered session before its
+    # mode switch (queue, handle, watchdog, model and permission setup).
     "session_prep": "session_prep_ms",
     "session_register": "session_register_ms",
 }

@@ -5,7 +5,8 @@ bound to :func:`reconcile_http_grants` and :func:`replay_bindings_when_ready` in
 class body; this owner holds the bodies. With the runtime fabric off the replay is
 main's body and nothing here loads an HTTP front module; on, the replay and the
 spawn carry the loopback front (``http_session``, ``http_listener``). The ACP
-session starts take :func:`revoked_on_failed_start` from here, under the same switch.
+session starts take :func:`revoked_on_failed_start` and :func:`note_http_start` from
+here, under the same switch.
 """
 
 from __future__ import annotations
@@ -132,6 +133,15 @@ def note_spawned(socket_path: str, process: Any) -> None:
         from kiro_crew.mcp_gateway import http_listener  # noqa: PLC0415 -- on only
 
         http_listener.note_spawned(socket_path, process.pid)
+
+
+def note_http_start(runtime: Any, handle: Any, stub_token: str) -> None:
+    """With the switch on, note the started session's stub token for its grant's
+    revoke (``http_session.note_http_session``); off, nothing, as main has no grant."""
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway.http_session import note_http_session  # noqa: PLC0415
+
+        note_http_session(runtime, getattr(handle, "session_id", ""), stub_token)
 
 
 def revoked_on_failed_start(start: Any) -> Any:
