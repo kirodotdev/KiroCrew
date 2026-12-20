@@ -155,6 +155,7 @@ def test_the_background_turn_cap_reads_the_overlay(
         MAX_BACKGROUND_TURNS = 3
         MAX_BACKGROUND_TURNS_CEIL = 16
         _log = __import__("logging").getLogger("test")
+        background_turn_sizing = dashboard_services.background_turn_sizing
 
     assert dashboard_services.effective_max_background_turns(_State()) == expected
 
