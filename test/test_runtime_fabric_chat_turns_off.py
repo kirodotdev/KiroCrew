@@ -660,7 +660,7 @@ _MAIN_OFF_DIGESTS = {
         _keep,
     ),
     ("dashboard/chat_turn/turn_failures.py", "_on_error"): (
-        "c17e4edb3f59e82f5bd34f40860f2a371583bdb8f471f416600aa60120beec28",
+        "4c09aab3ac464b9502f5d3626506a3184b5fd0b3b05fe5e8af83e08f66b9be17",
         _keep,
     ),
     ("dashboard/server.py", "start_dashboard"): (
@@ -689,7 +689,7 @@ def test_off_the_code_of_a_seam_without_a_harness_is_mains(path, name):
     else:
         digest = static_pin(got, digest, f"{path}:{name} off digest")
     assert got == digest, (
-        f"{path}:{name} with the switch off is no longer main {rev or 'bf58b1ff7dab'}'s "
+        f"{path}:{name} with the switch off is no longer main {rev or 'c0e3a653c34b'}'s "
         "function. "
         "If this branch changed it, put main's lines back on the off path. If main "
         "changed it, recompute main's digest: run _off_projection on main's file with "
