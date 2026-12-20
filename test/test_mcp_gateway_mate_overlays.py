@@ -228,7 +228,7 @@ class TestTheRewritePass:
             if r.name == "kiro_crew.mcp_gateway.rewriter" and repr(str(gone)) in r.getMessage()
         ]
         assert len(msgs) == 1, msgs
-        assert "'crewmate:pixel'" in msgs[0] and str(home.mates / "pixel.json") in msgs[0]
+        assert "'crewmate:pixel'" in msgs[0] and repr(str(home.mates / "pixel.json")) in msgs[0]
 
     def test_the_worker_and_conductor_specs_are_not_crewmates(self, home):
         _rewrite(home)

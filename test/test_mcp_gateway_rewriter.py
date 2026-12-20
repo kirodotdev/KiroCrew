@@ -658,7 +658,7 @@ def test_a_dead_absolute_command_is_warned_about_as_a_file(
     if state == "denied":
         assert "does not exist" not in msgs[0]
     assert "search path" not in msgs[0] and "Use an absolute path" not in msgs[0]
-    assert (str(spec_file) in msgs[0]) is (where != "settings")
+    assert (repr(str(spec_file)) in msgs[0]) is (where != "settings")
 
 
 def test_resolvable_bare_command_lands_absolute_in_the_stub(tmp_path: Path) -> None:

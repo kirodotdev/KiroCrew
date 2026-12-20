@@ -823,13 +823,13 @@ def _rewrite_single_spec(
             if fault:
                 logger.warning(
                     "rewriter: MCP command %r for opted-in server %r (agent %r, spec "
-                    "file %s) %s, and its env holds a secret:// reference; wrapping it "
+                    "file %r) %s, and its env holds a secret:// reference; wrapping it "
                     "anyway so it fails to start rather than start with the reference "
                     "unresolved.",
                     entry.get("command", ""),
                     name,
                     agent_name,
-                    spec_path or "unknown",
+                    str(spec_path) if spec_path else "unknown",
                     fault,
                 )
             else:
@@ -855,11 +855,11 @@ def _rewrite_single_spec(
             if fault:
                 logger.warning(
                     "rewriter: MCP command %r for opted-in server %r (agent %r, spec "
-                    "file %s) %s; leaving it unwrapped so the session launches it directly.",
+                    "file %r) %s; leaving it unwrapped so the session launches it directly.",
                     entry.get("command", ""),
                     name,
                     agent_name,
-                    spec_path or "unknown",
+                    str(spec_path) if spec_path else "unknown",
                     fault,
                 )
             else:
