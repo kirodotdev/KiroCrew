@@ -14650,7 +14650,7 @@
         "config": "設定:",
         "created_from": "作成: {{date}} | 送信元: {{origin}}",
         "crons": "cron ジョブ:",
-        "download_all_settings_memory_skills_crons_and_le": "設定、メモリー、スキル、cron、レッスンを 1 つの zip にまとめます。保存済みの認証情報とセッションのシークレットは含みません。チャットやコマンドにはシークレットが含まれることがあります。",
+        "download_all_settings_memory_skills_crons_and_le": "設定、メモリー、ワークスペースのファイル、スキル、cron とその env の値、フック、レッスンをそのまま 1 つの zip にまとめるため、シークレットが含まれることがあります。{{productName}} 自身の認証情報ファイル、シークレット保管庫、セッションのシークレットは含みません。",
         "download_export_zip": "エクスポート (.zip) をダウンロード",
         "download_started": "ダウンロードが開始されました。",
         "export_configuration": "設定をエクスポート",

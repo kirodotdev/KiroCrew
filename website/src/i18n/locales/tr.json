@@ -16825,7 +16825,7 @@
         "config": "Yapılandırma:",
         "created_from": "Oluşturulma: {{date}} | Kaynak: {{origin}}",
         "crons": "Zamanlanmış görevler:",
-        "download_all_settings_memory_skills_crons_and_le": "Ayarlar, bellek, beceriler, zamanlanmış görevler ve dersler tek bir zip dosyasında. Kayıtlı kimlik bilgileri ve oturum gizli bilgileri dahil edilmez. Sohbetler ve komutlar yine de gizli bilgi içerebilir.",
+        "download_all_settings_memory_skills_crons_and_le": "Ayarlar, bellek, çalışma alanı dosyaları, beceriler, env değerleriyle zamanlanmış görevler, kancalar ve dersler tek bir zip dosyasında olduğu gibi kopyalanır, bu yüzden gizli bilgi içerebilir. {{productName}} uygulamasının kendi kimlik bilgisi dosyaları, gizli bilgi kasası ve oturum gizli bilgileri dahil edilmez.",
         "download_export_zip": "Dışa aktarımı indir (.zip)",
         "download_memory_export_zip": "Bellek dışa aktarımını indir (.zip)",
         "download_memory_only_description": "Ayarlar, zamanlanmış görevler, beceriler, diğer dosyalar ve sohbetler dahil edilmez.",

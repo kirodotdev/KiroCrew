@@ -15412,7 +15412,7 @@
         "config": "Configuração:",
         "created_from": "Criado: {{date}} | De: {{origin}}",
         "crons": "Crons:",
-        "download_all_settings_memory_skills_crons_and_le": "Configurações, memória, skills, crons e lições em um zip. Credenciais salvas e segredos de sessão ficam de fora. Chats e comandos ainda podem conter segredos.",
+        "download_all_settings_memory_skills_crons_and_le": "Configurações, memória, arquivos do espaço de trabalho, skills, crons com seus valores env, hooks e lições em um zip, copiados como estão, então podem conter segredos. Os arquivos de credenciais do próprio {{productName}}, o cofre de segredos e os segredos de sessão ficam de fora.",
         "download_export_zip": "Baixar exportação (.zip)",
         "download_started": "Download iniciado.",
         "export_configuration": "Exportar configuração",
