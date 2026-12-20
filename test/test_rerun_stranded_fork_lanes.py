@@ -69,13 +69,17 @@ def _every_other_row(mod):
 
 
 def _lane_run(run_id=48895281667, *, tag="[fast-gate 900-2]", conclusion="cancelled", attempt=1):
+    # The shape the Actions runs API returns for a workflow with a `run-name`:
+    # the run name is in BOTH `name` and `display_title`, not the workflow
+    # name in `name`.
+    run_name = f"Fork Security Scope Review {tag}"
     return {
         "id": run_id,
-        "name": "Fork Security Scope Review",
+        "name": run_name,
         "status": "completed",
         "conclusion": conclusion,
         "run_attempt": attempt,
-        "display_title": f"Fork Security Scope Review {tag}",
+        "display_title": run_name,
     }
 
 
@@ -159,7 +163,11 @@ def test_an_older_completed_row_does_not_hide_a_newer_row_left_in_progress(mod, 
         _lane_run(conclusion="startup_failure"),
         _lane_run(tag="[fast-gate 900-1]"),
         _lane_run(tag="[fast-gate 1900-2]"),
-        {**_lane_run(), "display_title": "Fork Security Scope Review"},
+        {
+            **_lane_run(),
+            "name": "Fork Security Scope Review",
+            "display_title": "Fork Security Scope Review",
+        },
     ],
     ids=[
         "still-running",
