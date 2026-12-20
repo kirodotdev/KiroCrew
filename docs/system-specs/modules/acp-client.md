@@ -5883,11 +5883,12 @@ The rules below apply while it is on.
   the ladder's first retry (`_keeps_pending_row`, `_pending_notice_tail`), so a held
   turn that Kiro then throttles shows one pending row. A Stop during the hold ends the turn
   with nothing sent, and the turn's `finally` appends the ladder's throttle give-up row,
-  as the ladder's own Stop arm does. A turn Kiro throttled before its first
-  token keeps re-sending past `TRANSIENT_RETRIES` while
-  `agent.request_limit_wait_secs` (900 s) has not passed since the ladder's first retry,
-  waiting only the rest of the cool-down before each re-send, then ends on the throttle
-  row with Resume.
+  as the ladder's own Stop arm does. For a turn Kiro throttled before its first token,
+  `agent.request_limit_wait_secs` (900 s) from the ladder's first retry is the whole
+  budget, and `TRANSIENT_RETRIES` does not apply (`request_limit_gate.paces`). The
+  ladder re-sends only when the rest of the cool-down ends inside that wait, waits only
+  that rest, and reads the cool-down again before the re-send. When the cool-down ends
+  past the wait, the turn ends on the throttle row with Resume.
 - **Waits.** A wait at the gate is the gateway's own, and the clocks that time a sent
   prompt skip it. A chat turn's 60 s first-event notice is disarmed while its prompt
   waits, then armed again with `first_event_ms` restarted when the gate admits it. A
@@ -5902,7 +5903,8 @@ The rules below apply while it is on.
   never loads it and renders the same snapshot from `GET /api/spawn/adaptive`
   (`request_limit`) with the same helper. One GET there serves this block and the
   adaptive block (`_gateway_adaptive_payload`, cached per call), so a gateway that
-  never answers costs one 5 s timeout.
+  never answers costs one 5 s timeout. The block and the throttle log call the cap a
+  soft cap, because typed turns and long-held prompts go over it.
 - `agent.request_limit_gate = false`, the default, admits every prompt at once, and the
   ladder, the sub-agent scope and its `retry_at`, and the chat rows are as they were
   without the gate. The gate is per process: a pod or a second gateway on the host has

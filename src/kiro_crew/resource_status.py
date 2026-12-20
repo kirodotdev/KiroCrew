@@ -1151,10 +1151,13 @@ def request_limit_summary_lines(state: dict | None) -> list[str]:
     if state.get("state") == "cooling":
         now = (
             f"  Cooling for {state.get('cool_remaining_secs', 0):.0f} s after a throttle; "
-            f"then at most {state.get('limit')} prompts in flight"
+            f"then a soft cap of {state.get('limit')} prompts in flight"
         )
     elif state.get("state") == "capped":
-        now = f"  At most {state.get('limit')} prompts in flight, learned from throttles"
+        now = (
+            f"  Soft cap of {state.get('limit')} prompts in flight, learned from throttles. "
+            "Typed turns and long-held prompts can go over it"
+        )
     else:
         now = "  Open: no throttle seen recently, nothing is held"
     lines = [head, now, f"  In flight: {in_flight}   waiting: {queued}"]

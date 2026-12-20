@@ -860,6 +860,15 @@ def _throttle_retry_base_delay(exc: BaseException, attempt: int) -> float:
     return delay
 
 
+def _ladder_started(slot: _ChatSlot) -> float:
+    """When the slot's open retry ladder took its first retry, or ``0.0`` when none is open.
+
+    The start stays on the slot after a ladder ends, so a ladder with no retry yet
+    reads as one that starts now.
+    """
+    return slot._transient_ladder_started if slot._transient_5xx_retries > 0 else 0.0
+
+
 def _keeps_pending_row(exc: BaseException, in_recovery_window: bool) -> bool:
     """Whether a re-send keeps the standing pending row instead of adding one more.
 
@@ -924,6 +933,11 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
     # cooldown for this provider scope (one schedule per scope, RFC
     # §4.4); a typed throttle is reported to the adaptive controller.
     _delay = _shared_dependency_delay(exc, _base_delay, slot_key=slot.key)
+    # With the request limit gate active, the re-send of a per-user throttle never
+    # waits past the turn's wait: at that point the gate's own hold has ended.
+    _paced = request_limit_gate.paces(exc)
+    if _paced:
+        _delay = min(_delay, request_limit_gate.recovery_left(slot._transient_ladder_started))
     logger.info(
         "Transient backend error in slot %s (attempt %d/%d%s) — re-prompting "
         "live session in %.1fs: %s",
@@ -987,6 +1001,17 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
             )
         with retry_wait(slot, _delay):
             await _recovery_delay(_delay)
+        if (
+            _paced
+            and not (_should_suppress_requeue(slot) or _stop_pressed(turn))
+            and not request_limit_gate.recovery_open(
+                exc, slot._transient_ladder_started, delay=request_limit_gate.cool_remaining()
+            )
+        ):
+            # A throttle during the backoff moved the gate's hold past the turn's
+            # wait: the turn ends on the throttle row with Resume, as a spent ladder does.
+            await _on_acp_error_card(turn, exc)
+            return
         # The rewind awaits a KAS answer, so it runs BEFORE the Stop
         # re-read below: a Stop landing during it still drops the re-send.
         if not (_should_suppress_requeue(slot) or _stop_pressed(turn)):
@@ -1219,13 +1244,17 @@ async def _pre_token_transient_step(turn: _ChatTurn, exc: BaseException) -> bool
     slot = turn.slot
     if turn._turn_emitted or not acp_error_is_transient(exc):
         return False
-    if (
-        slot._transient_5xx_retries < TRANSIENT_RETRIES
-        or connection_recovery_open(exc, slot._transient_ladder_started)
-        # Kiro's per-user limit: the turn keeps its place while the request limit
-        # gate paces every re-send.
-        or request_limit_gate.recovery_open(exc, slot._transient_ladder_started)
-    ):
+    if request_limit_gate.paces(exc):
+        # Kiro's per-user limit with the request limit gate active: the wait is the
+        # turn's one budget. The turn re-sends only when the gate's hold ends before it.
+        retry = request_limit_gate.recovery_open(
+            exc, _ladder_started(slot), delay=request_limit_gate.retry_delay(0.0)
+        )
+    else:
+        retry = slot._transient_5xx_retries < TRANSIENT_RETRIES or connection_recovery_open(
+            exc, slot._transient_ladder_started
+        )
+    if retry:
         await _on_acp_transient_retry(turn, exc)
         return True
     if (
