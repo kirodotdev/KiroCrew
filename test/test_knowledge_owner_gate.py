@@ -184,6 +184,42 @@ async def test_internal_secret_caller_keeps_agent_document(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("member", "status"), [("member-a", 200), (None, 403)], ids=["bot", "not-a-bot"]
+)
+async def test_a_bot_adds_to_its_own_library_with_the_switch_off(monkeypatch, member, status):
+    """``knowledge.auto_add_documents`` keeps the Global library to what the owner
+    asked it to hold. A bot's document goes to that bot's own source, read only by
+    the bot, its workers and the owner, so the switch does not stop it; any other
+    caller's document still needs the switch."""
+    from kiro_crew.dashboard.handlers import knowledge_agent_context
+
+    monkeypatch.setattr(
+        kh.KiroCrewConfig,
+        "load",
+        classmethod(lambda cls: MagicMock(knowledge=MagicMock(auto_add_documents=False))),
+    )
+    add_doc = AsyncMock(return_value={"status": "added", "title": "t"})
+    monkeypatch.setattr(kh, "add_agent_document", add_doc)
+    monkeypatch.setattr(
+        knowledge_agent_context, "knowledge_writer", AsyncMock(return_value=(member, None))
+    )
+    app = _make_app(MagicMock(), {}, [])
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post(
+            "/api/knowledge/agent-document",
+            json={"title": "t", "content": "c", "source_uri": "sop/t"},
+        )
+        body = await resp.json()
+    assert resp.status == status
+    if member:
+        assert add_doc.await_args.kwargs["member_id"] == member
+    else:
+        assert body["code"] == "auto_add_documents_disabled"
+        add_doc.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_internal_secret_caller_keeps_source_delete(real_store):
     sid = real_store.add_source(name="n", source_type="url", uri="https://example.com/b")
     seen: list = []

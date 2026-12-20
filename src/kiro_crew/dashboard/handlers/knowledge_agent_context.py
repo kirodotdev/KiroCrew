@@ -216,9 +216,12 @@ async def search_for_context(request: web.Request) -> web.Response:
 async def add_agent_document_route(request: web.Request) -> web.Response:
     """POST /api/knowledge/agent-document -- the agent adds one document.
 
-    Gated on ``knowledge.auto_add_documents``. Lives on the gateway rather than in
-    the MCP process because ingestion needs the pipeline (reader, chunker,
-    extraction pool, embedder), which only the gateway holds.
+    A document for the Global library is gated on ``knowledge.auto_add_documents``,
+    which keeps that library to what the owner asked it to hold. A bot's document
+    goes to its own source, which only that bot, its workers and the owner read,
+    like the bot's own memory, so the switch does not stop it. Lives on the gateway
+    rather than in the MCP process because ingestion needs the pipeline (reader,
+    chunker, extraction pool, embedder), which only the gateway holds.
     """
     owner_denied = await require_owner_for_dashboard_caller(request, "knowledge.agent_document.add")
     if owner_denied is not None:
@@ -226,8 +229,11 @@ async def add_agent_document_route(request: web.Request) -> web.Response:
     # A local grant's session adds a document only under the read_write memory setting.
     if (grant_denied := await knowledge_document_refusal(request)) is not None:
         return grant_denied
-    cfg = KiroCrewConfig.load()
-    if not cfg.knowledge.auto_add_documents:
+    # A bot's document goes to that bot's own source, read from its session.
+    member_id, unproven = await knowledge_writer(request)
+    if unproven is not None:
+        return unproven
+    if member_id is None and not KiroCrewConfig.load().knowledge.auto_add_documents:
         return web.json_response(
             {
                 "error": "Adding documents to the knowledge library is turned off "
@@ -245,10 +251,6 @@ async def add_agent_document_route(request: web.Request) -> web.Response:
     if body_err is not None:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
-    # A bot's document goes to that bot's own source, read from its session.
-    member_id, unproven = await knowledge_writer(request)
-    if unproven is not None:
-        return unproven
     result = await add_agent_document(
         pipeline,
         title=str(body.get("title") or ""),

@@ -1268,7 +1268,8 @@ class KnowledgeConfig:
             "allowlist below does not apply. Added documents appear in a single "
             "aggregate 'Auto-added' source you can remove in one click. Off by "
             "default: the Library should only hold what you asked it to hold. "
-            "Renamed from auto_ingest_doc_links, which is still accepted.",
+            "A bot adds to its own source, which only that bot, its workers and you "
+            "read, whether this is on or off. Renamed from auto_ingest_doc_links, which is still accepted.",
         ),
     )
     folder_ingest_chunk_budget: int = field(
