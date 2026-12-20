@@ -464,7 +464,7 @@
       "not_granted": "这个应用还不能显示浏览器。请在“应用”里打开它的页面，批准它的浏览器访问。",
       "note_not_sent_not_saved": "你的留言没有发给 Bot，而且这个浏览器没能保存副本。请现在复制：{{note}}",
       "tab_gone": "Bot 的标签页已关闭。",
-      "app_off": "此应用已关闭。在“应用”中打开它即可再次看到浏览器。",
+      "app_off": "这个应用已关闭，所以无法显示浏览器。在“应用”里打开它，就能再看到页面。",
       "actions": "Bot 做了什么"
     },
     "browserSites": {
@@ -2319,7 +2319,7 @@
       "found_count_other": "已找到 {{count}} 项"
     },
     "agentSpecNotRewrittenNotice": {
-      "saved_but_not_applied": "已保存，但此 {{productName}} 副本无法更新代理配置。新聊天仍使用旧设置。打开“日志”页面查看原因。"
+      "saved_but_not_applied": "已保存，但此 {{productName}} 无法更新智能体配置，新聊天会继续使用之前的设置。请打开“日志”页面查看原因。"
     },
     "agentSelector": {
       "agent_list": "代理列表",
@@ -2642,7 +2642,7 @@
         "browser_recipes_note": "{{productName}} 只在此应用已批准网站的页面上进行这些点击，不询问助手。这是你自己已登录的浏览器。安装不会批准其中任何一项：你需要在应用页面上批准。",
         "agent_tools_heading": "供你的代理使用的工具",
         "agent_tools_note": "代理调用这些工具时不会询问你。更新若更改了它们，会再次询问。",
-        "browser_preview_off": "此网关已关闭应用浏览器访问，这些设置暂时不起作用。在“设置 > 开发者 > 功能预览”中打开它。",
+        "browser_preview_off": "这个 gateway 上的“应用浏览器访问”是关闭的，所以这些暂时不起作用。可在 设置 > 开发者 > 功能预览 中打开。",
         "host_api_heading": "该应用还可以使用应用之外的 {{productName}} 功能",
         "host_api_chat": "它可以与智能体开启自己的聊天，并在其中发送消息。",
         "host_api_paths": "它调用的路径",
@@ -4102,7 +4102,7 @@
       "which_agent_handles_this_job_leave_default_for_t": "由哪个代理处理此任务。保持默认则使用主代理。",
       "chat_folder": "聊天文件夹",
       "chat_folder_none": "不归档运行记录",
-      "chat_folder_description": "把此定时任务的聊天标签页放到聊天侧边栏中某个文件夹下，便于集中查找它的各次运行。归档不会隐藏任何内容。通知和 Slack 投递保持不变。",
+      "chat_folder_description": "把此任务聊天标签页放进聊天侧边栏某个文件夹，方便集中查找它的运行记录。归档不会隐藏任何内容：通知和 Slack 投递均不受影响。",
       "chat_folder_hidden_in_chat": "关闭“在聊天中隐藏”才能使用此项。已隐藏定时任务的运行没有聊天会话可归档。你选的文件夹会保留。",
       "chat_folder_needs_persistent_session": "此定时任务每次运行都开启新会话，不会打开可归档的聊天标签页。只有打开聊天标签页的运行才能归档：定时任务保持同一个对话，或每次运行都在新聊天中开始。",
       "chat_folder_list_unavailable": "无法加载聊天文件夹。按“重试”，或不选文件夹保存表单其余部分。",

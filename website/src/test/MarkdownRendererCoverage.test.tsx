@@ -368,7 +368,7 @@ describe('MarkdownRenderer block routing', () => {
     const { container } = render(<MarkdownRenderer {...chatProps} content={unclosed} />)
     await waitFor(() => expect(container.querySelector('[data-testid="unclosed-diff"]')).not.toBeNull())
     expect(container.querySelector('[data-testid="prose-diff-chip"]')?.getAttribute('aria-expanded')).toBe('true')
-    expect(container.querySelector('[role="note"]')?.textContent).toContain('the rest of the reply may appear inside this diff')
+    expect(container.querySelector('[role="note"]')?.textContent).toContain('The rest of the reply may appear inside this diff')
     expect(container.textContent).toContain('The answer the user came for.')
   })
 

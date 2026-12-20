@@ -484,7 +484,7 @@
       "not_granted": "Diese App darf den Browser noch nicht zeigen. Genehmige ihren Browserzugriff auf der Seite der App unter Apps.",
       "note_not_sent_not_saved": "Deine Notiz wurde nicht an den Bot gesendet, und dieser Browser konnte keine Kopie speichern. Kopiere sie jetzt: {{note}}",
       "tab_gone": "Der Tab des Bots ist geschlossen.",
-      "app_off": "Diese App ist ausgeschaltet. Schalte sie unter „Apps“ ein, um den Browser wieder zu sehen.",
+      "app_off": "Diese App ist ausgeschaltet und kann den Browser nicht zeigen. Schalte sie unter Apps ein, um die Seite wieder zu sehen.",
       "actions": "Was der Bot getan hat"
     },
     "browserSites": {
@@ -2369,7 +2369,7 @@
       "found_count_other": "{{count}} gefunden"
     },
     "agentSpecNotRewrittenNotice": {
-      "saved_but_not_applied": "Gespeichert, aber diese Kopie von {{productName}} konnte die Agentenkonfiguration nicht aktualisieren. Neue Chats behalten die alte Einrichtung. Öffne die Seite „Logs“, um den Grund zu sehen."
+      "saved_but_not_applied": "Gespeichert, aber diese {{productName}}-Instanz konnte die Agent-Konfiguration nicht aktualisieren, daher behalten neue Chats die alte Einrichtung. Den Grund findest du auf der Seite „Protokolle“."
     },
     "agentSelector": {
       "agent_list": "Agenten-Liste",
@@ -2694,7 +2694,7 @@
         "browser_recipes_note": "{{productName}} macht diese Klicks nur auf Seiten der genehmigten Websites der App, ohne den Assistenten zu fragen. Das ist dein eigener, angemeldeter Browser. Die Installation genehmigt nichts davon: Du genehmigst sie auf der Seite der App.",
         "agent_tools_heading": "Werkzeuge für deine Agenten",
         "agent_tools_note": "Agenten rufen sie ohne Nachfrage auf. Ein Update, das sie ändert, fragt erneut.",
-        "browser_preview_off": "Der App-Browserzugriff ist auf diesem Gateway aus, und diese bewirken noch nichts. Schalte ihn unter „Einstellungen > Entwickler > Funktionsvorschauen“ ein.",
+        "browser_preview_off": "App-Browserzugriff ist auf diesem Gateway aus, daher wirkt das noch nicht. Einschalten unter Einstellungen > Entwickler > Funktionsvorschauen.",
         "host_api_heading": "Die App kann auch Teile von {{productName}} außerhalb der App nutzen",
         "host_api_chat": "Sie kann eigene Chats mit dem Agenten starten und darin Nachrichten senden.",
         "host_api_paths": "Pfade, die sie aufruft",
@@ -4186,7 +4186,7 @@
       "which_agent_handles_this_job_leave_default_for_t": "Welcher Agent diesen Job bearbeitet. Für den primären Agenten auf Standard belassen.",
       "chat_folder": "Chat-Ordner",
       "chat_folder_none": "Ausführungen nicht einsortieren",
-      "chat_folder_description": "Lege den Chat-Tab dieses Jobs in einen Ordner der Chat-Seitenleiste, um seine Läufe zusammen zu finden. Das Ablegen verbirgt nichts. Benachrichtigungen und die Slack-Zustellung bleiben gleich.",
+      "chat_folder_description": "Lege den Chat-Tab dieses Auftrags unter einen Ordner in der Chat-Seitenleiste, damit seine Ausführungen leicht zusammen zu finden sind. Ablegen versteckt nichts: Benachrichtigungen und Slack-Zustellung bleiben unverändert.",
       "chat_folder_hidden_in_chat": "Schalte „Im Chat ausblenden“ aus, um das zu nutzen. Die Läufe eines ausgeblendeten Jobs bekommen keine Chatsitzung zum Ablegen. Der gewählte Ordner bleibt erhalten.",
       "chat_folder_needs_persistent_session": "Dieser Job startet bei jedem Lauf eine neue Sitzung und öffnet keinen Chat-Tab zum Ablegen. Läufe können nur abgelegt werden, wenn sie einen öffnen: wenn ein Job eine Unterhaltung behält oder jeden Lauf in einem neuen Chat startet.",
       "chat_folder_list_unavailable": "Deine Chat-Ordner konnten nicht geladen werden. Drücke auf „Wiederholen“ oder speichere den Rest des Formulars ohne Ordner.",

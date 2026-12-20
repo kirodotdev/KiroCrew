@@ -155,7 +155,7 @@
       "not_granted": "This app may not show the browser yet. Approve its browser access on the app's page in Apps.",
       "note_not_sent_not_saved": "Your note was not sent to the Bot, and this browser could not keep a copy. Copy it now: {{note}}",
       "tab_gone": "The bot's tab is closed.",
-      "app_off": "This app is turned off. Turn it on in Apps to see the browser again.",
+      "app_off": "This app is turned off, so it can't show the browser. Turn it on in Apps to see the page again.",
       "actions": "What the Bot did"
     },
     "browserSites": {
@@ -1251,7 +1251,7 @@
       "found_count_other": "{{count}} found"
     },
     "agentSpecNotRewrittenNotice": {
-      "saved_but_not_applied": "Saved, but this copy of {{productName}} could not update the agent config. New chats keep the old setup. Open the Logs page to see why."
+      "saved_but_not_applied": "Saved, but this copy of {{productName}} could not update the agent config, so new chats keep the old setup. Open the Logs page to see why."
     },
     "agentSelector": {
       "agent_list": "Agent list",

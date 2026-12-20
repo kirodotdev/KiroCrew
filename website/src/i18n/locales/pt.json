@@ -504,7 +504,7 @@
       "not_granted": "Este app ainda não pode mostrar o navegador. Aprove o acesso dele ao navegador na página do app em Apps.",
       "note_not_sent_not_saved": "Sua nota não foi enviada ao Bot, e este navegador não conseguiu guardar uma cópia. Copie-a agora: {{note}}",
       "tab_gone": "A aba do bot está fechada.",
-      "app_off": "Este app está desativado. Ative-o em Apps para ver o navegador novamente.",
+      "app_off": "Este app está desligado, então não pode mostrar o navegador. Ligue-o em Apps para ver a página de novo.",
       "actions": "O que o Bot fez"
     },
     "browserSites": {
@@ -2419,7 +2419,7 @@
       "found_count_other": "{{count}} encontrados"
     },
     "agentSpecNotRewrittenNotice": {
-      "saved_but_not_applied": "Salvo, mas esta cópia do {{productName}} não conseguiu atualizar a configuração do agente. Novos chats mantêm a configuração antiga. Abra a página Logs para ver o motivo."
+      "saved_but_not_applied": "Salvo, mas esta cópia do {{productName}} não conseguiu atualizar a configuração do agente, então os novos chats mantêm a configuração anterior. Abra a página “Logs” para ver o motivo."
     },
     "agentSelector": {
       "agent_list": "Lista de agentes",
@@ -2746,7 +2746,7 @@
         "browser_recipes_note": "O {{productName}} faz estes cliques só em páginas dos sites aprovados do app, sem perguntar ao assistente. É o seu próprio navegador com login. Instalar não aprova nenhum: você os aprova na página do app.",
         "agent_tools_heading": "Ferramentas para seus agentes",
         "agent_tools_note": "Os agentes as chamam sem perguntar. Uma atualização que as mude pergunta de novo.",
-        "browser_preview_off": "O acesso de apps ao navegador está desativado neste gateway, e estes itens ainda não fazem nada. Ative-o em Configurações > Desenvolvedor > Prévias de recursos.",
+        "browser_preview_off": "O acesso de apps ao navegador está desligado neste gateway, então isso ainda não tem efeito. Ligue em Configurações > Desenvolvedor > Prévias de recursos.",
         "host_api_heading": "O app também pode usar partes do {{productName}} fora do app",
         "host_api_chat": "Ele pode iniciar os próprios chats com o agente e enviar mensagens neles.",
         "host_api_paths": "Caminhos que ele chama",
@@ -4270,7 +4270,7 @@
       "which_agent_handles_this_job_leave_default_for_t": "Qual agente cuida deste job. Deixe como padrão para o agente principal.",
       "chat_folder": "Pasta de conversa",
       "chat_folder_none": "Não arquivar as execuções",
-      "chat_folder_description": "Coloque a aba de chat deste job em uma pasta na barra lateral de chats para encontrar suas execuções juntas. Arquivar não oculta nada. Notificações e entregas no Slack continuam iguais.",
+      "chat_folder_description": "Coloque a aba de conversa desta tarefa sob uma pasta na barra lateral de conversa, para encontrar suas execuções juntas com facilidade. Arquivar não esconde nada: notificações e entrega no Slack seguem iguais.",
       "chat_folder_hidden_in_chat": "Desative \"Ocultar no chat\" para usar isto. As execuções de um job oculto não recebem sessão de chat para arquivar. A pasta escolhida é mantida.",
       "chat_folder_needs_persistent_session": "Este job inicia uma sessão nova a cada execução e não abre aba de chat para arquivar. As execuções só podem ser arquivadas quando abrem uma: quando um job mantém uma conversa ou inicia cada execução em um novo chat.",
       "chat_folder_list_unavailable": "Não foi possível carregar suas pastas de chat. Pressione Tentar novamente ou salve o restante do formulário sem uma.",

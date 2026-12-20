@@ -504,7 +504,7 @@
       "not_granted": "Questa app non può ancora mostrare il browser. Approva il suo accesso al browser nella pagina dell'app in App.",
       "note_not_sent_not_saved": "La tua nota non è stata inviata al Bot e questo browser non è riuscito a conservarne una copia. Copiala ora: {{note}}",
       "tab_gone": "La scheda del bot è chiusa.",
-      "app_off": "Quest’app è disattivata. Attivala in App per vedere di nuovo il browser.",
+      "app_off": "Questa app è disattivata, quindi non può mostrare il browser. Attivala in App per rivedere la pagina.",
       "actions": "Cosa ha fatto il Bot"
     },
     "browserSites": {
@@ -2419,7 +2419,7 @@
       "found_count_other": "{{count}} trovati"
     },
     "agentSpecNotRewrittenNotice": {
-      "saved_but_not_applied": "Salvato, ma questa copia di {{productName}} non è riuscita ad aggiornare la configurazione dell’agente. Le nuove chat mantengono la configurazione precedente. Apri la pagina Log per vedere il motivo."
+      "saved_but_not_applied": "Salvato, ma questa copia di {{productName}} non è riuscita ad aggiornare la configurazione dell’agente, quindi le nuove chat mantengono la configurazione precedente. Apri la pagina «Log» per vedere il motivo."
     },
     "agentSelector": {
       "agent_list": "Elenco degli agenti",
@@ -2746,7 +2746,7 @@
         "browser_recipes_note": "{{productName}} fa questi clic solo nelle pagine dei siti approvati dell'app, senza chiedere all'assistente. È il tuo browser con accesso effettuato. L'installazione non ne approva nessuno: li approvi nella pagina dell'app.",
         "agent_tools_heading": "Strumenti per i tuoi agenti",
         "agent_tools_note": "Gli agenti li chiamano senza chiedere. Un aggiornamento che li modifica chiede di nuovo.",
-        "browser_preview_off": "L’accesso delle app al browser è disattivato su questo gateway, e queste opzioni non hanno ancora effetto. Attivalo in Impostazioni > Sviluppatore > Anteprime funzionalità.",
+        "browser_preview_off": "L'accesso delle app al browser è disattivato su questo gateway, quindi per ora non ha effetto. Attivalo in Impostazioni > Sviluppatore > Anteprime funzionalità.",
         "host_api_heading": "L’app può anche usare parti di {{productName}} al di fuori dell’app",
         "host_api_chat": "Può avviare chat proprie con l’agente e inviarvi messaggi.",
         "host_api_paths": "Percorsi che chiama",
@@ -4270,7 +4270,7 @@
       "which_agent_handles_this_job_leave_default_for_t": "Quale agente gestisce questo job. Lascia il valore predefinito per l'agente principale.",
       "chat_folder": "Cartella della chat",
       "chat_folder_none": "Non archiviare le esecuzioni",
-      "chat_folder_description": "Metti la scheda chat di questo job in una cartella della barra laterale delle chat per trovarne le esecuzioni insieme. L’archiviazione non nasconde nulla. Le notifiche e la consegna su Slack restano invariate.",
+      "chat_folder_description": "Metti la scheda chat di questa attività sotto una cartella della barra laterale della chat, così le sue esecuzioni sono facili da trovare insieme. Archiviare non nasconde nulla: notifiche e consegna su Slack restano invariate.",
       "chat_folder_hidden_in_chat": "Disattiva «Nascondi nella chat» per usare questa opzione. Le esecuzioni di un job nascosto non hanno una sessione di chat da archiviare. La cartella scelta viene mantenuta.",
       "chat_folder_needs_persistent_session": "Questo job avvia una nuova sessione a ogni esecuzione e non apre alcuna scheda chat da archiviare. Le esecuzioni si possono archiviare solo quando ne aprono una: quando un job mantiene un’unica conversazione o avvia ogni esecuzione in una nuova chat.",
       "chat_folder_list_unavailable": "Impossibile caricare le cartelle delle chat. Premi Riprova oppure salva il resto del modulo senza cartella.",

@@ -201,7 +201,7 @@
     },
     "browserView": {
       "actions": "Bot neler yaptı",
-      "app_off": "Bu uygulama kapalı. Tarayıcıyı yeniden görmek için Uygulamalar'da açın.",
+      "app_off": "Bu uygulama kapalı olduğu için tarayıcıyı gösteremiyor. Sayfayı yeniden görmek için Uygulamalar bölümünden açın.",
       "browser_error": "Tarayıcı başlatılamadı veya bir hatayla durdu.",
       "denied": "Bu uygulama o tarayıcıyı gösteremez: sohbet kendi sohbetlerinden biri değil.",
       "hand_back": "Geri ver",
@@ -2054,7 +2054,7 @@
       "type_to_filter": "Filtrelemek için yazın…"
     },
     "agentSpecNotRewrittenNotice": {
-      "saved_but_not_applied": "Kaydedildi, ancak bu {{productName}} kopyası ajan yapılandırmasını güncelleyemedi. Yeni sohbetler eski kurulumu kullanır. Nedenini görmek için Günlükler sayfasını açın."
+      "saved_but_not_applied": "Kaydedildi, ancak {{productName}} uygulamasının bu kopyası ajan yapılandırmasını güncelleyemedi; bu nedenle yeni sohbetler eski kurulumu kullanmaya devam ediyor. Nedenini görmek için Günlükler sayfasını açın."
     },
     "agentTemplateDetail": {
       "changes_count_one": "{{count}} değişiklik",
@@ -2320,7 +2320,7 @@
         "aws_cli_heading": "Bu uygulama ayrıca AWS profillerinizle AWS komutları çalıştırabilir",
         "browser_heading": "Kendi sohbetlerinin tarayıcı sekmeleri",
         "browser_note": "Yükleme bunların hiçbirini onaylamaz: onayı uygulamanın sayfasında verirsiniz. Uygulama kapalıyken hiçbirini kullanamaz; yeniden açtığınızda onayladıklarınız geri gelir. Yalnızca bu uygulamanın kendi sohbetlerinin sekmeleri, diğer sekmeleriniz asla.",
-        "browser_preview_off": "Bu ağ geçidinde uygulama tarayıcı erişimi kapalı ve bunlar henüz hiçbir şey yapmıyor. Ayarlar > Geliştirici > Özellik Önizlemeleri'nden açın.",
+        "browser_preview_off": "Bu ağ geçidinde uygulama tarayıcı erişimi kapalı olduğundan bunlar henüz bir şey yapmaz. Ayarlar > Geliştirici > Özellik önizlemeleri bölümünden açın.",
         "browser_recipes_heading": "Tarayıcınızda otomatik tıklamalar",
         "browser_recipes_note": "{{productName}} bu tıklamaları yalnızca uygulamanın onaylı sitelerinin sayfalarında, asistana sormadan yapar. Bu, oturum açmış olduğunuz kendi tarayıcınızdır. Yükleme bunların hiçbirini onaylamaz: onayı uygulamanın sayfasında verirsiniz.",
         "browser_verb_act": "O sekmede sayfalar açar, sizin yerinize orada tıklar ve yazar.",
@@ -5098,7 +5098,7 @@
       "channel_id": "Kanal kimliği",
       "channel_id_optional": "Kanal kimliği (isteğe bağlı)",
       "chat_folder": "Sohbet klasörü",
-      "chat_folder_description": "Çalıştırmalarını bir arada bulmak için bu işin sohbet sekmesini sohbet kenar çubuğunda bir klasöre koyun. Dosyalamak hiçbir şeyi gizlemez. Bildirimler ve Slack teslimi aynı kalır.",
+      "chat_folder_description": "Bu görevin sohbet sekmesini sohbet kenar çubuğundaki bir klasörün altına yerleştirin; böylece çalıştırmaları bir arada kolayca bulunur. Klasöre yerleştirmek hiçbir şeyi gizlemez: bildirimler ve Slack teslimi değişmez.",
       "chat_folder_hidden_in_chat": "Bunu kullanmak için “Sohbette gizle”yi kapatın. Gizli bir işin çalıştırmalarına dosyalanacak sohbet oturumu açılmaz. Seçtiğiniz klasör korunur.",
       "chat_folder_list_unavailable": "Sohbet klasörleriniz yüklenemedi. Yeniden dene'ye basın veya formun geri kalanını klasör olmadan kaydedin.",
       "chat_folder_needs_persistent_session": "Bu iş her çalıştırmada yeni bir oturum başlatır ve dosyalanacak bir sohbet sekmesi açmaz. Çalıştırmalar yalnızca bir sekme açtıklarında dosyalanabilir: iş tek bir konuşmayı sürdürdüğünde veya her çalıştırmayı yeni bir sohbette başlattığında.",

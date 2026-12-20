@@ -504,7 +504,7 @@
       "not_granted": "Esta app aún no puede mostrar el navegador. Aprueba su acceso al navegador en la página de la app en Apps.",
       "note_not_sent_not_saved": "Tu nota no se envió al Bot, y este navegador no pudo guardar una copia. Cópiala ahora: {{note}}",
       "tab_gone": "La pestaña del bot está cerrada.",
-      "app_off": "Esta aplicación está desactivada. Actívala en Aplicaciones para volver a ver el navegador.",
+      "app_off": "Esta app está desactivada, así que no puede mostrar el navegador. Actívala en Apps para volver a ver la página.",
       "actions": "Lo que hizo el Bot"
     },
     "browserSites": {
@@ -2419,7 +2419,7 @@
       "found_count_other": "{{count}} encontrados"
     },
     "agentSpecNotRewrittenNotice": {
-      "saved_but_not_applied": "Guardado, pero esta copia de {{productName}} no pudo actualizar la configuración del agente. Los chats nuevos mantienen la configuración anterior. Abre la página Registros para ver por qué."
+      "saved_but_not_applied": "Guardado, pero esta copia de {{productName}} no pudo actualizar la configuración del agente, así que los chats nuevos mantienen la configuración anterior. Abre la página «Registros» para ver el motivo."
     },
     "agentSelector": {
       "agent_list": "Lista de agentes",
@@ -2746,7 +2746,7 @@
         "browser_recipes_note": "{{productName}} hace estos clics solo en páginas de los sitios aprobados de la app, sin preguntar al asistente. Es tu propio navegador con sesión iniciada. Instalar no aprueba ninguno: los apruebas en la página de la app.",
         "agent_tools_heading": "Herramientas para tus agentes",
         "agent_tools_note": "Los agentes las llaman sin preguntar. Una actualización que las cambie vuelve a preguntar.",
-        "browser_preview_off": "El acceso de las aplicaciones al navegador está desactivado en este gateway, y estas opciones aún no hacen nada. Actívalo en Configuración > Desarrollador > Vistas previas de funciones.",
+        "browser_preview_off": "El acceso de apps al navegador está desactivado en este gateway, así que esto aún no hace nada. Actívalo en Ajustes > Desarrollador > Vistas previas de funciones.",
         "host_api_heading": "También puede usar partes de {{productName}} fuera de la app",
         "host_api_chat": "Puede iniciar sus propios chats con el agente y enviar mensajes en ellos.",
         "host_api_paths": "Rutas que llama",
@@ -4270,7 +4270,7 @@
       "which_agent_handles_this_job_leave_default_for_t": "Qué agente se encarga de este trabajo. Deja el valor predeterminado para el agente principal.",
       "chat_folder": "Carpeta de chat",
       "chat_folder_none": "No archivar las ejecuciones",
-      "chat_folder_description": "Coloca la pestaña de chat de esta tarea en una carpeta de la barra lateral de chats para encontrar sus ejecuciones juntas. Archivar no oculta nada. Las notificaciones y la entrega por Slack siguen igual.",
+      "chat_folder_description": "Coloca la pestaña de chat de esta tarea bajo una carpeta de la barra lateral del chat, para encontrar sus ejecuciones juntas con facilidad. Archivar no oculta nada: las notificaciones y la entrega por Slack no cambian.",
       "chat_folder_hidden_in_chat": "Desactiva \"Ocultar en el chat\" para usar esto. Las ejecuciones de una tarea oculta no tienen sesión de chat que archivar. La carpeta que elijas se conserva.",
       "chat_folder_needs_persistent_session": "Esta tarea inicia una sesión nueva en cada ejecución y no abre ninguna pestaña de chat que archivar. Las ejecuciones solo se pueden archivar cuando abren una: cuando una tarea mantiene una sola conversación o inicia cada ejecución en un chat nuevo.",
       "chat_folder_list_unavailable": "No se pudieron cargar tus carpetas de chat. Presiona Reintentar o guarda el resto del formulario sin carpeta.",

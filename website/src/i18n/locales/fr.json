@@ -504,7 +504,7 @@
       "not_granted": "Cette app ne peut pas encore afficher le navigateur. Approuve son accès au navigateur sur la page de l'app dans Apps.",
       "note_not_sent_not_saved": "Ta note n'a pas été envoyée au Bot, et ce navigateur n'a pas pu en garder une copie. Copie-la maintenant : {{note}}",
       "tab_gone": "L’onglet du bot est fermé.",
-      "app_off": "Cette application est désactivée. Active-la dans Applications pour revoir le navigateur.",
+      "app_off": "Cette app est désactivée, elle ne peut donc pas afficher le navigateur. Active-la dans Apps pour revoir la page.",
       "actions": "Ce que le Bot a fait"
     },
     "browserSites": {
@@ -2419,7 +2419,7 @@
       "found_count_other": "{{count}} trouvés"
     },
     "agentSpecNotRewrittenNotice": {
-      "saved_but_not_applied": "Enregistré, mais cette copie de {{productName}} n’a pas pu mettre à jour la configuration de l’agent. Les nouveaux chats gardent l’ancienne configuration. Ouvre la page Journaux pour voir pourquoi."
+      "saved_but_not_applied": "Enregistré, mais cette copie de {{productName}} n’a pas pu mettre à jour la configuration de l’agent : les nouveaux chats gardent l’ancienne configuration. Ouvre la page « Journaux » pour en connaître la raison."
     },
     "agentSelector": {
       "agent_list": "Liste des agents",
@@ -2746,7 +2746,7 @@
         "browser_recipes_note": "{{productName}} fait ces clics seulement sur les pages des sites approuvés de l'app, sans demander à l'assistant. C'est ton propre navigateur connecté. L'installation n'en approuve aucun : tu les approuves sur la page de l'app.",
         "agent_tools_heading": "Outils pour tes agents",
         "agent_tools_note": "Les agents les appellent sans te demander. Une mise à jour qui les modifie te redemande.",
-        "browser_preview_off": "L’accès des applications au navigateur est désactivé sur cette passerelle, et ces options n’ont encore aucun effet. Active-le dans Paramètres > Développeur > Aperçus des fonctionnalités.",
+        "browser_preview_off": "L’accès des apps au navigateur est désactivé sur ce gateway, donc cela n’a encore aucun effet. Active-le dans Paramètres > Développeur > Aperçus de fonctionnalités.",
         "host_api_heading": "L’application peut aussi utiliser des parties de {{productName}} hors de l’application",
         "host_api_chat": "Elle peut ouvrir ses propres discussions avec l’agent et y envoyer des messages.",
         "host_api_paths": "Chemins qu’elle appelle",
@@ -4270,7 +4270,7 @@
       "which_agent_handles_this_job_leave_default_for_t": "Quel agent traite cette tâche. Laissez la valeur par défaut pour l'agent principal.",
       "chat_folder": "Dossier de discussion",
       "chat_folder_none": "Ne pas classer les exécutions",
-      "chat_folder_description": "Range l’onglet de chat de cette tâche dans un dossier de la barre latérale pour retrouver ses exécutions ensemble. Le rangement ne masque rien. Les notifications et l’envoi Slack restent identiques.",
+      "chat_folder_description": "Placez l'onglet de discussion de cette tâche sous un dossier de la barre latérale de discussion, pour retrouver ses exécutions ensemble facilement. Classer ne masque rien : les notifications et la livraison Slack sont inchangées.",
       "chat_folder_hidden_in_chat": "Désactive « Masquer dans la conversation » pour utiliser ceci. Les exécutions d’une tâche masquée n’ont pas de session de chat à ranger. Le dossier choisi est conservé.",
       "chat_folder_needs_persistent_session": "Cette tâche démarre une nouvelle session à chaque exécution et n’ouvre aucun onglet de chat à ranger. Les exécutions ne peuvent être rangées que si elles en ouvrent un : quand une tâche garde une seule conversation, ou démarre chaque exécution dans un nouveau chat.",
       "chat_folder_list_unavailable": "Impossible de charger tes dossiers de chat. Appuie sur Réessayer, ou enregistre le reste du formulaire sans dossier.",

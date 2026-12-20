@@ -70,8 +70,8 @@ describe('the chat-folder picker', () => {
     // the "Hide in chat" toggle directly above it, in the DEFAULT state -- a blind
     // reader could not tell the two apart while it only appeared after checking
     // the box.
-    expect(await screen.findByText(/Filing hides nothing/)).toBeVisible()
-    expect(screen.getByText(/Notifications and Slack delivery stay the same/)).toBeVisible()
+    expect(await screen.findByText(/Filing does not hide anything/)).toBeVisible()
+    expect(screen.getByText(/notifications and Slack delivery are unchanged/)).toBeVisible()
   })
 
   it('sends the picked folder on create', async () => {
