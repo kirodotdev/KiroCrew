@@ -60,6 +60,7 @@ import importlib as _importlib
 import json
 import logging
 import os
+import re
 import secrets
 import sys as _sys
 import time
@@ -806,11 +807,10 @@ class CardStore:
         # The hook records a step only on a hooked route. A step on any other route
         # would run, answer 2xx and leave the card applying, so the card is refused.
         for i, s in enumerate(preview["apply"]):
-            parts = s["path"].partition("?")[0].split("/")
+            path = s["path"].partition("?")[0]
             if not any(
                 method == s["method"]
-                and len(t := template.split("/")) == len(parts)
-                and all(a == b or a.startswith("{") for a, b in zip(t, parts))
+                and re.fullmatch(re.sub(r"\\\{[^}]*\\\}", "[^/]+", re.escape(template)), path)
                 for method, template in catalog.HOOKED_ROUTES
             ):
                 raise CardError(

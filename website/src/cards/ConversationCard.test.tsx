@@ -22,7 +22,7 @@ import { CARD_REGISTRY } from './cardRegistry'
 import { fillBody } from './runPlan'
 import ConversationCard, { readCardRef } from './ConversationCard'
 import { cardsRereadMs } from './useChangeCards'
-import { answerWindow } from './ChangeCard'
+import { answerWindow, STOPPED_LINE_GRACE_MS } from './ChangeCard'
 import type { ChatMessage } from '../types'
 import { CardAuthorContext, cardProposer } from './cardAuthor'
 import { mergeRenderers, resolveRenderer } from '../app-sdk/messageRenderers'
@@ -1068,8 +1068,14 @@ describe('change card', () => {
     const go = await screen.findByTestId('change-card-apply') as HTMLButtonElement
     expect(go.textContent).toBe(L('continue_apply'))
     expect(go.disabled).toBe(false)
-    // Stopped, not running: the line says so beside Continue.
-    expect(screen.getByTestId('change-card-status').textContent).toBe(L('status_stopped_step', { step: 2, total: 2 }))
+    // Between two steps of another view's apply the card looks the same, so the
+    // line reads as applying first, and says it stopped only once that lasts.
+    const line = screen.getByTestId('change-card-status')
+    expect(line.textContent).toBe(L('status_applying_step', { done: 2, total: 2 }))
+    await waitFor(
+      () => expect(line.textContent).toBe(L('status_stopped_step', { step: 2, total: 2 })),
+      { timeout: STOPPED_LINE_GRACE_MS + 2_000 },
+    )
     fireEvent.click(go)
     await waitFor(() => expect(stepCalls()).toHaveLength(1))
     const sent = stepCalls()[0]
