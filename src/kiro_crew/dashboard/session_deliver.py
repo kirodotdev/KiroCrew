@@ -89,6 +89,11 @@ class Origin:
     #: A peer's delivery that starts a turn now or is not delivered: it never joins
     #: the queue, ahead of or behind anything, so no later drain starts it.
     start_only: bool = False
+    #: The caller slot key the gateway resolved for this live send
+    #: (``refuse_caller_identity``). It reaches only the turn the send starts now or
+    #: the steer it makes, in memory, so the wake mark can tell the chat's verified
+    #: creator (``background_tasks.creator_vouches``); never a queue entry.
+    caller_key: str = ""
 
 
 def cron(label: str) -> Origin:
@@ -105,6 +110,7 @@ def peer(
     at_head: bool = False,
     untrusted: bool = False,
     start_only: bool = False,
+    caller_key: str = "",
 ) -> Origin:
     """A peer session's text.
 
@@ -116,6 +122,7 @@ def peer(
     *untrusted* (``steer=False`` only) runs the text as an untrusted turn.
     *start_only* (``steer=False`` only) starts the turn on an idle slot or answers
     :data:`NOT_DELIVERED`; it never queues, so the caller's checks are the last.
+    *caller_key* is the sender's gateway-resolved slot key (:attr:`Origin.caller_key`).
     """
     return Origin(
         ORIGIN_PEER,
@@ -127,6 +134,7 @@ def peer(
         at_head=at_head,
         untrusted=untrusted,
         start_only=start_only,
+        caller_key=caller_key,
     )
 
 
@@ -511,6 +519,7 @@ async def _deliver_peer(
             delivery_id=origin.held or None,
             held_key=origin.mark,
             held_entry=origin.entry,
+            sender_key=origin.caller_key,
         )
         if outcome == STEER_STEERED:
             return DELIVERED_STEERED
@@ -525,7 +534,15 @@ async def _deliver_peer(
         if origin.untrusted:
             await _run_chat(run_state, run_slot, prompt, _sound_automation=True, _card_origin=True)
         else:
-            await _run_chat(run_state, run_slot, prompt, _sound_automation=True)
+            # Only this run arm hands the sender on: a queued entry is drained without
+            # it, so a creator's queued send marks the chat as anyone's does.
+            await _run_chat(
+                run_state,
+                run_slot,
+                prompt,
+                _sound_automation=True,
+                _live_sender_key=origin.caller_key,
+            )
 
     if origin.start_only:
         from kiro_crew import crew_pause

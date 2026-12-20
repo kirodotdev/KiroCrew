@@ -948,14 +948,24 @@ def test_wake_cap_pauses_waking_and_says_so_once(monkeypatch):
 def test_a_wake_in_a_shared_or_written_chat_takes_no_trust(monkeypatch):
     import kiro_crew.shared_crew.preview as shared
 
-    def chat(others_wrote: bool) -> SimpleNamespace:
-        return SimpleNamespace(key="chat-1", linked_session_key="", _others_wrote=others_wrote)
+    def chat(others_wrote: bool, foreign: bool) -> SimpleNamespace:
+        return SimpleNamespace(
+            key="chat-1",
+            linked_session_key="",
+            _others_wrote=others_wrote,
+            _wake_foreign_wrote=foreign,
+        )
 
     monkeypatch.setattr(shared, "preview_enabled", lambda: False)
-    assert dash_bt.wake_follows_chat_mode(chat(False)) is True
-    assert dash_bt.wake_follows_chat_mode(chat(True)) is False
+    assert dash_bt.wake_follows_chat_mode(chat(False, False)) is True
+    # A third chat wrote here: the wake asks.
+    assert dash_bt.wake_follows_chat_mode(chat(True, True)) is False
+    # Only the chat's verified creator wrote here: the wake keeps the chat's Trust.
+    assert dash_bt.wake_follows_chat_mode(chat(True, False)) is True
+    # Under the Shared Crew preview a teammate can reach the chat: every wake asks.
     monkeypatch.setattr(shared, "preview_enabled", lambda: True)
-    assert dash_bt.wake_follows_chat_mode(chat(False)) is False
+    assert dash_bt.wake_follows_chat_mode(chat(False, False)) is False
+    assert dash_bt.wake_follows_chat_mode(chat(True, False)) is False
 
 
 def test_rss_relief_stops_the_oldest_job_when_no_job_could_be_measured(monkeypatch, _fresh_store):

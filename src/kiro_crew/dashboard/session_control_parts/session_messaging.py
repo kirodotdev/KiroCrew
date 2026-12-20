@@ -119,6 +119,12 @@ def _neutralize_send_provenance(body: str) -> str:
 #: cannot judge whether a sibling is about to make the same change.
 BROADCAST_VIA = "session_broadcast"
 
+#: The verbs whose text the calling session's own turn wrote. Only these hand the
+#: caller's key to the delivery (``session_deliver.Origin.caller_key``), so a send
+#: from the target's verified creator can leave its wake mark clean; a workflow
+#: script's send does not.
+_TURN_WRITTEN_VIAS = frozenset({"session_send", "session_create", BROADCAST_VIA})
+
 
 @dataclass
 class _DeliveryProgress:
@@ -382,6 +388,8 @@ async def send_to_target(
     from kiro_crew.dashboard import session_deliver
 
     caller_key = caller_slot_key(state, caller_session_key)
+    # The key the delivery may vouch with (``background_tasks.creator_vouches``).
+    live_caller = caller_key if via in _TURN_WRITTEN_VIAS else ""
     if caller_key and getattr(slot, "_created_by", "") == caller_key:
         # The live witness that this child's creator still drives it, so its
         # turn ends may report back (``dashboard.mate_thread_wakes``).
@@ -531,7 +539,7 @@ async def send_to_target(
                 state,
                 slot,
                 prompt,
-                session_deliver.peer(steer=True),
+                session_deliver.peer(steer=True, caller_key=live_caller),
                 admission=admission,
                 relay_meta=relay_meta,
                 author=relay_author,
@@ -611,6 +619,8 @@ async def send_to_target(
                 state,
                 slot,
                 prompt,
+                # No *caller_key*: a fallback that runs after the steer failed is not
+                # the live send, so the turn it may start marks the chat.
                 session_deliver.peer(steer=False, sender=caller_session_key, at_head=at_head),
                 queue_meta={**send_origin_meta(state, caller_key), SESSION_SEND_QUEUED_META: True},
                 relay_meta=relay_meta,
@@ -683,7 +693,11 @@ async def send_to_target(
                     # an earlier row of the same text would match it as "already
                     # persisted" and report a requeue for a steer the client took.
                     session_deliver.peer(
-                        steer=True, held=uuid.uuid4().hex, mark=steer_id, entry=held
+                        steer=True,
+                        held=uuid.uuid4().hex,
+                        mark=steer_id,
+                        entry=held,
+                        caller_key=live_caller,
                     ),
                     admission=boundary_admission,
                     relay_meta=relay_meta,
@@ -975,7 +989,11 @@ async def send_to_target(
                     state,
                     slot,
                     prompt,
-                    session_deliver.peer(steer=False, sender=caller_session_key),
+                    # *caller_key* reaches only the turn this starts now, never the
+                    # queue entry (``session_deliver.Origin.caller_key``).
+                    session_deliver.peer(
+                        steer=False, sender=caller_session_key, caller_key=live_caller
+                    ),
                     # Only the QUEUE arm keeps it (the run arm has no entry): a
                     # delivery that waits is the one a later drain can drop, and
                     # this stamp is what lets that drop be reported back to us

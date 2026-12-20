@@ -1116,16 +1116,51 @@ def wake_follows_chat_mode(slot: Any) -> bool:
 
     The rule a chat's other background turns follow
     (``deny_override.turn_opens_in_chat_mode``): only while nobody but the owner wrote
-    in the chat (``_others_wrote``) and no teammate can reach it (the Shared Crew
-    preview is off). Never in a Bot's chat (:func:`is_bot_slot`). Fails closed.
+    in the chat and no teammate can reach it (the Shared Crew preview is off). Never
+    in a Bot's chat (:func:`is_bot_slot`). Fails closed.
+
+    "Nobody but the owner" is read from ``_wake_foreign_wrote``, which its writers set
+    wherever they set ``_others_wrote`` except for a live send from the chat's
+    verified creator (:func:`creator_vouches`): a conductor's own worker keeps its
+    Trust on its wakes. The deny-rule readers of ``_others_wrote`` do not change.
     """
-    if getattr(slot, "_others_wrote", False) is True or is_bot_slot(slot):
+    if getattr(slot, "_wake_foreign_wrote", False) is True or is_bot_slot(slot):
         return False
     try:
         from kiro_crew.shared_crew.preview import preview_enabled
 
         return preview_enabled() is False
     except Exception:  # noqa: BLE001 -- unreadable: the card asks
+        return False
+
+
+def creator_vouches(state: Any, slot: Any, sender_key: str) -> bool:
+    """Whether text *sender_key* sent into *slot* leaves its wake mark clean. Never raises.
+
+    *sender_key* is the caller slot key the gateway resolved for a live
+    ``session_send`` (``target_authorization.refuse_caller_identity``), passed in
+    memory only: never one read from the message, a queue entry or trace meta.
+    True only when a gateway-authored record says that slot created *slot*
+    (``approval_inheritance._verified_child``), and the creator is live, the owner's
+    (``deny_override.slot_is_owners``), not a Bot's, holds no remote-dispatch Trust,
+    and its own wake mark is clean: a creator someone else wrote in passes the mark on.
+    """
+    if not sender_key or state is None:
+        return False
+    try:
+        from kiro_crew.dashboard.approval_inheritance import _verified_child
+        from kiro_crew.dashboard.approval_posture import REMOTE_TRUST_SCOPE_PREFIX
+        from kiro_crew.dashboard.deny_override import slot_is_owners
+
+        creator = state._slots.get(sender_key)
+        if creator is None or creator is slot or not _verified_child(slot, sender_key):
+            return False
+        if not slot_is_owners(creator) or is_bot_slot(creator):
+            return False
+        if str(getattr(creator, "_trust_scope", "") or "").startswith(REMOTE_TRUST_SCOPE_PREFIX):
+            return False
+        return getattr(creator, "_wake_foreign_wrote", True) is False
+    except Exception:  # noqa: BLE001 -- unreadable: the send marks the chat
         return False
 
 
@@ -1304,6 +1339,7 @@ __all__ = [
     "wake_asks_nobody",
     "wake_takes_no_grant",
     "wake_follows_chat_mode",
+    "creator_vouches",
     "watch",
     "timed_grant_on",
     "gateway_stopping",
