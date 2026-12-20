@@ -7226,7 +7226,7 @@
     }
   },
   "info": {
-    "description": "The 77 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
+    "description": "The 89 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
     "license": {
       "identifier": "Apache-2.0",
       "name": "Apache-2.0"
@@ -9159,6 +9159,1020 @@
         "x-crew-scope": "artifacts:read",
         "x-crew-spec-operation-id": "get_v1_crew_artifacts_artifact_id_versions",
         "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
+    "/v1/crew/bot-messaging/channels": {
+      "post": {
+        "operationId": "createBotMessagingChannel",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "members": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "private": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The new channel",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestNoQuota"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedNoQuota"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenNoQuota"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailableNoQuota"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Make a channel",
+        "tags": [
+          "bot-messaging"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "bots:chat",
+        "x-crew-spec-operation-id": "post_v1_crew_bot_messaging_channels",
+        "x-crew-stability": "experimental",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
+    "/v1/crew/bot-messaging/conversations": {
+      "get": {
+        "operationId": "listBotMessagingConversations",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Every channel with its members, listen modes and the owner's unread count",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestNoQuota"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedNoQuota"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenNoQuota"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailableNoQuota"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "List the Kiro bot messaging channels",
+        "tags": [
+          "bot-messaging"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "bots:chat",
+        "x-crew-spec-operation-id": "get_v1_crew_bot_messaging_conversations",
+        "x-crew-stability": "experimental",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
+    "/v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen": {
+      "put": {
+        "operationId": "updateBotMessagingListenMode",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "conversation id",
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "bot",
+            "in": "path",
+            "name": "bot",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "mode": {
+                    "enum": [
+                      "all",
+                      "mentions"
+                    ]
+                  }
+                },
+                "required": [
+                  "mode"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Set",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestNoQuota"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedNoQuota"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenNoQuota"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailableNoQuota"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Set what a Bot hears in a channel",
+        "tags": [
+          "bot-messaging"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "bots:chat",
+        "x-crew-spec-operation-id": "put_v1_crew_bot_messaging_conversations_conversation_id_bots_bot_listen",
+        "x-crew-stability": "experimental",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
+    "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}": {
+      "delete": {
+        "operationId": "deleteBotMessagingMember",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "conversation id",
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "member",
+            "in": "path",
+            "name": "member",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestNoQuota"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedNoQuota"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenNoQuota"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailableNoQuota"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Remove a member from a channel",
+        "tags": [
+          "bot-messaging"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "bots:chat",
+        "x-crew-spec-operation-id": "delete_v1_crew_bot_messaging_conversations_conversation_id_members_member",
+        "x-crew-stability": "experimental",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      },
+      "put": {
+        "operationId": "createBotMessagingMember",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "conversation id",
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "member",
+            "in": "path",
+            "name": "member",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Added",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestNoQuota"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedNoQuota"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenNoQuota"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailableNoQuota"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Add a person or Bot to a channel",
+        "tags": [
+          "bot-messaging"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "bots:chat",
+        "x-crew-spec-operation-id": "put_v1_crew_bot_messaging_conversations_conversation_id_members_member",
+        "x-crew-stability": "experimental",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
+    "/v1/crew/bot-messaging/conversations/{conversation_id}/messages": {
+      "get": {
+        "operationId": "listBotMessagingMessages",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "conversation id",
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The id of the oldest row already shown; the page of up to 200 rows above it. Without it, the latest page. A full page means older rows may be left.",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "pattern": "^[0-9]{1,18}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Up to 200 messages and membership changes, oldest first",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestNoQuota"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedNoQuota"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenNoQuota"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailableNoQuota"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Read a channel's messages",
+        "tags": [
+          "bot-messaging"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "bots:chat",
+        "x-crew-spec-operation-id": "get_v1_crew_bot_messaging_conversations_conversation_id_messages",
+        "x-crew-stability": "experimental",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      },
+      "post": {
+        "operationId": "createBotMessagingMessage",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "conversation id",
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "text": {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "text"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The posted message",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestNoQuota"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedNoQuota"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenNoQuota"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailableNoQuota"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Post the owner's message in a channel",
+        "tags": [
+          "bot-messaging"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "bots:chat",
+        "x-crew-spec-operation-id": "post_v1_crew_bot_messaging_conversations_conversation_id_messages",
+        "x-crew-stability": "experimental",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
+    "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}": {
+      "delete": {
+        "operationId": "deleteBotMessagingReaction",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "conversation id",
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "message id",
+            "in": "path",
+            "name": "message_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "name",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestNoQuota"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedNoQuota"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenNoQuota"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailableNoQuota"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Remove the owner's reaction",
+        "tags": [
+          "bot-messaging"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "bots:chat",
+        "x-crew-spec-operation-id": "delete_v1_crew_bot_messaging_conversations_conversation_id_messages_message_id_reactions_name",
+        "x-crew-stability": "experimental",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      },
+      "put": {
+        "operationId": "createBotMessagingReaction",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "conversation id",
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "message id",
+            "in": "path",
+            "name": "message_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "name",
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Added",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestNoQuota"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedNoQuota"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenNoQuota"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailableNoQuota"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Add the owner's reaction",
+        "tags": [
+          "bot-messaging"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "bots:chat",
+        "x-crew-spec-operation-id": "put_v1_crew_bot_messaging_conversations_conversation_id_messages_message_id_reactions_name",
+        "x-crew-stability": "experimental",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
+    "/v1/crew/bot-messaging/conversations/{conversation_id}/read": {
+      "post": {
+        "operationId": "updateBotMessagingRead",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "conversation id",
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The newest message id the reader has on screen; read up to it. Unset, up to the latest.",
+            "in": "query",
+            "name": "through",
+            "required": false,
+            "schema": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Marked",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestNoQuota"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedNoQuota"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenNoQuota"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailableNoQuota"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Mark a channel read for the owner",
+        "tags": [
+          "bot-messaging"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "bots:chat",
+        "x-crew-spec-operation-id": "post_v1_crew_bot_messaging_conversations_conversation_id_read",
+        "x-crew-stability": "experimental",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
+    "/v1/crew/bot-messaging/status": {
+      "get": {
+        "operationId": "getBotMessagingStatus",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Whether the server runs, the event log's head, and each Bot channel session's last delivery and error",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestNoQuota"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedNoQuota"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenNoQuota"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailableNoQuota"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Kiro bot messaging's server and delivery status",
+        "tags": [
+          "bot-messaging"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "bots:chat",
+        "x-crew-spec-operation-id": "get_v1_crew_bot_messaging_status",
+        "x-crew-stability": "experimental",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
+    "/v1/crew/bot-messaging/users": {
+      "get": {
+        "operationId": "listBotMessagingUsers",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The owner (me) and every Bot, by id",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestNoQuota"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedNoQuota"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenNoQuota"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailableNoQuota"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "List the Kiro bot messaging people and Bots",
+        "tags": [
+          "bot-messaging"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "bots:chat",
+        "x-crew-spec-operation-id": "get_v1_crew_bot_messaging_users",
+        "x-crew-stability": "experimental",
         "x-crew-status": "available",
         "x-crew-tier": "public"
       }

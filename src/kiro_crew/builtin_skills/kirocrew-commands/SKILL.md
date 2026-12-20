@@ -16,7 +16,7 @@ file there holds only a pointer: read that file before you answer about it.
 |---------|-------------|
 | `kirocrew setup` | Interactive wizard — install agent config (messaging channels connect later) |
 | `kirocrew setup --slack` | Also run the guided Slack credential setup (opt-in; ignored with `--agent-only`) |
-| `kirocrew setup --agent-only` | Only install kiro-cli agent config, skip the other wizard steps |
+| `kirocrew setup --agent-only` | Only install the agent config, skip the other wizard steps |
 | `kirocrew setup --clean` | Fresh install — don't merge from existing config |
 | `kirocrew doctor` | Verify Kiro Crew setup (checks all dependencies) |
 | `kirocrew doctor --bundle` | Collect logs + crash reports into a redacted diagnostics zip |

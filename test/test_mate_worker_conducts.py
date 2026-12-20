@@ -712,6 +712,24 @@ class TestTheContextBlockFollowsTheMount:
         )
         assert ("You may conduct." in block) is piece
 
+    def test_a_channel_session_keeps_the_bot_s_additions_and_gets_its_brief(self, monkeypatch):
+        # Bot messaging rewrites a channel session's prompt (no worker principles, a
+        # channel brief). The Bot's additions still come off the disk prompt intact.
+        from kiro_crew.channel_host import bot_messaging_session
+        from kiro_crew.context_assembly.agent_spec import _crewmate_worker_prompt
+
+        def rewrite(spec, session_key):
+            prompt = spec.get("prompt") or ""
+            out = prompt.replace(mate_worker.mate_worker_prompt(), "").rstrip()
+            return {**spec, "prompt": f"{out}\n\nTHE BRIEF"}
+
+        monkeypatch.setattr(bot_messaging_session, "channel_session_spec", rewrite)
+        block = _crewmate_worker_prompt(
+            mate_worker.MATE_WORKER_AGENT, "The contract.", WORKER, True
+        )
+        assert "You may conduct." in block and block.endswith("THE BRIEF")
+        assert mate_worker.mate_worker_prompt() not in block
+
     @pytest.mark.parametrize("mounted", [True, False])
     def test_the_resolved_contract_carries_the_mount_through(self, tmp_path, monkeypatch, mounted):
         from kiro_crew.context import ContextBuilder

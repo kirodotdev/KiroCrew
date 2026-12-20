@@ -126,20 +126,45 @@ export _KIROCREW_LAUNCH_CRED_KEYS
 # A key the operator passed is their chosen model credential, so a first run
 # seeds the switch with the sandbox posture below; an existing config.json is
 # operator-owned, so it only gets a note naming the setting.
+#
+# Ask the PRODUCT, as for the data home: the gateway's own .env parser (which
+# trims "KEY = value") and the merged configuration (config.local.json wins over
+# config.json) answer "key|nokey on|off local|base|none|overlay-invalid", the last
+# naming the file that sets the switch. A grep of one file sees none of it.
+kas_key_verdict() {
+    if ! python3 -c 'import os; from kiro_crew.auth.bridge import container_api_key_verdict as v; print(v(os.environ))' 2>/dev/null; then
+        echo "[entrypoint] WARNING: could not read the KIRO_API_KEY setup via kiro_crew" \
+             "(an unreadable .env in the data home, or a broken install?); treating the key as unset." >&2
+        echo "nokey off none"
+    fi
+}
+KAS_KEY_VERDICT=$(kas_key_verdict)
 KAS_KEY_SEED=""
-if [ -f "$ENV_FILE" ] && grep -q '^KIRO_API_KEY=.' "$ENV_FILE" 2>/dev/null; then
-    KAS_KEY_SEED=', "kas_api_key_sign_in": true'
-fi
+case "$KAS_KEY_VERDICT" in
+    "key "*) KAS_KEY_SEED=', "kas_api_key_sign_in": true' ;;
+esac
 # The resolver above has resolved the data home, so $CONFIG is authoritative:
 # present means operator-owned state (never rewrite), absent means genuine
 # first run.
 if [ -f "$CONFIG" ]; then
-    if [ -n "$KAS_KEY_SEED" ] && ! grep -Eq '"kas_api_key_sign_in"[[:space:]]*:[[:space:]]*true' "$CONFIG"; then
-        echo "[entrypoint] Note: to use KIRO_API_KEY, run" \
-             "docker exec <container> kirocrew config set agent.kas_api_key_sign_in true" \
-             "and restart, or run: docker exec -it <container> kirocrew kas login." \
-             "Until then chats ignore the key, because agent.kas_api_key_sign_in is not true in $CONFIG."
-    fi
+    # The overlay wins over config.json, so a switch it sets is changed there.
+    KAS_KEY_SET="kirocrew config set agent.kas_api_key_sign_in true"
+    case "$KAS_KEY_VERDICT" in
+        *" local") KAS_KEY_SET="kirocrew config set --local agent.kas_api_key_sign_in true" ;;
+    esac
+    case "$KAS_KEY_VERDICT" in
+        "key off overlay-invalid")
+            echo "[entrypoint] Note: to use KIRO_API_KEY, fix the \"agent\" section of" \
+                 "config.local.json: it is not an object, so it replaces every agent setting" \
+                 "and chats ignore the key. Then restart, or run: docker exec -it <container> kirocrew kas login."
+            ;;
+        "key off "*)
+            echo "[entrypoint] Note: to use KIRO_API_KEY, run" \
+                 "docker exec <container> $KAS_KEY_SET" \
+                 "and restart, or run: docker exec -it <container> kirocrew kas login." \
+                 "Until then chats ignore the key, because agent.kas_api_key_sign_in is not true."
+            ;;
+    esac
     if ! grep -q sandbox_allow_unsandboxed_exec "$CONFIG"; then
         echo "[entrypoint] Note: agent.sandbox_allow_unsandboxed_exec is not set in $CONFIG." \
              "If agent commands are refused (no sandbox backend under this runtime's" \
@@ -196,11 +221,16 @@ if [ "${1:-gateway}" = "gateway" ]; then
     echo "[entrypoint] then open the printed link, replacing the host with how you reach"
     echo "[entrypoint] this container (e.g. http://localhost:${PORT}/?token=... with -p ${PORT}:${PORT})."
     # A KIRO_API_KEY with agent.kas_api_key_sign_in on is the operator's chosen
-    # credential, and the engine signs in with it: a sign-in here would replace it
-    # with a stored account, so the sign-in line is printed only without one.
-    if [ -n "$KAS_KEY_SEED" ] && [ -f "$CONFIG" ] \
-        && grep -Eq '"kas_api_key_sign_in"[[:space:]]*:[[:space:]]*true' "$CONFIG"; then
-        echo "[entrypoint] Chat sessions sign in with the KIRO_API_KEY set on this container; no sign-in is needed."
+    # credential: a sign-in made now would come before it, so the sign-in line is
+    # printed only without one. Which credential a chat uses is the spawn's answer
+    # (a stored sign-in first unless agent.kas_api_key_first), so the line says
+    # only that key sign-in is on. Asked again: a first run has just seeded it.
+    case "$(kas_key_verdict)" in
+        "key on "*) KAS_KEY_IN_USE=1 ;;
+        *) KAS_KEY_IN_USE="" ;;
+    esac
+    if [ -n "$KAS_KEY_IN_USE" ]; then
+        echo "[entrypoint] KIRO_API_KEY sign-in is on. A Kiro Crew sign-in stored in this volume comes first unless agent.kas_api_key_first is true."
     else
         echo "[entrypoint] Chat sessions need Kiro Crew signed in:  docker exec -it <container> kirocrew kas login"
     fi

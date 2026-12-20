@@ -1555,7 +1555,11 @@ from every judge decision, so a write of either, by its dotted key or inside an
 object above it, is held to the Settings PATCH spec's type, length bound and pattern (a
 `null` passes, as it does on a stored leaf). The
 other model pins take any id here, because an id no catalog claims (a regional
-Bedrock profile) reaches the wire unchanged.
+Bedrock profile) reaches the wire unchanged. The one value refused at `agent.model`,
+`agent.role_models.*` and `agents.<name>.model` is `auto:jev` (any case, surrounding
+spaces ignored), the chat picker's Auto (decision model) entry
+(`settings_value_error`, by its dotted key or inside an object above it): no backend
+serves it as a model id, so a stored one leaves new chats unrouted.
 The same write holds an integer or number key to the range of its Settings PATCH
 rule (`_editable_config_spec`: the curated one, else the schema-derived one), and
 `timezone` to the reader's check in `config_all_settings._TEXT_CHECKS`
@@ -4270,7 +4274,7 @@ class SessionConfig:
 
 @dataclass
 class TaskRunnerConfig:
-    enabled: bool = True           # Task Runner's switch (Settings > Display > Sidebar): false hides its rail row and refuses every new start; only a literal false is off; read at each start (taskrunner.md, app-kit-platform.md "Folding a built-in into core")
+    enabled: bool = False          # Task Runner's switch (Settings > Display > Sidebar): false hides its rail row and refuses every new start; only a literal true is on; off on a new install, an upgraded one keeps its state (stored once at the gateway's start); read at each start (taskrunner.md, app-kit-platform.md "Folding a built-in into core")
     max_parallel_steps: int = 0    # 0 = auto; a positive value only lowers the host-safe cap
     workspace_dir: str = ""       # empty = per-run workspace; otherwise the validated absolute target directory
     test_command: list[str] = []  # argv run after each step, no shell; malformed = []; restart=True (taskrunner.md "Test verification")

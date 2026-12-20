@@ -7607,7 +7607,10 @@ The step runs first, before the image budget (whose omission notice is a text
 block that would otherwise read as the tool's own text) and before the spill
 step, so the added text is spilled and truncated
 like any other; only a line carrying the `"structuredContent"` key is parsed,
-off the pump. The KAS remote-server bridge (`kiro_crew.kas_http_bridge`, which
+off the pump. The step writes the line in UTF-8, as the text block is, so the
+spill step measures the payload's own bytes rather than its ASCII escapes; a
+payload holding a lone surrogate, which no UTF-8 encode accepts, is written with
+escapes, as the gateway's other line writers do. The KAS remote-server bridge (`kiro_crew.kas_http_bridge`, which
 the header bridge and the Crew-owned Connection bridge both run) adds the same
 block to what it relays, and a script cron's `ctx.call_tool()` client
 (`cron_script_mcp.McpToolClient`) returns that JSON as the result text. A remote

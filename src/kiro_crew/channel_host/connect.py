@@ -20,18 +20,22 @@ from __future__ import annotations
 import json
 import sys
 
-from kiro_crew.channel_host.settings import valid_name
+from kiro_crew.channel_host.settings import valid_bot_id, valid_name
 
 
-def connect(server: str, bot: str) -> int:
-    from kiro_crew.channel_host.boot import STATE_DIRNAME
+def connect(server: str, bot: str, builtin: bool = False) -> int:
+    """*builtin*: the server is Kiro bot messaging, whose state has its own folder."""
+    from kiro_crew.channel_host.boot import BUILTIN_DIRNAME, STATE_DIRNAME
     from kiro_crew.channel_host.host import runtime_file
     from kiro_crew.config.paths import config_dir
 
-    if not valid_name(server) or not valid_name(bot):
+    if not valid_name(server) or not valid_bot_id(bot):
         print("channel connect: --server and --bot must be plain names", file=sys.stderr)
         return 2
-    path = runtime_file(config_dir() / STATE_DIRNAME, server, bot)
+    root = config_dir() / STATE_DIRNAME
+    if builtin:
+        root = root / BUILTIN_DIRNAME
+    path = runtime_file(root, server, bot)
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
         url = record["url"]

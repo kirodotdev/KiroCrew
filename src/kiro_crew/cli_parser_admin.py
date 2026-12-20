@@ -660,9 +660,11 @@ def register_pod_parser(sub: _Commands) -> None:
         default=None,
         help=(
             "Set an environment variable in the pod's gateway, to point it at a "
-            "test double. Repeatable. Only KIROCREW_KIRO_BIN is accepted (an "
-            "absolute path to an executable, such as a fake kiro-cli); other keys "
-            "are refused. Every `pod up` replaces the pod's overrides with the ones "
+            "test double. Repeatable. Accepted: KIROCREW_BUNDLED_KAS_DIR (a fake "
+            "KAS engine root, written by `python -m kiro_crew.testing.fake_kas_engine "
+            "DIR`), KIROCREW_FAKE_ACP_SCRIPT and KIROCREW_DEV_FAKE_USAGE_FILE (absolute "
+            "paths to files); other keys are refused. Every `pod up` replaces the "
+            "pod's overrides with the ones "
             "it names, so an up without --env clears them. Applies at boot."
         ),
     )

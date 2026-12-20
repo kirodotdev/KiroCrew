@@ -24,6 +24,11 @@ class ChannelServerError(Exception):
     """The server could not be reached, or answered with an error."""
 
 
+class ChannelServerUnreachable(ChannelServerError):
+    """The request did not get an answer: the connection failed or broke (a
+    restart), it timed out, or the server answered with an HTTP error."""
+
+
 class McpHttpClient:
     def __init__(self, url: str, key: str):
         self.url = url
@@ -66,11 +71,13 @@ class McpHttpClient:
                 if resp.status == 202:
                     return None
                 if resp.status != 200:
-                    raise ChannelServerError(f"HTTP {resp.status}")
+                    raise ChannelServerUnreachable(f"HTTP {resp.status}")
                 if _SESSION_HEADER in resp.headers:
                     self._headers[_SESSION_HEADER] = resp.headers[_SESSION_HEADER]
                 return await _read_jsonrpc_response(resp)
-        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            raise ChannelServerUnreachable(type(exc).__name__) from exc
+        except ValueError as exc:
             raise ChannelServerError(type(exc).__name__) from exc
 
     async def _request(self, method: str, params: dict[str, Any], timeout: float) -> dict[str, Any]:

@@ -849,14 +849,137 @@ class TestConsolidationEmbedBreaker:
             assert all(row["embedding"] is None for row in rows)
             deferrals = [
                 r
-                for r in caplog.records
+                for r in self._budget_records(caplog)
                 if "embedding is deferred to the repair sweep" in r.getMessage()
             ]
             assert len(deferrals) == 1, (
                 "the deferral must be logged once per pass, not once per row; got "
                 f"{[r.getMessage() for r in deferrals]}"
             )
-            assert deferrals[0].levelno == logging.WARNING
+            # INFO: the repair sweep heals a slow embedder's deferral by design.
+            assert deferrals[0].levelno == logging.INFO
+        finally:
+            store.close()
+
+    @staticmethod
+    def _budget_records(caplog):
+        # This test's thread only: a consolidation another test left running on the
+        # worker logs the same lines, and the exact-count asserts would count them.
+        me = threading.get_ident()
+        return [
+            r
+            for r in caplog.records
+            if r.thread == me and r.getMessage().startswith("Consolidation spent ")
+        ]
+
+    def test_a_trip_at_the_bulk_lane_pace_is_not_a_warning(
+        self, monkeypatch, caplog, manual_clock
+    ) -> None:
+        """Embeds at the default bulk lane's pace trip the budget on most passes.
+
+        The trip defers the rest of the pass to the repair sweep, which is the
+        designed, self-healing path; a WARNING for it fired about 250 times a day.
+        """
+        from kiro_crew import history_consolidation_memory as hcm
+
+        manual_clock.install(monkeypatch, hcm)
+        budget = hcm._EmbedBudget(60.0, logging.getLogger("kiro_crew.history"))
+        with caplog.at_level(logging.DEBUG, logger="kiro_crew.history"):
+            for _ in range(8):
+                with budget.measured():
+                    manual_clock.advance(14.0)  # the embed, at the bulk lane's pace
+                    with budget.storage():
+                        manual_clock.advance(0.05)  # the SQLite write
+        assert budget.tripped
+        assert not budget.stalled
+        records = self._budget_records(caplog)
+        assert [r.levelno for r in records] == [logging.INFO], [
+            f"{r.levelname}: {r.getMessage()}" for r in records
+        ]
+        assert "deferred to the repair sweep" in records[0].getMessage()
+
+    def test_storage_alone_spending_the_budget_still_warns_once(
+        self, monkeypatch, caplog, manual_clock
+    ) -> None:
+        """A lock or disk stall is not healed by deferring the embedding, so it warns."""
+        from kiro_crew import history_consolidation_memory as hcm
+
+        manual_clock.install(monkeypatch, hcm)
+        budget = hcm._EmbedBudget(60.0, logging.getLogger("kiro_crew.history"))
+        with caplog.at_level(logging.DEBUG, logger="kiro_crew.history"):
+            for _ in range(5):
+                # Outside measured(), as the semantic tier's write is: storage time
+                # feeds the stall check only and must not arm the deferral latch.
+                with budget.storage():
+                    manual_clock.advance(25.0)
+        assert budget.stalled
+        assert not budget.tripped, "the stall check changed when the pass defers"
+        records = self._budget_records(caplog)
+        assert [r.levelno for r in records] == [logging.WARNING], [
+            f"{r.levelname}: {r.getMessage()}" for r in records
+        ]
+        assert "stalling on a lock or the disk" in records[0].getMessage()
+
+    def test_both_tiers_time_the_store_write_for_the_stall_check(
+        self, tmp_path, monkeypatch, caplog, manual_clock
+    ) -> None:
+        """Each tier's write runs inside storage(); a fast embedder still embeds inline."""
+        from kiro_crew import history_consolidation_memory as hcm
+
+        manual_clock.install(monkeypatch, hcm)
+        store = self._store(tmp_path)
+        calls = []
+
+        def fast_embed(text):
+            index = len(calls)
+            calls.append(text)
+            vec = [0.0] * 8
+            vec[index % 8] = 1.0
+            return vec
+
+        store.embed_fn = fast_embed
+        store.set_embedding_dim(8)
+
+        def stalled(write):
+            def wrapper(*args, **kwargs):
+                manual_clock.advance(21.0)
+                return write(*args, **kwargs)
+
+            return wrapper
+
+        keys = [f"project.p{i}.status" for i in range(3)]
+        try:
+            monkeypatch.setattr(store, "set_semantic", stalled(store.set_semantic))
+            with caplog.at_level(logging.DEBUG, logger="kiro_crew.history"):
+                self._consolidator(store)._write_structured_memory(
+                    {
+                        "semantic": [
+                            {"key": k, "value": f"green {i}", "confidence": 0.9}
+                            for i, k in enumerate(keys)
+                        ]
+                    },
+                    "sess-1",
+                )
+            semantic = self._budget_records(caplog)
+            assert [r.levelno for r in semantic] == [logging.WARNING], [
+                f"{r.levelname}: {r.getMessage()}" for r in semantic
+            ]
+            assert all(
+                store.get_semantic(k)["embedding"] is not None for k in keys
+            ), "semantic storage time armed the deferral latch"
+
+            caplog.clear()
+            monkeypatch.setattr(store, "write_episodic", stalled(store.write_episodic))
+            with caplog.at_level(logging.DEBUG, logger="kiro_crew.history"):
+                self._consolidator(store)._write_structured_memory(
+                    {"episodic": self._episodes(3)}, "sess-2"
+                )
+            # The episodic write is charged to both checks, and storage() exits
+            # inside measured(): the stall warning first, then the routine trip.
+            episodic = self._budget_records(caplog)
+            assert [r.levelno for r in episodic] == [logging.WARNING, logging.INFO], [
+                f"{r.levelname}: {r.getMessage()}" for r in episodic
+            ]
         finally:
             store.close()
 
