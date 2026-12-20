@@ -1946,11 +1946,14 @@ ignores at startup, so the program a handover execs would inherit both ignored
 sets both back to their defaults inline, since its source must stay standard
 library only. The stub fallback, `kas_env_shim` and `managed_env/mint_and_attach`
 call `inherited_signal_ignores.default_interpreter_ignores()` as the last step
-before the exec. SIGINT, SIGHUP and SIGTERM are left as they are. The Linux
-namespace launcher is itself a Python process and `exec_agent` does not reset
-them, so a program started through it still starts with both ignored. A test that runs one of
+before the exec. SIGINT, SIGHUP and SIGTERM are left as they are. A test that runs one of
 these in the pytest process requests `keep_interpreter_signals`, which makes the
-call a no-op.
+call a no-op. The spawn shim and the Linux namespace launcher's `exec_agent` are
+Python processes that also run standard library only, so each sets both back
+inline right before its exec, and ignores them again when the exec fails so that
+its own failure report cannot die of SIGPIPE. The shim's terminal path resets
+every ignored signal instead, as login does.
+`test_startup_signal_ignores.py` pins both.
 
 ### Data home owned by another account
 
@@ -2533,7 +2536,18 @@ else in an update route calls `dep_sync.sync_or_reinstall` or
    The shadow tree is installed with every optional extra the running tree has
    (each `kiro_crew.extras.REQUIREMENTS` entry whose distributions are all
    installed, as `<wheel>[extra,...]` in the one pip command); a carried extra
-   that cannot be installed fails the update. Once the tree is promoted,
+   that cannot be installed fails the update. An update that finds its release
+   already promoted (the unattended update built it earlier, before an extra
+   reached the running tree) and that tree lacking a package a carried extra
+   needs, or holding it at a version outside its pin
+   (`wheel_engine_extras.missing_from_tree`, read off that tree's own pins)
+   rebuilds that release like any update, with the carried extras in the one pip
+   command, after pointing the stable link back at the running tree before
+   anything else that update does, so a failed update leaves the running tree as
+   the restart target and
+   `wheel_apply.run_wheel_apply` drops the staged note (`update_restart_ready`
+   `staged`) once `wheel_apply.restart_reaches` is false for its version.
+   Once the tree is promoted,
    `release_apply._apply_wheel` names, as a `Note:` progress line and a log
    warning, every top-level distribution of the running tree the new one lacks
    (`kiro_crew.extras.uncarried_note`), with a `pip install` command for the
@@ -3755,6 +3769,32 @@ pins the contract.
     then bakes no user bus), or on a host with no per-user manager unit for that
     uid (`pod.runtime.user_manager_unit`, the test `kirocrew doctor` reports by),
     where linger has nothing to keep.
+  - An install made before that step existed gets the step once, from the
+    gateway (`service/linger_keep.py::catch_up_once`), at gateway start before the
+    agents slice limits (`slack/gateway_runtime/process_entry.py`). This applies
+    the 2026-11-11 decision to older installs; it extends that decision. A record in
+    the account's own home from the password database
+    (`~/.local/state/kiro-crew/service-linger-step-<host>.json`, not the data home, so
+    a unit pointed at a new data folder still finds it; `<host>` is the host's
+    `/etc/machine-id`, else its host name, so a home that several hosts share keeps
+    one record per host) says the step ran: `service install`
+    writes it after its linger step (`linger_keep.note_install_step`), and the
+    catch-up writes it whatever its outcome, so the step never runs twice and
+    linger turned off by hand afterwards stays off. With no record the catch-up
+    acts only for the account the process runs as, only when `/proc/self/cgroup`
+    puts the process in `/system.slice/kirocrew.service`, only when the linger
+    probe does not report on, and only when the unit file is older than
+    `STEP_SHIPPED_AT` (when the step reached main): a newer or unreadable unit may
+    come from an installer that ran the step, so it is recorded and left alone. A
+    host with no per-user manager for the uid is skipped, as the install skips it.
+    A claim is written before `loginctl` runs, and a record that cannot be written
+    leaves linger alone. An install run as root writes no record (that data home is
+    not the service account's; the fresh unit file keeps the catch-up away). It
+    runs `loginctl enable-linger <own uid>` with no sudo: logind allows an account
+    to set its own linger through polkit (`set-self-linger`). It logs one WARNING line,
+    with `sudo loginctl disable-linger <uid>` to undo it; without polkit logind
+    answers `Access denied` and one WARNING names the sudo remedy. Pinned by
+    `test/test_service_linger_keep.py`.
   - Crash-loop safety: `StartLimitBurst=3 StartLimitIntervalSec=300`
     (`linux_unit.START_LIMIT_BURST` / `START_LIMIT_INTERVAL_SECS`), under both
     `[Unit]` and `[Service]`: systemd 219 reads them only from `[Service]`, so a

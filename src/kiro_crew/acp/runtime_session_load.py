@@ -69,7 +69,7 @@ from kiro_crew.acp.mcp_start_wait import (
 )
 from kiro_crew.acp.mcp_startable import PrunedServer
 from kiro_crew.acp.member_goal_mount import mount_member_goal_tools
-from kiro_crew.acp.runtime_session_create import _add_start_phase
+from kiro_crew.acp.runtime_session_create import _add_start_phase, _log_mcp_settle_times
 from kiro_crew.acp.runtime_session_setup import (
     _disable_check_scope,
     _drop_withdrawn_stubs,
@@ -1165,6 +1165,8 @@ async def load_session(
             await asyncio.shield(self.evict_session(resume_sid))
             raise
 
+    # The MCP start summary a new session writes, timed from the restore request.
+    _log_mcp_settle_times(self, resume_sid, rpc_t0)
     logger.info("Resumed session %s on runtime PID %d", resume_sid, self._pid or 0)
     return handle
 

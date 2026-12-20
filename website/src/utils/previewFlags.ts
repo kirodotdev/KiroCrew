@@ -349,6 +349,17 @@ export const PREVIEW_USAGE_LIMIT_WINDOWS = `${PREVIEW_FLAG_PREFIX}usage-limit-wi
 export const PREVIEW_USAGE_LIMIT_PAUSE = `${PREVIEW_FLAG_PREFIX}usage-limit-pause`
 
 /**
+ * Background compaction (KAS): on KAS dashboard chats (not cron chats) the
+ * conversation summary is written in the background before the context fills up,
+ * and the chat moves to a fresh session between two turns; Crew's own threshold
+ * compaction does not run on those chats. Server-only: the gateway reads
+ * `dashboard.feature_previews.background_compaction` through
+ * `edition_locks.preview_on("background_compaction")`. Default OFF, and OFF is
+ * compaction as before.
+ */
+export const PREVIEW_BACKGROUND_COMPACTION = `${PREVIEW_FLAG_PREFIX}background-compaction`
+
+/**
  * Worker guidance for conductor chats (rfc-conductor-worker-profiles.md v0): named
  * text files under `~/.kiro/crew/workers/` and `<workspace>/.kiro/crew/workers/`
  * that a conductor hands one kind of worker, and `conductor.md` rules after the
@@ -456,6 +467,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_USAGE_LIMIT_WINDOWS,
   PREVIEW_CREW_API_DATA,
   PREVIEW_USAGE_LIMIT_PAUSE,
+  PREVIEW_BACKGROUND_COMPACTION,
 ]
 
 /**

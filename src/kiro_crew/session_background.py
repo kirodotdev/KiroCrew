@@ -361,6 +361,7 @@ class _ProviderBgSession:
         timeout: float | None = None,
         *,
         allow_image: bool = True,
+        prompt_gate: Callable[[], None] | None = None,
     ) -> AsyncIterator[AcpEvent]:
         # timeout is accepted for AcpSessionHandle signature parity; the
         # underlying provider/client manages its own stale-turn watchdog.
@@ -378,7 +379,10 @@ class _ProviderBgSession:
                     "background session unavailable: spawned under a looser "
                     "agent.sandbox than is now configured"
                 )
-            async for event in self._sess.provider.stream(message, allow_image=allow_image):
+            stream_kwargs: dict[str, Any] = {"allow_image": allow_image}
+            if prompt_gate is not None:
+                stream_kwargs["prompt_gate"] = prompt_gate
+            async for event in self._sess.provider.stream(message, **stream_kwargs):
                 yield event
         finally:
             self._release()

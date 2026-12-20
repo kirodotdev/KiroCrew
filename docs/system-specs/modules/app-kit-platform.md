@@ -14225,8 +14225,11 @@ allow it. What it holds:
   card at most.
 - **One person-only card per app, in the caller's tab.** The card is a state-level
   approval (`DashboardState.request_approval(..., person_only=True)`), shown in the
-  dashboard tab of the request's `X-Session-Key` (`dashboard_slot_key`: where it shows,
-  nothing more), with the id `host-exec-grant-<app>-<hex>` and the app's name as its
+  dashboard tab of the request's `X-Session-Key` (`_displaying_slot`, so the tab
+  running a turn on it wins, else `dashboard_tab_name`, else `dashboard_slot_key`:
+  where it shows, nothing more, so a Task Runner result chat and a workflow result
+  tab are found and two result tabs on one closed chat show the card in the tab in
+  use), with the id `host-exec-grant-<app>-<hex>` and the app's name as its
   source. One card per app is open at a time; a call made while it is open waits on that
   card. The app writes the question (`text`, the card's input) and the detail line
   (`purpose`), each a non-empty `str` of at most 2,000 characters (`TypeError` or
@@ -14649,7 +14652,8 @@ a caller outside its gateway's namespaces (`member_owner_token_refused`). So
   percent-decoded, with dot segments resolved and repeated slashes merged, case ignored,
   and each `{token}` matching any run of characters. A read the pane keeps but whose
   answer no text pass can bound is refused the same way, matched the same way
-  (`is_owner_only_read`, the set `OWNER_ONLY_READS`): a file's content at a path the
+  (`is_owner_only_read`, the set `OWNER_ONLY_READS`, which holds the paged diff's
+  `/api/file-diff/summary`, `/hunks`, `/lines` and `/blob` beside `/api/file-diff`): a file's content at a path the
   caller names (`/api/file-read` and the other file readers, `/api/file-watch`, an
   outbox file, a skill file), a stored channel credential's preview
   (`/api/<channel>/config`), an MCP server's stored env, header and argument values
@@ -15794,7 +15798,8 @@ refuse it as an undeclared create option. Then, in the create's order:
   create of the key meanwhile is refused with its retryable 409 `delete_in_flight`, it
   withdraws newest first: the seed, then a saved map without it, then the record line,
   deleted only while the transcript is still that one line
-  (`ConversationLog.delete_if_metadata_only` with `_is_this_creates_line`), so a file that
+  (`session_line_delete.delete_own_metadata_line` over `ConversationLog.delete_if_metadata_only`
+  with `_is_this_creates_line`), so a file that
   gained a message, or a line another writer changed, is kept, and tried again up to three
   times while a refused unlink (a Windows sharing violation) left it so; and last the
   record, put back (`app_turn_transcripts.restore`, only for the install it was written

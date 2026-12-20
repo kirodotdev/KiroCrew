@@ -283,6 +283,9 @@ class AcpClient:
         # array cache: the host already holds the array this describes, and dropping
         # the cache for the NEXT session must not erase what THIS one consumed.
         self._session_agent_spec: dict[str, Any] | None = None
+        # Documents this session's harness holds as its own (an agent prompt it was
+        # sent), read back as the provider's native context documents.
+        self._harness_native_documents: dict[str, str] = {}
         # pi: the stubs' spec ``tools`` allowlist, and a worker's stub names withheld.
         self._member_stub_allowlist: ToolsAllowlist | None = None
         self._pi_worker_stub_names: frozenset[str] = frozenset()

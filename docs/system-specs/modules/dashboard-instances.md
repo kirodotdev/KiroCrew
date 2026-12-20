@@ -429,7 +429,10 @@ write. `dashboard_upkeep` supplies two things for the agentic fields, from the f
 tools reads it; and the HELPER SCRIPTS, copies of the shipped
 `builtin/<id>/helpers/<file>` under `<skills dir>/.dashboard-upkeep/<slug>/scripts/`,
 which fetch data the crew log does not hold (PR checks via `gh`) and print a ready
-`dashboard_write` payload. The reply names each helper's absolute path. The dot
+`dashboard_write` payload. gh's `no checks reported on the '<branch>' branch` answer for
+`gh pr checks` (a head with no check yet) is an empty board for that PR; any other gh
+call that prints nothing ends the helper with gh's error. The reply names each helper's
+absolute path. The dot
 directory keeps the scripts out of the skills index, and it holds nothing else.
 
 `_commit` calls `dashboard_upkeep.sync` with the record it just wrote, so adopt, apply,

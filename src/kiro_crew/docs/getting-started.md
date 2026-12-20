@@ -130,6 +130,34 @@ later, press **Change Kiro profile** on the **Kiro account** tab: no new sign-in
 is needed, and a chat on this sign-in starts a new agent on the new profile
 before its next turn.
 
+**Signing in with a Kiro API key.** To set a key up, the machine owner can press
+**Use a Kiro API key** on the **Kiro account** tab instead of signing in. **Save key** writes it as
+`KIRO_API_KEY` to the data home's `.env` and turns on `agent.kas_bundle`,
+`agent.kas_api_key_sign_in` and the Kiro Agent harness; the key is never shown
+again. When the gateway's own environment already sets `KIRO_API_KEY`, the form
+has no key field: its **Use this key** button turns the same settings on for that
+key and writes nothing to `.env`. The form opens for such a key only when neither
+machine mode nor a workload identity is in use. While you are signed in and neither machine mode nor a workload identity is in
+use, the form's **Use this key instead of my sign-in** box (`agent.kas_api_key_first`) puts the key ahead of your sign-in, which is kept
+for later. While the key comes first and your sign-in is still valid, **Use my
+sign-in instead** puts the sign-in first again and keeps the key saved. With the
+key not first, a stored sign-in wins even once it expires: the key takes over only
+after **Sign out** or `kirocrew kas logout` removes it.
+A saved key shows **Replace key** and **Remove key**, even while unused. A saved
+key that is not in use also shows **Use this key**, unless machine mode or a
+workload identity is in use: it puts the key ahead of your sign-in
+(`agent.kas_api_key_first`) without replacing the key or signing you out.
+**Remove key** takes it out of `.env` and turns both key settings off. A key set
+in the gateway's own environment cannot be replaced or removed here: in place of
+**Remove key** it shows **Stop using key** while the engine uses it, which turns
+both key settings off and leaves the key set. A save that moves the engine between
+your sign-in and the key lets a running turn finish and starts agents on the new
+sign-in at their next turn; that next turn ends any background job still running
+on the old sign-in. A save that leaves your sign-in first changes nothing for them. **Remove key** and **Stop using key** act like **Sign out**: the
+running sub-agents of an idle Kiro chat are cancelled, even ones that ran on your
+sign-in and never used the key. A teammate and a
+relayed remote pane do not see the form.
+
 **Changing the Kiro sign-in while work is running.** Kiro Crew's own sign-in
 holds one Kiro account at a time, and every chat, sub-agent and cron job on the
 Kiro Agent that uses Kiro Crew's sign-in uses that account. **Switch account**

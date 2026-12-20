@@ -310,6 +310,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.kiro-agent-sub-agents': ['kas sub-agents', 'kas subagents', 'engine sub-agents', 'in-engine subagents'],
   'developer.usage-limit-windows': ['5-hour limit', 'weekly limit', 'usage window', 'credit limit reset'],
   'developer.pause-agent-work-until-your-usage-limit-resets': ['5-hour limit', 'usage limit pause', 'pause crons at limit', 'resume after reset'],
+  'developer.summarize-long-kiro-agent-chats-ahead-of-time': ['background compaction', 'compact in background', 'context full', 'auto compact', 'summarize conversation'],
   'developer.kiro-managed-environments': ['sso', 'company login', 'single sign-on', 'idc portal', 'remote machine', 'cloud machine'],
   'developer.let-agents-control-your-other-sessions': ['agents message other sessions', 'cross session control', 'agents close my chats', 'session control tools'],
   'developer.mark-out-of-date-dashboard-fields': ['stale fields', 'outdated dashboard', 'stale dashboard fields'],

@@ -941,6 +941,7 @@ GATED = {
     "messaging/dispatch.py",
     "slack/transport_dispatch.py",
     "slack/handler_runtime/turn.py",
+    "slack/wake_turns.py",
     "telegram/dispatch/turn_engine.py",
 }
 

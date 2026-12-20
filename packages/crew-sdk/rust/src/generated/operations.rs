@@ -65,6 +65,10 @@ pub const OPERATIONS: &[Operation] = &[
     Operation { name: "list_owner_artifact_comments", id: "listOwnerArtifactComments", spec_id: "get_v1_crew_owner_artifacts_artifact_id_comments", method: "GET", path: "/v1/crew/owner/artifacts/{artifact_id}/comments", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_owner_artifact_versions", id: "listOwnerArtifactVersions", spec_id: "get_v1_crew_owner_artifacts_artifact_id_versions", method: "GET", path: "/v1/crew/owner/artifacts/{artifact_id}/versions", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_owner_bots", id: "listOwnerBots", spec_id: "get_v1_crew_owner_bots", method: "GET", path: "/v1/crew/owner/bots", tier: "owner", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "get_owner_bot", id: "getOwnerBot", spec_id: "get_v1_crew_owner_bots_slug", method: "GET", path: "/v1/crew/owner/bots/{slug}", tier: "owner", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "update_owner_bot", id: "updateOwnerBot", spec_id: "patch_v1_crew_owner_bots_slug", method: "PATCH", path: "/v1/crew/owner/bots/{slug}", tier: "owner", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "delete_owner_bot", id: "deleteOwnerBot", spec_id: "delete_v1_crew_owner_bots_slug", method: "DELETE", path: "/v1/crew/owner/bots/{slug}", tier: "owner", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "create_owner_bot_avatar", id: "createOwnerBotAvatar", spec_id: "post_v1_crew_owner_bots_slug_avatar", method: "POST", path: "/v1/crew/owner/bots/{slug}/avatar", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "get_owner_bot_goals", id: "getOwnerBotGoals", spec_id: "get_v1_crew_owner_bots_slug_goals", method: "GET", path: "/v1/crew/owner/bots/{slug}/goals", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "delete_owner_bot_goal", id: "deleteOwnerBotGoal", spec_id: "delete_v1_crew_owner_bots_slug_goals_items_goal_id", method: "DELETE", path: "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "cancel_owner_bot_goal_removal", id: "cancelOwnerBotGoalRemoval", spec_id: "post_v1_crew_owner_bots_slug_goals_items_goal_id_restore", method: "POST", path: "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore", tier: "owner", phase: "1b", status: "available", stream_event: None },
@@ -72,6 +76,8 @@ pub const OPERATIONS: &[Operation] = &[
     Operation { name: "delete_owner_bot_key_result", id: "deleteOwnerBotKeyResult", spec_id: "delete_v1_crew_owner_bots_slug_goals_key_results_kr_id", method: "DELETE", path: "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "cancel_owner_bot_key_result_removal", id: "cancelOwnerBotKeyResultRemoval", spec_id: "post_v1_crew_owner_bots_slug_goals_key_results_kr_id_restore", method: "POST", path: "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "update_owner_bot_goal", id: "updateOwnerBotGoal", spec_id: "put_v1_crew_owner_bots_slug_goals_long_term", method: "PUT", path: "/v1/crew/owner/bots/{slug}/goals/long-term", tier: "owner", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "list_owner_cards", id: "listOwnerCards", spec_id: "get_v1_crew_owner_cards", method: "GET", path: "/v1/crew/owner/cards", tier: "owner", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "decide_owner_card", id: "decideOwnerCard", spec_id: "post_v1_crew_owner_cards_card_id_decision", method: "POST", path: "/v1/crew/owner/cards/{card_id}/decision", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_owner_grant_requests", id: "listOwnerGrantRequests", spec_id: "get_v1_crew_owner_grant_requests", method: "GET", path: "/v1/crew/owner/grant-requests", tier: "owner", phase: "1a", status: "available", stream_event: None },
     Operation { name: "get_owner_grant_request", id: "getOwnerGrantRequest", spec_id: "get_v1_crew_owner_grant_requests_request_id", method: "GET", path: "/v1/crew/owner/grant-requests/{request_id}", tier: "owner", phase: "1a", status: "available", stream_event: None },
     Operation { name: "decide_owner_grant_request", id: "decideOwnerGrantRequest", spec_id: "post_v1_crew_owner_grant_requests_request_id_decision", method: "POST", path: "/v1/crew/owner/grant-requests/{request_id}/decision", tier: "owner", phase: "1a", status: "available", stream_event: None },
@@ -1032,6 +1038,96 @@ pub async fn list_owner_bots(crew: &Crew, params: &ListOwnerBotsParams) -> Resul
     crew.send(call, expect).await?.json().await
 }
 
+/// The optional parameters of [`get_owner_bot`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GetOwnerBotParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy).
+    pub member: Option<String>,
+}
+
+/// One Bot's configuration (Owner view)
+///
+/// `GET /v1/crew/owner/bots/{slug}`.
+///
+/// Proposed amendment, 2026-12-18. One Bot's configuration: its row of GET /api/members, the roster GET /v1/crew/owner/bots also serves, from the same handler, with acp_backend and session_color added, which that row leaves out. It carries every field PATCH can change: the model, reasoning effort, worker settings, approval mode, workspace, template (kiro_agent), display name, description and face. When the Bot stores a starter the roster masks, starters is left out and starters_masked is true, since the list shown would not be the stored one. 404 not_found when no Bot has the slug; 409 ambiguous_slug when several do and member does not pick one. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+pub async fn get_owner_bot(crew: &Crew, slug: &str, params: &GetOwnerBotParams) -> Result<types::OwnerBotConfig, Error> {
+    let mut call = Call::new("GET", "/v1/crew/owner/bots/{slug}", vec![("slug", slug.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.member { call.query.push(("member", one.to_string())); }
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`update_owner_bot`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UpdateOwnerBotParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy).
+    pub member: Option<String>,
+}
+
+/// Change one Bot's configuration (Owner view)
+///
+/// `PATCH /v1/crew/owner/bots/{slug}`.
+///
+/// Proposed amendment, 2026-12-18. Changes the fields the body names and leaves every other field as it is. It runs the handler of the Bot profile's PUT /api/agents/{name}, with the same checks and the same body; its refusals keep their codes in the contract error body (invalid_model, approval_mode_conflict, mode_disabled_by_policy and the others). expected_approval_mode, sent beside approval_mode, makes a write a compare-and-set: 409 approval_mode_conflict when the stored mode is no longer the one sent; without approval_mode it is 400 invalid_request. expected_kiro_agent does the same for a PATCH whose only change is kiro_agent (409 stale_binding); beside any other field it is 400 invalid_request. A compare field and the field it guards must be plain strings: null, or a value that still holds the roster's mask, is 400 invalid_request. Any other field whose value still holds the mask is kept as it is when the value is the one GET shows, and is otherwise 400 invalid_request with the field in param. A starters list for a Bot whose GET answers starters_masked is 409 starters_masked with param starters: the list replaces the stored one and would delete the starter GET does not show. A field the body names that is not in OwnerBotConfigUpdate is 400 invalid_request with the field in param, and nothing is written. The save writes the Global memory line the profile's save writes. A Bot with a member id made again under the same name since its slug was read is not changed (409 changed_since_apply). A Bot that config.local.json sets at all, one field or the whole Bot, is not changed here: the PATCH is 409 config_overlay_owned and nothing is written, because that file overrides config.json; change the Bot in that file instead. GET still reads it. Every changed field files one audit row with the caller, the Bot, the field and its value before and after; a change that can give the Bot more trust (approval_mode trust_reads or trust, worker_conducts turned on) is recorded before it is made, and is not made (503 audit_unavailable) when the record cannot be written. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written. A write must come over loopback or carry an allowed Origin or Referer: the gateway's cross-site check refuses any other write with a plain-text 403 before it reads the credential.
+pub async fn update_owner_bot(crew: &Crew, slug: &str, body: &types::OwnerBotConfigUpdate, params: &UpdateOwnerBotParams) -> Result<types::OwnerBotConfigSaved, Error> {
+    let mut call = Call::new("PATCH", "/v1/crew/owner/bots/{slug}", vec![("slug", slug.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.member { call.query.push(("member", one.to_string())); }
+    call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`delete_owner_bot`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DeleteOwnerBotParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy).
+    pub member: Option<String>,
+}
+
+/// Remove one Bot (Owner view)
+///
+/// `DELETE /v1/crew/owner/bots/{slug}`.
+///
+/// Proposed amendment, 2026-12-18. Removes the Bot as the dashboard's DELETE /api/agents/{name} does, from the same handler: its memory store and crew log stay. The default agent cannot be removed (409), and a Bot made again under the same name since its slug was read is kept (409 changed_since_apply). A Bot that config.local.json sets at all is kept (409 config_overlay_owned) and nothing is removed: that file overrides config.json, so remove the Bot there instead. GET still reads it. A second call answers 404 not_found, so a retry is safe without an Idempotency-Key. The removal files an audit row with the caller and the Bot, and writes the Global memory line the dashboard's removal writes. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is removed. A write must come over loopback or carry an allowed Origin or Referer: the gateway's cross-site check refuses any other write with a plain-text 403 before it reads the credential.
+pub async fn delete_owner_bot(crew: &Crew, slug: &str, params: &DeleteOwnerBotParams) -> Result<types::OwnerBotRemoved, Error> {
+    let mut call = Call::new("DELETE", "/v1/crew/owner/bots/{slug}", vec![("slug", slug.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.member { call.query.push(("member", one.to_string())); }
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`create_owner_bot_avatar`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CreateOwnerBotAvatarParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// The Bot's exact name, the name field of the same row. Needed only when several Bots share the slug (slugs are lossy).
+    pub member: Option<String>,
+}
+
+/// Stage a picture for one Bot (Owner view)
+///
+/// `POST /v1/crew/owner/bots/{slug}/avatar`.
+///
+/// Proposed amendment, 2026-12-18. Stages a PNG, JPEG or WEBP picture for the Bot, from the handler of the dashboard's POST /api/agents/{name}/avatar; nothing the roster shows changes yet. A PATCH of the same Bot with avatar {"kind": "image", "promote": true, "token": <the token this call answered>} then puts the staged picture in place. 413 avatar_too_large past the dashboard's size cap. A Bot with a member id made again under the same name since its slug was read gets no picture (409 changed_since_apply). A Bot that config.local.json sets at all gets no picture (409 config_overlay_owned) and nothing is stored: that file overrides config.json, so change the Bot there instead. GET still reads it. The host owner's credential is required; authenticated remote access is allowed. A write must come over loopback or carry an allowed Origin or Referer: the gateway's cross-site check refuses any other write with a plain-text 403 before it reads the credential. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is stored.
+pub async fn create_owner_bot_avatar(crew: &Crew, slug: &str, body: reqwest::multipart::Form, params: &CreateOwnerBotAvatarParams) -> Result<types::OwnerBotAvatarStaged, Error> {
+    let mut call = Call::new("POST", "/v1/crew/owner/bots/{slug}/avatar", vec![("slug", slug.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.member { call.query.push(("member", one.to_string())); }
+    call.body = Body::Multipart(body);
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
 /// The optional parameters of [`get_owner_bot_goals`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GetOwnerBotGoalsParams {
@@ -1166,6 +1262,48 @@ pub struct UpdateOwnerBotGoalParams {
 /// Proposed amendment, 2026-12-16. Adds a goal (no goal_id) or replaces the text of goal goal_id (an empty text removes it); expected makes it a compare-and-set, 409 changed_meanwhile when the shown text is no longer the stored one. It returns the same body as PUT /api/members/{slug}/goals/long-term, from the same handler, with the same query and body; the dashboard's Goals tab calls it while the crew_api_data feature preview is on. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written.
 pub async fn update_owner_bot_goal(crew: &Crew, slug: &str, body: &types::OwnerGoalWrite, params: &UpdateOwnerBotGoalParams) -> Result<types::OwnerBotGoals, Error> {
     let mut call = Call::new("PUT", "/v1/crew/owner/bots/{slug}/goals/long-term", vec![("slug", slug.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`list_owner_cards`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ListOwnerCardsParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// Only the cards raised in this chat (its slot key), at most 256 characters.
+    pub slot: Option<String>,
+}
+
+/// List the change cards that wait for the owner, and those finished in the last 24 hours
+///
+/// `GET /v1/crew/owner/cards`.
+///
+/// Proposed amendment, 2026-12-18. A Bot proposes a change to itself (its goal, key results, check-ins, model, approval mode, capabilities, memory, a page) as a change card, which waits for the owner. This returns the same body as GET /api/cards/pending, from the same handler: the cards that wait and those finished in the last 24 hours, each with its kind, its preview (title, risk, changes) and its plan (the apply steps and, once applied, the undo steps). A gateway with no dashboard answers them with POST /v1/crew/owner/cards/{card_id}/decision. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read.
+pub async fn list_owner_cards(crew: &Crew, params: &ListOwnerCardsParams) -> Result<types::OwnerCardList, Error> {
+    let mut call = Call::new("GET", "/v1/crew/owner/cards", vec![], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.slot { call.query.push(("slot", one.to_string())); }
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`decide_owner_card`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DecideOwnerCardParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Apply, undo or dismiss one change card
+///
+/// `POST /v1/crew/owner/cards/{card_id}/decision`.
+///
+/// Proposed amendment, 2026-12-18. apply runs the card's apply plan and undo its undo plan, each step through the settings route it names and through the same check the dashboard's own steps pass: the step must be the plan's step, what the card changes is read again before the first write and compared with what it showed, the step is saved before it writes, and the undo plan is made from what the write returned. A run that stopped part way goes on from the step it stopped at. dismiss declines a card that waits (the Bot that raised it is told) and hides a finished one. revision, when sent, must be the card's revision; without it the card's own revision is used. A step that needs a value only a person types or a sign-in the dashboard waits for is refused 422 capability_unavailable before any step runs. A refused step answers with that step's own status and code, and the card records the failure as the dashboard would. Each step writes an SEL row that names the caller, the card, its kind and the route, and marks a card that loosens trust (risk widen or code_exec). The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before the card is read.
+pub async fn decide_owner_card(crew: &Crew, card_id: &str, body: &types::OwnerCardDecision, params: &DecideOwnerCardParams) -> Result<types::OwnerCard, Error> {
+    let mut call = Call::new("POST", "/v1/crew/owner/cards/{card_id}/decision", vec![("card_id", card_id.to_string())], &[Auth::Bearer]);
     if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
     call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
     let expect = Expect::Json(&[200]);

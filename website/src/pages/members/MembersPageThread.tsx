@@ -45,6 +45,7 @@ import { PILL_ACTIVITY_KEY, type PillActivityKind } from './pillActivity'
 import { useSlotActivity } from './useSlotActivity'
 import { AWAITING_REPLY_ACTIVITY } from '../../components/chat/useCrewmateAwaitingReply'
 import ChatPane from '../../components/ChatPane'
+import { ClosedSessionCtx } from '../../components/markdown/contexts'
 import MateEntrance from './MateEntrance'
 import CrewmateImportDialog from './CrewmateImportDialog'
 import CrewComposer from './CrewComposer'
@@ -667,7 +668,7 @@ export function MembersPageThreadColumn({
   const {
     openMemberSideChat, openCrewWorkLog, sessionRoster, retryThreadsFlag, threadsFlagFailed,
     threadsFlagRetrying, threadsOn, threadsQuery, threadHooks, actionError, setActionError, actionInfo,
-    openFileGuarded, openFolderGuarded, openSessionGuarded,
+    openFileGuarded, openFolderGuarded, openSessionGuarded, closedSessionActions,
   } = sidePanel
   const { headerInset, betweenHeaderH, betweenHeaderRef } = threadView
   const { patrol } = rosterSignals
@@ -1182,6 +1183,7 @@ export function MembersPageThreadColumn({
 
                           The crewmate identity opts this pane into a normal Send
                           at every runtime state; the gateway owns prioritization. */}
+                      <ClosedSessionCtx.Provider value={closedSessionActions}>
                       <ChatPane
                         slotKey={activeSlot}
                         agentLocked
@@ -1231,6 +1233,7 @@ export function MembersPageThreadColumn({
                         activeSession={activeSlot}
                         appSessionControls
                       />
+                      </ClosedSessionCtx.Provider>
                     </ErrorBoundary>
                   </div>
                 ) : (

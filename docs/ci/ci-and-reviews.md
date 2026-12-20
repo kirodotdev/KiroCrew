@@ -1391,7 +1391,7 @@ yet decided: install from a committed constraints file, or set
 | `electron-test` | The Electron shell's own node:test suite (`website/electron`). NOT diff-gated: the test suite reads `packaging/` paths and `src/kiro_crew/` files classified as backend by the catch-all filter, so any `only_backend` gate would skip it on exactly the backend-only diffs that can break it |
 | `electron-test-windows` | Runs the native Windows port-owner identity tests against real NTFS junction and `Win32_Process` behavior, and `find-bin-real-ssh.test.js`, which resolves the in-box OpenSSH client through the kernel's real `\SystemRoot` link, `managed-exec-real-tree.test.js`, which proves a managed update timeout ends a real `cmd.exe` tree, and `gateway-stop.test.js`, whose Windows-only case checks that a SIGTERM-ignoring gateway child is gone once the graceful stop resolves; no npm install is needed because the tested modules use Node's standard library only. NOT diff-gated for the same reason as `electron-test` |
 | `frontend-test` | `vitest run --coverage`. **CodeBuild-hosted runner, `instance-size:large`** (pilot, below) except for forks. A test file a dead fork never started is run once on its own and must pass; its blob joins the merge, and only then are the worker-exit errors dropped from the shard blob. Any other failure, or a failing re-run, stays red (procedure and limits: [website/docs/testing.md, CI gates](../../website/docs/testing.md#ci-gates)). A failed or recovered shard also prints `free -m` and any kernel OOM-kill line ("Kernel log on a failed or recovered shard"), because Vitest 4's "Worker exited unexpectedly" names no signal (#23640). A clean kernel log does not rule out a native crash: Node re-raises SIGSEGV from its own handler, so the kernel logs no `segfault at` line for it |
-| `frontend-coverage-merge` | Merges the frontend coverage shards so the gate reads one report. **CodeBuild-hosted runner** (pilot, below) except for forks. Skipped on a backend-only diff (`only_backend`) |
+| `frontend-coverage-merge` | Merges the frontend coverage shards so the gate reads one report. It reads only each shard's newest attempt, so a shard that passes on a `--failed` re-run replaces its failed blob. **CodeBuild-hosted runner** (pilot, below) except for forks. Skipped on a backend-only diff (`only_backend`) |
 | `cfn-lint` | Lints the artifact-deploy templates with a pinned `cfn-lint`. **Runs on the CodeBuild-hosted runner** (pilot, below) except for fork PRs |
 | `metrics-schema-history` | "Metric Schema Only Grows". `scripts/check_metrics_schema_history.py` (self-test first) fails when `src/kiro_crew/metrics/schema_manifest.json` loses a row, attribute key or allowed value that it had at the merge base, or changes a row's kind, unit, scope or temporality. It loads the comparison rule from the base commit, so one change cannot loosen the rule and drop a row together. Its own job because it judges a change against a base, which the Main Ratchet Audit cannot replay. Stdlib only, so no dependency install. See [Metric schema](../guides/telemetry-otlp-export.md) for the append-only rule |
 | `linux-packaging` | "Linux Packaging (build + smoke-install)". Builds all three Linux desktop formats from one backend tree through `packaging/build-desktop.sh`, then installs them in their target distros with `scripts/smoke-linux-packages.sh`. Path-filtered on the packaging surface |
@@ -6861,7 +6861,20 @@ branch of this repository whose text holds that login's grant line. A
 malformed, mismatched or unbacked marker is refused: it is never read as the
 person's own record. Presence is detected loosely (any case or spacing, inline,
 or only the visible line), so a near-miss is refused rather than passed as a
-person's record; the visible line must sit outside any HTML comment. A comment
+person's record; the visible line must sit outside any HTML comment. Markdown
+code is taken out first, by one function both the accept and the near-miss
+reads use, so a person who quotes the syntax in code is neither accepted as an
+agent nor refused. Only the plainest Markdown is read: a body holding a
+character outside printable ASCII, a lone carriage return, a backslash, any `<`
+that does not open an HTML comment, a line indented by a tab or four spaces, or
+a fence run that does not start its line is read whole. Otherwise two shapes are
+code: a fence opened at column 0, at the start of the body or after a blank
+line and closed by a matching column-0 fence (a body with any other fence line,
+or an HTML comment that runs past its line, is read whole); and an inline span
+that is the only pair of backtick runs in its paragraph, bounded by spaces,
+plain punctuation or the line's ends, with none of `<`, `>`, `[`, `]`, `|`,
+`://` or `www.` elsewhere in that paragraph. Anything else is kept as text, so a
+misread refuses a quoted marker, as before, rather than hiding a real one. A comment
 with nothing of the kind is a person's own record and is judged exactly as
 before. Lines may end in CRLF.
 
@@ -6880,9 +6893,34 @@ of `OVERRIDE_MARKER_RE` and `OVERRIDE_CLASS_RE` reads it unchanged, and adds:
 Its heading is `## Agent sign-off recorded`. Each same-repo lane's resolve step
 reads line 3 into a `by` output, so its note reads "Agent sign-off on behalf of
 @login" instead of "Human judgment by @login". The `human override accepted`
-verdict token stays, because other steps match on it. Fork lanes are unchanged:
+verdict token stays, because other steps match on it. The Opus and GPT footers
+name the record too ("an agent sign-off under a standing grant" or "an
+authorized human decision"), and so does the handler's notice when a lane cannot
+be re-run ("Agent sign-off recorded, but ..."). Fork lanes are unchanged:
 no agent sign-off is recorded on a fork pull request. `pr_status.py` still
 reports the record as `OVERRIDDEN by @<login>`.
+
+**Runs from before the rollout.** A re-run repeats a run at its own workflow
+revision, and GitHub cannot start a fresh `pull_request` or
+`pull_request_target` run for the handler. A run created before
+`SIGNOFF_SINCE` in `agent_signoff.py` (when agent sign-off reached the default
+branch) counts as old, and so does a run whose `created_at` cannot be read.
+When the handler re-runs an old lane run for an agent sign-off, the lane still
+passes on line 1 of the record, but its note says "Human judgment", so the
+handler posts one notice saying so; after a push, a sign-off for the fresh runs
+names the new head.
+When the author's Sensitive Change comment carries a marker and the newest
+check run is old, the comment workflow still re-runs it, so the check reflects
+the comment as it now reads, and then fails, telling the author to edit the PR
+title or body to start a fresh run, or to push and post the record again for
+the new head (the old checkout has no grant
+entries, so its re-run refuses a valid grant for the wrong reason). The same
+guidance follows a re-run GitHub refuses (a run past its re-run window), and
+the handler says so for a lane it could not re-run. Nothing in the guidance
+can stop the re-run: `agent_signoff.py` is read only after it, and a failed
+load only drops the guidance. A
+review is never judged for a marker there. A pull request into a branch cut before the
+rollout runs that branch's workflows and is judged as before.
 
 **Sensitive Change.** The author's template comment may carry the marker. The
 checker reads the grant entry from its own default-branch checkout

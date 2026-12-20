@@ -58,9 +58,18 @@ registers while a note is held records that agent (`SubagentInfo.parent_agent`),
 and the turn that hands the child's report back to the job's session is judged
 as it and notes it while it streams, as a scheduled turn does, so the profile
 bound to that agent stands in for the `cron` surface profile for that turn too,
-and may allow or refuse. A spawn under a `cron:` key with no noted turn
-streaming, such as one from a person's turn on the job's tab, is judged by the
-`cron` surface profile alone. A re-check that runs after the turn has ended (the
+and may allow or refuse. When the job shows in chat, that report turn runs as a
+queued turn of the job's dashboard tab: the queued completion carries the agent
+its child recorded, and the turn drained from it alone (or a verbatim retry of
+it) notes that agent while it streams, so its spawns are judged the same way. A
+card a person edits loses that agent, a turn whose prompt carries another
+sender's words (a cold start's history replay, a stopped turn's request, queued
+notes) notes none, and the note
+ends once other words reach the running turn (a steer, an answer to its question
+or prompt). A spawn under a
+`cron:` key with no noted turn streaming, such as one from a person's turn on
+the job's tab, is judged by the `cron` surface profile alone. A re-check that
+runs after the turn has ended (the
 one the gate makes when a child that waited in the queue drains, and the one at
 the start of a child that inherits its agent) reads the note of whatever turn
 then streams on the key (another scheduled turn, or another child's report

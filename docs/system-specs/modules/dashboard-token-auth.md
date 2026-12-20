@@ -163,7 +163,12 @@ graph LR
    shared teammate while the tailnet identity config cannot be read. Innermost,
    `_change_card_hook` (`_register_change_card_hook`) runs
    `change_card_middleware` (`dashboard/handlers/change_cards.py`) on the routes
-   in `change_card_catalog.HOOKED_ROUTES` only.
+   in `change_card_catalog.HOOKED_ROUTES` only. The owner's answer to a card over
+   the Crew API (`POST /v1/crew/owner/cards/{card_id}/decision`,
+   `dashboard/crew_api_owner_cards.py`) has passed every layer above as itself; it
+   then runs each step of the card's plan through `change_card_middleware` and the
+   step's route in the same process, on a request made from the owner's verified
+   request (its claims, not new ones), and writes one SEL row per step.
 
 Between `deny_audit` and the host barriers, a request for an app web origin
 (`<app>.apps.localhost`, `apps/app_web_origin.py`) or a relayed Crew's browser

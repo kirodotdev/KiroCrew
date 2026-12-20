@@ -1140,8 +1140,11 @@ class GatewayOrchestrator:
             return None
         # A jump-to-source slot beats a channel deep link whenever a tab is
         # open, including for a channel-born conversation whose key is the
-        # channel's own.
-        slot = dashboard_slot_key(parent_key)
+        # channel's own. The published tab name finds a Task Runner result chat
+        # and a workflow result tab, which the key's fold does not name.
+        from kiro_crew.session_surface import dashboard_tab_name
+
+        slot = dashboard_tab_name(parent_key) or dashboard_slot_key(parent_key)
         if slot:
             return {"slot": slot}
         if ":" in parent_key and not parent_key.startswith(("cron:", "subagent:", "hook:")):

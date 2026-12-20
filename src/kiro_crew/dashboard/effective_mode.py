@@ -59,22 +59,31 @@ def _from_channel(slot: Any, channel_origin: bool) -> bool:
     )
 
 
-def chat_yolo_reaches(slot: Any, *, channel_origin: bool = False) -> bool:
+def chat_yolo_reaches(slot: Any, *, channel_origin: bool = False, held: bool = False) -> bool:
     """Whether the chat's own YOLO (``chat_yolo``) reaches a turn in *slot*.
 
     Only a chat a person drives from the dashboard (``slot_is_owners``: never a
     cron, app, channel-linked or Slack-mirrored slot), never a turn a channel
     opened or steered, and on a running turn only one that follows the chat's
     mode (the owner's own, a loop, a nudge, a sub-agent completion; never a cron
-    delivery or a teammate's message).
+    delivery or a teammate's message). *held* is the stored-policy re-derive's read:
+    it also counts a grant a ceiling install only masks (``chat_yolo.held``), so a
+    re-derive inside the install writes no ``""`` (and no revocation) for it, and,
+    as ``yolo_reaches``, never a Bot's running turn that asks nobody.
     """
     from kiro_crew.dashboard import chat_yolo
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
     from kiro_crew.dashboard.deny_override import slot_is_owners, turn_follows_chat_mode
 
     try:
-        if not chat_yolo.live(effective_session_key(slot)):
+        read = chat_yolo.held if held else chat_yolo.live
+        if not read(effective_session_key(slot)):
             return False
+        if held:
+            from kiro_crew.dashboard.background_tasks import running_asks_nobody
+
+            if running_asks_nobody(slot):
+                return False
         if not slot_is_owners(slot) or _from_channel(slot, channel_origin):
             return False
         return not getattr(slot, "running", False) or turn_follows_chat_mode(slot)

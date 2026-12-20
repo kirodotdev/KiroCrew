@@ -29,7 +29,7 @@ import time
 from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import runtime_death
-from kiro_crew.acp import kas_extract_repair, runtime_start
+from kiro_crew.acp import kas_extract_repair, runtime_start, user_manager_exit
 from kiro_crew.acp.runtime_spawn_launch import _add_spawn_step
 from kiro_crew.acp.session_handle import (
     AcpRequestTimeout,
@@ -225,10 +225,11 @@ def _engine_start_failure(exc: AcpRuntimeError) -> bool:
     The engine died before ``initialize`` completed (``AcpRuntimeDead``), or left
     ``initialize`` unanswered while nothing throttled it (``AcpRequestTimeout``
     that is not ``AcpRuntimeOverloaded``). Every other ``AcpRuntimeError`` a
-    start raises is a refusal the default route would meet too.
+    start raises is a refusal the default route would meet too, and so is a death
+    whose scope the user manager refused (``scope_start_refused``): no engine ran.
     """
     if isinstance(exc, AcpRuntimeDead):
-        return True
+        return not exc.scope_start_refused
     return isinstance(exc, AcpRequestTimeout) and not isinstance(exc, AcpRuntimeOverloaded)
 
 
@@ -428,7 +429,7 @@ async def _spawn_admitted_rederiving_once(self: AcpRuntime) -> None:
     from kiro_crew.agent import DerivedSpecStale
 
     try:
-        await self._spawn_admitted()
+        await user_manager_exit.spawn_riding_out_manager_exit(self)
     except DerivedSpecStale as first:
         if getattr(self, "_remote_workspace", None):
             # The failed start closed this handle's relay, so the next handle must retry.
@@ -448,7 +449,7 @@ async def _spawn_admitted_rederiving_once(self: AcpRuntime) -> None:
             first,
         )
         try:
-            await self._spawn_admitted()
+            await user_manager_exit.spawn_riding_out_manager_exit(self)
         except DerivedSpecStale as second:
             raise AcpRuntimeError(str(second)) from second
     except AcpRuntimeError:

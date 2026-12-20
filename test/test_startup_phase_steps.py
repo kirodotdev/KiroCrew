@@ -160,6 +160,8 @@ async def test_a_start_s_steps_are_points_inside_their_parent(monkeypatch, tmp_p
         await provider._start_kiro_runtime()
 
     assert 0.0 <= rec.points[f"{parent}.rpc"] <= rec.points[parent] <= rec.points["total"]
+    # The provider keeps the map it filed, for the slow resume's ready line.
+    assert provider.start_phases == {p: ms for p, ms in rec.points.items() if p != "total"}
 
 
 @pytest.mark.asyncio

@@ -861,14 +861,21 @@ class TestSlackYoloPerChannel:
         assert channel.audits == []
 
     @pytest.mark.asyncio
-    async def test_pin_a_refused_arm_reply_names_the_audit(
-        self, channel: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("arg", ["on", "renew"])
+    async def test_a_refused_arm_reply_names_no_cause_it_cannot_tell(
+        self, channel: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, arg: str
     ) -> None:
-        # Pins today's wording (https://github.com/kirodotdev/KiroCrew/issues/55136): a
-        # refused arm names the audit whatever refused it.
+        # ``arm`` answers False for a refused audit, a record the disk did not save
+        # or a newer change, so the reply names none of them.
         channel.armed = False
+        channel.live = True
         monkeypatch.setattr(so, "yolo_policy_permits", lambda: True)
-        assert "audit system unavailable" in await channel_yolo.run("on", "C1", "U1", "/yolo")
+        reply = await channel_yolo.run(arg, "C1", "U1", "/yolo")
+        assert reply.startswith("❌") and "try again" in reply.lower()
+        assert "audit" not in reply and kept_grants.NOT_SAVED not in reply
+        # A refused save that dropped the live grant's record says so.
+        monkeypatch.setattr(chat_yolo, "last_write_saved", lambda: False)
+        assert kept_grants.NOT_SAVED in await channel_yolo.run(arg, "C1", "U1", "/yolo")
 
     @pytest.mark.asyncio
     async def test_off_ends_it_and_any_other_word_reports_it(
@@ -992,7 +999,7 @@ class TestBangYolo:
         assert so.safety_override().has_grant() is False
 
     @pytest.mark.asyncio
-    async def test_an_arm_the_audit_refused_names_the_audit(
+    async def test_a_refused_arm_names_no_cause(
         self, slack, sessions, owner, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         # YOLO is on the whole gateway in Settings, so a pick may re-arm it.
@@ -1001,7 +1008,7 @@ class TestBangYolo:
             so.SafetyOverride, "activate", lambda _self, _src: SimpleNamespace(active=False)
         )
         await _bang("!yolo on", slack, sessions)
-        assert "audit system unavailable" in _texts(slack)
+        assert so.ARM_REFUSED_TEXT in _texts(slack)
 
 
 class TestTheOldYoloMove:

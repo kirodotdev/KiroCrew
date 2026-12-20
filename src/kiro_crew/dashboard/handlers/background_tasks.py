@@ -53,7 +53,10 @@ _UNAVAILABLE_FLOOR = (
     "Background jobs need a Kiro Agent engine that has them (kiro-cli 3.11.0 or later)."
 )
 _UNAVAILABLE_SESSION = "This chat started with background jobs off; a new chat has them."
-_UNAVAILABLE_CHAT = "Background jobs run only in your own chats, not in workers, Bots or channels."
+#: Only what this branch knows: the dashboard offers no job controls here now. No
+#: cause (a Bot thread before its first turn reads this too, though it gets jobs),
+#: nothing about the list (restored jobs are listed beside it), and no time.
+_UNAVAILABLE_CHAT = "Background job controls are not available for this chat right now."
 
 
 def _error(message: str, status: int, code: str) -> web.Response:

@@ -343,9 +343,7 @@ class WarmSessionPool:
                 await self._ensure_background_unless_lazy()
                 await self._owner._fill_warm_pool()
                 if self._pool_size:
-                    self._pool_health_task = asyncio.create_task(self._owner._pool_health_loop())
-                    self._owner._background_tasks.add(self._pool_health_task)
-                    self._pool_health_task.add_done_callback(self._owner._background_tasks.discard)
+                    self._start_health_loop()
 
             task = asyncio.create_task(_start_bg_and_pool())
             self._owner._background_tasks.add(task)
@@ -361,9 +359,24 @@ class WarmSessionPool:
             task = asyncio.create_task(self._owner._fill_warm_pool())
             self._owner._background_tasks.add(task)
             task.add_done_callback(self._owner._background_tasks.discard)
-            self._pool_health_task = asyncio.create_task(self._owner._pool_health_loop())
-            self._owner._background_tasks.add(self._pool_health_task)
-            self._pool_health_task.add_done_callback(self._owner._background_tasks.discard)
+            self._start_health_loop()
+
+    def _start_health_loop(self) -> None:
+        """Start the pool's health loop unless the one ``_pool_health_task`` names runs.
+
+        A start that follows a ``_pool_started`` reset with no cancel (the sessions
+        restart after its provider reload, or a second config apply that lands while
+        the first start is still filling) keeps the running loop, so one loop sweeps
+        the queue. A caller that wants a fresh loop cancels the running one and
+        clears ``_pool_health_task`` before it starts the pool.
+        """
+        running = self._pool_health_task
+        if running is not None and not running.done():
+            return
+        task = asyncio.create_task(self._owner._pool_health_loop())
+        self._pool_health_task = task
+        self._owner._background_tasks.add(task)
+        task.add_done_callback(self._owner._background_tasks.discard)
 
     async def _ensure_background_unless_lazy(self) -> None:
         """Start the persistent background session now, unless it can wait.

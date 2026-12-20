@@ -26,7 +26,7 @@ the file says. It never turns a rule on; a policy keeps a rule on with a
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from kiro_crew.security.denied_rules import _rule_id_for_pattern
@@ -172,6 +172,74 @@ def applies_under_yolo(key: str, *stops: str) -> bool:
     """Whether the rule *key* names applies under YOLO: its stop read now, or any of
     *stops* (one recorded earlier), is YOLO. Blocking, as :func:`rule_stop`."""
     return any(applies_in(stop, STOP_YOLO) for stop in (rule_stop(key), *stops))
+
+
+def rule_stops_now() -> Callable[..., str]:
+    """A lookup of each rule's stop as saved now, read once: ``lookup(key, shown=False)``.
+
+    Blocking (one read of ``denied_commands.json``, one redaction of each rule key):
+    an async caller runs it off the event loop, then hands the pure lookup to code
+    on the loop. A read that fails reads every rule as YOLO, so no mode answers a
+    card on it.
+
+    An override card names its rule by the key as shown (redacted). With *shown*
+    True the lookup maps a shown key back to every rule key that is shown that
+    way, the strictest stop winning, and reads a shown key it cannot map as YOLO.
+    """
+    try:
+        from kiro_crew.hooks import load_denied_commands_state
+        from kiro_crew.security import builtin_denied_rules, edition_denied_rules
+
+        state, edition = load_denied_commands_state(), tuple(edition_denied_rules())
+        shown_as = _shown_rule_keys(state, edition, builtin_denied_rules())
+    except Exception:
+        return lambda _key, shown=False: STOP_YOLO
+
+    def _lookup(key: str, shown: bool = False) -> str:
+        if not shown:
+            return stop_in_state(state, key, edition)
+        keys = shown_as.get(key)
+        if not keys:
+            return STOP_YOLO
+        stops = [stop_in_state(state, real, edition) for real in keys]
+        return max(stops, key=lambda stop: _RANK.get(stop, _RANK[STOP_YOLO]))
+
+    return _lookup
+
+
+def _shown_rule_keys(state: Any, edition: Iterable[Any], builtins: Iterable[Any]) -> dict:
+    """Each rule key as an override card shows it, mapped to the rule keys shown so.
+
+    A card shows its key through the display redactors, and the coordinator's record
+    through them again, so both forms map back. Only keys redaction changed are kept.
+    """
+    from kiro_crew.security.exfil import redact_exfiltration_urls
+    from kiro_crew.security.redaction import redact_credentials
+
+    def _shown(text: str) -> str:
+        text, _ = redact_exfiltration_urls(text)
+        text, _ = redact_credentials(text)
+        return text
+
+    rules = state.get("user_added") if isinstance(state, dict) else None
+    # A list, never a set: a hand-edited pattern of another type (a list) is
+    # skipped below, not hashed.
+    rows = rules if isinstance(rules, list) else []
+    keys: list[Any] = [r.get("pattern") for r in rows if isinstance(r, dict)]
+    for rule in edition:
+        keys += [getattr(rule, "id", None), getattr(rule, "pattern", None)]
+    for row in builtins:
+        if isinstance(row, dict):
+            keys += [row.get("id"), row.get("pattern")]
+    out: dict[str, set[str]] = {}
+    for key in keys:
+        if not isinstance(key, str) or not key:
+            continue
+        once = _shown(key)
+        for form in {once, _shown(once)}:
+            if form != key:
+                out.setdefault(form, set()).add(key)
+    return out
 
 
 def rule_stop(key: str) -> str:

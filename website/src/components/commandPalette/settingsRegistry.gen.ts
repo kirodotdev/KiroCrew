@@ -3208,6 +3208,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.summarize-long-kiro-agent-chats-ahead-of-time",
+    "label": "Summarize long Kiro Agent chats ahead of time",
+    "labelKey": "pages.developer.featurePreviewsTab.background_compaction",
+    "description": "Each summary is one extra request on the chat's model, which uses credits.",
+    "hint": "Kiro Crew writes a summary of a long chat ahead of time, so the chat pauses less often to shorten its history. Scheduled jobs aren't covered.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    }
+  },
+  {
     "id": "developer.usage-limit-windows",
     "label": "Usage limit windows",
     "labelKey": "pages.developer.featurePreviewsTab.usage_limit_windows",
