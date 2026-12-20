@@ -1689,7 +1689,15 @@ servers inline (`claude_project_settings_gate.carry_held_rules`, the one merge t
 envelope uses too), or is refused on an adapter below the floor
 (`acp.claude_aux_settings.aux_claude_settings`, run inside `hold_session_params`'s
 Claude arm, so the Kiro construction path gains no step, H13); a
-request that already names `settingSources` is left as it is.
+request that already names `settingSources` is left as it is. When the held file is a seed
+Claude Code saved again (`client_claude_session._holds_crew_seed_claude_code_resaved`)
+and the adapter reports a release below 0.114.0, which puts settings on the command line,
+settings past one spawn's argument limit go without that seed's copy of Crew's
+write-protected asks, then, if still past the budget, its credential-path asks, with the
+chat session's one warning naming the last set dropped
+(`claude_aux_settings._without_resaved_seed_asks`), so Crew's own rules no longer take the
+request to `E2BIG`. An ask another held file carries stays; on 0.114.0 and newer, or from
+a caller with no handshake version, every rule rides as before.
 Only a session that holds a file needs the session options for it, so an adapter below
 `CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION` refuses only that session
 (`_claude_session_needs_options`); a folder with no such file, or an approved one, starts

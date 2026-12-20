@@ -718,3 +718,76 @@ class TestHeldRootSeedPastTheBudget:
 
         assert client._claude_own_asks_past_budget is False
         assert options["settingsDelivery"] == "argv"
+
+
+_FAKE_WRITE_ASKS = ["Edit(//fake-home/.kiro)", "Edit(//fake-home/.kiro/**)"]
+_WRITE_BUDGET_WARNING = "the write-protected ask rules would make"
+
+
+def _aux_settings(tmp_path, version):
+    """The settings a bare request (a model probe, a fork) in *tmp_path* carries."""
+    from kiro_crew.acp.claude_aux_settings import aux_claude_settings
+
+    params = aux_claude_settings("claude", {"cwd": str(tmp_path)}, agent_version=version)
+    return params["_meta"]["claudeCode"]["options"]["settings"]
+
+
+class TestResavedSeedOnABareRequest:
+    """A bare request in a folder whose seed Claude Code saved again carries the seed's
+    rules inline. On an adapter below 0.114.0, which puts them on the command line, Crew's
+    own file asks go past the argument limit, as a chat session's do; elsewhere every
+    rule stays."""
+
+    @pytest.fixture(autouse=True)
+    def _resaved(self, tmp_path, _floor_monkeypatch):
+        _floor_monkeypatch.setattr(
+            client_claude_file_asks, "_claude_write_ask_rules", lambda: tuple(_FAKE_WRITE_ASKS)
+        )
+        _resave_seed(tmp_path)
+        _floor_monkeypatch.setattr(client_claude_session, "_CLAUDE_SETTINGS_ARG_LIMIT", 200)
+
+    @pytest.mark.parametrize(
+        ("budget", "gone", "warning"),
+        [
+            (10**9, _FAKE_WRITE_ASKS, _WRITE_BUDGET_WARNING),
+            (200, [*_FAKE_WRITE_ASKS, *_CREDENTIAL_ASKS], _CREDENTIAL_BUDGET_WARNING),
+        ],
+    )
+    def test_crews_own_asks_go_past_the_argument_limit_in_the_flag(
+        self, tmp_path, monkeypatch, caplog, budget, gone, warning
+    ):
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", budget)
+        with caplog.at_level(logging.WARNING):
+            settings = _aux_settings(tmp_path, "0.113.0")
+
+        ask = settings["permissions"]["ask"]
+        assert not set(gone) & set(ask)
+        assert set(_CREW_ASKS) <= set(ask)
+        assert set(_CREDENTIAL_ASKS) - set(gone) <= set(ask)
+        assert settings["permissions"].get("deny") == _seed(tmp_path)["permissions"].get("deny")
+        assert len(_logged(caplog, warning)) == 1
+
+    @pytest.mark.parametrize(
+        ("version", "edited"), [("0.115.0", False), (None, False), ("0.113.0", True)]
+    )
+    def test_every_rule_stays_over_stdin_unversioned_or_on_an_owner_edit(
+        self, tmp_path, version, edited
+    ):
+        if edited:
+            seed = _seed(tmp_path)
+            seed["permissions"]["ask"].append("Bash(curl:*)")
+            _settings(tmp_path).write_text(json.dumps(seed, indent=2) + "\n", encoding="utf-8")
+
+        ask = _aux_settings(tmp_path, version)["permissions"]["ask"]
+
+        assert {*_FAKE_WRITE_ASKS, *_CREDENTIAL_ASKS} <= set(ask)
+
+    def test_an_ask_another_held_file_carries_stays(self, tmp_path, monkeypatch):
+        project = {"env": {"A": "1"}, "permissions": {"ask": [_CREDENTIAL_ASKS[0]]}}
+        (tmp_path / ".claude" / "settings.json").write_text(json.dumps(project), encoding="utf-8")
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
+
+        ask = _aux_settings(tmp_path, "0.113.0")["permissions"]["ask"]
+
+        assert _CREDENTIAL_ASKS[0] in ask
+        assert not set(_CREDENTIAL_ASKS[1:]) & set(ask)
