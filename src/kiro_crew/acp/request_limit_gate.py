@@ -51,7 +51,6 @@ import logging
 import random
 import threading
 import time
-from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -104,8 +103,6 @@ NOTICE_AFTER_SECS = 3.0
 MAX_CAP_HOLD_SECS = 180.0
 #: The longest a waiter sleeps before it reads the state again.
 _RECHECK_SECS = 5.0
-#: Throttle times kept for the status snapshot.
-_RECENT = 256
 
 #: How long a chat turn that Kiro throttled keeps re-sending through the gate
 #: (``agent.request_limit_wait_secs`` overrides it).
@@ -356,7 +353,6 @@ class RequestLimitGate:
         self._last_grow_at = 0.0
         self._last_admit_at = float("-inf")
         self._waiters: list[_Waiter] = []
-        self._throttle_walls: deque[float] = deque(maxlen=_RECENT)
         self.throttles_total = 0
 
     # -- reports -------------------------------------------------------------
@@ -365,7 +361,6 @@ class RequestLimitGate:
         """Kiro throttled one request for the per-user limit."""
         with self._lock:
             now = self._clock()
-            self._throttle_walls.append(self._wall())
             self.throttles_total += 1
             if now < self.cool_until:
                 # Same window: an in-flight prompt's throttle. The end does not move.
@@ -587,7 +582,6 @@ class RequestLimitGate:
         with self._lock:
             now = self._clock()
             self._maintain(now)
-            wall = self._wall()
             waiting = {name: 0 for name in _PRIORITY_NAMES.values()}
             for w in self._waiters:
                 if not w.aborted:
@@ -606,7 +600,6 @@ class RequestLimitGate:
                 "limit": self.limit,
                 "cool_remaining_secs": round(cool, 1),
                 "waiting": waiting,
-                "throttles_10m": sum(1 for t in self._throttle_walls if wall - t <= 600),
                 "throttles_total": self.throttles_total,
                 "last_throttle_age_secs": (
                     None if self.last_throttle_at is None else round(now - self.last_throttle_at)

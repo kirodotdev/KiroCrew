@@ -1169,8 +1169,7 @@ def request_limit_summary_lines(state: dict | None) -> list[str]:
     age = state.get("last_throttle_age_secs")
     if age is not None:
         lines.append(
-            f"  Throttles: {state.get('throttles_10m', 0)} in the last 10 min, "
-            f"{state.get('throttles_total', 0)} since start; the last {age} s ago"
+            f"  Throttles: {state.get('throttles_total', 0)} since start; the last {age} s ago"
         )
     return lines
 
