@@ -234,7 +234,10 @@ path's after-start tool-free read and rewrite gate, judged for the background ag
 (`agent_specs.session_spec_declares_zero_tools`), and destroys the session when it is
 not confirmed. Any other case, and any failed start or check, takes the
 gateway-wide `_bg` runtime as before; work for no one chat (tips, skill dedupe) stays
-there. On KAS it leaves out the agent, its
+there. The fabric table's `FabricRuntimeOwnership.lease_keys_on_runtime` names the
+key of each live entry that holds a lease on one runtime object; a mid-session MCP
+sign-in reads it to tell an engine every lease of which is one person's
+(`acp.kas_mcp_lazy_sign_in_fabric`, see acp-client.md). On KAS it leaves out the agent, its
 spec generation, the model and the effort, which KAS takes per session. Off macOS a KAS
 key also leaves out the work directory: each session sends its own folder as
 `session/new`'s `cwd`, and with the runtime fabric preview on its payload (spec, spec

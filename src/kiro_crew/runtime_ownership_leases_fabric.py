@@ -642,6 +642,21 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             return None
         return self._mint(entry, session_key, cap=len(entry.leases) + 1, joined=True)
 
+    def lease_keys_on_runtime(self, runtime: object) -> list[Hashable]:
+        """The key of each live entry holding a lease on this runtime OBJECT.
+
+        By identity, as :meth:`leases_on_runtime`. A process chat runtime sharing
+        placed answers its ``ChatRuntimeKey``, one only a registration lease names
+        answers the runtime itself, and one no live lease names answers ``[]``. The
+        mid-session MCP sign-in reads it (``acp.kas_mcp_lazy_sign_in_fabric``): every
+        lease's trust scope is what may share that process's sign-in.
+        """
+        return [
+            entry.key
+            for entry in list(self._entries)
+            if entry.runtime is runtime and entry.leases and self._alive(entry)
+        ]
+
     # -- internals --
 
     def _pick(

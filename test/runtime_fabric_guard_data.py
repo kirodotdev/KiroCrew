@@ -768,6 +768,9 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.websocket_hub", "WebSocketHub.broadcast_ws_owners"),
         ("kiro_crew.dashboard.websocket_hub", "WebSocketHub.set_chunk_watch"),
         ("kiro_crew.dashboard.ws_slot_diff", "set_flags"),
+        # Main's holder rule runs first, and alone off; on, an engine one person's chats
+        # share also names the holder whose turn runs (kas_mcp_lazy_sign_in_fabric).
+        ("kiro_crew.acp.kas_mcp_lazy_sign_in", "deliver_mid_session_consent"),
     }
 )
 
@@ -911,6 +914,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/acp/kas_hook_coverage.py": "L6b",
     "src/kiro_crew/acp/kas_legacy_negotiation.py": "L5b-1",
     "src/kiro_crew/acp/kas_mcp_lazy_launch.py": "L5b-1",
+    "src/kiro_crew/acp/kas_mcp_lazy_sign_in.py": "L5b-1",
     "src/kiro_crew/acp/kas_mcp_list_ask.py": "L5b-1",
     "src/kiro_crew/acp/kas_mcp_session_scope.py": "L5b-1",
     "src/kiro_crew/acp/kas_native_batch.py": "L1",
