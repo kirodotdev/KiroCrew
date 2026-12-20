@@ -1172,6 +1172,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.security.redaction import redact_credentials_and_spans  # noqa: F401
     from kiro_crew.user_json import (  # noqa: F401
+        NOT_UTF8_REASON,
         loads_user_jsonc,
         wide_bom_reason,
     )
