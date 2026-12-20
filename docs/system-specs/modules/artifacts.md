@@ -2328,7 +2328,15 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   detail read redacts credential values, and then sets `content_redacted`) stays
   editable. Its autosave sends the placeholders back, and `PATCH` puts each value
   back under the placeholder the save still carries
-  (`dashboard/artifact_masked_merge.py`, `restore_masked_values`).
+  (`dashboard/artifact_masked_merge.py`, `restore_masked_values`). A placeholder is
+  what the read wrote in a value's place: its tag, or the tag in the quote of its
+  JSON level where the read writes a whole JSON number or literal as a JSON string
+  (`{"X-API-Key": "[REDACTED: credential]"}` for a stored `123456789`). A tag in quotes
+  takes them only where the stored text holds no quotes there but such a number or
+  literal, so that value goes back bare; a hidden string's own quotes stay the
+  text's, and an edit next to them keeps them. A quote another tag is right beside
+  is the text's too (two hidden values around one quote, `sed 's"A"B"g'`): the read
+  writes quotes only around a bare JSON scalar, and no such value is beside another.
 
   **Only the editor's save built from a masked read is merged or refused; every
   other save is written exactly as sent, as it was before the merge.** The

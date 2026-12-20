@@ -1048,6 +1048,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.security.redaction import (  # noqa: F401
         _token_param_exempt_prefixes,
+        reads_as_written_here,
     )
     from kiro_crew.security.redaction_allow import (  # noqa: F401
         allowed_hosts_for,

@@ -213,9 +213,9 @@ def _needs_the_chain() -> dict[str, str]:
         "control-character": f"key {secret[:20]}\x00{secret[20:]} done",
         "control-character-outside-ascii": f"\u5bc6\u94a5 {secret[:20]}\x00{secret[20:]} done",
         "invisible-character": f"key {secret[:20]}\ufff9{secret[20:]} done",
-        "document": json.dumps({"note": secret[:10] + "\x01" + secret[10:] + " opens it"}),
-        "document-after-blanks": " \n" + json.dumps([secret[:10] + "\x01" + secret[10:]]),
-        "document-string": json.dumps(secret[:10] + "\x01" + secret[10:]),
+        "document": json.dumps({"note": secret[:10] + "\ufff9" + secret[10:] + " opens it"}),
+        "document-after-blanks": " \n" + json.dumps([secret[:10] + "\ufff9" + secret[10:]]),
+        "document-string": json.dumps(secret[:10] + "\ufff9" + secret[10:]),
     }
 
 

@@ -1093,9 +1093,10 @@ def _text_scrub_reason(text: str) -> str | None:
         return ERROR_SCRUBBED_CREDENTIAL
     try:
         from kiro_crew.security.redaction import redact_credentials
+        from kiro_crew.security.redaction_structured.readings import escapes_as_written
         from kiro_crew.security.redaction_switch import always_scan
 
-        with always_scan():
+        with always_scan(), escapes_as_written():
             _cleaned, warnings = redact_credentials(text)
     except Exception:
         logger.warning("decisions: credential scan failed; refusing the state")

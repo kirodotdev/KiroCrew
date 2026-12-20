@@ -499,9 +499,10 @@ class TestLastMessagePreview:
             cud._redacted_preview(text, 80)
         assert len(cud._display_preview_by_object) == 50
         assert cud._display_preview_by_object_context is not None
-        # Entries hold only the text, the limit and the preview, never a context.
+        # Entries hold only the text, the limit, the preview and the reading it was
+        # made in, never a context.
         assert all(
-            len(entry) == 3 and isinstance(entry[1], int)
+            len(entry) == 4 and isinstance(entry[1], int) and isinstance(entry[3], bool)
             for entry in cud._display_preview_by_object.values()
         )
         monkeypatch.setattr(

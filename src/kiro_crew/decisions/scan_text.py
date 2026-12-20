@@ -126,16 +126,20 @@ def redact_readings(text: str, redact: Callable[[str], str]) -> str:
     result is then that reading, with the key replaced. Otherwise it is ``redact(text)``.
     A run escaped too deep to read is left out first (:func:`without_unread`), after one
     pass over the text as written. Run it on the whole text, before any clip. Raises what
-    *redact* raises, and the caller then drops the text.
+    *redact* raises, and the caller then drops the text. *redact* reads each level as
+    written only (``redaction_structured.readings.escapes_as_written``), as the gate does.
     """
-    result = current = without_unread(redact(text))
-    for _level in range(MAX_LEVELS + 1):
-        inner = _inner(current)
-        if inner == current:
-            return result
-        current = redact(inner)
-        if current != inner:
-            result = current
+    from kiro_crew.security.redaction_structured.readings import escapes_as_written
+
+    with escapes_as_written():
+        result = current = without_unread(redact(text))
+        for _level in range(MAX_LEVELS + 1):
+            inner = _inner(current)
+            if inner == current:
+                return result
+            current = redact(inner)
+            if current != inner:
+                result = current
     raise UnreadDepthError("escaped deeper than the scan reads")
 
 

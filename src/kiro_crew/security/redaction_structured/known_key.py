@@ -56,6 +56,7 @@ from .charsets import (
     run_start,
 )
 from .checks import is_placeholder, reads_as_example_words
+from .headers import raw_len
 from .model import PLAN_TAGS, TAIL_B64RUN, Hit
 from .table import TABLE, KnownKeyRow
 
@@ -875,7 +876,7 @@ def _gate(
         return vs, e, ""
     e = run_end(text, vs, B64STD)
     if e == n and not rd.final:
-        if e - vs >= SESSION_FAIL_CLOSED:
+        if raw_len(text, vs, e) >= SESSION_FAIL_CLOSED:
             return vs, n, TAIL_B64RUN
         raise _More
     if e - vs < SESSION_MIN:
