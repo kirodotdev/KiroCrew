@@ -10,6 +10,7 @@ from redaction_structured_cases import github_classic
 
 from kiro_crew.platform import update_provider
 from kiro_crew.platform.update_provider import CommandProvider
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32",
@@ -19,6 +20,13 @@ pytestmark = pytest.mark.skipif(
 _KEY = github_classic(seed=21)  # a token the credential plan redacts
 _OPAQUE = "k7m2p9q4r8s3t6v1"  # only a credential after ``Bearer ``: no rule reads it alone
 _CUT = 300  # the documented length of one logged excerpt
+
+
+@pytest.fixture(autouse=True)
+def _short_apply_deadline(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    # A stalled apply child must hit the provider's own deadline, and be stopped
+    # and reaped, before the 120 s per-test timeout ends the test.
+    _floor_monkeypatch.setattr(update_provider, "_APPLY_TIMEOUT_SECS", FALLBACK_TIMEOUT_SECS)
 
 
 def _info_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
