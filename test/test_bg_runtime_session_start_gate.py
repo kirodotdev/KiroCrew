@@ -63,6 +63,13 @@ def _make_runtime() -> AcpRuntime:
     rt._hold_project_servers = AsyncMock(  # type: ignore[method-assign]
         side_effect=lambda servers, *_a: servers
     )
+    # So can the work-dir resolution be, before the gate: a one-run folder name, and with
+    # the runtime fabric on a folder other than the runtime's own (the joined-folder
+    # check). Two starts' hops end in either order, so it answers at once here as well;
+    # test_acp_runtime_spawn and test_fabric_loop_stat_sites cover it.
+    rt._session_work_dir = AsyncMock(  # type: ignore[method-assign]
+        side_effect=lambda cwd=None: cwd if cwd else rt._work_dir
+    )
     proc = MagicMock()
     proc.stdout = asyncio.StreamReader()
     proc.stdin = MagicMock()
