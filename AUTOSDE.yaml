@@ -2283,9 +2283,9 @@ custom-rules:
       `sandboxed_git` and kept the scan, so it made 230 spawns. It grew to
       177 s on `Backend Tests (macOS) (7)` as the removal path grew, then ran
       past `--timeout=180` on four pull requests and the Nightly (fixed in
-      #54182). See "Sandbox only the cases whose subject is the sandbox" and
-      "Scan only the cases whose subject is the hook scan" in
-      docs/system-specs/common/testing-conventions.md.
+      #54182; the removal case now runs plain git). See "Sandbox only the
+      cases whose subject is the sandbox" and "Scan only the cases whose
+      subject is the hook scan" in docs/system-specs/common/testing-conventions.md.
 
       - FLAG a new or edited test that asks for the real sandbox
         (`sandboxed_git`, or no `sandboxed_spawn_argv` stub) and runs a code
@@ -2294,6 +2294,6 @@ custom-rules:
 
       Allowed (do NOT flag): the one case per module whose subject is the
       hook scan under the sandbox (today
-      `test_two_crewmates_on_one_repo_get_their_own_worktree_and_branch`);
+      `test_one_git_call_runs_its_hook_scan_under_the_sandbox`);
       tests in `test_git_config_hooks.py` and `test_worktree_create.py`;
       tests that run plain git.

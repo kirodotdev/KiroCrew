@@ -656,6 +656,52 @@ def _staging_lock(static_parent: Path, timeout: Optional[float] = None) -> Itera
             yield
 
 
+def _list_build_descendants(pid: int) -> list[tuple[int, str]]:
+    """The timed-out build's descendants as ``(pid, start id)``, read before the root kill.
+
+    Windows reuses process ids quickly, and the root kill has just ended most of
+    this tree, so by the time a listed descendant is ended its number may belong
+    to an unrelated process. On Windows the start id is the creation time read
+    together with its parentage, and :func:`_end_build_tree` ends the descendant
+    only while it is that process. A descendant whose identity cannot be proved
+    is left out rather than killed by number. POSIX lists every descendant as
+    ``process_descendants`` finds it, with no start id.
+    """
+    if platform_compat.IS_WINDOWS:
+        identities = platform_compat.process_descendant_identities(pid)
+        return [(found.pid, found.start_time) for found in identities or ()]
+    return [(child, "") for child in platform_compat.process_descendants(pid)]
+
+
+def _end_build_tree(pid: int, start_id: str, *, by_number: bool) -> None:
+    """SIGKILL *pid*'s tree; on Windows through the process object *start_id* names.
+
+    POSIX signals the tree's group with ``kill_process_tree``. On Windows
+    ``kill_process_tree_pinned`` opens the exact process object behind *pid*,
+    signals nothing when it is gone or was created at another time, and drains the
+    descendants it still anchors, including those of a root that has exited and
+    so is missing from any listing. When the pinned kill does not end the tree
+    (no start id, an identity that does not match, a refusal by the Windows
+    cleanup bound, or a drain that does not complete), only *by_number* falls back
+    to ``taskkill`` by number: the build's own unreaped child keeps its number,
+    while a listed descendant's may already name another process. Raises what the
+    kill raises.
+    """
+    if platform_compat.IS_WINDOWS:
+        try:
+            if start_id and platform_compat.kill_process_tree_pinned(
+                pid, start_id, platform_compat.SIGKILL
+            ):
+                return
+        except OSError as exc:  # WindowsCleanupCapacityError included
+            if not by_number:
+                raise
+            logger.info("Pinned drain of build pid %d did not complete: %s", pid, exc)
+        if not by_number:
+            return
+    platform_compat.kill_process_tree(pid, platform_compat.SIGKILL)
+
+
 def _npm_build_and_stage_locked(
     website_dir: Path,
     proj_path: Path,
@@ -704,21 +750,30 @@ def _npm_build_and_stage_locked(
     try:
         step_progress.wait_reporting(proc.wait, _BUILD_TIMEOUT, progress)
     except subprocess.TimeoutExpired:
+        # On Windows the root's tree is drained through its creation identity,
+        # which reaches the survivors of a root that has exited, when a listing
+        # of the tree finds no root to start from. The read is safe here: the
+        # unreaped Popen holds the root's process object open, so its number
+        # still names that object.
+        root_start = ""
+        if platform_compat.IS_WINDOWS:
+            root_start = platform_compat.get_process_start_id(proc.pid) or ""
         # Enumerate BEFORE killing: the kill reparents survivors to init and
         # erases the PPID links that identify them. The group kill alone misses
         # a descendant that started its own session, and such an escapee keeps
         # rewriting website/dist after this holder releases the staging lock —
         # the mixed-bundle publication this lock exists to prevent.
-        descendants = platform_compat.process_descendants(proc.pid)
+        descendants = _list_build_descendants(proc.pid)
         try:
-            platform_compat.kill_process_tree(proc.pid, platform_compat.SIGKILL)
+            _end_build_tree(proc.pid, root_start, by_number=True)
         except (ProcessLookupError, OSError, ValueError) as exc:
             log(f"  Warning: Could not reap the timed-out frontend build: {exc}")
-        for child in descendants:
+        for child, start_time in descendants:
             try:
-                platform_compat.kill_process_tree(child, platform_compat.SIGKILL)
+                _end_build_tree(child, start_time, by_number=False)
             except (ProcessLookupError, OSError, ValueError):
-                # Already reaped by the group kill, or no longer signalable.
+                # Already reaped by the group kill, not signalable, or refused
+                # by the Windows cleanup bound (an OSError too).
                 continue
         # Reap the direct child so it is not left a zombie. Bounded, so a
         # survivor cannot hold the staging lock open indefinitely.

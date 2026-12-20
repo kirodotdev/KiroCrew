@@ -4121,13 +4121,21 @@ statement atomicity (WAL + `busy_timeout`) rather than application-level locking
 to `_MAX_SEMANTIC_PER_CONSOLIDATION` + `_MAX_EPISODIC_PER_CONSOLIDATION` rows and
 each embeds inline, so a degraded embedder made the pass cost N times one call's
 latency on an embed-pool worker every other embed consumer shares.
-`_write_structured_memory` therefore charges both tiers' store writes against
-`_EMBED_BUDGET_SECS_PER_PASS`. The first overrun latches for the rest of that
+`_write_structured_memory` therefore charges both tiers' inline embeds (and, on the
+episodic tier, the write that follows them) against `_EMBED_BUDGET_SECS_PER_PASS`. The first overrun latches for the rest of that
 pass: every remaining row is written with `defer_embedding=True`, which stores the
 same NULL-vectored row a failed embed already produces and leaves the vector to
 `backfill_missing_embeddings`. On the semantic side the same flag also takes the
 stale-episodic retirement down its text-only arm, the arm it already takes when an
-embed returns nothing. The deferral is logged once per pass, never once per row.
+embed returns nothing. The deferral is logged at INFO once per pass, never once per
+row: the default bulk embedding lane trips the budget on most passes, and the repair
+sweep heals it. `_EmbedBudget.storage` times the store part of each write on both
+tiers apart: the publication hold, whose transcript lock a live turn can hold, plus
+the write. The write embeds only when a V1 store must re-embed a retired value
+because the key's value or the embedding model changed under the pass. When that
+storage time alone reaches the same budget, the pass logs one WARNING, because
+deferral cannot fix a lock or disk stall. That timer arms no latch, so it never
+changes when a pass defers.
 
 ## Stop Events
 

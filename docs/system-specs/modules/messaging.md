@@ -2101,7 +2101,12 @@ opening the dashboard:
 - Every `/model` picker records its exact target session and re-resolves the current
   binding on press. `/new`, `/unlink`, an agent switch, or any rebind invalidates the
   old picker before `session/set_model`; only a native picker stores the route-level
-  preference used by later Telegram generations.
+  preference used by later Telegram generations. A native picker's header and marked
+  row name that stored pick, except when a live session that did not take it (a reply
+  was running, the adapter refused or raised) reports serving another advertised row
+  with no fallback in play: then they name the served model, as Discord's `!model`
+  does, and the stored pick still applies at the next cold start. A retiring
+  session, whose next message starts fresh on the pick, names the pick.
 - Listing and selection are limited to the channel owner in a private DM:
   `telegram.owner_user_id` while it is allow-listed, else the only allowed user id
   (`messaging.commands.channel_owner`, the owner approvals use). Dashboard-created Telegram links apply the same rule through

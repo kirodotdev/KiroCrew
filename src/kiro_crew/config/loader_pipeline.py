@@ -619,6 +619,17 @@ def read_config_document() -> ConfigDocument:
             logger.warning("Failed to load config.local.json: %s", e)
             _mark_file_degraded(local_path)
 
+    # A non-bool ``taskrunner.enabled`` in the overlay is unset, so config.json's value
+    # shows through: earlier builds read such a value as on, the default is now off,
+    # and only a literal ``true`` turns it on. The overlay file itself is not touched.
+    overlay_runner = local_data.get("taskrunner")
+    if isinstance(overlay_runner, dict) and not isinstance(
+        overlay_runner.get("enabled", False), bool
+    ):
+        local_data = {
+            **local_data,
+            "taskrunner": {k: v for k, v in overlay_runner.items() if k != "enabled"},
+        }
     if local_data:
         # Remember the base copy of what the overlay is about to shadow —
         # the last moment both documents exist. See _shadowed_base_sections.
@@ -1748,6 +1759,7 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
                     {
                         "migrated_at": datetime.now(timezone.utc).isoformat(),
                         "stripped_stale_false": MIGRATE_CONNECTIONS_UI in pending,
+                        _migration.NEW_HOME_MARKER_FIELD: True,
                     },
                     indent=2,
                 )

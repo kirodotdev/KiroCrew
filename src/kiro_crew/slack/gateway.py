@@ -915,6 +915,7 @@ class GatewayOrchestrator:
     _mcp_resolve_prefetch: asyncio.Task[None] | None
     _mcp_resource_subscription_task: asyncio.Task[None] | None
     _channel_host_task: asyncio.Task[None] | None
+    _bot_messaging_task: asyncio.Task[None] | None
     _mcp_target_env: dict[str, str]
     _mcp_overlay_refresh_lock: asyncio.Lock | None = None
     _mcp_rewrite_inputs: dict[str, Any] | None = None

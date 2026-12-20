@@ -1129,6 +1129,15 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # resource ceiling adds nothing to a fixed caffeinate/systemd-inhibit.
         "power.py::_spawn_posix_inhibitor",
         "pod/cli.py::_logs",
+        # `kirocrew pod create/up --env KIROCREW_KAS_ENGINE_DIR=<root>` asks the pod
+        # checkout's own venv python (provision.venv_bin_dir, the interpreter
+        # provision.py::_run built) to run the literal _ENGINE_PROBE through the
+        # resolver the pod gateway uses. The only variable is the engine root the
+        # operator typed on their own command line, passed as an env value, never
+        # argv; no shell, cwd is the checkout, bounded timeout, read-only answer.
+        # Same trust as the pod's own gateway start, which runs that checkout
+        # unsandboxed today.
+        "pod/env_overrides.py::engine_root_refusal",
         # launchd twin of pod/runtime.py::_run below: the single chokepoint for
         # `launchctl <verb> gui/<uid>/dev.kirocrew.pod.<name>`. Argv is a fixed
         # verb set plus a label built from a validate_name-checked pod name —

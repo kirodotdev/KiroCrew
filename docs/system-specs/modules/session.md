@@ -5846,7 +5846,10 @@ so absence clears it.
   queue front or dispatches unselected work. The running path leaves
   `queue_id` optional: a running-parent interrupt is a stop-and-preserve, and
   the `queue_id` there only promotes the matching card to the front, so a value
-  that matches no card is a no-op rather than a refusal.
+  that matches no card is a no-op rather than a refusal. A promotion, here and
+  in `session_run_queued`'s running path, goes out to every tab as a
+  `queue_reorder` frame (`announce_queue_order`) before the stop waits on the
+  turn, so a reorder arrow pressed afterwards PUTs the promoted order.
   This explicit action bypasses only the background-subagent user-message hold;
   an active stage, a stop in progress, or a relay archive still refuses it.
   Attached subagents keep running, and their later completion injections use the

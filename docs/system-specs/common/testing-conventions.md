@@ -2729,11 +2729,20 @@ measures, never above.
   only a case that tests the sandbox composition asks for it, the way
   `test_crewmate_worktree.py`'s `sandboxed_git` fixture does. The wrapper itself is
   tested in `test_worktree_create.py`. A sandboxed case still stubs the hook scan (next
-  rule) unless the scan under the sandbox is its subject: keep ONE case for that.
-  MEASURED (Nightly run 49731798209): the removal case, sandboxed and scanned, made 230
-  spawns and took 109 s, 164 s, then 177 s on `Backend Tests (macOS) (7)` over three
-  nights as the removal path grew, and ran past `--timeout=180`; with the scan stubbed it
-  makes 62.
+  rule) unless the scan under the sandbox is its subject: keep ONE case for that, and
+  keep it minimal (one `_run_git` call: 3 scan spawns + 1 real spawn = 4).
+  MEASURED: the removal case, sandboxed and scanned, made 230 spawns and took 109 s,
+  164 s, then 177 s on `Backend Tests (macOS) (7)` over three nights, and ran past
+  `--timeout=180`. All logged #54100 occurrences pre-date #54182 and ran that 230-spawn
+  version: runs 49705914933 job 153114744458, 49813309359 job 153476483567 (shard 7;
+  sibling 79.43 s), and 49923886712 job 153870184735 (shard 7; sibling 69.54 s).
+  #54182 stubbed the removal case's scan, leaving 56 spawns (22 ensure + 34 removal);
+  the first post-#54182 nightly (run 50237192372 job 154940891998, shard 12) had it
+  below the shard's 40.3 s slowest-duration cutoff while the sibling took 64.05 s. The
+  removal case now runs plain git via `git_here` (0 sandboxed spawns),
+  `test_two_crewmates_on_one_repo_get_their_own_worktree_and_branch` stubs the scan
+  (22 sandboxed spawns), and the one unstubbed scan case is the minimal
+  `test_one_git_call_runs_its_hook_scan_under_the_sandbox` (4 sandboxed spawns).
 
 - **Scan only the cases whose subject is the hook scan.** Every git call through
   `worktree._run_git` (so every `git_ops` read) first runs `git_config_hooks`' scan: three

@@ -989,6 +989,8 @@ def _agent_section_fields(agent_data: dict, document: object = None) -> AgentCon
         spawn_min_memory_gb=section.read("spawn_min_memory_gb", _safe_float),
         resource_pressure_gb=section.read("resource_pressure_gb", _safe_float),
         resource_critical_gb=section.read("resource_critical_gb", _safe_float),
+        resource_pressure_pct=section.read("resource_pressure_pct", _safe_int, 0, 50),
+        resource_critical_pct=section.read("resource_critical_pct", _safe_int, 0, 50),
         admission_gate=section.read("admission_gate", _safe_bool),
         # Durable task queue keys, adjacent to admission_gate because a
         # gated spawn is what the queue defers instead of refusing.

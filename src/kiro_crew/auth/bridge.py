@@ -162,6 +162,61 @@ def api_key_waits_on_sign_out(environ: Mapping[str, str], *, warn: bool = True) 
         return False
 
 
+def container_api_key_verdict(environ: Mapping[str, str]) -> str:
+    """The container entrypoint's three answers about ``KIRO_API_KEY``, as words.
+
+    ``key``/``nokey``: the key is set in *environ* or the data home's ``.env``,
+    read by the credential parser the gateway uses. ``on``/``off``:
+    ``agent.kas_api_key_sign_in`` as the load merges it (``config.local.json``
+    over ``config.json``) and reads it (a real bool, else off). ``local``/``base``/
+    ``none``/``overlay-invalid``: which file sets that key, so a note names the write
+    that changes the effective value (``kirocrew config set --local`` for the overlay;
+    ``overlay-invalid`` when ``config.local.json`` replaces the ``agent`` section with a
+    value that is not an object, which must be fixed there).
+    ``docker/entrypoint.sh`` reads these instead of grepping files. It says nothing
+    about which credential a chat uses: a stored sign-in can come before the key
+    (:func:`api_key_sign_in_applies`), and that answer needs the full load and the
+    vault. Read-only: no full configuration load, which can rewrite ``config.json``
+    and the entrypoint never writes an existing one. Blocking file IO. Raises when
+    the ``.env`` cannot be read, so the entrypoint says so rather than guessing.
+    """
+    from kiro_crew.config.fields import _safe_bool
+    from kiro_crew.config.loader import CRED_KIRO_API_KEY, read_env_file_credential
+    from kiro_crew.config.loader_credentials import env_path
+    from kiro_crew.config.loader_locations import (
+        config_local_path,
+        config_path,
+        read_merged_config_files,
+    )
+
+    key = bool((environ.get(CRED_KIRO_API_KEY) or "").strip())
+    if not key:
+        # The shared reader answers "" for an unreadable file too; only a
+        # definitive read proves the key is absent.
+        definitive: list[bool] = []
+        key = bool(read_env_file_credential(CRED_KIRO_API_KEY, definitive=definitive))
+        if not key and definitive != [True]:
+            raise OSError(f"cannot read {env_path()}")
+    base, local = config_path(), config_local_path()
+    # Whole documents merged first, as the load merges them: an overlay that
+    # replaces the section (``"agent": null``) leaves no switch, so it reads off.
+    agent = read_merged_config_files(base, local).get("agent")
+    if not isinstance(agent, dict):
+        # A non-object section in the overlay replaces the whole one: a write to
+        # config.json cannot turn the switch on, so name the overlay as its owner.
+        overlay = read_merged_config_files(local)
+        owner = "overlay-invalid" if "agent" in overlay else "none"
+        return f"{'key' if key else 'nokey'} off {owner}"
+    on = _safe_bool(agent.get("kas_api_key_sign_in"), False)
+    owner = "none"
+    for name, path in (("local", local), ("base", base)):
+        section = read_merged_config_files(path).get("agent")
+        if isinstance(section, dict) and "kas_api_key_sign_in" in section:
+            owner = name
+            break
+    return f"{'key' if key else 'nokey'} {'on' if on else 'off'} {owner}"
+
+
 def _api_key_first() -> bool:
     """``agent.kas_api_key_first``: the key comes before a stored sign-in.
 
