@@ -800,8 +800,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     held = ""
     if gs.reads_tree_main(args.guard, args.against_base):
         found, why = _gm.main_in_tree(REPO, data.MAIN_BASE)
+        if found is None and why.startswith(f"{_gm.LANDED}:"):
+            print(f"{args.guard}: not judged, {why}: off equals main by construction")
+            return 0
         if found is None:
-            print(f"{args.guard}: the main this tree holds is not named here: {why}")
+            print(f"{args.guard}: the main this tree holds is not named here: {why} ({_gm.SPEC})")
             return 2
         held = found
     rev = gs.needs_main(args.guard, args.main, data.MAIN_BASE)

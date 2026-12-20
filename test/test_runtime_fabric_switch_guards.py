@@ -56,7 +56,10 @@ gs = _load_settings_guard()
 def _need_main() -> None:
     """For a check of the PIN (main's side of a row at MAIN_BASE): skip, naming MAIN_BASE,
     when this clone lacks it (CI's depth-2 merge holds it only while it is main's tip). It
-    reads no tree, so any clone that holds MAIN_BASE gives CI's answer."""
+    reads no tree, so any clone that holds MAIN_BASE gives CI's answer. Once this PR has
+    landed the pins at MAIN_BASE guard nothing, so it skips naming the landing (M1)."""
+    if (why := g._gm.landed(REPO, DATA.MAIN_BASE)) is not None:
+        pytest.skip(why)
     if not gs.main_present(DATA.MAIN_BASE, REPO):
         pytest.skip(gs.main_missing(DATA.MAIN_BASE))
 
@@ -972,23 +975,15 @@ def test_a_delta_does_not_move_with_the_printers_quotes() -> None:
 def test_every_seam_keeps_its_pinned_off_projection() -> None:
     """Tree and data only, so it runs at any clone depth: every row, kind main too,
     holds its off projection's digest. On CI's merge (first parent main without this PR)
-    a digest that is only main's edit merged passes; once the PR lands, a plain ratchet.
-    The same holds on a tree that merged main past MAIN_BASE (``main_past_pin``).
-    S16: at a depth-1 checkout of that merge, the G4-drift of rows that store a main
-    digest is set aside and named in the skip; every other finding still fails."""
-    seams = g.guard4_seams(REPO, DATA)
+    a digest that is only main's edit merged passes. The same holds on a tree that merged
+    main past MAIN_BASE (``main_past_pin``). The drift this clone cannot judge is set
+    aside and named in the skip (``drift_aside``): S16's depth-1 merge, and once the PR
+    has landed every G4-drift (M1); every other finding still fails."""
     rows = g.read_rows()
-    merge_rev = g._gm.main_past_pin(REPO, DATA.MAIN_BASE)
-    found = g.check_projection(seams, rows, DATA, REPO, None, merge_rev)
-    why = g._gm.merge_parent_missing(REPO)
-    aside = g._gm.main_side_findings(found, rows) if why else []
-    rest = [f for f in found if f not in aside]
-    assert not rest, "\n".join(map(str, rest))
+    rest, aside, why = g.judge_tree(REPO, DATA, rows, g.guard4_seams(REPO, DATA), DATA.MAIN_BASE)
+    assert not rest, "\n".join(map(str, rest)) + f"\n({g._gm.SPEC})"
     if aside:
-        pytest.skip(
-            f"S16: {len(aside)} G4-drift row(s) that need main's side are not judged here: "
-            f"{why}; the depth-2 jobs (Linux, Windows) judge them"
-        )
+        pytest.skip(f"{len(aside)} G4-drift row(s) not judged here: {why}")
 
 
 @_DRAFT

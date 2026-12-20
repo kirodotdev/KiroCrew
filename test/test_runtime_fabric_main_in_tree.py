@@ -219,3 +219,170 @@ def test_pr_head_is_the_second_parent_of_cis_merge_and_nothing_else(seed) -> Non
     repo = seed.clone("merged", None, "--no-tags")  # a clone of its own to commit on
     _commit(repo, "src/kiro_crew/n.py", "n = 1\n", "a commit after the merge")
     assert gm.pr_head(repo) is None
+
+
+# ── M1: the guards across the landing of this PR ────────────────────────────────
+#
+# A second synthetic repo. Main ``m0`` holds ``f``; the PR (``pr``, from ``m0``) makes
+# ``f`` a seam and pins its Guard 4 row against ``m0`` (MAIN_BASE). Main then edits
+# ``f`` cleanly (``m1``) and lands an unrelated commit (``m2``), so the pins lag main by
+# one pinned-function edit when the PR lands as a squash (``land``). After it, main
+# edits the seam again (``seam_edit``), and GitHub tests the merge of a later PR into
+# landed main (``gh_after``: branched after the landing; ``gh_before``: branched
+# before it, so its head lacks the rows file).
+
+_M_MAIN = "def f(a):\n    b = a + 1\n    return b\n\n\ndef u(a):\n    return a - 1\n"
+_M_SEAM = (
+    "from kiro_crew.edition_locks import runtime_fabric_on\n\n\n"
+    "def f(a):\n    if runtime_fabric_on():\n        return 0\n    b = a + 1\n    return b\n\n\n"
+    "def u(a):\n    return a - 1\n"
+)
+_SEAMS = {("kiro_crew.m", "f")}
+_DATA = SimpleNamespace(SWITCH_SEAMS={("kiro_crew.m", "f"): "L1"}, SWITCH_COPIES={}, OFF_PINNED={})
+
+
+def _github_merge(repo: Path, branch: str, base: str, head: str) -> None:
+    """GitHub's test merge of *head* into *base*: first parent *base*, its own message."""
+    _git(repo, "checkout", "-q", "-b", branch, base)
+    _git(repo, "merge", "-q", "--no-ff", "-m", f"Merge {head} into {base}", head)
+
+
+@pytest.fixture
+def landing(tmp_path: Path, monkeypatch) -> SimpleNamespace:
+    repo = tmp_path / "landing"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    m0 = _commit(repo, "src/kiro_crew/m.py", _M_MAIN, "m0")
+    _git(repo, "checkout", "-q", "-b", "pr")
+    (repo / "src/kiro_crew/m.py").write_text(_M_SEAM, encoding="utf-8")
+    monkeypatch.setattr(g, "REPO", repo)
+    rows, _ = g.pin(_SEAMS, {}, _DATA, m0, repo)
+    (repo / "test").mkdir()
+    g.write_rows(rows, repo / gm.ROWS_FILE)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "pr: f is a seam, its row pinned at m0")
+    _git(repo, "checkout", "-q", "main")
+    m1 = _commit(repo, "src/kiro_crew/m.py", _M_MAIN.replace("return b\n", "return b * 2\n"), "m1")
+    _commit(repo, "other.txt", "m2", "m2")
+    _git(repo, "checkout", "-q", "-b", "before", "main")
+    _commit(repo, "src/kiro_crew/u.py", "u = 1\n", "a PR branched before the landing")
+    _git(repo, "checkout", "-q", "main")
+    _git(repo, "merge", "-q", "--squash", "pr")
+    _git(repo, "commit", "-q", "-m", "land")
+    land = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "branch", "land")
+    _git(repo, "checkout", "-q", "-b", "after", land)
+    after = _commit(repo, "src/kiro_crew/m.py", _seam_edited(repo), "a PR branched after")
+    _github_merge(repo, "gh_after", land, after)
+    _github_merge(repo, "gh_before", land, _git(repo, "rev-parse", "before"))
+    _git(repo, "checkout", "-q", "-b", "seam_edit", land)
+    _commit(repo, "src/kiro_crew/m.py", _seam_edited(repo), "main edits the seam")
+
+    def clone(branch: str, depth: int | None = None) -> Path:
+        dest = tmp_path / f"{branch}-{depth}"
+        more = ["--depth", str(depth)] if depth else []
+        _git(tmp_path, "clone", "-q", *more, "--branch", branch, repo.as_uri(), str(dest))
+        if branch in ("land", "seam_edit"):  # a push to main: origin/main is HEAD
+            _git(dest, "update-ref", "refs/remotes/origin/main", "HEAD")
+        monkeypatch.setattr(g, "REPO", dest)
+        return dest
+
+    return SimpleNamespace(clone=clone, m0=m0, m1=m1, land=land)
+
+
+def _seam_edited(repo: Path) -> str:
+    text = (repo / "src/kiro_crew/m.py").read_text(encoding="utf-8")
+    return text.replace("    b = a + 1\n", "    b = a + 3\n")
+
+
+def _drift_red(repo: Path, pinned: str) -> tuple[list[str], str]:
+    """Guard 4 on *repo* as the whole-tree test judges it: the findings left red, and why
+    the rest were set aside ("" when none was)."""
+    rows = g.read_rows(repo / gm.ROWS_FILE)
+    red, aside, why = g.judge_tree(repo, _DATA, rows, _SEAMS, pinned)
+    return [str(f) for f in red], why if aside else ""
+
+
+def test_m1_the_landing_squash_of_lagging_pins_is_green(landing) -> None:
+    """Main edited the pinned ``f`` after MAIN_BASE and landed one unrelated commit: the
+    squash that lands the PR judges every row against its first parent, main without
+    the PR, so main's merged edit is main's."""
+    for depth in (2, None):
+        repo = landing.clone("land", depth)
+        assert gm.main_in_tree(repo, landing.m0)[0] not in (None, landing.land)
+        assert _drift_red(repo, landing.m0) == ([], "")
+        assert gm.landed(repo, landing.m0) is None
+
+
+@pytest.mark.parametrize(
+    "branch, depth", [("seam_edit", 2), ("seam_edit", None), ("gh_after", 2), ("gh_after", None)]
+)
+def test_m1_a_seam_edit_after_the_landing_is_green(landing, branch: str, depth) -> None:
+    """Once main holds the rows file, off == main by construction: a drift pin finds no
+    bug, so a later edit of a seam is set aside, naming the landing."""
+    repo = landing.clone(branch, depth)
+    red, why = _drift_red(repo, landing.m0)
+    assert red == [] and why.startswith("landed:"), (red, why)
+    assert gm.landed(repo, landing.m0) == why
+
+
+def test_m1_githubs_merge_of_a_pr_from_before_the_landing_is_landed_not_its_head(
+    landing,
+) -> None:
+    """The head of a PR branched before the landing lacks the rows file, like main did:
+    GitHub's merge into landed main must not read that head as the main it holds."""
+    repo = landing.clone("gh_before", 2)
+    held, why = gm.main_in_tree(repo, landing.m0)
+    assert held is None and why.startswith("landed:"), (held, why)
+
+
+def test_m1_structural_guard_4_findings_stay_after_the_landing(landing) -> None:
+    """Landed mode sets aside drift only: an unpinned seam is still red."""
+    repo = landing.clone("seam_edit", 2)
+    rows = g.read_rows(repo / gm.ROWS_FILE)
+    seams = _SEAMS | {("kiro_crew.m", "u")}
+    red, _aside, _why = g.judge_tree(repo, _DATA, rows, seams, landing.m0)
+    assert [f.rule for f in red] == ["G4-unpinned"]
+
+
+def test_m1_a_static_pin_after_the_landing_skips_naming_it(landing, monkeypatch) -> None:
+    import runtime_fabric_main_parent as mp
+
+    monkeypatch.setattr(mp, "REPO", landing.clone("seam_edit", 2))
+    monkeypatch.setattr(mp, "_pinned_main", lambda: landing.m0)
+    assert mp.main_parent() is None
+    with pytest.raises(
+        pytest.skip.Exception, match="the value is 'ours', not its pin, and landed:"
+    ):
+        mp.static_pin("ours", "pin", "the value")
+    assert mp.static_pin("same", "same", "the value") == "same"
+
+
+def test_m1_with_no_main_ref_only_the_drift_that_needs_mains_side_is_set_aside(seed) -> None:
+    """Not landed, and no main named: as S16, only the G4-drift of a row that stores a
+    ``main_digest`` skips, naming why; an absolute row's drift and the rest stay."""
+    repo = seed.clone("replayed")
+    _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    rows = {
+        ("kiro_crew.m", "covered"): SimpleNamespace(main_digest="abc"),
+        ("kiro_crew.m", "absolute"): SimpleNamespace(main_digest=""),
+    }
+
+    def finding(rule: str, fn: str) -> SimpleNamespace:
+        return SimpleNamespace(rule=rule, detail=f"kiro_crew.m:{fn}: off projection x, pinned y")
+
+    covered = finding("G4-drift", "covered")
+    found = [covered, finding("G4-drift", "absolute"), finding("G4-stale", "covered")]
+    aside, why = gm.drift_aside(found, rows, repo, seed.c1)
+    assert aside == [covered] and "no main ref" in why
+    assert gm.landed(repo, seed.c1) is None
+    assert gm.drift_aside(found, rows, seed.clone("merged"), seed.c0) == ([], "")
+
+
+@pytest.mark.parametrize("guard", ["off-settings", "main-tests"])
+def test_m1_a_main_reading_cli_arm_after_the_landing_exits_zero_naming_it(
+    landing, capsys, guard: str
+) -> None:
+    landing.clone("seam_edit", 2)  # sets g.REPO
+    assert g.main([guard]) == 0
+    assert "not judged, landed:" in capsys.readouterr().out

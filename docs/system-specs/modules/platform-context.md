@@ -720,6 +720,50 @@ The LTS edition RFC ([rfc-crew-lts-edition](../../request-for-change/rfc-crew-lt
 
 RFC D7 moved "Minimum sandbox level" to Green: the organisation's `crew_sandbox_min_level` can now raise the floor (`enterprise_policy_translate.sandbox_floor`, see `governance.md`), and the local lock above still keeps a local `off` from going below Crew's default. Session runtimes, KAS spend cap, boot requirements and image share/copy have no code here: the RFC records that Crew cannot handle them. Tests: `test/test_edition_red_controls.py`.
 
+## Runtime Fabric switch
+
+`edition_locks.runtime_fabric_on()` is the Runtime Fabric switch. The gateway freezes it once at start (`freeze_runtime_fabric`, see config.md, `dashboard.feature_previews.runtime_fabric`), and an LTS build reads it off. The contract is that **with the switch off, Kiro Crew is main**: the same code paths, served settings, texts and test results as the main commit the branch was cut from. The switch-on code lives beside main's code and is reached only through a read of the switch. This section names the parts of that contract and the guards that hold it. The guards are `scripts/rf_switch_guards.py` and its siblings (`rf_switch_guards_g3.py`, `rf_switch_guards_g4.py`, `rf_switch_guards_merge.py`, `rf_switch_guards_settings.py`, `rf_switch_guards_ungated.py`), their data is `test/runtime_fabric_guard_data.py`, and their tests are the `test/test_runtime_fabric_*` files. Every guard failure message names this section.
+
+### Seams and twins
+
+- **A seam** is a main function that reads the switch: `SWITCH_SEAMS` in the guard data lists each one with its lane. A seam does main's work when the switch is off and calls the switch-on code when it is on. A function that reads a stored copy of the switch (`SWITCH_COPIES`) or that a ruling pins (`OFF_PINNED`) counts as a seam for Guard 4.
+- **A fabric-only module** (`FABRIC_ONLY`, mostly `*_fabric.py`) holds switch-on code only. Main's code imports one only inside the on branch of a switch read.
+- **A twin** is a function in a fabric-only module written from a main function: the switch-on copy of main's logic. `test/runtime_fabric_twin_sources.tsv` lists each main function a twin was written from (see "Twin pins").
+
+### The guards and what each proves
+
+| Guard | Command or test | What it proves |
+|---|---|---|
+| Guard 1, `switch-reads` | `test_runtime_fabric_switch_guards.py` | The switch is read only in a fabric-only module, in `edition_locks`, or in a listed seam, never at import time, under a cache decorator or into a global. So switch-off behaviour can differ from main only inside a seam. |
+| Guard 2, `fabric-imports` | same file | A fabric-only module is imported only in the on branch of a switch read or under `TYPE_CHECKING`, and no module-level table names one. |
+| Guard 2, `off-start` | same file | A fresh interpreter with the switch off imports `OFF_START_ENTRIES` and loads no fabric-only module; with `--against-base`, nothing main does not load beyond `OFF_LOAD_ALLOWED`. |
+| `off-settings` | `rf_switch_guards_settings.py` | The settings served with the switch off are main's, beyond `OFF_SETTINGS_EXTRA`. |
+| Guard 3, `main-tests` | the guard script, on a heavy box | Main's own copy of each test file the branch changed runs against the tree with the switch off. Each failing id is in `GUARD3_KNOWN` with a class, and the classes `OFF-BEHAVIOUR` and `UNKNOWN` hold no id. |
+| Guard 4, `off-projection` | `test_every_seam_keeps_its_pinned_off_projection` and its neighbours | Each seam folded off (the switch read replaced by `False`) has the digest pinned in `test/runtime_fabric_guard4_rows.tsv`. A `main` row equals main's function, a `shaped` row names why it is not (`G4-no-reason` while it reads `TODO`), and an `ungated` row is a main function the branch edits without a switch read. A seam with no row is `G4-unpinned`, a row that names no seam is `G4-stale`, and a fold the guard cannot do exactly is `G4-inexact`. |
+| Twin pins | `test_fabric_copies_follow_main.py` | A main function a twin was written from still has the body the twin copied, so an edit of main's reaches the person who must port it. |
+| Static pins | `runtime_fabric_main_parent.static_pin` and its callers | A value of main's (a text, a list, a digest) that a switch-off test compares with is main's. |
+
+### MAIN_BASE, the main the tree holds, and S16
+
+`MAIN_BASE` in the guard data is the main commit the rows were last pinned against. A check of a pin reads it. A check of the tree against main reads `rf_switch_guards_merge.main_in_tree()` instead: the main commit the tree holds. In CI's merge of the PR into main that is the first parent. Elsewhere it is the newest of the merge-base with a main ref, the main that a merge of main brought in, and `MAIN_BASE`. So a merge of main past `MAIN_BASE` does not count main's own edits as the branch's. On such a tree, Guard 4 judges a row whose digest fails again, against main's function there. If main's function is unchanged since `MAIN_BASE`, the change is the branch's (red). If the ordered `-`/`+` lines are the ones stored at `MAIN_BASE` (the row's `delta`), the change is main's edit merged (green).
+
+Written exception S16: at a depth-1 checkout of a merge, the first parent is not in the clone, so main's side cannot be read. There the G4-drift of a row that stores a `main_digest` and a static pin that does not match are set aside and named in the skip. The depth-2 jobs judge them on the same PR.
+
+### Landed mode
+
+Once the PR lands, main holds `test/runtime_fabric_guard4_rows.tsv`, and `main_in_tree()` says so: its reason starts `landed:` (`rf_switch_guards_merge.LANDED`). It reads that from the merge-base with a main ref, or from GitHub's own test merge into a main that holds the file. That merge is read before any merge of main, because a later PR branched before the landing has a head without the file, as main had. From then on switch off equals main by construction, so a drift check finds no bug and only fires on a legal edit:
+
+- every G4-drift is set aside (`drift_aside`), and `off-projection` skips the `main` row check against `MAIN_BASE`;
+- the checks of the pins at `MAIN_BASE` skip (`G4-not-main`, the stored `main_digest`);
+- the checks of the tree against main skip: a row's `delta`, the ungated rows, Guard 3, `off-settings`, `off-start --against-base` and the line target. Each skip names the landing. A guard's CLI arm prints it and exits 0;
+- a static pin that does not match skips naming the landing.
+
+Guard 4's structural findings (`G4-inexact`, `G4-stale`, `G4-unpinned`, `G4-no-reason`), Guard 1, Guard 2 and `off-start` stay. They are the contract after the landing.
+
+A clone can also hold a main that cannot be named at all: no main ref and no merge of main. There the drift checks skip with that reason too. That is the G4-drift that needs main's side, as under S16, and a static pin that does not match. CI's merge names main by its first parent, so no CI job runs in that shape.
+
+`test_runtime_fabric_main_in_tree.py` pins this on synthetic repositories. The landing squash is green when the pins lag main by one pinned-function edit and one unrelated main commit. After the landing, an edit of a seam is green, on a push to main and on GitHub's merge of a later PR.
+
 ## Gateway restart launcher
 
 `PlatformContext.gateway_lifecycle` composes a `GatewayLifecycleProvider`.

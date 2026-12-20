@@ -624,6 +624,24 @@ def check_projection(
     return out
 
 
+def judge_tree(
+    root: Path,
+    data: ModuleType,
+    rows: dict[tuple[str, str], Row],
+    seams: Iterable[tuple[str, str]],
+    pinned: str,
+) -> tuple[list[Finding], list[Finding], str]:
+    """Guard 4 on the clone at *root* as its whole-tree test and ``off-projection`` judge
+    it: ``(red, set aside, why)``. Main's side is read live where the tree holds a main
+    other than *pinned* (MAIN_BASE, ``main_past_pin``); the drift a clone cannot judge, or
+    that finds no bug once this PR has landed, is set aside (``drift_aside``). The
+    structural findings (inexact, stale, unpinned, no reason) are always judged."""
+    merge_rev = _gm.main_past_pin(root, pinned)
+    found = check_projection(seams, rows, data, root, None, merge_rev)
+    aside, why = _gm.drift_aside(found, rows, root, pinned)
+    return [f for f in found if f not in aside], aside, why
+
+
 def pin(
     seams: Iterable[tuple[str, str]],
     rows: dict[tuple[str, str], Row],
@@ -743,13 +761,20 @@ def _projection_cli(args: argparse.Namespace, data: ModuleType, paths: list[str]
         write_rows(merged)
         print(f"Guard 4 pin: {len(new)} row(s) against {rev}; {len(log)} change(s) printed")
         return 0
+    if not args.main and _gm.landed(root, data.MAIN_BASE) is not None:
+        rev = None  # landed: a main row's pin at MAIN_BASE guards nothing (M1)
     found = check_projection(seams, rows, data, root, rev, _gm.main_past_pin(root, data.MAIN_BASE))
-    if args.diff:
+    aside, why = _gm.drift_aside(found, rows, root, data.MAIN_BASE)
+    for finding in aside:
+        print(f"not judged: {finding}")
+    if aside:
+        print(f"Guard 4 off-projection: {len(aside)} drift finding(s) not judged: {why}")
+    if args.diff and rev is not None:
         for key, row in sorted(rows.items()):
             if row.kind == "shaped":
                 print(f"--- shaped {key[0]}:{key[1]} ({row.reason})")
                 print(projection_diff(key[0], key[1], data, rev, root))
-    return _report(found, data, "Guard 4 off-projection")
+    return _report([f for f in found if f not in aside], data, "Guard 4 off-projection")
 
 
 def stale_pin(root: Path, base: str) -> str | None:
