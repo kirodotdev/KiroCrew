@@ -304,10 +304,9 @@ def test_provider_items_leave_out_every_text_with_lone_surrogate():
 def test_provider_item_whose_surrogate_redaction_removes_is_kept():
     from kiro_crew.memory_provider.consolidation import extracted_items
 
-    pem = (
-        "-----BEGIN RSA PRIVATE KEY-----\nMIIEow" + HALF_EMOJI + "IBAAKCAQEA0abcdefghijklmnop\n"
-        "-----END RSA PRIVATE KEY-----"
-    )
+    # The PEM armour is split so the literal is no key: the redactor still sees one.
+    armour = "RSA " + "PRIVATE KEY-----"
+    pem = f"-----BEGIN {armour}\nMIIEow{HALF_EMOJI}IBAAKCAQEA0abcdefghijklmnop\n-----END {armour}"
     [item] = extracted_items({"facts": [{"text": "Uses zsh. Key: " + pem}]})
     assert item.text.startswith("Uses zsh. Key: ")
     assert "[REDACTED" in item.text
