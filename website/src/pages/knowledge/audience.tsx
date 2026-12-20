@@ -52,7 +52,8 @@ export function sourceInAudience(source: Pick<Source, 'audience' | 'audience_bot
  * Whether *item* is in the audience the picker shows, by the gateway's rule
  * (knowledge/audience.py hidden_item_sql): it is hidden only when its owner is
  * a hidden source, or it has no known owner and holders, and every holder is a
- * hidden source. A holder that is not in *sources* is not hidden, as there.
+ * hidden source. A holder that is not in *sources* is not hidden, as there. An
+ * item with no owner and no holder is Global, so a one-bot view hides it.
  */
 export function itemInAudience(
   item: Pick<KnowledgeItem, 'source_id' | 'source_locations'>,
@@ -68,7 +69,10 @@ export function itemInAudience(
   const holders = item.source_locations ?? []
   if (holders.some(l => !hidden(l.source_id))) return true
   const owner = item.source_id ? known.get(item.source_id) : undefined
-  return owner ? sourceInAudience(owner, audience) : holders.length === 0
+  if (owner) return sourceInAudience(owner, audience)
+  if (holders.length) return false
+  // No holder at all: Global, which a one-bot view does not show.
+  return audience === GLOBAL_VIEW
 }
 
 /** The bot name a new source is added for, or undefined for Global. */

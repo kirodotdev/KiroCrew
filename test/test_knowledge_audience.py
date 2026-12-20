@@ -139,6 +139,18 @@ def test_an_item_with_no_source_is_global(library):
     assert loose not in audience.hidden_item_ids(store.db, hidden)
 
 
+@pytest.mark.parametrize("view, shown", [(None, True), ("member-a", False)])
+def test_the_pickers_bot_view_hides_an_item_with_no_holder(library, view, shown):
+    # The owner's picker: Global shows a holderless item, one bot's view does not.
+    store, _ids, _ = library
+    loose = store.add_item("loose", "no holder", "chunk", None)
+    store.db.commit()
+    scope = audience.scope_for(audience.OWNER).with_view(view)
+    assert (loose not in audience.hidden_item_ids(store.db, scope)) is shown
+    totals = audience.readable_totals(store.db, scope)
+    assert totals["unowned_items"] == (1 if shown else 0)
+
+
 def test_a_library_with_no_bot_sources_hides_nothing(tmp_path):
     store = KnowledgeStore(str(tmp_path / "k.db"))
     store.add_source("Global docs", "local_folder", "/g")

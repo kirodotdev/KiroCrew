@@ -267,11 +267,17 @@ def hidden_item_sql(alias: str, scope: Scope) -> tuple[str, list[Any]]:
     # An owner that is no source at all (NULL, or a row since deleted) counts as
     # no owner: the item is then hidden when its only holders are hidden. The
     # IS NOT NULL keeps a NULL owner's ``IN`` from making the whole condition
-    # NULL, which ``NOT`` would read as hidden.
+    # NULL, which ``NOT`` would read as hidden. An item with no holder at all is
+    # Global, so the picker's one-bot view, which hides Global, hides it too.
+    bot_view = scope.view is not None and bool(scope.view[1])
+    holderless = (
+        ""
+        if bot_view
+        else f" AND EXISTS (SELECT 1 FROM source_locations hl WHERE hl.item_id = {alias}.id)"
+    )
     sql = (
         f"((({alias}.source_id IS NOT NULL AND {alias}.source_id IN ({sub})) OR (({alias}.source_id IS NULL OR NOT EXISTS ("
-        f"SELECT 1 FROM sources os WHERE os.id = {alias}.source_id)) AND EXISTS ("
-        f"SELECT 1 FROM source_locations hl WHERE hl.item_id = {alias}.id))) "
+        f"SELECT 1 FROM sources os WHERE os.id = {alias}.source_id)){holderless})) "
         f"AND NOT EXISTS (SELECT 1 FROM source_locations vl "
         f"WHERE vl.item_id = {alias}.id AND vl.source_id NOT IN ({sub})))"
     )

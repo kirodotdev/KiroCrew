@@ -49,4 +49,13 @@ describe('a document and the audience picker (audience.py hidden_item_sql)', () 
     expect(itemInAudience({ source_id: 'gone', source_locations: at('a') }, sources, GLOBAL_VIEW)).toBe(false)
     expect(itemInAudience({ source_id: 'a', source_locations: at('gone') }, sources, GLOBAL_VIEW)).toBe(true)
   })
+
+  it('reads a document with no owner and no holder as Global', () => {
+    const bot = forAda.audience_bot
+    for (const source_id of [undefined, 'gone']) {
+      expect(itemInAudience({ source_id, source_locations: [] }, sources, GLOBAL_VIEW)).toBe(true)
+      expect(itemInAudience({ source_id, source_locations: [] }, sources, bot)).toBe(false)
+      expect(itemInAudience({ source_id, source_locations: [] }, sources, '')).toBe(true)
+    }
+  })
 })
