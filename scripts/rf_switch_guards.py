@@ -641,17 +641,17 @@ judge_main_tests = _g3.judge_main_tests
 
 
 def run_main_tests(
-    files: Sequence[str], workers: str, extra: Sequence[str]
+    files: Sequence[str], rev: str, workers: str, extra: Sequence[str]
 ) -> tuple[dict[str, str], int]:
-    """Write main's copy beside each file, run only the copies switch off, remove them.
+    """Write main's copy (at *rev*) beside each file, run only the copies switch off,
+    remove them.
 
     Main's copy sits next to the head's file under a new name, so the head's
     conftest and helpers apply and no file a lane edits is overwritten."""
-    data = load_data()
     created: list[Path] = []
     with tempfile.TemporaryDirectory(prefix="rf-guard3-") as tmp:
         base = Path(tmp)
-        extract_base(data.MAIN_BASE, base, list(files))
+        extract_base(rev, base, list(files))
         try:
             for rel in files:
                 dest = REPO / main_copy_name(rel)
@@ -1392,7 +1392,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             "pin",
         ],
     )
-    parser.add_argument("--main", help="off-projection / pin: main's sha (default MAIN_BASE)")
+    parser.add_argument(
+        "--main",
+        help="off-projection / pin: main's sha (default MAIN_BASE; pin refuses a MAIN_BASE "
+        "that is not the main the tree holds)",
+    )
     parser.add_argument("--root", help="off-projection / pin: the tree to read (default this repo)")
     parser.add_argument(
         "--diff", action="store_true", help="off-projection: print each shaped row's diff"
@@ -1415,7 +1419,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import rf_switch_guards_settings as gs
 
-    rev = gs.needs_main(args.guard, args.against_base, args.main, data.MAIN_BASE)
+    held = ""
+    if gs.reads_tree_main(args.guard, args.against_base):
+        found, why = _gm.main_in_tree(REPO, data.MAIN_BASE)
+        if found is None:
+            print(f"{args.guard}: the main this tree holds is not named here: {why}")
+            return 2
+        held = found
+    rev = gs.needs_main(args.guard, args.main, data.MAIN_BASE)
     if rev is not None and (refused := gs.refuse_without_main(rev, REPO)) is not None:
         return refused
     is_fabric = fabric_predicate(data)
@@ -1460,7 +1471,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             loaded = off_start_modules(SRC, data.OFF_START_ENTRIES, home)
             base_loaded = None
             if args.against_base:
-                extract_base(data.MAIN_BASE, Path(tmp), ["src"])
+                extract_base(held, Path(tmp), ["src"])
                 base_loaded = off_start_modules(Path(tmp) / "src", data.OFF_START_ENTRIES, home)
         found = judge_off_start(loaded, is_fabric, base_loaded, data.OFF_LOAD_ALLOWED)
         if args.lane:
@@ -1471,20 +1482,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             "Guard 2 off-start",
         )
     if args.guard == "off-settings":
-        return gs.off_settings_cli(SRC, REPO, data.MAIN_BASE, data.OFF_SETTINGS_EXTRA, extract_base)
+        return gs.off_settings_cli(SRC, REPO, held, data.OFF_SETTINGS_EXTRA, extract_base)
     files = list(args.paths or [])
     if not files:
-        files = modified_test_files(data.MAIN_BASE)
+        files = modified_test_files(held)
         if args.lane:
             mine = {k[0].split("::", 1)[0] for k in data.GUARD3_KNOWN if k[2] == args.lane}
             files = [f for f in files if f in mine]
-    files, skipped = runnable_main_tests(files, data.MAIN_BASE)
+    files, skipped = runnable_main_tests(files, held)
     for rel, why in skipped:
         print(f"skip {rel}: {why}")
     if not files:
         print("Guard 3 main-tests: no file to run")
         return 0
-    failing, code = run_main_tests(files, args.workers, args.pytest_args)
+    failing, code = run_main_tests(files, held, args.workers, args.pytest_args)
     verdict = judge_main_tests(failing, set(files), data.GUARD3_KNOWN, data.MUST_BE_ZERO)
     for key in ("must_be_zero", "new", "allowed", "now_pass"):
         for line in verdict[key]:
@@ -1509,6 +1520,9 @@ def _projection_cli(args: argparse.Namespace, data: ModuleType, paths: list[str]
         seams = {s for s in seams if keep(s[0])}
         rows = {k: r for k, r in rows.items() if keep(k[0])}
     if args.guard == "pin":
+        if not args.main and (stale := stale_pin(root, data.MAIN_BASE)) is not None:
+            print(stale)
+            return 2
         new, log = pin(seams, rows, data, rev, root, lambda rel: data.FILE_LANE.get(rel, "?"))
         for line in log:
             print(line)
@@ -1517,13 +1531,28 @@ def _projection_cli(args: argparse.Namespace, data: ModuleType, paths: list[str]
         write_rows(merged)
         print(f"Guard 4 pin: {len(new)} row(s) against {rev}; {len(log)} change(s) printed")
         return 0
-    found = check_projection(seams, rows, data, root, rev, _gm.merge_main(root))
+    found = check_projection(seams, rows, data, root, rev, _gm.main_past_pin(root, data.MAIN_BASE))
     if args.diff:
         for key, row in sorted(rows.items()):
             if row.kind == "shaped":
                 print(f"--- shaped {key[0]}:{key[1]} ({row.reason})")
                 print(projection_diff(key[0], key[1], data, rev, root))
     return _report(found, data, "Guard 4 off-projection")
+
+
+def stale_pin(root: Path, base: str) -> str | None:
+    """Why ``pin`` must not write against MAIN_BASE *base*: the tree at *root* holds
+    another main, so main's columns would name one main and MAIN_BASE another. None
+    when it holds *base*, or when the main it holds cannot be named (pin then reads
+    *base*, which ``refuse_without_main`` already found)."""
+    held, how = _gm.main_in_tree(root, base)
+    if held is None or held == _gm._commit(root, base):
+        return None
+    return (
+        f"pin: this tree holds main {held[:12]} ({how}), not MAIN_BASE {base}: set "
+        f'MAIN_BASE = "{held[:12]}" in test/runtime_fabric_guard_data.py, then pin '
+        "(or pass --main)"
+    )
 
 
 def _report_lane(data: ModuleType, module: str) -> str:

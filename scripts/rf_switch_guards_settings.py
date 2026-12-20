@@ -1,18 +1,19 @@
-"""Siblings of ``rf_switch_guards.py``: the ``off-settings`` guard, and whether this
-clone holds ``MAIN_BASE``.
+"""Siblings of ``rf_switch_guards.py``: the ``off-settings`` guard, whether this clone
+holds ``MAIN_BASE``, and which main each CLI arm reads.
 
 ``off-settings``: off, the served settings are main's plus the switch's own key.
 
 The settings paths a switch-off interpreter at the head serves (``SCHEMA_REGISTRY``
 filtered by ``config.schema.served``) against every path of main's ``SCHEMA_REGISTRY``
-at ``MAIN_BASE``, both read live, no frozen list. They must differ by exactly
-``OFF_SETTINGS_EXTRA`` (exception S1): one more path, so a second one goes red.
+at the main the tree holds (``rf_switch_guards_merge.main_in_tree``), both read live, no
+frozen list. They must differ by exactly ``OFF_SETTINGS_EXTRA`` (exception S1): one more
+path, so a second one goes red.
 
-``MAIN_BASE``: CI's backend-test checks out the merge with depth 2, so main's commit is
-there only when it is main's tip. A check that reads main asks :func:`main_present`
-first and, when it is absent, says so (:func:`main_missing`) instead of passing or
-going red. git runs with ``GIT_NO_LAZY_FETCH=1``: a promisor clone would otherwise try
-a network fetch for each missing object.
+``MAIN_BASE``: CI's backend-test checks out the merge with depth 2, so the pin is there
+only when it is main's tip. A check of the pin asks :func:`main_present` first and, when
+it is absent, says so (:func:`main_missing`) instead of passing or going red. git runs
+with ``GIT_NO_LAZY_FETCH=1``: a promisor clone would otherwise try a network fetch for
+each missing object.
 """
 
 from __future__ import annotations
@@ -79,10 +80,15 @@ def refuse_without_main(rev: str, repo: Path) -> int | None:
     return 2
 
 
-def needs_main(guard: str, against_base: bool, main: str | None, base: str) -> str | None:
-    """The sha a CLI arm reads from main, or None when it reads only the tree."""
-    if guard in {"off-settings", "main-tests"} or (guard == "off-start" and against_base):
-        return base
+def reads_tree_main(guard: str, against_base: bool) -> bool:
+    """Whether a CLI arm compares the tree with main, so reads the main the tree holds
+    (``rf_switch_guards_merge.main_in_tree``) and refuses where it cannot be named."""
+    return guard in {"off-settings", "main-tests"} or (guard == "off-start" and against_base)
+
+
+def needs_main(guard: str, main: str | None, base: str) -> str | None:
+    """The pinned sha a projection arm reads (``--main``, else MAIN_BASE *base*), or None
+    for an arm that reads no pin."""
     return (main or base) if guard in {"off-projection", "pin"} else None
 
 

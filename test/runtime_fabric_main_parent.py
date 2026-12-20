@@ -1,12 +1,13 @@
-"""Read a pinned main value live from main when CI tests the merge of this PR into main.
+"""Read a pinned main value live from main when the tree holds a main other than the pin.
 
 CI runs the merge commit whose first parent is main's tip and second parent this PR's
-head. A pin of main's value taken at our last merge with main goes red there whenever
-main changes that value after it, though nothing of ours did. So, when
-``rf_switch_guards_merge.merge_main`` names that first parent, a test compares our off
-value with main's value read from that parent; otherwise it keeps its hard-coded pin.
-After this PR lands, main holds the guard rows file, ``main_parent()`` returns None, and
-every pin is a plain ratchet again.
+head; a merge-queue commit has main as its first parent too, and a branch that merged
+main past ``MAIN_BASE`` holds a newer main than the pin. A pin of main's value taken at
+our last re-pin goes red in each of them whenever main changed that value since, though
+nothing of ours did. So, when ``rf_switch_guards_merge.main_past_pin`` names that main, a
+test compares our off value with main's value read there; otherwise (the tree holds the
+pinned main) it keeps its hard-coded pin. After this PR lands, main holds the guard rows
+file, ``main_parent()`` returns None, and every pin is a plain ratchet again.
 
 git runs with ``GIT_NO_LAZY_FETCH=1``, so a test never reaches the network. In a
 blobless clone (CI's new-test stability job checks out with ``filter: blob:none``) a
@@ -48,9 +49,18 @@ def _merge_module():
     return module
 
 
+def _pinned_main() -> str:
+    """``MAIN_BASE`` from the guard data beside this module, read as text."""
+    text = Path(__file__).with_name("runtime_fabric_guard_data.py").read_text(encoding="utf-8")
+    found = re.search(r'^MAIN_BASE = "(\w+)"', text, re.M)
+    assert found is not None
+    return found.group(1)
+
+
 def main_parent() -> str | None:
-    """Main's sha when HEAD is CI's merge of this PR into main, else None."""
-    return _merge_module().merge_main(REPO)
+    """Main's sha when the tree holds a main other than ``MAIN_BASE`` (CI's merge of this
+    PR into main, a merge-queue commit, a merge of main past the pin), else None."""
+    return _merge_module().main_past_pin(REPO, _pinned_main())
 
 
 def _shown(ours, pin) -> str:

@@ -6,9 +6,10 @@ private names that moved out of their old modules) and the in-flight report a se
 declares only together with offloaded calls, and S12 (the names the agent_sdk sharing
 module answers), and S16 (at a depth-1 checkout of CI's merge (macOS), what needs
 main's side is not judged there: the G4 rows main moved, and a pin of main's value that
-does not match; the depth-2 jobs judge them). Only ``test_s6_the_rows_are_every_private_name_main_binds_and_the_tree_lacks``
-reads main's source, at ``MAIN_BASE``; it skips, naming MAIN_BASE, when this clone lacks
-that commit (CI's depth-2 merge holds it only while it is main's tip).
+does not match; the depth-2 jobs judge them). The tests that read main's source (S6,
+S15 and the constants an exception reads) read the main this tree holds
+(``rf_switch_guards_merge.main_in_tree``: CI's first parent, else the merge-base with
+main), never the pin, and skip naming why where it cannot be named.
 """
 
 from __future__ import annotations
@@ -236,33 +237,28 @@ def _module_names(source: str) -> set[str]:
     return out
 
 
-def _main_guard() -> SimpleNamespace:
+def _main_here() -> str:
+    """The main commit this tree holds, which a check of the tree against main reads;
+    skips naming why where it cannot be named."""
     path = REPO / "test" / "runtime_fabric_guard_data.py"
-    base = re.search(r'^MAIN_BASE = "(\w+)"', path.read_text(encoding="utf-8"), re.M)
-    assert base is not None
-    spec = importlib.util.spec_from_file_location(
-        "rf_switch_guards_settings", REPO / "scripts" / "rf_switch_guards_settings.py"
-    )
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return SimpleNamespace(
-        base=base.group(1), present=module.main_present, missing=module.main_missing
-    )
+    pin = re.search(r'^MAIN_BASE = "(\w+)"', path.read_text(encoding="utf-8"), re.M)
+    assert pin is not None
+    held, why = _merge_guard().main_in_tree(REPO, pin.group(1))
+    if held is None:
+        pytest.skip(f"the main this tree holds is not named here: {why}")
+    return held
 
 
 def test_s6_the_rows_are_every_name_main_binds_and_the_tree_lacks():
-    """Per module, every top-level name main binds at MAIN_BASE (def, class, assignment,
-    import; public and private) that the tree's same module neither binds nor answers
-    (a mirror facade's ``__getattr__`` answers its owners' names): exactly the data
-    file's rows, so one more goes red."""
-    main = _main_guard()
-    if not main.present(main.base, REPO):
-        pytest.skip(main.missing(main.base))
+    """Per module, every top-level name the main this tree holds binds (def, class,
+    assignment, import; public and private) that the tree's same module neither binds nor
+    answers (a mirror facade's ``__getattr__`` answers its owners' names): exactly the
+    data file's rows, so one more goes red."""
+    base = _main_here()
     env = {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
     changed = (
         subprocess.run(
-            ["git", "-C", str(REPO), "diff", "--name-only", "-z", main.base, "--", "src/kiro_crew"],
+            ["git", "-C", str(REPO), "diff", "--name-only", "-z", base, "--", "src/kiro_crew"],
             capture_output=True,
             env=env,
             check=True,
@@ -271,13 +267,11 @@ def test_s6_the_rows_are_every_name_main_binds_and_the_tree_lacks():
         .stdout.decode()
         .split("\0")
     )
-    on_main = set(
-        _git_text("ls-tree", "-r", "-z", "--name-only", main.base, "--", "src").split("\0")
-    )
+    on_main = set(_git_text("ls-tree", "-r", "-z", "--name-only", base, "--", "src").split("\0"))
     paths = [p for p in changed if p.endswith(".py") and (REPO / p).is_file() and p in on_main]
     batch = subprocess.run(
         ["git", "-C", str(REPO), "cat-file", "--batch"],
-        input="".join(f"{main.base}:{p}\n" for p in paths).encode(),
+        input="".join(f"{base}:{p}\n" for p in paths).encode(),
         capture_output=True,
         env=env,
         check=True,
@@ -288,7 +282,7 @@ def test_s6_the_rows_are_every_name_main_binds_and_the_tree_lacks():
         header, _, batch = batch.partition(b"\n")
         # Main lists the file, so a ` missing` blob is an unfetched object, never "main
         # does not have it": fail rather than drop the module.
-        assert not header.endswith(b" missing"), f"{main.base}:{path} is listed but missing"
+        assert not header.endswith(b" missing"), f"{base}:{path} is listed but missing"
         size = int(header.split()[2])
         body, batch = batch[:size].decode("utf-8", "replace"), batch[size + 1 :]
         module = path[len("src/kiro_crew/") : -3].replace("/", ".").removesuffix(".__init__")
@@ -507,9 +501,7 @@ def test_a_constant_an_exception_reads_has_mains_value(exception, module, qual):
     main's value, and so has every upper-case name it imports from another module of the
     package (compared in that module); a name main lacks is the exception's own (pinned
     below or by its row)."""
-    main = _main_guard()
-    if not main.present(main.base, REPO):
-        pytest.skip(main.missing(main.base))
+    base = _main_here()
     path = f"src/kiro_crew/{module.replace('.', '/')}.py"
     source = (REPO / path).read_text(encoding="utf-8")
     fn = _function(source, qual)
@@ -520,12 +512,12 @@ def test_a_constant_an_exception_reads_has_mains_value(exception, module, qual):
             names = {
                 a.name for a in node.names if (a.asname or a.name) in named and a.name.isupper()
             }
-            there = _module_path(node.module or "", main.base) if names else None
+            there = _module_path(node.module or "", base) if names else None
             if there and (REPO / there).is_file():
                 pairs.append((there, names))
     for where, names in pairs:
         ours = _top_values((REPO / where).read_text(encoding="utf-8"))
-        mains = _top_values(_git_text("show", f"{main.base}:{where}"))
+        mains = _top_values(_git_text("show", f"{base}:{where}"))
         both = names & set(ours) & set(mains)
         assert {k: ours[k] for k in both} == {k: mains[k] for k in both}, (exception, where)
 
@@ -792,14 +784,12 @@ HELPER_BASELINE = "test/mcp_helper_after_first_calls_baseline.json"
 def test_s15_off_a_helper_loads_mains_modules_plus_only_the_ruled_splits():
     """Main's test_mcp_helper_after_first_calls_budget.py fails a helper that loads a
     module its baseline does not list. This pins how far our baseline may differ from
-    main's at MAIN_BASE (read live, so a change on main moves both sides): lines added
-    only for the ruled splits, and no fabric module (fabric_fields and fabric_texts
-    included) listed for any helper."""
-    main = _main_guard()
-    if not main.present(main.base, REPO):
-        pytest.skip(main.missing(main.base))
+    that of the main this tree holds (read live, so a change on main moves both sides):
+    lines added only for the ruled splits, and no fabric module (fabric_fields and
+    fabric_texts included) listed for any helper."""
+    base = _main_here()
     ours = json.loads((REPO / HELPER_BASELINE).read_text(encoding="utf-8"))["servers"]
-    mains = json.loads(_git_text("show", f"{main.base}:{HELPER_BASELINE}"))["servers"]
+    mains = json.loads(_git_text("show", f"{base}:{HELPER_BASELINE}"))["servers"]
     added = sorted(
         f"{server}: {name}"
         for server, names in ours.items()

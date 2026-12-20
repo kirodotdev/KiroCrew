@@ -1,9 +1,17 @@
-"""Sibling of ``rf_switch_guards.py``: Guard 4 on a merge whose first parent is main.
+"""Sibling of ``rf_switch_guards.py``: which main the tree holds, and Guard 4 on a tree
+that holds main past ``MAIN_BASE``.
 
-CI tests the merge of the PR head into main's tip (first parent main, second our head).
-A clean edit of main's to a function a row pins changes that function's off projection in
-the merge, though our lines are the same. For such a merge, a row whose absolute digest
-fails is judged again against main's function at the first parent:
+A check of the TREE against main (the ungated rows, the served settings, S6, S15, a
+row's ``delta``, Guard 3's main copies) reads :func:`main_in_tree`, never the pin: once
+the branch merges main past ``MAIN_BASE``, or CI tests the merge of the PR head into
+main's tip, main's own edits since the pin are main's, not the branch's. Where that
+commit cannot be named (a depth-1 merge, no main ref) the check skips with the reason.
+A check of the PIN itself (a row's ``main_digest``, a ``main`` row is main's function)
+reads ``MAIN_BASE``.
+
+A clean edit of main's to a function a row pins changes that function's off projection
+in such a tree, though our lines are the same. When :func:`main_past_pin` names main, a
+row whose absolute digest fails is judged again against main's function there:
 
 - if main's function there still has the digest stored at MAIN_BASE (``main_digest``),
   main did not move it and the change is ours: red;
@@ -11,16 +19,17 @@ fails is judged again against main's function at the first parent:
   must equal the ones stored at MAIN_BASE (``delta``): equal is main's edit merged, any
   other is red. For a kind main row that delta is empty: "equals main's function".
 
-Once the PR lands, main holds the rows file, :func:`merge_main` returns None and Guard 4
-is a plain digest ratchet again. Rows whose ``main_at`` names another function (our copy
-lives elsewhere, so main's edit does not merge into it) store no ``main_digest`` and stay
-absolute-only.
+Once the PR lands, main holds the rows file, :func:`main_past_pin` returns None and Guard
+4 is a plain digest ratchet again. Rows whose ``main_at`` names another function (our
+copy lives elsewhere, so main's edit does not merge into it) store no ``main_digest`` and
+stay absolute-only.
 
-At a depth-1 checkout of that merge (CI's macOS job) the first parent is not in the clone,
-so :func:`merge_main` cannot name it and main's side cannot be read. Written exception
-S16: there, and only there (:func:`merge_parent_missing`), the G4-drift findings of rows
-that store a ``main_digest`` are set aside (:func:`main_side_findings`); the depth-2
-jobs (Linux, Windows) judge them on the same PR.
+At a depth-1 checkout of CI's merge (CI's macOS job) the first parent is not in the
+clone, so main's side cannot be read. Written exception S16: there, and only there
+(:func:`merge_parent_missing`), the G4-drift findings of rows that store a
+``main_digest`` are set aside (:func:`main_side_findings`), and a check of the tree
+against main skips naming why; the depth-2 jobs (Linux, Windows) judge them on the same
+PR.
 """
 
 from __future__ import annotations
@@ -47,16 +56,115 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def merge_main(repo: Path) -> str | None:
-    """The first parent's sha when HEAD is a merge and that parent's tree does not hold
-    the rows file (so it is main without this PR); else None. Read from git, not env."""
-    parents = _git(repo, "rev-list", "--parents", "-n", "1", "HEAD").stdout.split()
-    if len(parents) != 3:
-        return None
-    first = parents[1]
-    if _git(repo, "cat-file", "-e", f"{first}:{ROWS_FILE}").returncode == 0:
-        return None
-    return first
+#: The refs a clone names main by, most trusted first. A stale one is older than the pin.
+MAIN_REFS = ("refs/remotes/origin/main", "refs/heads/main")
+
+
+def _holds_rows(repo: Path, rev: str) -> bool:
+    """Whether *rev*'s tree names the rows file (read from trees, so a blobless clone
+    that lacks the blob answers too)."""
+    listed = _git(repo, "ls-tree", "--name-only", rev, "--", ROWS_FILE)
+    return listed.returncode == 0 and listed.stdout.strip() == ROWS_FILE
+
+
+def _commit(repo: Path, rev: str) -> str | None:
+    """*rev*'s full sha when this clone holds that commit, else None."""
+    found = _git(repo, "rev-parse", "--verify", "-q", f"{rev}^{{commit}}")
+    return found.stdout.strip() if found.returncode == 0 else None
+
+
+def _descends(repo: Path, older: str, newer: str) -> bool:
+    """Whether *older* is an ancestor of *newer* (or the same commit); git errors raise."""
+    found = _git(repo, "merge-base", "--is-ancestor", older, newer)
+    if found.returncode not in (0, 1):
+        raise RuntimeError(f"git merge-base --is-ancestor {older} {newer}: {found.stderr}")
+    return found.returncode == 0
+
+
+def _merge_parent(repo: Path) -> tuple[str | None, str]:
+    """HEAD's first parent when HEAD holds the rows file and that parent does not: main
+    without this PR (CI's merge of the PR into main, a merge-queue merge or squash).
+    Else None, with why when that parent is not in this clone ("" when HEAD is no such
+    commit). Parents are read from the commit object, which keeps them at a shallow
+    boundary."""
+    raw = _git(repo, "cat-file", "-p", "HEAD")
+    parents = [line.split()[1] for line in raw.stdout.splitlines() if line.startswith("parent ")]
+    if raw.returncode or not parents or not _holds_rows(repo, "HEAD"):
+        return None, ""
+    first = _commit(repo, parents[0])
+    if first is None:
+        depth = _git(repo, "rev-list", "--count", "HEAD").stdout.strip()
+        why = merge_parent_missing(repo) or (
+            f"HEAD's parent {parents[0][:11]} is not in this clone (depth {depth}, "
+            f"{sys.platform})"
+        )
+        return None, why
+    return (None, "") if _holds_rows(repo, first) else (first, "")
+
+
+def main_in_tree(repo: Path, pinned: str = "") -> tuple[str | None, str]:
+    """The main commit the tree at HEAD holds and how it was found, or None and why. In
+    order, with no fetch:
+
+    1. :func:`_merge_parent`: HEAD's first parent, main without this PR.
+    2. The newest of the merge-base of HEAD with each main ref this clone has
+       (:data:`MAIN_REFS`) and *pinned* (``MAIN_BASE``, newer than a stale ref). A
+       merge-base that holds the rows file is main with this PR landed: None.
+    3. None, naming what is missing: the parent at a depth-1 checkout, a main ref, or a
+       merge-base the shallow history cuts off.
+
+    *pinned* in a complete clone but outside HEAD's history raises, so a bad pin is red,
+    never a skip."""
+    if _commit(repo, "HEAD") is None:
+        raise RuntimeError(f"HEAD cannot be read in {repo}")
+    first, missing = _merge_parent(repo)
+    if first is not None:
+        return first, f"HEAD's first parent {first[:11]}, main without this PR"
+    why = [missing] if missing else []
+    shallow = _git(repo, "rev-parse", "--is-shallow-repository").stdout.strip() == "true"
+    found: list[tuple[str, str]] = []
+    for ref in MAIN_REFS:
+        if _commit(repo, ref) is None:
+            continue
+        base = _git(repo, "merge-base", "HEAD", ref)
+        if base.returncode:
+            kind = "shallow clone" if shallow else "clone"
+            why.append(f"no merge-base of HEAD and {ref} in this {kind}")
+            continue
+        sha = base.stdout.strip()
+        if _holds_rows(repo, sha):
+            return None, f"main at {sha[:11]} ({ref}) holds this PR's rows file: it has landed"
+        found.append((sha, f"the merge-base of HEAD and {ref}"))
+    # A shallow history cuts ancestry short, so there the pin is neither judged nor used.
+    pin = _commit(repo, pinned) if pinned and not shallow else None
+    if pin is not None and not _descends(repo, pin, "HEAD"):
+        raise RuntimeError(f"MAIN_BASE {pinned} is in this clone but not in HEAD's history")
+    if pin is not None and found:
+        found.append((pin, f"MAIN_BASE {pinned}"))
+    if not found:
+        return None, "; ".join(why) or "no main ref (origin/main, main) in this clone"
+    best = found[0]
+    for cand in found[1:]:
+        if cand[0] != best[0] and _descends(repo, best[0], cand[0]):
+            best = cand
+        elif not _descends(repo, cand[0], best[0]):
+            raise RuntimeError(
+                f"{best[1]} {best[0][:11]} and {cand[1]} are both main in HEAD's history, "
+                "and neither is newer"
+            )
+    return best[0], f"{best[1]} ({best[0][:11]})"
+
+
+def main_past_pin(repo: Path, pinned: str) -> str | None:
+    """Main's sha where a pinned main value is read live instead of from its pin: HEAD's
+    first parent on CI's merge or a merge-queue commit, else the main the tree holds when
+    it is not *pinned*. None while the tree holds the pinned main, where it cannot be
+    named, and once the PR has landed: the pins are judged as they are."""
+    first, _ = _merge_parent(repo)
+    if first is not None:
+        return first
+    held, _ = main_in_tree(repo, pinned)
+    return held if held is not None and held != (pinned and _commit(repo, pinned)) else None
 
 
 def merge_parent_missing(repo: Path) -> str | None:

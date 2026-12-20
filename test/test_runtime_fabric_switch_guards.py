@@ -13,9 +13,10 @@ import importlib.util
 import os
 import sys
 import textwrap
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -53,10 +54,21 @@ gs = _load_settings_guard()
 
 
 def _need_main() -> None:
-    """Skip, naming MAIN_BASE, when this clone lacks main's commit (CI's depth-2 merge
-    holds it only while it is main's tip); a check that reads main never passes then."""
+    """For a check of the PIN (main's side of a row at MAIN_BASE): skip, naming MAIN_BASE,
+    when this clone lacks it (CI's depth-2 merge holds it only while it is main's tip). It
+    reads no tree, so any clone that holds MAIN_BASE gives CI's answer."""
     if not gs.main_present(DATA.MAIN_BASE, REPO):
         pytest.skip(gs.main_missing(DATA.MAIN_BASE))
+
+
+def _main_here() -> str:
+    """For a check of the TREE against main: the main commit this tree holds (CI's first
+    parent, else the merge-base with main), never the pin, so a merge of main past
+    MAIN_BASE does not count main's edits as ours. Skips naming why it cannot be named."""
+    held, why = g._gm.main_in_tree(REPO, DATA.MAIN_BASE)
+    if held is None:
+        pytest.skip(f"the main this tree holds is not named here: {why}")
+    return held
 
 
 FAKE = SimpleNamespace(
@@ -649,7 +661,7 @@ def test_failed_ids_reads_junit_with_classes_and_dirs(tmp_path: Path) -> None:
 
 
 def test_main_tests_skips_source_paths_and_files_main_does_not_have() -> None:
-    _need_main()
+    held = _main_here()
     keep, skipped = g.runnable_main_tests(
         [
             "src/kiro_crew/cli.py",
@@ -657,13 +669,13 @@ def test_main_tests_skips_source_paths_and_files_main_does_not_have() -> None:
             "test/test_runtime_fabric_switch_guards.py",
             "test/test_cli.py",
         ],
-        DATA.MAIN_BASE,
+        held,
     )
     assert keep == ["test/test_cli.py"]
     assert [why.split(":")[0] for _, why in skipped] == [
         "not a test/**/test_*.py file",
         "not a test/**/test_*.py file",
-        f"not on main at {DATA.MAIN_BASE}",
+        f"not on main at {held}",
     ]
 
 
@@ -914,11 +926,13 @@ def test_every_seam_keeps_its_pinned_off_projection() -> None:
     """Tree and data only, so it runs at any clone depth: every row, kind main too,
     holds its off projection's digest. On CI's merge (first parent main without this PR)
     a digest that is only main's edit merged passes; once the PR lands, a plain ratchet.
+    The same holds on a tree that merged main past MAIN_BASE (``main_past_pin``).
     S16: at a depth-1 checkout of that merge, the G4-drift of rows that store a main
     digest is set aside and named in the skip; every other finding still fails."""
     seams = g.guard4_seams(REPO, DATA)
     rows = g.read_rows()
-    found = g.check_projection(seams, rows, DATA, REPO, None, g._gm.merge_main(REPO))
+    merge_rev = g._gm.main_past_pin(REPO, DATA.MAIN_BASE)
+    found = g.check_projection(seams, rows, DATA, REPO, None, merge_rev)
     why = g._gm.merge_parent_missing(REPO)
     aside = g._gm.main_side_findings(found, rows) if why else []
     rest = [f for f in found if f not in aside]
@@ -938,35 +952,59 @@ def test_every_main_row_is_mains_function_at_main_base() -> None:
     assert not [f for f in found if f.rule == "G4-not-main"], "\n".join(map(str, found))
 
 
-@_DRAFT
-def test_every_row_keeps_the_main_digest_and_delta_pin_writes() -> None:
-    """The two columns no digest check reads: a row that stores them holds main's function
-    at MAIN_BASE (``main_digest``) and our lines against it (``delta``) exactly as ``pin``
-    writes them, so a hand-edited or stale value in either column goes red.
-    shortcut: a row with both columns empty (our own function, or one main moved to
-    another module) is not checked, since proving it empty needs a search of all of main;
-    upgrade when a row's empty columns hide a stale main."""
-    _need_main()
+def _main_rows(rev: str, ours_too: bool) -> Iterator[tuple[Any, Any, Any, str | None]]:
+    """Each row that stores a ``main_digest`` or ``delta``, with main's off projection at
+    *rev* (None when main there has no such function) and, with *ours_too*, the tree's."""
     copies = getattr(DATA, "SWITCH_COPIES", {})
-    bad: list[str] = []
     ours_at: dict = {}
     mains_at: dict = {}
     for (module, qual), row in sorted(g.read_rows().items()):
         if not (row.main_digest or row.delta):
             continue
-        if module not in ours_at:
-            ours_at[module] = g._source_at(REPO, None, module)
-            mains_at[module] = g._source_at(None, DATA.MAIN_BASE, module)
+        if module not in mains_at:
+            ours_at[module] = g._source_at(REPO, None, module) if ours_too else None
+            mains_at[module] = g._source_at(None, rev, module)
         ours, mains = ours_at[module], mains_at[module]
-        assert ours and mains, f"{module}:{qual}: module missing at HEAD or MAIN_BASE"
-        our_text = g.project(ours[0], module, qual, frozenset(copies.get(module, ())), ours[1])
-        main_text = g.project(mains[0], module, qual, is_package=mains[1])
-        want = (g.digest_of(main_text), g._gm.delta_digest(main_text, our_text))
-        if (row.main_digest, row.delta) != want:
-            bad.append(
-                f"{module}:{qual}: main_digest {row.main_digest!r} delta {row.delta!r}, "
-                f"pin writes {want[0]!r} {want[1]!r}"
-            )
+        assert mains and (ours or not ours_too), f"{module}:{qual}: module missing at {rev}"
+        try:
+            main_text = g.project(mains[0], module, qual, is_package=mains[1])
+        except KeyError:
+            main_text = None
+        mine = frozenset(copies.get(module, ()))
+        our_text = g.project(ours[0], module, qual, mine, ours[1]) if ours_too else None
+        yield row, main_text, our_text, f"{module}:{qual}"
+
+
+@_DRAFT
+def test_every_row_keeps_the_main_digest_pin_writes() -> None:
+    """The column no digest check reads: a row that stores it holds main's function at
+    MAIN_BASE (``main_digest``) exactly as ``pin`` writes it, so a hand-edited or stale
+    value goes red. A check of the pin: it reads no tree.
+    shortcut: a row with both columns empty (our own function, or one main moved to
+    another module) is not checked, since proving it empty needs a search of all of main;
+    upgrade when a row's empty columns hide a stale main."""
+    _need_main()
+    bad = [
+        f"{where}: main_digest {row.main_digest!r}, pin writes {g.digest_of(main_text)!r}"
+        for row, main_text, _, where in _main_rows(DATA.MAIN_BASE, ours_too=False)
+        if main_text is None or row.main_digest != g.digest_of(main_text)
+    ]
+    assert not bad, "\n".join(bad)
+
+
+@_DRAFT
+def test_every_row_keeps_its_delta_against_the_main_the_tree_holds() -> None:
+    """Our ordered ``-``/``+`` lines against main's function (``delta``), which Guard 4's
+    merge leniency compares, hold against the main this tree holds: main's own edits
+    merged since MAIN_BASE leave them as ``pin`` wrote them, and an edit of ours or one of
+    main's on our lines goes red (re-pin with MAIN_BASE moved to that main)."""
+    held = _main_here()
+    bad = [
+        f"{where}: delta {row.delta!r}, {held[:11]} gives "
+        + (repr(g._gm.delta_digest(main_text, our_text)) if main_text else "no main function")
+        for row, main_text, our_text, where in _main_rows(held, ours_too=True)
+        if main_text is None or row.delta != g._gm.delta_digest(main_text, our_text)
+    ]
     assert not bad, "\n".join(bad)
 
 
@@ -1044,11 +1082,11 @@ def test_every_ungated_row_carries_a_reason() -> None:
 
 
 def test_every_main_function_this_branch_edits_is_a_pinned_row() -> None:
-    """A function main owns at MAIN_BASE whose body this tree changed and that no seam,
-    OFF_PINNED entry or copy reader pins: exactly the ``ungated`` rows, so a new edit of a
-    main function goes red until a row (and its reason) names it."""
-    _need_main()
-    found = gu.edited_main_functions(g, DATA, REPO, DATA.MAIN_BASE)
+    """A function main owns at the main this tree holds whose body this tree changed and
+    that no seam, OFF_PINNED entry or copy reader pins: exactly the ``ungated`` rows, so a
+    new edit of a main function goes red until a row (and its reason) names it. Main's
+    own edits merged past MAIN_BASE are main's (``_main_here``)."""
+    found = gu.edited_main_functions(g, DATA, REPO, _main_here())
     rows = {k: r.digest for k, r in g.read_rows().items() if r.kind == gu.UNGATED}
     assert sorted(set(found) - set(rows)) == [] and sorted(set(rows) - set(found)) == []
 
@@ -1067,11 +1105,11 @@ def test_a_copy_name_id_is_an_artifact_only_with_its_failure_text() -> None:
 
 
 def test_off_the_served_settings_are_mains_plus_the_switchs_key(tmp_path: Path) -> None:
-    """S1 live: a switch-off interpreter on this tree serves main's settings paths at
-    MAIN_BASE plus ``OFF_SETTINGS_EXTRA`` and nothing else (``off-settings``)."""
-    _need_main()
+    """S1 live: a switch-off interpreter on this tree serves the settings paths of the main
+    it holds plus ``OFF_SETTINGS_EXTRA`` and nothing else (``off-settings``)."""
+    held = _main_here()
     (home := tmp_path / "home").mkdir()
-    g.extract_base(DATA.MAIN_BASE, tmp_path, ["src"])
+    g.extract_base(held, tmp_path, ["src"])
     head = gs.off_setting_paths(g.SRC, home)
     main = gs.off_setting_paths(tmp_path / "src", home)
     assert head is not None and main is not None
@@ -1148,10 +1186,11 @@ def _gate_tiers_off(src: str) -> list[str]:
 
 def test_off_the_gate_tier_table_is_mains_row_by_row() -> None:
     """Our seam in ``hooks.GATE_TIERS`` is a module-level lambda no other guard reads:
-    folded off, the table equals main's at MAIN_BASE, same rows in the same order."""
-    _need_main()
-    found = g._source_at(None, DATA.MAIN_BASE, "kiro_crew.hooks")
-    assert found is not None, f"main {DATA.MAIN_BASE} has no kiro_crew.hooks"
+    folded off, the table equals that of the main this tree holds, same rows in the same
+    order."""
+    held = _main_here()
+    found = g._source_at(None, held, "kiro_crew.hooks")
+    assert found is not None, f"main {held} has no kiro_crew.hooks"
     ours = _gate_tiers_off((REPO / "src/kiro_crew/hooks.py").read_text(encoding="utf-8"))
     mains = _gate_tiers_off(found[0])
     assert len(ours) == len(mains), (len(ours), len(mains))
