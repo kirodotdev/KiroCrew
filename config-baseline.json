@@ -12553,6 +12553,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.bot_messaging",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: bot_messaging",
+      "help": "Turn on the 'bot_messaging' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.bridge_approvals",
       "kind": "core",
       "type": "boolean",

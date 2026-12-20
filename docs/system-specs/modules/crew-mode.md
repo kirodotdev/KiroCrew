@@ -1,6 +1,6 @@
 # Crews
 
-<!-- docs-lint: wrong-on-purpose crew_chat, CrewCapabilitiesPane -->
+<!-- docs-lint: wrong-on-purpose CrewCapabilitiesPane -->
 
 A **crew** is a named entry in the config's `agents` map. It binds a kiro-cli
 agent template plus a workspace, a memory store, a model and a reasoning effort,
