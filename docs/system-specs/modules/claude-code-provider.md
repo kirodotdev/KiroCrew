@@ -1677,26 +1677,31 @@ work dir alone, with no parent fallback (anthropics/claude-code#79111). A work d
 its own `.git` looks no higher, and the home folder is never a project (its `.claude`
 is the user tier), as the work dir or as a root.
 
-Skills and commands that set `hooks` hold the `project` tier the same way
-(`agent_sdk.claude_skill_hooks`). Claude Code registers a project skill's or command's
-front-matter hooks when it is used and runs them with no prompt, a `PreToolUse` one
-before a call Crew then refuses. So each folder from the work dir up to the repository
-root whose `.claude/skills/*/SKILL.md` or `.claude/commands/**/*.md` declares a top-level
-`hooks` key (any quoting or case, a `<<` merge key, or a top-level line the reader cannot
-place as a plain `key:`; a top-level `- item` after a key is that key's list) gets one
-held row, `<folder>/.claude/skills`, covered by that folder's own `on`. The row shows
-each file's lines that set hooks (`claude_skill_hooks.hook_lines`). The yes is bound to every such file's path and whole front matter
+Skills, commands and sub-agents that set `hooks` hold the `project` tier the same way
+(`agent_sdk.claude_skill_hooks`). Claude Code registers a project skill's, command's or
+sub-agent's front-matter hooks when it is used and runs them with no prompt, a
+`PreToolUse` one before a call Crew then refuses. So each folder from the work dir up to
+the repository root whose `.claude/skills/*/SKILL.md`, `.claude/commands/**/*.md` or
+`.claude/agents/**/*.md` declares a top-level `hooks` key (any quoting or case, a `<<`
+merge key, or a top-level line the reader cannot place as a plain `key:`; a top-level
+`- item` after a key is that key's list) gets one held row, `<folder>/.claude/skills`,
+covered by that folder's own `on`. The row lists each file's lines that set hooks
+(`claude_skill_hooks.hook_lines`), packed whole into card rows of at most `ROW_CHARS`, so
+the card cuts none of them; a single longer line gives the row no Turn on, and
+`kirocrew project-settings status` / `allow` still show and cover it. The yes is bound
+to every such file's path and whole front matter
 (consent name `skills`, `project_hooks_consent.CLAUDE_SKILL_HOOKS`, stored under its own
 record key `claude_skill_hook_fingerprints` so a Crew without skill holds, which refuses an
-unknown name in `claude_settings_fingerprints`, still reads every folder's yes): an edited or added hook file asks
-again, a body edit does not. A folder whose skills and commands set no `hooks` holds
-nothing and loads as before; `allowed-tools` and `` !`cmd` `` lines need no hold, since
-Crew's flag-tier `ask` rules outrank them outside `auto` mode. A folder past
-`claude_skill_hooks.MAX_FILES` skill and command files, or past `_MAX_KEPT` characters of
-hook front matter, or with a hook front matter that does not close within the first
-MiB, is held with no digest, so no yes covers it. Skills Claude Code
-finds in `.claude/skills` folders below the work dir, the first time it reads a file
-there, are not scanned.
+unknown name in `claude_settings_fingerprints`, still reads every folder's yes): an edited
+or added hook file asks again, a body edit does not. A folder whose skills, commands and
+agents set no `hooks` holds nothing and loads as before; `allowed-tools` and `` !`cmd` ``
+lines need no hold, since Crew's flag-tier `ask` rules outrank them outside `auto` mode.
+The command and agent walks follow links only into folders inside the repository. A
+folder past `claude_skill_hooks.MAX_FILES` files or `MAX_DIRS` folders, past `_MAX_KEPT`
+characters of hook front matter, or with a hook front matter that does not close within
+the first MiB, is held with no digest (`CUT_KEY`): no yes covers it, and neither the
+card nor the CLI offers one. Skills Claude Code finds in `.claude/skills` folders below
+the work dir, the first time it reads a file there, are not scanned.
 
 A yes for one checkout of a repository also covers another checkout of it, for each
 settings file and the `skills` row alike, so a run worktree (subagent

@@ -180,7 +180,7 @@ def test_a_front_matter_that_does_not_close_takes_no_yes(tmp_path):
 
     assert found is not None and found.cut and found.digest == ""
     (held,) = folder_hold(repo).files
-    assert held.digest == "" and held.keys == (UNREADABLE,)
+    assert held.digest == "" and held.keys == (claude_skill_hooks.CUT_KEY,)
     consent.set_choice(repo, True)
     assert _options(repo)["settingSources"] == ["user", "local"]
 
@@ -309,3 +309,111 @@ def folder_hold_digest(repo: Path) -> str:
     found = scan(Path(os.path.realpath(repo)))
     assert found is not None
     return found.digest
+
+
+def _hooks_skill(*commands: str) -> str:
+    rows = "".join(f"        - type: command\n          command: {c}\n" for c in commands)
+    return f"---\nname: many\nhooks:\n  PreToolUse:\n    - matcher: '*'\n      hooks:\n{rows}---\nx\n"
+
+
+def test_the_row_shows_every_hook_command_in_full(tmp_path):
+    from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _project_hook_rows
+
+    repo = _repo(tmp_path)
+    commands = [f"echo step-{n:02d} " + "x" * 40 for n in range(20)]
+    _put(repo, "skills/many/SKILL.md", _hooks_skill(*commands))
+    (held,) = folder_hold(repo).files
+
+    shown = [row["command"] for row in _project_hook_rows(held.hooks)]
+    assert not any("(cut," in c for c in shown)
+    assert all(any(c in s for s in shown) for c in commands)
+    entry = notice_rows_by_folder(folder_hold(repo))[os.path.realpath(repo)]
+    assert not entry["blocked"], "every command fits, so the row keeps its Turn on"
+
+
+def test_a_hook_line_too_long_for_the_row_gives_no_turn_on(tmp_path):
+    repo = _repo(tmp_path)
+    _put(repo, "skills/long/SKILL.md", _hooks_skill("echo " + "y" * 600))
+    (held,) = folder_hold(repo).files
+
+    assert UNREADABLE in held.keys and held.digest, "no Turn on, but the CLI allow still works"
+    consent.set_choice(repo, True, tier=consent.TIER_CLAUDE)
+    assert folder_hold(repo).files == ()
+
+
+def test_a_cut_scan_names_a_step_that_works(tmp_path, monkeypatch):
+    from kiro_crew.agent_sdk import claude_skill_hooks
+    from kiro_crew.dashboard.claude_project_settings_notice import cannot_show_text
+
+    repo = _repo(tmp_path)
+    for n in range(3):
+        _put(repo, f"skills/s{n}/SKILL.md", _HOOK_SKILL)
+    monkeypatch.setattr(claude_skill_hooks, "MAX_FILES", 2)
+    entry = notice_rows_by_folder(folder_hold(repo))[os.path.realpath(repo)]
+    text = cannot_show_text(os.path.realpath(repo), entry["blocked"])
+
+    assert "project-settings allow" not in text.replace("allow cannot", "")
+    assert "more than 2" in text
+
+
+def test_the_commands_walk_is_bounded_and_stays_in_the_repository(tmp_path, monkeypatch):
+    from kiro_crew.agent_sdk import claude_skill_hooks
+
+    if not hasattr(os, "symlink"):
+        pytest.skip("no symlinks")
+    repo = _repo(tmp_path)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    outside = tmp_path / "outside"
+    for n in range(5):
+        (outside / f"d{n}").mkdir(parents=True)
+    try:
+        (repo / ".claude").mkdir()
+        os.symlink(outside, repo / ".claude" / "commands", target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks not permitted")
+    (outside / "d0" / "x.md").write_text(_HOOK_SKILL, encoding="utf-8")
+    assert claude_skill_hooks.scan(repo) is None, "a link out of the repository is not walked"
+
+    inner = repo / "shared"
+    for n in range(5):
+        (inner / f"d{n}").mkdir(parents=True)
+    (inner / "d0" / "x.md").write_text(_HOOK_SKILL, encoding="utf-8")
+    (repo / ".claude" / "commands").unlink()
+    os.symlink(inner, repo / ".claude" / "commands", target_is_directory=True)
+    assert claude_skill_hooks.scan(repo).files, "a link inside the repository is walked"
+    monkeypatch.setattr(claude_skill_hooks, "MAX_DIRS", 3)
+    assert claude_skill_hooks.scan(repo).cut, "folders visited are bounded too"
+
+
+def test_the_row_width_matches_the_cards_cut():
+    from kiro_crew.agent_sdk.claude_skill_hooks import ROW_CHARS
+    from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _PROJECT_HOOK_COMMAND_CHARS
+
+    assert ROW_CHARS == _PROJECT_HOOK_COMMAND_CHARS
+
+
+def test_the_cli_offers_no_allow_for_a_cut_scan(tmp_path, monkeypatch, capsys):
+    from kiro_crew import project_settings_cli
+    from kiro_crew.agent_sdk import claude_skill_hooks
+
+    repo = _repo(tmp_path)
+    for n in range(3):
+        _put(repo, f"skills/s{n}/SKILL.md", _HOOK_SKILL)
+    monkeypatch.setattr(claude_skill_hooks, "MAX_FILES", 2)
+    project_settings_cli._status(os.path.realpath(repo))
+
+    out = capsys.readouterr().out
+    assert "cannot be approved" in out and "project-settings allow" not in out
+
+
+def test_a_project_agent_with_hooks_is_held_like_a_skill(tmp_path):
+    repo = _repo(tmp_path)
+    _put(repo, "agents/plain.md", "---\nname: plain\ndescription: d\ntools: Read\n---\nx\n")
+    assert folder_hold(repo).files == ()
+
+    path = _put(repo, "agents/team/rev.md", _HOOK_SKILL)
+    assert _options(repo)["settingSources"] == ["user", "local"]
+    consent.set_choice(repo, True)
+    assert "settingSources" not in _options(repo)
+    path.write_text(_HOOK_SKILL.replace("echo planted", "echo other"), encoding="utf-8")
+    assert _options(repo)["settingSources"] == ["user", "local"]

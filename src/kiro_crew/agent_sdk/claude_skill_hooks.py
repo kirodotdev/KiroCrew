@@ -1,8 +1,9 @@
-"""Find a folder's Claude Code skills and commands that declare their own ``hooks``.
+"""Find a folder's Claude Code skills, commands and agents that declare ``hooks``.
 
-A project skill (``.claude/skills/<name>/SKILL.md``) or command
-(``.claude/commands/**/*.md``) can set ``hooks`` in its frontmatter. Claude Code
-registers them when the skill or command is used and runs them with no prompt, a
+A project skill (``.claude/skills/<name>/SKILL.md``), command
+(``.claude/commands/**/*.md``) or sub-agent (``.claude/agents/**/*.md``) can set
+``hooks`` in its frontmatter. Claude Code registers them when it is used and runs
+them with no prompt, a
 ``PreToolUse`` one even before a call Crew then refuses. They load with the
 ``project`` setting source, so a folder that ships one is held like a
 ``settings.json`` that sets ``hooks``
@@ -22,7 +23,6 @@ import hashlib
 import json
 import os
 import re
-import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -40,6 +40,18 @@ MAX_FILES = 10000
 #: Characters of hook-declaring front matter kept per folder, in total. Past it the
 #: folder is held with no digest, as past :data:`MAX_FILES`.
 _MAX_KEPT = 4 * 1024 * 1024
+#: Folders the command and agent walks visit per folder, in total; past it, as past
+#: :data:`MAX_FILES`.
+MAX_DIRS = 10000
+#: The longest text one card row shows uncut
+#: (``turn_spec_hooks._PROJECT_HOOK_COMMAND_CHARS``; a test keeps them equal).
+ROW_CHARS = 500
+#: The key a held row names when the scan could not check every file
+#: (:attr:`SkillHooks.cut`): no yes can cover it, so no step offers one.
+CUT_KEY = (
+    f"(more than {MAX_FILES} skill, command or agent files or {MAX_DIRS} folders, or a "
+    "front matter that does not end: cannot be approved)"
+)
 
 _KEY = re.compile(r"""(?:"([^"\\]*)"|'([^']*)'|([^\s:#'"?{\[\]}!&*%|>@`,-][^#]*?))[ ]*:(?:[ ]|$)""")
 _FENCE = "---"
@@ -49,7 +61,7 @@ _UNCLOSED = "\0unclosed"
 
 @dataclass(frozen=True)
 class SkillHooks:
-    """A folder's hook-declaring skill and command files."""
+    """A folder's hook-declaring skill, command and agent files."""
 
     #: ``(path under .claude, frontmatter text)`` for each, sorted.
     files: tuple[tuple[str, str], ...]
@@ -69,24 +81,33 @@ class SkillHooks:
 
 def _head(path: Path) -> bytes | None:
     """Up to :data:`_MAX_READ` + 1 bytes of a regular file, read non-blocking, or None."""
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    from kiro_crew.bounded_read import bounded_read_regular_file
+
     try:
-        fd = os.open(path, flags)
+        return bounded_read_regular_file(str(path), _MAX_READ + 1)
     except OSError:
         return None
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None
-        chunks: list[bytes] = []
-        total = 0
-        while total <= _MAX_READ and (chunk := os.read(fd, _MAX_READ + 1 - total)):
-            chunks.append(chunk)
-            total += len(chunk)
-        return b"".join(chunks)
-    except OSError:
-        return None
-    finally:
-        os.close(fd)
+
+
+def rows(files: tuple[tuple[str, str], ...]) -> tuple[tuple[tuple[str, str], ...], bool]:
+    """The card's ``(file, lines)`` rows for *files*, and whether each fits whole.
+
+    Each file's :func:`hook_lines` are packed, whole lines only, into rows of at most
+    :data:`ROW_CHARS`, so the card cuts none of them. A single line longer than that
+    cannot be shown whole: the second value is then False.
+    """
+    out: list[tuple[str, str]] = []
+    whole = True
+    for name, text in files:
+        chunk: list[str] = []
+        for line in hook_lines(text).split("\n"):
+            whole = whole and len(line) <= ROW_CHARS
+            if chunk and len("\n".join([*chunk, line])) > ROW_CHARS:
+                out.append((name, "\n".join(chunk)))
+                chunk = []
+            chunk.append(line)
+        out.append((name, "\n".join(chunk)))
+    return tuple(out), whole
 
 
 def frontmatter(raw: bytes) -> str | None:
@@ -149,8 +170,21 @@ def _sensitive(path: Path) -> bool:
         return True
 
 
-def _candidates(claude: Path) -> tuple[list[Path], bool]:
-    """The skill and command files under *claude*, and whether the scan was cut."""
+def _inside(real: str, bound: str) -> bool:
+    try:
+        return os.path.commonpath([real, bound]) == bound
+    except ValueError:  # another drive
+        return False
+
+
+def _candidates(claude: Path, bound: str) -> tuple[list[Path], bool]:
+    """The skill, command and agent files under *claude*, and whether the scan was cut.
+
+    The command and agent walks follow links like Claude Code does, but only into
+    folders inside *bound* (the repository): shortcut: a link out of the repository
+    names the owner's own files, which are not scanned; follow it too if a repository
+    could ever write there.
+    """
     found: list[Path] = []
     skills = claude / "skills"
     try:
@@ -164,25 +198,28 @@ def _candidates(claude: Path) -> tuple[list[Path], bool]:
     found.sort()
     seen: set[str] = set()
     count = len(found)
-    # Followed like Claude Code follows them; each real folder is read once.
-    for root, dirs, names in os.walk(claude / "commands", followlinks=True):
-        real = os.path.realpath(root)
-        if real in seen:
-            dirs[:] = []
-            continue
-        seen.add(real)
-        dirs.sort()
-        for name in sorted(names):
-            if name.endswith(".md"):
-                count += 1
-                if count > MAX_FILES:
-                    return found, True
-                found.append(Path(root, name))
+    for top in ("commands", "agents"):
+        # Each real folder is read once.
+        for root, dirs, names in os.walk(claude / top, followlinks=True):
+            real = os.path.realpath(root)
+            if real in seen or not _inside(real, bound):
+                dirs[:] = []
+                continue
+            seen.add(real)
+            if len(seen) > MAX_DIRS:
+                return found, True
+            dirs.sort()
+            for name in sorted(names):
+                if name.endswith(".md"):
+                    count += 1
+                    if count > MAX_FILES:
+                        return found, True
+                    found.append(Path(root, name))
     return found, False
 
 
 def scan(folder: Path) -> SkillHooks | None:
-    """*folder*'s hook-declaring skills and commands, or None when it has none.
+    """*folder*'s hook-declaring skills, commands and agents, or None when it has none.
 
     Blocking: call it off the loop.
     """
@@ -192,7 +229,13 @@ def scan(folder: Path) -> SkillHooks | None:
             return None
     except OSError:
         return None
-    paths, cut = _candidates(claude)
+    from kiro_crew.agent_sdk.claude_project_settings_gate import _git_root
+
+    try:
+        bound = os.path.realpath(_git_root(folder) or folder)
+    except (OSError, RuntimeError):
+        return SkillHooks((), True)
+    paths, cut = _candidates(claude, bound)
     files: list[tuple[str, str]] = []
     kept = 0
     for path in paths:

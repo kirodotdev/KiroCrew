@@ -87,7 +87,10 @@ def _status(folder: str) -> int:
             print(f"   runs on {_shown(event)}: {_shown(redact_credentials(command)[0])}")
     # Each file is covered by its own folder's yes: a repository root's
     # settings.local.json by the root's, not the sub-folder's.
-    for owner in dict.fromkeys(str(item.folder) for item in held):
+    # A skills row whose scan was cut has no digest, so no allow covers it.
+    from kiro_crew.agent_sdk.claude_skill_hooks import CUT_KEY
+
+    for owner in dict.fromkeys(str(item.folder) for item in held if CUT_KEY not in item.keys):
         print(f"To let them load: kirocrew project-settings allow {_shown(shell_quoted(owner))}")
     return 0
 

@@ -596,7 +596,7 @@ def _held_skill_hooks(work_dir: Path) -> list[HeldFile]:
     Claude Code loads ``.claude/skills`` from each of those folders, so each is
     covered by its own folder's yes (:mod:`kiro_crew.agent_sdk.claude_skill_hooks`).
     """
-    from kiro_crew.agent_sdk.claude_skill_hooks import SKILL_HOOKS_NAME, hook_lines, scan
+    from kiro_crew.agent_sdk.claude_skill_hooks import CUT_KEY, SKILL_HOOKS_NAME, rows, scan
 
     root = _git_root(work_dir)
     folders = [work_dir]
@@ -608,11 +608,12 @@ def _held_skill_hooks(work_dir: Path) -> list[HeldFile]:
         if found is None or _consented(folder, SKILL_HOOKS_NAME, found.digest):
             continue
         path = folder / ".claude" / SKILL_HOOKS_NAME
-        keys = (UNREADABLE,) if found.cut else ("hooks",)
-        # Each row shows the lines that set hooks, so a long description cannot push
-        # them past the row's cut; the yes still covers the whole front matter.
-        rows = tuple((name, hook_lines(text)) for name, text in found.files)
-        held.append(HeldFile("project", folder, path, keys, rows, (), found.digest))
+        # The rows show the lines that set hooks, whole, so the card cuts none of
+        # them; the yes still covers the whole front matter. A line too long for a
+        # row withholds the card's Turn on; the CLI shows it and can still allow it.
+        shown, whole = rows(found.files)
+        keys = (CUT_KEY,) if found.cut else ("hooks",) if whole else ("hooks", UNREADABLE)
+        held.append(HeldFile("project", folder, path, keys, shown, (), found.digest))
     return held
 
 

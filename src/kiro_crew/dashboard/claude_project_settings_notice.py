@@ -41,6 +41,7 @@ def claude_project_settings_text(
         TOO_LARGE,
         UNREADABLE,
     )
+    from kiro_crew.agent_sdk.claude_skill_hooks import CUT_KEY
 
     files = ", ".join(paths)
     tail = (
@@ -60,7 +61,7 @@ def claude_project_settings_text(
 
     # A file the row cannot show names its marker as its one key; the caller's own
     # sentence says what that file needs, so the marker is not named as a setting.
-    shown = [k for k in keys if k not in (UNREADABLE, TOO_LARGE, SENSITIVE)]
+    shown = [k for k in keys if k not in (UNREADABLE, TOO_LARGE, SENSITIVE, CUT_KEY)]
     words = [key_words(k) for k in shown[:_KEYS_NAMED]]
     if len(shown) > _KEYS_NAMED:
         words.append(f"{len(shown) - _KEYS_NAMED} more settings")
@@ -121,6 +122,7 @@ def cannot_show_text(folder: str, blocked: list[tuple[str, str]]) -> str:
     ``kirocrew project-settings allow``, which refuses it too.
     """
     from kiro_crew.agent_sdk import claude_project_settings_gate as gate
+    from kiro_crew.agent_sdk import claude_skill_hooks as skills
 
     bound = gate.APPROVABLE_MAX_BYTES // (1024 * 1024)
     parts: list[str] = []
@@ -129,9 +131,15 @@ def cannot_show_text(folder: str, blocked: list[tuple[str, str]]) -> str:
             parts.append(f" {path} is over {bound} MB; make it smaller.")
         elif key == gate.SENSITIVE:
             parts.append(f" {path} links to a protected file; replace the link with a real file.")
+        elif key == skills.CUT_KEY:
+            parts.append(
+                f" Kiro Crew could not check every file under {path}: there are more than "
+                f"{skills.MAX_FILES} skill, command or agent files or {skills.MAX_DIRS} "
+                "folders, or a front matter does not end. Remove some, or end it."
+            )
         else:
             parts.append(f" This row cannot show what {path} sets.")
-    if any(key in (gate.TOO_LARGE, gate.SENSITIVE) for _path, key in blocked):
+    if any(key in (gate.TOO_LARGE, gate.SENSITIVE, skills.CUT_KEY) for _path, key in blocked):
         return "".join(parts) + (
             " Until then, kirocrew project-settings allow cannot turn it on either. A new "
             "chat then lists it again."
@@ -151,9 +159,10 @@ def notice_rows_by_folder(hold: Any) -> dict[str, dict[str, Any]]:
         TOO_LARGE,
         UNREADABLE,
     )
+    from kiro_crew.agent_sdk.claude_skill_hooks import CUT_KEY
     from kiro_crew.dashboard.claude_settings_words import value_row
 
-    _UNSHOWABLE = (UNREADABLE, TOO_LARGE, SENSITIVE)
+    _UNSHOWABLE = (UNREADABLE, TOO_LARGE, SENSITIVE, CUT_KEY)
     by_folder: dict[str, dict[str, Any]] = {}
     for held in hold.files:
         entry = by_folder.setdefault(
