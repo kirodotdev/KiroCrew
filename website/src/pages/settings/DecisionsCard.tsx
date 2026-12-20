@@ -21,6 +21,7 @@ import {
   DECISIONS_NUDGE_WAKE_PROVIDER_PATH,
   POINT_ACTIVE,
   POINT_NEEDS_SCOPE,
+  POINT_TOO_SLOW,
   readDecisions,
   readModelRoute,
   readNudgeWake,
@@ -367,6 +368,7 @@ export function DecisionsCard() {
     'memory.recall': i18nT('pages.developer.featurePreviewsTab.decisions_point_memory_recall'),
     'nudge.wake': i18nT('pages.developer.featurePreviewsTab.decisions_point_nudge_wake'),
     'browser.step': i18nT('pages.developer.featurePreviewsTab.decisions_point_browser_step'),
+    'voice.addressed': i18nT('pages.developer.featurePreviewsTab.decisions_point_voice_addressed'),
   }
   const POINT_WHAT: Record<string, string> = {
     'skills.select': i18nT('pages.developer.featurePreviewsTab.decisions_what_skills_select'),
@@ -381,10 +383,12 @@ export function DecisionsCard() {
     ),
     'nudge.wake': i18nT('pages.developer.featurePreviewsTab.decisions_what_nudge_wake'),
     'browser.step': i18nT('pages.developer.featurePreviewsTab.decisions_what_browser_step'),
+    'voice.addressed': i18nT('pages.developer.featurePreviewsTab.decisions_what_voice_addressed'),
   }
   const STATUS_WORD: Record<string, string> = {
     [POINT_ACTIVE]: i18nT('pages.developer.featurePreviewsTab.decisions_status_active'),
     [POINT_NEEDS_SCOPE]: i18nT('pages.developer.featurePreviewsTab.decisions_status_needs_scope'),
+    [POINT_TOO_SLOW]: i18nT('pages.developer.featurePreviewsTab.decisions_status_too_slow'),
   }
   const smallModelJudgeWord = i18nT(
     'pages.developer.featurePreviewsTab.decisions_status_judged_by_small_model',
@@ -396,6 +400,7 @@ export function DecisionsCard() {
     compaction: i18nT('pages.developer.featurePreviewsTab.decisions_compaction'),
     memory_text: i18nT('pages.developer.featurePreviewsTab.decisions_memory_text'),
     nudge_evidence: i18nT('pages.developer.featurePreviewsTab.decisions_nudge_evidence'),
+    desktop_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_text'),
     browser: i18nT('pages.developer.featurePreviewsTab.decisions_browser'),
   }
   const SCOPE_DESC: Record<string, string> = {
@@ -403,7 +408,11 @@ export function DecisionsCard() {
     compaction: i18nT('pages.developer.featurePreviewsTab.decisions_compaction_desc'),
     memory_text: i18nT('pages.developer.featurePreviewsTab.decisions_memory_text_desc'),
     nudge_evidence: i18nT('pages.developer.featurePreviewsTab.decisions_nudge_evidence_desc'),
+    desktop_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_text_desc'),
     browser: i18nT('pages.developer.featurePreviewsTab.decisions_browser_desc'),
+  }
+  const SCOPE_HINT: Record<string, string> = {
+    desktop_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_text_hint'),
   }
   const TIER_LABEL: Record<string, string> = {
     simple: i18nT('pages.developer.featurePreviewsTab.decisions_tier_simple'),
@@ -435,6 +444,7 @@ export function DecisionsCard() {
     compaction: view.compaction,
     memory_text: view.memoryText,
     nudge_evidence: view.nudgeEvidence,
+    desktop_text: view.desktopText,
     browser: view.browser,
   }
 
@@ -900,7 +910,7 @@ export function DecisionsCard() {
                     className={`ml-auto shrink-0 rounded px-1 text-[10px] font-medium ${
                       row.status === POINT_ACTIVE
                         ? 'text-accent'
-                        : row.status === POINT_NEEDS_SCOPE
+                        : row.status === POINT_NEEDS_SCOPE || row.status === POINT_TOO_SLOW
                           ? 'text-warn'
                           : 'text-muted'
                     }`}
@@ -947,6 +957,7 @@ export function DecisionsCard() {
                     scopeDescription={
                       shownRow.needsScope ? SCOPE_DESC[shownRow.needsScope] : undefined
                     }
+                    scopeHint={shownRow.needsScope ? SCOPE_HINT[shownRow.needsScope] : undefined}
                     scopeGranted={
                       shownRow.needsScope ? SCOPE_GRANTED[shownRow.needsScope] === true : false
                     }

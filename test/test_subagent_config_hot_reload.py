@@ -71,7 +71,6 @@ class TestReconfigureDerivesEveryField:
         mgr._global_approval_mode = "interactive"  # the value cached at boot
         fresh = KiroCrewConfig()
         fresh.agent.max_subagents = 7
-        fresh.agent.subagent_max_turns = 42
         fresh.agent.subagent_timeout_secs = 900
         fresh.agent.subagent_stall_idle_secs = 77
         fresh.agent.subagent_spawn_stagger_secs = 0.25
@@ -83,7 +82,6 @@ class TestReconfigureDerivesEveryField:
         await _dispatch(
             fresh,
             "agent.max_subagents",
-            "agent.subagent_max_turns",
             "agent.subagent_timeout_secs",
             "agent.subagent_stall_idle_secs",
             "agent.subagent_spawn_stagger_secs",
@@ -94,7 +92,8 @@ class TestReconfigureDerivesEveryField:
         )
 
         assert mgr.max_concurrent == 7
-        assert mgr._default_turn_limit == 42
+        # No config path sets a turn limit: the manager keeps the one it was built with.
+        assert mgr._default_turn_limit == 100
         assert mgr._default_timeout == 900
         assert mgr._stall_idle_secs == 77
         assert mgr._spawn_stagger_secs == 0.25
@@ -468,7 +467,7 @@ class TestEndToEndThroughConfigWatch:
     async def test_a_file_write_reaches_the_manager(self, tmp_path: Path) -> None:
         cfg_file = tmp_path / "config.json"
         local = tmp_path / "config.local.json"
-        _write(cfg_file, {"agent": {"max_subagents": 4, "subagent_max_turns": 50}})
+        _write(cfg_file, {"agent": {"max_subagents": 4, "subagent_timeout_secs": 900}})
         with (
             patch("kiro_crew.config.loader.config_path", return_value=cfg_file),
             patch("kiro_crew.config.loader.config_local_path", return_value=local),
@@ -477,10 +476,22 @@ class TestEndToEndThroughConfigWatch:
             watch = live.watch()
             mgr = _mgr(max_concurrent=4)
             watch.prime(KiroCrewConfig.load())
-            _write(cfg_file, {"agent": {"max_subagents": 6, "subagent_max_turns": 9}})
+            _write(
+                cfg_file,
+                {
+                    "agent": {
+                        "max_subagents": 6,
+                        "subagent_timeout_secs": 600,
+                        "subagent_max_turns": 9,
+                    }
+                },
+            )
             change = await watch.refresh_now()
 
         assert change is not None
-        assert {"agent.max_subagents", "agent.subagent_max_turns"} <= change.changed
+        assert {"agent.max_subagents", "agent.subagent_timeout_secs"} <= change.changed
         assert mgr.max_concurrent == 6
-        assert mgr._default_turn_limit == 9
+        assert mgr._default_timeout == 600
+        # A turn limit the file still stores is a retired key: the manager keeps the
+        # one it was built with.
+        assert mgr._default_turn_limit == 100

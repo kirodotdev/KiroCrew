@@ -51,7 +51,6 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_OPENCODE,
 )
 from kiro_crew.agent_sdk.capabilities import MODEL_NAMESPACE_CLAUDE_CODE
-from kiro_crew.agent_sdk.kas_floor_wait import await_kas_floor_verdict
 from kiro_crew.aws_project_profiles import (
     AWS_PROFILE_ENV,
     bound_profile_env,
@@ -1301,13 +1300,8 @@ async def _get_or_create_impl(
             raise
         owner._record_pool_decision(pool_decision, key)
     if pooled is None:
-        # A defaulted KAS waits (bounded) for the kiro-cli floor's verdict, so
-        # the factory below picks the backend the verdict decided.
-        # A Bot's workers run on its member route too, so they wait on that verdict.
-        await await_kas_floor_verdict(member=_is_member_key(key) or _is_crewmate_worker_key(key))
-        # The verdict can install a new factory before it releases this wait (a
-        # confirmed v3 reloads the live config), so a waiting spawn takes the
-        # factory in force now, not the one it copied before waiting.
+        # A live config reload can install a new factory while this spawn was
+        # being admitted, so it takes the factory in force now.
         factory = owner._provider_factory or factory
         if self._is_member_key(key) or _is_crewmate_worker_key(key):
             # A Bot's backend can depend on its files on disk (worker hooks, tool

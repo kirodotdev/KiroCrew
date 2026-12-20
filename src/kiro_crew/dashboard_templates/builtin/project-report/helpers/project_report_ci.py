@@ -24,13 +24,27 @@ _NEVER_RAN = {"skipping"}
 _RUNNING = {"pending"}
 
 
+def _no_checks_yet(out: subprocess.CompletedProcess[str]) -> bool:
+    """gh's answer for a head with no check at all: exit 1, nothing on stdout."""
+    err = out.stderr.strip()
+    return (
+        out.returncode == 1
+        and err.startswith("no checks reported on the '")
+        and err.endswith("' branch")
+    )
+
+
 def _gh(*args: str) -> object:
     out = subprocess.run(
         ["gh", *args], capture_output=True, text=True, encoding="utf-8", timeout=60, check=False
     )
     # `gh pr checks` exits 8 while checks are pending and 1 when some failed; the JSON
-    # is still printed, so only an empty stdout is a failure.
+    # is still printed, so only an empty stdout is a failure -- except gh's answer for a
+    # head with no check yet (just pushed, or every workflow filtered out), which is an
+    # empty board.
     if not out.stdout.strip():
+        if args[:2] == ("pr", "checks") and _no_checks_yet(out):
+            return []
         sys.exit(f"gh {' '.join(args)} failed: {out.stderr.strip() or out.returncode}")
     return json.loads(out.stdout)
 

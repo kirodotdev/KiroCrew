@@ -4,10 +4,10 @@
 ``cli_server`` and never start the gateway. ``run_gateway`` (from ``slack.gateway``) and the
 dashboard fallback-page marker (from ``dashboard.handlers.core``) were bound at module scope,
 so each of them loaded the whole handler tree, numpy and the channel adapters. ``kirocrew
-token`` and ``kirocrew status`` import only their owners (``cli_server_requests``,
-``cli_server_status``), which leave the facade and its session, context and vector-memory
-imports unloaded. The checks run in a fresh interpreter: the warm test process already holds
-them.
+token``, ``status``, ``service``, ``sandbox`` and ``logs`` import only their owners
+(``cli_server_requests``, ``cli_server_status``, ``cli_server_service``), which leave the facade
+and its session, context and vector-memory imports unloaded. The checks run in a fresh
+interpreter: the warm test process already holds them.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ _DEFERRED = (
     "kiro_crew.dashboard.handlers.core",
 )
 
-#: What ``kirocrew token`` and ``kirocrew status`` must not load: the facade itself, and the
+#: What the commands dispatched from an owner must not load: the facade itself, and the
 #: modules its ``gateway`` and ``run`` commands import (~1,200 modules between them).
 _FACADE_ONLY = (
     "kiro_crew.cli_server",
@@ -59,6 +59,7 @@ def cold_imports(tmp_path_factory: pytest.TempPathFactory) -> dict[str, list[str
     code = (
         "import sys\n"
         "import kiro_crew.cli_server_requests, kiro_crew.cli_server_status\n"
+        "import kiro_crew.cli_server_service\n"
         f"owners = [m for m in {list(_FACADE_ONLY)!r} if m in sys.modules]\n"
         "import kiro_crew.cli_server\n"
         f"facade = [m for m in {list(_DEFERRED)!r} if m in sys.modules]\n"
@@ -83,7 +84,7 @@ def test_cli_server_import_leaves_the_gateway_process_modules_unloaded(
     assert cold_imports["facade"] == []
 
 
-def test_token_and_status_owners_leave_the_facade_unloaded(
+def test_the_dispatched_owners_leave_the_facade_unloaded(
     cold_imports: dict[str, list[str]],
 ) -> None:
     assert cold_imports["owners"] == []
@@ -102,7 +103,11 @@ def _imported_modules(body: list[ast.stmt]) -> set[str]:
     return names
 
 
-def test_cli_dispatch_of_token_and_status_never_imports_the_facade() -> None:
+#: The ``main()`` branches that dispatch from an owner, never through the facade.
+_OWNER_DISPATCHED = ("token", "status", "service", "sandbox", "logs")
+
+
+def test_cli_dispatch_from_an_owner_never_imports_the_facade() -> None:
     from kiro_crew import cli
 
     tree = ast.parse(Path(cli.__file__).read_text(encoding="utf-8"))
@@ -117,10 +122,10 @@ def test_cli_dispatch_of_token_and_status_never_imports_the_facade() -> None:
             isinstance(left, ast.Attribute)
             and left.attr == "command"
             and isinstance(right, ast.Constant)
-            and right.value in ("token", "status")
+            and right.value in _OWNER_DISPATCHED
         ):
             branches[right.value] = _imported_modules(node.body)
-    assert set(branches) == {"token", "status"}
+    assert set(branches) == set(_OWNER_DISPATCHED)
     for command, modules in branches.items():
         assert "kiro_crew.cli_server" not in modules, command
 

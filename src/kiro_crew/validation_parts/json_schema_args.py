@@ -195,10 +195,18 @@ def _json_equal(a: Any, b: Any) -> bool:
     ``{"enum": [1]}`` or ``{"const": 1}`` would wrongly admit boolean ``true``
     (and vice-versa), forwarding a value the declared contract forbids. JSON
     keeps booleans and numbers as distinct types, so a boolean may equal ONLY a
-    boolean. Numeric ``1 == 1.0`` is preserved (JSON has one number type).
+    boolean. Numeric ``1 == 1.0`` is preserved (JSON has one number type). Arrays
+    and objects compare member by member under the same rule, so a nested
+    ``{"const": {"on": true}}`` does not admit ``{"on": 1}``.
     """
     if isinstance(a, bool) or isinstance(b, bool):
         return isinstance(a, bool) and isinstance(b, bool) and a == b
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_json_equal(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_json_equal(a[k], b[k]) for k in a)
+    if isinstance(a, (list, dict)) or isinstance(b, (list, dict)):
+        return False
     return a == b
 
 
@@ -390,10 +398,21 @@ def validate_mcp_tool_arguments(
             # app-controlled array could otherwise saturate a validation
             # worker). ``json.dumps`` renders ``true``/``1`` distinctly, so this
             # ALSO preserves JSON boolean-vs-number semantics (``True != 1``).
+            def _json_key(value: Any) -> Any:
+                # The form two JSON-equal values share: an integral float as an int,
+                # so ``1`` and ``1.0`` count as one value.
+                if isinstance(value, float) and value.is_integer():
+                    return int(value)
+                if isinstance(value, list):
+                    return [_json_key(item) for item in value]
+                if isinstance(value, dict):
+                    return {key: _json_key(item) for key, item in value.items()}
+                return value
+
             seen_keys: set[str] = set()
             for item in arguments:
                 try:
-                    key = json.dumps(item, sort_keys=True, separators=(",", ":"))
+                    key = json.dumps(_json_key(item), sort_keys=True, separators=(",", ":"))
                 except (TypeError, ValueError):
                     key = repr(item)
                 if key in seen_keys:

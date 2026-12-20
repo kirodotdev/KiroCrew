@@ -241,8 +241,10 @@ _user_file_cache: dict[tuple[str, str], tuple[ScriptHook, ...]] = {}
 #: least one convertible hook beyond the cap), keyed like :data:`_user_file_cache`,
 #: so a cap overflow is noted once per unchanged file rather than recomputed every
 #: turn. A document skipped for being disabled, confirm-only, an unknown trigger or
-#: a bad matcher is not a cap truncation and never flips this.
-_user_file_doc_counts: dict[tuple[str, str], bool] = {}
+#: a bad matcher is not a cap truncation and never flips this. Beside it, the
+#: ``(trigger, matcher)`` of each document dropped for its matcher
+#: (``hook_file_conversion._unread_matchers``), so a chat can name them every turn.
+_user_file_doc_counts: dict[tuple[str, str], tuple[bool, tuple[tuple[str, str], ...]]] = {}
 
 #: Snapshots (one digest of the directory's files + their content) whose cap
 #: overflow has already been warned about and SEL-audited, so a cap drop is
@@ -961,6 +963,7 @@ def user_hook_files() -> list[ScriptHook]:
             f"userfile:{path.stem}",
             _USER_FILE_ORIGIN,
             functools.partial(_hook_documents_from_bytes, path, raw),
+            path.name,
         )
         hooks_truncated = hooks_truncated or over_cap
         converted.append(cached)

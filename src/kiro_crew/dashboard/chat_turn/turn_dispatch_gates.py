@@ -953,7 +953,17 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # gate; only the refusal path awaits (it records the turn as owed).
     from kiro_crew import crew_pause
 
-    if crew_pause.holds_slot(slot):
+    if (
+        turn._agent_started
+        and slot._turn_kas_wake_sid
+        and (crew_pause.holds_slot(slot) or crew_pause.resume_in_flight(slot.key))
+    ):
+        # A Bot's job wake while the Bot is paused or its Resume runs: the engine
+        # already runs it, so its stream opens only to cancel it, as a Stop pressed
+        # while it was prepared does. Nothing continues it; the job's record stays.
+        logger.info("Cancelling the job wake for %s: its Bot is paused", session_key)
+        turn._agent_cancel_owed = True
+    elif crew_pause.holds_slot(slot):
         logger.info("Aborting dispatch for %s: its conductor mode crew is paused", session_key)
         # Its prompt is already in the transcript: Resume all must continue it,
         # whatever the pause's own Stop of this session answered.

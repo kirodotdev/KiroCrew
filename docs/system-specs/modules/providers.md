@@ -2150,7 +2150,8 @@ tool-less session. The session-scoped barrier and its budget are specified in
 [acp-client.md](acp-client.md#kas-managed-mcp-readiness).
 
 The one concrete provider. It spawns a long-lived harness subprocess — by default
-`kiro-cli acp --agent <name>` — and speaks JSON-RPC 2.0 over stdio.
+KAS, Kiro Crew's own bundled engine, which every KAS spawn runs
+(`acp/kas_route.py`) — and speaks JSON-RPC 2.0 over stdio.
 
 `AcpProvider`'s own behaviour lives in `providers/acp_*.py` owner modules, one
 responsibility each. A moved member's body is a module-level function there whose

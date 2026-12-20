@@ -112,6 +112,8 @@ _TO_DICT_KEYS = (
     "trust",
     "trust_scope",
     "trust_reads",
+    "chat_yolo_remaining_secs",
+    "mode_own_pick",
     "trusted_patterns_count",
     "slack_linked",
     "slack_channel",

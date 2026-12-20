@@ -68,7 +68,7 @@ omit the policy.
 | `agent_catalog` | adapter | `DefaultAgentCatalogProvider` (`builtin_agents()` → `[]`) | edition agent-catalog rows |
 | `prompt_sources` | adapter | `DefaultPromptSourceProvider` (`prompt_source_roots()` → `[]`) | edition prompt/SOP roots |
 | `skill_discovery` | adapter | `DefaultSkillDiscoveryProvider` (`skill_providers()` → `[]`) | edition skill discovery providers for the multi-provider search |
-| `tips` | adapter | `DefaultTipsProvider` (`tips_pool()` → `None`) | the edition's feature-tip pool. The one **REPLACE-capable** seam: a supplied `TipsPool` takes over from the public curated file AND the docs-scan catalog instead of being unioned into them, because a public tip advertises a capability an edition build may not have or may not expose. An empty pool means "this build shows no tips" |
+| `tips` | adapter | `DefaultTipsProvider` (`tips_pool()` → `None`) | the edition's feature-tip pool. The one **REPLACE-capable** seam: a supplied `TipsPool` takes over from the public curated file AND the docs-scan catalog instead of being unioned into them, because a public tip advertises a capability an edition build may not have or may not expose. An empty pool means "this build shows no tips". An optional `TipsPool.weights` (tip id to a finite number above zero, 1.0 when absent) scales how likely the card is to pick a tip, in both its weighted pick and its random explore pick; empty is the uniform pick |
 | `denied_rules` | adapter | `DefaultDeniedRuleProvider` (`denied_rules()` → `[]`) | edition denied-command rules that are default-on but USER-DISABLEABLE (distinct from `security`, the un-weakenable overlay floor) |
 | `import_sources` | adapter | `DefaultImportSourceProvider` (`import_sources()` → `[]`) | edition onboarding-import sources |
 | `capability_manager` | adapter | `DefaultCapabilityManager` (`available()` → `False`) | operations-based external package manager: MCP servers, skills, agent packages, and client plugins |
@@ -911,7 +911,10 @@ Wired sites:
   verdict is kept only if neither the governance generation, the published redaction setting,
   nor this thread's redact-degrade count moved while it ran, so an
   answer the bare baseline gave in the active context's place is never reused; a scan that
-  raises caches nothing and still fails closed.
+  raises caches nothing and still fails closed. Inside `scan_verdicts_not_kept()` (a
+  context variable) a scan still reads the kept verdicts and runs in full but keeps none:
+  the file diff's vet of a media or byte side scans many one-off windows of one file, which
+  would otherwise evict every other caller's verdicts.
 - Gate-side LOG lines (`kiro_crew.platform.redact_log_via_context`) — the same
   companion-aware redaction for an operational log or audit line, which unlike an
   egress sink cannot afford to raise. `redact_via_context` propagates
@@ -1083,7 +1086,9 @@ Wired sites:
   for a credential it READ as expired, never for one it could not read. An
   expired answer leaves the run unstarted and tells its owner `remedy`, once
   per wait ([learn-cron-dashboard](learn-cron-dashboard.md)). A manual Run, command and
-  script jobs are not asked. The public build answers `None`, so every run
+  script jobs are not asked, nor is a job set not to wait
+  (`CronJob.wait_for_host_sign_in` false). Any reading at all, expired or not,
+  is also what `preflight.has_host_sign_in()` reads to offer that field. The public build answers `None`, so every run
   starts as before.
 - `mcp_gateway/gatewayd.py::_compose_and_apply`: **the one exception to "the
   daemon never composes": telemetry only.** On a consenting non-standalone host

@@ -31,6 +31,7 @@ from kiro_crew.platform.update_capability import (
     auto_update_effect,
     derive_capability,
 )
+from kiro_crew.testing.wait import async_wait_until
 
 ART = "https://download.crew.kiro.dev"
 GOOD_SIGNATURE = {
@@ -290,6 +291,37 @@ class TestVerification:
     def test_a_genuine_installer_is_staged(self, headless):
         path = self._stage(self._release(), b"MZinstaller")
         assert path.read_bytes() == b"MZinstaller"
+
+    def test_two_stagers_of_one_release_both_get_the_installer(self, headless):
+        release = self._release()
+        target = desktop.staged_path(release)
+        parts: list[Path] = []
+
+        async def run() -> list[object]:
+            both_written = asyncio.Event()
+
+            async def download(_release, dest: Path) -> None:
+                dest.write_bytes(b"MZinstaller")
+                parts.append(dest)
+                if len(parts) == 2:
+                    both_written.set()
+                await async_wait_until(both_written.is_set)
+
+            def one():
+                return desktop.stage(
+                    release,
+                    PUBLISHERS,
+                    download=download,
+                    signature_reader=lambda _p: dict(GOOD_SIGNATURE),
+                )
+
+            return await asyncio.gather(one(), one(), return_exceptions=True)
+
+        results = asyncio.run(run())
+        assert results == [target, target]
+        assert len(set(parts)) == 2
+        assert target.read_bytes() == b"MZinstaller"
+        assert list(desktop.staging_dir().iterdir()) == [target]
 
     def test_the_install_directory_needs_the_apps_executable(self, tmp_path):
         with pytest.raises(desktop.DesktopUpdateError) as err:

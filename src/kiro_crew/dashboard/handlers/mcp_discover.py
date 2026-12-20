@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
@@ -47,6 +47,9 @@ from kiro_crew.mcp_providers.capability import CapabilityProvider
 from kiro_crew.mcp_providers.official import OfficialRegistryProvider
 from kiro_crew.mcp_utils import mcp_server_alias
 from kiro_crew.sel import sel
+
+if TYPE_CHECKING:
+    from kiro_crew.mcp_discovery_server_info import McpServerInfo
 
 logger = logging.getLogger(__name__)
 
@@ -125,8 +128,8 @@ def _derive_install_name(server_id: str) -> str:
     return re.sub(r"[^@a-zA-Z0-9_.-]+", "-", short).strip("-.")
 
 
-def _configured_server_names() -> set[str]:
-    """Names of all MCP servers KiroCrew currently knows about.
+def _configured_servers() -> dict[str, McpServerInfo]:
+    """All MCP servers Kiro Crew currently knows about, by name.
 
     Same source as the ``/api/mcp`` list endpoint so the ``installed``
     cross-ref matches what the config table shows.
@@ -136,10 +139,49 @@ def _configured_server_names() -> set[str]:
     from kiro_crew.mcp_discovery import list_servers
 
     try:
-        return {s.name for s in list_servers()}
+        return {s.name: s for s in list_servers()}
     except Exception:
         logger.debug("list_servers failed during discover cross-ref", exc_info=True)
-        return set()
+        return {}
+
+
+def _runs_a_launch(server: McpServerInfo, launches: tuple[str, ...]) -> bool:
+    """True when *server* connects to one of *launches* or starts one at any version.
+
+    A version follows a package or image name after ``@`` (npm, an image digest),
+    ``==`` (PyPI) or ``:`` (an image tag).
+    """
+    if server.url and server.url in launches:
+        return True
+    args = server.args if isinstance(server.args, list) else []
+    return any(
+        arg == launch or (arg.startswith(launch) and arg[len(launch)] in "@=:")
+        for arg in args
+        if isinstance(arg, str)
+        for launch in launches
+    )
+
+
+def _is_installed(row: McpSearchResult, configured: dict[str, McpServerInfo]) -> bool:
+    """Whether *row* is a server this gateway configures.
+
+    A discovered server lands in config under its sanitized short name (or, for
+    legacy slashed ids, its kiro-safe alias); the raw provider id covers edition
+    registry ids. The id and the alias name one registry server, but owners share
+    a short name (``.../github``), so the server under it counts only when it runs
+    one of the row's launches. A row that names no launch keeps the name match. A
+    URL with a ``{placeholder}`` is filled in after install, so it cannot be
+    compared: it is checked after the concrete launches and counts only for a
+    server that connects by URL, never against a package the server runs.
+    """
+    if row.installed or row.id in configured or mcp_server_alias(row.id) in configured:
+        return True
+    server = configured.get(_derive_install_name(row.id))
+    if server is None:
+        return False
+    if not row.launches or _runs_a_launch(server, row.launches):
+        return True
+    return bool(server.url) and any("{" in launch for launch in row.launches)
 
 
 def _same_core_spec(a: dict, b: dict) -> bool:
@@ -261,15 +303,11 @@ async def search_registry(
     # Cross-ref against KiroCrew's configured servers so the UI can badge
     # already-installed entries. list_servers() reads config files
     # synchronously — offload it.
-    configured = await asyncio.to_thread(_configured_server_names)
+    configured = await asyncio.to_thread(_configured_servers)
 
     items = []
     for r in search_response.results:
-        # A discovered server lands in config under its sanitized short name
-        # (or, for legacy slashed ids, its kiro-safe alias) — check all
-        # plausible keys plus the raw provider id (edition registry ids).
-        candidates = {r.id, _derive_install_name(r.id), mcp_server_alias(r.id)}
-        installed = r.installed or bool(candidates & configured)
+        installed = _is_installed(r, configured)
         # All provider-sourced fields are attacker-controllable — redact
         # before surfacing (same posture as the skills discover endpoint).
         items.append(

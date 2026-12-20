@@ -746,6 +746,12 @@ function createIpcRegistrar({
           log: makeUpdaterLogger(log),
         }).start();
       } catch (error) { log("overnight update init failed: " + ((error && error.stack) || error)); }
+    } else {
+      // No overnight cycle runs without an updater that can schedule one, but last
+      // night's record still settles before the gateway starts and takes its notice.
+      try {
+        overnight.settleLastNight({ store, currentVersion: app.getVersion(), log: makeUpdaterLogger(log) });
+      } catch (error) { log("overnight record settle failed: " + ((error && error.stack) || error)); }
     }
 
     updaterRegistered = true;

@@ -196,7 +196,6 @@ KNOWN_GAPS: tuple[str, ...] = (
     "mcp-core | undescribed | workflow_status | run_id",
     "mcp-guide | undescribed | diagnose_settings | topic",
     "mcp-guide | undescribed | find_setting | query",
-    "mcp-guide | undescribed | find_ui | lang",
     "mcp-guide | undescribed | find_ui | query",
     "mcp-guide | undescribed | get_change_status | change_id",
     "mcp-guide | undescribed | get_member_capabilities | member",

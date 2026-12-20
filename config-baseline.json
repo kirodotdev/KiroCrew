@@ -33,6 +33,7 @@
         "acp_failover": {},
         "kas_bundle": false,
         "kas_api_key_sign_in": false,
+        "kas_api_key_first": false,
         "kas_persist_mcp_sign_in": true,
         "kas_repair_kiro_cli_extract": true,
         "kas_refuse_plain_http_mcp_headers": false,
@@ -146,8 +147,8 @@
         "subagent_light_tier": false,
         "subagent_light_lean_context": false,
         "subagent_memory": "full",
-        "subagent_max_turns": 1000,
-        "subagent_timeout_secs": 10800,
+        "subagent_timeout_secs": 0,
+        "subagent_max_credits": 5000.0,
         "subagent_stall_idle_secs": 120,
         "completion_keep": "head",
         "completion_keep_chars": 3000,
@@ -476,15 +477,14 @@
       "kind": "core",
       "type": "boolean",
       "required": false,
-      "deprecated": false,
+      "deprecated": true,
       "sensitive": false,
       "tags": [],
       "label": "KAS: run Kiro Crew's own engine bundle",
-      "help": "When true, the 'kas' backend spawns the @kiro/agent build that 'kirocrew kas install' laid down under the data home (engines/kas/) with its own Node runtime, instead of reaching the engine through kiro-cli's ACP relay. kiro-cli is not needed on this route, and the engine takes its credential from Kiro Crew's own sign-in (the dashboard's Sign in), never from kiro-cli's store, unless agent.kas_api_key_sign_in hands it KIRO_API_KEY. With nothing installed the gateway installs the pinned engine at the first spawn. With false, KAS still takes this route when kiro-cli's relay cannot run on the host (no kiro-cli, or one that is not signed in). When unset, every build (desktop app, wheel, image or source checkout) prefers the built-in engine: KAS runs on it once Kiro Crew's own sign-in is usable, and a host signed in only to kiro-cli keeps kiro-cli until then (acp.kas_build_default). If that first move to the engine fails, the chat runs on kiro-cli. A saved value always wins, and save() leaves the key off disk until it is set. This dataclass default stays false so the committed config-schema snapshot is the same for every build.",
+      "help": "Deprecated: ignored. KAS always runs Kiro Crew's own engine (the @kiro/agent build under the data home's engines/kas/, installed by the gateway when it is missing) on Kiro Crew's own sign-in, and never kiro-cli. A saved value is still loaded and saved back as written, so no config file is rewritten; the gateway logs once that it is ignored.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": false,
-      "requiresRestart": true
+      "defaultValue": false
     },
     {
       "path": "agent.kas_api_key_sign_in",
@@ -495,7 +495,22 @@
       "sensitive": false,
       "tags": [],
       "label": "KAS: sign in with KIRO_API_KEY on Kiro Crew's own engine",
-      "help": "When true, Kiro Crew's own engine bundle (see agent.kas_bundle) signs in with KIRO_API_KEY when Kiro Crew's own sign-in holds no identity: the key set in the gateway's environment or in the data home's .env is handed to the engine, as kiro-cli's relay is handed it. For hosts that cannot finish a browser sign-in, such as CI and test machines. A stored Kiro Crew sign-in, even an expired one, still wins over the key (remove it with 'kirocrew kas logout'), and with false a key in the environment has no effect on this route. The agent's own commands can read the key on this route, as on the 'kiro' backend. kirocrew doctor and the dashboard's sign-in card name the key as the sign-in in use, the model picker lists the models the key is served once a chat has started, and credit usage shows the balance of the key's account when Kiro answers for the key (otherwise it says Kiro Crew is running on a key and shows none); 'kirocrew kas whoami' still reports no Kiro Crew sign-in and names the key. Sign out does not turn the key off: set this to false and restart to stop using it.",
+      "help": "When true, Kiro Crew's own engine signs in with KIRO_API_KEY when Kiro Crew's own sign-in holds no identity: the key set in the gateway's environment or in the data home's .env is handed to the engine, as kiro-cli's relay is handed it. For hosts that cannot finish a browser sign-in, such as CI and test machines. A stored Kiro Crew sign-in, even an expired one, still wins over the key (remove it with 'kirocrew kas logout') unless agent.kas_api_key_first is on, and with false a key in the environment has no effect on this route. The agent's own commands can read the key on this route, as on the 'kiro' backend. kirocrew doctor and the dashboard's sign-in card name the key as the sign-in in use, the model picker lists the models the key is served once a chat has started, and credit usage shows the balance of the key's account when Kiro answers for the key (otherwise it says Kiro Crew is running on a key and shows none); 'kirocrew kas whoami' still reports no Kiro Crew sign-in and names the key. Sign out does not turn the key off: set this to false and restart to stop using it, or use Remove key on Settings > Kiro account, which also takes a key saved there out of the data home's .env.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false,
+      "requiresRestart": true
+    },
+    {
+      "path": "agent.kas_api_key_first",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "KAS: use KIRO_API_KEY before a stored sign-in",
+      "help": "When true, with agent.kas_api_key_sign_in on and KIRO_API_KEY set, Kiro Crew's own engine signs in with the key even when a Kiro Crew sign-in is stored. The stored sign-in is kept, and turning this off uses it again. A workload identity still wins over the key. The dashboard's 'Use a Kiro API key' form sets this with its 'Use this key instead of my sign-in' box.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false,
@@ -609,7 +624,7 @@
       "sensitive": false,
       "tags": [],
       "label": "KAS: engine credential",
-      "help": "How Kiro Crew's own engine bundle gets its credential. 'acp-callback' (the default) asks Kiro Crew, which answers from its Kiro sign-in. 'machine' starts the engine with --auth=machine: it reads the token file in agent.kas_token_path itself, and Kiro Crew never opens that file. Machine mode needs the crew_client feature preview, agent.kas_bundle true and the cell keys (endpoint, control plane endpoint, region); it has no default service.",
+      "help": "How Kiro Crew's own engine bundle gets its credential. 'acp-callback' (the default) asks Kiro Crew, which answers from its Kiro sign-in. 'machine' starts the engine with --auth=machine: it reads the token file in agent.kas_token_path itself, and Kiro Crew never opens that file. Machine mode needs the crew_client feature preview and the cell keys (endpoint, control plane endpoint, region); it has no default service.",
       "hasChildren": false,
       "enumValues": [
         "acp-callback",
@@ -2359,20 +2374,6 @@
       "defaultValue": "full"
     },
     {
-      "path": "agent.subagent_max_turns",
-      "kind": "core",
-      "type": "integer",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "SubAgent Max Turns",
-      "help": "Default tool-call budget per subagent.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": 1000
-    },
-    {
       "path": "agent.subagent_timeout_secs",
       "kind": "core",
       "type": "integer",
@@ -2381,10 +2382,24 @@
       "sensitive": false,
       "tags": [],
       "label": "SubAgent Timeout (seconds)",
-      "help": "Wall-clock timeout per subagent execution. 0 uses the same default. Clamped to 60s..86400s at load (0 is preserved). Raising it past 2 hours only helps the fire-and-forget spawn_run path: a BLOCKING spawn_sub_agents call collects for at most 2 hours whatever this is set to, so use spawn_run for work longer than that.",
+      "help": "Wall-clock deadline per subagent; 0 is none. Under 60s is raised.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": 10800
+      "defaultValue": 0
+    },
+    {
+      "path": "agent.subagent_max_credits",
+      "kind": "core",
+      "type": "number",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "SubAgent Max Credits",
+      "help": "Credit budget per subagent; 0 is off.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 5000.0
     },
     {
       "path": "agent.subagent_stall_idle_secs",
@@ -3567,7 +3582,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Repack Embedding Model Weights",
-      "help": "Keep a CPU-optimised second copy of the embedding model's weights, which makes background embedding faster. Turning it off saves about 450 MB while the model is loaded; background embedding gets slower, and new vectors differ very slightly from ones already stored. Applies the next time the model loads.",
+      "help": "Keep a CPU-optimised second copy of the embedding model's weights, which makes background embedding faster. Where that copy is made, as on Apple Silicon Macs, turning it off saves about 450 MB while the model is loaded; background embedding gets slower, and new vectors differ very slightly from ones already stored. On x86_64 Linux the shipped model gets no second copy, so this changes nothing there. Applies the next time the model loads.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
@@ -4283,7 +4298,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Lessons Per Message",
-      "help": "On each follow-up message, add up to three stored lessons that match it and have not been shown in the session yet. The session-start block holds only what fits its budget; this adds the rest as the topic reaches them. 'off' (default) adds nothing. 'shadow' adds nothing either and records, in the local injection receipts, which lessons 'enforce' would add. 'enforce' adds them. A stored true reads as 'enforce' and false as 'off'. Requires inject_lessons.",
+      "help": "On each message, a new session's first included, add up to three stored lessons that match it and have not been shown in the session yet. The session-start block holds only what fits its budget; this adds the rest as the topic reaches them. 'off' (default) adds nothing. 'shadow' adds nothing either and records, in the local injection receipts, which lessons 'enforce' would add. 'enforce' adds them. A stored true reads as 'enforce' and false as 'off'. Requires inject_lessons.",
       "hasChildren": false,
       "enumValues": [
         "off",
@@ -5803,7 +5818,7 @@
       "sensitive": true,
       "tags": [],
       "label": "Servers",
-      "help": "Server name -> {command, env, account, bots, channel_type}. channel_type names the chat app for the channels policy and defaults to the server name; two bots on one app are two entries with the same channel_type. command is the argv list that starts the server. env is passed to that process only; a credential-shaped key (TOKEN, SECRET, PASSWORD, KEY) must be a secret://NAME reference to a Settings -> Secrets entry, never a value. bots maps a bot name to {session or bot, allow_senders}: session is the session key new messages are delivered to; bot instead names a Bot, whose own chat then hears the messages and gets the server's tools (the Bots page writes these), allow_senders the chat user ids the bot may hear (none means it hears no one). The dashboard answers the bot's tool approvals. A bad entry is skipped with a warning. Takes effect after a restart.",
+      "help": "Server name -> {command, env, account, bots, channel_type}. channel_type names the chat app for the channels policy and defaults to the server name; two bots on one app are two entries with the same channel_type. command is the argv list that starts the server. env is passed to that process only; a credential-shaped key (TOKEN, SECRET, PASSWORD, KEY) must be a secret://NAME reference to a Settings -> Secrets entry, never a value. bots maps a bot name to {session or bot, allow_senders}: session is the session key new messages are delivered to; bot instead names a Bot, whose own chat then hears the messages and gets the server's tools (the Bots page writes these), allow_senders the chat user ids the bot may hear (none means it hears no one). Optional allow_conversations lists the conversation ids the bot listens in (none means every conversation; on Slack a one-to-one direct message always passes; a group direct message must be listed). The dashboard answers the bot's tool approvals. A bad entry is skipped with a warning. Takes effect after a restart.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {},
@@ -8129,6 +8144,51 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 15
+    },
+    {
+      "path": "files",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Files",
+      "help": "Disk budgets of the file viewer: its diff cache, and whole copies of large files a chat turn changed, for the Files tab's complete diff.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "diff_cache_max_bytes": 4294967296,
+        "snapshot_store_max_bytes": 2147483648
+      }
+    },
+    {
+      "path": "files.diff_cache_max_bytes",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Diff cache size (bytes)",
+      "help": "The most disk space the file viewer's diff cache ($KIROCREW_HOME/file-diff-cache) may use. When a new diff takes it past this size, the diffs read longest ago are deleted first. Default 4 GiB; loads clamped to [64 MiB, 1 TiB]. Read when each diff is stored, so a change applies to the next one.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 4294967296
+    },
+    {
+      "path": "files.snapshot_store_max_bytes",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Snapshot Store Budget (bytes)",
+      "help": "Disk space for the whole before and after copies of large files a chat turn changed, kept so the Files tab can show their complete diff. Past it the least recently viewed copies are removed and their diff says the snapshot expired. 0 keeps no copies.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 2147483648
     },
     {
       "path": "decisions",
@@ -12465,6 +12525,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.background_compaction",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: background_compaction",
+      "help": "Turn on the 'background_compaction' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.bot_chat_app_tools",
       "kind": "core",
       "type": "boolean",
@@ -13168,12 +13242,13 @@
       "deprecated": false,
       "sensitive": false,
       "tags": [],
-      "label": "New chats start on",
-      "help": "Approval mode a plain chat you start from the dashboard opens on: 'normal' asks before each tool; 'trust_reads' runs read-only tools and read-only shell commands without asking; 'trust' runs tools without asking and answers block-rule override cards, as picking Trust in the chat does. Crewmates, channels, schedules and agents keep their own settings, and the approval-modes policy can hold a chat on 'normal'.",
+      "label": "All chats mode",
+      "help": "The approval mode the chat picker's All chats pill sets: plain chats you start from the dashboard open on it, and open chats with no pick of their own take it when it is set. 'normal' asks before each tool; 'trust_reads' runs read-only tools and read-only shell commands without asking; 'approve_for_me' lets the engine approve the calls it judges safe, where the chat can hold it, and is 'normal' elsewhere; 'trust' runs tools without asking, as picking Trust in the chat does. Crewmates, channels, schedules and agents keep their own settings, and the approval-modes policy can hold a chat on 'normal'.",
       "hasChildren": false,
       "enumValues": [
         "normal",
         "trust_reads",
+        "approve_for_me",
         "trust"
       ],
       "defaultValue": "normal"
@@ -16042,7 +16117,7 @@
       "help": "When an update is ready, Kiro Crew restarts onto it shortly after midnight in your time zone (the timezone setting, else the computer's). Chats that were running pick up where they stopped, and every chat keeps its settings. False only shows that an update is available.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": true
+      "defaultValue": false
     },
     {
       "path": "connections_ui",

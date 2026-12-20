@@ -107,8 +107,7 @@ def _is_control_plane(element: Any) -> bool:
 
 def harness_marks_pointers(harness: object) -> bool:
     """:func:`marks_pointers` for the engine *harness* last spawned; False on another host's."""
-    bundle = getattr(harness, "bundle_engine_version", "")
-    version = bundle or getattr(harness, "relay_engine_version", "")
+    version = getattr(harness, "bundle_engine_version", "")
     return isinstance(version, str) and marks_pointers(version)
 
 

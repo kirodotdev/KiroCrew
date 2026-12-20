@@ -54,9 +54,6 @@ _READ_STAGE_DEPARTURES = {
     ("agent", "kas_repair_kiro_cli_extract"): False,
     # Fail closed the same way: a malformed value turns the override card off.
     ("agent", "deny_override"): False,
-    # A present but malformed harness choice is an unusable explicit choice, not
-    # an absent key: it takes the Kiro CLI floor, never the KAS product default.
-    ("agent", "acp_backend"): "",
     ("skills", "project_skills_enabled"): False,
     # Fail closed: a present non-bool must not ride the on default back into
     # local recording.

@@ -298,6 +298,11 @@ CONTEXT_COMPACTIONS = "kirocrew.context.compactions"
 #: is daemon instability that sessions are absorbing silently.
 MCP_RECONNECTS = "kirocrew.mcp.reconnects"
 
+#: One per session the gateway daemon names because its claim still matched no
+#: stub connection past the session start budget, though the gateway handed the
+#: session stubs: a chat whose MCP servers never came. No attributes.
+MCP_GATEWAY_UNMATCHED_CLAIMS = "kirocrew.mcp_gateway.claims.unmatched"
+
 #: One per tool-approval decision from the per-surface gate
 #: (``hooks.HookManager.on_tool_call``), which every surface consults before a
 #: tool runs. ``decision`` is the gate's own bounded action: ``auto_approve``

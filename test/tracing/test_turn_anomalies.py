@@ -340,6 +340,16 @@ def test_the_rate_limit_drops_extra_lines_then_counts_them(log):
     assert "suppressed" not in _lines(path)[-1]
 
 
+def test_a_record_naming_only_its_slot_is_limited_per_slot(log):
+    # turn_timing's slow_preparation line names a chat slot, not a session key.
+    path, _clock = log
+    for _ in range(turn_anomalies.RATE_LIMIT_LINES + 2):
+        turn_anomalies.write({"slot": "chat-a", "reasons": ["slow_preparation"]})
+    turn_anomalies.write({"slot": "chat-b", "reasons": ["slow_preparation"]})
+    slots = [line["slot"] for line in _lines(path)]
+    assert slots == ["chat-a"] * turn_anomalies.RATE_LIMIT_LINES + ["chat-b"]
+
+
 def _run_breaking_on_complete(source, clock, steps, after_complete):
     """Consume like the dashboard runner: break on complete, close later."""
 

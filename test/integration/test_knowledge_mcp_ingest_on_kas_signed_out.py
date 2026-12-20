@@ -12,10 +12,9 @@ path end to end through the real MCP tools on a real in-process gateway:
   writer (``auth.store.TokenStore.save``), while kiro-cli is signed out by the
   same reads production uses: no ``KIRO_API_KEY`` and no identity store under
   the test ``HOME`` (``acp.kas_route.kiro_cli_signed_out`` is asserted True);
-* ``KIROCREW_KIRO_BIN`` is ``kiro_cli_signed_out_launcher.py``, which serves the
-  KAS relay (``acp --agent-engine v3``) through the fake backend and answers
-  every kiro-cli engine start (``v2`` or no engine flag) with kiro-cli's
-  signed-out text, recording each start;
+* KAS runs Kiro Crew's own engine, here the harness's fake engine root, and
+  ``KIROCREW_KIRO_BIN`` is ``kiro_cli_signed_out_launcher.py``, which records
+  every start, so a start of kiro-cli would show;
 * the fake backend's opt-in host credential check
   (``KIROCREW_FAKE_ACP_EXPECT_HOST_TOKEN``) asks the host for
   ``_kiro/auth/getAccessToken`` before each prompt and fails it unless the
@@ -24,19 +23,13 @@ path end to end through the real MCP tools on a real in-process gateway:
 
 ``knowledge_add_document`` and then ``local_knowledge_search`` run off the event
 loop, as a managed MCP server would call them, with the port, local secret and
-caller block the harness's ``mcp_headers`` publishes. Asserted: the relay argv
-carries ``--agent-engine v3`` and ``--auth-method client``; the extraction pool
+caller block the harness's ``mcp_headers`` publishes. Asserted: the extraction pool
 built a ``SessionWorker``; the background runtime served the seeded token to the
 engine's callback; the scripted extraction was stored; the search returns the
-document with its ``**Source:**`` and ``**Link:**`` lines; and no kiro-cli engine
+document with its ``**Source:**`` and ``**Link:**`` lines; and no kiro-cli
 start was recorded from the start of the ingest to the end of the search.
 
-What this does NOT cover: ``KIROCREW_KIRO_BIN`` is an operator binary override,
-which pins the relay (``acp.kas_route`` never second-guesses it), so the spawn is
-recorded as the ``kiro_cli_launcher`` route with Crew auth. Neither the switch to
-Kiro Crew's own engine bundle nor the launcher-to-``kiro-cli-chat`` swap that a
-real signed-out host takes is exercised here. It is not a live sign-in either:
-the token never leaves the test.
+What this does NOT cover: a live sign-in. The token never leaves the test.
 """
 
 from __future__ import annotations
@@ -133,10 +126,6 @@ def _launches(log: Path) -> list[dict[str, Any]]:
     if not log.is_file():
         return []
     return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line]
-
-
-def _has_pair(argv: list[str], flag: str, value: str) -> bool:
-    return any(argv[i] == flag and argv[i + 1] == value for i in range(len(argv) - 1))
 
 
 def _as_mcp_caller(headers: dict[str, str], call: Callable[[], str]) -> str:
@@ -271,9 +260,8 @@ async def test_a_document_added_over_mcp_is_extracted_on_kas_and_found_with_its_
         assert source_lines, found
         assert link_lines == [f"**Link:** {DOC_SOURCE_URI}"], found
 
-        # Nothing reached kiro-cli's own engine, which needs kiro-cli's sign-in.
-        kiro_cli_starts = [e for e in window if e["route"] != launcher.ROUTE_KAS_RELAY]
-        assert kiro_cli_starts == [], kiro_cli_starts
+        # Nothing started kiro-cli: KAS runs Kiro Crew's own engine.
+        assert window == [], window
 
         # The engine's credential came from Crew's vault: the background runtime
         # answered the fake's callback, and with the seeded token.
@@ -281,12 +269,6 @@ async def test_a_document_added_over_mcp_is_extracted_on_kas_and_found_with_its_
         assert runtime is not None
         assert runtime._kas_host_auth is True
         assert runtime._kas_served_token_digest == token_digest(SEEDED_TOKEN)
-
-        relays = [e for e in _launches(launch_log) if e["route"] == launcher.ROUTE_KAS_RELAY]
-        assert relays, _launches(launch_log)
-        for entry in relays:
-            assert _has_pair(entry["argv"], "--agent-engine", "v3"), entry
-            assert _has_pair(entry["argv"], "--auth-method", "client"), entry
 
         assert built and all(isinstance(w, SessionWorker) for w in built), built
 

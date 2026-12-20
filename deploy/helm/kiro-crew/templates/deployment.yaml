@@ -211,10 +211,6 @@ spec:
               value: {{ .Values.port | quote }}
             - name: TMPDIR
               value: /tmp
-            {{- with .Values.kiroCliBin }}
-            - name: KIROCREW_KIRO_BIN
-              value: {{ . | quote }}
-            {{- end }}
             # Pod logs are readable by anyone with log access: print no login link.
             - name: KIROCREW_STARTUP_LOGIN_LINK
               value: "off"

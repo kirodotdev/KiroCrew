@@ -38,7 +38,7 @@ import type { MemberRosterRow } from '../api/client'
 import { GUIDE_ONLY_WITH_ITEMS } from '../uiLocations/guidePlans.gen'
 import { isDisabled } from './liveRegistry'
 import { alreadyAt, findUiLocation, itemIsNamed, pickAlternatives, pickItems, pickNameOf, type GuideActionRefusal, type GuideStepPlan } from './guideActions'
-import { isGuideTour, useGuide, useViewedSlot, type GuideView } from './GuideContext'
+import { isGuideTour, liveAddress, useGuide, useViewedSlot, type GuideView } from './GuideContext'
 import { guidePageLabel } from './guidePageLabel'
 import { finishedKeyFor } from './GuideOfferCard'
 import { isGuideLinkSlot } from './guideLinkHref'
@@ -1042,7 +1042,7 @@ function ActiveStep({ view, rect, preselected = false, awaitingConfirm = false }
         {/* A stalled ack step shows the way back instead: Next cannot be
             pressed without the control, and a row holds at most two buttons. */}
         {step.complete.kind === 'ack' && !(!rect && !waiting && ctx.stalled) && (
-          <Btn primary onClick={() => ctx.report('observed')} disabled={(!rect && !pointless) || offStepRoute(step)} data-testid="guide-next">
+          <Btn primary onClick={() => ctx.pressNext(false)} disabled={(!rect && !pointless) || offStepRoute(step)} data-testid="guide-next">
             {isFinalGuideStep(view) ? t('components.meetCrewmatesFlow.done') : t('components.guideLayer.next')}
           </Btn>
         )}
@@ -1161,8 +1161,10 @@ export default function GuideLayer() {
   // A `ui.show` guide's last step points at the control it was about. Pressing
   // that control is the person doing what the guide led them to, so it ends
   // the guide exactly as Done does, instead of leaving the panel standing over
-  // whatever the press just opened. Bubble phase: the control's own handler
-  // runs first, so the press still does what it always does. A destructive
+  // whatever the press just opened. The listener is on the control itself, so
+  // it runs before the control's own React handler (React listens at the
+  // root); the press still does what it always does, and a tour reads where
+  // the press left the page a macrotask later (`pressNext`). A destructive
   // control (`caution`) is different: its press usually opens a confirm, and
   // the guide must not end on the press alone. It ends once a dialog the press
   // opened has closed again (the person confirmed or backed out), or on Done.
@@ -1172,6 +1174,10 @@ export default function GuideLayer() {
   const pressStep = pressedShowStep ? view?.step ?? null : null
   const reportRef = useRef(ctx?.report)
   reportRef.current = ctx?.report
+  const pressNextRef = useRef(ctx?.pressNext)
+  pressNextRef.current = ctx?.pressNext
+  // Where the place's press began; a ref, as a move it makes re-runs the press watch.
+  const pressedAt = useRef<{ pathname: string; search: string } | null>(null)
   // A destructive control's press starts the wait for its confirm. The wait
   // belongs to this step, not to the control: a menu item closes its menu
   // as it is pressed, and the wait must outlive it. While it runs the step
@@ -1180,6 +1186,7 @@ export default function GuideLayer() {
   useEffect(() => () => {
     confirmWatch.current?.()
     confirmWatch.current = null
+    pressedAt.current = null
     setAwaitingStep('')
   }, [stepId])
   useEffect(() => {
@@ -1202,9 +1209,16 @@ export default function GuideLayer() {
       el.addEventListener('click', onCautionPress)
       return () => el.removeEventListener('click', onCautionPress)
     }
-    const onPress = () => { reportRef.current?.('observed') }
+    const onPressStart = () => { pressedAt.current = liveAddress() }
+    const onPress = () => { pressNextRef.current?.(true, pressedAt.current); pressedAt.current = null }
+    el.addEventListener('pointerdown', onPressStart)
+    el.addEventListener('keydown', onPressStart)
     el.addEventListener('click', onPress)
-    return () => el.removeEventListener('click', onPress)
+    return () => {
+      el.removeEventListener('pointerdown', onPressStart)
+      el.removeEventListener('keydown', onPressStart)
+      el.removeEventListener('click', onPress)
+    }
   }, [pressStep, stepId])
   // The neighbouring controls the arrow keeps clear of, read from the page as
   // laid out now; the tracker hands back a new rect whenever the target moves.

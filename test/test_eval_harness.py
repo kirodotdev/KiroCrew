@@ -970,6 +970,8 @@ class TestConsolidationFailure:
                         Assertion(type=AssertionType.CONTAINS, value="echo"),
                     ])],
                 ),
+                # The pass runs between sessions, so a second session follows.
+                Session(name="s2", turns=[Turn(user="again")]),
             ],
         )
 
@@ -984,7 +986,7 @@ class TestConsolidationFailure:
 
         assert result.consolidation_failures > 0
         # Session data should still be present despite consolidation failure
-        assert len(result.sessions) == 1
+        assert len(result.sessions) == 2
         assert len(result.sessions[0].turns) == 1
 
 

@@ -53,8 +53,8 @@ KIROCREW_RUNTIME_AGENT_ENV = "KIROCREW_RUNTIME_AGENT"
 # another process, where an argv0 basename is merely a name.
 #
 # It is a claim about the TREE, not about each process in it. The chokepoint has
-# callers whose argv0 is itself a managed harness -- a pod child probe, an unattended
-# fix-authoring agent -- and the marker is inherited, so a harness can carry it
+# callers whose argv0 is itself a managed harness -- an unattended fix-authoring
+# agent -- and the marker is inherited, so a harness can carry it
 # without being tool work. The reconciler therefore pairs this marker with the
 # managed-argv test and excludes only a pid that is marked AND is not a harness.
 #
@@ -326,15 +326,14 @@ TOOL_APPROVAL_TIMEOUT = 600.0
 # ``SessionManager.compact_wait_budget_secs()``.
 COMPACT_WAIT_TIMEOUT_SECS = 300.0
 
-# Wall-clock ceiling on one subagent execution: the default of
-# ``agent.subagent_timeout_secs`` and the fallback every consumer falls back to
-# when config is unavailable or the key is 0. Owned here rather than in
-# ``config/sections.py`` because three unrelated layers need the same number
-# without importing the config tree: the manager's ``asyncio.wait_for``, the
-# reaper's force-kill deadline, and the MCP gateway's hard-wedge ceiling, which
-# has to sit ABOVE it or a blocking ``spawn_sub_agents`` awaiting a legitimately
-# long subagent is recycled out from under its caller. Sized for a full test
-# suite, a large refactor or a wide investigation.
+# Default of ``agent.subagent_timeout_secs``: 0, no wall-clock deadline. A run ends by
+# its own finish, its parent, its user or its credit budget, not by the clock.
+DEFAULT_SUBAGENT_TIMEOUT_SECS = 0
+
+# A floor, not a deadline: the ACP prompt transport never waits less than this
+# (``acp/client_timeouts.py``) and the MCP gateway's hard-wedge ceiling sits above it
+# (``mcp_gateway/backend_liveness.py``), so a blocking ``spawn_sub_agents`` is not
+# recycled out from under its caller.
 SUBAGENT_TIMEOUT_SECS = 10800
 
 # Budget for an agent backend's ``initialize`` handshake, in seconds. Spent by
@@ -345,10 +344,13 @@ SUBAGENT_TIMEOUT_SECS = 10800
 # outside the ACP layer, and may not import it.
 INITIALIZE_TIMEOUT_SECS = 90.0
 
-# Tool-call budget for long subagent work. Shared by the config default, loader,
-# manager fallback and tool description; the wall-clock deadline still bounds a
-# run that makes little progress or spends a long time inside one tool.
-DEFAULT_SUBAGENT_MAX_TURNS = 1000
+# Tool-call limit of a subagent run whose spawn sets no ``max_turns``: 0, no limit.
+# ``SubagentManager``'s ``default_turn_limit`` when an embedder passes none.
+DEFAULT_SUBAGENT_MAX_TURNS = 0
+
+# Default of ``agent.subagent_max_credits``: the spend at which a run is stopped with
+# its partial result kept, the one bound on a run with no turn or time limit. 0 is off.
+DEFAULT_SUBAGENT_MAX_CREDITS = 5000.0
 
 # Memory (GiB) that must remain available AFTER a subagent start is admitted:
 # the default of ``agent.spawn_min_memory_gb``. One number for the config
@@ -368,16 +370,9 @@ DEFAULT_SUBAGENT_QUEUE_MAX_WAIT_SECS = 1800
 # priced at, and the auto cap's per-agent fallback. Same one-source reason.
 DEFAULT_SUBAGENT_COST_GB = 0.5
 
-# Load-time clamp for ``agent.subagent_timeout_secs``. Same reason as the other
-# resource knobs in ``_SECURITY_BOUNDED_FIELDS``: the value governs how long one
-# subagent may hold a concurrency slot, so an inflated on-disk value (a direct
-# ``config.json`` edit by any same-uid process, including a prompt-injected
-# agent) is a denial-of-service vector rather than a preference. The max matches
-# ``CHAT_TURN_TIMEOUT_MAX``, since a subagent outliving the longest legal chat
-# turn cannot be awaited by anything; the min keeps the backstop from being set
-# so low it cuts ordinary work.
+# Load-time floor for a positive ``agent.subagent_timeout_secs``: a deadline set
+# so low that it cuts ordinary work is raised to this. 0, no deadline, is kept.
 SUBAGENT_TIMEOUT_MIN = 60
-SUBAGENT_TIMEOUT_MAX = 86400
 
 
 # Canonical "[OPTIONS: a | b | c]" trailer parsers.

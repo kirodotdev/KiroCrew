@@ -160,7 +160,7 @@ the next rewrite still fits, and limit it to five parts, Changed last:
 
 - Outcome: one line.
 - Done when: conditions you can check. Each item's acceptance comes from one.
-- Plan: the next 3-5 steps, each naming its item ids once they exist.
+- Plan: the next steps, each naming its item ids once they exist.
 - Parked: findings that no Done when condition needs, one short entry each with
   where it came from. They do not become items; only the owner moves one in.
 - Changed: a time and why for each of the two latest rewrites, newest last. A
@@ -247,8 +247,8 @@ replace the item yourself in that turn; nothing waits on the author. Never
 report a fail, or a check that could not run, as success. A check on AWS runs
 only in a dev account the owner confirmed, under a spend cap they approved, on
 resources that shut themselves down.
-**Merge two lines of work when they stop being two.** Three readings say it:
-they edit the same artifacts, one of them is down to a single item, or hand-offs
+**Merge two lines of work when they stop being two.** Two readings say it:
+they edit the same artifacts, or hand-offs
 between them keep bouncing. `close` one line's items with their state, then
 reseed the surviving line with the remaining work and the closed line's
 artifacts by path.
@@ -461,10 +461,10 @@ first see it: `work_brief` returns no start time. Past the budget, report
   `git add -A` or `git commit -a`: build output must not ride along.
 
 **Run independent parts of your item side by side.** Two parts are
-independent when neither needs the other's result and they do not change the
-same file. When such parts are read-only, or all land in your one pull
-request, run them at once with one `spawn_run(tasks=[...])` batch: at most 3
-tasks, each spawned bare (no `agent`) with `model` pinned to the model you run
+independent when neither needs the other's result; readers run freely, no two
+writers share a file. When such parts are read-only, or all land in your one pull
+request, run them in one `spawn_run(tasks=[...])` batch the host's memory can
+hold, each spawned bare (no `agent`) with `model` pinned to the model you run
 on, each with its own inputs and output, and a worktree of its own for any that
 writes. Do the
 dependent rest yourself, in order. When you find a large independent line

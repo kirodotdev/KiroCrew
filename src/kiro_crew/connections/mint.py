@@ -228,7 +228,7 @@ def _mint_spec_name(alias: str) -> str:
 # cross-process lock.
 _MINT_MANIFEST_NAME = "mint-specs.json"
 _MINT_NAME_RE = re.compile(
-    rf"^{re.escape(_MINT_AGENT_PREFIX)}[a-z0-9_.-]+-\d+-[0-9a-f]{{8}}\.json$"
+    rf"^{re.escape(_MINT_AGENT_PREFIX)}[a-z0-9_.-]+-\d+-[0-9a-f]{{8}}\.json\Z"
 )
 
 
@@ -270,7 +270,7 @@ def _is_reapable_spec(recorded: str) -> bool:
         return False
     # 4: our own name shape, on the path being unlinked -- a planted row naming a
     # real spec in that same directory does not match.
-    if not _MINT_NAME_RE.match(lexical.name):
+    if not _MINT_NAME_RE.fullmatch(lexical.name):
         return False
     # 5: never one of our long-lived managed specs.
     return lexical.name not in OWNED_KIRO_AGENT_FILES

@@ -129,9 +129,8 @@ def test_kiro_cli_cannot_carry_the_worker_and_refuses_it():
 
     refusal = mate_worker.worker_kit_backend_refusal(ACP_BACKEND_KIRO)
     assert refusal is not None
-    assert "(kiro)" in refusal and "change Settings → Agent Harness" in refusal
+    assert "change Settings → Agent Harness" in refusal
     assert harness_label(ACP_BACKEND_KAS) in refusal
-    assert harness_label("kiro") not in refusal  # the stored spelling of ACP_BACKEND_KIRO
     client = SimpleNamespace(backend=ACP_BACKEND_KIRO)
     assert AcpProvider.mate_worker_kit_supported.fget(SimpleNamespace(_client=client)) is False
     runtime = SimpleNamespace(acp_backend=ACP_BACKEND_KIRO)
@@ -172,98 +171,6 @@ def _refusal(config: SimpleNamespace, crew: str) -> str | None:
     return mate_worker.worker_kit_backend_refusal(backend, config, crew)
 
 
-def test_a_pinned_bots_worker_refusal_names_the_pin_not_the_member_setting():
-    """A pin to a harness Bots cannot run on runs its worker on KAS, so nothing is
-    refused; once that KAS lands on the kiro-cli floor the refusal names the pin and
-    the harnesses that carry the kit, and only a ``kiro`` pin gets the update."""
-    from kiro_crew.agent_sdk import backends
-    from kiro_crew.crewmate_harness import harness_label
-
-    config = _pin_config(ACP_BACKEND_DEEPSEEK)
-    assert mate_worker.crewmate_worker_backend(config, "pinbot") == ACP_BACKEND_KAS
-    assert _refusal(config, "pinbot") is None
-
-    backends.mark_backend_unservable(ACP_BACKEND_KAS, KAS_GAP)
-    refusal = _refusal(config, "pinbot")
-
-    assert refusal is not None and "(kiro)" in refusal
-    pinned = f"pinbot is pinned to {harness_label(ACP_BACKEND_DEEPSEEK)}"
-    assert f"{pinned} (agents.pinbot.acp_backend)" in refusal
-    assert harness_label(ACP_BACKEND_CLAUDE) in refusal
-    assert "clear the pin" not in refusal  # the member route (KAS) lands there too
-    assert "agent.member_acp_backend" not in refusal
-    assert "kiro-cli update" not in refusal
-
-
-def test_a_kiro_pin_refusal_offers_clearing_it_where_the_member_route_carries_it():
-    from kiro_crew.crewmate_harness import harness_label
-
-    refusal = _refusal(_pin_config("kiro"), "pinbot")
-
-    assert refusal is not None
-    assert "pinbot is pinned to Kiro CLI (agents.pinbot.acp_backend)" in refusal
-    assert harness_label(ACP_BACKEND_CLAUDE) in refusal
-    assert "clear the pin" in refusal  # the member route (KAS) carries the worker
-    assert "agent.member_acp_backend" not in refusal
-
-
-def test_a_kiro_pin_on_the_v2_launch_names_the_pin_and_the_kiro_cli_update():
-    """With no v3 verdict a ``kiro`` pin keeps the kiro-cli v2 launch, which cannot
-    carry the kit; a kiro-cli that offers v3 moves the same pin onto KAS."""
-    from kiro_crew.agent_sdk import backends
-
-    config = _pin_config("kiro")
-    assert mate_worker.crewmate_worker_backend(config, "pinbot") == ACP_BACKEND_KIRO
-
-    refusal = _refusal(config, "pinbot")
-
-    assert refusal is not None and "(kiro)" in refusal
-    assert "pinbot is pinned to Kiro CLI (agents.pinbot.acp_backend)" in refusal
-    assert "kiro-cli update" in refusal
-    assert "agent.member_acp_backend" not in refusal
-    backends.confirm_kiro_cli_offers_kas()
-    assert _refusal(config, "pinbot") is None
-
-
-def test_with_kas_unservable_an_unpinned_refusal_offers_no_kas_and_names_its_fixes():
-    """The member route took the kiro-cli floor because this host cannot serve KAS,
-    so picking kas changes nothing; the kiro-cli update and the bundle do."""
-    from kiro_crew.agent_sdk import backends
-    from kiro_crew.crewmate_harness import harness_label
-
-    backends.mark_backend_unservable(ACP_BACKEND_KAS, KAS_GAP)
-    config = _pin_config()
-    assert mate_worker.crewmate_worker_backend(config, "floorbot") == ACP_BACKEND_KIRO
-
-    refusal = _refusal(config, "floorbot")
-
-    able = (
-        f"({harness_label(ACP_BACKEND_CLAUDE)}, {harness_label(ACP_BACKEND_CODEX)}, "
-        f"{harness_label(ACP_BACKEND_PI)})"
-    )
-    assert refusal is not None
-    assert f"pick a harness that can {able} or change Settings → Agent Harness." in refusal
-    assert f"because {KAS_GAP}" in refusal
-    assert "update kiro-cli" in refusal and "agent.kas_bundle" in refusal
-
-
-def test_clearing_a_pin_is_offered_only_where_the_member_route_carries_the_worker():
-    from kiro_crew.agent_sdk import backends
-    from kiro_crew.crewmate_harness import harness_label
-
-    backends.mark_backend_unservable(ACP_BACKEND_KAS, KAS_GAP)
-
-    refusal = _refusal(_pin_config("kiro"), "pinbot")
-
-    assert refusal is not None and "clear the pin" not in refusal
-    able = (
-        f"({harness_label(ACP_BACKEND_CLAUDE)}, {harness_label(ACP_BACKEND_CODEX)}, "
-        f"{harness_label(ACP_BACKEND_PI)})"
-    )
-    assert f"pick a harness that can {able}" in refusal
-    assert "kiro-cli update" in refusal
-
-
 def test_a_spawn_that_named_the_backend_is_told_to_name_another():
     """``spawn_run(backend=...)`` outranks the pin and the member route alike."""
     refusal = mate_worker.worker_kit_backend_refusal(
@@ -286,21 +193,6 @@ def _store_pin(pin: str) -> None:
     doc["agents"]["pinbot"]["acp_backend"] = pin
     (config_dir() / "config.json").write_text(json.dumps(doc), encoding="utf-8")
     loader._invalidate_config_cache()
-
-
-def test_the_worker_tabs_error_row_names_the_pin(monkeypatch):
-    from kiro_crew import members
-    from kiro_crew.dashboard import chat_runner
-
-    monkeypatch.setattr(members, "_CREWMATE_WORKER_SLOTS", set())
-    monkeypatch.setattr(members, "_CREWMATE_WORKER_MEMBERS", {})
-    _store_pin("kiro")
-    members.note_crewmate_worker_session("dashboard:chat-9", "pinbot")
-
-    text = chat_runner._harness_unsupported_text("dashboard:chat-9")
-
-    assert "pinbot is pinned to Kiro CLI" in text and "kiro-cli update" in text
-    assert "agent.member_acp_backend" not in text
 
 
 def test_a_pinned_bots_chat_row_names_the_pin_not_the_member_setting(monkeypatch):
@@ -327,6 +219,112 @@ def test_a_pinned_bots_chat_row_names_the_pin_not_the_member_setting(monkeypatch
     picked = chat_runner._harness_unsupported_text("dashboard:member-pinbot")
     assert "start a new chat on a harness that can" in picked
     assert "this bot's settings" not in picked
+
+
+@pytest.mark.asyncio
+async def test_the_tool_limits_row_sends_a_bot_to_its_harness_setting(monkeypatch):
+    """A bot's chat gets the bot's harness setting, its button and the ids of the
+    harnesses its picker offers that carry the limits; a chat that picked its own
+    harness gets the Settings step and no button. The text names no able harness."""
+    from kiro_crew.crewmate_harness import harness_label
+    from kiro_crew.dashboard.chat_turn import turn_failures
+    from kiro_crew.members_parts import member_sessions
+
+    monkeypatch.setattr(member_sessions, "_SESSION_BACKEND_PICKS", {})
+    _store_pin("")
+    exc = RuntimeError("capability_tool_limits_unsupported")
+
+    text, meta = await turn_failures._tool_limits_row("dashboard:member-pinbot", exc)
+    able = ["claude", "kas"]
+    assert meta["member"] == "pinbot"
+    assert "picked" not in meta["notice_args"]
+    assert json.loads(meta["notice_args"]["harnesses"]) == able
+    assert "In this bot's settings, pick another agent harness, then send" in text
+    assert not any(harness_label(h) in text.split(". ", 1)[1] for h in able)
+
+    member_sessions.note_session_backend_pick("dashboard:chat-7", ACP_BACKEND_CODEX)
+    text, meta = await turn_failures._tool_limits_row("dashboard:chat-7", exc)
+    # The removed Kiro CLI harness is not selectable, so no row names ``kiro``.
+    assert "member" not in meta
+    assert meta["notice_args"]["picked"] == 1
+    assert json.loads(meta["notice_args"]["harnesses"]) == able
+    assert "Pick another agent harness, then start a new chat." in text
+
+    # A chat that is not a bot's own follows no bot setting, pick or not.
+    text, meta = await turn_failures._tool_limits_row("dashboard:chat-8", exc)
+    assert "member" not in meta
+    assert meta["notice_args"]["picked"] == 1
+    assert json.loads(meta["notice_args"]["harnesses"]) == able
+
+
+@pytest.mark.asyncio
+async def test_a_tool_limits_row_with_no_able_harness_carries_no_list(monkeypatch):
+    """When no harness can be read the row carries no ``harnesses``: the card then
+    names none."""
+    from kiro_crew.dashboard.chat_turn import turn_failures
+    from kiro_crew.members_parts import member_sessions
+
+    monkeypatch.setattr(member_sessions, "_SESSION_BACKEND_PICKS", {})
+    _store_pin("")
+    # turn_failures runs on chat_runner's globals (its split keeps that patch seam).
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.chat_runner._tool_limits_harnesses", lambda *_a, **_k: []
+    )
+    _text, meta = await turn_failures._tool_limits_row(
+        "dashboard:chat-8", RuntimeError("capability_tool_limits_unsupported")
+    )
+    assert "harnesses" not in meta["notice_args"]
+
+
+@pytest.mark.asyncio
+async def test_a_workers_tool_limits_row_names_the_worker_set(monkeypatch):
+    """A crewmate's worker is judged on ``ACP_BACKENDS_MATE_WORKER_TOOL_LIMITS``, so
+    its row carries those harnesses (KAS alone here), not the wider member set."""
+    from kiro_crew import members
+    from kiro_crew.dashboard.chat_turn import turn_failures
+    from kiro_crew.members_parts import member_sessions
+
+    monkeypatch.setattr(member_sessions, "_SESSION_BACKEND_PICKS", {})
+    monkeypatch.setattr(members, "_CREWMATE_WORKER_SLOTS", set())
+    monkeypatch.setattr(members, "_CREWMATE_WORKER_MEMBERS", {})
+    _store_pin("")
+    members.note_crewmate_worker_session("dashboard:chat-9", "pinbot")
+    exc = RuntimeError("capability_tool_limits_unsupported")
+
+    _text, meta = await turn_failures._tool_limits_row("dashboard:chat-9", exc)
+    assert json.loads(meta["notice_args"]["harnesses"]) == ["kas"]
+
+
+def _en_notice(key: str, **fill: str) -> str:
+    """The en card's copy for gatewayNotice *key*, filled, with straight apostrophes."""
+    from pathlib import Path
+
+    en = Path(__file__).resolve().parents[1] / "website/src/i18n/locales/en.json"
+    text = json.loads(en.read_text(encoding="utf-8"))["pages"]["chat"]["gatewayNotice"][key]
+    for name, value in fill.items():
+        text = text.replace("{{" + name + "}}", value)
+    return text.replace("\u2019", "'")
+
+
+@pytest.mark.asyncio
+async def test_the_tool_limits_row_text_is_the_en_card(monkeypatch):
+    """The row's English is the en card's copy that names no harness."""
+    from kiro_crew.dashboard.chat_turn import turn_failures
+    from kiro_crew.members_parts import member_sessions
+
+    monkeypatch.setattr(member_sessions, "_SESSION_BACKEND_PICKS", {})
+    _store_pin("")
+    exc = RuntimeError("capability_tool_limits_unsupported")
+    prefix = "capability_tool_limits_unsupported: "
+
+    text, meta = await turn_failures._tool_limits_row("dashboard:chat-8", exc)
+    assert text == prefix + _en_notice(
+        "capability_tool_limits_unsupported_picked", setting=str(meta["notice_args"]["setting"])
+    )
+    text, meta = await turn_failures._tool_limits_row("dashboard:member-pinbot", exc)
+    assert text == prefix + _en_notice(
+        "capability_tool_limits_unsupported", setting=str(meta["notice_args"]["setting"])
+    )
 
 
 def test_the_tool_limits_row_names_the_harness_the_session_runs_on(monkeypatch):

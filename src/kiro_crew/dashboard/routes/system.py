@@ -24,6 +24,7 @@ from kiro_crew.dashboard.handlers import agent_plugins_list
 from kiro_crew.dashboard.handlers import gateway_cutover as gateway_cutover_handlers
 from kiro_crew.dashboard.handlers import redaction as redaction_handlers
 from kiro_crew.dashboard.handlers import restart_gate as restart_gate_handlers
+from kiro_crew.dashboard.handlers.deny_scope_route import api_denied_commands_scope
 from kiro_crew.dashboard.handlers.remote_control import (
     api_remote_control_get,
     api_remote_control_put,
@@ -205,6 +206,7 @@ def register(app: web.Application) -> None:
     app.router.add_patch(
         "/api/security/denied-commands/builtins/{id}", handlers.api_denied_command_builtin_toggle
     )
+    app.router.add_patch("/api/security/denied-commands/scope", api_denied_commands_scope)
     app.router.add_post("/api/security/denied-commands/user", handlers.api_denied_command_user_add)
     app.router.add_patch(
         "/api/security/denied-commands/user/{id}", handlers.api_denied_command_user_toggle
@@ -270,6 +272,9 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/computer-use/desktop-agent/resume", handlers.api_desktop_agent_resume)
     app.router.add_post(
         "/api/computer-use/desktop-agent/panel-input", handlers.api_desktop_agent_panel_input
+    )
+    app.router.add_post(
+        "/api/computer-use/desktop-agent/addressed", handlers.api_desktop_agent_addressed
     )
     # System Settings' window frame for the permission guide, under the same gate
     # (``handlers/computer_use_settings_window.py``).

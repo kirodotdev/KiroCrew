@@ -50,6 +50,11 @@ const { noteRelaunch } = require("../../relaunch-intent");
 const PREF_KEY = "overnightUpdate";
 const RECORD_KEY = "overnightUpdateRecord";
 const FAILED_KEY = "overnightUpdateFailed";
+// That version again, until the next gateway this app starts takes it in
+// NOTICE_ENV (update_overnight.DESKTOP_NOT_INSTALLED_ENV) and posts the one bell
+// entry: this app runs the night of the gateway it hosts, which skips its own.
+const NOTICE_KEY = "overnightUpdateNotice";
+const NOTICE_ENV = "KIROCREW_OVERNIGHT_NOT_INSTALLED";
 
 const WINDOW_END_MINUTES = 6 * 60;
 const JITTER_MAX_MINUTES = 20;
@@ -59,9 +64,9 @@ const PENDING_POLL_MS = 60 * 1000;
 // A night with nothing staged looks again this often (a local check only).
 const RECHECK_MS = 15 * 60 * 1000;
 
-/** Whether the overnight update (and the lane's auto-download) is on. Absent = ON. */
+/** Whether the overnight update (and the lane's auto-download) is on. Absent = OFF. */
 function overnightPreference(store) {
-  try { return store.get(PREF_KEY, true) !== false; } catch { return true; }
+  try { return store.get(PREF_KEY, false) === true; } catch { return false; }
 }
 
 function loadableZone(name) {
@@ -183,13 +188,18 @@ function createPreferenceGate({
 /**
  * Settle the record of last night's restart at app start: an app that came back
  * on the version it left did not bring the target in, so that target is marked
- * (the About page reads it); the next night tries it again.
+ * (the About page reads it, and the next gateway this app starts posts the bell
+ * entry for it); the next night tries it again, and a start on another version
+ * drops a notice no gateway took.
  */
 function settleLastNight({ store, currentVersion, log = console }) {
   const rec = store.get(RECORD_KEY, null);
+  // A notice no gateway took is stale once the app runs another version than that restart came back on.
+  if (rec && rec.from !== currentVersion && store.get(NOTICE_KEY, "")) store.set(NOTICE_KEY, "");
   if (!rec || typeof rec !== "object" || rec.settled || !rec.to) return;
   if (currentVersion === rec.from && rec.to !== rec.from) {
     store.set(FAILED_KEY, rec.to);
+    store.set(NOTICE_KEY, rec.to);
     log.error(`[update] the overnight restart did not bring ${rec.to} in (still ${currentVersion}); the next night tries it again`);
   }
   store.set(RECORD_KEY, { ...rec, settled: true });
@@ -201,6 +211,24 @@ function failedVersion(store) {
     const failed = store.get(FAILED_KEY, "");
     return typeof failed === "string" ? failed : "";
   } catch { return ""; }
+}
+
+/** The spawn environment that hands settleLastNight's version to one gateway: `{}` once taken. */
+function takeNoticeEnvironment(store) {
+  try {
+    const version = store.get(NOTICE_KEY, "");
+    if (typeof version !== "string" || !version) return {};
+    store.set(NOTICE_KEY, "");
+    return { [NOTICE_ENV]: version };
+  } catch { return {}; }
+}
+
+/** Put a takeNoticeEnvironment result back, so the next gateway takes it: nothing for `{}`. */
+function returnNoticeEnvironment(store, environment) {
+  try {
+    const version = environment[NOTICE_ENV];
+    if (typeof version === "string" && version) store.set(NOTICE_KEY, version);
+  } catch {}
 }
 
 /**
@@ -350,6 +378,8 @@ module.exports = {
   createPreferenceGate,
   settleLastNight,
   failedVersion,
+  takeNoticeEnvironment,
+  returnNoticeEnvironment,
   resolveZone,
   localClock,
   PREF_KEY,

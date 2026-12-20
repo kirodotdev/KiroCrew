@@ -41,6 +41,7 @@ from kiro_crew.apps.registry_pipeline.git_targets import (
     _GIT_NO_REDIRECTS_PAIR,
     _git_network_failure_hint,
     _git_output_is_auth_shaped,
+    _git_output_is_no_read_access,
     _git_output_is_redirect,
     _git_output_is_ssh_name_unresolved,
     _git_target_is_unsupported,
@@ -1842,13 +1843,12 @@ async def _git_clone_or_pull(
                         )
                         + ".",
                     }
+            if _git_output_is_no_read_access(clone_output):
                 return {
                     "ok": False,
                     "name": dest.name,
                     "code": "git_clone_failed",
-                    "error": _with_redirect_hint(
-                        _with_network_hint("git clone failed", clone_output), clone_output
-                    ),
+                    "error": "Git clone failed: this account has no read access to the repository.",
                 }
             return {
                 "ok": False,

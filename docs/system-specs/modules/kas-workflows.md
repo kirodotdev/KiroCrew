@@ -65,6 +65,7 @@ nobody claimed.
 | `src/kiro_crew/agent_sdk/kas_workflows_driver.py` | The ACP pieces the package needs, behind the agent SDK boundary (`scripts/check_agent_sdk_boundary.py`): the query process, reject option, permission event, the question's no-answer reply, `bind_waiting_sinks` and `existing_router` from `acp.workflow_sink`, and re-exports of the ACP names the step transcripts and the turn-end check read (`turn_boundary`, `KIND_TURN_END`, `kiro_meta` and seven `UPDATE_*` kinds). |
 | `src/kiro_crew/acp/workflow_sink.py` | The seam a runtime hands the frames its session demux cannot place through. |
 | `src/kiro_crew/messaging/workflow_markers.py` | The human line a linked channel thread shows for a workflow marker row or event row. |
+| `src/kiro_crew/person_ask.py` | The calls only a person may approve; a plan handoff is one of its four sources (`PLAN_TERM`, `plan_handoff`), for every approval path outside this package that a plan reaches, and the one every approval mode answers (`held_past_trust`). |
 
 ## Wire and mirror
 
@@ -989,6 +990,9 @@ The other stand-downs before the claim are settled by the same rule:
    route answers the no-session refusal.
 3. A start already in flight. The route awaits it before the claim, as a turn's claim
    joins it; a speculative claim cannot join one, and a second process would race it.
+   A start that has not begun its spawn while the boot's MCP apply is still held
+   (`live_manager.boot_apply_pending`) is cancelled instead: it can wait minutes, and
+   a turn does not wait for it either.
    The route reads `_eager_spawn_task` only for that wait and never schedules a start.
 4. The binding checks: an app slot naming a Bot, an unresolved Bot or app agent and a
    refused memory assignment (`_resolve_slot_bindings`, read on every idle launch,
@@ -1069,6 +1073,53 @@ does not: the session manager refuses to start a session once it is closing and
 refuses to register one when closing began during the start
 (`session_allocation_parts/get_or_create.py`), and a session registered before that is
 in the shutdown's teardown.
+
+## Plan handoffs on every approval path
+
+A plan handoff (`chat.needs_a_person`: `_meta.kiro.toolId` `update_workflow`) is one
+of the calls only a person may approve on every path a plan reaches that decides a
+permission request outside a dashboard chat's turn and a step's gate. `person_ask.py` names
+those calls from four sources asked together: an organisation's `ask` on a web call
+(`web_ask_rule`, [governance.md](governance.md)), the AWS access tool's first use
+(`aws_vend.hold`), a cloud command that cannot be undone (`security.soft_confirm`)
+and a plan handoff (`person_ask.PLAN_TERM`, `person_ask.PLAN_HELD_PHRASE`). The
+approval paths that ask `person_ask.needs_person` or `person_ask.held_phrases` hold
+a plan the way they hold the others, with one exception: every approval mode
+answers a plan handoff exactly as it answers any other request in the same state,
+as on the chat path (`person_ask.held_past_trust`). The approval modes are a YOLO,
+an `auto` or `trust` mode, a Trust of a session, thread, conversation, slot or
+channel whoever set it, and a Trust or YOLO switch's sweep of waiting requests;
+`trust-reads` approves reads only, so it does not answer a plan. A rule that is no
+mode leaves it to a person: no hook auto-approve rule, spawn rule, source's
+auto-approve, tool-permission grant, App's list of unattended tools or default
+approval answers it; where the path asks an approver, it asks inside
+`mate_held_rules.held_call`; and where nobody can be asked it is refused, with the
+audit code `kas_plan_handoff`. These paths are the channel ladder (`channel.py`), the messaging driver,
+the Slack gateway's background approver and heartbeat, the native Slack ladder, the
+headless ladder (`llm_helpers_parts/tool_approval.py`), the tool-permission grants
+(`tool_permission.py`) and an installed App's unattended rung
+(`dashboard/crew_api_unattended.py`). No plan reaches webhook turns, task decomposition
+or eval runs, because Kiro Crew starts only a dashboard chat with Kiro Agent's workflow tools
+(`chat.wants_workflows`); they read only the web ask, through `web_ask_rule`.
+An approver asked inside `held_call` reads the held limits without the plan's own
+phrase (`held_past_trust`), so the approval modes it applies answer a plan held for
+nothing else as well: the Slack gateway's background approver, which a Slack
+AutoNudge turn continuing a dashboard chat reaches, under a live YOLO,
+`--approval yolo`, `auto` or the parent chat's Trust; and a cron job's `auto`
+(`cron_service.fields.auto_job_approver`). A Bot limit, a backend guard hold or
+another person-only phrase held beside the plan still leaves it to a person there.
+A sub-agent's pass of an unlocked deny rule (`tool_permission._deny_rule_pass`) also
+reads the held limits and the request's phrases past the plan phrase, so a plan held
+for nothing else gets the pass an ordinary request gets: a live YOLO passes it, and
+otherwise the owner's deny-rule override prompt asks. With anything else held, the
+deny rule still refuses the call, and nobody is asked.
+Which channels can ask a person is in
+[messaging.md](messaging.md). The dashboard chat turn ("The dashboard", above)
+asks `person_ask.needs_person` for the other sources and does not read its plan
+term, so a hook rule, Trust or YOLO answers a chat's plan; a step's gate ("A step's
+request", step 6) holds a step's plan in the router. `test/test_person_ask_plan_hold.py` scans `src/kiro_crew` for every module that
+reads a person-only hold and fails until it is listed, each ladder with a test that
+drives a plan handoff through it.
 
 ## Rewind guard
 

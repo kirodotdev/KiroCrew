@@ -28,6 +28,10 @@ from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, E
 from kiro_crew.security.paths import UNVERIFIABLE_PATH_PREFIX
 from kiro_crew.testing.links import make_dir_link
 
+#: An eval run's consolidation passes are background helper turns, which are refused
+#: while the host's memory posture is critical (see ``ample_host_free_memory``).
+pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
+
 
 class _Scripted:
     """A provider that answers every turn with the next reply from *replies*."""
@@ -121,7 +125,6 @@ def factory_calls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     with (
         patch.object(KiroCrewConfig, "load", return_value=KiroCrewConfig()),
         patch("kiro_crew.cli_commands.build_provider_factory", return_value=factory),
-        patch("kiro_crew.agent_sdk.backends.ensure_kiro_cli_kas_verdict"),
     ):
         yield calls, replies
 
@@ -481,12 +484,15 @@ class TestAgentAndModel:
         self, tmp_path: Path, factory_calls
     ) -> None:
         calls, replies = factory_calls
-        replies.append("ok")
-        mine = _write(tmp_path, "mine.json", _scenario_doc("mine"))
+        replies.extend(["ok", "ok"])
+        doc = _scenario_doc("mine")
+        # Two sessions, so a consolidation pass runs between them.
+        doc["sessions"].append({**doc["sessions"][0], "name": "only_again"})
+        mine = _write(tmp_path, "mine.json", doc)
 
         await cc._run_eval(_args(eval_file=str(mine), agent="reviewer", model="model-x"))
 
-        assert _scenario_calls(calls) == [{"agent": "reviewer", "model_override": "model-x"}]
+        assert _scenario_calls(calls) == [{"agent": "reviewer", "model_override": "model-x"}] * 2
         data = _saved_json(tmp_path)
         assert (data["agent"], data["model"]) == ("reviewer", "model-x")
         # Memory consolidation is not the agent under test: it keeps the default.

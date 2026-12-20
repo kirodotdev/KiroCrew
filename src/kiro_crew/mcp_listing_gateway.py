@@ -25,7 +25,7 @@ from kiro_crew import mcp_listing_relay
 from kiro_crew.mcp_caller import CallerContext, current_caller, set_current_caller
 from kiro_crew.mcp_entry import EARLY_ANSWERS
 from kiro_crew.mcp_shared_listing import StdioServer, initialize_result, within_policy
-from kiro_crew.mcp_shared_policy import ToolPolicy, _parse_policy_include
+from kiro_crew.mcp_shared_policy import ToolPolicy, _parse_policy_include, parse_result_tool
 from kiro_crew.platform import PROFILE_STANDALONE, current_context
 from kiro_crew.platform.governance_profiles import resolve_active_scope
 from kiro_crew.sandbox_tiers import _gateway_package_dir, install_root_targets_for
@@ -100,7 +100,12 @@ def _policy_of(answer: Mapping[str, Any] | None) -> ToolPolicy | None:
     include = _parse_policy_include(answer.get("include"))
     if include is None:
         return None
-    return ToolPolicy(frozenset(exclude), "", included=include)
+    return ToolPolicy(
+        frozenset(exclude),
+        "",
+        included=include,
+        result_tool=parse_result_tool(answer.get("result_tool")),
+    )
 
 
 def _left_to_the_server(

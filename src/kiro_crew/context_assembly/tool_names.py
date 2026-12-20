@@ -14,6 +14,8 @@ each harness loads a deferred tool its own way:
   ``mcp__<server>__<tool>`` (``test/fixtures/acp_frames/claude``).
 * MiMo Code searches its deferred MCP catalog with ``mcp_tool_search``
   (``acp.harness_tool_names.HARNESS_UNASKED_TOOL_IDS``).
+* Codex itself defers every MCP tool for a model that supports tool search, and
+  lists its own ``tool_search`` in their place; for other models it lists them.
 * Every other harness lists each mounted tool directly; Crew turns on no
   deferral there (``agent_sdk.backends_mcp.ACP_BACKENDS_TOOL_SEARCH_OVERLAY``,
   pi's ``exposure: "direct"``).
@@ -114,6 +116,19 @@ def _mimocode_block() -> str:
     )
 
 
+def _codex_block() -> str:
+    return (
+        _OPENING + "On this harness (Codex) call a tool by the name in your tool list.\n"
+        "- Codex can defer MCP tools: with some models none is in your list until you "
+        "search for it, and `tool_search` is listed in their place.\n"
+        "- If the tool you need is not listed and you have `tool_search`, call it with "
+        "words from the tool's name (for example `dashboard save`), then call the tool it "
+        "returns.\n"
+        "- If the search returns no such tool, or you have no `tool_search`, the tool is "
+        "not mounted for this session; say so instead of trying other spellings.\n" + _CLOSING
+    )
+
+
 def _direct_block() -> str:
     return (
         _OPENING + "On this harness every tool you can call is already in your tool list, "
@@ -137,7 +152,7 @@ def tool_names_block(provider_type: str | None, agent: str | None = None) -> str
         b.ACP_BACKEND_KAS: lambda: _kas_block(agent),
         b.ACP_BACKEND_CLAUDE: _claude_code_block,
         b.ACP_BACKEND_MIMOCODE: _mimocode_block,
-        b.ACP_BACKEND_CODEX: _direct_block,
+        b.ACP_BACKEND_CODEX: _codex_block,
         b.ACP_BACKEND_OPENCODE: _direct_block,
         b.ACP_BACKEND_PI: _direct_block,
         b.ACP_BACKEND_GOOSE: _direct_block,

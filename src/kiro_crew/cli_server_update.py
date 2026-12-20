@@ -861,7 +861,9 @@ def _update(force: bool = False, release: str | None = None) -> None:
         no_kiro_cli_role = not crewmate_harness.kiro_cli_runs_anywhere(KiroCrewConfig.load())
     except Exception:
         no_kiro_cli_role = False
-    if kas_bundle.kas_bundle_route():
+    # The KAS reason is printed only when no configured role names kiro-cli
+    # (``crewmate_harness.kiro_cli_runs_anywhere``); otherwise the step runs.
+    if no_kiro_cli_role and kas_bundle.kas_selected_for_a_role():
         print(
             "  ℹ️  kiro-cli update skipped: KAS runs Kiro Crew's own engine bundle, not kiro-cli."
         )

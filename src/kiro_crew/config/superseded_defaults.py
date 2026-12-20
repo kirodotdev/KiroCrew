@@ -420,22 +420,26 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
     ),
     # A stored 1800 reaps every subagent at 30 minutes, which is what a wide fan-out
     # of ordinary work exceeds, so the parent collects timeouts instead of results.
-    # Single meaning, like the turn ceiling above, so it auto-adopts too.
+    # Report-only since the default became no deadline: adopting removes the stored
+    # value, so an unacknowledged 1800 the operator typed would leave every run with no
+    # deadline at all, which only the operator decides. Installs adopted before keep
+    # their ledger record.
     SupersededDefault(
         dotted_key="agent.subagent_timeout_secs",
         old_default=1800,
-        new_default=10800,
+        new_default=0,
+        new_default_display="0 (no deadline)",
         changed_in="#8891",
-        auto_adopt=True,
     ),
-    # A stored 100 may be an intentional cost/turn cap. Value equality cannot
-    # distinguish that choice from a materialized default, so only an absent
-    # key follows the new budget automatically; the operator may adopt or keep.
+    # A stored 10800 is the deadline the old default put on every subagent. It may
+    # be a cap the operator chose, so the row stays report-only: adopting it lifts
+    # that deadline, which only the operator decides.
     SupersededDefault(
-        dotted_key="agent.subagent_max_turns",
-        old_default=100,
-        new_default=1000,
-        changed_in="#12203",
+        dotted_key="agent.subagent_timeout_secs",
+        old_default=10800,
+        new_default=0,
+        new_default_display="0 (no deadline)",
+        changed_in="#54932",
     ),
     # A stored 4.0 means 4 GB must stay free AFTER every start, which a 16 GB
     # laptop rarely has, so subagents never leave the queue. No suite pins a stored
@@ -1235,6 +1239,17 @@ def _is_acked(entry: SupersededDefault, stored: object, acked: dict[str, object]
     return type(stored) is type(ack) and stored == ack
 
 
+def drift_is_acked(entry: SupersededDefault, acked: dict[str, object]) -> bool:
+    """Whether the operator acknowledged the value a drifted *entry* reports.
+
+    A drifted entry's stored value is its ``old_default``. A key can have one row per
+    old default (a limit that moved twice), and an acknowledgment answers the one value
+    it was given for, so the key alone does not say: an operator who kept an old 100 and
+    later stores 1000 has not affirmed the 1000.
+    """
+    return _is_acked(entry, entry.old_default, acked)
+
+
 def superseded_default_drift(
     base_data: dict, acked: dict[str, object] | None = None
 ) -> list[SupersededDefault]:
@@ -1709,7 +1724,7 @@ def render_doctor_section(issues: list[str]) -> None:
         return
     unacked = 0
     for entry in drifted:
-        if entry.dotted_key in acked:
+        if drift_is_acked(entry, acked):
             print(f"  drift:       ✅ acknowledged as intentional: {drift_summary(entry)}")
         else:
             unacked += 1

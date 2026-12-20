@@ -465,7 +465,7 @@ class CronRunRecord:
     summary: str = ""
     trace: str = ""
     error: str = ""
-    # The run's CronJob.last_error_kind: "throttle", "capacity", "never_started" or "".
+    # The run's CronJob.last_error_kind, including "host_sign_in_held".
     last_error_kind: str = ""
     idle: bool = False  # a script's Skip(): it ran and found nothing to do
 

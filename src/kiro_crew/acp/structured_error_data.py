@@ -109,6 +109,26 @@ def _error_kind_from_frame(error: object) -> str:
     return ""
 
 
+#: The message of a credential the model provider refused, with the provider's own text.
+CREDENTIALS_REFUSED_TEXT = (
+    "The model provider refused the agent's credentials. Refresh them, then send "
+    "your message again. Details: {detail}"
+)
+
+
+def frame_names_authentication_failure(error: object) -> bool:
+    """True when a raw ACP frame names a rejected credential by its structured kind.
+
+    claude-agent-acp 0.117.1 fails a prompt whose provider refused the
+    credentials (an expired AWS token, among others) with ``{"code": -32603,
+    "data": {"errorKind": "authentication_failed"}}``; earlier releases sent the same
+    answer as ``-32000 Authentication required``. Its prose names the remedy's
+    "proxy token" beside the provider's 403, so only the kind tells it from a proxy's
+    own refusal.
+    """
+    return _error_kind_from_frame(error) == "authentication_failed"
+
+
 def frame_is_unknown_session(error: object) -> bool:
     """True when a raw ACP frame says the backend holds no session under the asked id.
 

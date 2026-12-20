@@ -374,9 +374,15 @@ async def _read_credentials() -> dict[str, str]:
 
 async def _close_socket(orch: GatewayOrchestrator) -> None:
     """Retire the current socket client and its published Web API client."""
+    from kiro_crew.slack.enterprise import note_workspace_connected
+
     old = orch._socket_client
     orch._socket_client = None
     orch.slack = None
+    # A channel server's owner check matches against the connected workspace: a
+    # closed connection, and a reconnect that fails before it connects again,
+    # names none.
+    note_workspace_connected(False)
     state = orch.dashboard_state
     if state is not None:
         state.slack_client = None
@@ -608,9 +614,14 @@ async def _bring_up(
     # Under the config lock every dashboard config writer takes: the enterprise
     # re-validation inside reads the allowlist, and must not read a save's
     # intermediate file that the save then rolls back. Lock order stays config
-    # lock, then ``enterprise._state_lock``; nothing in here awaits this lock.
+    # lock, then ``enterprise._state_lock``. Nothing in here may await this lock,
+    # so the start-up's stale shared-agent mark retirement, a config write that
+    # takes it, is skipped there and runs once the lock is released.
     async with _get_config_lock():
         await init_socket_mode(orch, orch._slack_seen, declared_yolo=False)
+    from kiro_crew.slack.shared_channel_agent import retire_stale_marks_on_reload
+
+    await retire_stale_marks_on_reload()
     if orch._socket_client is None:
         orch.slack = None
         return _record(orch, False, ENTERPRISE_VALIDATION_FAILED)

@@ -1,12 +1,12 @@
 ---
 title: Background compaction for KAS chats — write the summary early, switch at a turn start
-status: draft
+status: in-progress
 author: zejiangg
 created: 2026-12-16
-last-audited: 2026-12-16
-audited-at: 75d361d9695
+last-audited: 2026-12-17
+audited-at: 0f99788055a
 doc-pr: 54463
-implementation-prs: []
+implementation-prs: [54693]
 tracking-issues: [54458]
 supersedes: []
 superseded-by: []
@@ -14,7 +14,10 @@ superseded-by: []
 
 # RFC: Background compaction for KAS chats
 
-**Status:** draft. Nothing is built, and this document changes no code. It answers
+**Status:** in-progress. The owner answered the four open questions and ruled on four more points on 2026-12-17
+(section 7), and phase 1 is built behind the `background_compaction` Feature Preview
+(default off) in [#54693](https://github.com/kirodotdev/KiroCrew/pull/54693); nothing of it is on
+main yet. It answers
 [#54458](https://github.com/kirodotdev/KiroCrew/issues/54458). Crew claims were checked
 at `origin/main` `75d361d9695` (and first at `8db22383377`; nothing between them touches
 compaction). Citations name a file and a symbol. Numbers marked *measured* come from one
@@ -55,9 +58,9 @@ summarization.
 ## 1. Summary
 
 Before a KAS chat reaches the point where KAS summarizes it, Crew writes a summary on its
-own background session while the chat keeps working. It records the transcript row the
-summary covers. At the next dashboard turn start, when the summary is ready and the chat
-is close to KAS's point, Crew switches the chat to a new KAS session seeded with that
+own background session while the chat keeps working. It records the moment the
+summary's input was read. At a later dashboard turn start, when the summary is ready and
+the chat is at its switch line, Crew switches the chat to a new KAS session seeded with that
 summary plus every transcript row written since the snapshot. The switch is the context
 cap's existing discard-and-seed path, so it costs no model call at switch time. Anything
 not ready or not safe falls back to today's path, where KAS's own summary still bounds
@@ -131,38 +134,74 @@ the context.
 - A switch in the middle of a turn.
 - Any backend other than KAS in the first phases.
 - New user-facing knobs beyond one on/off switch.
-- Changing the context cap's warm-cache ruling (section 7, question 1).
+- Changing the context cap's warm-cache ruling (section 7, decision 1).
 
 ## 4. Design
 
 ### 4.1 Trigger
 
-Two Crew-only lines, read as a share of the window:
+**Two floors (owner decisions 5 and 6).** Background compaction is on for a chat only
+when its effective autocompact setting is 50% or more AND its model's context window,
+as the context meter reads it (`window_for_provider_client`), is 400K tokens or more.
+Under either floor, or with the window unknown, today's compaction runs unchanged.
+Why: on a 200K window the 10-point gap is 20K tokens, about one large tool output, so
+one turn can cross both lines; and a seed held to half a low switch line sits close to
+the fixed size of a session's start (~55K tokens), leaving almost no room for the
+summary and the rows after it.
 
-- **start** (phase 1 constant, 60%): at a turn end on an in-scope chat whose reading
-  is at or above it and that has no summary in flight, start one.
-- **switch** (phase 1 constant, 72%): at a turn start, switch if a summary is ready and
-  the reading is at or above it, or the cache is cold (the context cap's own rule).
+Two Crew-only lines, read as a share of the window (owner decision 4, section 7):
 
-Both sit below KAS's ~80%, so a turn that starts at the switch line still has room. KAS
-ignores Crew's threshold either way, so these lines change nothing KAS does.
+- **switch**: the chat's own autocompact setting (the session's slider, else the
+  agent's `autocompact_pct`, else `session.autocompact_pct`), held at or under 80%,
+  KAS's own line. At a turn start, switch if a summary is ready and the reading is at
+  or above it, warm cache or cold (owner decision 1).
+- **start**: the switch line minus 10 points. At a turn end on an in-scope chat whose
+  reading is at or above it and that has no summary for its session, start one. One
+  attempt at a time: a chat holds at most one summary.
+
+**Seed cap.** The new seed (the summary plus the rows after its snapshot) holds at most
+half the switch line: `window × switch% × 0.5` tokens, counted at 1.6 chars per token
+(`seed_budget_chars`). The summary is asked for, and held to, half of that. At the
+switch, if the rows after the snapshot alone are over the cap, that session leaves the
+background path and gets today's compaction back (Crew's threshold gate opens for it
+again); a new session on the chat is covered again. If only summary + rows is over,
+the summary is dropped and the next turn end starts a fresh one.
+
+**No loop.** After a switch, no new attempt starts until the reading has grown 10
+points past the new session's first reading, so a switch that lands high cannot start a
+summary on every turn.
+
+
+Both sit at or below KAS's ~80%, so a turn that starts at the switch line has room
+before KAS acts. KAS ignores Crew's threshold either way, so these lines change
+nothing KAS does. With the preview on, Crew's own threshold compaction (and the idle
+trigger, which shares its gate) does not run on an in-scope chat:
+`session_compaction._gate_rung` answers `background_compaction` for it, and only once a dashboard turn end has taken that session on (`background_compaction_scope.cover`); before that, and for a chat it refuses (Incognito, Temporary), Crew compacts as before.
 
 ### 4.2 Where the summary runs
 
-`run_bg_oneliner` on the `_bg` session, with `crew_log_kind` and `crew_log_session_key` both
-set, so its usage row is the chat's (the helper writes none unless both are set). It holds no permit of the chat. Its input is the text Crew
-already replays (`build_session_replay`, whose `REPLAY_ROLES` keep user, assistant and
-inject rows plus the sub-agent and nudge rows that opened a turn, and drop tool I/O) plus `build_tool_pointers`. If that is larger than the
-background model's window, phase 3 adds a rolling summary: oldest first, each chunk once,
-the previous summary as the next chunk's head.
+`run_bg_oneliner` on the `_bg` session, on the chat's own served model with
+`strict_model=True` (owner decision 2: the model today's compaction uses, which is the
+chat's own; not `agent.role_models.background`), with `crew_log_kind="summary"` and
+`crew_log_session_key` both set, so its usage row is the chat's (the helper writes none
+unless both are set). A session that cannot serve that model fails the call, the
+summary is dropped, and today's path holds. It holds no permit of the chat. Its input is
+every user, assistant and inject row since the last `/clear`, whole (no summary chain:
+a long chat reaches the input budget and falls back sooner, which the attempt log
+measures):
+`build_session_delta` applies no replay quota and clips nothing, since a row left out is
+gone after the switch. The input is held to 800,000 chars at a 1M window (scaled to the
+chat's window); rows over it return that session to today's compaction. A rolling
+summary for larger inputs is phase 3.
 
 ### 4.3 Snapshot, delta and switch
 
 - **Snapshot.** At the start of the summary, record per chat key: the KAS session id, and
-  the `mid` and `ts` of the last transcript row the summary reads. Kept in memory beside
-  `_CONTEXT_CAP_TRIMS`.
-- **Delta.** Every transcript row after the snapshot row, built by `build_session_replay`
-  given a new "after this row" bound. Tool calls and results in the delta reach the
+  the wall-clock time the summary's input was read (transcript rows are stamped on the
+  same clock). Kept in memory (`_BG_COMPACT_SUMMARIES`).
+- **Delta.** Every transcript row stamped after the snapshot, built by
+  `build_session_replay(after=<snapshot>)`; a row with no readable stamp is left out.
+  A row stamped a little late may repeat what the summary covers; none is lost. Tool calls and results in the delta reach the
   model as pointers, as in the context cap's seed.
 - **Switch.** At a turn start, inside `_context_cap_trim`'s existing holds
   (`reset_queued`, `interaction_pending`, `subagents_attached`, `busy`), call
@@ -174,21 +213,26 @@ the previous summary as the next chunk's head.
 
 | Case | Rule |
 |---|---|
-| The delta is huge | The seed keeps the context cap's tail budget. If summary + delta is over it, drop this summary and start one more at the current row; if that is over too, today's path. |
+| The delta is huge | The seed cap in section 4.1: rows alone over it return that session to today's compaction; summary + rows over it drop the summary, and the next turn end starts one from the current row. |
 | A turn is running at switch time | No switch. The check runs only at a turn start, and `discard_conversation(skip_if_busy=True)` refuses under the same lock as the pop. |
-| The summary fails or times out | Drop it, arm a cooldown, log one line. Today's path. |
+| A Kiro Workflows run or a background job holds the session | No switch: the discard refuses under the same lock while `slot_retention.kas_run_held` answers True. |
+| An Incognito or Temporary chat | No summary is derived from it (the chat learns nothing): its session keeps today's compaction, and the transcript read is the guarded one, which withholds a private transcript. |
+| A very large or unreadable transcript | The summary, digest and delta read at most 64 MiB of transcript files, checked before any row is parsed; over it, or on a read error, the summary is declined (today's compaction) or the cold start replays the ordinary tail. |
+| The summary fails or times out | Drop it and log one line. That session gets today's compaction back for a 10-minute cooldown (Crew's threshold gate opens for it), then is covered again. |
+| A rewrite of the covered rows (a native `/clear`, a rewind, an edit-resend, a variant switch, a Regenerate, a deleted and recreated chat) | Each summary and seed records a digest of the rows it covers (`dashboard/background_compaction_rows.py` `session_digest`: role and content of every replayed row since the last `/clear` stamped at or before the snapshot). The switch and the cold start recompute it from the same corpus and use the summary only while it matches; otherwise the switch is skipped or the cold start replays the ordinary tail. A Regenerate turn never switches. |
+| Size-rotated history | The summary and the delta read the whole chained transcript, rotated archive included (`read_messages_chained_full`), so rotation drops no row from either. |
 | KAS reaches its own point first | KAS summarizes mid-turn, as today. On `summarization_completed` for that session, Crew drops its summary: the history it covered is gone. |
 | The session is replaced (reset, agent switch, a plain cap trim) | The record names the session id; another id drops it, as `_context_cap_damping_floor` does. |
 | Gateway restart mid-summary | The task and the in-memory record die with the process. No switch; today's path. The call's credits are spent. |
 | Re-injection | The switch is a fresh cold start, which carries the full session start. It must not call `mark_needs_reinjection`, and the fresh claim drops any persisted mark (`session_compaction_mark`). Test: the first turn after a switch has no `[REINJECTED AFTER COMPACTION` block, and neither does the second. |
 | Pictures | A new session holds no sent picture, so its sent-image record starts empty (`docs/decisions/2026-11-05-a-picture-is-sent-once-only-where-crew-sees-the-compaction.md`). Inferred; phase 1 tests it. |
-| Warm cache | The 2026-11-03 owner ruling says a warm cache is never trimmed (`rfc-conductor-context-cap.md`). Phase 1 switches on a warm cache only at the switch line, where KAS's own summary is close and will rewrite the cache anyway. That is a new decision; section 7, question 1. |
+| Warm cache | The switch runs on a warm cache too, only at a turn start (owner decision 1). The 2026-11-03 ruling that a warm cache is never trimmed is about the context cap's trim and stays as it is (`rfc-conductor-context-cap.md`). |
 
 ### 4.5 Cost
 
 - **Today on KAS:** ~10–11 auxiliary credits and up to ~65 s of a stopped turn per summary
   (measured).
-- **Proposed:** one background-model call per summary (cost not measured), plus the new
+- **Proposed:** one call on the chat's own model per summary (cost not measured), plus the new
   session's first request writing a cache for a seed of up to ~150K tokens. KAS's own
   summary also leaves ~20% (≈200K tokens) that the next request re-caches, so the cache
   cost is of the same size (inferred). The call is wasted when its summary is dropped.
@@ -197,23 +241,50 @@ the previous summary as the next chunk's head.
 
 ## 5. Migration plan
 
-**Phase 1 — switch with a summary, KAS, default off.** `session.background_compact`
-(bool, default false). Start at a turn end, switch at a turn start, only for the chats
-the context cap already covers (`WAKE_RESET_AGENTS`, the Bot's chat, and dispatched workers and a Bot's workers when
-`session.worker_context_cap` is on). Files: `dashboard/chat_turn/context_cap.py`,
-`dashboard/chat_turn/prompt_assembly.py`, `context.py` / `context_assembly/replay.py`,
-the `session` config section, loader and schema.
+**Phase 1 — switch with a summary, KAS, default off.** The `background_compaction`
+Feature Preview (`dashboard.feature_previews.background_compaction`, default off;
+Settings > Developer > Feature previews). Start at a turn end, switch at a turn start,
+for every KAS dashboard chat (session key `dashboard:...`) except cron chats (owner
+decision 3). A context-cap chat (a conductor, a Bot's chat, a worker behind
+`session.worker_context_cap`) keeps its cap: the cap runs first at the turn start, and
+a chat it trimmed is not switched. Non-KAS harnesses are unchanged. Files:
+`background_compaction_scope.py` (scope and lines), `session_compaction.py` (the
+gate rung), `dashboard/chat_turn/background_compaction.py` (records, start, switch,
+seed), `dashboard/background_compaction_summary.py` (the summary call),
+`dashboard/chat_turn/{turn_stats,live_session_settle,prompt_assembly,session_events,context_cap}.py`
+(the seams), and `dashboard/background_compaction_rows.py` (whole rows, the covered-row digest and the delta).
 *Exit criteria:* with the switch off, every existing context-cap and compaction test
 passes unchanged; with it on, tests show (a) a summary starts at a turn end at the start
 line, (b) the next turn start switches and the seed holds the summary and every row
 written after the snapshot, (c) no switch while a turn runs, (d) the summary is dropped
 on a session-id change, on `summarization_completed`, and on failure or timeout, (e) no
-`[REINJECTED AFTER COMPACTION` block in the first two turns after a switch.
+`[REINJECTED AFTER COMPACTION` block in the first two turns after a switch, (f) a cron
+chat and a non-KAS chat never start one, (g) Crew's threshold compaction is declined
+on an in-scope chat and kept on a cron chat, (h) a context-cap trim at the same turn
+start skips the switch, (i) each attempt writes one structured log line (phase 2). Real check: a KAS chat on a pod with the preview on.
 
-**Phase 2 — measure.** Log one line per start, switch and drop, with the summary call's
-duration and credits from its usage row. *Exit criteria:* one week on an operator's host
-gives counts of switches, drops by reason, and KAS summaries still reached, against this
-RFC's baseline (10 per week, ~65 s, ~10–11 credits each).
+**Phase 2 — measure.** Phase 1 already logs one structured line per attempt (an attempt
+is a summary that started): `Background compaction attempt: {...}` in the gateway log,
+with `outcome` (`switched`, `dropped_kas_compacted_first`, `failed`, `timeout`, or
+another `dropped_<reason>`), `summary_secs`, the reading at start and at switch
+(`pct_start`, `pct_switch`) and the tokens before and after (`tokens_before`,
+`tokens_after`; a switched attempt is logged at the new session's first reading). The
+summary call's credits are on its `background/completed` usage row (`kind: summary`),
+charged to the chat. *Exit criteria:* the "Default on when" bar below.
+
+### Default on when
+
+The `background_compaction` preview stays default off until all of these hold:
+
+- at least 2 weeks of use on the owner's host;
+- at least 90% of attempts switch before KAS's own 80% summary (outcome `switched`,
+  against `dropped_kas_compacted_first` and the other outcomes);
+- no reported lost context after a switch;
+- credits per compaction not above the KAS path (~10–11 auxiliary credits each on the
+  measured host).
+
+Then a follow-up PR flips the default to on, keeps the off switch for one release, and
+the release after that removes the preview.
 
 **Phase 3 — rolling summary** for transcripts larger than the background model's window.
 *Blocked on* phase 2 showing that one call does not fit often enough to matter.
@@ -247,13 +318,36 @@ pose as a Crew marker.
 - *Pluggable compaction methods* (#11377, open). Restart-and-replay at Crew's own
   threshold, which a KAS chat never reaches at the global setting.
 
-## 7. Open questions
+## 7. Owner decisions (2026-12-17)
 
-1. **Warm-cache switch.** May the switch run on a warm cache at the switch line, given
-   that KAS's own summary is close? Phase 1 needs a yes, or it switches only on a cold
-   cache. (Owner ruling needed.)
-2. **Summary model.** The background role model (Haiku on the measured host) or the chat's
-   own model? The first is cheaper; the second may summarize better.
-3. **Chats in scope.** Only the context cap's chats in phase 1, or every KAS dashboard chat?
-4. **Lines.** Are 60% and 72% right for a 1M window, and should they be shares or token
-   counts like the context cap's lines?
+The four open questions (1-4) were answered, and 5-8 ruled, by the owner, zejiangg (maintainer
+`iamwhatever`), on 2026-12-17. Phase 1 builds exactly these.
+
+1. **Warm-cache switch.** Switch even when the cache is warm, but only between two
+   turns, never mid-turn. The 2026-11-03 "a warm cache is never trimmed" ruling is about
+   the context cap's trim and stays as it is.
+2. **Summary model.** Follow the model today's compaction uses, the chat's own model;
+   not `agent.role_models.background` (Haiku on the measured host).
+3. **Chats in scope.** Every KAS chat except cron chats, behind a new Feature Preview
+   (default off) that swaps normal compaction for background compaction. Context-cap
+   chats (conductor, Bot) keep the context cap; the two coexist. Non-KAS harnesses are
+   unchanged. Phase 1 reads "chat" as a dashboard chat (session key `dashboard:...`),
+   whose turn start is where the switch runs; a channel thread's turns run outside it.
+4. **Lines.** The switch line is the chat's autocompact setting (session, then agent,
+   then global), held at or under 80%, KAS's own line. The start line is that minus 10
+   points. With the preview on, Crew's own threshold compaction does not fire on those
+   chats. The new context is the summary of the snapshot taken at the start line plus
+   the rows after it. If KAS compacts the session on its own first (its history
+   changed), the background summary is dropped.
+5. **Setting floor.** If the chat's effective compact setting is below 50%, background
+   compaction is off for that chat and today's compaction runs unchanged. At 50% and
+   above the start line is `min(setting, 80%) - 10%`. The seed cap and the no-loop rule
+   (section 4.1) stay as safety.
+6. **Window floor.** Background compaction also needs the model's context window to be
+   at least 400K tokens, read where the context meter reads it; below that, or unknown,
+   today's compaction runs unchanged.
+7. **The 80% cap.** The switch line is `min(setting, 80%)`: KAS summarizes on its own
+   at about 80%, so a higher line would always be preempted by KAS's own summary. A
+   slider hint for a setting over 80% on KAS is out of scope for phase 1.
+8. **Default.** The preview stays default off until the "Default on when" bar in
+   section 5 is met; each attempt writes one structured log line to measure it.

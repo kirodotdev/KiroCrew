@@ -79,6 +79,7 @@ from kiro_crew.messaging.empty_turn_copy import (
     UNFINISHED_TURN_NOTICE,
 )
 from kiro_crew.messaging.link import CHANNEL_SESSION_NAMESPACES, channel_namespace_of
+from kiro_crew.messaging.person_holds import asks_person, held_for_person, hook_approves
 from kiro_crew.messaging.renderer import (
     COMPACTION,
     DONE,
@@ -1470,7 +1471,7 @@ class TurnDriver:
                     await self.provider.reject_tool(event.request_id, **reject_kwargs)
                     continue
                 from kiro_crew.mate_held_rules import held_for
-                from kiro_crew.person_ask import held_phrases, soft_card_line
+                from kiro_crew.person_ask import held_past_trust, held_phrases, soft_card_line
 
                 # A held Bot limit (``mate_held_rules``), or a call only a person
                 # may approve (``person_ask``): only a person
@@ -1560,9 +1561,9 @@ class TurnDriver:
                 #  - hook: auto_approve_subagent_spawn -> spawn_run
                 #  - per-session Trust / global YOLO (injected predicate)
                 _auto_reason = ""
-                if _held:
+                if held_past_trust(_held):
                     pass
-                elif self.auto_approve_tool is not None and self.auto_approve_tool(event):
+                elif hook_approves(self.auto_approve_tool, event, _held):
                     _auto_reason = "hook_auto_approve"
                 elif self.auto_approve_session is not None and self.auto_approve_session():
                     _auto_reason = "session_trust"
@@ -1590,9 +1591,7 @@ class TurnDriver:
                 # so posting buttons would leave the user with dead controls.
                 # The prompt is answerable from its dispatch: its wait starts here.
                 _asked = trace_steps.asked_now()
-                if (
-                    self.approval_mode == APPROVAL_INTERACTIVE or _held
-                ) and self.decider is not None:
+                if asks_person(self.approval_mode, _held) and self.decider is not None:
                     # The prompt names the tool from the PERMISSION event's own
                     # title, and its purpose from the tool_call that shares the
                     # id. A renderer that instead remembers the last titled
@@ -1953,11 +1952,11 @@ class TurnDriver:
         """Apply the approval ladder to a permission-request event.
 
         *asked* is when the prompt became answerable, for its trace span's wait.
-        *held* names the moved Bot's limits the call falls under: a person decides.
+        *held* names why only a person may approve the call (``person_holds``).
         """
         from kiro_crew.approval_mode_policy import session_mode_permitted
 
-        if held:
+        if held_for_person(self.approval_mode, held):
             if self.decider is None:
                 return False
         elif self.approval_mode == APPROVAL_AUTO:

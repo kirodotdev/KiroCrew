@@ -123,6 +123,8 @@ import { DockMatesTiles, useDockMates } from './shell/nav/matesDock'
 // at boot; it renders nothing in the common case.
 const KiroSignInNotice = lazy(() => import('./components/KiroSignInNotice'))
 const KasEngineNotice = lazy(() => import('./components/KasEngineNotice'))
+const YoloMigrationNotice = lazy(() => import('./components/YoloMigrationNotice'))
+const KiroCliRemovedNotice = lazy(() => import('./components/KiroCliRemovedNotice'))
 
 // Route-level code splitting for the App Store split (PR1): Discover and
 // Library are independent surfaces, and neither belongs in the app-core
@@ -604,7 +606,7 @@ export default function App() {
       <div className="flex-1 min-h-0 relative">
       {/* Local pane: the native dashboard. Hidden (not unmounted) while a remote
           instance tab is active, so local state/websocket survive the switch. */}
-      <div className="absolute inset-0" style={{ display: activeInstanceId === null ? 'block' : 'none' }}>
+      <div data-local-pane className="absolute inset-0" style={{ display: activeInstanceId === null ? 'block' : 'none' }}>
       {/* Floating layers this pane opens portal into a container hidden with it
           (see components/overlayRoot), and while the first-run sign-in holds the
           app (FirstRunSignInHold hides the pane itself). */}
@@ -761,6 +763,21 @@ export default function App() {
           <MobileConnectDialog mobileConnect={mobileConnect} />
 
           <FirstRunChapters firstRun={firstRun} onboarded={onboarded} markOnboarded={markOnboarded} markImportOnboarded={markImportOnboarded} />
+          {/* Once per install, for an install that used Kiro CLI before this release.
+              Its own boundary keeps a chunk that failed to load from taking down the
+              dashboard. No visible fallback: this block sits in the shell grid, not in
+              <main>, so a banner would take a row of the rail column; a notice that
+              failed to load shows nothing and comes back on the next visit. */}
+          {!isEmbed && !isPopout && (
+            <ErrorBoundary scope="kiro-cli-removed-notice" fallback={null}>
+              <Suspense fallback={null}>
+                <KiroCliRemovedNotice
+                  firstRunDone={onboarded && firstRun.importOnboarded}
+                  chapterOpen={firstRun.showAgentImport || firstRun.showOnboarding}
+                />
+              </Suspense>
+            </ErrorBoundary>
+          )}
         </>
       )}
 
@@ -831,6 +848,15 @@ export default function App() {
           >
             <Suspense fallback={null}>
               <KasEngineNotice />
+            </Suspense>
+          </ErrorBoundary>
+          {/* One-time, the owner's: the old YOLO became Trust on all chats. */}
+          <ErrorBoundary
+            scope="yolo-migration-notice"
+            fallback={error => <KiroSignInNoticeFallback error={error} />}
+          >
+            <Suspense fallback={null}>
+              <YoloMigrationNotice />
             </Suspense>
           </ErrorBoundary>
           {/* The rail renderer reaches the chat page through context rather than

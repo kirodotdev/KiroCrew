@@ -58,7 +58,7 @@ describe('Feature previews: KAS background jobs', () => {
   it('is a title, one line and a switch that reads off by default', async () => {
     renderSection()
     await waitFor(() => expect(api.kirocrewConfig).toHaveBeenCalled())
-    const toggle = screen.getByRole('switch', { name: 'KAS background jobs' })
+    const toggle = screen.getByRole('switch', { name: 'Kiro Agent background jobs' })
     expect(toggle).toHaveAttribute('aria-checked', 'false')
     expect(screen.getByText(LINE)).toBeInTheDocument()
     const row = toggle.closest('[data-settings-row]') ?? toggle.parentElement!.parentElement!
@@ -70,7 +70,7 @@ describe('Feature previews: KAS background jobs', () => {
     const patch = vi.spyOn(api, 'patchConfig').mockResolvedValue({} as never)
     renderSection()
     await waitFor(() => expect(api.kirocrewConfig).toHaveBeenCalled())
-    await act(async () => { screen.getByRole('switch', { name: 'KAS background jobs' }).click() })
+    await act(async () => { screen.getByRole('switch', { name: 'Kiro Agent background jobs' }).click() })
     await waitFor(() => expect(patch).toHaveBeenCalledWith(previewFlagConfigPath(PREVIEW_KAS_BACKGROUND_JOBS), true))
     expect(previewFlagConfigPath(PREVIEW_KAS_BACKGROUND_JOBS)).toBe('dashboard.feature_previews.kas_background_jobs')
   })
@@ -79,7 +79,7 @@ describe('Feature previews: KAS background jobs', () => {
     applyLockedControls([LOCKED_FEATURE_PREVIEWS])
     renderSection()
     await waitFor(() => expect(api.kirocrewConfig).toHaveBeenCalled())
-    expect(screen.queryByRole('switch', { name: 'KAS background jobs' })).toBeNull()
+    expect(screen.queryByRole('switch', { name: 'Kiro Agent background jobs' })).toBeNull()
   })
 })
 

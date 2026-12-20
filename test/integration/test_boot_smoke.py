@@ -495,7 +495,9 @@ async def test_a_boot_reads_nothing_from_the_outer_home(
             assert refresh.status == 200, await refresh.text()
     finally:
         _path_reads = None
-    assert reached, "the credit refresh never reached the credential reader"
+    # A fresh home runs KAS on Kiro Crew's own engine: its credit refresh reads
+    # Kiro Crew's own vault, never kiro-cli's credential store.
+    assert not reached, "the credit refresh read kiro-cli's credential store on KAS"
     assert not outer(reads), f"the boot read the outer home: {outer(reads)}"
     anchored = {
         os.path.normcase(str(db))
@@ -529,6 +531,10 @@ _KNOWN_SECOND_BOOT_CHANGES: dict[tuple[str, str], str] = {
     # The SSM listener's last answer: every boot replaces it with a new value from its
     # own config (off, or the port it bound), so no earlier boot's answer carries over.
     ("kiro_crew.shared_crew.ssm", "_listener"): "rebuilt by each boot",
+    # The hold on background chat starts and its deadline: every boot takes a new
+    # one before its dashboard starts, so no earlier boot's hold carries over.
+    ("kiro_crew.mcp_gateway.live_manager", "_BOOT_APPLY"): "rebuilt by each boot",
+    ("kiro_crew.mcp_gateway.live_manager", "_BOOT_APPLY_DEADLINE"): "rebuilt by each boot",
     # The fingerprints of the channel server entries the boot's host started with:
     # each boot that starts a host replaces the whole map from its own config.
     ("kiro_crew.channel_host.boot", "host_entries"): "rebuilt by each boot",

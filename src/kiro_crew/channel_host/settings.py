@@ -24,11 +24,17 @@ RESERVED_ENV_PREFIX = "CHANNEL_"
 #: The one ``CHANNEL_`` key an entry may set: a server's own switch from a fake chat
 #: app to the real one. The host never sets it.
 ENTRY_CHANNEL_ENV = frozenset({"CHANNEL_REAL"})
-#: An allow-list entry: a chat user id.
+#: An allow-list entry: a chat user id or a conversation id.
 _USER_ID_MAX = 200
 #: The most chat user ids one bot's ``allow_senders`` may list; the Bots page
 #: (``kiro_crew.bot_channels``) applies the same cap.
 MAX_ALLOW_SENDERS = 500
+#: The most conversation ids one bot's ``allow_conversations`` may list.
+MAX_ALLOW_CONVERSATIONS = 500
+#: How a chat app's conversation id marks a one-to-one direct message, by
+#: ``channel_type``. A chat app not named here has no direct-message rule, so a
+#: bot's conversation list holds for every conversation of it.
+_DM_PREFIX = {"slack": "D"}
 
 
 def entry_fingerprint(raw: dict[str, Any]) -> str:
@@ -49,6 +55,19 @@ class BotSpec:
     #: gateway resolves ``session`` to that Bot's own chat and mounts the facade
     #: there (:mod:`kiro_crew.channel_host.bot_grant`); the entry names no session.
     crew_bot: str = ""
+    #: The conversation ids this bot takes events from; empty is every conversation.
+    allow_conversations: tuple[str, ...] = ()
+
+    def listens_in(self, conversation: str, channel_type: str = "") -> bool:
+        """Whether this bot takes an event from *conversation* of a *channel_type* app.
+
+        A one-to-one direct message always passes: its id is not known before the person
+        writes, and ``allow_senders`` already says who may write.
+        """
+        if not self.allow_conversations or conversation in self.allow_conversations:
+            return True
+        dm = _DM_PREFIX.get(channel_type)
+        return dm is not None and conversation.startswith(dm)
 
 
 @dataclass(frozen=True)
@@ -102,7 +121,26 @@ def _bot(server: str, name: object, raw: object) -> BotSpec | None:
             f"bot {name!r}: allow_senders lists {len(senders)} ids, over {MAX_ALLOW_SENDERS}",
         )
         return None
-    return BotSpec(name, str(session).strip(), tuple(senders), crew_bot.strip())
+    # A list the host cannot read skips the bot: read as empty, it would hear
+    # every conversation. Ids are matched stripped, and a blank one is unreadable:
+    # the Bots page shows a blank id as an empty field, which means every channel.
+    conversations = raw.get("allow_conversations", [])
+    if (
+        not isinstance(conversations, list)
+        or len(conversations) > MAX_ALLOW_CONVERSATIONS
+        or not all(
+            isinstance(c, str) and c.strip() and len(c) <= _USER_ID_MAX for c in conversations
+        )
+    ):
+        _bad(server, f"bot {name!r}: allow_conversations must be a list of conversation ids")
+        return None
+    return BotSpec(
+        name,
+        str(session).strip(),
+        tuple(senders),
+        crew_bot.strip(),
+        tuple(c.strip() for c in conversations),
+    )
 
 
 def parse_server(name: str, raw: dict[str, Any]) -> ServerSpec | None:

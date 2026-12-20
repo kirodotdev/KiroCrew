@@ -448,3 +448,34 @@ async def test_publication_worker_wait_observes_request_completion(outcome):
     finally:
         release.set()
         await asyncio.gather(task, return_exceptions=True)
+
+
+def test_replaced_names_the_raw_values_an_update_overwrote(owner_gateway):
+    """``replaced`` is filled under the lock with the on-disk value of each field
+    the update writes: raw, not as the loader normalizes it, and an absent field as
+    the dataclass default. Without it the write is the same."""
+
+    def raw(data: dict) -> dict:
+        data["agents"]["legacy"]["star_order"] = -1
+        data["agents"]["legacy"].pop("description", None)
+        return data
+
+    update_config_locked(mutate=raw)
+    cfg = owner_gateway
+    cfg.agents["legacy"].star_order = 2
+    cfg.agents["legacy"].description = "new"
+    replaced: dict[str, object] = {"stale": "cleared"}
+    persist_member_config(
+        cfg,
+        "legacy",
+        expected_store="default",
+        changed_fields={"star_order", "description"},
+        replaced=replaced,
+    )
+    assert replaced == {"star_order": -1, "description": KiroCrewAgentConfig().description}
+    stored = KiroCrewConfig.load().agents["legacy"]
+    assert (stored.star_order, stored.description) == (2, "new")
+
+    cfg.agents["legacy"].description = "again"
+    persist_member_config(cfg, "legacy", expected_store="default", changed_fields={"description"})
+    assert KiroCrewConfig.load().agents["legacy"].description == "again"

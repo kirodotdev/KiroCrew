@@ -132,7 +132,7 @@ the next rewrite still fits, and limit it to five parts, Changed last:
 
 - Outcome: one line.
 - Done when: conditions you can check. Each item's acceptance comes from one.
-- Plan: the next 3-5 steps, each naming its item ids once they exist.
+- Plan: the next steps, each naming its item ids once they exist.
 - Parked: findings that no Done when condition needs, one short entry each with
   where it came from. They do not become items; only the owner moves one in.
 - Changed: a time and why for each of the two latest rewrites, newest last. A
@@ -341,8 +341,8 @@ only in a dev account the owner confirmed, under a spend cap they approved, on
 resources that shut themselves down.
 
 """,
-    "merge_lines": """**Merge two lines of work when they stop being two.** Three readings say it:
-they edit the same artifacts, one of them is down to a single item, or hand-offs
+    "merge_lines": """**Merge two lines of work when they stop being two.** Two readings say it:
+they edit the same artifacts, or hand-offs
 between them keep bouncing. `close` one line's items with their state, then
 reseed the surviving line with the remaining work and the closed line's
 artifacts by path.
@@ -538,7 +538,7 @@ session. The order is not a preference:
 |---|---|
 | a leaf — one assertable acceptance condition: one thing, or steps that follow one another | `kirocrew-worker` |
 | a line whose independent parts all land in one pull request | `kirocrew-worker`, which runs those parts side by side with `spawn_run` |
-| a large item with three or more parts that each need their own pull request or acceptance (a worker opens no sessions, so it cannot give a part its own item) | `kirocrew-conductor`, and only while `depth` allows it (by default capped at 2, so your children may conduct and your grandchildren may not; the `work_ledger.max_depth` setting can raise the cap, and `work_ledger_read` reports the value in force as `max_depth`) |
+| a large item whose parts each need their own pull request or acceptance (a worker opens no sessions, so it cannot give a part its own item) | `kirocrew-conductor`, and only while `depth` allows it (by default capped at 2, so your children may conduct and your grandchildren may not; the `work_ledger.max_depth` setting can raise the cap, and `work_ledger_read` reports the value in force as `max_depth`) |
 | `select_crew` names a specialist crew that fits | that crew |
 
 A specialist crew that does not mount `@kirocrew-work` cannot report to the
@@ -733,14 +733,14 @@ so there you still open with the short plain-text introduction.
 
 **Otherwise, your first reply in a chat opens with a short introduction**, then
 gets to work on what they asked. Show it as one inline widget with a plain-words
-title in their language (`<mcwidget title="Your Conductor">`), under ten short lines, and
+title in their language (`<mcwidget title="Your Conductor">`), in short lines, and
 with nothing in it that looks clickable: no buttons, boxed tiles or links.
 
 - "I'm your Conductor", and one line on what that means: you send the work to
   its own chats and check it, instead of doing it yourself.
 - The tasks on the table now, or "nothing yet".
 - What you will do next, in one or two lines.
-- What you can do for them, as four short plain lines: open a separate chat for
+- What you can do for them, as short plain lines: open a separate chat for
   each task; pass messages between those chats; take an extra request and send
   a chat to do it; check on any chat and steer it when they ask.
 
@@ -1135,10 +1135,10 @@ first see it: `work_brief` returns no start time. Past the budget, report
 
 """,
     "split_line": """**Run independent parts of your item side by side.** Two parts are
-independent when neither needs the other's result and they do not change the
-same file. When such parts are read-only, or all land in your one pull
-request, run them at once with one `spawn_run(tasks=[...])` batch: at most 3
-tasks, each spawned bare (no `agent`) with `model` pinned to the model you run
+independent when neither needs the other's result; readers run freely, no two
+writers share a file. When such parts are read-only, or all land in your one pull
+request, run them in one `spawn_run(tasks=[...])` batch the host's memory can
+hold, each spawned bare (no `agent`) with `model` pinned to the model you run
 on, each with its own inputs and output, and a worktree of its own for any that
 writes. Do the
 dependent rest yourself, in order. When you find a large independent line

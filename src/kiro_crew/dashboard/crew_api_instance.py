@@ -23,7 +23,7 @@ An app reads the same ``info`` the owner reads. Its ``capabilities`` lists under
 list ``GET /v1/models`` gives it), and the owner's catalog is never read for it.
 No caller gets a ``quota``: quota is not built. An app's ``limits`` also carry
 ``rate_limit_per_minute``, the requests its grant may make a minute
-(``crew_api_auth.REQUESTS_PER_MINUTE``); the owner's calls are not counted.
+(``crew_api_auth.request_limit``); the owner's calls are not counted.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ from typing import Any, Final
 from aiohttp import web
 
 from kiro_crew.config.paths import data_home
-from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES, REQUESTS_PER_MINUTE
+from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES, request_limit
 from kiro_crew.dashboard.crew_api_errors import CREW_API_VERSION, contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_models import models_for_grant, usable_models_off_loop
@@ -70,11 +70,13 @@ SERVED_FEATURES: Final[frozenset[str]] = frozenset({"file_uploads"})
 
 def _agent() -> dict[str, Any]:
     """One agent's abilities: text and text files in (``input_file``, read by the
-    gateway into the prompt, so every agent takes them), plain text out, no
-    reasoning summary. No image: no turn takes ``input_image`` yet."""
+    gateway into the prompt, so every agent takes them), plain text or a
+    ``json_schema`` result out (the gateway gives every such turn its result tool,
+    ``crew_api_structured_output``), no reasoning summary. No image: no turn takes
+    ``input_image`` yet."""
     return {
         "input_modalities": ["text", "file"],
-        "structured_output": False,
+        "structured_output": True,
         "reasoning_summary": [],
     }
 
@@ -115,7 +117,7 @@ async def _capabilities(request: web.Request) -> web.Response:
             )
     limits: dict[str, int] = {"max_input_bytes": _MAX_PROMPT_BYTES}
     if credential is not None:
-        limits["rate_limit_per_minute"] = REQUESTS_PER_MINUTE
+        limits["rate_limit_per_minute"] = request_limit(credential.rate_limit_per_minute)
     return web.json_response(
         {
             "api_version": {"current": CREW_API_VERSION},

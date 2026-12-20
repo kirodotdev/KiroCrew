@@ -27,7 +27,6 @@ DECLARED_SITES = frozenset(
     {
         ("acp/harness/pi.py", "_pi_gate_artifact_dir"),
         ("acp/harness/strands_project_pin.py", "_collect"),
-        ("acp/kas_build_default.py", "remember_engine_ran"),
         ("acp/kas_bundle.py", "sweep_stale_staging"),
         ("acp/kas_extract_repair.py", "repair"),
         ("acp/node_compile_cache.py", "_is_real_dir"),

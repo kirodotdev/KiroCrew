@@ -174,6 +174,47 @@ class TestResumePrefetchWiring:
             await chat_runner._eager_spawn(state, slot, allow_resume=True)
         assert getattr(slot, "_prefetch_ttl_task", None) is None
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "resumed, slow_ms, line_end",
+        [
+            (
+                True,
+                0.0,
+                "resumed=True) steps=spawn_init:1200,session_load.rpc:30000,session_load:38000",
+            ),
+            (True, float("inf"), "resumed=True)"),
+            # A fresh start can be a warm-pool claim, whose map is the pool fill's.
+            (False, 0.0, "resumed=False)"),
+        ],
+    )
+    async def test_a_slow_resume_s_ready_line_names_its_start_s_steps(
+        self, monkeypatch, caplog, resumed, slow_ms, line_end
+    ):
+        monkeypatch.setattr(chat_runner, "_SLOW_RESUME_MS", slow_ms)
+        slot = _ChatSlot("t1")
+        state = _mock_state(slot)
+        phases = {"spawn_init": 1200.4, "session_load.rpc": 30000.0, "session_load": 38000.0}
+        provider = MagicMock(start_phases=phases)
+        state.sessions.get_or_create = AsyncMock(return_value=(provider, True, resumed))
+        with (
+            patch.object(chat_runner.KiroCrewConfig, "load", _native_resume_cfg()),
+            caplog.at_level("INFO", logger=chat_runner.logger.name),
+        ):
+            await chat_runner._eager_spawn(state, slot, allow_resume=True)
+        ttl = getattr(slot, "_prefetch_ttl_task", None)
+        if ttl is not None:
+            ttl.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await ttl
+        ready = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == chat_runner.logger.name and "session ready for" in r.getMessage()
+        ]
+        assert len(ready) == 1
+        assert ready[0].endswith(f"(new=True {line_end}")
+
     @staticmethod
     async def _unclaimed_prefetch(key: str):
         """A real SessionManager holding one released, never-claimed speculative session."""
