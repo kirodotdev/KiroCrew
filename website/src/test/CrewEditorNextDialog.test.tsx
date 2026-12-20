@@ -1501,7 +1501,7 @@ describe('CrewEditorNextDialog — Behavior / Approvals', () => {
     const dialog = await openNew()
     const readout = await within(dialog).findByTestId('next-model-pin-unserved')
     // The session leaves the pin unsent and stays on the harness's default model.
-    expect(readout.textContent).toMatch(/doesn't offer claude-opus-5\.5, and this bot's sessions run on .+'s default model\./)
+    expect(readout.textContent).toMatch(/doesn't offer claude-opus-5\.5, so this bot's sessions run on .+'s default model instead/)
     expect(within(dialog).queryByTestId('next-model-runs-instead')).toBeNull()
   })
 })
