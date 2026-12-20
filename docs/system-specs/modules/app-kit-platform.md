@@ -11922,6 +11922,13 @@ gutter outside it and the panel no bigger than that work area
 the built-in companion's `crew-companion/panelPlacement.js` re-exports it). Such a panel is on every
 workspace, a panel already open is moved there and brought forward, and the panel hears
 `onPlaced({side})`. A transparent panel has no native shadow.
+On macOS an overlay and a panel are non-activating panels (`type: "panel"`), and that
+alone keeps one over another app's full-screen Space. So the call that puts an overlay or
+an anchored panel on every workspace (`setVisibleOnAllWorkspaces` with
+`visibleOnFullScreen`) passes `skipTransformProcessType`. Without it Electron makes the
+app an accessory: its Dock tile goes, and an app that was active hands activation to the
+next one, so a panel a person just opened would lose the keys. The process type never
+changes, so the host never puts the app back in the Dock.
 
 **Per machine: shortcut bindings.** What the host keeps per app on this computer is
 `website/electron/app-window-prefs.js`, in the shell's own 0600 `app-window-prefs.json`
@@ -12083,7 +12090,13 @@ one spanning every display, panels, a background page, global shortcuts) in its 
 before saying yes.
 
 **What still runs in the shell.** Mochi and Crew Companion keep their main-process
-windows until each moves onto this seam (§9). Every shell behaviour Crew Companion's
+windows until each moves onto this seam (§9). Mochi's pet goes on every Space as the
+host's overlay does: a non-activating panel on macOS, the process type unchanged. Its
+chat panel and crop window keep the process type the same way (mochi.md).
+Crew Companion's built-in avatar and panel are plain windows, and a plain window of a
+regular app does not show over another app's full-screen Space, so on macOS they keep
+Electron's change to an accessory when they go on every Space and put the Dock tile
+back after it. Every shell behaviour Crew Companion's
 `website/electron/crew-companion/` gives its avatar (one avatar across displays with
 drag hand-off, the hidden notification owner it relays through, the panel beside the
 avatar, the gallery, opening a session, opening an https link, turning itself off) has

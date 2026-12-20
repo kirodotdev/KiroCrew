@@ -193,8 +193,8 @@ runs the gateway, so a reserved chord can always be given back.
   app, while the panel shows and after it hides: the panel's
   `setVisibleOnAllWorkspaces` call passes `skipTransformProcessType`, because
   without it Electron turns the app into an accessory, which takes the tile out
-  of the Dock and hands activation to the next app (`app-window-host.js` still
-  makes the call without it and puts the tile back with `keep-in-dock.js`). A shortcut press
+  of the Dock and hands activation to the next app (`app-window-host.js` passes
+  it too). A shortcut press
   or the tray's Ask with nothing live also calls `focus()`, so typing reaches
   the panel; a panel-type window takes
   key without activating the app (a click in the panel does activate it, as a
