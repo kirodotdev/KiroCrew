@@ -158,6 +158,14 @@ def _shown(chunks: list[str]) -> str:
     return "".join("".join(chunks).translate(_MARKS).split())
 
 
+def _reads_apart_as_whole(whole: str, above: str, below: str) -> bool:
+    """Whether *above* and *below*, read apart, keep the words *whole* keeps, in order.
+
+    Blocking: run it off the loop.
+    """
+    return _kept_words(whole) == _kept_words(above) + _kept_words(below)
+
+
 def _open_construct_start(text: str) -> int:
     """Where the first construct still open at the end of *text* starts, else its length.
 
@@ -875,17 +883,18 @@ class WhatsAppRenderer(Renderer):
         complete references.
 
         Below a fold the segment is read apart from the text above it. Unless the
-        whole turn read the same way shows the text above and then this segment's (a
-        block opened above whose closer went with a picture hides the rest), it is
-        read as the frames read it instead.
+        whole turn read the same way keeps the words of the text above and then
+        this segment's (:func:`_reads_apart_as_whole`; a block opened above whose
+        closer went with a picture hides the rest), it is read as the frames read
+        it instead.
         """
         chunks = await self._rendered_chunks(final=True, start=start)
         begin = self._segment_start if start is None else start
         if not begin or await asyncio.to_thread(open_ref_start, self._visible(start=start)) is None:
             return chunks
-        whole = await self._rendered_chunks(final=True, start=0)
-        above = await self._rendered_chunks(final=True, start=0, end=begin)
-        if _shown(whole) == _shown(above) + _shown(chunks):
+        whole = self._visible(start=0)
+        above = self._visible(start=0, end=begin)
+        if await asyncio.to_thread(_reads_apart_as_whole, whole, above, self._visible(start=start)):
             return chunks
         return await self._rendered_chunks(start=start)
 

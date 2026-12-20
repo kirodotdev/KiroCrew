@@ -7550,7 +7550,11 @@ words after an image opener that never closed, which every frame hid, and leaves
 each message already sent as it was: when that text would move a boundary under
 one, it starts a line of its own, which no inline markup crosses, and the reply is
 still converted and screened whole; if a construct across lines would still move
-one, the reply ends as the frames left it.
+one, the reply ends as the frames left it. Below a fold the last segment is
+read apart and keeps those words too, unless the whole turn keeps other words
+than the text above and then the segment (complete references cut, the text screened and reasoning
+cut, no markup converted, so a heading, link or table cut at the seam does
+not count), as when reasoning opened above the fold hides the rest.
 An unprompted group turn never streams, because it may still choose silence and a
 streamed prefix cannot be unsent.
 
