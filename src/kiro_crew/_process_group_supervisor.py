@@ -60,7 +60,7 @@ def _apply_rlimits(spec: str) -> None:
     the min of the request and the inherited hard limit, set soft AND hard so the
     child cannot raise its own ceiling back up, and skip anything the kernel or
     platform rejects rather than failing the spawn. Duplicated rather than
-    imported on purpose: this file is executed as an immutable ``python -I -c``
+    imported on purpose: this file is executed as an immutable ``python -I -S -c``
     source string, so it must stay stdlib-only.
 
     The ``resource`` import is guarded because this module is also imported
@@ -112,7 +112,7 @@ def _proc_stat_group_member(raw: bytes, pgid: int) -> bool:
     itself, and a text read raises ``UnicodeDecodeError`` on a name that is not
     UTF-8 (a multibyte name cut at the kernel's 15 bytes is enough). Its own
     copy of ``platform_compat.read_proc_stat``'s parse, because this file runs
-    as ``python -I -c`` and must stay stdlib-only. A record with no ``)`` is not
+    as ``python -I -S -c`` and must stay stdlib-only. A record with no ``)`` is not
     in kernel form and is no member.
     """
 
