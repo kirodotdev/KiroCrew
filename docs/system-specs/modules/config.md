@@ -642,7 +642,8 @@ dashboard binds. `wait_for_saved_workspace` is started at the top of
 `GatewayOrchestrator.run()` and awaited just before `_init_task_runner`; it checks
 `pending_saved_workspace_root()` off the event loop about once a second, one check at
 a time, and logs one warning when it starts (the saved root, the bound, and the fix:
-re-run `kirocrew setup` or set `KIROCREW_WORKSPACE`). "Not there yet" means: no
+re-run `kirocrew setup` or set `KIROCREW_WORKSPACE`) and another, naming the saved
+root, when the bound passes with it still not there. "Not there yet" means: no
 `KIROCREW_WORKSPACE`, an absolute saved root that does not exist and cannot be
 created, and nothing on its path is a plain file or a link to an existing
 non-directory, so what blocks it is a dangling link (a volume not mounted yet) or an
