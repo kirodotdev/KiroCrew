@@ -341,9 +341,21 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   the Socket Mode connect then fails, is refused by the `channels` policy or
   never runs, and none after a disconnect or a reconnect that fails. Slack
   through the relay door never says yes.
+  The check is also handed the entry's own owner id (`bots.<bot>.owner_id`, which
+  only the owner writes, on the Bot's Slack card), for a Bot that has its own
+  Slack app and no built-in Slack: the sender is the owner when that id is a
+  Slack member id (`config.sections_slack.is_slack_user_id`), the sender is the
+  same member (`shared_access.is_owner_id`, the same `U`/`W` rule) and the server
+  proved a workspace. That workspace is the organization, else the team, the
+  entry's own token signed in to (`server.py`, MAC-vouched by the shim), and the
+  server drops every envelope from another team (`socket_feed`), so the id is
+  matched only in the one workspace the owner's own token named. An unset or
+  malformed id, another chat app, or a page that proved no workspace names
+  nobody; an entry that names no owner id answers exactly as before.
   The host asks it only for a message whose turn already follows the grants. No
   saved owner id, another chat app, another workspace, or a built-in Slack that
-  is not connected heads the line `allowed sender` instead. A display name and
+  is not connected (on an entry with no owner id of its own) heads the line
+  `allowed sender` instead. A display name and
   the text are never read for either answer. The default check names nobody.
 - **Delivery.** `channel_host/deliver.py` frames the event as
   `[Channel message, untrusted] [<server>:<conversation> thread:<id>] [msg <id>] <user>: <text>`
@@ -365,7 +377,10 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   record (`slack/sender_label.py`, `role_and_name`) only for a message the host
   proved, by the one answer that decides the turn's grants (`proven_listed`), and
   only when the server's proven workspace is the built-in Slack's own, whose member
-  ids the record holds. Such a sender reads `member` or `guest` with the name the
+  ids the record holds. While the built-in Slack is not connected, an entry whose
+  own `owner_id` is a well-formed member id is the owner's own Slack, so the record
+  is read against the workspace that entry's server proved; a connected built-in
+  Slack keeps its own workspace. Such a sender reads `member` or `guest` with the name the
   owner gave. Every other sender reads as a guest with no name, and the record is
   not read: one heard only through `*`, a reaction, a button press or an app's post,
   a message the server did not mark live or no longer vouches for, a test entry,
@@ -696,7 +711,14 @@ server reads the bot's own user id from `auth.test`, so the page does not ask fo
 it), and `bots.momo` is `{"bot": "momo", "allow_senders": [...]}`, plus
 `"allow_conversations": [...]` when the dialog's channels field holds ids (an
 empty field writes no key: every conversation; a save that leaves the field out
-of its body keeps the stored list). Each save stores
+of its body keeps the stored list), and `"owner_id": "U..."` when the dialog's
+**Owner's Slack ID** field holds one (a `U` or `W` member id; an empty field
+writes no key; a save that leaves it out keeps the stored one). The dialog
+offers the saved `KIROCREW_OWNER_ID`, when it is a member id (the read's
+`saved_owner_id`), behind a **Use <id>** button and never fills it in unasked: it is
+a member id of the built-in Slack's workspace, which may not be the app's. The id is not added to `allow_senders`: the hint asks the owner to list it there
+too, so what the Bot hears stays the sender list as typed. No Slack message, agent tool or Bot writes it:
+this route is its one writer, owner only and from the gateway's own machine. Each save stores
 the tokens it was given under its own `<rev>` before the entry is written, and the
 entry is built under the config lock, keeping the reference of a token left out.
 A save the config write refuses (a second tab's create, a hand-written entry)
