@@ -7,9 +7,9 @@ its claim, as it resets a session on another model, harness or agent, so the tur
 on a session started without the tools. The turn that was running when the switch went
 off keeps them to its end, and a run's own end turn is not reset: it reads the summary
 Kiro Agent posted on that session, and the reset lands on the turn after it. A chat
-whose run works or waits on a person keeps its session too, since the reset would end
-the process the run's Stop goes through; the first message after the run ends resets
-it. The launch route gets the same step through the function both call before their
+whose run has not ended (running, waiting on a person, or paused for any reason) keeps
+its session too, since the reset would end the process the run's Stop goes through;
+the first message after the run ends resets it. The launch route gets the same step through the function both call before their
 claim.
 
 The turns are real ``_run_chat`` turns on a real ``SessionManager``; each session it
@@ -30,6 +30,7 @@ from kas_workflow_helpers import (
     ChatProvider,
     FakeRuntime,
     driven,
+    loop_state,
     make_router,
     name_chat_session,
     parallel_state,
@@ -301,6 +302,35 @@ def _waiting_run() -> dict:
     }
 
 
+def _person_paused_run() -> dict:
+    """Run w1 of the chat's session acp-1, paused by a person, nothing asked."""
+    return {
+        "status": "paused",
+        "workflowName": "x",
+        "parentSessionId": "acp-1",
+        "root": {
+            "nodeId": "w1",
+            "type": "sequence",
+            "status": "paused",
+            "children": [step_node("a", "paused", "sa")],
+        },
+    }
+
+
+def _limit_paused_run() -> dict:
+    """Run w1 of the chat's session acp-1, paused at its repeat's limit (steps s0, s1)."""
+    return loop_state(parentSessionId="acp-1")
+
+
+# Each unfinished run of the chat, with the step session a request comes from.
+_UNFINISHED_RUNS = [
+    pytest.param(_running_run, "sa", id="running"),
+    pytest.param(_waiting_run, "sa", id="waiting"),
+    pytest.param(_person_paused_run, "sa", id="paused"),
+    pytest.param(_limit_paused_run, "s1", id="at_limit"),
+]
+
+
 def _ended_run() -> dict:
     """Run w1 of the chat's session acp-1, completed."""
     return {
@@ -340,12 +370,12 @@ async def _chat_with_a_run(tmp_path, monkeypatch, router, run: dict):
     return agent, state, slot, driver
 
 
-@pytest.mark.parametrize("run", [_running_run, _waiting_run], ids=["running", "waiting"])
+@pytest.mark.parametrize("run, _step", _UNFINISHED_RUNS)
 async def test_a_message_while_the_chats_run_is_unfinished_keeps_the_session_and_stop(
-    tmp_path, monkeypatch, switch, run_router, run
+    tmp_path, monkeypatch, switch, run_router, run, _step
 ):
-    # Given: a chat on acp-1 with the workflow tools, a run of it working or waiting on
-    # a person, and then the switch off
+    # Given: a chat on acp-1 with the workflow tools, a run of it that has not ended,
+    # and then the switch off
     router = run_router.router
     agent, state, slot, driver = await _chat_with_a_run(tmp_path, monkeypatch, router, run())
     switch.on = False
@@ -368,15 +398,14 @@ async def test_a_message_while_the_chats_run_is_unfinished_keeps_the_session_and
     assert [m for m, _p in driver.calls if m == wire.METHOD_CANCEL] == [wire.METHOD_CANCEL]
 
 
+@pytest.mark.parametrize("run, _step", _UNFINISHED_RUNS)
 async def test_the_first_message_after_the_chats_run_ended_resets_the_session(
-    tmp_path, monkeypatch, switch, run_router
+    tmp_path, monkeypatch, switch, run_router, run, _step
 ):
-    # Given: a chat on acp-1 with the workflow tools, its run working, the switch off,
+    # Given: a chat on acp-1 with the workflow tools, its run not ended, the switch off,
     # and a message the run kept on acp-1
     router = run_router.router
-    agent, state, slot, _driver = await _chat_with_a_run(
-        tmp_path, monkeypatch, router, _running_run()
-    )
+    agent, state, slot, _driver = await _chat_with_a_run(tmp_path, monkeypatch, router, run())
     switch.on = False
     try:
         await asyncio.wait_for(_drive(state, slot, "next"), FALLBACK_TIMEOUT_SECS)
@@ -394,23 +423,22 @@ async def test_the_first_message_after_the_chats_run_ended_resets_the_session(
     assert "run_workflow" not in agent.tools(1)
 
 
+@pytest.mark.parametrize("run, step", _UNFINISHED_RUNS)
 async def test_a_step_request_while_the_reset_waits_on_the_run_is_refused(
-    tmp_path, monkeypatch, switch, run_router
+    tmp_path, monkeypatch, switch, run_router, run, step
 ):
-    # Given: a chat whose working run kept its session acp-1 through a message sent
+    # Given: a chat whose unfinished run kept its session acp-1 through a message sent
     # with the switch off
     router = run_router.router
-    agent, state, slot, driver = await _chat_with_a_run(
-        tmp_path, monkeypatch, router, _running_run()
-    )
+    agent, state, slot, driver = await _chat_with_a_run(tmp_path, monkeypatch, router, run())
     switch.on = False
     try:
         await asyncio.wait_for(_drive(state, slot, "next"), FALLBACK_TIMEOUT_SECS)
         session_ids = list(agent.session_ids)
 
         # When: a step of the run asks to run a command
-        router._step_runtime["sa"] = router._run_runtime["w1"]
-        router.sink_for(driver).on_step_request(1, "sa", PERM, {**_shell("ls"), "sessionId": "sa"})
+        router._step_runtime[step] = router._run_runtime["w1"]
+        router.sink_for(driver).on_step_request(1, step, PERM, {**_shell("ls"), "sessionId": step})
         await async_wait_until(lambda: driver.responses and not router._tasks)
     finally:
         await state.sessions.close_all()

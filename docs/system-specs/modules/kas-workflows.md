@@ -243,18 +243,13 @@ nobody watches.
   and until then the chat's turns run on the old session. The turn that was running when the switch went off keeps the surface to
   its end. A run's own end turn is not reset, since it reads the summary KAS posted
   on that session; the reset lands on the turn after it. The reset also waits while
-  the chat's run works or waits on a person in a live process of this gateway
-  (`slot_retention.kas_run_held`, the check background compaction's session discard
-  and the idle chat sweep read, which also holds while a background job of the chat
-  runs and while the run rows cannot be read), since it would end the process the
-  run's Stop goes through. Meanwhile the chat's turns run on the old session and the
+  the chat has a run that a live process of this gateway drives and that has not
+  ended: running, waiting on a person, or paused for any reason, such as by a person
+  or at a repeat's limit (`slot_retention.kas_run_unfinished`, which also holds while
+  a background job of the chat runs and while the run rows cannot be read), since it
+  would end the process the run's Stop goes through. Meanwhile the chat's turns run on the old session and the
   router refuses every step request while the switch is off; the first message
-  after the run ends, its end turn excepted, resets the session. A run paused for
-  any other reason, such as at a repeat's limit, does not hold the reset: on a KAS
-  process the chat does not share, the reset ends the process that drives the run,
-  and Stop then needs a live driver, so it answers that the run's chat is not
-  connected; a process another chat shares (the `chat_runtime_sharing` preview)
-  stays up.
+  after the run ends, its end turn excepted, resets the session.
 - On every other harness the session request is the one it would be without
   workflows (harness-parity H13, [harness-parity.md](harness-parity.md)).
 
@@ -1195,7 +1190,7 @@ same module instead, which reads rows 1, 3, 4, 10 and 11 and changes nothing.
 | 1 | Reads, for a chat that pins no model, the default it inherits (`_inherited_default_model`) | The same function on an idle chat. While a turn holds the chat, read by `_live_session_stale` for row 3 |
 | 2 | Commits a pending session-control model pick and saves it (`apply_pending_model_pick`, `save_slot_off_loop`), setting the session reset when the model changed | The same function on an idle chat. While a turn holds the chat, a pending pick is an owed teardown (`_owed_teardown_stops_session`) |
 | 3 | Sets the session reset for a session started on another model than the one the chat inherits (the allocation stamp against the inherited model) | The same function on an idle chat. While a turn holds the chat, the same check (`_live_session_off_chat`) read by `_live_session_stale`, which changes nothing; a session it finds is the no-session refusal |
-| 4 | Sets the session reset for a session on another harness or another agent than the chat names (`_live_session_off_slot_backend`, `_live_session_off_slot_agent`), and for the Kiro Agent session the chat was started or loaded on with the workflow tools once the switch is off (`_kas_workflows_outlive_the_switch`), except on a run's end turn and while the chat's run works or waits on a person (`slot_retention.kas_run_held`) | As row 3 for the harness and the agent. The workflow tools check runs only in the settle of an idle chat, where the switch is on, since the gate refuses a launch with it off |
+| 4 | Sets the session reset for a session on another harness or another agent than the chat names (`_live_session_off_slot_backend`, `_live_session_off_slot_agent`), and for the Kiro Agent session the chat was started or loaded on with the workflow tools once the switch is off (`_kas_workflows_outlive_the_switch`), except on a run's end turn and while the chat has a run that has not ended (`slot_retention.kas_run_unfinished`) | As row 3 for the harness and the agent. The workflow tools check runs only in the settle of an idle chat, where the switch is on, since the gate refuses a launch with it off |
 | 5 | Lands a model pick deferred from a running turn, live or by setting the session reset (`apply_deferred_model_switch`) | The same function on an idle chat. While a turn holds the chat, the deferred pick lands at that turn's end, so it is an owed teardown and the launch gets the no-session refusal |
 | 6 | Consumes the owed reset (`_consume_pending_reset`) | The same function on an idle chat. While a turn holds the chat it is not consumed, and an owed one is the refusal of `_owed_teardown_stops_launch` |
 | 7 | Runs the Kiro account check (`_retire_sessions_on_identity_change`) | The same function on an idle chat, and the check by itself while a turn holds the chat |

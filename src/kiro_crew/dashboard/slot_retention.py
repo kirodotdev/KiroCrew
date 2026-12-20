@@ -441,6 +441,43 @@ def kas_run_held(state: "DashboardState", slot: "_ChatSlot") -> bool:
     return key in idle_held_sessions(state) or key in background_tasks.busy_session_keys()
 
 
+def kas_run_unfinished(state: "DashboardState", slot: "_ChatSlot") -> bool:
+    """Whether *slot*'s chat has a Kiro Workflows run that has not ended here.
+
+    A run counts while a live process of this gateway drives it and its status is
+    not an end status: running, waiting on a person, or paused for any reason, such
+    as by a person or at a repeat's limit. It is the switch-off reset's reader
+    (``chat_turn.live_session_settle``): the reset would end the process the run's
+    Stop goes through. ``kas_run_held`` stays the idle chat sweep's and background
+    compaction's reader. A running background job of the chat holds it too, and run
+    rows that cannot be read hold it, as in ``kas_run_held``.
+    """
+    from kiro_crew.agent_sdk.background_tasks import STORE as background_tasks
+    from kiro_crew.dashboard.chat_utils import effective_session_key  # circular
+    from kiro_crew.kas_workflows import router as router_mod
+    from kiro_crew.kas_workflows import wire
+
+    key = effective_session_key(slot)
+    if key in background_tasks.busy_session_keys():
+        return True
+    router = getattr(router_mod, "_ROUTER", None)
+    if router is None:
+        return False
+    try:
+        rows = router.rows()
+    except Exception:  # noqa: BLE001 - an unanswerable probe keeps the session
+        logger.debug("KAS run rows unreadable for %s", slot.key, exc_info=True)
+        return True
+    for row in rows:
+        if not row.get("driven") or row.get("status") in wire.TERMINAL_RUN_STATUSES:
+            continue
+        slot_key = row.get("slotKey")
+        run_slot = state.get_slot(slot_key) if isinstance(slot_key, str) else None
+        if run_slot is not None and effective_session_key(run_slot) == key:
+            return True
+    return False
+
+
 def select_idle_slot_keys(
     state: "DashboardState",
     *,
