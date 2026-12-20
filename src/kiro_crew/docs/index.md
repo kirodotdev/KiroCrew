@@ -20,7 +20,7 @@ Then start the gateway and open the dashboard:
 kirocrew gateway     # → http://localhost:5476
 ```
 
-No `kiro-cli` is needed: the gateway downloads Kiro Crew's own engine when it
+No `kiro-cli` is needed: the gateway downloads Kiro Crew's own pinned engine when it
 starts (`kirocrew kas install` does it by hand), and you sign in on the
 dashboard's **Kiro account** page or with `kirocrew kas login`, or use a Kiro
 API key (see

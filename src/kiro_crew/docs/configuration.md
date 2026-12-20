@@ -285,7 +285,10 @@ downloading it in the background when it starts, and a KAS chat that finds it
 still missing installs it then; the dashboard shows the download (and, when it
 fails, why and the `kirocrew kas install` command to retry). `kirocrew kas
 install` fetches it by hand from a sha256-pinned manifest
-(`agent.kas_bundle_url`). Each Kiro Crew release runs exactly one engine
+(`agent.kas_bundle_url`). Only the release's pinned version installs on its
+own: with `KIROCREW_KAS_VERSION` naming another version, nothing downloads it
+and a KAS chat is refused until you run
+`kirocrew kas install --version <version> --unpinned` or remove the override. Each Kiro Crew release runs exactly one engine
 version, and `kirocrew update` (like the dashboard's Update and the automatic
 update) installs the new release's engine before it switches over. On a host
 the engine supports, a failed engine install fails the update, so the release
