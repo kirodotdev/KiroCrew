@@ -222,25 +222,30 @@ code.
      `release/X.Y` before the RC is cut. Rebuilt stable bytes already carry the
      bare stamp, but insider, legacy promoted installs, and the byte-reuse escape
      hatch still depend on the display contract.
-   - *kiro-cli pin (every release: the published Docker image installs exactly
-     this version, and a `BUNDLE_KIRO_CLI=1` desktop build bundles it)*:
-     compare `packaging/kiro-cli-version` with the version the release
+   - *kiro-cli pins (every release: the published Docker image and the EC2
+     bootstrap install exactly the `packaging/kiro-cli-version` release, and
+     a `BUNDLE_KIRO_CLI=1` desktop build bundles the
+     `packaging/kiro-cli-desktop-version` release)*:
+     compare each pin with the version the release
      manifest names today
      (`https://desktop-release.q.us-east-1.amazonaws.com/latest/manifest.json`)
      and decide whether to bump it — after testing the app against the newer
      release, never blind. That manifest names the newest release only;
      `index.json` on the same host lists every release with its sha256s, for
      a pin older than latest. No 3.x release publishes `Kiro CLI.dmg`, the
-     file the macOS bundle stages. A bump is two files in one commit: the
-     version in `packaging/kiro-cli-version`, and in
-     `packaging/kiro-cli-sha256` the
-     manifest's `sha256` for each staged artifact (`<version>/Kiro CLI.dmg`,
-     `<version>/kirocli-x86_64-linux.zip`, `<version>/kirocli-aarch64-linux.zip`,
-     `<version>/kiro-cli-x86_64-pc-windows-msvc.msi`, and the two
-     `<version>/kirocli-<arch>-linux-musl.zip`) as
-     `<sha>  <version>/<file>` lines, replacing the previous version's. The
+     file the macOS bundle stages, so the desktop pin stays on 2.x while the
+     image's pin is held at or above `KAS_CLIENT_ORIGIN_MIN_KIRO_CLI`
+     (`test/test_docker_kiro_cli_pin.py`). A bump is two files in one commit:
+     the version in its pin file, and in `packaging/kiro-cli-sha256` the
+     manifest's `sha256` for each artifact that pin stages, as
+     `<sha>  <version>/<file>` lines, replacing that pin's previous lines. The
+     image's pin stages `<version>/kirocli-x86_64-linux.zip` and the two
+     `<version>/kirocli-<arch>-linux-musl.zip`; the desktop pin stages
+     `<version>/Kiro CLI.dmg`, `<version>/kirocli-x86_64-linux.zip`,
+     `<version>/kirocli-aarch64-linux.zip` and
+     `<version>/kiro-cli-x86_64-pc-windows-msvc.msi`. The
      EC2 bootstrap (`src/kiro_crew/cloud/templates/kirocrew-ec2.yaml`) carries
-     the version and the two musl sha256s as literals, and
+     the image's version and the two musl sha256s as literals, and
      `test/test_cloud_ec2.py` fails until they match both files. A
      Linux pin bump must also measure each staged binary's highest `GLIBC_*`
      requirement as described in [desktop-app](desktop-app.md); neither arch

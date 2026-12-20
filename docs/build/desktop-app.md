@@ -152,7 +152,7 @@ an OS component on desktop Windows, the same dependency upstream's own
 installer has, so a Windows Server Core build host must supply it.
 `kiro_cli.bundled_kiro_cli_entry` owns
 the platform split. The release is pinned in two files that travel together:
-`packaging/kiro-cli-version`
+`packaging/kiro-cli-desktop-version`
 names the version and `packaging/kiro-cli-sha256` holds the sha256 of each
 artifact the build stages (the universal macOS DMG, the two Linux gnu zips, and
 the Windows x64 MSI) in
@@ -162,12 +162,16 @@ Upstream hosts every release under that prefix but publishes a manifest for
 pinned version's own artifact URL and verifies it against the committed sha: it
 never reads the mutable manifest, a hotfix rebuild of an older tag keeps working
 after upstream releases, and a version bump without matching sha lines fails
-closed with the bump procedure in the error. The Docker image reads the same two
-files: `docker/Dockerfile` bind-mounts them from the build context (admitted by
-`.dockerignore`), installs that version's Linux zip after checking it against
-its `kirocli-<arch>-linux.zip` sha line, and never reads the manifest, and
-`publish-docker.yml` labels the image with the pinned version. A
-`BUNDLE_KIRO_CLI=1` desktop build reads them too. `KIRO_CLI_VERSION=latest`
+closed with the bump procedure in the error. The Docker image has its own
+version pin, `packaging/kiro-cli-version`, and reads the same sha file: no 3.x
+release publishes `Kiro CLI.dmg`, so the desktop pin stays on 2.x while the
+image installs a 3.x release, at or above the KAS client-origin floor
+(`KAS_CLIENT_ORIGIN_MIN_KIRO_CLI`). The sha file holds the lines of both
+versions. `docker/Dockerfile` bind-mounts the image's two files from the build
+context (admitted by `.dockerignore`), installs that version's Linux zip after
+checking it against its sha line, and never reads the manifest, and
+`publish-docker.yml` labels the image with the pinned version. The EC2 bootstrap
+follows the image's pin. `KIRO_CLI_VERSION=latest`
 resolves the manifest instead and takes the version and sha it names, for a local
 build that wants the newest release (still sha256-verified). Bumping both files,
 after testing against the new release, is the whole procedure for
@@ -718,7 +722,7 @@ The script honors these environment flags:
 | `SKIP_FRONTEND=1` | Reuse an already-built `website/dist` |
 | `SKIP_ELECTRON=1` | Stop after the bundled backend (no electron-builder) |
 | `BUNDLE_KIRO_CLI=1` | Stage a pinned kiro-cli into the app (default `0`: the app detects the user's own install; see [Bundled kiro-cli](#bundled-kiro-cli--an-opt-in-off-by-default)) |
-| `KIRO_CLI_VERSION=<version>` / `latest` | With `BUNDLE_KIRO_CLI=1`: override the `packaging/kiro-cli-version` pin; `latest` resolves the upstream manifest instead (still sha256-verified) |
+| `KIRO_CLI_VERSION=<version>` / `latest` | With `BUNDLE_KIRO_CLI=1`: override the `packaging/kiro-cli-desktop-version` pin; `latest` resolves the upstream manifest instead (still sha256-verified) |
 | `KIROCREW_MANAGED_INSTALL_MARKER=<file>` | Bake that JSON file into the app as the externally-managed marker; a missing or malformed file fails the build (see [Baking the marker into the app](#baking-the-marker-into-the-app-editions)) |
 | `KIROCREW_AUTH_SERVER_ALLOWLIST=<list>` | Bake a comma-separated host list (`*.example.com,intranet.example.org`) into the app so its web contents, the Browser panel included, answer Kerberos/Negotiate challenges from those hosts; Electron gets it as its integrated-auth server switch before app ready. The switch is process-wide, so a page the agent drives in the Browser panel also signs in to those hosts as the user; list only hosts the agent may read as the user. Credential delegation is never enabled. A malformed list fails the build. Unset, the app appends no switch: on macOS and Linux it answers integrated auth for no host, and on Windows Chromium follows the Windows security-zone policy, answering NTLM and Negotiate for hosts in the Intranet zone or set to automatic logon. A baked list replaces that zone check on Windows |
 

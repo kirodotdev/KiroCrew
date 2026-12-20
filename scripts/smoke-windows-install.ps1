@@ -412,10 +412,10 @@ if ($env:BUNDLE_KIRO_CLI -ne "1") {
     throw "The installed tree carries a bundled kiro-cli at $bundledKiroDir but the build was not asked for one."
   }
 } else {
-  $kiroPinFile = Join-Path $PSScriptRoot "..\packaging\kiro-cli-version"
+  $kiroPinFile = Join-Path $PSScriptRoot "..\packaging\kiro-cli-desktop-version"
   $pinnedKiroVersion = (Get-Content -LiteralPath $kiroPinFile -Raw).Trim()
   if (-not (Test-Path -LiteralPath $bundledKiro)) {
-    throw "The installed tree carries no bundled kiro-cli at $bundledKiro (packaging/kiro-cli-version pins $pinnedKiroVersion)."
+    throw "The installed tree carries no bundled kiro-cli at $bundledKiro (packaging/kiro-cli-desktop-version pins $pinnedKiroVersion)."
   }
   $kiroOut = Join-Path $requestedRoot "kiro-cli-version.out"
   $kiroErr = Join-Path $requestedRoot "kiro-cli-version.err"
@@ -434,7 +434,7 @@ if ($env:BUNDLE_KIRO_CLI -ne "1") {
   if (-not $kiroText) { $kiroText = "" }
   Write-Host "> Bundled kiro-cli reports: $($kiroText.Trim())"
   if ($kiroText -notmatch [Regex]::Escape($pinnedKiroVersion)) {
-    throw "The installed bundled kiro-cli reported '$($kiroText.Trim())' but packaging/kiro-cli-version pins $pinnedKiroVersion."
+    throw "The installed bundled kiro-cli reported '$($kiroText.Trim())' but packaging/kiro-cli-desktop-version pins $pinnedKiroVersion."
   }
 }
 

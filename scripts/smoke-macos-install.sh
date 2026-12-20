@@ -31,7 +31,7 @@
 #   * Only for a build made with BUNDLE_KIRO_CLI=1 (off by default; the shipped
 #     app detects the user's own kiro-cli): the staged kiro-cli-chat is in the
 #     installed tree and reports the pinned release from
-#     packaging/kiro-cli-version, the Electron supervisor's hand-off
+#     packaging/kiro-cli-desktop-version, the Electron supervisor's hand-off
 #     (gateway-env.js: stat, run `--version`, then export
 #     KIROCREW_BUNDLED_KIRO_DIR + KIRO_NO_AUTO_UPDATE) reached the gateway
 #     child, the launch log carries no probe fall-through line, and the
@@ -214,7 +214,7 @@ if [ "${BUNDLE_KIRO_CLI:-0}" != "1" ]; then
   echo "▶ Bundled kiro-cli: not part of this build (BUNDLE_KIRO_CLI=1 asserts one)"
   test -e "$BUNDLED_DIR" && { echo "ERROR: installed tree carries a bundled kiro-cli at $BUNDLED_DIR but the build was not asked for one" >&2; exit 1; }
 else
-  PIN="$(tr -d '[:space:]' < "$REPO_ROOT/packaging/kiro-cli-version")"
+  PIN="$(tr -d '[:space:]' < "$REPO_ROOT/packaging/kiro-cli-desktop-version")"
   test -x "$BUNDLED" || { echo "ERROR: installed tree carries no bundled kiro-cli at $BUNDLED (pin $PIN)" >&2; exit 1; }
   # Explicit, credential-free environment, the same shape the build's probes use.
   kiro_version="$(bounded "$MAX_CLI_SECONDS" "bundled kiro-cli --version" \
@@ -222,7 +222,7 @@ else
   echo "▶ Installed bundled kiro-cli reports: $kiro_version"
   case "$kiro_version" in
     *"$PIN"*) ;;
-    *) echo "ERROR: bundled kiro-cli reported '$kiro_version' but packaging/kiro-cli-version pins $PIN" >&2; exit 1 ;;
+    *) echo "ERROR: bundled kiro-cli reported '$kiro_version' but packaging/kiro-cli-desktop-version pins $PIN" >&2; exit 1 ;;
   esac
 fi
 

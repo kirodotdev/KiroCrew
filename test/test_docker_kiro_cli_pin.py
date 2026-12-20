@@ -1,8 +1,11 @@
-"""The Docker image installs the kiro-cli release the desktop build pins.
+"""The Docker image installs the kiro-cli release its own pin names.
 
 ``packaging/kiro-cli-version`` names the release and ``packaging/kiro-cli-sha256``
 holds each artifact's sha256 keyed ``<version>/<file>``. The image reads both, so a
-rebuild of a tag is reproducible, and never the mutable upstream manifest.
+rebuild of a tag is reproducible, and never the mutable upstream manifest. The
+``BUNDLE_KIRO_CLI=1`` desktop build pins its own release in
+``packaging/kiro-cli-desktop-version`` (no 3.x release publishes the macOS DMG it
+stages) and reads the same sha file.
 """
 
 from __future__ import annotations
@@ -76,7 +79,7 @@ def test_the_install_step_lands_kiro_cli_in_usr_local_bin_for_both_installer_lay
     assert '"${HOME}"/.local/bin/kiro-cli*' in text
     assert 'mv -f "${bin}" /usr/local/bin/' in text
     assert not re.search(r"ln\s+-s\S*\s+\S*\.local/bin", text)
-    assert "test -x /usr/local/bin/kiro-cli; \\\n    kiro-cli --version" in text
+    assert "test -x /usr/local/bin/kiro-cli; \\\n" in text
 
 
 def test_each_arch_installs_the_build_its_base_can_run() -> None:
@@ -84,8 +87,19 @@ def test_each_arch_installs_the_build_its_base_can_run() -> None:
     for target_arch, zip_name in _IMAGE_ZIPS.items():
         assert f'{target_arch}) KIRO_ZIP="{zip_name}" ;;' in text
     assert 'ARTIFACT="${RESOLVED}/${KIRO_ZIP}"' in text
-    # The chat binary `kiro-cli acp` dispatches to must load in the image too.
-    assert "kiro-cli --version; \\\n    kiro-cli-chat --version" in text
+
+
+def test_the_installed_kiro_cli_must_report_the_pinned_release() -> None:
+    """From 3.0.0 the release ships one binary, which is also the one ``acp`` runs in.
+
+    The build asks it for its version and fails unless it names the pin, and no
+    longer requires the ``kiro-cli-chat`` sibling a 2.x release shipped.
+    """
+    text = _text(_DOCKERFILE)
+    assert 'KIRO_SAYS="$(kiro-cli --version | head -n 1)"' in text
+    assert 'if [ "${KIRO_SAYS}" != "kiro-cli ${RESOLVED}" ]; then' in text
+    assert "/usr/local/bin/kiro-cli-chat" not in text
+    assert "kiro-cli-chat --version" not in text
 
 
 def test_the_pin_clears_the_kas_agent_prompt_floor() -> None:
@@ -95,3 +109,62 @@ def test_the_pin_clears_the_kas_agent_prompt_floor() -> None:
     version = _text(_ROOT / "packaging" / "kiro-cli-version").strip()
     pinned = tuple(int(part) for part in version.split("."))
     assert pinned >= KAS_AGENT_PROMPT_MIN_KIRO_CLI, version
+
+
+def test_the_pin_clears_the_kas_client_origin_floor() -> None:
+    """Below this floor every new chat in the image shows the upgrade notice.
+
+    A container user cannot clear it: the binary lives in the image, outside the
+    volume, so an update inside the container is lost when it is recreated.
+    """
+    from kiro_crew.acp.harness.kas_version_floors import KAS_CLIENT_ORIGIN_MIN_KIRO_CLI
+
+    version = _text(_ROOT / "packaging" / "kiro-cli-version").strip()
+    pinned = tuple(int(part) for part in version.split("."))
+    assert pinned >= KAS_CLIENT_ORIGIN_MIN_KIRO_CLI, version
+
+
+def _sha_names() -> list[str]:
+    return [
+        ln.split("  ", 1)[1]
+        for ln in _text(_ROOT / "packaging" / "kiro-cli-sha256").splitlines()
+        if ln.strip()
+    ]
+
+
+#: What a ``BUNDLE_KIRO_CLI=1`` desktop build stages, per host: the universal DMG on
+#: macOS, the per-arch gnu zip on Linux and the x64 MSI on Windows.
+_DESKTOP_FILES = (
+    "Kiro CLI.dmg",
+    "kirocli-x86_64-linux.zip",
+    "kirocli-aarch64-linux.zip",
+    "kiro-cli-x86_64-pc-windows-msvc.msi",
+)
+
+
+def test_the_desktop_build_reads_its_own_pin() -> None:
+    script = _text(_ROOT / "packaging" / "build-desktop.sh")
+    assert 'KIRO_CLI_PIN_FILE="$ROOT/packaging/kiro-cli-desktop-version"' in script
+    assert 'KIRO_CLI_SHA_FILE="$ROOT/packaging/kiro-cli-sha256"' in script
+    # The smoke checks of an installed bundle compare it with the same pin.
+    for smoke in ("smoke-macos-install.sh", "smoke-windows-install.ps1"):
+        text = _text(_ROOT / "scripts" / smoke)
+        assert "kiro-cli-desktop-version" in text, smoke
+        assert not re.search(r"packaging[/\\]kiro-cli-version", text), smoke
+
+
+def test_the_desktop_pin_has_a_sha_line_for_every_artifact_it_stages() -> None:
+    version = _text(_ROOT / "packaging" / "kiro-cli-desktop-version").strip()
+    names = _sha_names()
+    for file in _DESKTOP_FILES:
+        assert names.count(f"{version}/{file}") == 1, f"no single sha line for {version}/{file}"
+
+
+def test_every_sha_line_belongs_to_one_of_the_two_pins() -> None:
+    """A bump replaces its pin's lines; no line is left for a release nothing installs."""
+    pins = {
+        _text(_ROOT / "packaging" / "kiro-cli-version").strip(),
+        _text(_ROOT / "packaging" / "kiro-cli-desktop-version").strip(),
+    }
+    stale = [name for name in _sha_names() if name.split("/", 1)[0] not in pins]
+    assert not stale, stale

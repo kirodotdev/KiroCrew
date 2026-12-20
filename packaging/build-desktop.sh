@@ -1166,10 +1166,10 @@ KIRO_CLI_RELEASE_BASE="https://desktop-release.q.us-east-1.amazonaws.com"
 KIRO_CLI_WINDOWS_RELEASE_BASE="https://prod.download.cli.kiro.dev/stable"
 KIRO_CLI_MANIFEST_URL="$KIRO_CLI_RELEASE_BASE/latest/manifest.json"
 # The kiro-cli release this tree is built and tested against is pinned in TWO
-# files that travel together: packaging/kiro-cli-version names the version and
-# packaging/kiro-cli-sha256 holds the sha256 of each artifact the build stages
-# (the universal macOS DMG, the two Linux gnu zips, the Windows x64 MSI) in
-# sha256sum format, keyed
+# files that travel together: packaging/kiro-cli-desktop-version names the
+# version and packaging/kiro-cli-sha256 holds the sha256 of each artifact the
+# build stages (the universal macOS DMG, the two Linux gnu zips, the Windows x64
+# MSI) in sha256sum format, keyed
 # by the artifact's release path, <version>/<file> -- the manifest's own
 # download field. Upstream hosts every release under that prefix
 # (<base>/<version>/<file>) but publishes a manifest for "latest" alone, so a
@@ -1183,8 +1183,9 @@ KIRO_CLI_MANIFEST_URL="$KIRO_CLI_RELEASE_BASE/latest/manifest.json"
 # a local build that wants the newest release -- the bytes are sha256-verified
 # either way, so "latest" trades reproducibility, never integrity. Bumping both
 # files, after testing the app against the release, is the whole procedure for
-# shipping a newer kiro-cli (docs/build/release.md).
-KIRO_CLI_PIN_FILE="$ROOT/packaging/kiro-cli-version"
+# shipping a newer kiro-cli (docs/build/release.md). This pin is the desktop's:
+# no 3.x release has the DMG, so packaging/kiro-cli-version is the image's own.
+KIRO_CLI_PIN_FILE="$ROOT/packaging/kiro-cli-desktop-version"
 KIRO_CLI_SHA_FILE="$ROOT/packaging/kiro-cli-sha256"
 KIRO_CLI_VERSION="${KIRO_CLI_VERSION:-$(tr -d '[:space:]' < "$KIRO_CLI_PIN_FILE")}"
 

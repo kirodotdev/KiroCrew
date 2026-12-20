@@ -97,4 +97,5 @@ docs/decisions/*.md text eol=lf
 # tail), so a CRLF checkout on a Windows build host would make every lookup
 # miss and fail the staging step closed.
 packaging/kiro-cli-version text eol=lf
+packaging/kiro-cli-desktop-version text eol=lf
 packaging/kiro-cli-sha256 text eol=lf

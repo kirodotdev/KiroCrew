@@ -34,8 +34,9 @@
 #   - kiro-cli binaries install to /usr/local/bin (outside the volume) so a
 #     user-mounted home can never shadow them with stale or tampered copies.
 #     The release is the one pinned in packaging/kiro-cli-version and
-#     sha256-verified fail-closed against packaging/kiro-cli-sha256, the same
-#     two files the desktop build reads; the version is recorded at
+#     sha256-verified fail-closed against packaging/kiro-cli-sha256, the sha
+#     file the desktop build reads too (its version is its own,
+#     packaging/kiro-cli-desktop-version); the version is recorded at
 #     /usr/local/share/kirocrew/kiro-cli-version and (when the lane passes
 #     KIRO_CLI_VERSION) in the dev.kirocrew.kiro-cli.version OCI label.
 
@@ -134,27 +135,33 @@ RUN dnf install -y --setopt=install_weak_deps=False \
 COPY --from=tini-builder /usr/local/bin/tini /usr/local/bin/tini
 
 # kiro-cli — the agent runtime KiroCrew drives over ACP; chat sessions
-# require it. Every kiro-cli* binary the release ships (kiro-cli, and
-# kiro-cli-chat / kiro-cli-term where present) ends up in /usr/local/bin.
+# require it. Every kiro-cli* binary the release ships ends up in
+# /usr/local/bin. From 3.0.0 that is the one kiro-cli binary, which is also
+# the chat binary `kiro-cli acp` runs in (2.x shipped a launcher and a
+# kiro-cli-chat sibling it dispatched to).
 # Older installers honour Q_INSTALL_GLOBAL; newer ones read
 # KIRO_CLI_INSTALL_GLOBAL and otherwise install into $HOME/.local/bin, so
 # both are set and anything that still lands in $HOME/.local/bin is MOVED
 # (never linked: the home is the volume) into /usr/local/bin. Q_SKIP_SETUP
 # and KIRO_CLI_NO_MODIFY_PATH skip dotfile/shell edits that are meaningless
-# in a container. `kiro-cli acp` dispatches to kiro-cli-chat as a sibling on
-# PATH, so both are asserted and both answer --version.
+# in a container. The installed kiro-cli must answer --version with the
+# pinned release, so a layout that installs nothing, or another release,
+# fails the build.
 #
-# Which build, per arch: the gnu x86_64 build's install.sh requires glibc
-# 2.34, which AL2023 ships. Its gnu aarch64 build requires 2.39, which AL2023
-# does not, so arm64 installs the statically linked musl build, the remedy
-# that install.sh's own refusal names (and the build the EC2 lane already
-# uses). The musl binaries depend on no system libc at all.
+# Which build, per arch: the gnu build's install.sh requires glibc 2.34,
+# which AL2023 ships. arm64 installs the statically linked musl build, the
+# build the EC2 lane uses too (2.x's gnu aarch64 build required 2.39, which
+# AL2023 does not ship). The musl install.sh still asks the host for glibc
+# 2.26, which AL2023 clears.
 #
 # Supply-chain discipline (image inputs must be verifiable):
 #   1. Read the version from packaging/kiro-cli-version and the per-arch
 #      sha256 from packaging/kiro-cli-sha256 (keyed `<version>/<file>`), the
-#      pin the desktop build shares. Both are bind-mounted from the build
-#      context, so neither enters a layer; a rebuild of a tag reproduces it.
+#      sha file the desktop build shares. The desktop build pins its own
+#      version, packaging/kiro-cli-desktop-version, because no 3.x release
+#      publishes the macOS DMG it stages; the build context does not carry
+#      it. Both files are bind-mounted from the build context, so neither
+#      enters a layer; a rebuild of a tag reproduces it.
 #   2. If the lane passed KIRO_CLI_VERSION, a pin that disagrees FAILS the
 #      build (label can never lie).
 #   3. Download that version's zip and verify its sha256 fail-closed before
@@ -194,10 +201,11 @@ RUN --mount=type=bind,source=packaging,target=/tmp/kiro-cli-pin \
     rm -rf /tmp/kirocli /tmp/kirocli.zip; \
     mkdir -p /usr/local/share/kirocrew; \
     printf '%s\n' "${RESOLVED}" > /usr/local/share/kirocrew/kiro-cli-version; \
-    test -x /usr/local/bin/kiro-cli-chat; \
     test -x /usr/local/bin/kiro-cli; \
-    kiro-cli --version; \
-    kiro-cli-chat --version
+    KIRO_SAYS="$(kiro-cli --version | head -n 1)"; \
+    if [ "${KIRO_SAYS}" != "kiro-cli ${RESOLVED}" ]; then \
+        echo "installed kiro-cli says '${KIRO_SAYS}', the pin is ${RESOLVED}" >&2; exit 1; \
+    fi
 
 # The CI-built wheel (build-wheel.yml artifact). The glob keeps the Dockerfile
 # version-agnostic; the lane stages exactly one wheel into dist/.
