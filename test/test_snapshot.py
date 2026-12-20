@@ -1032,7 +1032,6 @@ class TestSecurity:
         directory.type = tarfile.DIRTYPE
         assert _data_filter(directory) is not None
 
-    @requires_symlinks
     def test_symlink_filtered_out(self, env, monkeypatch):
         """TEST 30 — symlinks are silently dropped by _data_filter."""
         src, _, _, tmp_path = env
@@ -1041,16 +1040,20 @@ class TestSecurity:
         monkeypatch.setenv("KIROCREW_HOME", str(src))
         tarball = _make_snapshot(src, out)
 
-        # Extract, inject symlink, re-tar
+        # Extract, re-tar, and inject the symlink as a tar member: the
+        # restore filter reads tar metadata, so no host symlink is needed.
         extract = tmp_path / "sym_extract"
         extract.mkdir()
         with tarfile.open(str(tarball)) as tar:
             tar.extractall(extract, filter=lambda t, _d="": t)
         snap = next(d for d in extract.iterdir() if d.name.startswith("kirocrew-snapshot-"))
-        os.symlink("/etc/passwd", str(snap / "evil_link"))
         evil_tar = tmp_path / "evil.tar.gz"
         with tarfile.open(str(evil_tar), "w:gz") as tar:
             tar.add(str(snap), arcname=snap.name)
+            link = tarfile.TarInfo(name=f"{snap.name}/evil_link")
+            link.type = tarfile.SYMTYPE
+            link.linkname = "/etc/passwd"
+            tar.addfile(link)
 
         fresh = tmp_path / "fresh30"
         fresh.mkdir()
