@@ -219,15 +219,33 @@ def _colon_scan_rejects(value: str) -> bool:
 def _is_rooted_on_this_host(value: str) -> bool:
     """Whether *value* names one place on this host whatever the current drive.
 
-    Absolute, and on Windows with a drive letter or a UNC share. A rooted value
-    with no drive (``/c``, ``\\x``) is a ``cmd /c`` switch far more often than a
-    path, and Python up to 3.12 calls it absolute while 3.13 does not; requiring
-    the drive gives one answer on every version. ``C:x`` is relative to that
-    drive's current folder and is not absolute in either version.
+    The gate for args and env values. Absolute, and on Windows with a drive
+    letter or a UNC share. A rooted value with no drive (``/c``, ``\\x``) there
+    is a ``cmd /c`` switch far more often than a path, and Python up to 3.12
+    calls it absolute while 3.13 does not; requiring the drive gives one answer
+    on every version. ``C:x`` is relative to that drive's current folder and is
+    not absolute in either version. A ``command`` is no switch and has its own
+    test, :func:`_command_is_rooted`.
     """
     if not os.path.isabs(value):
         return False
     return not platform_compat.IS_WINDOWS or bool(ntpath.splitdrive(value)[0])
+
+
+def _command_is_rooted(command: str) -> bool:
+    """Whether a ``command`` names a file by its root rather than a program on ``PATH``.
+
+    On Windows a command with a root is a path to check: a leading separator
+    with or without a drive (``\\tools\\x.exe`` on the current drive,
+    ``C:\\x.exe``) or a UNC share. Read from ``ntpath.splitdrive`` and the first
+    character after the drive, so the answer is the same on every Python
+    version. ``C:x`` is relative to that drive's current folder and is not
+    checked. On POSIX it is ``os.path.isabs``.
+    """
+    if not platform_compat.IS_WINDOWS:
+        return os.path.isabs(command)
+    drive, tail = ntpath.splitdrive(command)
+    return drive.startswith(("\\\\", "//")) or tail[:1] in ("\\", "/")
 
 
 def _looks_like_single_absolute_path(value: str) -> bool:
@@ -473,7 +491,7 @@ def _server_path_candidates(entry: dict) -> list[tuple[str, str, str]]:
     """``(where, path, shown)`` for every value of one ``mcpServers`` entry the walk would probe.
 
     The shape screens live here, so every consumer of the walk agrees on what
-    counts as a path: an absolute ``command``, an absolute single-path arg that
+    counts as a path: a rooted ``command``, an absolute single-path arg that
     is not an identifier operand (never under the WSL launcher, nor one a
     container ``run`` hands its container), an absolute
     single-path env value. ``shown`` is the value as a report may print it: an
@@ -484,7 +502,7 @@ def _server_path_candidates(entry: dict) -> list[tuple[str, str, str]]:
     rows: list[tuple[str, str, str]] = []
 
     command = entry.get("command")
-    if isinstance(command, str) and _is_rooted_on_this_host(command):
+    if isinstance(command, str) and _command_is_rooted(command):
         rows.append(("command", command, command))
 
     args = entry.get("args")
