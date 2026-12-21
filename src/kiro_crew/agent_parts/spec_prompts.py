@@ -1137,10 +1137,8 @@ first see it: `work_brief` returns no start time. Past the budget, report
     "split_line": """**Run independent parts of your item side by side.** Two parts are
 independent when neither needs the other's result; readers run freely, no two
 writers share a file. When such parts are read-only, or all land in your one pull
-request, run them in one `spawn_run(tasks=[...])` batch the host's memory can
-hold, each spawned bare (no `agent`) with `model` pinned to the model you run
-on, each with its own inputs and output, and a worktree of its own for any that
-writes. Do the
+request, hand them to sub-agents with the sub-agent tool your tool list has,
+each with its own inputs and output. Do the
 dependent rest yourself, in order. When you find a large independent line
 inside your item, one that needs its own pull request or acceptance, do not
 fold it in: report `question` without `needs_human`, naming the line and how
