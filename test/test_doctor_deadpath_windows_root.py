@@ -6,8 +6,9 @@ walk stat-ed ``/c`` as ``C:\\c``, called it dead and doctor exited 1 on a health
 install; 3.13 answers False for the same value. An arg or env value is probed only
 when it has a drive or a UNC root, so both versions give one answer, and a
 missing ``C:\\...`` or ``\\\\server\\share\\...`` path is still reported. A ``command``
-is no switch: one with a root (``\\tools\\x.exe`` on the current drive included) is
-probed on every version.
+is no switch and keeps the ``os.path.isabs`` test it had: a drive-less
+``\\tools\\x.exe`` is probed where that version calls it absolute (3.12) and not
+where it does not (3.13), as before this change.
 
 The Windows host is simulated: ``platform_compat.IS_WINDOWS`` is patched True and
 ``os.path.isabs`` is replaced with the 3.12 or the 3.13 ``ntpath`` rule, so the
@@ -110,36 +111,24 @@ class TestWindowsDrivelessRootIsNotAPath:
         assert _probed({"command": "cmd", "args": ["/S", "/c", "npx -y x"]}) == []
 
 
-class TestWindowsRootedCommandIsProbed:
+class TestWindowsCommand:
     @pytest.mark.parametrize(
-        "command",
-        [r"\tools\missing.exe", "/tools/missing.exe", r"C:\missing\x.exe", r"\\server\share\x.exe"],
+        "command", [r"C:\missing\x.exe", "C:/missing/x.exe", r"\\server\share\x.exe"]
     )
-    def test_command_with_a_root_is_probed(self, windows, command: str) -> None:
+    def test_command_with_a_drive_or_unc_root_is_probed(self, windows, command: str) -> None:
         assert _probed({"command": command}) == [("command", command)]
 
     @pytest.mark.parametrize("command", ["cmd", "npx", r"C:x.exe", r"tools\x.exe"])
     def test_command_without_a_root_is_not_probed(self, windows, command: str) -> None:
         assert _probed({"command": command}) == []
 
-    def test_missing_current_drive_and_drive_commands_are_reported(
-        self, agents_dir: Path, windows_312_host, nothing_exists: list[str]
-    ) -> None:
-        rooted = r"\tools\missing.exe"
-        drive = r"C:\missing\x.exe"
-        servers = {"a": {"command": rooted}, "b": {"command": drive}}
-        (agents_dir / "cmds.json").write_text(
-            json.dumps({"name": "cmds", "mcpServers": servers}), encoding="utf-8"
-        )
-
-        report = dp.check_dead_paths(repair=lambda: None)
-
-        result = next(r for r in report.results if r.spec == "cmds.json")
-        assert sorted((d.server, d.where, d.path) for d in result.dead) == [
-            ("a", "command", rooted),
-            ("b", "command", drive),
-        ]
-        assert sorted(nothing_exists) == sorted([rooted, drive])
+    @pytest.mark.parametrize("command", [r"\tools\x.exe", "/tools/x.exe"])
+    def test_driveless_command_follows_isabs_as_before(self, windows, command: str) -> None:
+        # Unchanged from main: 3.12 calls it absolute and probes it, 3.13 does
+        # not. Probing it on 3.13 would stat doctor's own drive, which may not
+        # be the launcher's.
+        expected = [("command", command)] if os.path.isabs(command) else []
+        assert _probed({"command": command}) == expected
 
 
 class TestWindowsCmdServer:
