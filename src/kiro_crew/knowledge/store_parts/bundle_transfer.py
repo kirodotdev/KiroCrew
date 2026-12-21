@@ -75,6 +75,11 @@ BOT_SOURCES_KEY = "bot_sources"
 #: second with its name and type only; ``entity_text_writers``, which says
 #: whose text it is, means nothing to it.
 BOT_ENTITIES_KEY = "bot_entities"
+#: The one refusal for a bundle that names a source or an item it does not carry,
+#: or a source whose uri this library holds for other readers. One text, naming no
+#: uri or audience, so a caller cannot tell from the refusal whether a source it
+#: may not read is here.
+NOT_IN_BUNDLE = "it names an item or a source that is not in it"
 
 
 def split_bot_sources(bundle: dict, db: sqlite3.Connection) -> dict:
@@ -583,7 +588,7 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
             return None
         mapped = source_id_map.get(raw) if isinstance(raw, str) else None
         if mapped is None:
-            raise KnowledgeBundleError(f"'{field}' names a source this bundle does not carry")
+            raise KnowledgeBundleError(NOT_IN_BUNDLE)
         return mapped
 
     self.db.execute("BEGIN IMMEDIATE")
@@ -738,9 +743,7 @@ def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
             ):
                 # The same uri here is for other readers. Filing the bundle's
                 # documents under it would show one audience's text to another.
-                raise KnowledgeBundleError(
-                    f"source {src['uri']!r} is here for other readers than in the bundle"
-                )
+                raise KnowledgeBundleError(NOT_IN_BUNDLE)
             if local is None:
                 target_id = src["id"]
                 if self.db.execute("SELECT 1 FROM sources WHERE id = ?", (target_id,)).fetchone():

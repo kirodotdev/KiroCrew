@@ -29,8 +29,13 @@ from kiro_crew.dashboard.handlers.knowledge_access import (
 from kiro_crew.dashboard.session_export import content_disposition
 from kiro_crew.knowledge import audience
 from kiro_crew.knowledge.ingestion import _redact
-from kiro_crew.knowledge.store import BUNDLE_STATE_KEY_COL, KnowledgeBundleError
-from kiro_crew.knowledge.store_parts.bundle_transfer import join_bot_sources, split_bot_sources
+from kiro_crew.knowledge.store import (
+    BUNDLE_STATE_KEY_COL,
+    NOT_IN_BUNDLE,
+    KnowledgeBundleError,
+    join_bot_sources,
+    split_bot_sources,
+)
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.knowledge")
 
@@ -154,24 +159,11 @@ def _validate_knowledge_bundle(body: object) -> str | None:
 
 
 def _names_hidden_item(store, body: dict, scope: audience.Scope) -> bool:
-    """Whether a bundle row links to, or writes on, an item or a source the caller may not read.
+    """Whether a bundle row links to, or writes on, an item the caller may not read.
 
-    A source whose uri a hidden source holds counts too: the store would refuse
-    it in words that say a source is there for other readers, which tells the
-    caller what it may not read. Both answer with one message.
+    A source at the uri of a source the caller may not read needs no check here:
+    the store refuses it in the same words (``NOT_IN_BUNDLE``).
     """
-    hidden = scope.source_ids(store.db)
-    uris = sorted(
-        {str(s.get("uri")) for s in body.get("sources", []) if isinstance(s, dict) and s.get("uri")}
-    )
-    for start in range(0, len(uris), 500):
-        chunk = uris[start : start + 500]
-        marks = ",".join("?" * len(chunk))
-        rows = store.db.execute(
-            f"SELECT id FROM sources WHERE uri IN ({marks})", chunk  # noqa: S608
-        ).fetchall()
-        if any(row[0] in hidden for row in rows):
-            return True
     named = {
         str(row.get(key))
         for field, key in (
@@ -258,9 +250,11 @@ async def import_bundle(request: web.Request) -> web.Response:
             _names_hidden_item, store_for_check, body, caller_view
         )
         if names_hidden:
+            # The store's own refusal of a missing or other-readers source, word
+            # for word, so the two cannot be told apart.
             return web.json_response(
                 {
-                    "error": "malformed bundle: it names an item or a source that is not in it",
+                    "error": f"malformed bundle: {NOT_IN_BUNDLE}",
                     "code": "malformed_knowledge_bundle",
                 },
                 status=400,

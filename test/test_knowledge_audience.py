@@ -504,6 +504,23 @@ async def test_an_app_reads_the_global_view_of_every_page_route_and_never_a_bots
         assert resp.status == 400
         assert await resp.json() == named_hidden_item
         assert a_uri not in named_hidden_item["error"]
+        # And so does a bundle that names a source it does not carry.
+        resp = await client.post(
+            "/api/knowledge/import",
+            json={
+                "items": [
+                    {
+                        "id": "i9",
+                        "title": "t",
+                        "content": "c",
+                        "item_type": "chunk",
+                        "source_id": "missing",
+                    }
+                ]
+            },
+        )
+        assert resp.status == 400
+        assert await resp.json() == named_hidden_item
         assert (await client.get(f"/api/knowledge/items/{a_item}")).status == 404
         stats = await (await client.get("/api/knowledge/stats")).json()
         assert stats["items"] == 1 and stats["sources"] == 1
@@ -605,6 +622,7 @@ def test_an_importer_that_reads_sources_only_refuses_a_bundle_with_bot_documents
     from kiro_crew.knowledge.store_parts.bundle_transfer import (
         BOT_ENTITIES_KEY,
         BOT_SOURCES_KEY,
+        NOT_IN_BUNDLE,
         split_bot_sources,
     )
 
@@ -619,7 +637,7 @@ def test_an_importer_that_reads_sources_only_refuses_a_bundle_with_bot_documents
     old_view = {k: v for k, v in bundle.items() if k not in (BOT_SOURCES_KEY, BOT_ENTITIES_KEY)}
     target = KnowledgeStore(str(tmp_path / "old.db"))
     try:
-        with pytest.raises(KnowledgeBundleError, match="does not carry"):
+        with pytest.raises(KnowledgeBundleError, match=NOT_IN_BUNDLE):
             target.import_bundle(old_view)
         assert target.db.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 0
         # This release reads both lists and keeps each audience.
@@ -903,3 +921,17 @@ def test_the_crew_api_searches_global_only_for_an_app_credential(library):
         knowledge_agent_context.ranked_results(request, WORD, 5, reader=audience.GLOBAL_ONLY)
     )
     assert _seen(results) == {"global"}
+
+
+def test_a_source_held_here_for_other_readers_is_refused_in_the_not_found_words(library):
+    """The store's refusal names no uri or audience: it reads as a missing source."""
+    from kiro_crew.knowledge.store import KnowledgeBundleError
+    from kiro_crew.knowledge.store_parts.bundle_transfer import NOT_IN_BUNDLE
+
+    store, ids, _ = library
+    a_uri = store.db.execute("SELECT uri FROM sources WHERE id = ?", (ids["a"],)).fetchone()[0]
+    with pytest.raises(KnowledgeBundleError) as refused:
+        store.import_bundle(
+            {"sources": [{"id": "s2", "uri": a_uri, "name": "x", "source_type": "local_folder"}]}
+        )
+    assert str(refused.value) == NOT_IN_BUNDLE
