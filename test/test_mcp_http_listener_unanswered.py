@@ -146,11 +146,12 @@ def test_a_udp_socket_is_not_adopted() -> None:
 
 
 def test_a_tcp_socket_not_bound_to_loopback_is_not_adopted() -> None:
-    # Bound to every interface but never listening, so nothing is reachable on it.
-    # nosemgrep: python.lang.security.audit.network.bind.avoid-bind-to-all-interfaces -- the address under test; the socket never listens and is closed in the finally
+    # Never bound, so its address is the wildcard: a listen() on it binds every
+    # interface. The check reads only that address, which is the one a socket bound
+    # to every interface has, so the test needs no such bind of its own.
     wide = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    wide.bind(("0.0.0.0", 0))
     try:
+        assert wide.getsockname()[0] == "0.0.0.0"  # the address the check refuses
         assert http_listener.adopt_handed(os.dup(wide.fileno())) is None
     finally:
         wide.close()
