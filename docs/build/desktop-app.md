@@ -123,7 +123,7 @@ install smokes check the INSTALLED tree: both `scripts/smoke-macos-install.sh` a
 `scripts/smoke-windows-install.ps1` refuse a tree that carries
 `backend-dist/kiro-cli/`, and the Electron shell exports no kiro-cli directory to
 the gateway (`website/electron/gateway-env.js`). A kiro-cli the user installed
-themselves is still found by the backend while the Kiro CLI harness exists.
+themselves is not used for chats.
 
 ### Bundled KAS engine — the `agent.kas_bundle` route with no download
 
@@ -1316,45 +1316,16 @@ failure worse than the transient one the gate prevents. Like `resolver_gate` it
 needs `node`, and logs a visible SKIP rather than failing when none is on PATH,
 so a `node`-less build environment still produces a bundle (unvalidated).
 
-The gateway-hosted dashboard then checks both prerequisites needed by the ACP
-provider:
-
-1. It discovers `kiro-cli` on the inherited
-   `PATH`, `~/.local/bin`, `~/.cargo/bin`, Homebrew locations, or the macOS
-   `Kiro CLI.app` bundle.
-2. It verifies the first candidate selected by the shared ACP resolver with
-   `kiro-cli --version`. A broken or untrusted higher-priority candidate blocks
-   readiness instead of approving a later binary that ACP would not launch.
-3. It verifies authentication with `kiro-cli whoami`.
-
-If either check fails, the shared React setup gate appears in both the desktop
-shell and browser dashboard. Kiro Crew performs neither setup step: the gate
-links out to <https://kiro.dev/cli/> to obtain the CLI, and names the commands
-the user runs to sign in — `kiro-cli login` for a personal account, or
-`kiro-cli login --use-device-flow --license pro` for organization SSO. Both
-tiers are shown because the browser portal the bare command opens offers a free
-Builder ID alongside organization SSO, so an SSO user who picks the wrong one
-authenticates successfully and only discovers the mismatch later as models
-missing from their account. The gate's only control is **Check again**, which
-re-probes the host; it opens the dashboard once `kiro-cli whoami` succeeds.
-An installed candidate that cannot start is shown as needing repair rather than
-as merely signed out; one that runs is directly usable for sign-in regardless of
-install source (toolbox, Homebrew, winget, the official installer, or a
-self-updated bundle) — trust is "the CLI runs, and it has a valid login", not
-where it was installed. A broken existing macOS app bundle or Linux user-local
-binary is repaired through the official interactive guide when the upstream
-installer requires terminal confirmation before replacing it. Installation and
-sign-in never start silently in the background. Setup subprocesses receive a
-minimal allowlisted environment rather than the desktop shell's credentials;
-version probes use the strict OS sandbox and hide every known Kiro identity
-store. `whoami` and device-login run for any runnable candidate; they use a
-standard sandbox with a temporary home containing only Kiro identity token
-files, so unrelated AWS, SSH, GitHub, Kubernetes, and Kiro Crew state remain
-unavailable, and POSIX auth still executes a private snapshot of the exact
-resolved bytes. Timed-out commands signal a POSIX process group only
-while its leader still anchors that identity; on Windows, exact retained process
-handles terminate observed descendants without trusting recycled PIDs. Cleanup
-finishes before the gateway permits a retry.
+The gateway-hosted dashboard then checks what the default KAS harness needs:
+Kiro Crew's own engine (the desktop app carries it) and Kiro Crew's own Kiro
+sign-in. On a first run, before setup is finished, a missing one opens the
+shared React first-run setup screens in both the desktop shell and the browser
+dashboard: they show the sign-in, or the reason the engine cannot start (the
+engine download or its error, the sandbox, the agent specs), and let another
+configured harness finish setup instead. Outside a locked LTS gateway, an install that finished setup opens the
+dashboard even when signed out; sign in again from the Kiro account settings. A
+locked LTS build shows only its organization sign-in at startup, with no other
+harness to pick; sign in there. kiro-cli is not needed and is not used.
 Hosting setup in the gateway provides one implementation and one UI for the
 desktop app, local browser, remote browser, Linux, and Windows.
 

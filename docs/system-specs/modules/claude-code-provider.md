@@ -36,7 +36,7 @@ which is why `claude` *survives* that gate instead of degrading.
 Selectable is not the same as usable, and it is not the same as permitted.
 Whether a *deployment* may pick a registered harness is answered by the
 `agent_backend` governance scope narrowing the registry
-(`apply_selectable_denials`, floored at `GOVERNANCE_FLOOR_BACKEND` = kiro-cli).
+(`apply_selectable_denials`, floored at `GOVERNANCE_FLOOR_BACKEND` = KAS).
 Whether a *machine* can run it is answered by `agent_sdk.probe_backend`.
 
 ## The Claude harness

@@ -599,7 +599,10 @@ describe('McpTab registry pointer row', () => {
     const hint = trigger.getAttribute('title') || ''
     expect(hint).toContain('aws-iac-mcp')
     expect(hint).toMatch(/MCP registry/)
-    expect(hint).toContain('kiro-cli mcp list')
+    expect(hint).toContain("if your profile's registry lists it and the chat's agent uses it")
+    expect(hint).toContain('use one of its tools in such a Kiro Agent chat')
+    expect(hint).toContain('Claude chats do not load registry servers')
+    expect(hint).not.toContain('kiro-cli')
   })
 })
 
