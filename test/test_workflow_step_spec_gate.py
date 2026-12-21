@@ -154,5 +154,5 @@ def test_a_workflow_step_asks_its_agents_spec_guard(
     assert (session.rejected, session.approved) == ((["rq1"], []) if refused else ([], ["rq1"]))
     assert guard["runs"] == [("guard.sh", key)] * runs
     # The spec is read for the gate and for the step's lifecycle hooks.
-    assert set(guard["agents"]) == {"a1"}
+    assert guard["agents"] == ["a1"] * (runs + 1)
     assert spec_hook_denials() == [("denied", "rq1")] * refused
