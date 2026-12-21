@@ -40,6 +40,7 @@ if __name__ == "__main__":  # pragma: no cover
 import ctypes  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
+import re  # noqa: E402
 import shutil  # noqa: E402
 import signal  # noqa: E402
 import struct  # noqa: E402
@@ -202,6 +203,55 @@ def _plain(path):
     return path[4:] if path.startswith("\\\\?\\") else path
 
 
+#: A drive's administrative share on THIS machine: ``\\localhost\C$\x``,
+#: ``\\127.0.0.1\C$\x`` and their ``\\?\UNC\``, ``\\.\UNC\`` and ``\??\UNC\`` forms open
+#: the local ``C:\x`` for a local administrator, and a drive letter mapped to one
+#: resolves to it. The grammar of ``security.paths_resolver``'s fold and no wider (its
+#: comment names the spellings it leaves), which this launcher cannot import; a test
+#: pins the two together.
+_LOOPBACK_ADMIN_SHARE = re.compile(
+    r"^(?:[\\/]{2}(?:[?.][\\/]UNC[\\/])?|\\\?\?[\\/]UNC[\\/])"
+    r"(?:localhost|127(?:\.\d{1,3}){3}|::1|0--1\.ipv6-literal\.net)"
+    r"[\\/]([A-Za-z])\$(?=[\\/]|$)",
+    re.ASCII | re.IGNORECASE,
+)
+_DOT_DOT_SEGMENT = re.compile(r"(?:^|[\\/])\.\.(?:[\\/]|$)")
+
+
+def _fold_loopback_admin_share(path, apply_dots=True):
+    r"""*path* with a loopback admin-share prefix folded to its drive.
+
+    The steps of ``security.paths_resolver._fold_loopback_admin_share`` on Windows:
+    ``\\localhost\C$\x`` is judged as ``C:\x``, and a share on another host as written.
+    """
+    dev = re.match(r"[\\/]{2}[.?][\\/]", path) and not path.startswith("\\\\?\\")
+    if apply_dots and dev and re.search(r"[\\/][\\/]|\.(?:[\\/]|$)", path[3:]):
+        names: list[str] = []
+        for name in re.split(r"[\\/]+", path[4:]):
+            if name == "..":
+                del names[-1:]
+            elif name not in ("", "."):
+                names.append(name[:-1] if name[-1:] == "." and name[-2:] != ".." else name)
+        normal = "\\\\.\\" + "\\".join(names)
+        looped = _LOOPBACK_ADMIN_SHARE.match(normal)
+        return _fold_loopback_admin_share(normal, apply_dots=False) if looped else path
+    m = _LOOPBACK_ADMIN_SHARE.match(path)
+    if m is None:
+        return path
+    rest = path[m.end() :]
+    if "unc" in m[0].lower() and _DOT_DOT_SEGMENT.search(rest):
+        kept: list[str] = []
+        for name in re.split(r"[\\/]", rest):
+            if name == "..":
+                if not kept:
+                    return path
+                kept.pop()
+            elif name not in ("", "."):
+                kept.append(name)
+        rest = "\\" + "\\".join(kept)
+    return m[1].upper() + ":" + (rest or "\\")
+
+
 def _is_abs(value):
     return isinstance(value, str) and os.path.isabs(value) and "\x00" not in value
 
@@ -262,9 +312,10 @@ def state_folders(recipes, environ, home):
 
 
 def is_under(path, root):
-    """Whether *path* is *root* or inside it. Case-insensitive, as the volume is."""
-    target = os.path.normcase(os.path.normpath(_plain(path)))
-    base = os.path.normcase(os.path.normpath(_plain(root)))
+    """Whether *path* is *root* or inside it. Case-insensitive, as the volume is, and
+    a loopback admin share is the drive folder it opens."""
+    target = os.path.normcase(os.path.normpath(_fold_loopback_admin_share(_plain(path))))
+    base = os.path.normcase(os.path.normpath(_fold_loopback_admin_share(_plain(root))))
     return target == base or target.startswith(base.rstrip("\\/") + os.sep)
 
 
@@ -294,7 +345,7 @@ def project_refusal(project, home, data_home, what="the project folder", program
     """
     if not project:
         return ""
-    folder = os.path.normpath(project)
+    folder = os.path.normpath(_fold_loopback_admin_share(project))
     if os.path.dirname(folder) == folder:
         return f"{what} is a drive root"
     for name, protected in (("your user folder", home), ("the Kiro Crew data folder", data_home)):
@@ -709,12 +760,14 @@ class Mask:
         #: ``False`` until the first read, ``None`` for a folder that cannot be listed.
         self._plans_seen: object = False
         self._hide = [os.path.normpath(p) for p in plan["hide"]]
-        self._hidden = {os.path.normcase(path) for path in self._hide}
+        self._hidden = {os.path.normcase(_fold_loopback_admin_share(p)) for p in self._hide}
         self._state = state_folders(plan.get("state", []), environ, self._home)
+        own_state = {_fold_loopback_admin_share(folder) for folder in self._state}
         self._other_state = [
             folder
             for folder in state_folders(plan.get("other_state", []), environ, self._home)
-            if folder not in self._state
+            # This harness's own folder named through a loopback share is still its own.
+            if _fold_loopback_admin_share(folder) not in own_state
         ]
         #: Paths the last keeper tick could not label, with how many ticks in a row.
         self._failures = {}
@@ -976,9 +1029,10 @@ class Mask:
         return any(is_under(target, hidden) for hidden in self._hide)
 
     def _write_label(self, path, _is_dir):
-        """Everything in a write folder is writable, but a hidden path inside it,
-        which is left to the hide pass."""
-        return None if os.path.normcase(path) in self._hidden else WRITABLE
+        """Everything in a write folder is writable, but a hidden path inside it, also
+        when the folder is named through a loopback share, which is left to the hide pass."""
+        hidden = os.path.normcase(_fold_loopback_admin_share(path)) in self._hidden
+        return None if hidden else WRITABLE
 
     def label_writable(self, folder):
         """Make *folder* writable from Low integrity, with everything in it.
