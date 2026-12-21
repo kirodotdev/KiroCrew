@@ -62,7 +62,6 @@ def family_app_bundles(roots: tuple[Path, ...] = APP_ROOTS) -> tuple[Path, ...]:
 
 APP_BUNDLES = family_app_bundles()
 APP_BUNDLE_ID = "com.amazon.kiro.crew"
-_KICKSTART_TIMEOUT_SECS = 5.0
 APP_GATEWAY_SHIM = (
     'const { spawn } = require("child_process");'
     " const env = { ...process.env };"
@@ -226,16 +225,13 @@ def _write_plist_atomic(contents: str) -> None:
     atomic_write(PLIST_PATH, contents, mode=0o600)
 
 
-def _launchctl(
-    *args: str, program: str = "launchctl", timeout: float | None = None
-) -> subprocess.CompletedProcess[str]:
+def _launchctl(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [program, *args],
+        ["launchctl", *args],
         capture_output=True,
         # launchctl writes labels and plist paths as UTF-8 whatever the locale.
         **UTF8_TEXT,
         check=False,
-        timeout=timeout,
     )
 
 
@@ -382,38 +378,17 @@ def adopt_app_launch() -> bool:
     )
     log.warning(
         "Pointed the launchd launcher at %s through %s, so macOS folder access "
-        "granted to the app covers the gateway %s.",
+        "granted to the app covers the gateway from the next start of %s.",
         target, app, LAUNCHD_LABEL,
     )
     return True
 
 
-def _runs_as_launchd_job(*, via_app: bool = True) -> bool:
+def _runs_as_launchd_job(*, via_app: bool) -> bool:
     from kiro_crew.service import gateway_identity
 
     pids = gateway_identity._launchd_pids()
     return os.getpid() in pids or (via_app and os.getppid() in pids)
-
-
-def restart_into_app_launch() -> bool:
-    from kiro_crew import platform_compat
-
-    launchctl = platform_compat.trusted_system_bin("launchctl")
-    if launchctl is None or not _runs_as_launchd_job():
-        return False
-    log.warning("Restarting %s so it starts through the app.", LAUNCHD_LABEL)
-    try:
-        accepted = restart(launchctl=launchctl, timeout=_KICKSTART_TIMEOUT_SECS)
-    except (OSError, subprocess.SubprocessError) as exc:
-        log.warning(
-            "launchd did not answer the restart (%s); %s starts through the app next time.",
-            exc, LAUNCHD_LABEL,
-        )
-        return False
-    if accepted:
-        return True
-    log.warning("launchd refused the restart; %s starts through the app next time.", LAUNCHD_LABEL)
-    return False
 
 
 def write_live_program(contents: str, path: Path | None = None) -> None:
@@ -885,7 +860,7 @@ def is_loaded() -> bool:
     return False
 
 
-def restart(*, launchctl: str = "launchctl", timeout: float | None = None) -> bool:
+def restart() -> bool:
     """Restart the running agent. Returns True iff the restart was accepted.
 
     ``launchctl kickstart -k <domain>/<label>``: launchd does the kill and the
@@ -897,16 +872,12 @@ def restart(*, launchctl: str = "launchctl", timeout: float | None = None) -> bo
     deprecated and acts like ``stop``, and ``KeepAlive`` respawns the loaded job
     without re-reading anything.
 
-    False when the plist is absent or the kickstart is rejected. *launchctl* and
-    *timeout* go to each kickstart; an elapsed *timeout* raises
-    ``subprocess.TimeoutExpired``.
+    False when the plist is absent or the kickstart is rejected.
     """
     if not PLIST_PATH.exists():
         return False
     for domain in _legacy_domains():
-        res = _launchctl(
-            "kickstart", "-k", f"{domain}/{LAUNCHD_LABEL}", program=launchctl, timeout=timeout
-        )
+        res = _launchctl("kickstart", "-k", f"{domain}/{LAUNCHD_LABEL}")
         if res.returncode == 0:
             return True
         if not (_pod_launchd._service_absent(res) or _domain_unavailable(res)):

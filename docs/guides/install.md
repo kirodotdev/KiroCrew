@@ -954,7 +954,8 @@ A stable or insider install uses `KiroCrew.app`, a nightly install
 `KiroCrew Nightly.app` and an LTS install `KiroCrew LTS.app`. The lookup never
 falls back to another family's app. Without the app, the agent starts the
 gateway directly, as before. An agent installed before this change switches
-over by itself the next time its gateway starts, and restarts once to do it.
+over by itself: its next gateway start rewrites the launcher, and the start
+after that runs through the app.
 
 On a Linux host that systemd did not boot (no `/run/systemd/system`, as in a
 container whose PID 1 is something else, or WSL without systemd),

@@ -18062,8 +18062,11 @@ optional restart, any rollback) runs under a single module-level `asyncio.Lock`
 (`_MAKE_LIVE_LOCK`). Two concurrent cutovers would otherwise race on the shared pointer:
 one request's failure rollback could restore or delete the other's successful write. A
 second request that arrives while the lock is held is refused immediately with `busy`
-(fail-fast, **not** queued). The `dry_run` validation path mutates nothing and runs
-outside the lock. **Committed latch:** the restart returns immediately while it is still
+(fail-fast, **not** queued). The macOS service gateway's start-up app adoption
+(`cli_server._adopt_app_launch_under_cutover_lock`) also holds the lock while it may
+rewrite the launcher that a launchd cutover stages, so a cutover in that window answers
+`busy` and a restart there is refused `cutover_in_progress`. The `dry_run` validation
+path mutates nothing and runs outside the lock. **Committed latch:** the restart returns immediately while it is still
 pending, so a process-local `_MAKE_LIVE_COMMITTED` flag is set to `True`, before returning
 success and inside the lock, the moment a restart is scheduled. It is checked both at
 function entry and again after the lock is acquired (closing the entry-check-vs-acquire

@@ -171,14 +171,32 @@ def _launchd_launcher_restore_allowed() -> bool:
     return not platform_compat.is_bundled_interpreter()
 
 
+_APP_ADOPTION_TASKS: set[asyncio.Task[None]] = set()
+
+
 def _adopt_app_launch() -> None:
     try:
-        if svc_macos.adopt_app_launch():
-            svc_macos.restart_into_app_launch()
+        svc_macos.adopt_app_launch()
     except OSError as exc:
         logging.getLogger(__name__).warning(
             "Could not move the launchd live-gateway launcher onto the app: %s", exc
         )
+
+
+async def _adopt_app_launch_under_cutover_lock() -> None:
+    cutover = await asyncio.to_thread(_importlib.import_module, "kiro_crew.gateway_cutover.cutover")
+    async with cutover._MAKE_LIVE_LOCK:
+        work = asyncio.get_running_loop().run_in_executor(None, _adopt_app_launch)
+        try:
+            await asyncio.shield(work)
+        except asyncio.CancelledError:
+            while not work.done():
+                try:
+                    await asyncio.wait([work])
+                except asyncio.CancelledError:
+                    pass
+            work.exception()
+            raise
 
 
 async def _gateway(
@@ -250,7 +268,9 @@ async def _gateway(
             logging.getLogger(__name__).warning(
                 "Could not restore the launchd live-gateway launcher: %s", exc
             )
-        asyncio.get_running_loop().run_in_executor(None, _adopt_app_launch)
+        task = asyncio.create_task(_adopt_app_launch_under_cutover_lock())
+        _APP_ADOPTION_TASKS.add(task)
+        task.add_done_callback(_APP_ADOPTION_TASKS.discard)
 
     # Not deferrable: a save the last run left half done refuses the default save below and
     # feeds the load its unpublished values. Bound: four small files, whatever the profile.

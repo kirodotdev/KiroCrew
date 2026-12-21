@@ -29,6 +29,7 @@ from kiro_crew.hooks import FileTooLargeError
 from kiro_crew.service import linux as svc_linux
 from kiro_crew.service import macos as svc_macos
 from kiro_crew.service.common import Platform, RestartReport
+from kiro_crew.testing.wait import default_timeout
 from kiro_crew.usage_limit_dev_fakes import ENV_FAKE_USAGE_FILE
 
 # --------------------------------------------------------------------------
@@ -1023,6 +1024,9 @@ class TestGateway:
         async def _run_gateway(cfg, **kw):
             captured["cfg"] = cfg
             captured["kw"] = kw
+            await asyncio.wait_for(
+                asyncio.gather(*cli_server._APP_ADOPTION_TASKS), default_timeout()
+            )
 
         monkeypatch.setattr(cli_server, "run_gateway", _run_gateway)
         monkeypatch.setattr(cli_server, "activate_mise", lambda: [])
@@ -1179,16 +1183,9 @@ class TestGateway:
         assert calls == [{"restore_missing": False}, "adopt"]
 
     @pytest.mark.parametrize("restore_allowed", [True, False])
-    @pytest.mark.parametrize(
-        ("adopted", "restarted", "expected"),
-        [
-            (True, True, ["ensure", "adopt", "restart"]),
-            (True, False, ["ensure", "adopt", "restart"]),
-            (False, True, ["ensure", "adopt"]),
-        ],
-    )
-    def test_a_launcher_moved_onto_the_app_restarts_the_job(
-        self, gw, monkeypatch, adopted, restarted, expected, restore_allowed
+    @pytest.mark.parametrize("adopted", [True, False])
+    def test_a_launcher_moved_onto_the_app_restarts_nothing(
+        self, gw, monkeypatch, adopted, restore_allowed
     ) -> None:
         captured, _ = gw
         calls: list[str] = []
@@ -1198,12 +1195,40 @@ class TestGateway:
         )
         monkeypatch.setattr(svc_macos, "ensure_live_program", lambda **kw: calls.append("ensure"))
         monkeypatch.setattr(svc_macos, "adopt_app_launch", lambda: calls.append("adopt") or adopted)
-        monkeypatch.setattr(
-            svc_macos, "restart_into_app_launch", lambda: calls.append("restart") or restarted
-        )
+        monkeypatch.setattr(svc_macos, "_runs_as_launchd_job", lambda **kw: True)
+        monkeypatch.setattr(platform_compat, "trusted_system_bin", lambda name: f"/bin/{name}")
+        monkeypatch.setattr(svc_macos, "restart", lambda **kw: calls.append("restart") or True)
         asyncio.run(cli_server._gateway(no_dashboard=True))
-        assert calls == expected
+        assert calls == ["ensure", "adopt"]
         assert "kw" in captured
+
+    def test_the_app_adoption_holds_the_make_live_lock(self, gw, monkeypatch) -> None:
+        import concurrent.futures
+
+        from kiro_crew.gateway_cutover import cutover
+        from kiro_crew.loop_lock import LoopBoundLock
+        from kiro_crew.testing.wait import default_timeout
+
+        monkeypatch.setattr(cutover, "_MAKE_LIVE_LOCK", LoopBoundLock())
+        adopted: concurrent.futures.Future[None] = concurrent.futures.Future()
+        seen: list[bool] = []
+
+        async def _run_gateway(cfg, **kw):
+            await asyncio.wait_for(asyncio.wrap_future(adopted), default_timeout())
+
+        def _adopt() -> bool:
+            seen.append(cutover._MAKE_LIVE_LOCK.locked())
+            adopted.set_result(None)
+            return False
+
+        monkeypatch.setattr(cli_server, "run_gateway", _run_gateway)
+        monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
+        monkeypatch.setattr(svc_macos, "ensure_live_program", lambda **kw: None)
+        monkeypatch.setattr(svc_macos, "adopt_app_launch", _adopt)
+
+        asyncio.run(cli_server._gateway(no_dashboard=True))
+
+        assert seen == [True]
 
     def test_the_gateway_starts_before_the_app_adoption_finishes(self, gw, monkeypatch) -> None:
         import threading
@@ -1217,6 +1242,9 @@ class TestGateway:
         async def _run_gateway(cfg, **kw):
             captured["kw"] = kw
             started.set()
+            await asyncio.wait_for(
+                asyncio.gather(*cli_server._APP_ADOPTION_TASKS), default_timeout()
+            )
 
         def _adopt() -> bool:
             seen.append(started.wait(default_timeout()))
