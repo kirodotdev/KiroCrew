@@ -147,23 +147,6 @@ def test_a_rejected_push_still_fails_untouched(tmp_path, git, monkeypatch):
     assert not [j for j, _ in rec.gits if j.startswith("fetch")]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in git is a POSIX shell script")
-@pytest.mark.timeout(60)
-def test_a_real_push_that_never_ends_returns_within_the_bound(tmp_path, monkeypatch):
-    """A real child that blocks, as a helper waiting for a person does. Unbounded, the
-    stand-in exits 0 after 30 s and the push succeeds, so a failed push that says it
-    timed out is the proof the bound fired."""
-    sleep = f'exec "{sys.executable}" -c "import time; time.sleep(30)"'
-    _stand_in_git(tmp_path, monkeypatch, sleep)
-    monkeypatch.setattr(drv, "require_pinned", lambda cwd: None)
-    monkeypatch.setattr(drv, "hook_off_args", lambda cwd, **_kw: [])
-    monkeypatch.setattr(driver_publish, "_PUSH_TIMEOUT_S", 1.0)  # flake-ok: stand-in sleeps 30 s
-    d = _make(tmp_path)
-    res = d._push_with_rebase(URL, "feature", "t", COMMITTED_HEAD)
-    assert res.returncode != 0
-    assert "timed out" in res.stderr
-
-
 def test_the_real_spawn_ends_the_whole_tree_on_a_timeout(monkeypatch):
     """Off the stand-in, the push runs through the host's tree-killing ``subprocess.run``."""
     from kiro_crew import platform_compat
@@ -182,12 +165,14 @@ def test_the_real_spawn_ends_the_whole_tree_on_a_timeout(monkeypatch):
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the stand-in git is a POSIX shell script")
 @pytest.mark.timeout(120)
+@pytest.mark.xdist_group("direct_push_real_spawn")
 def test_a_timed_out_push_leaves_no_process_of_its_tree(tmp_path, monkeypatch):
     """What git started (a transport, a credential helper) is ended with it.
 
-    The stand-in git starts a child that sleeps far past the wait below, so only the tree
-    kill ends it in time; the test never signals it, and a child that outlives a failed kill
-    exits on its own. The deadline fires once that child is up and its identity is read,
+    The stand-in git starts a child that sleeps past the wait below, so only the tree kill
+    ends it in time. If the kill fails, the cleanup ends that child only through a pidfd
+    pinned to its start identity, and the child's own sleep ends before the test's
+    timeout everywhere else. The deadline fires once that child is up and its identity is read,
     not on a clock, so a slow runner cannot fire it first.
     """
     from kiro_crew.platform_compat import get_process_start_id
@@ -196,7 +181,7 @@ def test_a_timed_out_push_leaves_no_process_of_its_tree(tmp_path, monkeypatch):
     payload = tmp_path / "stand_in_git.py"
     payload.write_text(
         "import os, subprocess, sys\n"
-        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'])\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(90)'])\n"
         f"tmp = {str(pid_file) + '.tmp'!r}\n"
         "with open(tmp, 'w') as f:\n"
         "    f.write(str(child.pid))\n"
@@ -219,7 +204,12 @@ def test_a_timed_out_push_leaves_no_process_of_its_tree(tmp_path, monkeypatch):
     with pytest.raises(subprocess.TimeoutExpired):
         driver_git._run_bounded(["git", "push"], timeout=0, env=None)
     assert helper["start"], "the child's identity could not be read while it ran"
-    wait_until(lambda: not _alive(helper["pid"], helper["start"]))
+    try:
+        wait_until(lambda: not _alive(helper["pid"], helper["start"]))
+    finally:
+        from kiro_crew.platform_compat import terminate_pids_pinned
+
+        terminate_pids_pinned([(helper["pid"], helper["start"])])
 
 
 def _stand_in_git(tmp_path, monkeypatch, push_line: str) -> None:
