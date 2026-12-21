@@ -8,6 +8,7 @@ the unit start.
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -135,6 +136,17 @@ class TestAppArmorGate:
         (tmp_path / "apparmor_parser").symlink_to(tmp_path / "apparmor_parser")
         monkeypatch.setattr(aa, "_TRUSTED_BIN_DIRS", (str(tmp_path),))
         assert aa._resolve_trusted("apparmor_parser") is None
+
+    def test_parser_version_survives_non_utf8_output(self, monkeypatch):
+        from kiro_crew.service import apparmor as aa
+
+        def fake_run(*_a, **kw):
+            raw = b"AppArmor parser version 4.0.1 \xff\n"
+            out = raw.decode(kw["encoding"], kw.get("errors", "strict"))
+            return subprocess.CompletedProcess([], 0, stdout=out, stderr="")
+
+        monkeypatch.setattr(aa.subprocess, "run", fake_run)
+        assert aa.parser_version("/usr/sbin/apparmor_parser") == (4, 0)
 
     def test_unrestricted_host_stays_not_needed(self, monkeypatch):
         aa = self._gate(monkeypatch, sysctl="0", parser=None)

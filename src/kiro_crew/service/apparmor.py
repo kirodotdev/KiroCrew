@@ -200,7 +200,12 @@ def parser_version(parser: str) -> tuple[int, int] | None:
     """``(major, minor)`` of ``apparmor_parser``, or None if it cannot be read."""
     try:
         proc = subprocess.run(
-            [parser, "--version"], capture_output=True, text=True, encoding="utf-8", timeout=10
+            [parser, "--version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",  # a stray byte must not crash status or install
+            timeout=10,
         )
     except (OSError, subprocess.SubprocessError):
         return None
