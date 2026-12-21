@@ -673,6 +673,7 @@ def test_the_imported_home_keeps_the_provisioned_state_and_holds_the_imported_me
     [
         "saved_fact",
         "private_store",
+        "prior_layout",
         "pending",
         "backup",
         "receipt",
@@ -702,6 +703,8 @@ def test_refusal_preserves_provisioned_home(tmp_path, monkeypatch, reason):
             store.set_semantic("project.saved", "Keep this", 1.0, "user_explicit")
         finally:
             store.close()
+    elif reason == "prior_layout":
+        (home / "memory-generation/active").mkdir(parents=True)
     elif reason == "private_store":
         (home / "memory_stores/member-existing").mkdir(parents=True)
     elif reason == "pending":
