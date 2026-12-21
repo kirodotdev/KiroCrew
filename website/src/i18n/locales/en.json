@@ -5183,6 +5183,10 @@
         "no_prompt_yet": "No prompt has been sent in this session yet.",
         "retry": "Retry",
         "starting": "Opening a new draft session…"
+      },
+      "cronForkHint": {
+        "fork": "Continue in new chat",
+        "hint": "This scheduled job's chat has limited permissions. A new chat uses your usual ones."
       }
     },
     "chatPage": {

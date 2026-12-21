@@ -796,6 +796,8 @@ def test_the_gate_has_no_result_a_trusted_session_must_hand_to_a_person() -> Non
         "identity_grant",
         "read_only",
         "tier",
+        "governance_layer",
+        "governance_bind",
     }
     call = _shell("rm -rf /tmp/x")
     confirmed = HookManager(

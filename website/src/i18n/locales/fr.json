@@ -12162,6 +12162,10 @@
         "move_all_waiting": "Une tâche qui attend ton approbation ne peut pas encore passer en arrière-plan.",
         "move_all_failed": "Impossible de passer les tâches en cours en arrière-plan.",
         "panel_keys_tip": "X arrête la tâche encadrée. Maj+X arrête toutes les tâches d'arrière-plan en cours de ce chat, même celles pas encore listées, et le tour de l'agent pour une tâche d'arrière-plan."
+      },
+      "cronForkHint": {
+        "fork": "Continuer dans un nouveau chat",
+        "hint": "Le chat de cette tâche planifiée a des autorisations limitées. Un nouveau chat utilise tes autorisations habituelles."
       }
     },
     "chatPage": {
