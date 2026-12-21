@@ -17,6 +17,7 @@ import {
   canRequestGrant,
   checkFailedKey,
   grantAnswerFailed,
+  grantStep,
   holderName,
   isHolderKind,
   macosCheckPassed,
@@ -390,6 +391,13 @@ export function ComputerUseSetupStatus({
   // Run check sits with the card's other actions, and a step that asks for a restart
   // offers Close alone, so it gets no grant button here.
   const grantStepHere = missingPane ? permissionStep(missingPane, permissions.responsible, askOffered) : null
+  // Under a Needs permission badge, the grant it waits on and the app to turn it on
+  // for: the dialog's heading for that step. Where the rows show too, that heading
+  // already sits under the grant's own row.
+  const badgeGrant = readiness === 'needs_permission' && !details ? grantStep(doc, permissions) : null
+  const badgeLine = badgeGrant === 'accessibility' || badgeGrant === 'screen_recording'
+    ? permissionStep(badgeGrant, permissions.responsible, false).title
+    : null
   const grantActions = grantStepHere ? [grantStepHere.primary, grantStepHere.secondary].filter(a => a === 'ask' || a === 'open_settings') : []
   const grantHelp = missingPane && grantStepHere ? (
     <motion.div layoutId={grantHelpLayoutId} data-testid="cu-status-grant-help" data-pane={missingPane} data-need={grantStepHere.need}>
@@ -432,6 +440,11 @@ export function ComputerUseSetupStatus({
           <Row label={i18nT('pages.settings.computerUseSetup.row_status')}>
             <Badge variant={READINESS_VARIANT[readiness]}>{i18nT(READINESS_KEY[readiness])}</Badge>
           </Row>
+          {badgeLine && (
+            <p className="m-0 pb-1 text-right text-[12px] text-muted" data-testid="cu-status-badge-grant">
+              {i18nT(badgeLine.key, badgeLine.vars)}
+            </p>
+          )}
           <PrivateDesktopRow doc={doc} locked={locked} handoff={handoff} onOpenSetup={onOpenSetup} />
           {problem ? (
             <div className="pt-1" data-testid="cu-status-problem">
