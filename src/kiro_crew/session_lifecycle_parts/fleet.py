@@ -23,7 +23,7 @@ from kiro_crew.metrics.sessions import (
     END_REASON_SHUTDOWN,
     record_sessions_ended,
 )
-from kiro_crew.session_pool import pool_kiro_agent
+from kiro_crew.session_pool import discard_taken, pool_kiro_agent
 
 if TYPE_CHECKING:
     from kiro_crew.session_lifecycle import SessionLifecycleService, _SessionEntry
@@ -38,20 +38,6 @@ def _take_all(queue: asyncio.Queue) -> list[Any]:
         except asyncio.QueueEmpty:
             return taken
         taken.append(provider)
-
-
-async def _discard_taken(owner: Any, taken: list[Any], context: str) -> None:
-    """Discard every provider in *taken*; on an interruption, hard-kill the rest.
-
-    They have left the queue, so no later drain or shutdown would find them.
-    """
-    for index, provider in enumerate(taken):
-        try:
-            await owner._discard_pool_provider(provider, context)
-        except BaseException:
-            for remaining in taken[index + 1 :]:
-                owner._dispatch_hard_kill(remaining)
-            raise
 
 
 async def refresh_defaults(self: SessionLifecycleService, cfg: Any = None) -> None:
@@ -113,7 +99,7 @@ async def refresh_defaults(self: SessionLifecycleService, cfg: Any = None) -> No
             # takes no lock, so a provider still queued during a shutdown
             # could be claimed under the config just installed.
             drained = _take_all(owner._warm_pool)
-            await _discard_taken(owner, drained, "Default changed")
+            await discard_taken(owner, drained, "Default changed")
     # The health sweep returns early on an empty pool, so a drained pool
     # must be explicitly restarted with the new factory.
     owner._pool_started = False
@@ -253,7 +239,7 @@ async def reload_provider_factory(
             owner._pool_agent = pool_kiro_agent(cfg)
             owner._pool_ttl_secs = max(0, cfg.session.pool_ttl_secs)
             owner._pool_cwd = pool_cwd
-            await _discard_taken(owner, _take_all(owner._warm_pool), "Stale pool drain")
+            await discard_taken(owner, _take_all(owner._warm_pool), "Stale pool drain")
             # Intentionally clear only the registry: this reload rewrites no
             # session-map or compaction state.
             for item in list(owner._sessions.items()):

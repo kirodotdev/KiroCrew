@@ -43,6 +43,21 @@ ProviderFactory = Callable[..., LLMProvider]
 KillProvider = Callable[[LLMProvider], None]
 
 
+async def discard_taken(owner: Any, taken: list[Any], context: str) -> None:
+    """Discard every provider in *taken*; on an interruption, hard-kill the rest.
+
+    They have left the queue, so no later health sweep, drain or shutdown would
+    find them.
+    """
+    for index, provider in enumerate(taken):
+        try:
+            await owner._discard_pool_provider(provider, context)
+        except BaseException:
+            for remaining in taken[index + 1 :]:
+                owner._dispatch_hard_kill(remaining)
+            raise
+
+
 def pool_kiro_agent(cfg: Any) -> str:
     """The kiro agent the warm pool prewarms and claims for, as a session names it.
 
@@ -924,15 +939,7 @@ class WarmSessionPool:
             try:
                 for entry in healthy:
                     self._warm_pool.put_nowait(entry)
-                for index, provider in enumerate(to_shutdown):
-                    try:
-                        await self._owner._discard_pool_provider(provider, "Pool health discard")
-                    except BaseException:
-                        # The rest have left the queue: no later health sweep, drain or
-                        # shutdown would find them.
-                        for remaining in to_shutdown[index + 1 :]:
-                            self._owner._dispatch_hard_kill(remaining)
-                        raise
+                await discard_taken(self._owner, to_shutdown, "Pool health discard")
             finally:
                 self._pool_sweep_pids.clear()
 
