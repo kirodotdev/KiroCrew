@@ -159,6 +159,7 @@ async def test_a_finished_step_releases_its_route_and_a_paused_one_keeps_it():
     assert rt._workflow_step_nodes == {"sess_step_2": ("wf-1", "b")}
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 @pytest.mark.asyncio
 async def test_a_terminal_run_complete_releases_every_step_of_its_run():
     rt, _queued, _proc = await _run(
@@ -167,9 +168,11 @@ async def test_a_terminal_run_complete_releases_every_step_of_its_run():
     assert rt._announced_children == {} and rt._workflow_step_nodes == {}
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 @pytest.mark.asyncio
 async def test_a_leaving_parent_takes_its_steps_node_records_with_it():
     rt, _queued, _proc = await _run(ACP_BACKEND_KAS, [_node_start()])
+    assert rt._announced_children and rt._workflow_step_nodes, "the start recorded no step"
     rt.unregister_session(PARENT)
     assert rt._announced_children == {} and rt._workflow_step_nodes == {}
 

@@ -1555,7 +1555,13 @@ async def _finish_create_session(
     except Exception:
         await self.terminate_session(session_id)
         raise
-    self._guard_unresolved_mcp_refs(handle, ref_spec, active_agent, mcp_servers, mcp_json, scope)
+    if not runtime_fabric_on():
+        self._guard_unresolved_mcp_refs(handle, ref_spec, active_agent, mcp_servers, mcp_json)
+    else:
+        # A worker's MCP selection narrows what its refs are judged against.
+        self._guard_unresolved_mcp_refs(
+            handle, ref_spec, active_agent, mcp_servers, mcp_json, ref_scope=scope
+        )
     # How the session's stdio servers were launched, from the spec and array
     # already in hand: the watchdog's remote_flat scan finds the in-flight
     # tool's own server process by it. In-memory, so no scheduling point.

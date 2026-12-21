@@ -304,7 +304,9 @@ def unregister_session(self: AcpRuntime, session_id: str) -> None:
         self._announced_children = {
             child: owner for child, owner in self._announced_children.items() if owner != session_id
         }
-    if self._workflow_step_nodes:
+    # The workflow-step map is filled only with the runtime fabric on
+    # (runtime_frame_accounting._note_workflow_step), so off it is not read.
+    if runtime_fabric_on() and self._workflow_step_nodes:
         self._workflow_step_nodes = {
             step: key
             for step, key in self._workflow_step_nodes.items()

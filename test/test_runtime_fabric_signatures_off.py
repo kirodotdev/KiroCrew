@@ -2,7 +2,8 @@
 change nothing.
 
 Each test pins one Guard 3 row whose main test pins a signature the PR widened (a default
-keyword, a return value): the off path takes main's value, or ignores the new one.
+keyword, a return value) or a field main's runtime does not have: the off path takes
+main's value, ignores the new one, or does not read the field.
 Every test turns the switch off itself, so a run that turns it on for the whole suite
 still checks the off path here.
 """
@@ -28,11 +29,20 @@ def _off(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     _floor_monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
 
 
+def _trees_naming(name: str) -> list[tuple[Path, ast.AST]]:
+    """Each package source whose text names *name*, parsed; the rest are not parsed."""
+    found = []
+    for path in sorted(_SRC.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if name in text:
+            found.append((path, ast.parse(text)))
+    return found
+
+
 def _keyword_callers(func_name: str, keyword: str) -> set[str]:
     """The source files with a call to ``*.func_name(..., keyword=...)`` or ``func_name(...)``."""
     found: set[str] = set()
-    for path in sorted(_SRC.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+    for path, tree in _trees_naming(func_name):
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
@@ -118,15 +128,25 @@ def test_the_workflow_pool_prepares_nothing_ahead() -> None:
     asyncio.run(pool.shutdown())
 
 
+def _is_switch_read(node: ast.AST) -> bool:
+    return isinstance(node, ast.Call) and getattr(node.func, "id", "") == "runtime_fabric_on"
+
+
 def _guarded_by_the_switch(tree: ast.AST, target: ast.AST) -> bool:
-    """Whether *target* sits inside an ``if`` whose test calls ``runtime_fabric_on()``."""
+    """Whether *target* runs only with the switch on: inside an ``if`` whose test calls
+    ``runtime_fabric_on()``, or in the ``else`` of ``if not runtime_fabric_on():``."""
     for node in ast.walk(tree):
-        if isinstance(node, ast.If) and any(
-            isinstance(n, ast.Call) and getattr(n.func, "id", "") == "runtime_fabric_on"
-            for n in ast.walk(node.test)
-        ):
-            if any(child is target for stmt in node.body for child in ast.walk(stmt)):
-                return True
+        if not isinstance(node, ast.If):
+            continue
+        negated = isinstance(node.test, ast.UnaryOp) and isinstance(node.test.op, ast.Not)
+        if negated and _is_switch_read(node.test.operand):
+            branch = node.orelse
+        elif any(_is_switch_read(n) for n in ast.walk(node.test)):
+            branch = node.body
+        else:
+            continue
+        if any(child is target for stmt in branch for child in ast.walk(stmt)):
+            return True
     return False
 
 
@@ -143,3 +163,59 @@ def test_a_forward_names_its_sender_only_with_the_fabric_on() -> None:
     assert readers, "the daemon no longer reads a sender: re-point this pin"
     assert all(_guarded_by_the_switch(tree, node) for node in readers)
     assert _keyword_callers("forward_from_stub", "sent_by") == set()  # only via **{...}
+
+
+def _guard_calls() -> list[tuple[str, ast.Call, ast.AST]]:
+    """Each call to ``*._guard_unresolved_mcp_refs(...)`` in the package, with its file."""
+    found = []
+    for path, tree in _trees_naming("_guard_unresolved_mcp_refs"):
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and getattr(node.func, "attr", "") == "_guard_unresolved_mcp_refs"
+            ):
+                found.append((path.relative_to(_SRC).as_posix(), node, tree))
+    return found
+
+
+def test_a_session_start_hands_the_guard_mains_arguments() -> None:
+    """E4: the runtime guard's ``ref_scope`` is passed only by keyword and only under the
+    switch, so off each session start calls it with main's five arguments, which a test
+    double written for main's signature accepts."""
+    calls = _guard_calls()
+    assert calls, "no call to the guard: re-point this pin"
+    for rel, node, tree in calls:
+        assert len(node.args) <= 5 and not any(kw.arg is None for kw in node.keywords), rel
+        if any(kw.arg == "ref_scope" for kw in node.keywords):
+            assert _guarded_by_the_switch(tree, node), rel
+    assert _keyword_callers("_guard_unresolved_mcp_refs", "ref_scope") == {
+        "acp/runtime_session_create.py",
+        "acp/runtime_session_load.py",
+    }
+
+
+def test_a_leaving_session_reads_no_workflow_step_map() -> None:
+    """``unregister_session`` prunes the workflow-step map only with the switch on, which
+    alone fills it: off it runs on a runtime with main's fields and none of the fabric's."""
+    import os
+
+    from kiro_crew.acp import runtime_session_registry
+
+    runtime = SimpleNamespace(
+        pid=os.getpid(),
+        _session_queues={"sess-1": object()},
+        _session_cwds={},
+        _mcp_reports=dict,
+        _switched_model_record=dict,
+        _session_activity_at={},
+        _mcp_sign_in_ended_hooks={},
+        _mcp_consent_hooks={},
+        _routed_requests={},
+        _turn_active_sessions={"sess-1"},
+        _announced_children={"child": "sess-1"},
+        _announced_overflow=0,
+        _subagent_owner=None,
+    )
+    runtime_session_registry.unregister_session(runtime, "sess-1")  # type: ignore[arg-type]
+    assert runtime._session_queues == {} and runtime._announced_children == {}
+    assert not hasattr(runtime, "_workflow_step_nodes")

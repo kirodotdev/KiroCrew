@@ -653,7 +653,8 @@ withheld nor sent still is. The `(selection, bare)` is read in the off-loop hop 
 composes the array, under the same key (`AcpClient._mcp_ref_scope`, written on every
 compose; `_MirroredSessionMcp.ref_scope` on the runtime path, carried by the call),
 and the guard reads no record itself. With no hop it is `(None, False)`, which judges
-the disk spec as before. With the Runtime Fabric off a record carries no selection.
+the disk spec as before. With the Runtime Fabric off a record carries no selection,
+and both runtime call sites pass the guard main's five arguments, no `ref_scope`.
 The doctor also judges every authored agent in the agents directory on the backend
 in use (Kiro Crew's own specs, Bot service agents and derived copies aside, at most
 64), with Kiro Crew's default servers modelled on kiro-cli and KAS as a spawn adds

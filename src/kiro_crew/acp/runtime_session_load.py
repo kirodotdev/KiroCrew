@@ -994,8 +994,14 @@ async def load_session(
     except Exception:
         await self.terminate_session(resume_sid)
         raise
-    scope = getattr(mirrored, "ref_scope", (None, False))
-    self._guard_unresolved_mcp_refs(handle, ref_spec, active_agent, wire_servers, mcp_json, scope)
+    if not runtime_fabric_on():
+        self._guard_unresolved_mcp_refs(handle, ref_spec, active_agent, wire_servers, mcp_json)
+    else:
+        # A worker's MCP selection narrows what its refs are judged against.
+        scope = getattr(mirrored, "ref_scope", (None, False))
+        self._guard_unresolved_mcp_refs(
+            handle, ref_spec, active_agent, wire_servers, mcp_json, ref_scope=scope
+        )
     # Mirrors create_session: load re-declares the servers, so re-record them.
     handle.record_mcp_launches(ref_spec, wire_servers)
     self._start_mount_check(handle, wire_servers, resume_sid, session_key, request_sent_at)
