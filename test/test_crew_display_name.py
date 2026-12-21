@@ -365,6 +365,21 @@ class TestNewCrewKeyCase:
         keyed = key_new_crew("STRASSE", "", self._agents(**{"straße": ""}))
         assert (keyed.key, keyed.taken) == ("straße", "STRASSE")
 
+    @pytest.mark.parametrize("spell", [str.upper, str.lower], ids=["other-case", "exact"])
+    def test_a_derived_hash_id_held_in_any_case_is_taken(self, spell):
+        from kiro_crew.members import key_new_crew
+        from kiro_crew.members_parts.member_space import _CREW_ID_SUFFIX_ATTEMPTS
+        from kiro_crew.slugs import slug_hash_fallback
+
+        # Every suffixed id is taken, so the name derives its hash id, which a
+        # crew already holds.
+        hash_twin = spell(slug_hash_fallback("Release Writer", "crew"))
+        roster = {"release-writer": ""}
+        roster.update((f"release-writer-{n}", "") for n in range(2, _CREW_ID_SUFFIX_ATTEMPTS + 1))
+        roster[hash_twin] = ""
+        keyed = key_new_crew("Release Writer", "", self._agents(**roster))
+        assert (keyed.key, keyed.taken) == (hash_twin, "Release Writer")
+
     @pytest.mark.parametrize(
         "typed, existing",
         [("Default", {}), ("default2", {"default": ""}), ("Default_2", {"default": ""})],

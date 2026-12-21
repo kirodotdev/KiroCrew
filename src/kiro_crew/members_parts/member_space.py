@@ -243,11 +243,11 @@ def key_new_crew(name: str, display_name: str, agents: Mapping[str, object]) -> 
     """
     if is_crew_id(name):
         key, label = name, display_name
-        holders = [name] if name in agents else _keys_folding_to(name, agents)
-        if holders:
-            return NewCrewKey(holders[0], label, name)
     else:
         key, label = crew_id_for_display_name(name, agents), display_name or name
+    holders = [key] if key in agents else _keys_folding_to(key, agents)
+    if holders:
+        return NewCrewKey(holders[0], label, name)
     shown = label or key
     if crew_showing(shown, agents):
         return NewCrewKey(key, label, shown)
