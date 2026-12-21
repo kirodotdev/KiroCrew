@@ -80,6 +80,23 @@ class TestPrivateOwnership:
         saved = json.loads((config_dir() / "config.json").read_text(encoding="utf-8"))
         assert saved["agents"]["reviewer"] == occupied
 
+    @pytest.mark.parametrize("held", ["Reviewer", "REVIEWER", "reviewer"])
+    def test_creation_refuses_a_key_another_create_holds_in_any_case(self, held):
+        # #56275: a create racing a case-only twin past the snapshot check is
+        # refused under the lock, so the twin's crewmate file is not replaced.
+        cfg, _ = _new_member()
+
+        def concurrent_creation(data):
+            data.setdefault("agents", {})[held] = {"kiro_agent": "kirocrew"}
+            return data
+
+        update_config_locked(mutate=concurrent_creation)
+        with pytest.raises(MemberAlreadyExists):
+            persist_member_config(cfg, "reviewer", create=True)
+        saved = json.loads((config_dir() / "config.json").read_text(encoding="utf-8"))
+        assert saved["agents"][held] == {"kiro_agent": "kirocrew"}
+        assert "reviewer" not in saved["agents"] or held == "reviewer"
+
     def test_partial_update_cannot_omit_a_new_binding_or_add_unknown_fields(self):
         cfg = KiroCrewConfig.load()
         cfg.agents["reviewer"] = KiroCrewAgentConfig()
