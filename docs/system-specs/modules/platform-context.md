@@ -1043,7 +1043,10 @@ Wired sites:
   that env (minus a key holding a `secret://` reference, which only the gateway
   resolves); the dynamic refresh also re-pins an existing entry's
   `command`/`args`, puts back any `env` key the edition ships that the entry
-  lacks (a key the user set keeps the user's value), and keeps its other keys. A
+  lacks, replaces a shipped key whose value is still a path into a removed
+  install (`_is_removed_install_path`: missing, same depth as the existing
+  shipped path, one folder different), keeps any other value the user set, and
+  keeps its other keys. A
   server first
   supplied on an existing spec gains its `@name` ref in `tools` once
   (`agent_materialization/guide_platform.py`, `grant_edition_refs_once`).

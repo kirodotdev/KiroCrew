@@ -163,6 +163,53 @@ class TestRefreshDynamicFieldsStripsStaleUrl:
         # An edition spec with no env leaves the user's env alone.
         assert config["mcpServers"]["no-env"]["env"] == {"K": "v"}
 
+    def test_edition_extra_env_path_into_a_removed_install_is_refreshed(self, tmp_path):
+        """A gateway-written env path into a removed install takes the shipped path.
+
+        An update deletes the old install folder; the spec's env must follow the
+        edition to the new one as ``command`` does. A user-set value, a
+        path that still exists, or one that differs from the shipped path by more
+        than the install folder, is kept.
+        """
+        from kiro_crew.agent import _refresh_dynamic_fields
+
+        new_root = tmp_path / "Cellar" / "kc" / "0.16.1.1" / "libexec"
+        (new_root / "bin").mkdir(parents=True)
+        (new_root / "bin" / "python3").write_text("")
+        (new_root / "share").mkdir()
+        old_root = tmp_path / "Cellar" / "kc" / "0.15.0.4" / "libexec"
+        kept_live = tmp_path / "still-here"
+        kept_live.mkdir()
+        shipped = {
+            "PY": str(new_root / "bin" / "python3"),
+            "DATA": str(new_root / "share"),
+            "LIVE": str(new_root / "share"),
+            "MINE": str(new_root / "bin" / "python3"),
+            "TWO_FOLDERS": str(new_root / "bin" / "python3"),
+            "PLAIN": "full",
+        }
+        extra = {"edition-extra": {"command": str(new_root / "bin" / "python3"), "env": shipped}}
+        spec_env = {
+            "PY": str(old_root / "bin" / "python3"),
+            "DATA": str(old_root / "share"),
+            "LIVE": str(kept_live),
+            "MINE": str(tmp_path / "elsewhere" / "deeper" / "bin" / "python3"),
+            "TWO_FOLDERS": str(
+                tmp_path / "Cellar" / "mine" / "0.15.0.4" / "libexec" / "bin" / "python3"
+            ),
+            "PLAIN": "fake-user-value",
+        }
+        config = {"mcpServers": {"edition-extra": {"command": "/v1/python3", "env": spec_env}}}
+        with patch("kiro_crew.agent._extra_mcp_servers", return_value=extra):
+            _refresh_dynamic_fields(config)
+        env = config["mcpServers"]["edition-extra"]["env"]
+        assert env["PY"] == shipped["PY"]
+        assert env["DATA"] == shipped["DATA"]
+        assert env["LIVE"] == str(kept_live)
+        assert env["MINE"] == spec_env["MINE"]
+        assert env["TWO_FOLDERS"] == spec_env["TWO_FOLDERS"]
+        assert env["PLAIN"] == "fake-user-value"
+
     def test_edition_extra_env_restored_when_entry_has_none(self):
         """An entry with no env at all takes a copy of the edition's env."""
         from kiro_crew.agent import _refresh_dynamic_fields

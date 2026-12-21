@@ -285,6 +285,69 @@ def _extra_mcp_servers() -> dict[str, dict]:
     return healed
 
 
+def _is_removed_install_path(stored: object, shipped: object) -> bool:
+    """True when *stored* is an edition env path into an install that is gone.
+
+    The spec keeps no record of which env values a gateway wrote, so this asks
+    whether *stored* is what an earlier build's edition would have written: an
+    absolute path that does not exist, the same depth as the *shipped* path
+    that does exist, and different from it in exactly one folder (the versioned
+    install folder an update replaced). A value the user set rarely has that
+    shape, and one that does names nothing, so the server could not use it.
+    shortcut: matches a one-folder version bump only; record the written keys if
+    an edition's paths ever change in two folders at once.
+    """
+    if not (isinstance(stored, str) and isinstance(shipped, str)) or stored == shipped:
+        return False
+    if not (os.path.isabs(stored) and os.path.isabs(shipped)):
+        return False
+    if os.path.exists(stored) or not os.path.exists(shipped):
+        return False
+    old_parts, new_parts = Path(stored).parts, Path(shipped).parts
+    if len(old_parts) != len(new_parts):
+        return False
+    return sum(a != b for a, b in zip(old_parts, new_parts)) == 1
+
+
+def _refresh_edition_servers(mcp: dict) -> None:
+    """Bring the edition's MCP servers in *mcp* up to date, in place.
+
+    Seed a missing entry whole. On an existing entry the edition owns the
+    invocation (``command``/``args``, which can name a versioned interpreter that
+    a later install deletes), so refresh those. It also owns the env keys it
+    ships: one the entry lacks is restored (a same-named hand-added server could
+    replace the whole env, and the server then runs without what the edition
+    needs), and one still holding a path into a removed install takes the
+    shipped value (:func:`_is_removed_install_path`), while any other value the
+    user set is kept. Every other key the user set (autoApprove, disabled, ...)
+    is kept. A non-object entry (null included) occupies the name as the user's
+    and is left alone. Standalone contributes {} (unchanged).
+    """
+    for name, extra_spec in _extra_mcp_servers().items():
+        if name not in mcp:
+            mcp[name] = dict(extra_spec)
+            continue
+        entry = mcp[name]
+        if not isinstance(entry, dict):
+            continue
+        for key in ("command", "args"):
+            if key in extra_spec:
+                value = extra_spec[key]
+                entry[key] = list(value) if isinstance(value, list) else value
+        extra_env = extra_spec.get("env")
+        if not (isinstance(extra_env, dict) and extra_env):
+            continue
+        user_env = entry.get("env")
+        if user_env is None:
+            entry["env"] = dict(extra_env)
+        elif isinstance(user_env, dict):
+            merged = {**extra_env, **user_env}
+            for key, shipped in extra_env.items():
+                if _is_removed_install_path(merged[key], shipped):
+                    merged[key] = shipped
+            entry["env"] = merged
+
+
 def _prompt_path() -> Path:
     """Return user prompt if it exists, otherwise shipped prompt."""
     user_prompt = _user_prompt_path()
