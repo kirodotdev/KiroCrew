@@ -362,7 +362,8 @@ def drop_config_transport_clashes(
     runtime's ``extra_env`` (:func:`~kiro_crew.agent_sdk.codex_transcripts.codex_home`).
     Blocking.
     """
-    root = codex_transcripts.codex_home(env_overrides)
+    # The child's own CODEX_HOME (``agent.env`` included) when its start recorded one.
+    root = user_home if user_home is not None else codex_transcripts.codex_home(env_overrides)
     if root is None:
         return servers, []
     held = _codex_held_project_overrides(root, work_dir)

@@ -1024,16 +1024,22 @@ async def _mirrored_session_mcp(
         )
     if self.acp_backend == ACP_BACKEND_CODEX:
         # After the bridge: its shim is a stdio element under the server's own name.
-        servers, left_out = await asyncio.to_thread(
-            functools.partial(
-                drop_config_transport_clashes,
-                servers,
-                self._extra_env,
-                work_dir,
-                applied=getattr(self._harness, "applied_held_names", None),
-                user_home=getattr(self._harness, "child_codex_home", None),
+        try:
+            servers, left_out = await asyncio.to_thread(
+                functools.partial(
+                    drop_config_transport_clashes,
+                    servers,
+                    self._extra_env,
+                    work_dir,
+                    applied=getattr(self._harness, "applied_held_names", None),
+                    user_home=getattr(self._harness, "child_codex_home", None),
+                )
             )
-        )
+        except BaseException:
+            # A refused start (a held folder) keeps none of the bridges written above.
+            if crew_bridged:
+                await asyncio.to_thread(kas_env_launch.discard_batch, [], list(crew_bridged))
+            raise
         # A left-out shim's bridge goes now: its name is no Connection of this session.
         gone = [
             n

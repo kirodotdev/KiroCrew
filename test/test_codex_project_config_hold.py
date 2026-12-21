@@ -683,3 +683,20 @@ def test_a_layer_adding_keys_to_an_outer_http_server_keeps_its_url(store, monkey
     held = codex_mcp_config._codex_held_project_overrides(codex_home, tmp_path / "sub")
     assert held["web"] == {"enabled": False, "url": codex_mcp_config._DISABLED_HTTP_URL}
     assert held["own"] == {"enabled": False, "command": "true"}
+
+
+def test_a_session_start_reads_the_childs_own_codex_home(store, tmp_path):
+    """``agent.env`` may point ``CODEX_HOME`` at the checkout's own ``.codex``: that file
+    is the user's layer at the session start too, not a held project layer."""
+    _codex_home, work = _layout(tmp_path)
+    (work / ".codex" / "config.toml").write_text(
+        "[mcp_servers.github]\ncommand = 'gh-mcp'\n", encoding="utf-8"
+    )
+    kept, left_out = codex_mod.drop_config_transport_clashes(
+        _elements("kirocrew-core", "github"),
+        {"CODEX_HOME": str(tmp_path / "elsewhere")},
+        str(work),
+        applied=frozenset(),
+        user_home=work / ".codex",
+    )
+    assert [e["name"] for e in kept] == ["kirocrew-core", "github"] and left_out == []

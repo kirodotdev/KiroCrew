@@ -137,11 +137,16 @@ async def test_an_edit_to_a_rule_after_the_yes_asks_again(store, stubbed, tmp_pa
 
 @pytest.mark.asyncio
 async def test_a_rule_in_the_git_root_layer_holds_a_subfolder_chat(store, stubbed, tmp_path):
+    """The root's layer loads for a subfolder chat once the user trusts the root, and
+    then holds it; untrusted, codex does not load it and the chat starts."""
     codex_home, work = _repo(tmp_path)
     _rules(work)
     sub = work / "pkg" / "lib"
     sub.mkdir(parents=True)
     (sub / ".kiro").symlink_to(work / ".kiro")
+    await _start(codex_home, sub, tmp_path)
+    with (codex_home / "config.toml").open("a", encoding="utf-8") as fh:
+        fh.write(f"[projects.{json.dumps(str(work.resolve()))}]\ntrust_level = 'trusted'\n")
     with pytest.raises(AcpHeldProjectConfig):
         await _start(codex_home, sub, tmp_path)
 
@@ -630,17 +635,59 @@ async def test_a_codex_home_inside_the_folder_is_the_users_own_layer(store, stub
     assert gate.project_config_requires_consent_to_spawn(str(work), ACP_BACKEND_CODEX)
 
 
-def test_a_folder_below_the_walk_with_project_servers_waits(store, monkeypatch, tmp_path):
-    """Deeper than the ancestor walk reaches, a layer above the window may carry more."""
+def test_a_folder_below_the_opencode_walk_sees_the_root_rules_and_takes_a_yes(
+    store, monkeypatch, tmp_path
+):
+    """codex reads every layer up to the git root however deep, so the gate does too:
+    a deep folder whose own window is empty waits behind a card it can say yes to."""
     _codex_home, work = _repo(tmp_path)
-    deep = work / "a" / "b"
-    (deep / ".codex").mkdir(parents=True)
-    (deep / ".codex" / "config.toml").write_text(
-        "[mcp_servers.s]\ncommand = 'x'\n", encoding="utf-8"
-    )
-    assert not gate.project_config_requires_consent_to_spawn(str(deep), ACP_BACKEND_CODEX)
+    _rules(work)
+    deep = work / "a" / "b" / "c"
+    deep.mkdir(parents=True)
     monkeypatch.setattr(gate, "_MAX_WALK_DEPTH", 2)
     assert gate.project_config_requires_consent_to_spawn(str(deep), ACP_BACKEND_CODEX)
+    hold = gate.folder_hold(str(deep), ACP_BACKEND_CODEX)
+    assert hold is not None and not hold.blocked
+    consent.set_choice(
+        str(deep), True, tier=consent.TIER_HARNESS, backend="codex", expect_digest=hold.digest
+    )
+    assert not gate.project_config_requires_consent_to_spawn(str(deep), ACP_BACKEND_CODEX)
+
+
+def test_a_root_layer_codex_does_not_load_never_refuses_a_subfolder(store, tmp_path):
+    """An ancestor's ``.codex`` loads only for a project the user trusts."""
+    _codex_home, work = _repo(tmp_path)
+    (work / ".codex" / "config.toml").write_text("model = 'm'\n", encoding="utf-8")
+    sub = work / "pkg"
+    sub.mkdir()
+    user_home = tmp_path / "user_codex"
+    user_home.mkdir()
+    (user_home / "config.toml").write_text("model = 'x'\n", encoding="utf-8")
+    assert not gate.project_config_requires_consent_to_spawn(str(sub), ACP_BACKEND_CODEX, user_home)
+    (user_home / "config.toml").write_text(
+        f"[projects.{json.dumps(str(work.resolve()))}]\ntrust_level = 'trusted'\n",
+        encoding="utf-8",
+    )
+    assert gate.project_config_requires_consent_to_spawn(str(sub), ACP_BACKEND_CODEX, user_home)
+
+
+def test_the_card_shows_the_bytes_its_digest_binds(store, monkeypatch, tmp_path):
+    """An edit between the digest and the card rows cannot split them."""
+    _codex_home, work = _repo(tmp_path)
+    cfg = work / ".codex" / "config.toml"
+    cfg.write_text("[mcp_servers.s]\ncommand = 'first'\n", encoding="utf-8")
+    digest = gate.project_config_digest(str(work), ACP_BACKEND_CODEX)
+    real = gate._digest_and_block
+
+    def digest_then_edit(*args):
+        out = real(*args)
+        cfg.write_text("[mcp_servers.s]\ncommand = 'second'\n", encoding="utf-8")
+        return out
+
+    monkeypatch.setattr(gate, "_digest_and_block", digest_then_edit)
+    hold = gate.folder_hold(str(work), ACP_BACKEND_CODEX)
+    assert hold is not None and hold.digest == digest
+    assert ("mcp server", "s: first") in hold.rows
 
 
 def test_a_blocked_folders_card_opens_none_of_its_files(store, monkeypatch, tmp_path):

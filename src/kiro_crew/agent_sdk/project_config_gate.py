@@ -50,6 +50,7 @@ import logging
 import os
 import re
 from collections.abc import Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -102,6 +103,9 @@ _CODEX_RULES_DIR = ".codex/rules"
 #: stops at the git root or these, whichever comes first; a hit means "held" (fail
 #: closed), never a silent pass.
 _MAX_WALK_DEPTH = 64
+#: codex walks up to the git root however deep it is, so the Codex gate does too; this
+#: bound only stops a pathological chain (Linux paths stop near 2048 levels).
+_CODEX_MAX_WALK_DEPTH = 4096
 _MAX_FILES = 4000
 _MAX_FILE_BYTES = 64 * 1024 * 1024
 _READ_CHUNK = 64 * 1024
@@ -157,7 +161,7 @@ def is_gated_backend(backend: str | None) -> bool:
     return backend in GATED_BACKENDS
 
 
-def _project_dirs(work_dir: str) -> tuple[list[Path], bool]:
+def _project_dirs(work_dir: str, max_depth: int | None = None) -> tuple[list[Path], bool]:
     """``(dirs, exhausted)``: *work_dir* and each ancestor up to the git worktree root.
 
     Stops at the first directory holding a ``.git`` entry -- the worktree root opencode
@@ -185,7 +189,7 @@ def _project_dirs(work_dir: str) -> tuple[list[Path], bool]:
     dirs: list[Path] = []
     seen: set[str] = set()
     exhausted = True
-    for _ in range(_MAX_WALK_DEPTH):
+    for _ in range(_MAX_WALK_DEPTH if max_depth is None else max_depth):
         key = str(here)
         if key in seen:
             exhausted = False  # a cycle in the realpath chain: a real stop, not the cap
@@ -346,6 +350,11 @@ def _git_tracked_scan(config_dir: str) -> _GitScan:
     return _GitScan(tracked, node_modules_files, gitlinks, False, True)
 
 
+def _walk_depth(backend: str) -> int:
+    """How far up *backend*'s gate walks: Codex to its git root (:data:`_CODEX_MAX_WALK_DEPTH`)."""
+    return _CODEX_MAX_WALK_DEPTH if backend == ACP_BACKEND_CODEX else _MAX_WALK_DEPTH
+
+
 def _config_paths(work_dir: str, backend: str) -> tuple[list[Path], list[tuple[Path, str]], str]:
     """Every present project config piece for *backend*: ``(files, gitlinks, cut)``.
 
@@ -372,7 +381,7 @@ def _config_paths(work_dir: str, backend: str) -> tuple[list[Path], list[tuple[P
     # the chain is incomplete, so the folder is un-vouchable (cut) and reads back held,
     # never "no config found" -- otherwise a session dozens of dirs below the root would
     # load the root's config unseen.
-    dirs, exhausted = _project_dirs(work_dir)
+    dirs, exhausted = _project_dirs(work_dir, _walk_depth(backend))
     for base in dirs:
         for name in names:
             candidate = base / name
@@ -573,6 +582,42 @@ def _named_config_digest(path: Path) -> str | None:
     return hashlib.sha256(("\x00schema-insensitive:" + canon).encode("utf-8")).hexdigest()
 
 
+#: The bytes one :func:`folder_hold` call read, by path, so its digest and its card rows
+#: describe the same revision of each file; ``None`` outside such a call.
+_SNAPSHOT: ContextVar[dict[str, bytes | None] | None] = ContextVar("_SNAPSHOT", default=None)
+
+
+def _vouchable_bytes(path: Path) -> bytes | None:
+    """*path*'s bytes through :func:`_open_vouchable`, bounded, or ``None``.
+
+    Inside :func:`folder_hold` a file is read once and every later reader gets those
+    bytes, so an edit between the digest and the card cannot split them.
+    """
+    snapshot = _SNAPSHOT.get()
+    if snapshot is not None and str(path) in snapshot:
+        return snapshot[str(path)]
+    data: bytes | None = None
+    fd = _open_vouchable(path)
+    if fd is not None:
+        try:
+            buf = bytearray()
+            while True:
+                chunk = os.read(fd, _READ_CHUNK)
+                if not chunk:
+                    break
+                buf += chunk
+                if len(buf) > _MAX_FILE_BYTES:  # grew past the bound mid-read
+                    break
+            data = bytes(buf) if len(buf) <= _MAX_FILE_BYTES else None
+        except OSError:
+            data = None
+        finally:
+            os.close(fd)
+    if snapshot is not None:
+        snapshot[str(path)] = data
+    return data
+
+
 def _file_digest(path: Path) -> str | None:
     """sha256 of *path*'s bytes, or ``None`` when the file cannot be fully vouched for.
 
@@ -582,51 +627,24 @@ def _file_digest(path: Path) -> str | None:
     is never returned: an edit to the file's bytes must change the digest, and a file
     whose bytes were not vouched for keeps the folder held.
     """
-    fd = _open_vouchable(path)
-    if fd is None:
-        return None
-    try:
-        h = hashlib.sha256()
-        read = 0
-        while True:
-            chunk = os.read(fd, _READ_CHUNK)
-            if not chunk:
-                break
-            read += len(chunk)
-            if read > _MAX_FILE_BYTES:  # grew past the bound mid-read: not vouchable
-                return None
-            h.update(chunk)
-        return h.hexdigest()
-    except OSError:
-        return None
-    finally:
-        os.close(fd)
+    data = _vouchable_bytes(path)
+    return None if data is None else hashlib.sha256(data).hexdigest()
 
 
 def _read_config_text(path: Path) -> str | None:
     """*path*'s text for the notice, or ``None`` when it may not be read whole here.
 
-    The same bounded, sensitive-screened reader as the digest (:func:`_open_vouchable`),
+    The same bounded, sensitive-screened reader as the digest (:func:`_vouchable_bytes`),
     so building a notice never reads a repository-selected credential and never pulls an
     oversize config into gateway memory; the caller then lists the file by path only.
     """
-    fd = _open_vouchable(path)
-    if fd is None:
+    data = _vouchable_bytes(path)
+    if data is None:
         return None
     try:
-        data = bytearray()
-        while True:
-            chunk = os.read(fd, _READ_CHUNK)
-            if not chunk:
-                break
-            data += chunk
-            if len(data) > _MAX_FILE_BYTES:  # grew past the bound mid-read
-                return None
         return data.decode("utf-8-sig")  # a leading BOM is no key
-    except (OSError, ValueError):
+    except ValueError:
         return None
-    finally:
-        os.close(fd)
 
 
 def _cut_blocked_text(cut: str) -> str:
@@ -952,6 +970,48 @@ def _codex_layer_beyond_servers(paths: list[Path], user_home: Path | None = None
     return False
 
 
+def _codex_layer_dir(path: Path) -> Path:
+    """The ``.codex`` directory *path* belongs to (its config.toml or a rules file)."""
+    for folder in path.parents:
+        if folder.name == ".codex":
+            return folder
+    return path.parent
+
+
+def _codex_loaded_paths(work_dir: str, paths: list[Path], user_home: Path | None) -> list[Path]:
+    """The *paths* of the project layers codex loads for *work_dir*.
+
+    codex loads an ancestor's ``.codex`` only for a project the user's config trusts
+    (``codex_project_layers._codex_loaded_project_layers``); the session folder's own
+    always loads. A user config that cannot be read counts every layer.
+    """
+    import tomllib
+
+    from kiro_crew.acp.harness.codex_project_layers import _codex_loaded_project_layers
+
+    user_config: dict | None = None
+    if user_home is not None:
+        text = _read_user_codex_config(user_home / "config.toml")
+        if text is not None:
+            try:
+                user_config = tomllib.loads(text)
+            except (tomllib.TOMLDecodeError, RecursionError):
+                user_config = None
+        else:
+            user_config = {}
+    dirs, _deep = _project_dirs(work_dir, _CODEX_MAX_WALK_DEPTH)
+    candidates = [d / ".codex" / "config.toml" for d in reversed(dirs)]
+    loaded = {f.parent for f in _codex_loaded_project_layers(user_config, candidates)}
+    return [p for p in paths if _codex_layer_dir(p) in loaded]
+
+
+def _read_user_codex_config(path: Path) -> str | None:
+    """The user's own codex ``config.toml`` text, or ``None`` when it is absent."""
+    from kiro_crew.acp.harness.codex_key_scan import read_config_text
+
+    return read_config_text(path)
+
+
 def project_config_requires_consent_to_spawn(
     work_dir: str, backend: str, user_home: Path | None = None
 ) -> bool:
@@ -969,12 +1029,14 @@ def project_config_requires_consent_to_spawn(
         # Only a layer beyond MCP servers can refuse, so a folder whose layers hold just
         # servers keeps its session-level hold and starts whatever the consent read says.
         try:
-            paths, gitlinks, _cut = _config_paths(work_dir, backend)
-            if not _codex_layer_beyond_servers(paths, user_home):
-                # As for opencode: a folder deeper than the ancestor walk reaches may
-                # have a layer above the window, so one whose window saw config waits.
-                _dirs, deep = _project_dirs(work_dir)
-                return deep and bool(paths or gitlinks) and project_config_held(work_dir, backend)
+            paths, _gitlinks, _cut = _config_paths(work_dir, backend)
+            if not _codex_layer_beyond_servers(
+                _codex_loaded_paths(work_dir, paths, user_home), user_home
+            ):
+                # The walk reaches the git root at any real depth; past even that bound
+                # the folder waits behind its card, as an incomplete scan holds.
+                _dirs, deep = _project_dirs(work_dir, _CODEX_MAX_WALK_DEPTH)
+                return deep and project_config_held(work_dir, backend)
             return project_config_held(work_dir, backend)
         except Exception:  # noqa: BLE001 - fail closed: refuse rather than start unheld
             return True
@@ -1167,6 +1229,17 @@ def _notice_rows(
 
 
 def folder_hold(
+    work_dir: str, backend: str, env_overrides: Mapping[str, str] | None = None
+) -> HeldHarnessConfig | None:
+    """:func:`_folder_hold`, its digest and card rows read from one byte snapshot."""
+    token = _SNAPSHOT.set({})
+    try:
+        return _folder_hold(work_dir, backend, env_overrides)
+    finally:
+        _SNAPSHOT.reset(token)
+
+
+def _folder_hold(
     work_dir: str, backend: str, env_overrides: Mapping[str, str] | None = None
 ) -> HeldHarnessConfig | None:
     """The held config of *work_dir* for *backend*, or ``None`` when nothing is held.

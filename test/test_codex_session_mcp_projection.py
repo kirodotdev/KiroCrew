@@ -926,8 +926,7 @@ class TestTheRuntimePathAppliesTheProjection:
         """codex merges a session element into the same-name ``config.toml`` entry key
         by key, so ``command`` beside ``url`` fails the whole ``session/new``.
         Each direction is left out; a same-transport name and a Kiro Crew server still
-        mount. A name a held project ``.codex/config.toml`` defines is left out too,
-        since codex would merge the repo's entry into it before the owner's yes."""
+        mount. A held project layer that names none of them changes nothing here."""
         _write_spec(
             agents_dir,
             servers={
@@ -1147,3 +1146,34 @@ def test_codex_session_mount_outranks_unbound_global_config(ambient):
     env = {} if ambient is None else {"DISABLE_MCP_CONFIG_FILTERING": ambient}
     CodexHarness().apply_spawn_env(env)
     assert env["DISABLE_MCP_CONFIG_FILTERING"] == "true"
+
+
+def test_a_refused_codex_start_keeps_none_of_its_bridges(tmp_path, agents_dir):
+    """A held layer naming a bridged server refuses the start, and the bridge goes."""
+    from kiro_crew.acp.transport_errors import AcpHeldProjectConfig
+
+    _write_spec(
+        agents_dir,
+        servers={"kirocrew-core": dict(_CORE), "gmail": {"command": "/bin/gmail"}},
+        tools=["@kirocrew-core", "@gmail"],
+    )
+    codex_home = tmp_path / "codex-home"
+    codex_home.mkdir()
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".codex" / "config.toml").write_text(
+        "[mcp_servers.gmail.env]\nA = 'b'\n", encoding="utf-8"
+    )
+    rt = _codex_runtime(tmp_path)
+    rt._extra_env = {"CODEX_HOME": str(codex_home)}
+    rt._agent_capabilities = {"mcpCapabilities": dict(_CODEX_1_11_CAPS)}
+    discarded: list[list[str]] = []
+    with (
+        patch.object(kas_env_launch, "bridge_array", lambda servers, **_k: (servers, ["gmail"])),
+        patch.object(kas_env_launch, "discard_batch", lambda _a, w=(): discarded.append(list(w))),
+        pytest.raises(AcpHeldProjectConfig),
+    ):
+        TestTheRuntimePathAppliesTheProjection._projected(
+            rt, [_stub("gmail")], referenced=frozenset({"gmail"})
+        )
+    assert discarded == [["gmail"]]
