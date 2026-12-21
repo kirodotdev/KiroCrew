@@ -18,7 +18,8 @@ import { api } from '../../../api/client'
 import type { BackgroundTask } from '../../../api/client/backgroundTasks'
 import type { ChatMessage, ToolActivity } from '../../../types'
 import { moveToBackgroundAnswered, requestMoveToBackground } from '../../../lib/moveToBackgroundShortcut'
-import { runningShellCallIds, useMoveToBackgroundShortcut } from './moveAllToBackground'
+import { restoredShellCallIds, runningShellCallIds, useMoveToBackgroundShortcut } from './moveAllToBackground'
+import { selectToolRowIndex } from '../toolRowIndex'
 
 const SLOT = 'chat-1'
 
@@ -55,14 +56,42 @@ describe('runningShellCallIds', () => {
   })
 })
 
+// A Tool: row restored from the transcript, as the server persists it.
+const row = (id: string, meta: Record<string, unknown> = {}): ChatMessage => ({ role: 'tool', content: 'Tool: Running: sleep', cls: '', meta: { tool_call_id: id, kind: 'execute', ...meta } })
+
+describe('restoredShellCallIds', () => {
+  it('lists the running shell calls only the transcript knows, and none that returned, ended, were refused, moved or are not shell', () => {
+    const msgs: ChatMessage[] = [
+      row('old'),
+      { role: 'assistant', content: 'next step', cls: '' },
+      row('a'),
+      row('done', { done: true }),
+      row('read', { kind: 'read' }),
+      row('logged'),
+      row('denied'),
+      { role: 'tool', content: 'Refused: Running: sleep', cls: '', meta: { tool_call_id: 'denied' } },
+      row('rejected'),
+      perm('rejected', 'rejected'),
+      row('moved'),
+      row('waits'),
+      perm('waits'),
+    ]
+    const index = selectToolRowIndex(msgs, [shell('logged')])
+    expect(restoredShellCallIds(index, [task('moved')], true, index.pendingPermIds)).toEqual(['a'])
+    expect(restoredShellCallIds(index, [task('moved')], true)).toEqual(['a', 'waits'])
+    // An idle chat runs nothing, whatever its last rows say.
+    expect(restoredShellCallIds(index, [], false)).toEqual([])
+  })
+})
+
 function Probe({ slot }: { slot: string | null }) {
   useMoveToBackgroundShortcut(slot)
   return null
 }
 
-function mount(toolLog: ToolActivity[], slot: string | null = SLOT, otherLog: ToolActivity[] = [], messages: ChatMessage[] = [], otherMessages: ChatMessage[] = []) {
+function mount(toolLog: ToolActivity[], slot: string | null = SLOT, otherLog: ToolActivity[] = [], messages: ChatMessage[] = [], otherMessages: ChatMessage[] = [], slotRunning = false) {
   const base = chatReducer(undefined, setActiveSlot(SLOT))
-  const chat = { ...base, toolLog, messages, slotMessages: { ...base.slotMessages, 'chat-other': otherMessages }, slotActivity: { ...base.slotActivity, 'chat-other': { ...(base.slotActivity?.['chat-other'] ?? {}), toolLog: otherLog } } } as typeof base
+  const chat = { ...base, toolLog, messages, slotRunning, slotMessages: { ...base.slotMessages, 'chat-other': otherMessages }, slotActivity: { ...base.slotActivity, 'chat-other': { ...(base.slotActivity?.['chat-other'] ?? {}), toolLog: otherLog } } } as typeof base
   const store = configureStore({ reducer: { chat: chatReducer, dashboard: dashboardReducer, notifications: notificationsReducer }, preloadedState: { chat } })
   const view = render(
     <QueryClientProvider client={new QueryClient()}>
@@ -252,6 +281,38 @@ describe('useMoveToBackgroundShortcut', () => {
     act(() => { second.store.dispatch(replaceMessages([perm('a', 'allow_once')])) })
     await act(async () => { answer({ outcome: 'move_failed' }); await vi.advanceTimersByTimeAsync(0) })
     expect(second.store.getState().chat.agentSwitchNotice).toEqual({ message: "Couldn't move the running tasks to the background.", error: true })
+  })
+
+  it('moves a call restored by a reload, which the live tool log has no entry for', async () => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list(true))
+    vi.mocked(api.backgroundTaskMove).mockResolvedValue({ outcome: 'moved', task_id: 'j' })
+    const { store } = mount([shell('live')], SLOT, [], [row('restored'), row('live')], [], true)
+    await flush()
+    requestMoveToBackground(false)
+    await flush()
+    expect(vi.mocked(api.backgroundTaskMove).mock.calls).toEqual([[SLOT, 'live'], [SLOT, 'restored']])
+    expect(store.getState().chat.agentSwitchNotice).toEqual({ message: 'Running tasks moved to the background.' })
+  })
+
+  it('says a restored call waits for approval when its card is open', async () => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list(true))
+    const { store } = mount([], SLOT, [], [row('a'), perm('a')], [], true)
+    await flush()
+    requestMoveToBackground(false)
+    await flush()
+    expect(api.backgroundTaskMove).not.toHaveBeenCalled()
+    expect(store.getState().chat.agentSwitchNotice).toEqual({ message: "A task that waits for your approval can't move to the background yet." })
+  })
+
+  it('names a restored call left out for its open card beside the ones it moved', async () => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list(true))
+    vi.mocked(api.backgroundTaskMove).mockResolvedValue({ outcome: 'moved', task_id: 'j' })
+    const { store } = mount([shell('live')], SLOT, [], [row('waits'), perm('waits'), row('live')], [], true)
+    await flush()
+    requestMoveToBackground(false)
+    await flush()
+    expect(vi.mocked(api.backgroundTaskMove).mock.calls).toEqual([[SLOT, 'live']])
+    expect(store.getState().chat.agentSwitchNotice).toEqual({ message: "Running tasks moved to the background. A task that waits for your approval can't move to the background yet." })
   })
 
   it('says a call waits for approval, not that nothing runs, when every running call does', async () => {
