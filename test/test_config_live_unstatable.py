@@ -16,7 +16,7 @@ from config_live_helpers import (  # noqa: F401 -- fixtures are used by name
     cfg_file_fixture,
 )
 
-from kiro_crew.config import loader_credentials, unstatable
+from kiro_crew.config import loader, unstatable
 from kiro_crew.config.live import ConfigWatch
 from kiro_crew.config.loader import KiroCrewConfig
 
@@ -111,7 +111,7 @@ async def test_poll_warns_for_a_listed_but_unstatable_env_file(
 ) -> None:
     env_file = tmp_path / ".env"
     env_file.write_text("A=1\n", encoding="utf-8")
-    monkeypatch.setattr(loader_credentials, "env_path", lambda: env_file)
+    monkeypatch.setattr(loader, "env_path", lambda: env_file)
     w = _primed_watch()
     _fail_stat_on(monkeypatch, {env_file}, errno.ENOENT)
     caplog.set_level(logging.WARNING, logger=unstatable.logger.name)
