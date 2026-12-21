@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, screen } from '@testing-library/react'
+import { act, screen, waitFor } from '@testing-library/react'
 
 vi.mock('../api/client', async importOriginal => {
   const real = await importOriginal<typeof import('../api/client')>()
@@ -13,6 +13,7 @@ import ToolCallLine from '../pages/chat/ToolCallLine'
 import { BACKGROUND_TASKS_PREVIEW_KEY } from '../pages/chat/backgroundTasks/backgroundTasksData'
 import { useMoveToBackgroundShortcut } from '../pages/chat/backgroundTasks/moveAllToBackground'
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts'
+import { moveToBackgroundAnswered } from '../lib/moveToBackgroundShortcut'
 import { createTestStore, renderWithProviders } from './helpers'
 
 /* After a reload mid-call the live tool log is empty, and the call's row is
@@ -47,6 +48,9 @@ function mount(messages: ChatMessage[], slotRunning: boolean) {
 
 const press = () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'B', code: 'KeyB', altKey: true, shiftKey: true, cancelable: true, bubbles: true }))
 const flush = () => act(async () => { for (let i = 0; i < 5; i++) await Promise.resolve() })
+// The chat answers the chord once its task list arrives, which React Query
+// delivers on a timer: press only after the answer is registered.
+const answered = () => waitFor(() => expect(moveToBackgroundAnswered()).toBe(true))
 
 describe('move-to-background chord after a reload', () => {
   beforeEach(() => {
@@ -61,6 +65,7 @@ describe('move-to-background chord after a reload', () => {
   it('moves the restored call its row offers Move to background for', async () => {
     const store = mount([restored], true)
     expect(await screen.findByTestId('tool-move-bg-btn')).toBeTruthy()
+    await answered()
     await act(async () => { press() })
     await flush()
     expect(vi.mocked(api.backgroundTaskMove).mock.calls).toEqual([[SLOT, 'tc_sleep']])
@@ -69,7 +74,7 @@ describe('move-to-background chord after a reload', () => {
 
   it('moves nothing once the turn has ended, where the row offers no move either', async () => {
     const store = mount([restored], false)
-    await flush()
+    await answered()
     expect(screen.queryByTestId('tool-move-bg-btn')).toBeNull()
     await act(async () => { press() })
     await flush()
