@@ -17,7 +17,8 @@ def dashboard_hooks(state: Any) -> DashboardHooks:
     - A run's outcome and its steps' notes become one ``notice`` row each in
       the run's chat, when that chat is open.
     - A channel-started run's note that wakes no turn sets that chat's
-      ``_others_wrote``, when that chat is open.
+      ``_others_wrote`` and its ``_wake_foreign_wrote``
+      (``deny_override.mark_wake_foreign``), when that chat is open.
     """
     from urllib.parse import quote
 
@@ -57,8 +58,12 @@ def dashboard_hooks(state: Any) -> DashboardHooks:
     def mark_others_wrote(slot_key: str) -> None:
         slot = state.get_slot(slot_key)
         if slot is not None:
-            # Its sub-agents and later background turns get no YOLO answer after this.
+            from kiro_crew.dashboard.deny_override import mark_wake_foreign
+
+            # Its sub-agents and later background turns get no YOLO answer after this,
+            # and its background job wakes take no Trust or YOLO.
             slot._others_wrote = True
+            mark_wake_foreign(slot)
 
     return DashboardHooks(
         notify=notify,

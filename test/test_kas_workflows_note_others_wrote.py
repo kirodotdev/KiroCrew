@@ -5,8 +5,9 @@ a row in the chat. A note that wakes the chat gets an observe turn, which carrie
 the run's origin and marks the chat as one other work reached (``_others_wrote``).
 A note that does not wake it reaches the chat as that row alone, so the note path
 marks the chat itself when channel content started the run, as the run's end does
-(``handlers/kas_workflows._mark_running_turn``). A run a dashboard turn started
-leaves the chat as it was.
+(``handlers/kas_workflows._mark_running_turn``): ``_others_wrote`` for its deny
+rules and ``_wake_foreign_wrote`` for its background job wakes. A run a dashboard
+turn started leaves the chat as it was.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ SLOT = "chat-1"
 
 def _chat(*, starter: bool):
     """A router whose dashboard hooks write into one open chat, *starter* an observe starter."""
-    slot = SimpleNamespace(key=SLOT, _others_wrote=False, messages=[])
+    slot = SimpleNamespace(key=SLOT, _others_wrote=False, _wake_foreign_wrote=False, messages=[])
     state = SimpleNamespace(
         get_slot=lambda key: slot if key == SLOT else None,
         notify=lambda *_a, **_kw: None,
@@ -82,6 +83,7 @@ def test_a_quiet_note_of_a_channel_run_marks_the_chat(severity, starter, _rows):
     # Then: its row is written and the chat is marked as reached by other work
     assert _rows.call_count == 1
     assert slot._others_wrote is True
+    assert slot._wake_foreign_wrote is True
 
 
 def test_a_quiet_note_of_a_dashboard_run_leaves_the_chat_as_it_was(_rows):
@@ -95,6 +97,7 @@ def test_a_quiet_note_of_a_dashboard_run_leaves_the_chat_as_it_was(_rows):
     # Then: the row is written and the chat is not marked
     assert _rows.call_count == 1
     assert slot._others_wrote is False
+    assert slot._wake_foreign_wrote is False
 
 
 @pytest.mark.asyncio
@@ -108,3 +111,22 @@ async def test_a_waking_note_leaves_the_mark_to_its_observe_turn(_rows):
 
     # Then: the observe turn it queued carries the origin; the note path marks nothing
     assert slot._others_wrote is False
+    assert slot._wake_foreign_wrote is False
+
+
+def test_a_quiet_channel_run_note_then_a_job_wake_takes_normal_not_the_chats_trust_or_yolo(
+    monkeypatch,
+):
+    # Given: a channel-started run in a chat whose background job wakes may take its mode
+    from kiro_crew.dashboard import background_tasks
+
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
+    router, slot = _chat(starter=False)
+    rt = _run_started(router, from_channel=True)
+    assert background_tasks.wake_follows_chat_mode(slot) is True
+
+    # When: a step's note that wakes no turn reaches the chat
+    _note(router, rt, "success")
+
+    # Then: the chat's next background job wake takes Normal, not its Trust or YOLO
+    assert background_tasks.wake_follows_chat_mode(slot) is False

@@ -410,19 +410,22 @@ Every run has a visible parent, the chat it belongs to:
   applies, approve-for-me's owner check answers no, and a soft-confirm request
   offers no Always allow. Setting
   the mark also sets the chat's `_others_wrote`, so its sub-agents get no YOLO
-  pass of a deny rule (`deny_override`). Nothing
+  pass of a deny rule (`deny_override`), and its `_wake_foreign_wrote`
+  (`deny_override.mark_wake_foreign`), so its background job wakes take no Trust
+  or YOLO. Nothing
   else about the turn changes (a quiet end, a directive's producer and the guide
   routes read the channel marks of a channel message or steer only). The turn's
   start and end clear it. A chat whose turn runs when the run ends gets no observe turn: Kiro
   Agent folds the end into that turn, so the observe turn starter
   (`handlers/kas_workflows.observe_turn_starter`, `_mark_running_turn`) gives the
-  running turn the same mark, and sets `_others_wrote`, before the token is
-  dropped. A chat that Pause all holds or a send has reserved, with no turn
-  running, gets `_others_wrote` too, since Kiro Agent's own turn reads the end
-  in its session. A step's note from a run channel content started, or one with
-  no kept origin, that queues no observe turn (a `success` note, or no turn
-  starter) sets the open chat's `_others_wrote`
-  (`DashboardHooks.mark_others_wrote`), since its row is all that carries it. A run a dashboard turn
+  running turn the same mark, and sets `_others_wrote` and `_wake_foreign_wrote`,
+  before the token is dropped. A chat that Pause all holds or a send has
+  reserved, with no turn running, gets both marks too, since Kiro Agent's own
+  turn reads the end in its session. A step's note from a run channel content
+  started, or one with no kept origin, that queues no observe turn (a `success`
+  note, or no turn starter) sets the open chat's `_others_wrote` and
+  `_wake_foreign_wrote` (`DashboardHooks.mark_others_wrote`), since its row is
+  all that carries it. A run a dashboard turn
   or the launch route started leaves the turn as it was. A
   first claim of a session whose process
   drives a run under it (`KasWorkflowRouter.drives_a_run_under`) is not started
@@ -548,8 +551,9 @@ no-answer reply (`router_gate._run_refusal`).
    boot recovery, a list) and one first seen while no turn runs count as channel
    content's, so its steps keep asking under that grant. A run that a background
    job's wake turn started while that turn had no Trust or YOLO
-   (`background_tasks.wake_follows_chat_mode` said no: other work than the
-   owner's wrote in the chat, `_others_wrote`, or the Shared Crew preview is on;
+   (`background_tasks.wake_follows_chat_mode` said no: someone other than the
+   owner or the chat's verified creator wrote in the chat, `_wake_foreign_wrote`,
+   or the Shared Crew preview is on;
    `_kas_turn_job_wake_reader`) has
    its steps judged as Normal whatever the chat's mode: Trust allows none of their
    calls, a live YOLO does not waive the question before a cloud command that

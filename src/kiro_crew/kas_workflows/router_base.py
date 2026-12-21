@@ -534,7 +534,7 @@ class DashboardHooks:
       changed it and must return at once (the dashboard coalesces and pushes).
     - ``mark_others_wrote(slot_key)``: channel content reached the chat with no
       turn to carry it (a step's note that wakes no turn), so the chat's
-      ``_others_wrote`` is set.
+      ``_others_wrote`` and ``_wake_foreign_wrote`` are set.
 
     Every hook is best effort: a missing one or one that raises costs the
     signal, never the run.

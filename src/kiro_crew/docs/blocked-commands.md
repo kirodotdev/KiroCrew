@@ -466,8 +466,9 @@ project, terminating an instance, releasing an address, and similar commands for
   longer remembers (after a restart, or when a long-finished run is run again)
   asks you, as a step of a run you started does. A run that
   starts in a turn after a background job ends, in a chat where that turn had no
-  Trust or YOLO (a cron job, an app, another chat or a channel wrote in the chat,
-  or Shared Crew is on), gets neither for its steps: they ask you as in Normal
+  Trust or YOLO (a cron job, an app, a channel, or any chat other than the one
+  that created it wrote in the chat, or Shared Crew is on), gets neither for its
+  steps: they ask you as in Normal
   mode, also under YOLO, and turning YOLO on does not answer them. Kiro Crew
   remembers these runs the same way; a step of such a run that it no longer
   remembers follows your chat's mode again. If a step of

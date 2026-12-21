@@ -22,7 +22,7 @@ class _State:
     """A dashboard state with one open chat, a bell log and a record of each call."""
 
     def __init__(self, notes: list[dict] | None = None) -> None:
-        self.slot = SimpleNamespace(key="chat-1", _others_wrote=False)
+        self.slot = SimpleNamespace(key="chat-1", _others_wrote=False, _wake_foreign_wrote=False)
         self._notification_log = list(notes or [])
         self.notified: list[tuple[tuple, dict]] = []
         self.acked: list[str] = []
@@ -136,3 +136,17 @@ def test_marking_a_chat_that_is_not_open_changes_no_chat():
 
     # Then: chat-1 is left as it was
     assert state.slot._others_wrote is False
+    assert state.slot._wake_foreign_wrote is False
+
+
+def test_marking_an_open_chat_marks_it_for_its_deny_rules_and_its_job_wakes():
+    # Given: the hooks of a state whose chat-1 is open and unmarked
+    state = _State()
+    hooks = router_mod.dashboard_hooks(state)
+
+    # When: the router marks chat-1 as reached by other work
+    hooks.mark_others_wrote("chat-1")
+
+    # Then: both marks are set: the deny-rule one and the background job wake one
+    assert state.slot._others_wrote is True
+    assert state.slot._wake_foreign_wrote is True
