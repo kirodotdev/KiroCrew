@@ -19,7 +19,7 @@ from collections.abc import Iterable, Mapping, MutableMapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from kiro_crew import env_node_pins, env_node_windows, env_own_kirocrew, platform_compat
+from kiro_crew import env_node_pins, env_node_windows, env_own_kirocrew, env_wsl, platform_compat
 from kiro_crew.config.paths import data_home
 from kiro_crew.env_krb5_keyring import (  # noqa: F401  (re-exported from env)
     KRB5_KEYRING_REMEDY,
@@ -723,7 +723,7 @@ def node_augmented_path(base_path: str = "") -> str:
     """
     parts = [*node_bin_dirs()]
     if base_path:
-        parts.append(base_path)
+        parts += env_wsl.without_windows_drives(base_path.split(os.pathsep))
     return os.pathsep.join(parts)
 
 
@@ -1009,6 +1009,7 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
     :func:`~kiro_crew.service.common.service_path` ``PATH`` keeps its order.
     Windows lists ``System32`` first, so there every extra is prepended.
     Matching uses ``normcase(normpath(...))`` as :func:`_dedup_dirs` does.
+    On WSL the inherited Windows drive folders are dropped (:mod:`kiro_crew.env_wsl`).
     """
     resolved_home = home or os.path.expanduser("~")
     mise_data = mise_data_dirs(resolved_home, home)
@@ -1044,7 +1045,8 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
     extra += env_node_windows.manager_dirs(resolved_home, home, env_node_windows.INSTALLER_DIRS)
     # No anchors on Windows: System32 comes first there and _SYSTEM_BIN_DIRS never
     # matches, so anchoring would push every extra behind System32.
-    entries = env_node_pins.without_dirs(base_path.split(os.pathsep) if base_path else [], lead)
+    inherited = env_wsl.without_windows_drives(base_path.split(os.pathsep) if base_path else [])
+    entries = env_node_pins.without_dirs(inherited, lead)
     anchors: dict[str, int] = {}
     for i, p in enumerate(entries if not platform_compat.IS_WINDOWS else ()):
         n = os.path.normcase(os.path.normpath(p)) if p else ""
@@ -1177,6 +1179,7 @@ def _spec_path_entries(env_path: str) -> list[str]:
     entries lead the emitted PATH, which is the strongest position to shadow
     from. NUL is rejected for the same reason it is there: it cannot survive
     ``execve``, so keeping it only converts a bad entry into a failed spawn.
+    On WSL a Windows drive folder is dropped too (:mod:`kiro_crew.env_wsl`).
     """
     out: list[str] = []
     for entry in env_path.split(os.pathsep):
@@ -1186,7 +1189,7 @@ def _spec_path_entries(env_path: str) -> list[str]:
             logger.debug("ignoring non-absolute MCP spec PATH entry: %r", entry)
             continue
         out.append(entry)
-    return out
+    return env_wsl.without_windows_drives(out)
 
 
 def spec_env_path(env_path: str) -> str:

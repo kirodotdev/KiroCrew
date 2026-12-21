@@ -358,6 +358,19 @@ per-version dirs: it is an unsealed data-home dir, so it never outranks
 this order. `kirocrew service install` bakes the override into the unit
 ([cli](../system-specs/modules/cli.md)).
 
+**No Windows `npx` on WSL.** WSL appends the Windows PATH as `/mnt/<drive>/...`
+folders, and drvfs marks every extensionless file executable, so a Windows
+`npx`, `npm` or `code` wrapper resolves wherever no Linux copy comes first. On
+a WSL host (`sandbox_probe.is_wsl`) `env_wsl.without_windows_drives` drops those
+folders from the inherited PATH in `env.augmented_path` and
+`env.node_augmented_path`, from a spec's own `env.PATH` entries, and from the
+installer's PATH in `service_path`, so `mcp_search_path`, `mcp_runtime_path`,
+the agent child's PATH and the unit all lose them. A Windows tool such as
+`code`, `explorer.exe` or `powershell.exe` is then not found by name; a full
+`/mnt/c/...` path still runs. Contributed dirs (`mcp.extra_path_dirs`) are kept
+as named. Only WSL's default `/mnt` automount root is matched. Pinned by
+`test/test_env_wsl_windows_drives.py`.
+
 ### `includeMcpJson` is pinned false
 
 ```json
