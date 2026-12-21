@@ -137,3 +137,9 @@ def test_a_label_whose_code_span_holds_a_bracket_is_not_linked():
 def test_a_space_then_tab_fence_indent_counts_as_nested():
     text = "- Run:\n \t```bash\n \techo **x**\n \t```\n- **next**"
     assert to_slack_mrkdwn(text) == "- Run:\n \t```bash\n \techo **x**\n \t```\n- *next*"
+
+
+def test_a_deeper_tilde_line_does_not_close_a_list_nested_fence():
+    text = "1. Show:\n    ~~~markdown\n        ~~~\n    **literal**\n    ~~~\n**outside**"
+    expected = "1. Show:\n    ~~~markdown\n        ~~~\n    **literal**\n    ~~~\n*outside*"
+    assert to_slack_mrkdwn(text) == expected

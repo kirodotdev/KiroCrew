@@ -1036,6 +1036,7 @@ def _dedent_nested_fences(source: str) -> str:
             )
             pos += settled + 1
             continue
+        opener_indent = len(lines[at].expandtabs(4)) - len(lines[at].expandtabs(4).lstrip())
         lines[at] = lines[at].lstrip()
         run = re.match(r"`{3,}|~{3,}", lines[at])
         closer = (
@@ -1045,7 +1046,9 @@ def _dedent_nested_fences(source: str) -> str:
         )
         pos = len(lines)
         for j in range(at + 1, len(lines)):
-            if closer and closer.fullmatch(lines[j]):
+            # A closing line sits no deeper than its opener; a deeper one is body.
+            deeper = len(lines[j].expandtabs(4)) - len(lines[j].expandtabs(4).lstrip())
+            if closer and closer.fullmatch(lines[j]) and deeper <= opener_indent:
                 lines[j] = lines[j].lstrip()
                 pos = j + 1
                 break
