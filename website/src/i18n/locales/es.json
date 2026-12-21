@@ -4309,6 +4309,8 @@
       "auto_pause_after_failures": "Pausar automáticamente tras N fallos seguidos",
       "auto_pause_after_failures_description": "0 significa no pausar nunca. A partir del 5.º fallo seguido, una tarea con 0 o más de 5 espera 5 minutos antes de la siguiente ejecución, y el tiempo se duplica hasta una hora.",
       "auto_pause_after_failures_invalid": "El límite de pausa automática debe ser un número entero de 0 a 10000.",
+      "auto_pause_after_failures_next_failure": "Esta tarea ya tiene al menos tantos fallos seguidos. Si antes ninguna ejecución termina correctamente, su próximo fallo contabilizado la pausará.",
+      "auto_pause_after_failures_next_failure_sign_in": "Esta tarea ya tiene al menos tantos fallos seguidos. Si antes ninguna ejecución termina correctamente, su próximo fallo contabilizado la pausará, salvo que ese fallo se deba a que el agente necesita que vuelvas a iniciar sesión.",
       "alert_after_failures": "Enviar el mensaje de fallo tras N fallos seguidos",
       "alert_after_failures_description": "1 lo envía en la primera ejecución fallida. Los fallos anteriores siguen sonando la campana del panel; una denegación de política y la ejecución que pausa la tarea siempre lo envían.",
       "alert_after_failures_invalid": "El umbral de alerta debe ser un número entero de 1 a 10000.",

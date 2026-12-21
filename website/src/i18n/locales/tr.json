@@ -5107,6 +5107,8 @@
       "auto_pause_after_failures": "Art arda N hatadan sonra otomatik duraklat",
       "auto_pause_after_failures_description": "0, hiç duraklatmamak anlamına gelir. Art arda 5. hatadan itibaren, 0 veya 5'in üzerinde bir değere ayarlanmış görev sonraki çalıştırmasından önce 5 dakika bekler; bu süre bir saate kadar ikiye katlanır.",
       "auto_pause_after_failures_invalid": "Otomatik duraklatma sınırı 0 ile 10000 arasında bir tam sayı olmalıdır.",
+      "auto_pause_after_failures_next_failure": "Bu görev art arda en az bu sayıda hata verdi. Öncesinde hiçbir çalıştırma başarılı olmazsa, sayılan bir sonraki hatada duraklatılır.",
+      "auto_pause_after_failures_next_failure_sign_in": "Bu görev art arda en az bu sayıda hata verdi. Öncesinde hiçbir çalıştırma başarılı olmazsa, sayılan bir sonraki hatada duraklatılır; bu hata, ajanın yeniden oturum açmanızı gerektirmesinden kaynaklanıyorsa duraklatılmaz.",
       "channel_id": "Kanal kimliği",
       "channel_id_optional": "Kanal kimliği (isteğe bağlı)",
       "chat_folder": "Sohbet klasörü",

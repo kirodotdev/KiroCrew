@@ -4309,6 +4309,8 @@
       "auto_pause_after_failures": "Mettre en pause après N échecs consécutifs",
       "auto_pause_after_failures_description": "0 signifie ne jamais mettre en pause. À partir du 5e échec consécutif, une tâche réglée sur 0 ou plus de 5 attend 5 minutes avant la prochaine exécution, en doublant jusqu'à une heure.",
       "auto_pause_after_failures_invalid": "La limite de mise en pause automatique doit être un nombre entier de 0 à 10000.",
+      "auto_pause_after_failures_next_failure": "Cette tâche compte déjà au moins autant d'échecs consécutifs. Si aucune exécution ne réussit d'ici là, son prochain échec compté la met en pause.",
+      "auto_pause_after_failures_next_failure_sign_in": "Cette tâche compte déjà au moins autant d'échecs consécutifs. Si aucune exécution ne réussit d'ici là, son prochain échec compté la met en pause, sauf si cet échec survient parce que l'agent a besoin que tu te reconnectes.",
       "alert_after_failures": "Envoyer le message d'échec après N échecs consécutifs",
       "alert_after_failures_description": "1 l'envoie dès la première exécution en échec. Les échecs précédents sonnent toujours la cloche du tableau de bord ; un refus de politique et l'exécution qui met la tâche en pause l'envoient toujours.",
       "alert_after_failures_invalid": "Le seuil d'alerte doit être un nombre entier de 1 à 10000.",
