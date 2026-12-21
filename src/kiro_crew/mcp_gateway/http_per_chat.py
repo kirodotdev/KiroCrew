@@ -26,6 +26,13 @@ copy, so a browser server keeps its page. Request ids are rewritten per MCP sess
 because several sessions share the copy's one connection. A start that fails answers
 that call with a JSON-RPC error naming the failure; the server stays listed, and the
 next start is tried only after a delay that doubles per failure (bounded).
+
+A request the copy's server sends (an elicitation, a sampling request) reaches one
+session, under an id of the copy's own, and is kept under the server's generation and
+its own id (:meth:`PerChatCopy._ask`). The generation moves on each time the server
+behind the copy changes: a start, or the daemon's answer that the backend under the
+copy's connection was lost. Then every request still open is void, and an answer to one
+reaches no server; an answer from any session but the one asked reaches none either.
 """
 
 from __future__ import annotations
@@ -35,10 +42,16 @@ import json
 import logging
 import secrets
 import time
+from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from kiro_crew import kas_mcp_lazy
 from kiro_crew.mcp_gateway import per_chat_record
+from kiro_crew.mcp_gateway.resource_holder import (
+    _DAEMON_ERROR_CODE,
+    _GONE_PREFIX,
+    _REPLACED_PREFIX,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +66,11 @@ _MAX_QUEUED_EVENTS = 256
 #: The longest a failed start waits before the next one is tried.
 _MAX_RETRY_DELAY_SECS = 60.0
 _INTERNAL_ERROR = -32603
+#: The daemon's answers that end the backend under a connection before anything
+#: replaced it (``backend_liveness``, ``daemon.connection``): what the copy's server
+#: asked before one is void. A "restarted mid-call" answer is written after the
+#: replacement runs, so it may follow that server's own first requests.
+_SERVER_LOST_PREFIXES = (_GONE_PREFIX, _REPLACED_PREFIX)
 
 #: copy key -> the chat's copy.
 _COPIES: dict[str, "PerChatCopy"] = {}
@@ -118,6 +136,35 @@ def _error(req_id: Any, message: str) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": _INTERNAL_ERROR, "message": message}}
 
 
+def server_lost(reply: dict[str, Any]) -> bool:
+    """Whether *reply* is the daemon's answer that the backend under the connection ended."""
+    error = reply.get("error")
+    message = error.get("message") if isinstance(error, dict) else None
+    return (
+        "method" not in reply
+        and isinstance(error, dict)
+        and error.get("code") == _DAEMON_ERROR_CODE
+        and isinstance(message, str)
+        and message.startswith(_SERVER_LOST_PREFIXES)
+    )
+
+
+def _key(req_id: Any) -> str:
+    return json.dumps(req_id, sort_keys=True)
+
+
+@dataclass
+class _Asked:
+    """A request the copy's server asked, handed to one session and not answered yet."""
+
+    owner: "PerChatSession"
+    #: The server's own id, which its answer carries back.
+    server_id: Any
+    #: The id the owner's client was given (:meth:`PerChatCopy._ask`).
+    client_id: str
+    method: str
+
+
 class PerChatCopy:
     """One chat's copy of one per-chat server, and the MCP sessions it serves."""
 
@@ -151,10 +198,20 @@ class PerChatCopy:
         self._retry_at = 0.0
         self._last_failure = ""
         self._ids = 0
-        #: Server-to-client request id -> the session that owns it.
-        self._owner_of: dict[str, "PerChatSession"] = {}
-        #: Calls of closed sessions still awaiting the server's answer (``_owner_for``).
+        #: The server the copy talks to: one more each time it changes (:meth:`_new_server`).
+        self.generation = 0
+        self._asks = 0
+        #: Makes this copy's ids for its server's requests its own (:meth:`_ask`).
+        self._nonce = secrets.token_hex(4)
+        #: (generation, the server's request id) -> the open request and its session.
+        self._owner_of: dict[tuple[int, str], _Asked] = {}
+        #: Calls of closed sessions the server may still run, cancelled at the close
+        #: (:meth:`session_closed`): while one is, no session is handed a request.
         self.orphaned: set[str] = set()
+        #: The id of a ping sent behind such cancels -> the calls its answer clears.
+        self._barriers: dict[str, set[str]] = {}
+        #: The cancels of closed sessions' calls still being written.
+        self._closing: set[asyncio.Future[None]] = set()
         self._pump: Optional[asyncio.Task[None]] = None
         self.closed = False
         #: Whether the running copy served a request that can hold state: a copy
@@ -258,6 +315,11 @@ class PerChatCopy:
                 self._starting = None
             self.virtual = virtual
             self._failures = 0
+            if self._pump is not None:
+                # The relay of a connection that ended by itself waits for a frame
+                # that cannot come.
+                self._pump.cancel()
+            self._new_server("the MCP server started again")
             self._pump = asyncio.ensure_future(self._relay(virtual))
         await self._recheck_lists()
         return None
@@ -316,35 +378,126 @@ class PerChatCopy:
             )
 
     async def _relay(self, virtual: Any) -> None:
-        """Hand the copy's notifications and requests to the chat's MCP sessions."""
+        """Hand the copy's notifications and requests to the chat's MCP sessions.
+
+        Frames come in the order the daemon wrote them, so a request is kept under
+        the generation of the server that asked it (:meth:`_answered`).
+        """
         while not virtual.closed:
             # Ended by :meth:`close`, which cancels this task.
             msg = await virtual.events.get()
-            if "method" in msg and "id" in msg:
+            if "method" not in msg:
+                self._answered(msg)
+                continue
+            if "id" in msg:
                 owner = self._owner_for(msg, virtual)
                 if owner is None:
                     await self._refuse(virtual, msg)
                     continue
-                self._owner_of[json.dumps(msg["id"], sort_keys=True)] = owner
-                await _deliver(owner, msg)
+                await _deliver(owner, self._ask(owner, msg))
+                continue
+            if msg.get("method") == "notifications/cancelled":
+                self._server_cancelled(msg)
                 continue
             await self.broadcast(msg)
+
+    def _answered(self, reply: dict[str, Any]) -> None:
+        """An answer no request of the copy's waits for: the daemon's, or one its server owed.
+
+        The daemon's answer that the backend ended starts a new generation. The answer
+        to a ping sent behind a closed session's cancels clears those calls; any other
+        answer names a request nothing waits for and reaches no session.
+        """
+        if server_lost(reply):
+            self._new_server("the MCP server ended")
+            return
+        cleared = self._barriers.pop(_key(reply.get("id")), None)
+        if cleared is not None:
+            self.orphaned -= cleared
+            return
+        logger.debug("http_per_chat: %r answered a request no one waits for", self.server)
+
+    def _ask(self, owner: "PerChatSession", msg: dict[str, Any]) -> dict[str, Any]:
+        """Keep the server's request *msg* as *owner*'s; the frame its client is given.
+
+        The client sees an id of this copy's own, so its answer names the server that
+        asked. A server that asks again under an id still open is not the one that
+        asked first: its backend was replaced with no call in flight to say so.
+        """
+        key = (self.generation, _key(msg["id"]))
+        earlier = self._owner_of.pop(key, None)
+        if earlier is not None:
+            self._void([earlier], "the MCP server asked again under its id")
+        self._asks += 1
+        client_id = f"kirocrew-per-chat-ask-{self._nonce}-{self.generation}-{self._asks}"
+        self._owner_of[key] = _Asked(owner, msg["id"], client_id, str(msg.get("method")))
+        return dict(msg, id=client_id)
+
+    def _new_server(self, why: str) -> None:
+        """The server behind the copy changed: what the last one asked is void.
+
+        Each request still open is cancelled to its session, so its client stops
+        waiting on it; an answer that comes anyway names no open request
+        (:meth:`answer`). The calls cleared from :attr:`orphaned` ran on that server.
+        """
+        self.generation += 1
+        void = list(self._owner_of.values())
+        self._owner_of.clear()
+        self.orphaned.clear()
+        self._barriers.clear()
+        self._void(void, why)
+
+    def _void(self, asked: list[_Asked], why: str) -> None:
+        for each in asked:
+            cancel = {
+                "jsonrpc": "2.0",
+                "method": "notifications/cancelled",
+                "params": {"requestId": each.client_id, "reason": why},
+            }
+            dropped = each.owner.push(cancel)
+            if dropped is not None:
+                each.owner._refuse_dropped(dropped, "the client's event queue was full")
+
+    def _server_cancelled(self, msg: dict[str, Any]) -> None:
+        """The server cancelled a request it asked: to that request's session alone."""
+        params = msg.get("params")
+        if not isinstance(params, dict) or "requestId" not in params:
+            return
+        asked = self._owner_of.pop((self.generation, _key(params["requestId"])), None)
+        if asked is None:
+            return
+        dropped = asked.owner.push(dict(msg, params=dict(params, requestId=asked.client_id)))
+        if dropped is not None:
+            asked.owner._refuse_dropped(dropped, "the client's event queue was full")
+
+    def _take_asked(
+        self, client_id: Any, owner: Optional["PerChatSession"] = None
+    ) -> Optional[_Asked]:
+        """Take the open request its client knows as *client_id* (asked of *owner*) off the table."""
+        for key, asked in self._owner_of.items():
+            if asked.client_id == client_id and owner in (None, asked.owner):
+                del self._owner_of[key]
+                return asked
+        return None
 
     def _owner_for(self, msg: dict[str, Any], virtual: Any) -> Optional["PerChatSession"]:
         """The session a server request belongs to, or ``None`` when that cannot be told.
 
-        The only live session, unless the request names a call while a closed
-        session's call is in flight; else, for a request naming a call
-        (``relatedRequestId``), the one live session whose calls are every request in
-        flight on the copy's connection. That id is the backend's own (``gw-<pid>-<n>``), never this copy's,
-        so it can only say a call is meant, not which one.
+        ``None`` while a closed session's call may still run at the server
+        (:attr:`orphaned`): the request may be that call's. Else the only live
+        session; else, for a request naming a call (``relatedRequestId``), the one
+        live session whose calls are every request in flight on the copy's
+        connection. That id is the backend's own (``gw-<pid>-<n>``), never this
+        copy's, so it can only say a call is meant, not which one.
         """
+        if self.orphaned:
+            return None
         live = [s for s in self.sessions.values() if not s.closed]
         params = msg.get("params")
         meta = params.get("_meta") if isinstance(params, dict) else None
         related = meta.get("relatedRequestId") if isinstance(meta, dict) else None
         if len(live) == 1:
-            return None if related is not None and self.orphaned else live[0]
+            return live[0]
         if related is None:
             return None
         waiters = getattr(virtual, "waiters", None)
@@ -402,7 +555,6 @@ class PerChatCopy:
             if callers is not None:
                 callers.pop(inner, None)
             session.outstanding.pop(inner, None)
-            self.orphaned.discard(inner)
             self.last_activity = time.monotonic()
         if method in _LIST_METHODS:
             await self._note_list(method, msg.get("params"), reply)
@@ -481,19 +633,93 @@ class PerChatCopy:
         return {"jsonrpc": "2.0", "id": msg.get("id"), "result": result}
 
     async def send_to_copy(self, msg: dict[str, Any]) -> None:
-        """A notification, or the chat's answer to a request the copy asked."""
-        if "method" not in msg:
-            self._owner_of.pop(json.dumps(msg.get("id"), sort_keys=True), None)
+        """A notification of the chat's, for the copy's server."""
         self.last_activity = time.monotonic()
         if self.running:
             await self.virtual.send(msg)
         elif msg.get("method") == "notifications/initialized":
             self.initialized_seen = True
 
+    async def answer(self, session: "PerChatSession", msg: dict[str, Any]) -> None:
+        """*session*'s answer to a request the copy's server asked: to that server, in its id.
+
+        One that names no open request (its server changed, or it was answered,
+        refused or cancelled) or a request another session was asked reaches no
+        server; the client is answered 202 either way.
+        """
+        asked = self._take_asked(msg.get("id"), session)
+        if asked is None or not self.running:
+            logger.info("http_per_chat: %r: an answer naming no open request; dropped", self.server)
+            return
+        self.last_activity = time.monotonic()
+        await self.virtual.send(dict(msg, id=asked.server_id))
+
+    async def refuse_asked(self, session: "PerChatSession", client_id: Any, why: str) -> None:
+        """Answer the open request *session*'s client knows as *client_id*, as unread."""
+        asked = self._take_asked(client_id, session)
+        if asked is None:
+            return
+        logger.warning("http_per_chat: %r sent %r; %s; refused", self.server, asked.method, why)
+        if not self.running:
+            # A copy that is not running has no server left to answer.
+            return
+        self.last_activity = time.monotonic()
+        error = {"code": _INTERNAL_ERROR, "message": f"not delivered: {why}"}
+        await self.virtual.send({"jsonrpc": "2.0", "id": asked.server_id, "error": error})
+
+    def session_closed(self, session: "PerChatSession") -> None:
+        """*session* closed: each request it was asked is refused, each call it made cancelled.
+
+        The calls stay :attr:`orphaned` until the server answers a ping sent after
+        their cancels: a request it sent for one before it read the cancel comes
+        before that answer, and no session is handed it.
+        """
+        for asked in [a for a in self._owner_of.values() if a.owner is session]:
+            session._refuse_later(asked.client_id, "the MCP session closed")
+        calls = set(session.outstanding)
+        virtual = self.virtual
+        if not calls or not self.running:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            # shortcut: no loop runs, so no copy can be written to from here.
+            return
+        self.orphaned |= calls
+        task = loop.create_task(self._cancel_calls(virtual, self.generation, session, calls))
+        self._closing.add(task)
+        task.add_done_callback(self._closing.discard)
+
+    async def _cancel_calls(
+        self, virtual: Any, generation: int, session: "PerChatSession", calls: set[str]
+    ) -> None:
+        """Cancel *session*'s *calls* at the server, then send the ping that clears them."""
+        try:
+            for inner in sorted(calls):
+                if generation != self.generation or virtual.closed:
+                    return
+                if inner in session.outstanding:  # not answered since the close
+                    cancel = {
+                        "jsonrpc": "2.0",
+                        "method": "notifications/cancelled",
+                        "params": {"requestId": inner, "reason": "the MCP session closed"},
+                    }
+                    await virtual.send(cancel)
+            if generation != self.generation or virtual.closed:
+                return
+            ping = self._next_id()
+            self._barriers[_key(ping)] = calls
+            await virtual.send({"jsonrpc": "2.0", "id": ping, "method": "ping"})
+        except (ConnectionError, OSError):
+            logger.debug("http_per_chat: %r closed before a closed session's cancels", self.server)
+
     def close(self) -> None:
         self.closed = True
         for session in list(self.sessions.values()):
             session.close()
+        self._owner_of.clear()
+        self.orphaned.clear()
+        self._barriers.clear()
         if self.virtual is not None:
             self.virtual.close()
         if self._starting is not None:
@@ -547,34 +773,29 @@ class PerChatSession:
 
     def _refuse_dropped(self, dropped: dict[str, Any], why: str) -> None:
         """Answer *dropped* when it is a server request, which this session's client never saw."""
-        if "method" not in dropped or "id" not in dropped:
-            return
+        if "method" in dropped and "id" in dropped:
+            self._refuse_later(dropped["id"], why)
+
+    def _refuse_later(self, client_id: Any, why: str) -> None:
+        """Refuse the open request *client_id* from a task held until it is written."""
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             # shortcut: no loop runs, so no copy can be written to from here.
+            self.copy._take_asked(client_id, self)
             return
-        task = loop.create_task(self._refuse_evicted(dropped, why))
+        task = loop.create_task(self._refuse_evicted({"id": client_id}, why))
         self._refusals.add(task)
         task.add_done_callback(self._refusals.discard)
-
-    def _refuse_queued(self) -> None:
-        """Answer each server request left queued on a closed session: no stream reads it."""
-        while not self.events.empty():
-            self._refuse_dropped(self.events.get_nowait(), "the MCP session closed")
 
     async def _refuse_evicted(self, evicted: dict[str, Any], why: str) -> None:
         """Answer a server request dropped unread, as :meth:`PerChatCopy._refuse`.
 
-        Sent through :meth:`PerChatCopy.send_to_copy`, which also forgets the request's
-        owner; a copy that is not running has no server left to answer.
+        Through :meth:`PerChatCopy.refuse_asked`, which answers only a request still
+        open: one of a server since replaced is owed nothing.
         """
-        logger.warning(
-            "http_per_chat: %r sent %r; %s; refused", self.server, evicted["method"], why
-        )
-        error = {"code": _INTERNAL_ERROR, "message": f"not delivered: {why}"}
         try:
-            await self.copy.send_to_copy({"jsonrpc": "2.0", "id": evicted["id"], "error": error})
+            await self.copy.refuse_asked(self, evicted["id"], why)
         except (ConnectionError, OSError):
             logger.debug("http_per_chat: %r closed before the refusal", self.server)
 
@@ -618,6 +839,9 @@ class PerChatSession:
         return _error(msg.get("id"), f"the MCP server {self.server!r} gave no handshake answer")
 
     async def send(self, msg: dict[str, Any]) -> None:
+        if "method" not in msg:
+            await self.copy.answer(self, msg)
+            return
         params = msg.get("params")
         if (
             msg.get("method") == "notifications/cancelled"
@@ -641,12 +865,7 @@ class PerChatSession:
             return
         self.closed = True
         self.ended.set()
-        try:
-            # One loop turn later: a GET stream woken in the same tick takes its event first.
-            asyncio.get_running_loop().call_soon(self._refuse_queued)
-        except RuntimeError:
-            self._refuse_queued()
-        self.copy.orphaned.update(self.outstanding)
+        self.copy.session_closed(self)
         self.copy.sessions.pop(self.session_id, None)
         self._on_close(self.session_id)
 

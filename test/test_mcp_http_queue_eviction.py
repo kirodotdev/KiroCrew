@@ -138,8 +138,7 @@ async def test_per_chat_an_evicted_server_request_is_answered_and_its_owner_forg
     virtual = _RunningVirtual()
     copy.virtual = virtual
     session = http_per_chat.PerChatSession(copy, lambda sid: None)
-    copy._owner_of[json.dumps("srv-1")] = session
-    await http_per_chat._deliver(session, _ELICIT)
+    await http_per_chat._deliver(session, copy._ask(session, _ELICIT))
     for i in range(_CAP):
         await http_per_chat._deliver(session, _note(i))
     # A notification pushed out is owed nothing.
@@ -211,26 +210,26 @@ async def test_front_close_answers_nothing_the_client_already_read() -> None:
 
 
 @pytest.mark.asyncio
-async def test_per_chat_close_answers_each_queued_server_request_and_forgets_its_owner(
+async def test_per_chat_close_answers_each_server_request_it_was_asked_and_forgets_its_owner(
     copy: http_per_chat.PerChatCopy,
 ) -> None:
+    """Read or not: a closed session's client can answer none, so each is refused at once."""
     virtual = _RunningVirtual()
     copy.virtual = virtual
     session = http_per_chat.PerChatSession(copy, lambda sid: None)
+    other = http_per_chat.PerChatSession(copy, lambda sid: None)
     read = dict(_ELICIT, id="read-1")
     for frame in (read, _ELICIT):
-        copy._owner_of[json.dumps(frame["id"], sort_keys=True)] = session
-    for frame in (read, _ELICIT, _note(0), _REPLY):
+        session.push(copy._ask(session, frame))
+    other.push(copy._ask(other, dict(_ELICIT, id="other-1")))
+    for frame in (_note(0), _REPLY):
         session.push(frame)
-    session.events.get_nowait()  # the client read read-1 and answers it itself
+    session.events.get_nowait()  # the client read read-1
     session.close()
-    await asyncio.sleep(0)
     await asyncio.gather(*session._refusals)
-    assert _errors(virtual.sent) == ["srv-1"]
-    assert virtual.sent[0]["error"]["code"] == -32603
-    assert json.dumps("srv-1") not in copy._owner_of
-    assert json.dumps("read-1") in copy._owner_of
-    assert session.events.empty()
+    assert sorted(_errors(virtual.sent)) == ["read-1", "srv-1"]
+    assert {f["error"]["code"] for f in virtual.sent} == {-32603}
+    assert [a.server_id for a in copy._owner_of.values()] == ["other-1"]
 
 
 def test_per_chat_close_with_no_running_loop_raises_nothing(
@@ -238,9 +237,10 @@ def test_per_chat_close_with_no_running_loop_raises_nothing(
 ) -> None:
     copy.virtual = _RunningVirtual()
     session = http_per_chat.PerChatSession(copy, lambda sid: None)
-    session.push(_ELICIT)
+    session.push(copy._ask(session, _ELICIT))
     session.close()
     assert session.closed and not session._refusals
+    assert copy._owner_of == {}  # nothing can be written, and nothing stays open
 
 
 @pytest.mark.asyncio
@@ -267,11 +267,9 @@ async def test_per_chat_close_with_the_copy_stopped_still_forgets_the_owner(
     virtual = _RunningVirtual()
     copy.virtual = virtual
     session = http_per_chat.PerChatSession(copy, lambda sid: None)
-    copy._owner_of[json.dumps("srv-1")] = session
-    session.push(_ELICIT)
+    session.push(copy._ask(session, _ELICIT))
     session.close()
-    virtual.close()  # the copy stops before the close's refusal turn
-    await asyncio.sleep(0)  # a yield: the close refuses one loop turn later
+    virtual.close()  # the copy stops before the close's refusal is written
     await asyncio.gather(*session._refusals)
     assert virtual.sent == []
     assert copy._owner_of == {}

@@ -4,13 +4,12 @@
 ``PerChatSession`` queue drops. These pin the two other places that order matters:
 ``PerChatCopy.broadcast`` refuses what its push drops, and ``PerChatCopy._relay``
 records a request's owner BEFORE it delivers it, so a client answer that lands during
-the refusal the delivery awaits forgets that owner for good.
+the refusal the delivery awaits reaches the server and leaves no request open.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -28,10 +27,6 @@ def _request(req_id: str) -> dict[str, Any]:
 
 def _note(i: int) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "method": "notifications/message", "params": {"n": i}}
-
-
-def _key(req_id: str) -> str:
-    return json.dumps(req_id, sort_keys=True)
 
 
 def _errors(frames: list[dict[str, Any]]) -> list[Any]:
@@ -80,8 +75,7 @@ async def test_a_broadcast_that_pushes_out_a_server_request_refuses_it_once_and_
     copy.virtual = virtual
     full = http_per_chat.PerChatSession(copy, lambda sid: None)
     roomy = http_per_chat.PerChatSession(copy, lambda sid: None)
-    copy._owner_of[_key("srv-1")] = full
-    full.push(_request("srv-1"))
+    full.push(copy._ask(full, _request("srv-1")))
     for i in range(_CAP - 1):
         full.push(_note(i))
     roomy.push(_note(0))
@@ -106,8 +100,7 @@ async def test_a_request_answered_during_the_refusal_its_delivery_awaits_leaves_
     virtual = _Virtual(hold_refusals=True)
     copy.virtual = virtual
     session = http_per_chat.PerChatSession(copy, lambda sid: None)
-    copy._owner_of[_key("srv-1")] = session
-    session.push(_request("srv-1"))
+    session.push(copy._ask(session, _request("srv-1")))
     for i in range(_CAP - 1):
         session.push(_note(i))
     virtual.events.put_nowait(_request("srv-2"))
@@ -116,9 +109,10 @@ async def test_a_request_answered_during_the_refusal_its_delivery_awaits_leaves_
     # srv-2's push dropped srv-1, and the relay now awaits srv-1's refusal.
     await await_until(virtual.refusing, what="the refusal of the evicted srv-1")
     assert _errors(virtual.sent) == ["srv-1"]
-    # The client read srv-2 and answers it before that refusal returns.
-    assert _request("srv-2") in list(session.events._queue)  # type: ignore[attr-defined]
-    await session.send({"jsonrpc": "2.0", "id": "srv-2", "result": {}})
+    # The client read srv-2 and answers it, under the id it was given, before that
+    # refusal returns.
+    (given,) = [m for m in session.events._queue if "id" in m]  # type: ignore[attr-defined]
+    await session.send({"jsonrpc": "2.0", "id": given["id"], "result": {}})
     virtual.closed = True  # the relay ends after this one frame
     virtual.release.set()
     await await_until(relay, what="the relay's end")

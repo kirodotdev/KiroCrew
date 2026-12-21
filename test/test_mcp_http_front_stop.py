@@ -153,8 +153,9 @@ async def test_an_event_queued_in_the_same_tick_as_the_close_is_delivered_then_t
 @pytest.mark.asyncio
 async def test_a_per_chat_session_close_wakes_its_stream_wait(monkeypatch):
     monkeypatch.setattr(http_front, "_SSE_KEEPALIVE_SECS", _NEVER)  # flake-ok: never waited out
+    # A closing session tells its copy, which refuses and cancels what it owned.
     copy = type("Copy", (), {"server": "puppeteer", "sessions": {}})()
-    copy.orphaned = set()  # a closing session hands its outstanding calls to the copy
+    copy.session_closed = lambda session: None
     session = http_per_chat.PerChatSession(copy, lambda sid: None)
     waiting = asyncio.ensure_future(http_front._next_event(session))
     await async_wait_until(lambda: bool(session.ended._waiters))
