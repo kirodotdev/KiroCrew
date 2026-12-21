@@ -54,6 +54,7 @@ from .paths_resolver import (
     _expanded_env_root,
     _expanded_spellings,
     _fold_windows_alias,
+    _keeps_short_name,
     _lexical_root,
     _realpaths_of_files_in_folders,
     _realpaths_or_none,
@@ -98,7 +99,7 @@ def caller_canonicalised(resolved: str) -> Iterator[None]:
     path for an open descriptor) on this thread, as the read floor's is before the open: a
     non-strict one can stop at a link loop with a link left in what it returns. Marking a
     spelling that was never resolved lets a link in it pass unfollowed. A relative string
-    is never honoured, because ``realpath`` does not return one.
+    is never honoured, as ``realpath`` does not return one, nor on WSL a short-named one.
     """
     token = _caller_canonical.set(resolved if os.path.isabs(resolved) else None)
     try:
@@ -130,17 +131,16 @@ def _candidate_forms(
     treatment, with the anchors still resolved by the calling gate.
     """
     spellings = _expanded_spellings(path_str)
-    # A caller_canonicalised spelling is canonical too, unless expanding ~ or a variable changed it.
-    if not pre_resolved:
+    if not pre_resolved:  # a marked spelling is canonical, unless expanded or WSL short-named
         pre_resolved = not gate_expands_spelling(path_str) and path_str == _caller_canonical.get()
+        pre_resolved = pre_resolved and not _keeps_short_name(path_str)
     candidates: set[str] = set()
     for raw in spellings:
-        # The caller's realpath stands in only for the spelling it resolved. An expansion of
-        # it ($VAR, ~) names another path, which can be a link into a protected one, so that
-        # spelling is resolved here, on the calling thread: a pre-resolved caller is off the
-        # event loop and submits nothing to the pool. A caller that must follow no link
-        # opts out and keeps the lexical match.
-        expanded_here = pre_resolved and raw != path_str and _resolve_expanded_inline.get()
+        # The caller's realpath stands in only for the spelling it resolved: an expansion ($VAR, ~)
+        # or a WSL short name is resolved again here, on the calling thread (off the event loop),
+        # unless the caller must follow no link, which keeps the lexical match.
+        again = raw != path_str or _keeps_short_name(raw)
+        expanded_here = pre_resolved and again and _resolve_expanded_inline.get()
         candidates |= _spelling_forms(
             raw, base_dir, pre_resolved=pre_resolved, resolve_inline=expanded_here
         )
@@ -172,9 +172,9 @@ def _spelling_forms(
     candidates: set[str] = set()
     for form in dict.fromkeys((expanded, unfolded)):
         if resolve_inline:
-            candidates |= _resolved_spellings_inline(form)
+            candidates |= _resolved_spellings_inline(form, long_names=True)
         elif not pre_resolved:
-            candidates |= _resolved_forms_bounded(form)
+            candidates |= _resolved_forms_bounded(form, long_names=True)
     candidates.update((os.path.normpath(expanded), expanded, os.path.normpath(unfolded), unfolded))
     if raw != expanded:
         candidates.update((os.path.normpath(raw), raw))
