@@ -473,12 +473,21 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
     const autoSpeaks = (slot: string) => speaksRepliesOf(slot) || (autoSpeakRef.current
       && (!afterDictationRef.current || turnWasDictated(selectSlotMessages(store.getState(), slot))))
 
+    // Each read carries a number; a response that a later read or a local
+    // settings change has passed is dropped, so a slow older answer cannot
+    // restore an obsolete preference.
+    let voiceConfigRead = 0
     const refreshAutoSpeak = (stopWhenOff = false) => {
+      const read = ++voiceConfigRead
       api.voiceConfig().then(c => {
+        if (read !== voiceConfigRead) return
+        const wasOn = autoSpeakRef.current
         autoSpeakRef.current = !!c.autoSpeak
         afterDictationRef.current = !!c.autoSpeakAfterDictation
         speechRateRef.current = c.rate
-        if (stopWhenOff && !autoSpeakRef.current) stopVoice()
+        // Only the switch going from on to off ends a reading, as in this tab's
+        // own Settings: a rate change must not cut off a Read aloud.
+        if (stopWhenOff && wasOn && !autoSpeakRef.current) stopVoice()
       }).catch(() => {})
     }
 
@@ -640,6 +649,7 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
         const onVoiceConfigChanged = (e: Event) => {
           const detail = (e as CustomEvent).detail
           if (typeof detail?.rate === 'string') speechRateRef.current = detail.rate
+          voiceConfigRead++
           if (!detail || !('autoSpeak' in detail)) return
           autoSpeakRef.current = !!detail.autoSpeak
           afterDictationRef.current = !!detail.autoSpeakAfterDictation

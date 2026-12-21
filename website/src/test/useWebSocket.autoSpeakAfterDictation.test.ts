@@ -144,4 +144,22 @@ describe('auto-speak only after dictated messages', () => {
 
     hook.unmount()
   })
+
+  it('drops an older voice config read that finishes after a newer one', async () => {
+    voiceConfig.autoSpeakAfterDictation = false
+    const { hook, ws } = await mount()
+    let first!: (c: typeof voiceConfig) => void
+    vi.mocked(api.voiceConfig)
+      .mockImplementationOnce(() => new Promise(r => { first = r as typeof first }))
+      .mockImplementationOnce(() => Promise.resolve({ ...voiceConfig, autoSpeak: true }))
+    act(() => { ws.simulateMessage({ type: 'refresh', data: { kinds: ['voice'] } }) })
+    act(() => { ws.simulateMessage({ type: 'refresh', data: { kinds: ['voice'] } }) })
+    await act(async () => {})
+    await act(async () => { first({ ...voiceConfig, autoSpeak: false }) })
+
+    await turn(ws, 'send-typed', 1)
+    expect(api.voiceSynthesize).toHaveBeenCalledTimes(1)
+
+    hook.unmount()
+  })
 })

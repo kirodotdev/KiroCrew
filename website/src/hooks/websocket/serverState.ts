@@ -185,8 +185,9 @@ const NARROW_KINDS: Readonly<Record<string, readonly RefreshTarget[]>> = {
   cron_history: CRON_TARGETS,
   mcp_servers: [MCP_SERVERS_TARGET],
   artifact_folders: ARTIFACT_TARGETS,
-  // Pushed when the gateway adopts a `voice_reply` change: the voice hook
-  // re-reads the preference itself, so no query cache is stale.
+  // Pushed when the gateway adopts a `voice_reply` change. Its one cache,
+  // `['voiceConfig']`, is invalidated below rather than listed in
+  // `ALL_TARGETS`, so a turn-end frame does not re-read it.
   voice: [],
 }
 
@@ -362,6 +363,8 @@ export function invalidateRefreshQueries(
     else qc.invalidateQueries({ ...target, predicate: query => query.state.status === 'error' })
   }
   if (cronsNamed) onCronsStale?.()
+  // Settings > Voice and the speed control read the voice config through this.
+  if (kinds.includes('voice')) qc.invalidateQueries({ queryKey: ['voiceConfig'] })
 }
 
 /** Re-read one slot's pins, or every slot's when no slot is named, on this

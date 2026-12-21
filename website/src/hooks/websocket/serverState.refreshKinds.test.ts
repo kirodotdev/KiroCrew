@@ -62,6 +62,20 @@ describe('invalidateRefreshQueries', () => {
     expect(refetched(fetches)).toEqual(['agent-templates', 'cron-history-all', 'cron-jobs', 'crons/crew-wake/ada'])
   })
 
+  it('refetches only the voice config for a voice frame', async () => {
+    const fetches = await observeAll()
+    let voiceReads = 0
+    unsubscribe.push(new QueryObserver(qc, {
+      queryKey: ['voiceConfig'], queryFn: async () => ({ autoSpeak: ++voiceReads > 0 }),
+    }).subscribe(() => {}))
+    await settle()
+    voiceReads = 0
+    invalidateRefreshQueries(qc, ['voice'])
+    await settle()
+    expect(voiceReads).toBe(1)
+    expect(refetched(fetches)).toEqual([])
+  })
+
   it('refetches only the library and its folder list for a folder frame', async () => {
     const fetches = await observeAll()
     const stale = vi.fn()

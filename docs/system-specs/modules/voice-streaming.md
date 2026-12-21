@@ -400,8 +400,11 @@ from its last read (socket open, or the `voice-config-changed` event of its own
 Settings). When the config watcher adopts a `voice_reply` change from any other
 writer (the CLI, a hand edit, another tab), the gateway pushes a `refresh`
 frame of kind `voice` after the live state is in force. Every tab re-reads
-`voiceConfig`, and one whose auto-speak is now off stops a reply it is reading,
-as turning the switch off in that tab does. A change the watcher defers (an
+`voiceConfig` (the playback owner and the `['voiceConfig']` query behind
+Settings > Voice), and one whose auto-speak went from on to off stops a reply
+it is reading, as turning the switch off in that tab does. A change that leaves
+auto-speak off, such as a speed change, never stops a Read aloud. A read that a
+newer read or a local change has passed is dropped. A change the watcher defers (an
 unparseable config.json) sends no frame.
 
 The gateway applies the rate when it synthesizes, so pitch stays natural for
