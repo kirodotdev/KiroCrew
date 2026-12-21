@@ -127,6 +127,7 @@ class TestAppArmorGate:
             assert "run the same command again" in outcome.message
             assert "`kirocrew" not in outcome.message
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
     def test_parser_symlink_loop_reads_as_not_installed(self, monkeypatch, tmp_path):
         """Python 3.12 raises RuntimeError for a loop; it must not crash status."""
         from kiro_crew.service import apparmor as aa
