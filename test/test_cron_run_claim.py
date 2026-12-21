@@ -133,6 +133,7 @@ class TestReleaseClearsEveryField:
             "trigger",
             "claimed_at",
             "marker_run",
+            "initiator",
             "generation",
             "started_monotonic",
             "jitter",

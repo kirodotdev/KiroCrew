@@ -81,7 +81,7 @@ from kiro_crew.dashboard.state import MAX_LIVE_SLOTS
 from kiro_crew.dashboard.turn_dispatch import spawn_guarded_turn
 from kiro_crew.shared_crew import admission_gate
 from kiro_crew.shared_crew.admission import OperationKind
-from kiro_crew.shared_crew.admission_gate import AUTOMATION_PRINCIPAL
+from kiro_crew.shared_crew.admission_entry import cron_run_budget
 from kiro_crew.shared_crew.turn_gate import admitted_work, initiated_by
 
 if TYPE_CHECKING:
@@ -370,7 +370,7 @@ async def _admitted(job: Any, make_turn: Callable[[], Coroutine[Any, Any, _T]]) 
     try:
         return await admission_gate.admit_and_run(
             vetted(),
-            budget_key=admission_gate.recorded_principal(getattr(job, "created_by_principal", "")),
+            budget_key=cron_run_budget(job),
             session_key=f"cron:{job.id}",
             operation=OperationKind.CRON,
         )
@@ -446,11 +446,7 @@ async def _turn(
         admitted = admitted_work()
         service = admission_gate.installed_service()
         if admitted and service is not None:
-            service.bind_session(
-                effective_session_key(slot),
-                admission_gate.recorded_principal(getattr(job, "created_by_principal", "")),
-                admitted,
-            )
+            service.bind_session(effective_session_key(slot), cron_run_budget(job), admitted)
         if cron_svc is not None:
             session_key = effective_session_key(slot)
             cron_svc.register_active_session_key(job.id, session_key)
@@ -504,7 +500,7 @@ async def _turn(
         with slot.pending_consumer():
             # Dispatched: from here a deadline ends a run that started.
             job.run_never_started = False
-            with initiated_by(AUTOMATION_PRINCIPAL.id):
+            with initiated_by(cron_run_budget(job)):
                 task = spawn_guarded_turn(
                     state,
                     slot,

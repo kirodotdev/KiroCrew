@@ -66,6 +66,7 @@ from kiro_crew.dashboard.crew_api_responses import Refusal, parse_request
 from kiro_crew.dashboard.crew_api_schedule_runs import owner_tag, readable_run, runs_of
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
 from kiro_crew.host_timezone import is_local_timezone
+from kiro_crew.shared_crew.admission_entry import run_initiator
 from kiro_crew.validation import MAX_CRON_MESSAGE
 
 logger = logging.getLogger(__name__)
@@ -712,6 +713,8 @@ async def _run_now(request: web.Request, who: _Who, job: Any) -> web.Response:
             # The schedule is the caller's and what it runs is not allowed now; the
             # code (``model_not_found``) tells it from an unknown schedule.
             return await _refused(request, op, refused.status, refused.code, refused.message)
+    # Admitted under the caller who asked for it, as their own turns are.
+    initiator = await run_initiator(request)
     job_id = job.id
     runs = runs_of(request.app["state"])
     crons = _crons(request)
@@ -731,6 +734,7 @@ async def _run_now(request: web.Request, who: _Who, job: Any) -> web.Response:
         on_done=lambda: runs.settle(
             job_id, promised, caller, job.agent_id, job.message, readable_run(job)
         ),
+        initiator=initiator,
     )
     if not started:
         runs.forget(job_id, response_id)
