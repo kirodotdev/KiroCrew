@@ -2056,15 +2056,6 @@
       "guidable": true
     },
     {
-      "id": "developer.mark-out-of-date-dashboard-fields-and-wake-bots-to-update-them",
-      "label": "Mark out-of-date Dashboard fields and wake bots to update them",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.mark-out-of-date-dashboard-fields-and-wake-bots-to-update-them",
-      "description": "Uses model credits: up to one short turn per bot every 30 minutes.",
-      "hint": "A field is out of date when a bot has not updated it for a day, or for the field's own limit.",
-      "guidable": true
-    },
-    {
       "id": "developer.mcp-events",
       "label": "MCP events",
       "tab": "developer",

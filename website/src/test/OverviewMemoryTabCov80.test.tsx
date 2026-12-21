@@ -568,6 +568,7 @@ describe('MemoryTab — lessons', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       /Lesson not saved.*blocked_not_clause.*Edit it and try again/i,
     )
+    expect(screen.getByText(/Could not add the lesson/i)).toBeInTheDocument()
     expect(input.value).toBe('zzq-refused-rule')
     expect(api.lessons).toHaveBeenCalledTimes(reads)
   })
@@ -588,6 +589,26 @@ describe('MemoryTab — lessons', () => {
     )
     expect(input.value).toBe('zzq-covered-rule')
     expect(api.lessons).toHaveBeenCalledTimes(reads)
+  })
+
+  it('names the kept lesson when its NOT part kept it', async () => {
+    api.createLesson.mockResolvedValue({
+      ok: false, outcome: 'deduped', reason: 'stored_clause_kept',
+      winner: 'zzq-rule-beta — NOT: zzq-clause',
+    })
+    renderWithProviders(<MemoryTab refreshTrigger={0} />)
+    await screen.findByText('zzq-rule-beta')
+    const input = screen.getByPlaceholderText(/Rule/) as HTMLInputElement
+    fireEvent.change(input, { target: { value: 'zzq-bare-rule' } })
+    await userEvent.click(screen.getByRole('button', { name: /^Add$/ }))
+
+    const note = await screen.findByRole('status')
+    expect(note).toHaveTextContent(
+      /stored lesson “zzq-rule-beta — NOT: zzq-clause” overlaps it and was kept \(stored_clause_kept\)/,
+    )
+    expect(note).not.toHaveTextContent(/Edit|Forget/)
+    expect(note).not.toHaveTextContent(/Reword/)
+    expect(input.value).toBe('zzq-bare-rule')
   })
 
   it('clears an unchanged resubmission but says it was already stored', async () => {

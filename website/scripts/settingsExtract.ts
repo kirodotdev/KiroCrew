@@ -384,6 +384,10 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // each runtime-fetched channel row; mapped so a static control added to it lands
   // on the Sources deep link.
   'NotificationsBridgeRoute.tsx': { tab: 'notifications', params: { sub: 'sources' } },
+  // The Host battery level select NotificationsPanel's Sources page mounts on the
+  // system.battery channel row; mapped so a static control added to it lands on the
+  // Sources deep link.
+  'NotificationsBatteryLevel.tsx': { tab: 'notifications', params: { sub: 'sources' } },
   // The Bot status mark choice, mounted by DisplayPanel's Appearance page.
   'CrewIndicatorSetting.tsx': { tab: 'display', params: { sub: 'appearance' } },
 }

@@ -2202,7 +2202,7 @@ The yield is parked like a permission (`_awaiting_permission` / `_parked_on_perm
 the human's time is not a stall. `AcpProvider._to_llm_event` forwards the `elicitation`
 field (pinned by `test_acp_provider.py`'s field-parity test); the replay corpus carries
 one fixture per wire (`kas/mcp-elicitation.jsonl`, synthesized, and
-`codex/mcp-elicitation-live.jsonl`, live off codex-acp 2.13.0)
+`codex/mcp-elicitation-live.jsonl`, live off codex-acp 2.15.0)
 so a change to either parser shows up as an event diff.
 
 **Only a live YOLO or "Trust all tools" answers an elicitation, and only a
@@ -6446,7 +6446,7 @@ Both holders are bounded (`_INIT_NOTIFICATION_BUFFER_LIMIT`) and claim by the
 session id inside the frame, so no frame can reach two sessions.
 
 **Session-open mount check.** A harness in `ACP_BACKENDS_SESSION_MCP_ARRAY` can drop
-an array element it cannot start and still create the session (goose 1.62.0,
+an array element it cannot start and still create the session (goose 1.63.0,
 `goose/mcp-stdio-dropped-live.jsonl`). After `session/new` or `session/load` on
 such a harness, both composers (`AcpClient._start_mount_check` and
 `AcpRuntime._start_mount_check`) start `acp/mcp_mount_check.py` as a background
