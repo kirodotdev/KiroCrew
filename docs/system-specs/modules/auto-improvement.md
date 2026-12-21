@@ -1066,7 +1066,7 @@ properties each must keep.
 - `profile.py` imports `kiro_crew.sandbox` at module scope, and `test_the_gate_requests_strict_mode` patches the consuming module so it asserts the strict mode for real. (D-78)
 - A configured diff scope that cannot be computed, for any cause, refuses rather than running unscoped. (D-86)
 - `RepoEditAllowlist` receives the track (default `TRACK_BUG`), and the added-reproducing-test carve-out applies only on the bug track, so the perf track may not touch `tests/**` at all; a structural test asserts the profile passes its track. (D-101)
-- `Gate._stage_test_only_base` copies the candidate tree with `symlinks=True`, so a planted link to a credential is copied as a link, never its contents. (D-131)
+- `Gate._stage_test_only_base` copies the candidate tree with `symlinks=True`, so a planted link to a credential is copied as a link, never its contents. On Windows a directory junction whose target is outside the tree, or is a folder the junction sits in, is made again as a link to that target, and a changed source file at or behind one leaves the RED base unbuilt (the worktree `src` fallback); one to another folder of the tree is copied. (D-131)
 
 ## Storage
 
