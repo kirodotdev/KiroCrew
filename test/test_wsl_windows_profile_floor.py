@@ -99,14 +99,31 @@ def test_a_store_linked_inside_a_windows_profile_is_refused_by_its_real_path(
         assert security.is_sensitive_write_path(path) is True
 
 
-def test_the_probe_lists_real_folders_on_wsl_only(
+def test_the_probe_lists_folders_and_links_to_folders_on_wsl_only(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     profile = _wsl_profile(monkeypatch, tmp_path)
-    # The link and the file in the users folder are no profile.
-    assert security_paths._wsl_windows_profiles() == (str(profile),)
+    # A link to a folder is listed; the file and a broken link are no profile.
+    os.symlink(tmp_path / "gone", profile.parent / "broken")
+    link = str(profile.parent / "All Users")
+    assert security_paths._wsl_windows_profiles() == (link, str(profile))
     monkeypatch.setattr(sandbox_probe, "is_wsl", lambda: False)
     assert security_paths._wsl_windows_profiles() == ()
+
+
+def test_a_profile_that_is_a_junction_gets_the_floor(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    profile = _wsl_profile(monkeypatch, tmp_path)
+    # DrvFs reports an NTFS junction as a link; its target lies outside the users folder.
+    moved = tmp_path / "profiles" / "alice"
+    moved.mkdir(parents=True)
+    os.symlink(moved, profile.parent / "alice")
+    security._home_targets_cache.clear()
+    for path in (profile.parent / "alice" / ".aws/credentials", moved / ".aws/credentials"):
+        assert security.sensitive_path_refusal(str(path)) is not None
+        assert security.is_sensitive_write_path(str(path)) is True
+    assert security.sensitive_path_refusal(str(profile / ".aws/credentials")) is not None
 
 
 def test_a_users_folder_that_cannot_be_read_is_read_again_later(
@@ -147,7 +164,8 @@ def test_the_sets_only_gain_profile_leaves_and_off_wsl_the_folder_is_never_read(
     monkeypatch.setattr(security_paths, "_profiles_under", _unread, raising=False)
     off = paths_targets._home_dir_targets_uncached(floor)
     assert off < on
-    assert all(t.startswith(str(profile).casefold() + os.sep) for t in on - off)
+    roots = tuple(str(p).casefold() + os.sep for p in (profile, profile.parent / "All Users"))
+    assert all(t.startswith(roots) for t in on - off)
     security._home_targets_cache.clear()
     assert security.sensitive_path_refusal(str(profile / ".aws/credentials")) is None
 
