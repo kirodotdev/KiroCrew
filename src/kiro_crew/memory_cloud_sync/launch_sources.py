@@ -94,12 +94,12 @@ async def _pinned_login(audit_tool: str = "") -> tuple[str, RestoreRemote]:
 def _source_entries(
     catalog: dict[str, tuple[str, int | None]], exclude: str | None = None
 ) -> tuple[list[dict[str, Any]], str]:
+    ordered = sorted(catalog.items(), key=lambda pair: (-(pair[1][1] or 0), pair[0]))
     found = [
         {"id": instance_id, "name": safe_label(label), "synced_at": synced_at}
-        for instance_id, (label, synced_at) in catalog.items()
+        for instance_id, (label, synced_at) in ordered
         if instance_id != exclude
     ]
-    found.sort(key=lambda entry: (-(entry["synced_at"] or 0), entry["id"]))
     return found, "" if found else NO_INSTANCES
 
 
