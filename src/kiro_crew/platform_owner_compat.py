@@ -16,6 +16,7 @@ lands here.
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import stat
@@ -839,6 +840,10 @@ def _apply_owner_only_dacl(path: str | os.PathLike, *, inherit: bool) -> None:
         if already_locked:
             return
         windows_acl.apply_owner_only(path, inherit=inherit, sids=sids)
+    except windows_acl.AclWriteDenied as exc:
+        raise PermissionError(
+            errno.EACCES, f"owner-only DACL could not be applied to {path}: {exc}"
+        ) from exc
     except (windows_acl.AclWriteFailed, windows_acl.AclUnavailable) as exc:
         # Translated to OSError so both platforms raise the same type: every
         # caller's handler is written against the POSIX chmod's OSError.
