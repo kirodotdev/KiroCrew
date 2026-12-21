@@ -441,6 +441,8 @@ def install(*, headless: bool = False) -> apparmor.ProfileOutcome:
 
     needs_profile, profile_reason = apparmor.should_install()
     skipped = None if needs_profile else apparmor.skipped_outcome(profile_reason)
+    # A later failure raises before the outcome is returned, so each error carries
+    # the blocked-parser warning: the operator still has it to fix afterwards.
     blocked_note = f"\n{skipped.message}" if skipped and not skipped.ok else ""
 
     def _unit_snapshot() -> object:
@@ -485,22 +487,19 @@ def install(*, headless: bool = False) -> apparmor.ProfileOutcome:
         else skipped
     )
 
-    # A later systemd failure raises, so a failed profile step rides on that error
-    # rather than being lost: the operator still has it to fix after systemd.
-    profile_note = "" if profile_outcome.ok else f"\n{profile_outcome.message}"
 
     reload_res = _systemctl("daemon-reload")
     if reload_res.returncode != 0:
         raise ServiceInstallError(
             f"`sudo systemctl daemon-reload` failed: "
-            f"{(reload_res.stderr or reload_res.stdout).strip()}" + profile_note
+            f"{(reload_res.stderr or reload_res.stdout).strip()}" + blocked_note
         )
 
     enable_res = _systemctl("enable", f"{SERVICE_NAME}.service")
     if enable_res.returncode != 0:
         raise ServiceInstallError(
             f"`sudo systemctl enable` failed: "
-            f"{(enable_res.stderr or enable_res.stdout).strip()}" + profile_note
+            f"{(enable_res.stderr or enable_res.stdout).strip()}" + blocked_note
         )
 
     # Clear the unit's failed state and start counter first (best-effort): an
@@ -521,7 +520,7 @@ def install(*, headless: bool = False) -> apparmor.ProfileOutcome:
             # here. Name SELinux where the unit has actually failed rather than
             # leave the operator with only a journalctl command.
             + selinux_start_failure_hint()
-            + profile_note
+            + blocked_note
         )
 
     return profile_outcome
