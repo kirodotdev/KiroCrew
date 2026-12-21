@@ -468,8 +468,9 @@ carried only in that launch's environment, bound to the gate nonce, the pi sessi
 and a strictly increasing sequence number. At each `turn_end` that did not abort or
 fail the extension puts the oldest undelivered steer on pi's steering queue with
 `pi.sendMessage(message, {deliverAs: "steer"})` (synchronous while pi streams, and
-handed to the model as a user message), read before the next model call of the same
-run, and notifies an envelope when pi starts it; that
+handed to the model as a user message; sent with `display: false`, since pi-acp 0.0.36
+sends a displayed custom message to the client as reply text), read before the next
+model call of the same run, and notifies an envelope when pi starts it; that
 echo (an `agent_message_chunk` carrying `_meta.piAcp.notify`) is the only thing
 reported consumed. The client writes only while its prompt turn is open and removes
 every steer file at the turn's terminal under the same lock; the extension retires
