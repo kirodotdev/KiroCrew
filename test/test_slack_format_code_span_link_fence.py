@@ -143,3 +143,22 @@ def test_a_deeper_tilde_line_does_not_close_a_list_nested_fence():
     text = "1. Show:\n    ~~~markdown\n        ~~~\n    **literal**\n    ~~~\n**outside**"
     expected = "1. Show:\n    ~~~markdown\n        ~~~\n    **literal**\n    ~~~\n*outside*"
     assert to_slack_mrkdwn(text) == expected
+
+
+def test_indented_fence_lines_inside_one_open_fence_are_read_once(monkeypatch):
+    from kiro_crew.slack import format as slack_format
+
+    read = []
+    real = slack_format.iter_fence_lines
+
+    def counting(text):
+        read.append(len(text))
+        return real(text)
+
+    monkeypatch.setattr(slack_format, "iter_fence_lines", counting)
+    if cached := getattr(slack_format, "_read_fences", None):
+        cached.cache_clear()
+    body = "    ```sh\n    echo **x**\n    ```\n" * 500
+    text = f"````md\n{body}````\n**after**"
+    assert to_slack_mrkdwn(text) == text.replace("**after**", "*after*")
+    assert sum(read) < 12 * len(text)

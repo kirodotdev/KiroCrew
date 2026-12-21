@@ -1022,20 +1022,52 @@ def _dedent_nested_fences(source: str) -> str:
         and row.lstrip().startswith(("```", "~~~"))
     ]
     pos = 0
+    cache: tuple[int, list[str]] | None = None  # roles of rows from `base`, until a dedent
+
+    def _read(rows: list[str]) -> list[str]:
+        found = [role for _line, role in iter_fence_lines("\n".join(rows))]
+        return found + [FENCE_OUTSIDE] * (len(rows) - len(found))
+
     for at in candidates:
         if at < pos:
             continue
-        # Only the rows from the last settled point up to this candidate are read, so
-        # the reader sees each row about once. A fence still open keeps its rows in play.
-        found = [role for _line, role in iter_fence_lines("\n".join(lines[pos : at + 1]))]
-        found += [FENCE_OUTSIDE] * (at + 1 - pos - len(found))
+        if cache is not None and cache[0] <= at < cache[0] + len(cache[1]):
+            role = cache[1][at - cache[0]]
+        else:
+            if cache is not None:
+                # The open fence of the last window ended before this row: restart
+                # after its last settled row rather than replaying it.
+                settled = max(
+                    (k for k, r in enumerate(cache[1]) if r in (FENCE_OUTSIDE, "close")),
+                    default=-1,
+                )
+                pos = max(pos, cache[0] + settled + 1)
+                cache = None
+                if at < pos:
+                    continue
+            role = _read(lines[pos : at + 1])[-1]
+            if role != FENCE_OUTSIDE:
+                # Inside a fence: read ahead in doubling windows until the fence settles,
+                # so every candidate in that fence is answered from one read.
+                size = max(64, 2 * (at + 1 - pos))
+                while True:
+                    end = min(len(lines), pos + size)
+                    roles = _read(lines[pos:end])
+                    if end == len(lines) or any(
+                        r in (FENCE_OUTSIDE, "close") for r in roles[at - pos :]
+                    ):
+                        break
+                    size *= 2
+                cache = (pos, roles)
+                role = roles[at - pos]
         opener = next(iter_fence_lines(lines[at].lstrip()), ("", ""))[1] == FENCE_OPEN
-        if found[-1] != FENCE_OUTSIDE or not opener:
-            settled = max(
-                (k for k, r in enumerate(found) if r in (FENCE_OUTSIDE, "close")), default=-1
-            )
-            pos += settled + 1
+        if role != FENCE_OUTSIDE:
             continue
+        if not opener:
+            pos = at + 1
+            cache = None
+            continue
+        cache = None
         opener_indent = len(lines[at].expandtabs(4)) - len(lines[at].expandtabs(4).lstrip())
         lines[at] = lines[at].lstrip()
         run = re.match(r"`{3,}|~{3,}", lines[at])
