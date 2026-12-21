@@ -19038,8 +19038,8 @@ row (`connection_call`, `connection_calls.audit_connection_call`): `success`; `d
 refusal before the session; `error` with the code for a `ConnectionCallError`, a timeout
 marked "outcome unknown"; `cancelled`, "outcome unknown"; `error` with the type name for
 anything else. A row that cannot be written is logged at error level. One log line per call
-names app, connection, tool, status, duration and byte counts; a refused caller and a
-refused approval write `denied` rows, and a value that is not a valid name is recorded as
+names app, connection, tool, status, duration and byte counts; a refused caller, a body the
+route refuses (by its code, never the body) and a refused approval write `denied` rows, and a value that is not a valid name is recorded as
 `<invalid>`. Not built here (RFC
 Phases 2 and 3): the status call and SDK helpers, and an App Kit example.
 

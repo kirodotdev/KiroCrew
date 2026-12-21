@@ -1247,6 +1247,31 @@ async def test_the_route_refuses_a_large_or_bad_body_before_sending(
 
 
 @pytest.mark.asyncio
+async def test_a_body_the_route_refuses_writes_one_row(
+    gateway: tuple[TestClient, FakeMcp], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refusal before the call path is audited by its code, never with the body."""
+    client, fake = gateway
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "kiro_crew.sel.sel", lambda: SimpleNamespace(log_api_access=lambda **kw: rows.append(kw))
+    )
+    headers = {"X-Test-Caller": "app", "X-Test-App": APP}
+    secret = "body-secret-text"
+    resp = await client.post(_PATH, json={"tool": TOOL, "arguments": [secret]}, headers=headers)
+    assert resp.status == 400
+    big = b"{" + b" " * calls.MAX_REQUEST_BYTES + b"}"
+    resp = await client.post(_PATH, data=big, headers=headers)
+    assert resp.status == 413
+    assert [(r["outcome"], r["error"]) for r in rows] == [
+        ("denied", "invalid_json"),
+        ("denied", "body_too_large"),
+    ]
+    assert all(f"caller=backend connection={SLUG} tool=<invalid>" in r["resources"] for r in rows)
+    assert secret not in json.dumps(rows) and fake.seen == []
+
+
+@pytest.mark.asyncio
 async def test_the_in_flight_refusal_carries_retry_after(
     gateway: tuple[TestClient, FakeMcp], monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -89,10 +89,16 @@ async def handle_connection_call(request: web.Request) -> web.Response:
                 403, "forbidden", "Only this app's own token may call its Connection tools."
             )
         )
-    if request.content_length is not None and request.content_length > MAX_REQUEST_BYTES:
-        return _error(ConnectionCallError(413, "body_too_large", "The request is too large."))
     try:
+        if request.content_length is not None and request.content_length > MAX_REQUEST_BYTES:
+            raise ConnectionCallError(413, "body_too_large", "The request is too large.")
         tool, arguments = parse_call_body(await _read_body(request))
+    except ConnectionCallError as exc:
+        # A body refused before the call path still writes its one row: the code
+        # only, never the body, and no tool name, since none was validated.
+        audit_connection_call(name, slug, "", caller, "denied", exc.code)
+        return _error(exc)
+    try:
         result = await call_connection_tool(name, slug, tool, arguments, caller=caller)
     except ConnectionCallError as exc:
         return _error(exc)
