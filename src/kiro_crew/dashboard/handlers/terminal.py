@@ -742,19 +742,17 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                 return ws
         await ws.prepare(request)
         if placeholder and session_id in close_requests:
-            # A DELETE closed this tab before its shell started: start none, and
-            # leave any shell this open would displace in place (the finally
-            # below puts it back).
+            # A DELETE closed this tab before its shell started: start none. The
+            # DELETE handler already audited the close. The placeholder held the
+            # displaced shell's slot, so the shell goes back in this same step:
+            # during the close's await another opener sees the cap full.
             registry.pop(session_id, None)
             close_requests.discard(session_id)
             placeholder = False
-            _sel().log_api_access(
-                caller=caller,
-                operation="terminal.session.delete",
-                outcome="ok",
-                source="dashboard",
-                resources=f"session={session_id},closed_while_opening=1",
-            )
+            if evicted is not None:
+                displaced, evicted = evicted, None
+                if not _restore_evicted_shell(registry, displaced):
+                    await _end_evicted_shell(request.app, displaced, max_sessions)
             await _close_terminal_ws_bounded(ws)
             return ws
         if evicted is not None:
@@ -1074,15 +1072,7 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
         close_requests.discard(session_id)
         if registry.get(session_id) is sess:
             del registry[session_id]
-            # The open itself succeeded and was audited; this records the close.
-            _sel().log_api_access(
-                caller=caller,
-                operation="terminal.session.delete",
-                outcome="ok",
-                source="dashboard",
-                resources=f"session={session_id},closed_while_opening=1",
-            )
-            # The shell ends first, so a slow close handshake cannot keep it
+            # The DELETE handler already audited the close. The shell ends first, so a slow close handshake cannot keep it
             # running outside the registry.
             await _kill_session(sess)
             await _close_terminal_ws_bounded(ws)

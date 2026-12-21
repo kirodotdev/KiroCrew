@@ -4529,8 +4529,9 @@ response, `200 {"deleted": id}`, with an `ok` SEL API-access event. It does not
 cancel the setup: when the request is already there once the handshake
 completes, the opener starts no shell and displaces no idle shell; otherwise it
 checks again once its shell is published, on both the POSIX and the Windows
-branch, then removes the session, ends the shell and closes the socket. Either
-way the close is audited as an `ok` `terminal.session.delete`. An open that ends without publishing a
+branch, then removes the session, ends the shell and closes the socket. The
+DELETE handler's own `ok` `terminal.session.delete` record is the close's
+only audit record; the opener writes none. An open that ends without publishing a
 shell drops the request. Without this, a tab closed while its shell started got
 a 409 the frontend does not retry, and the shell ran on until the orphan reaper.
 Missing ids retain 404, and deleting a published session retains its normal

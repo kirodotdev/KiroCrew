@@ -236,7 +236,11 @@ class TestApiTerminalWs:
         holder["delete"] = _make_request(registry=registry, session_id="new")
         holder["delete"].app = req.app
         spawn = AsyncMock()
-        with patches[0], patches[1], patches[2], patches[3] as close, patches[4]:
+        during_close: list = []
+        with patches[0] as sel, patches[1], patches[2], patches[3] as close, patches[4]:
+            # The displaced shell is back before the close awaits, so an opener
+            # arriving during that await sees the cap full, not a free slot.
+            close.side_effect = lambda *_a, **_k: during_close.append(dict(registry))
             with (
                 patches[5] as end_evicted,
                 patch.object(terminal.asyncio, "create_subprocess_exec", spawn),
@@ -245,9 +249,14 @@ class TestApiTerminalWs:
         assert holder["status"] == 200
         end_evicted.assert_not_awaited()
         spawn.assert_not_awaited()
-        close.assert_awaited_once()
+        assert during_close == [{"old": old, "busy": busy}]
         assert registry == {"old": old, "busy": busy}
         assert req.app["state"]._terminal_close_requested == set()
+        deletes = [
+            c for c in sel.return_value.log_api_access.call_args_list
+            if c.kwargs["operation"] == "terminal.session.delete"
+        ]
+        assert len(deletes) == 1
 
     @pytest.mark.asyncio
     async def test_an_unavailable_cwd_at_the_cap_puts_the_displaced_shell_back(self):
@@ -861,7 +870,7 @@ class TestApiTerminalWs:
             patch.object(terminal, "_sel") as mock_sel,
         ):
             mock_sel.return_value.log_api_access = MagicMock()
-            yield
+            yield mock_sel
 
     @pytest.mark.asyncio
     async def test_windows_conpty_spawn_leaves_the_event_loop_free(self):
@@ -962,7 +971,7 @@ class TestApiTerminalWs:
         started, release = asyncio.Event(), threading.Event()
         spawn, seen = self._gated_windows_spawn(started, release, wp)
 
-        with self._windows_open_patched(ws, spawn):
+        with self._windows_open_patched(ws, spawn) as mock_sel:
             task = asyncio.create_task(terminal.api_terminal_ws(req))
             try:
                 await await_until(started, what="the ConPTY spawn starting")
@@ -979,6 +988,11 @@ class TestApiTerminalWs:
         ws.close.assert_awaited_once()
         assert registry == {}
         assert req.app["state"]._terminal_close_requested == set()
+        deletes = [
+            c for c in mock_sel.return_value.log_api_access.call_args_list
+            if c.kwargs["operation"] == "terminal.session.delete"
+        ]
+        assert len(deletes) == 1
 
     @pytest.mark.asyncio
     async def test_posix_delete_during_spawn_ends_the_shell_once_it_starts(self):
@@ -1026,6 +1040,11 @@ class TestApiTerminalWs:
         ws.close.assert_awaited_once()
         assert registry == {}
         assert req.app["state"]._terminal_close_requested == set()
+        deletes = [
+            c for c in mock_sel.return_value.log_api_access.call_args_list
+            if c.kwargs["operation"] == "terminal.session.delete"
+        ]
+        assert len(deletes) == 1
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
