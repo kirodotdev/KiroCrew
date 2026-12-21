@@ -1595,7 +1595,9 @@ A base `config set` of a key `config.local.json` also sets still writes `config.
 and exits 0, then prints a stderr warning per overlay key that decides a written leaf
 (`_overlay_shadowing_keys` over `_written_leaf_paths`): a value at the leaf, or a
 non-object value at an ancestor, which the deep merge puts in place of the whole
-subtree. Paths are segment tuples, so a mapping key with a literal dot (a model id)
+subtree. An empty object written where the overlay holds an object is not named: the
+merge keeps the overlay's keys over it, and the write still clears every other key
+there (`_written_leaves_overlay_decides`). Paths are segment tuples, so a mapping key with a literal dot (a model id)
 stays one segment, and the warning names its parent, the deepest dotted key that can
 address it. The overlay is read as the loader reads it (`read_endorsed_config_text`),
 shared with the `config defaults --adopt` report through `_read_overlay`. The
@@ -4025,7 +4027,9 @@ Consequences, and they are the point:
   `kirocrew config set` (`cli_config._print_restart_hint`) prints the same hint
   for each marked leaf the write set or dropped whose value moved, leaf by leaf,
   skipping those `config.local.json` shadows; a `--local` write compares the
-  value that loads, merged over `config.json`.
+  value that loads, merged over `config.json`. `config set --file` and
+  `config set --local --file` print it after the install through the same code,
+  per top-level key of the old and new documents; a refused install prints none.
 - Adding a hot-appliable field is a schema change plus an applier, never a
   handler edit. Marking a field `restart=True` is the admission that no applier
   exists for it.
