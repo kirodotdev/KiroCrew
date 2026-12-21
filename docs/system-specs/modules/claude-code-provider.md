@@ -1426,7 +1426,15 @@ file that changes after the read can only have gained a rule Crew did not carry,
 its allows never load either way. That startup window is closed too:
 `_verify_claude_project_denies_unchanged` re-reads both files after `session/new` (or
 `session/load`) and before the first prompt, and stops the harness when either holds a
-deny or ask rule the envelope did not ship, or cannot be examined. A rule added after that
+deny or ask rule the envelope did not ship, or cannot be examined. When
+`settings.local.json` is another open Crew session's seed, as Crew wrote it or as Claude
+Code saved it again (`_holds_crew_seed_claude_code_resaved`), only a deny rule it gained
+counts (read before a worker's filter), less one a crewmate worker left out of its
+envelope as that session's (`_claude_seed_denies_left_out`, recorded with the envelope;
+the worker's own limits ride in its payload; they stay left out when Claude Code has
+saved that seed again since): that session writes its seed again with
+asks of its own (a credential path that appeared since), which are not a rule the
+project gained. A rule added after that
 is the stated residual: the session's inline settings are fixed at creation, and the
 next session reads the files again. A file whose bytes cannot be examined (a link, a
 non-regular or oversized file, a read error, JSON nested past the parser's depth)
