@@ -211,7 +211,12 @@ async def _summarize_one(state: DashboardState, key: str, *, owner_app: str = ""
     # verdict rather than pass the checks below as a five-word "summary". A CJK
     # mark the trim took goes back when its partner is inside ("阅读《三体》").
     line = text.strip().split("\n", 1)[0].strip()
-    summary = keep_paired_marks(line, line.strip(TITLE_WRAP_CHARS).strip())
+    stripped = line.strip(TITLE_WRAP_CHARS).strip()
+    # The verdict is read on the trimmed form: a restored opening mark
+    # ("「SKIP：...」") would hide the verdict word at its start.
+    if not stripped or is_verdict_reply(stripped, ("SKIP",)):
+        return ""
+    summary = keep_paired_marks(line, stripped)
     if not summary or is_verdict_reply(summary, ("SKIP",)):
         return ""
     summary, _ = redact_exfiltration_urls(summary)

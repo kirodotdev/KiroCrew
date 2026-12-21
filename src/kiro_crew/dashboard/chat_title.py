@@ -896,7 +896,13 @@ def _validate_title_reply(
     told apart from a real title that opens with the word.
     """
     title = _clean_title(text)
-    if not title or _is_verdict_reply(title, control_words):
+    # The verdict is also read without the CJK marks ``_clean_title`` keeps: a
+    # restored opening mark ("「SKIP：...」") would hide the verdict word.
+    if (
+        not title
+        or _is_verdict_reply(title, control_words)
+        or _is_verdict_reply(title.strip(TITLE_WRAP_CHARS), control_words)
+    ):
         return ""
     # ``_clean_title`` strips a final period, so the end-of-sentence shape is
     # read from the reply's first line before that strip.

@@ -310,7 +310,12 @@ def clean_title(raw: str) -> str:
     passed, so a refusal stored here renames a conversation other people see.
     """
     first_line = raw.lstrip().split("\n")[0]
-    title = keep_paired_marks(first_line, first_line.strip(TITLE_WRAP_CHARS + " \t\r"))
+    stripped = first_line.strip(TITLE_WRAP_CHARS + " \t\r")
+    # The verdict is read on the trimmed form: a restored opening mark
+    # ("「SKIP：...」") would hide the verdict word at its start.
+    if not stripped or is_verdict_reply(stripped, (TITLE_SKIP_VERDICT,)):
+        return ""
+    title = keep_paired_marks(first_line, stripped)
     title = title.replace("<", "").replace(">", "")
     if not title or is_verdict_reply(title, (TITLE_SKIP_VERDICT,)):
         return ""

@@ -74,3 +74,23 @@ async def _summarize(tmp_path, monkeypatch, reply: str) -> tuple[str, str | None
 @pytest.mark.parametrize(("reply", "summary"), KEPT + UNCHANGED)
 async def test_the_summary_keeps_a_pair_inside_it(tmp_path, monkeypatch, reply, summary):
     assert await _summarize(tmp_path, monkeypatch, reply) == (summary, summary)
+
+
+# A verdict the model wraps in a mark pair is still a verdict, not a name.
+VERDICTS = ["「SKIP：挨拶のみ」と判断", "「SKIP」"]
+
+
+@pytest.mark.parametrize("reply", VERDICTS)
+def test_a_wrapped_verdict_is_not_a_channel_name(reply):
+    assert clean_title(reply) == ""
+
+
+@pytest.mark.parametrize("reply", VERDICTS)
+def test_a_wrapped_verdict_is_not_a_dashboard_title(reply):
+    assert chat_title._validate_title_reply(reply) == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", VERDICTS)
+async def test_a_wrapped_verdict_is_not_a_summary(tmp_path, monkeypatch, reply):
+    assert await _summarize(tmp_path, monkeypatch, reply) == ("", None)
