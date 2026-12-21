@@ -6326,7 +6326,9 @@ and for Windows (`scripts/ci_file_shard_pins_refresh.py --platform`): from the
 runners, it plans pins from 15 and replays them and the checked-in pins on the 5
 newest, and it rewrites the platform's pin and weights files, on a branch for a
 person to merge, only when the checked-in pins leave the heaviest shard over
-1.10 times the mean and the new ones bring it to 1.10 or under. Without `--every-file` the script pins the 800 heaviest files
+1.04 times the mean and the new ones bring it to 1.04 or under. Each
+platform's shard count is the one its checked-in pin file's `# shards: N`
+header names. Without `--every-file` the script pins the 800 heaviest files
 and hashes the rest, and the hashed rest is uneven: planned from 11 green runs
 and replayed on the one held out (12 runs, 2026-11-18), the heaviest Linux shard
 carried a median 1.07x the mean test seconds with 800 pins and 1.02x with every
