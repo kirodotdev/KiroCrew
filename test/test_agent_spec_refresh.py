@@ -180,12 +180,17 @@ class TestRefreshDynamicFieldsStripsStaleUrl:
         old_root = tmp_path / "Cellar" / "kc" / "0.15.0.4" / "libexec"
         kept_live = tmp_path / "still-here"
         kept_live.mkdir()
+        live_root = tmp_path / "Cellar" / "kc" / "0.15.9.9"
+        live_root.mkdir()
         shipped = {
             "PY": str(new_root / "bin" / "python3"),
             "DATA": str(new_root / "share"),
             "LIVE": str(new_root / "share"),
             "MINE": str(new_root / "bin" / "python3"),
             "TWO_FOLDERS": str(new_root / "bin" / "python3"),
+            "OTHER_FILE": str(new_root / "bin" / "python3"),
+            "UNVERSIONED": str(new_root / "bin" / "python3"),
+            "OLD_ROOT_LIVE": str(new_root / "bin" / "python3"),
             "PLAIN": "full",
         }
         extra = {"edition-extra": {"command": str(new_root / "bin" / "python3"), "env": shipped}}
@@ -197,6 +202,14 @@ class TestRefreshDynamicFieldsStripsStaleUrl:
             "TWO_FOLDERS": str(
                 tmp_path / "Cellar" / "mine" / "0.15.0.4" / "libexec" / "bin" / "python3"
             ),
+            # A not-yet-created file beside the shipped one is the user's.
+            "OTHER_FILE": str(new_root / "bin" / "custom-python"),
+            # A swapped folder with no version in its name is the user's.
+            "UNVERSIONED": str(
+                tmp_path / "Cellar" / "kc" / "custom" / "libexec" / "bin" / "python3"
+            ),
+            # An old install folder that is still there is not a removed install.
+            "OLD_ROOT_LIVE": str(live_root / "libexec" / "bin" / "python3"),
             "PLAIN": "fake-user-value",
         }
         config = {"mcpServers": {"edition-extra": {"command": "/v1/python3", "env": spec_env}}}
@@ -208,6 +221,9 @@ class TestRefreshDynamicFieldsStripsStaleUrl:
         assert env["LIVE"] == str(kept_live)
         assert env["MINE"] == spec_env["MINE"]
         assert env["TWO_FOLDERS"] == spec_env["TWO_FOLDERS"]
+        assert env["OTHER_FILE"] == spec_env["OTHER_FILE"]
+        assert env["UNVERSIONED"] == spec_env["UNVERSIONED"]
+        assert env["OLD_ROOT_LIVE"] == spec_env["OLD_ROOT_LIVE"]
         assert env["PLAIN"] == "fake-user-value"
 
     def test_edition_extra_env_restored_when_entry_has_none(self):

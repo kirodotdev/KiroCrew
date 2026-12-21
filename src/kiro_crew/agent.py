@@ -1382,7 +1382,7 @@ def _refresh_dynamic_fields(
     managed_mcp.refresh_managed_servers(mcp, gated_off=gated_off, registry_mode=registry_mode)
 
     # Edition-contributed MCP servers (PlatformContext): see _refresh_edition_servers.
-    _refresh_edition_servers(mcp)
+    _refresh_edition_servers(mcp, _extra_mcp_servers())
 
     # Security: hooks always from bundled config.
     # Hard-fail if bundled defaults are missing — deny-by-default.

@@ -289,11 +289,14 @@ def _is_removed_install_path(stored: object, shipped: object) -> bool:
     """True when *stored* is an edition env path into an install that is gone.
 
     The spec keeps no record of which env values a gateway wrote, so this asks
-    whether *stored* is what an earlier build's edition would have written: an
-    absolute path that does not exist, the same depth as the *shipped* path
-    that does exist, and different from it in exactly one folder (the versioned
-    install folder an update replaced). A value the user set rarely has that
-    shape, and one that does names nothing, so the server could not use it.
+    whether *stored* is what an earlier build's edition would have written: the
+    *shipped* path with one versioned install folder swapped for another. Both
+    are absolute and the same depth, and they differ in exactly one component.
+    That component is a folder above the last one (so the relative path under
+    both install roots is the same), its name carries a digit on both sides (a
+    version), and the old folder is missing while the shipped path exists. A
+    value the user set rarely has that shape, and one that does names a folder
+    an update deleted, so the server could not use it.
     shortcut: matches a one-folder version bump only; record the written keys if
     an edition's paths ever change in two folders at once.
     """
@@ -301,15 +304,20 @@ def _is_removed_install_path(stored: object, shipped: object) -> bool:
         return False
     if not (os.path.isabs(stored) and os.path.isabs(shipped)):
         return False
-    if os.path.exists(stored) or not os.path.exists(shipped):
-        return False
     old_parts, new_parts = Path(stored).parts, Path(shipped).parts
     if len(old_parts) != len(new_parts):
         return False
-    return sum(a != b for a, b in zip(old_parts, new_parts)) == 1
+    differing = [i for i, (a, b) in enumerate(zip(old_parts, new_parts)) if a != b]
+    if len(differing) != 1 or differing[0] == len(old_parts) - 1:
+        return False
+    i = differing[0]
+    if not all(any(c.isdigit() for c in part) for part in (old_parts[i], new_parts[i])):
+        return False
+    old_root = Path(*old_parts[: i + 1])
+    return not os.path.exists(old_root) and os.path.exists(shipped)
 
 
-def _refresh_edition_servers(mcp: dict) -> None:
+def _refresh_edition_servers(mcp: dict, extra_servers: dict[str, dict]) -> None:
     """Bring the edition's MCP servers in *mcp* up to date, in place.
 
     Seed a missing entry whole. On an existing entry the edition owns the
@@ -321,9 +329,10 @@ def _refresh_edition_servers(mcp: dict) -> None:
     shipped value (:func:`_is_removed_install_path`), while any other value the
     user set is kept. Every other key the user set (autoApprove, disabled, ...)
     is kept. A non-object entry (null included) occupies the name as the user's
-    and is left alone. Standalone contributes {} (unchanged).
+    and is left alone. *extra_servers* is :func:`_extra_mcp_servers`'s answer;
+    standalone contributes {} (unchanged).
     """
-    for name, extra_spec in _extra_mcp_servers().items():
+    for name, extra_spec in extra_servers.items():
         if name not in mcp:
             mcp[name] = dict(extra_spec)
             continue
