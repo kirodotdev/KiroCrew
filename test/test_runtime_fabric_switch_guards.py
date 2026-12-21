@@ -710,7 +710,10 @@ def test_guard3_runs_mains_copies_outside_the_checkout(tmp_path: Path, monkeypat
 
     monkeypatch.setattr(g, "REPO", repo)
     monkeypatch.setattr(g, "extract_base", extract)
-    assert g.run_main_tests(["test/test_a.py"], "HEAD", "0", []) == ({}, 0)
+    report, code = g.run_main_tests(["test/test_a.py"], "HEAD", "0", [], tmp_path / "out")
+    assert code == 0 and report is not None
+    # Read while the private checkout still held the copy: its one test is counted.
+    assert (report.failing, report.ran) == ({}, {"test/test_a.py": 1})
     assert not in_checkout.exists()
 
 
@@ -812,10 +815,14 @@ def test_main_tests_is_red_while_a_reviewed_id_passes_now(key: str, red: bool) -
     assert g.main_tests_red(verdict) is red
 
 
-def test_main_tests_cli_exits_one_on_a_reviewed_id_that_passes_now(monkeypatch, capsys) -> None:
+def test_main_tests_cli_exits_one_on_a_reviewed_id_that_passes_now(
+    monkeypatch, capsys, tmp_path: Path
+) -> None:
     known = (("test/t.py::gone", "MOVED-SEAM", "L1", "patch target moved"),)
+    ran = g.JunitReport({}, {"test/t.py": 1}, {})
     monkeypatch.setattr(g, "runnable_main_tests", lambda files, held: (list(files), []))
-    monkeypatch.setattr(g, "run_main_tests", lambda files, rev, workers, extra: ({}, 0))
+    monkeypatch.setattr(g, "run_main_tests", lambda files, rev, workers, extra, out: (ran, 0))
+    monkeypatch.setattr(g._g3, "artifact_dir", lambda root, main: tmp_path / "evidence")
     data = SimpleNamespace(**{**vars(DATA), "GUARD3_KNOWN": known})
     monkeypatch.setattr(g, "load_data", lambda: data)
     monkeypatch.setattr(g._gm, "main_in_tree", lambda root, base: (DATA.MAIN_BASE, "pinned"))

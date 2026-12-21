@@ -25,8 +25,10 @@ overrides that floor on purpose, so it skips them.
 
 With ``--rf-on-report-dir DIR`` every process writes ``probe-<worker>.json``: how many
 tests read the switch on, and off, at setup. The controller also writes
-``outcomes.tsv``, each node id and its outcome. ``scripts/ci_runtime_fabric_on_lane.py
-compare`` reads both.
+``outcomes.tsv``, each node id and its outcome. A module that fails to import, or skips
+as a whole, runs no test, so its file's own id holds that outcome (``error``,
+``skipped``). Under xdist a collection error exits 1, the exit of an ordinary red, so this
+line is what names it. ``scripts/ci_runtime_fabric_on_lane.py compare`` reads both.
 """
 
 from __future__ import annotations
@@ -104,6 +106,18 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
         _OUTCOMES[nid] = "failed" if report.when == "call" else "error"
     elif nid not in _OUTCOMES and (report.when == "call" or report.skipped):
         _OUTCOMES[nid] = "skipped" if report.skipped else "passed"
+
+
+def pytest_collectreport(report: pytest.CollectReport) -> None:
+    """Record a collector that failed or skipped under its own id. xdist hands the
+    controller only those (a worker sends no passed collect report)."""
+    if _STATE.get("worker") or not _STATE.get("report_dir") or report.passed:
+        return
+    nid = node_id(report.nodeid) or "<session>"
+    if report.failed:
+        _OUTCOMES[nid] = "error"
+    else:
+        _OUTCOMES.setdefault(nid, "skipped")
 
 
 def pytest_sessionfinish(session: pytest.Session) -> None:

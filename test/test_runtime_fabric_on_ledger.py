@@ -132,11 +132,20 @@ def test_a_malformed_ledger_is_refused(tmp_path, text):
         LANE.load_ledger(path)
 
 
-def _report(tmp_path: Path, outcomes: dict[str, str], probes: dict[str, dict[str, int]]) -> Path:
+def _report(
+    tmp_path: Path,
+    outcomes: dict[str, str],
+    probes: dict[str, dict[str, int]],
+    files: list[str] | None = None,
+) -> Path:
+    """A report dir as the workflow leaves it; ``files.txt`` names *files*, by default the
+    file of each outcome."""
     rows = "".join(f"{nodeid}\t{outcome}\n" for nodeid, outcome in outcomes.items())
     (tmp_path / "outcomes.tsv").write_text(rows, encoding="utf-8")
     for worker, counts in probes.items():
         (tmp_path / f"probe-{worker}.json").write_text(json.dumps(counts), encoding="utf-8")
+    listed = sorted({n.split("::", 1)[0] for n in outcomes}) if files is None else files
+    (tmp_path / "files.txt").write_text("".join(f"{f}\n" for f in listed), encoding="utf-8")
     return tmp_path
 
 
@@ -205,6 +214,61 @@ def test_compare_fails_a_run_that_was_not_on(tmp_path, probes, pytest_exit):
 def test_compare_fails_a_run_with_no_outcomes(tmp_path):
     (tmp_path / "probe-gw0.json").write_text(json.dumps({"on": 1, "off": 0}), encoding="utf-8")
     assert LANE.compare(tmp_path, _ledger(HELD)).failed
+
+
+BETA = "test/test_beta.py"
+
+
+@pytest.mark.parametrize(
+    ("beta", "why"),
+    [
+        ({BETA: "error"}, "it failed to collect"),
+        ({BETA: "skipped"}, "it skipped as a whole"),
+        ({f"{BETA}::test_one": "skipped"}, "1 skipped, none ran"),
+        ({}, "0 skipped, none ran"),
+    ],
+    ids=["collection-error", "module-skipped", "every-test-skipped", "no-outcome"],
+)
+def test_compare_fails_a_lane_file_that_ran_no_test(tmp_path, beta, why):
+    """Under xdist a module that fails to import exits 1, the exit of an ordinary red, and
+    no test of its file reports: only the file list can say it never ran."""
+    outcomes = {OTHER: "passed", **beta}
+    report = _report(tmp_path, outcomes, ON, files=["test/test_alpha.py", BETA])
+    verdict = LANE.compare(report, _ledger(), pytest_exit=1 if beta.get(BETA) else 0)
+    assert verdict.not_run == [f"{BETA} ({why})"]
+    assert verdict.failed and "A lane file that ran no test" in LANE.render(verdict)
+    assert not LANE.compare(report, _ledger(), 0, all_skip={BETA: "Windows only"}).not_run
+
+
+def test_a_module_that_fails_to_collect_is_a_red_of_its_file(tmp_path):
+    guarded = LANE.NEVER_LEDGER[0]
+    verdict = LANE.compare(_report(tmp_path, {OTHER: "passed", guarded: "error"}, ON), [], 1)
+    assert verdict.never_ledger == [guarded]
+    assert verdict.not_run == [f"{guarded} (it failed to collect)"]
+
+
+def test_an_all_skip_row_whose_file_runs_a_test_fails(tmp_path):
+    report = _report(tmp_path, {OTHER: "passed"}, ON)
+    verdict = LANE.compare(report, _ledger(), 0, all_skip={"test/test_alpha.py": "Mac only"})
+    assert verdict.skip_runs == ["test/test_alpha.py (1 ran; row: Mac only)"]
+    assert verdict.failed
+
+
+def test_compare_fails_an_exit_1_with_no_red(tmp_path):
+    verdict = LANE.compare(_report(tmp_path, {OTHER: "passed"}, ON), _ledger(), pytest_exit=1)
+    assert verdict.probe_errors == ["pytest exited 1 but no outcome is a red"]
+
+
+def test_compare_fails_a_report_with_no_file_list(tmp_path):
+    report = _report(tmp_path, {OTHER: "passed"}, ON)
+    (report / "files.txt").unlink()
+    verdict = LANE.compare(report, _ledger(), pytest_exit=0)
+    assert any("no files.txt" in error for error in verdict.probe_errors)
+
+
+def test_no_lane_file_may_skip_every_test_without_a_listed_reason():
+    """``ALL_SKIP`` is the only way a lane file may run no test, and each row says why."""
+    assert all(path.startswith(LANE.TEST_ROOTS) and why for path, why in LANE.ALL_SKIP.items())
 
 
 def test_the_lane_runs_the_never_ledger_files_and_every_ledgered_file():

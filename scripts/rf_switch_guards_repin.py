@@ -14,8 +14,9 @@ After the branch merges main, the main the tree holds (``main_in_tree``) is newe
 4. lists the twin rows whose main function main changed (``rf_switch_guards_twins``):
    a person carries main's change into each twin, then runs ``pin-twins``;
 5. runs Guard 3 on the test files both this branch and main changed since the old
-   ``MAIN_BASE`` (``--no-guard3`` prints the command instead) and prints the ids that
-   need a class or that pass now.
+   ``MAIN_BASE`` (``--no-guard3`` prints the command instead) and prints what needs a
+   person: an id that needs a class or passes now, a file that ran no test, a run that
+   did not finish.
 
 Exit 0 when nothing needs a person, 1 when a printed item does, 2 when the main the tree
 holds is not named here. Once this PR has landed there is nothing to re-pin (exit 0).
@@ -123,14 +124,20 @@ def _guard3(g: ModuleType, data: ModuleType, files: list[str], held: str, worker
     lines = [f"guard3 skip {rel}: {why}" for rel, why in skipped]
     if not runnable:
         return lines, 0
-    failing, code = g.run_main_tests(runnable, held, workers, [])
-    verdict = g.judge_main_tests(failing, set(runnable), data.GUARD3_KNOWN, data.MUST_BE_ZERO)
+    out = g._g3.artifact_dir(g.REPO, held)
+    report, code = g.run_main_tests(runnable, held, workers, [], out)
+    verdict = g.judge_run(
+        report, code, runnable, data.GUARD3_KNOWN, data.MUST_BE_ZERO, data.GUARD3_ALL_SKIP
+    )
     needs = 0
-    for key in ("must_be_zero", "new", "now_pass"):
+    for key in g._g3.RED_KEYS:
         for tid in verdict[key]:
             lines.append(f"guard3 {key}: {tid}")
             needs += 1
-    lines.append(f"guard3: {len(runnable)} file(s), pytest exit {code}")
+    record = {"main": held, "files": runnable, "pytest_exit": code, "verdict": verdict}
+    g._g3.write_artifact(out, g.REPO, {**record, "pytest_args": [], "red": bool(needs)})
+    where = g._g3.shown(out, g.REPO)
+    lines.append(f"guard3: {len(runnable)} file(s), pytest exit {code}, evidence {where}")
     return lines, needs
 
 

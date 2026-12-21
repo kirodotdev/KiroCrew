@@ -273,3 +273,70 @@ def test_every_floor_pin_names_a_test_in_the_switch_module():
 )
 def test_node_id_drops_only_the_xdist_group(nodeid, expected):
     assert PLUGIN.node_id(nodeid) == expected
+
+
+#: A lane of its own rootdir, run under xdist as the workflow runs the real one: one test
+#: that passes, a module that fails to import, one that skips as a whole and one whose
+#: every test skips. Its conftest stands in for the rootdir floor the plugin builds on.
+MINI_LANE = {
+    "pytest.ini": "[pytest]\n",
+    "conftest.py": (
+        "import pytest\n\n\n@pytest.fixture\ndef _floor_monkeypatch(monkeypatch):\n"
+        "    return monkeypatch\n"
+    ),
+    "test_ok.py": "def test_ok():\n    pass\n",
+    "test_broken.py": 'raise ImportError("planted: this module fails to import")\n',
+    "test_whole_skip.py": 'import pytest\n\npytest.skip("planted", allow_module_level=True)\n',
+    "test_every_skip.py": (
+        'import pytest\n\n\n@pytest.mark.skip(reason="planted")\ndef test_skipped():\n' "    pass\n"
+    ),
+}
+
+
+def test_a_lane_file_that_runs_no_test_fails_the_comparison(tmp_path):
+    """Under xdist a module that fails to import exits 1, the exit of an ordinary red, and
+    reports no test: the plugin records it under the file's own id, and ``compare`` fails
+    each listed file that ran no test."""
+    spec = importlib.util.spec_from_file_location(
+        "ci_runtime_fabric_on_lane_e2e_helper", ROOT / "scripts" / "ci_runtime_fabric_on_lane.py"
+    )
+    assert spec is not None and spec.loader is not None
+    lane = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = lane
+    spec.loader.exec_module(lane)
+    root, report, scratch = tmp_path / "lane", tmp_path / "report", tmp_path / "tmp"
+    for path in (root, report, scratch):
+        path.mkdir()
+    for name, text in MINI_LANE.items():
+        (root / name).write_text(text, encoding="utf-8")
+    files = sorted(name for name in MINI_LANE if name.startswith("test_"))
+    (report / "files.txt").write_text("".join(f"{f}\n" for f in files), encoding="utf-8")
+    argv = [sys.executable, "-B", "-m", "pytest", "-p", "no:cacheprovider", "-p"]
+    argv += ["no:platformdirs", "-q", "-n", "2", "-p", PLUGIN_NAME]
+    argv += [f"--rf-on-report-dir={report}", *files]
+    proc = subprocess.run(
+        argv,
+        cwd=root,
+        env=_child_env(scratch, scratch, tmp_path / "unused.json"),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    tail = (proc.stdout + proc.stderr)[-4000:]
+    assert proc.returncode == 1, tail
+    rows = (report / "outcomes.tsv").read_text(encoding="utf-8").splitlines()
+    assert dict(row.split("\t") for row in rows) == {
+        "test_broken.py": "error",
+        "test_whole_skip.py": "skipped",
+        "test_every_skip.py::test_skipped": "skipped",
+        "test_ok.py::test_ok": "passed",
+    }, tail
+    verdict = lane.compare(report, [], proc.returncode)
+    assert verdict.not_run == [
+        "test_broken.py (it failed to collect)",
+        "test_every_skip.py (1 skipped, none ran)",
+        "test_whole_skip.py (it skipped as a whole)",
+    ]
+    assert verdict.unexplained == ["test_broken.py"]
+    assert verdict.probe_errors == [] and verdict.failed

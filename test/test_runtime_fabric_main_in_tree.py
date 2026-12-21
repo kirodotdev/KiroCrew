@@ -605,6 +605,7 @@ def _r_data(main_base: str) -> SimpleNamespace:
         FILE_LANE={},
         GUARD3_KNOWN=(),
         MUST_BE_ZERO=frozenset(),
+        GUARD3_ALL_SKIP={},
     )
 
 

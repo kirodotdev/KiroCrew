@@ -1456,3 +1456,8 @@ GUARD3_KNOWN: tuple[tuple[str, str, str, str], ...] = tuple(
     )
     if line
 )
+#: Guard 3: the files whose main copy may run no test on the heavy box (each test
+#: skipped), path -> reason. Any other file that runs no test is red (``not_run``): a
+#: collection error or an all-skip proves nothing. A row whose file runs a test is red
+#: too (``skip_runs``), until it is dropped.
+GUARD3_ALL_SKIP: dict[str, str] = {}
