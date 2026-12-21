@@ -544,21 +544,25 @@ def _load_or_create_secret(
             key = os.urandom(_MIN_KEY_BYTES)
             try:
                 staging_dir = auth_store_staging_dir(key_path.parent)
-            except AuthStoreStagingRefused:
+            except AuthStoreStagingRefused as refusal:
                 # A POLICY refusal, not a home that cannot stage. It will not clear inside
-                # the retry budget -- an operator clears it with one chmod, and the refusal
+                # the retry budget -- an operator clears it with one chmod, or by moving the
+                # data home off a mount that keeps no permission bits, and the refusal
                 # message says which -- and the in-place writer answers none of it: that
                 # writer creates key_path EMPTY and fills it afterwards, so unlocking it here
                 # would trade a misconfigured directory mode for a zero-byte signing key on a
                 # host that published atomically until now. Leave both flags as they are and
                 # break: the loop's exit degrades to the ephemeral secret with the persisted
                 # key untouched, which is what the policy below and this function's own
-                # comment promise for a refusal.
+                # comment promise for a refusal. The refusal's own text ends the warning
+                # because it carries the fix for its cause: a chmod, or moving the data home
+                # off a mount that keeps no permission bits.
                 logger.warning(  # nosemgrep: python-logger-credential-disclosure -- logs the path and the refusal reason only, never key bytes
                     "gateway auth-store staging directory refused for %s; the signing key is "
                     "NOT re-published and this process uses an ephemeral secret. The "
-                    "persisted key is unchanged. Fix the directory and restart.",
+                    "persisted key is unchanged. %s",
                     key_path,
+                    refusal.strerror,
                     exc_info=True,
                 )
                 break

@@ -864,8 +864,8 @@ class RefreshStateManager:
                 logger.warning(  # nosemgrep: python-logger-credential-disclosure -- the rule fires on the "refresh_tokens:" prefix; the arguments are the state-file path and an OSError, never a record value.  # noqa: E501  # fmt: skip
                     "refresh_tokens: auth-store staging directory unusable for %s (%s); "
                     "the record was NOT persisted and this store is now degraded, so "
-                    "every refresh validation fails closed. Repair the staging "
-                    "directory and restart the gateway.",
+                    "every refresh validation fails closed. Fix the cause named in the "
+                    "reason, then restart the gateway.",
                     self._state_path,
                     exc,
                 )

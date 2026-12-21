@@ -1595,6 +1595,10 @@ temps' names and grants no substitution, and it is the `dir_mode=0755` default o
 mount class. On a staging refusal the gateway uses an ephemeral signing secret for that
 process with the persisted key untouched (it does not fall back to the in-place writer, which
 would create the key empty first), and the refresh-token store degrades fail-closed.
+When the `chmod` returned and the write bit is still there, the mount keeps no permission
+bits (WSL drvfs without `metadata`, a drive mounted `umask=000`): the refusal stands, and its
+text, which the signing-key warning repeats, says to move the data home rather than to
+`chmod` the directory.
 
 A temp written before that directory existed is an artefact already on disk, which
 masking forward cannot reach, so both launchers sweep
