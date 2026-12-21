@@ -43,7 +43,7 @@ def test_off_the_agent_sdk_sharing_facade_lists_mains_names_and_star_imports(mon
     assert facade.__all__ == _MAIN_SHARING_ALL
     assert sorted(_star(facade.__name__)) == sorted(_MAIN_SHARING_ALL)
     with pytest.raises(AttributeError, match=f"module '{facade.__name__}' has no attribute"):
-        facade.SHAREABLE_ORIGINS_POOLED  # noqa: B018 - main's module lacks it too
+        facade.SHAREABLE_ORIGINS  # noqa: B018 - main's module lacks it too
 
 
 def test_on_the_agent_sdk_sharing_facade_adds_the_fabric_names_and_star_imports(
@@ -54,11 +54,9 @@ def test_on_the_agent_sdk_sharing_facade_adds_the_fabric_names_and_star_imports(
 
     names = facade.__all__
     assert names[: len(_MAIN_SHARING_ALL)] == _MAIN_SHARING_ALL
-    assert set(names) == set(_MAIN_SHARING_ALL) | {"set_share_principal_reader"} | set(
-        facade._OWNED
-    )
+    assert set(names) == set(_MAIN_SHARING_ALL) | set(facade._OWNED)
     star = _star(facade.__name__)
-    assert star["SHAREABLE_ORIGINS_POOLED"] is fabric.SHAREABLE_ORIGINS_POOLED
+    assert star["SHAREABLE_ORIGINS"] is fabric.SHAREABLE_ORIGINS
 
 
 def _modules_with_a_module_getattr() -> list[str]:

@@ -39,7 +39,7 @@ def make_placement(era: str = "acct-A", provider=None, **overrides):
     if runtime_fabric_on():
         from kiro_crew.providers.chat_share_fabric import ChatSharePlacement
 
-        # Every placement here is one person's unless a test says not.
+        # Every placement here shares one pool unless a test says not.
         scope = {"principal": "owner-1"}
     else:
         from kiro_crew.providers.chat_share import ChatSharePlacement

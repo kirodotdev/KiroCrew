@@ -14,7 +14,6 @@ Writes: ``_app``, ``_auto_tagged``, ``_binding``, ``_channel_runtime_origin``, `
 ``_eager_spawn_reported_resume``, ``_eager_spawn_retry_at``, ``_eager_spawn_task``,
 ``_engine_promoted_model``, ``_fork_lock``, ``_fork_title_spent``,
 ``_hidden_scratch_notice_shown``, ``_human_seen``, ``_last_stop_reason``, ``_lineage_minted``,
-``_live_attribution``,
 ``_mcp_banner_shown``, ``_mcp_report``,
 ``_mcp_report_session_id``, ``_mcp_sign_in_notice_shown``, ``_memory_assignment_from_history``,
 ``_model_pick_lock``, ``_model_withheld``, ``_nest_minted``, ``_nest_parent``,
@@ -326,9 +325,6 @@ def init_session_fields(self: _ChatSlot) -> None:
     #: until stamped or read back, then write-once. Persisted by the
     #: metadata codec's ``attribution`` row.
     self._attribution = None
-    #: The attribution THIS process stamped on the slot from a request, never
-    #: persisted: chat runtime sharing trusts only it (``live_slot_creator``).
-    self._live_attribution = None
     #: Shared Crew participants (``shared_crew.participants``): the people who
     #: have written here, for the session and Bot rows' initials. Persisted by the
     #: metadata codec's ``participants`` row.

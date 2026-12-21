@@ -7033,11 +7033,10 @@ keys its own agent and spec instead, so it never runs on another's list. An
 installed app's agent that has tools is projected onto KAS with `tool_search` added
 to its `tools` (`acp/kas_app_loader.with_app_tool_search_loader`, applied by
 `harness.kas.resolve_projected_spec` and to a bound app spec), so an app's turn
-joins its app's pool of processes (`#app:<app>` in the principal, never a person's
-pool): the loader reaches only tools the spec already grants.
+joins the gateway's one pool of processes as a chat does: the loader reaches only
+tools the spec already grants.
 A spec that mounts nothing, or that lists `tool_search` in `excludedTools`, keeps
-its own process. With `agent.chat_runtime_sharing_isolate_people` on, an app's turn
-(origin `other`) is not a shareable origin and keeps its own process either way.
+its own process.
 
 `mcp_server_wait` is in every row because every shipped agent's turn can be told a
 server is still starting (the `[MCP SERVERS]` block), and a load in front of the

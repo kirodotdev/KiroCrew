@@ -17,7 +17,6 @@ from kiro_crew.config.resolution import _FABRIC_FIELDS, _FABRIC_KEYS_MAIN_DROPPE
 
 #: Per fabric key: the value config.json stores, and the default, which the overlay sets.
 _CASES = {
-    ("agent", "chat_runtime_sharing_isolate_people"): (True, None),
     ("agent", "workflow_default_width"): (4, None),
     ("dashboard", "session_create_rate"): (7, 20),
     ("resource_limits", "background_cpu_weight"): (50, None),

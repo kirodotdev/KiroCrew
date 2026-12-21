@@ -13,7 +13,6 @@ from kiro_crew.config.schema import SCHEMA_REGISTRY
 
 #: key -> the reader whose behaviour ``edition_locks.runtime_fabric_on()`` changes.
 FABRIC_GATED_KEYS: dict[str, str] = {
-    "agent.chat_runtime_sharing_isolate_people": "acp/chat_runtime_sharing.py share_principal_of",
     "agent.chat_runtime_sharing_max_sessions": "acp/chat_runtime_sharing.py (sharing_enabled)",
     "agent.chat_runtime_sharing_harnesses": "acp/chat_runtime_sharing.py (sharing_enabled)",
     "agent.workflow_default_width": "workflows/runner.py run_width",

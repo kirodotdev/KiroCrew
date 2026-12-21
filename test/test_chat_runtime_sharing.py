@@ -16,7 +16,6 @@ from pathlib import Path
 
 import pytest
 from chat_runtime_sharing_helpers import confirming, make_placement
-from sharing_isolated import _people_isolated  # noqa: F401
 
 import kiro_crew.runtime_ownership as ro
 from kiro_crew.acp.chat_runtime_sharing_fabric import (
@@ -374,7 +373,7 @@ class TestChatSharingEligibility:
         assert chat_sharing_ineligible_reason(**{**args, "memory_mode": "incognito"}) == (
             "memory_mode_not_shareable"
         )
-        assert chat_sharing_ineligible_reason(**{**args, "session_key": "hook:nightly"}) == (
+        assert chat_sharing_ineligible_reason(**{**args, "session_key": "taskrunner:nightly"}) == (
             "origin_not_dashboard"
         )
 
@@ -392,8 +391,9 @@ class TestChatSharingEligibility:
     @pytest.mark.parametrize(
         "key",
         [
-            "hook:pre-commit",
-            "task:runner-7",
+            "taskrunner:runner-7",
+            "side:chat-12-1790000000",
+            "thread:chat-12-1790000000:m1",
             "subagent:abc123",
             "telegram:kirocrew:direct:8743158320",
             None,
@@ -582,7 +582,7 @@ class TestTheRefusalNamesItsBranch:
             ({"backend": ACP_BACKEND_KIRO}, "backend_not_chat_shareable"),
             ({"harness_enabled": False}, "harness_switched_off"),
             ({"memory_mode": "incognito"}, "memory_mode_not_shareable"),
-            ({"session_key": "hook:pre-commit"}, "origin_not_dashboard"),
+            ({"session_key": "taskrunner:runner-7"}, "origin_not_dashboard"),
         ],
     )
     def test_each_refusal_names_its_own_branch(self, overrides, reason):

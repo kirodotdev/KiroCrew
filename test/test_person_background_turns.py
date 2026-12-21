@@ -1,4 +1,4 @@
-"""A background-agent turn on a chat's person's own process (``person_background_turns``).
+"""A background-agent turn on the KAS process its chat is on (``person_background_turns``).
 
 Which turns go there (the background agent, a tool-less spec, a private V2 member
 store), and that the turn's session is destroyed and its spend recorded once, with a
@@ -290,7 +290,7 @@ async def test_a_retried_turn_reports_every_attempts_request_ids(monkeypatch, te
 async def test_a_chats_retried_background_turn_reports_every_attempts_request_ids(
     monkeypatch, telemetry
 ) -> None:
-    """``background_turn`` for one chat, on that chat's person's process, reports the
+    """``background_turn`` for one chat, on the process that chat is on, reports the
     event main's shared-session turn reports."""
     client = _TurnClient()
     monkeypatch.setattr(person_background_mod, "AcpSessionProvider", lambda *a, **k: client)

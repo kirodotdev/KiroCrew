@@ -104,7 +104,7 @@ def test_lifted_a_ninth_step_still_meets_mains_shared_nodes_bound(lifted) -> Non
     """The lift is for sub-agents only: ``shared_nodes`` refuses a ninth step, so it
     takes the dedicated path. That path's origin is pooled on this line, so the pool
     may still place the step on any of its processes, the chat's own included."""
-    from kiro_crew.acp.chat_runtime_sharing_fabric import SHAREABLE_ORIGINS_POOLED
+    from kiro_crew.acp.chat_runtime_sharing_fabric import SHAREABLE_ORIGINS
     from kiro_crew.messaging.link import telemetry_channel_of
 
     sessions = _Sessions()
@@ -113,4 +113,4 @@ def test_lifted_a_ninth_step_still_meets_mains_shared_nodes_bound(lifted) -> Non
     assert parent_places_capped() is False
     assert _host(sessions) is None
     for key in ("wf:r:8", "wf-pool:r:8"):
-        assert telemetry_channel_of(key) in SHAREABLE_ORIGINS_POOLED
+        assert telemetry_channel_of(key) in SHAREABLE_ORIGINS

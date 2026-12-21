@@ -85,7 +85,6 @@
         "tool_search_min_tokens": 50000,
         "session_sharing": true,
         "chat_runtime_sharing_max_sessions": 10,
-        "chat_runtime_sharing_isolate_people": null,
         "chat_runtime_sharing_harnesses": {
           "kas": true,
           "codex": false,
@@ -1452,21 +1451,6 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 10
-    },
-    {
-      "path": "agent.chat_runtime_sharing_isolate_people",
-      "kind": "core",
-      "type": "boolean",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Chat Runtime Sharing: one process per person",
-      "help": "With the runtime_fabric feature preview on; no effect while it is off. Unset (the default): on while Shared Crew is on, off otherwise. Off: every shared dashboard chat, cron run and workflow step joins one pool of shared agent processes, whoever started it, so sessions on one process see each other's sandbox mounts and process credentials. On: only one confirmed person's sessions share a process, and an app, a system caller, an unknown caller or a workflow step gets a process of its own. Either way an app's sessions pool per app, apart from a person's.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": null,
-      "nullable": true
     },
     {
       "path": "agent.chat_runtime_sharing_harnesses",

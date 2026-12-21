@@ -1283,10 +1283,6 @@ async def create_session(
         # unattributed, so ordinary human use never consumes an automated caller's
         # share.
         slot._created_by = caller_key
-        if runtime_fabric_on():  # the caller's person
-            from kiro_crew.shared_crew.attribution import inherit_live_creator
-
-            inherit_live_creator(slot, live_caller)
         # Counted now, in the cap test's synchronous window, so parallel creates
         # cannot both pass it.
         note_new_worker(slot.key, child_execution)

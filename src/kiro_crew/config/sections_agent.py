@@ -984,21 +984,6 @@ class AgentConfig:
             ),
         ),
     )
-    chat_runtime_sharing_isolate_people: bool | None = field(
-        default=None,
-        metadata=_meta(
-            "Chat Runtime Sharing: one process per person",
-            "With the runtime_fabric feature preview on; no effect while it is off. "
-            "Unset (the default): on while Shared Crew is on, off otherwise. Off: "
-            "every shared dashboard chat, cron run and workflow step joins one pool "
-            "of shared agent processes, whoever started it, so sessions on "
-            "one process see each other's sandbox mounts and process credentials. "
-            "On: only one confirmed person's "
-            "sessions share a process, and an app, a system caller, an unknown caller "
-            "or a workflow step gets a process of its own. Either way an app's "
-            "sessions pool per app, apart from a person's.",
-        ),
-    )
     chat_runtime_sharing_harnesses: dict = field(
         default_factory=_chat_runtime_sharing_harness_defaults,
         metadata=_meta(

@@ -501,7 +501,7 @@ A session on an `AcpRuntime` is put on its configured model by ONE function,
   through `agent_sdk/drivers/acp.py`).
 - A fresh Task Runner Codex session on its run's shared runtime
   (`_apply_codex_task_model` in `session_allocation.py`, through the same SDK driver).
-- A background task's session on its person's own KAS process
+- A background task's session on the KAS process its chat is on
   (`acp/person_background.py`), with the background agent's `acp_effective_model`
   selection, so it runs on the background role's model, never on the chat's.
 

@@ -1,4 +1,4 @@
-"""A mid-session MCP sign-in on an engine one person's chats share (runtime fabric on).
+"""A mid-session MCP sign-in on an engine the gateway's chats share (runtime fabric on).
 
 Loaded only with the ``runtime_fabric`` preview on:
 ``kas_mcp_lazy_sign_in.deliver_mid_session_consent`` reads the switch first and asks
@@ -6,24 +6,24 @@ Loaded only with the ``runtime_fabric`` preview on:
 main's rule alone decides.
 
 The engine's link names no session, and main refuses it unless exactly one session
-on the runtime holds the server and nothing unseen might, because two sessions there
-may be two people and a link handed to the wrong one would bind one person's
-sign-in to another's connection. With the fabric on, chats share one engine by
-default, so two chats holding one OAuth-gated remote server is the ordinary case:
-after the authorization server forgets its tokens, every re-sign-in is refused, the
-chat that needs it is shown no card, and its tool call fails with "more than one
-session may hold that MCP server".
+on the runtime holds the server and nothing unseen might, because a link handed to
+the wrong session would bind a sign-in to a connection that session does not use.
+With the fabric on, chats share one engine by default, so two chats holding one
+OAuth-gated remote server is the ordinary case: after the authorization server
+forgets its tokens, every re-sign-in is refused, the chat that needs it is shown no
+card, and its tool call fails with "more than one session may hold that MCP server".
 
-On an engine the fabric placed, the two people case is ruled out by the placement,
-not by the link: every lease on it was taken under a ``ChatRuntimeKey`` whose
-``trust_scope`` names its person (``chat_runtime_sharing_fabric.share_principal_of``),
-and a child, a workflow step or a person's background session joins its own chat's
-process. So when every live lease on the runtime carries one trust scope that is one
-person, every session there, seen or not, is that person's, and so is every
-connection the engine holds of a remote server: one for the sessions that declare it
-alike in one folder (``kas_mcp_session_scope`` scopes only stdio servers), one more
-per other folder, each keeping the sign-in under one key (the server's URL, headers
-and OAuth config). A sign-in finished from any of them is that person's.
+On an engine the fabric placed, every session shares the engine's connections: every
+lease on it was taken under a ``ChatRuntimeKey`` whose ``trust_scope`` names the
+gateway's one sharing pool (``chat_runtime_sharing_fabric.share_principal_of``), and a
+child, a workflow step or a chat's background session joins its own chat's process.
+So when every live lease on the runtime carries one trust scope, every session there,
+seen or not, is in that pool, and the engine holds one connection of a remote server
+for the sessions that declare it alike in one folder (``kas_mcp_session_scope``
+scopes only stdio servers), one more per other folder, each keeping the sign-in
+under one key (the server's URL, headers and OAuth config). A sign-in finished from
+any of them serves them all. This holds on a Shared Crew gateway as on one person's:
+the owner and every admitted teammate share engines as one person's chats do.
 
 Which chat is shown the link: one whose turn is running and whose MCP report holds
 the server (``server_claim`` ``held``). The 401 came from a call, and a turn's call
@@ -38,24 +38,22 @@ newest link can finish the sign-in, and moving it would leave the first card dea
 
 Only registered sessions are looked at. A session this runtime cannot see (a start
 still running, an unconfirmed teardown, a native subagent) and a child announced to
-another session are not, so with one person proven the link is shown where main
+another session are not, so with one pool proven the link is shown where main
 refuses it with "a session this runtime cannot see may hold that MCP server" or
-"another session's child session may hold that MCP server": such a session is that
-person's too. A running session whose report does not show the server (missing,
+"another session's child session may hold that MCP server": such a session is in
+that pool too. A running session whose report does not show the server (missing,
 partial, not yet heard from the host) is not a candidate and does not block one.
 
 Kept as main's refusal, with main's words: an engine no sharing lease names (a
 registration lease names the runtime itself) or one beside a sharing lease, leases
-under two scopes, a scope whose person is empty, the one pool every caller shares
-while people are not isolated (``POOL_PRINCIPAL``) when Shared Crew is on, which
-happens only with ``agent.chat_runtime_sharing_isolate_people`` set false, or cannot
-be read, and no running holder (a view's call between turns). With Shared Crew off
-only the owner reaches the gateway, so the pool is the owner. The explicit-sign-in
+under two scopes (a ``_place_alone`` start's scope is its own), a scope whose pool is
+empty, and no running holder (a view's call between turns). The explicit-sign-in
 slot check runs after this, in main's code.
 
-What this cannot tell, all within one person: a view's call between turns of an
-idle chat meets the 401 while another chat's turn holding the server runs, and that
-other chat is shown the card; two folders' connections that both meet the 401 open
+What this cannot tell, all within one pool: the chat shown the link may be a
+teammate's on a Shared Crew gateway, as it may be another of the owner's chats; a
+view's call between turns of an idle chat meets the 401 while another chat's turn
+holding the server runs, and that other chat is shown the card; two folders' connections that both meet the 401 open
 two flows, both shown in the one chat picked, whose later card replaces the earlier,
 so the earlier connection's held call waits for its own attempt to end; a turn ended
 by Crew without the engine's answer (a cancel never acknowledged, a stalled tool, the
@@ -98,14 +96,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("kiro_crew.acp.runtime")
 
-#: Separates a person from the app whose sessions pool apart (``share_principal_of``).
-_APP_SPLIT = "#app:"
-
 
 def turn_holder(
     self: AcpRuntime, server_name: str, refusal: str, flow_id: str = ""
 ) -> tuple[str, str]:
-    """The session shown *server_name*'s link on a one-person engine, or ``""`` and *refusal*.
+    """The session shown *server_name*'s link on a one-pool engine, or ``""`` and *refusal*.
 
     *refusal* is main's reason (``lone_holder``); it is returned unchanged whenever
     this cannot name the session, so the engine's error reads as main's. *flow_id*
@@ -114,7 +109,7 @@ def turn_holder(
     clean = sanitize_sink_text(server_name, NAME_CAP)
     if not clean or clean != server_name or len(clean) >= NAME_CAP:
         return "", refusal
-    if not one_person(self):
+    if not one_pool(self):
         return "", refusal
     reports = self._mcp_reports()
 
@@ -126,7 +121,7 @@ def turn_holder(
     if kept and holds(kept):
         logger.info(
             "Mid-session MCP sign-in link for %s stays with session %s, which this "
-            "flow's link went to on this one-person engine; main's rule refused it: %s",
+            "flow's link went to on this one-pool engine; main's rule refused it: %s",
             clean,
             kept,
             refusal,
@@ -142,7 +137,7 @@ def turn_holder(
     chosen = min(running, key=lambda session_id: _pick_order(self, session_id))
     logger.info(
         "Mid-session MCP sign-in link for %s goes to session %s, of %d whose turn "
-        "runs on this one-person engine and holds it; main's rule refused it: %s",
+        "runs on this one-pool engine and holds it; main's rule refused it: %s",
         clean,
         chosen,
         len(running),
@@ -213,10 +208,10 @@ def close_after_failed_sign_in(self: AcpRuntime, params: dict[str, Any]) -> None
         )
 
 
-def one_person(self: AcpRuntime) -> bool:
-    """Whether every live lease on this runtime is one person's (see the module docstring)."""
+def one_pool(self: AcpRuntime) -> bool:
+    """Whether every live lease on this runtime is in one sharing pool (see the module docstring)."""
     from kiro_crew import runtime_ownership
-    from kiro_crew.acp.chat_runtime_sharing_fabric import POOL_PRINCIPAL, ChatRuntimeKey
+    from kiro_crew.acp.chat_runtime_sharing_fabric import ChatRuntimeKey
 
     table = runtime_ownership.table()
     read = getattr(table, "lease_keys_on_runtime", None)
@@ -224,26 +219,7 @@ def one_person(self: AcpRuntime) -> bool:
     scopes = {key.trust_scope for key in keys if isinstance(key, ChatRuntimeKey)}
     if not keys or len(scopes) != 1 or not all(isinstance(k, ChatRuntimeKey) for k in keys):
         return False
-    person = next(iter(scopes))[0]
-    if not person:
-        return False
-    if person.split(_APP_SPLIT, 1)[0] != POOL_PRINCIPAL:
-        return True
-    return not _others_may_reach()
+    return bool(next(iter(scopes))[0])
 
 
-def _others_may_reach() -> bool:
-    """Whether people other than the owner may reach this gateway (Shared Crew on).
-
-    An unreadable switch answers True: other people may be in.
-    """
-    try:
-        from kiro_crew.shared_crew.preview import preview_enabled
-
-        return bool(preview_enabled())
-    except Exception:  # noqa: BLE001 - unknown Shared Crew state may let people in
-        logger.debug("Shared Crew switch unreadable for a mid-session sign-in", exc_info=True)
-        return True
-
-
-__all__ = ["close_after_failed_sign_in", "one_person", "turn_holder"]
+__all__ = ["close_after_failed_sign_in", "one_pool", "turn_holder"]

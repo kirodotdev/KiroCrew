@@ -1608,10 +1608,6 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             _actor,
             prior_user_turns=sum(1 for m in slot.messages if m.get("role") == "user"),
         )
-        from kiro_crew.shared_crew.attribution import restamp_live_creator
-
-        # A slot restored from disk shares again once its recorded creator sends.
-        restamp_live_creator(slot, _actor)
         from kiro_crew.dashboard import slot_buffers
 
         # A hold a restart restored into this idle slot is owed to this turn.

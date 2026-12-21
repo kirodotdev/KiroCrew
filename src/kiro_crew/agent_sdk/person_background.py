@@ -1,4 +1,4 @@
-"""A background task's session on its person's own KAS process, for application code.
+"""A background task's session on the KAS process its chat is on, for application code.
 
 Hands out ``open_person_background`` (``acp.person_background``) and the
 ``AcpSessionProvider`` class (``acp.session_provider``) that wraps that session as a

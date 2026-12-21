@@ -5,7 +5,7 @@ KAS takes its Tool Search settings and ``neverDefer`` list once per process, in
 keys its own agent (``chat_runtime_sharing.agent_pins_tool_surface``): on another
 spec's process its deferred tools would sit behind a loader it cannot call. App agents
 are written with a short tools list and no loader, so every app turn founded a KAS
-process of its own instead of joining its person's. The loader lets the session load
+process of its own instead of joining the gateway's one pool. The loader lets the session load
 any tool its own spec grants that the process defers, and grants nothing the spec
 does not, so an app agent that has tools gets it, and joins.
 

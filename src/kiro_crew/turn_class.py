@@ -116,14 +116,12 @@ def holds_binding(session_key: str) -> bool:
 
 def own_scope(session_key: str, backend_override: str | None = None) -> bool:
     """Whether the placement keeps *session_key* on a KAS engine of its own: KAS by
-    positive identity, an origin the chat placement pools, and either a share principal
-    that is the key itself or a gateway whose KAS engine the placement refuses by
-    structure (``limits_off.refused_by_structure``, asked for the session's own pin:
-    below the sharing floor, registry mode, or no KAS start has read that pin's engine
-    as sharing yet). The operator's switches off are not structure: with them off a
-    session weighs one slot, a Bot pinned to KAS included, unless its share principal
-    is its own key (a cron run, or a chat with no confirmed person while people are
-    isolated), which still holds an engine of its own. Memory only, on the loop."""
+    positive identity, an origin the chat placement pools, and a gateway whose KAS
+    engine the placement refuses by structure (``limits_off.refused_by_structure``,
+    asked for the session's own pin: below the sharing floor, registry mode, or no KAS
+    start has read that pin's engine as sharing yet). The operator's switches off are
+    not structure: with them off a session weighs one slot, a Bot pinned to KAS
+    included. Memory only, on the loop."""
     from kiro_crew.edition_locks import runtime_fabric_on
 
     if not runtime_fabric_on():
@@ -140,11 +138,8 @@ def own_scope(session_key: str, backend_override: str | None = None) -> bool:
     backend = backend_override or (runs_on(cfg, session_key) if cfg is not None else None)
     return (
         backend == ACP_BACKEND_KAS
-        and telemetry_channel_of(session_key) in crs.SHAREABLE_ORIGINS_POOLED
-        and (
-            crs.share_principal_of(session_key) == session_key
-            or limits_off.refused_by_structure(ACP_BACKEND_KAS, unknown_ready=False, pin=pin)
-        )
+        and telemetry_channel_of(session_key) in crs.SHAREABLE_ORIGINS
+        and limits_off.refused_by_structure(ACP_BACKEND_KAS, unknown_ready=False, pin=pin)
     )
 
 

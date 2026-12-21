@@ -60,12 +60,6 @@ def _returned_codes(function) -> set[str]:
 
 
 @pytest.fixture
-def one_user(monkeypatch):
-    """A gateway one person drives: the fabric pools every origin it shares."""
-    monkeypatch.setattr(sharing_fabric, "isolates_people", lambda: False)
-
-
-@pytest.fixture
 def bound():
     """``bound(key)``: run *key*'s session in a working directory of its own."""
 
@@ -103,7 +97,7 @@ def test_every_fabric_refusal_on_kas_prices_an_engine_of_its_own():
 
 
 @pytest.mark.parametrize("key", _POOLED_KEYS)
-def test_a_workspace_bound_session_is_refused_where_it_would_otherwise_share(one_user, bound, key):
+def test_a_workspace_bound_session_is_refused_where_it_would_otherwise_share(bound, key):
     assert _reason(key) == ""
     bound(key)
     assert _reason(key) == "session_workspace"
@@ -153,7 +147,7 @@ def _resolve(key: str, refused: MagicMock, engine_read: MagicMock):
 
 
 @pytest.mark.parametrize("key", _POOLED_KEYS)
-def test_a_workspace_bound_session_never_joins_a_shared_engine(one_user, bound, key):
+def test_a_workspace_bound_session_never_joins_a_shared_engine(bound, key):
     refused, engine_read = MagicMock(), MagicMock(return_value=True)
     assert _resolve(key, refused, engine_read) is not None, "unbound, the start is placed"
     refused.assert_not_called()

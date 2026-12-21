@@ -1,4 +1,4 @@
-"""A mid-session MCP sign-in on an engine two chats of one person share, switch on.
+"""A mid-session MCP sign-in on an engine two chats of one pool share, switch on.
 
 With the runtime fabric on, chats share one KAS engine by default, keyed to one trust
 scope (``chat_runtime_sharing_fabric.ChatRuntimeKey``). Two chats that both hold an
@@ -8,11 +8,11 @@ its tokens the engine opens a mid-session sign-in (``_kiro/openExternalUrl`` wit
 (``kas_mcp_lazy_sign_in.lone_holder``) refuses it because more than one session holds
 the server, so the chat that needs it gets no card and its tool call fails. These tests
 pin that, switch on, the link goes to a holder whose turn is running when every lease
-on the engine is one person's (the chat a dashboard shows first, else the oldest running
-turn; a re-sent link of one flow stays with the session it first went to), that the
-shapes the placement does not prove one person keep main's refusal, that main's unseen
-session and child session refusals are lifted there, and that with the switch off
-nothing changes.
+on the engine is in one pool (the chat a dashboard shows first, else the oldest running
+turn; a re-sent link of one flow stays with the session it first went to), on a Shared
+Crew gateway as on one person's, that the shapes the placement does not prove one pool
+keep main's refusal, that main's unseen session and child session refusals are lifted
+there, and that with the switch off nothing changes.
 """
 
 from __future__ import annotations
@@ -90,7 +90,7 @@ def _dashboard_chat(runtime: AcpRuntime, session_id: str) -> list[JsonRpcMessage
     return drawn
 
 
-def _key(person: str = "alice") -> ChatRuntimeKey:
+def _key(pool: str = POOL_PRINCIPAL) -> ChatRuntimeKey:
     return ChatRuntimeKey.build(
         work_dir=None,
         agent="",
@@ -101,7 +101,7 @@ def _key(person: str = "alice") -> ChatRuntimeKey:
         memory_mode="persistent",
         mcp_gateway_overlay=None,
         mcp_gateway_socket=None,
-        trust_scope=(person, "", ""),
+        trust_scope=(pool, "", ""),
     )
 
 
@@ -180,7 +180,7 @@ async def _two_chats_one_running(monkeypatch, key: object = None) -> AcpRuntime:
 
 
 @pytest.mark.asyncio
-async def test_the_running_chat_gets_the_link_on_an_engine_one_person_shares(
+async def test_the_running_chat_gets_the_link_on_an_engine_one_pool_shares(
     runtime_fabric_on, monkeypatch
 ):
     """The real-machine failure: the AS restarted, chat-2's call met the 401, chat-1
@@ -212,10 +212,8 @@ async def test_the_running_chat_gets_the_link_on_an_engine_one_person_shares(
 
 
 @pytest.mark.asyncio
-async def test_the_pool_of_a_gateway_only_its_owner_reaches_is_one_person(
-    runtime_fabric_on, monkeypatch
-):
-    """People not isolated because Shared Crew is off: every lease is the owner's."""
+async def test_the_pool_of_a_gateway_only_its_owner_reaches_relaxes(runtime_fabric_on, monkeypatch):
+    """Shared Crew off: every lease is the owner's, in the one pool."""
     _shared_crew(monkeypatch, False)
     runtime = await _two_chats_one_running(monkeypatch, _key(POOL_PRINCIPAL))
     replies = _answers(runtime, monkeypatch)
@@ -228,10 +226,11 @@ async def test_the_pool_of_a_gateway_only_its_owner_reaches_is_one_person(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("shared_crew", [True, None], ids=["shared-crew-on", "unreadable"])
-async def test_a_pool_other_people_may_reach_keeps_mains_refusal(
+async def test_a_pool_other_people_may_reach_relaxes_too(
     runtime_fabric_on, monkeypatch, shared_crew
 ):
-    """Isolation turned off while Shared Crew lets others in: the pool may be two people."""
+    """Shared Crew on, or its switch unreadable: the team gateway relaxes as one person's
+    does, because the owner and every teammate share one pool. The switch is not read."""
     from kiro_crew.shared_crew import preview
 
     if shared_crew is None:
@@ -242,25 +241,50 @@ async def test_a_pool_other_people_may_reach_keeps_mains_refusal(
         monkeypatch.setattr(preview, "preview_enabled", unreadable)
     else:
         _shared_crew(monkeypatch, shared_crew)
-    runtime = await _two_chats_one_running(monkeypatch, _key(f"{POOL_PRINCIPAL}#app:notes"))
+    runtime = await _two_chats_one_running(monkeypatch, _key(POOL_PRINCIPAL))
     replies = _answers(runtime, monkeypatch)
 
     await runtime._answer_open_external_url(5, _lazy())
 
-    assert replies == [("error", 5, _TWO_HOLD)]
-    assert _frames(runtime, "s1") == [] and _frames(runtime, "s2") == []
+    assert replies == [("result", 5, {"success": True})]
+    assert _frames(runtime, "s1") == []
+    assert [f.params["sessionId"] for f in _frames(runtime, "s2")] == ["s2"]
 
 
 @pytest.mark.asyncio
-async def test_two_people_on_one_engine_keep_mains_refusal(runtime_fabric_on, monkeypatch):
-    """Leases under two trust scopes on one process: the link may be the other person's."""
+async def test_two_people_on_one_engine_get_the_link_on_a_team_gateway(
+    runtime_fabric_on, monkeypatch
+):
+    """The owner's idle chat and a teammate's running chat lease one engine in the one
+    pool: the teammate's chat, whose turn met the 401, is shown the link."""
     _shared_crew(monkeypatch, True)
     runtime = _runtime(("s1", ["remote"]), ("s2", ["remote"]))
     await _place(
         monkeypatch,
         runtime,
-        (_key("alice"), "dashboard:chat-1"),
-        (_key("bob"), "dashboard:chat-2"),
+        (_key(), "dashboard:chat-1-1790000000"),
+        (_key(), "dashboard:chat-2-1790000001"),
+    )
+    _turn_running(runtime, "s2", 41)
+    replies = _answers(runtime, monkeypatch)
+
+    await runtime._answer_open_external_url(5, _lazy())
+
+    assert replies == [("result", 5, {"success": True})]
+    assert _frames(runtime, "s1") == []
+    assert [f.params["sessionId"] for f in _frames(runtime, "s2")] == ["s2"]
+
+
+@pytest.mark.asyncio
+async def test_two_scopes_on_one_engine_keep_mains_refusal(runtime_fabric_on, monkeypatch):
+    """A pool lease beside a start placed alone (a scope of its own) proves no one pool."""
+    _shared_crew(monkeypatch, False)
+    runtime = _runtime(("s1", ["remote"]), ("s2", ["remote"]))
+    await _place(
+        monkeypatch,
+        runtime,
+        (_key(), "dashboard:chat-1"),
+        (_key("gen-alone-2"), "dashboard:chat-2"),
     )
     _turn_running(runtime, "s2", 41)
     replies = _answers(runtime, monkeypatch)
@@ -306,7 +330,7 @@ async def test_no_running_holder_keeps_mains_refusal(runtime_fabric_on, monkeypa
 
 @pytest.mark.asyncio
 async def test_of_two_running_holders_the_oldest_turn_gets_the_link(runtime_fabric_on, monkeypatch):
-    """A conductor's workers, all one person's, run at once: the link is not refused.
+    """A conductor's workers, all in one pool, run at once: the link is not refused.
 
     No dashboard chat shows either session, so the turn the engine was sent first
     gets it, whatever order the sessions registered in, and the same state picks the
@@ -362,7 +386,7 @@ async def test_of_two_running_holders_the_dashboard_chat_gets_the_link(
 async def test_a_running_session_whose_servers_are_unknown_is_not_picked(
     runtime_fabric_on, monkeypatch
 ):
-    """A running turn on a session with no report is the same person's: the holder whose
+    """A running turn on a session with no report is in the same pool: the holder whose
     report has the server gets the link, even though that turn started later."""
     _shared_crew(monkeypatch, False)
     runtime = await _two_chats_one_running(monkeypatch)
@@ -403,7 +427,7 @@ async def test_a_lone_running_session_that_may_hold_the_server_keeps_mains_refus
 async def test_a_registration_lease_beside_a_sharing_lease_keeps_mains_refusal(
     runtime_fabric_on, monkeypatch
 ):
-    """One lease names a person, another only the runtime: the second proves no scope."""
+    """One lease names the pool, another only the runtime: the second proves no scope."""
     _shared_crew(monkeypatch, False)
     runtime = _runtime(("s1", ["remote"]), ("s2", ["remote"]))
     await _place(monkeypatch, runtime, (_key(), "dashboard:chat-1"), (runtime, "dashboard:chat-2"))
@@ -417,10 +441,8 @@ async def test_a_registration_lease_beside_a_sharing_lease_keeps_mains_refusal(
 
 
 @pytest.mark.asyncio
-async def test_a_trust_scope_that_names_no_person_keeps_mains_refusal(
-    runtime_fabric_on, monkeypatch
-):
-    """Every lease shares one scope, but that scope's person is empty."""
+async def test_a_trust_scope_that_names_no_pool_keeps_mains_refusal(runtime_fabric_on, monkeypatch):
+    """Every lease shares one scope, but that scope's pool is empty."""
     _shared_crew(monkeypatch, False)
     runtime = await _two_chats_one_running(monkeypatch, _key(""))
     replies = _answers(runtime, monkeypatch)
@@ -446,12 +468,12 @@ def _unseen_or_child(runtime: AcpRuntime, shape: str) -> str:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("shape", ["unseen", "child"])
-async def test_one_person_lifts_mains_unseen_and_child_session_refusals(
+async def test_one_pool_lifts_mains_unseen_and_child_session_refusals(
     runtime_fabric_on, monkeypatch, shape
 ):
     """s2 alone holds the server, but main refuses it because a session it cannot see
     (a start in flight) or a child of another session might hold it too. On an engine
-    every lease of which is one person's, those sessions are that person's, so the
+    every lease of which is in one pool, those sessions are in that pool, so the
     running holder gets the link; with no running holder main's words stay."""
     _shared_crew(monkeypatch, False)
     runtime = _runtime(("s1", ["other"]), ("s2", ["remote"]))
@@ -517,10 +539,10 @@ async def test_a_re_sent_link_stays_with_the_session_it_first_went_to(
 
 
 @pytest.mark.asyncio
-async def test_a_re_sent_link_once_a_second_person_leases_the_engine_is_refused(
+async def test_a_re_sent_link_once_a_second_scope_leases_the_engine_is_refused(
     runtime_fabric_on, monkeypatch
 ):
-    """The flow's session still lives, but the leases now name two people."""
+    """The flow's session still lives, but the leases now name two scopes."""
     _shared_crew(monkeypatch, True)
     runtime = await _two_chats_one_running(monkeypatch)
     replies = _answers(runtime, monkeypatch)
@@ -529,8 +551,8 @@ async def test_a_re_sent_link_once_a_second_person_leases_the_engine_is_refused(
     await _place(
         monkeypatch,
         runtime,
-        (_key("alice"), "dashboard:chat-1"),
-        (_key("bob"), "dashboard:chat-2"),
+        (_key(), "dashboard:chat-1"),
+        (_key("gen-alone-2"), "dashboard:chat-2"),
     )
 
     await runtime._answer_open_external_url(6, _lazy(url=_URL.replace("lazy-1", "lazy-2")))
@@ -733,7 +755,7 @@ async def test_a_malformed_sign_in_end_changes_nothing(runtime_fabric_on, monkey
 
 
 @pytest.mark.asyncio
-async def test_off_two_holders_on_one_person_engine_are_refused_as_on_main(monkeypatch):
+async def test_off_two_holders_on_one_pool_engine_are_refused_as_on_main(monkeypatch):
     """Off, main's rule alone: refused with main's reason, and the fabric is never asked."""
     from kiro_crew.edition_locks import runtime_fabric_on
 

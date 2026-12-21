@@ -51,5 +51,10 @@ def test_a_channel_thread_keeps_a_process_of_its_own(key, member_context):
     assert chat_sharing_ineligible_reason(**args) == "origin_not_dashboard"
 
 
-def test_only_dashboard_and_cron_origins_share():
-    assert SHAREABLE_ORIGINS == frozenset({"dashboard", "cron"})
+def test_no_channel_origin_shares():
+    from kiro_crew.messaging.link import CHANNEL_SESSION_NAMESPACES
+
+    assert not SHAREABLE_ORIGINS & set(CHANNEL_SESSION_NAMESPACES)
+    assert SHAREABLE_ORIGINS == frozenset(
+        {"dashboard", "cron", "other", "consolidation", "workflow_pool", "workflow"}
+    )

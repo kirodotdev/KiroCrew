@@ -22,7 +22,7 @@ are among them: while :data:`HOST_MEMORY` is lifted the agents slice gets
 ``resource_limits.scope_memory_high_pct`` is kept
 (``sandbox_slice._desired_slice_memory_high``, ``sandbox_cgroup._scope_memory_high_mb``).
 No name here lifts a hard ``MemoryMax`` ceiling, which stays at main's value or lower.
-Who may share a process (``shared_crew.attribution.individual_principal_id``),
+Which sessions may share a process (``acp.chat_runtime_sharing_fabric``),
 approvals, every seal, mask, bind and namespace of the sandbox, and every other
 security rule are untouched by it.
 """

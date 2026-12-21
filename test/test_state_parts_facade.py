@@ -486,7 +486,6 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_coordinator_approvals": ("value", "None"),
     "_created_by": ("value", "''"),
     "_attribution": ("value", "None"),
-    "_live_attribution": ("value", "None"),
     "_created_by_sid": ("value", "''"),
     "_crew_dispatch_notice_turn_gen": ("value", "-1"),
     "_crew_log_opened_sid": ("value", "''"),

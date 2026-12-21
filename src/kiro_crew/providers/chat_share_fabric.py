@@ -3,7 +3,7 @@
 Loaded only with the ``runtime_fabric`` preview on: :func:`kiro_crew.providers.chat_share.resolve_chat_share`
 reads the switch first and hands the start here. With it off that module runs main's
 ``chat_runtime_sharing`` preview exactly. What differs here: the key carries the
-session's trust scope (:func:`~kiro_crew.acp.chat_runtime_sharing_fabric.share_principal_of`)
+gateway's one sharing pool (:func:`~kiro_crew.acp.chat_runtime_sharing_fabric.share_principal_of`)
 instead of its session tree, a KAS start records its readiness, a lease-table wait is
 timed as queue time, a joiner whose MCP init failed closes a poisoned engine to joins,
 and a KAS engine at the native sub-agent floor lets such a chat share. Every unchanged
@@ -111,10 +111,8 @@ class ChatSharePlacement(main.ChatSharePlacement):
         self._clock = tuple(getattr(provider, name, None) for name in names)
         # The folder's sealed project MCP files, keyed where the folder is not.
         self._project_seal = project_seal
-        # The trust scope, read once at this start (``trust_scope_for``): sessions share
-        # only within the scope ``share_principal_of`` answers (one person, or the one
-        # pool where people are not isolated) and, off KAS, a Bot session only with its
-        # own member and store.
+        # The sharing scope, read once at this start: the gateway's one pool, and off
+        # KAS a Bot session's own member and store (``trust_scope_for``).
         self._principal = principal or session_key
         self._member_scope = member_scope
         # An agent whose spec decides the process's Tool Search keeps its agent and
@@ -703,8 +701,7 @@ async def resolve_chat_share(
         )
         main.record_refused(refusal, backend=backend)
         return None
-    # Read on the loop: the reader looks up the gateway's live slot.
-    principal = share_principal_of(session_key, getattr(provider, "owning_app", "") or "")
+    principal = share_principal_of(session_key)
     kas_ready = False
     if backend == ACP_BACKEND_KAS and harness_enabled:
         pin = getattr(provider, "_harness_pin", "") or ""

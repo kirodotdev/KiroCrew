@@ -1946,8 +1946,8 @@ never spawns `kiro-cli` in tests. Two production adapters:
   and fewer than `KAS_SHARED_NODES_PER_PARENT` (8) steps sit on it, whatever
   `limits_off.PARENT_PLACES` says (that switch lifts the sub-agent bound only).
   A ninth step takes the dedicated path; on a gateway whose chats share processes
-  its `wf:`/`wf-pool:` origin is pooled while people are not isolated
-  (`chat_runtime_sharing.SHAREABLE_ORIGINS_POOLED`), so the pool may place it on any
+  its `wf:`/`wf-pool:` origin is pooled
+  (`chat_runtime_sharing.SHAREABLE_ORIGINS`), so the pool may place it on any
   of its processes, the chat's own included, up to the per-process session bound.
   Otherwise, and
   whenever the shared open raises or `open_task_session` takes its own dedicated

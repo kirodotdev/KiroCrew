@@ -208,7 +208,6 @@ class TestSchemaApiEndpoint:
 
 #: The runtime fabric's own settings: the schema serves them only with it on.
 _FABRIC_ONLY_KEYS = {
-    "agent.chat_runtime_sharing_isolate_people",
     "agent.workflow_default_width",
     "dashboard.session_create_rate",
     "resource_limits.background_cpu_weight",

@@ -8260,9 +8260,7 @@ Bot pin from the harness that pin runs on, `crewmate_harness.pinned_backend`, as
 start resolves it, and for a Bot's own session with no pin from its member route,
 `mate_worker.crewmate_worker_backend`, both through `worker_mcp_selection.runs_on`, so a Bot pinned to another harness weighs one slot, and
 `record_price` reads its refusal on that harness too; an origin in
-`SHAREABLE_ORIGINS_POOLED`, and either a share principal that is the key itself: a
-workflow step, a cron run or a chat with no confirmed person while people are isolated;
-or a gateway whose KAS engine the placement refuses by structure,
+`SHAREABLE_ORIGINS`; and a gateway whose KAS engine the placement refuses by structure,
 `limits_off.refused_by_structure`, read on the engine of the session's own pin, such as
 an engine below the sharing floor or an engine no KAS start has
 read as sharing yet (for a Bot pin, `crewmate_harness.route_pin`, that pin's engine),
@@ -8309,8 +8307,8 @@ slice's `memory.max` killed an engine. At two slots the machine ceiling holds 11
 claims (230 slots), 115 x 198 MB plus the slice's 1.5 GB base staying under that host's
 25,245 MiB `memory.max`. A worker that names its servers keeps one launcher per name and
 weighs one slot; not measured past a few names. **A Bot's engine is not priced (debt).** A Bot's own worker is priced as a plain
-worker is. On a harness in `chat_runtime_sharing.BOT_SHARING_BACKENDS` one person's Bots
-share that person's engines (`trust_scope_for` leaves the Bot and store out of the key), so
+worker is. On a harness in `chat_runtime_sharing.BOT_SHARING_BACKENDS` Bots share the
+pool's engines (`trust_scope_for` leaves the Bot and store out of the key), so
 a Bot's worker fills shared engines and its engine is covered as a plain worker's is. On a
 harness outside that set each Bot keeps engines of its own, and no claim prices them: the
 budget sees one only at its next free reading (`agent_budget.LIMIT_TTL_SECS`). The sizes
@@ -8334,9 +8332,7 @@ reading, an empty budget; real = 315 MiB an engine plus 9 MiB a worker):
 `test_worker_lean_claim.py::test_debt_a_bots_engine_is_not_priced`
 pins this. What would close it: price the engine where it is created, not where a worker
 claims. With the
-operator's switches off a session weighs one slot (a Bot pinned to KAS included),
-except one whose share principal is its own key (a cron run, or a chat with no confirmed
-person while people are isolated), which still holds an engine of its own as above; a
+operator's switches off a session weighs one slot (a Bot pinned to KAS included); a
 session on another harness weighs one slot, as before. `in_use`
 is the sum of the weights; a claim is admitted while `in_use` plus its own weight
 fits the limit read as above, so the free reading and the machine ceiling price a

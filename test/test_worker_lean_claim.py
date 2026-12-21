@@ -15,6 +15,7 @@ import inspect
 from types import SimpleNamespace
 
 import pytest
+from shared_crew_gate import shared_crew  # noqa: F401
 
 from kiro_crew import execution_context, turn_class
 from kiro_crew import worker_mcp_selection as sel
@@ -643,17 +644,6 @@ def test_the_price_is_the_placements_answer(world, monkeypatch, reason, price):
     assert sel.record_price(KEY) == price
 
 
-def test_a_scope_of_one_under_isolation_weighs_an_engine(world, monkeypatch):
-    """People isolated and no confirmed person: the placement's principal is the
-    session's own key, so it shares with nobody. Stubbed as the placement's answer."""
-    monkeypatch.setattr(turn_class, "classify_now", lambda key, **_k: (None, "c1"))
-    turn_class.forget()
-    assert _claim_price(KEY) == sel.PRICE_LEAN
-    monkeypatch.setattr(crs_fabric, "share_principal_of", lambda key: key)
-    turn_class.forget()
-    assert _claim_price(KEY) == sel.PRICE_OWN_ENGINE
-
-
 def test_the_budget_claim_passes_the_own_engine_price(monkeypatch):
     from kiro_crew import claims_fabric
     from kiro_crew.agent_budget import AGENT_BUDGET
@@ -724,16 +714,16 @@ def test_the_default_gateway_keeps_the_lift_the_price_and_the_width(kas_gateway,
 
 
 @pytest.fixture
-def isolated(world, monkeypatch):
-    """People kept apart and no confirmed person: every key is its own share principal."""
-    monkeypatch.setattr(crs_fabric, "isolates_people", lambda: True)
-    monkeypatch.setattr(crs_fabric, "_principal_reader", None)
+def kept_apart(world):
+    """A KAS start found an engine that queues chats: the placement keeps every origin it
+    pools on an engine of its own (``limits_off.refused_by_structure``)."""
+    crs_fabric.note_kas_ready("", False)
     return world
 
 
-def test_thirteen_isolated_workflows_stay_under_free_memory(isolated):
-    """13 workflows of 16 steps start inside one 30 s window on an isolated 32 GB gateway;
-    each step engine takes about 340 MB of the free reading. What is granted never passes
+def test_thirteen_workflows_kept_apart_stay_under_free_memory(kept_apart):
+    """13 workflows of 16 steps start inside one 30 s window on a 32 GB gateway whose
+    KAS engine queues chats; each step engine takes about 340 MB of the free reading. What is granted never passes
     free memory less the reserve, the rest wait, and every step is served."""
     from kiro_crew.agent_budget import (
         PRIORITY_CHILD,
@@ -781,21 +771,29 @@ def test_thirteen_isolated_workflows_stay_under_free_memory(isolated):
 
 
 def test_a_step_on_a_pooled_gateway_pays_what_it_paid(world):
-    """People pooled (one person): a step shares and keeps one slot."""
+    """One pool: a step shares and keeps one slot."""
     assert turn_class.own_scope("wf-pool:run1:0") is False
     turn_class.forget()
     assert _claim_price("wf-pool:run1:0") == ""
 
 
+@pytest.mark.usefixtures("shared_crew")
+@pytest.mark.parametrize("key", [KEY, "wf-pool:run1:0"])
+def test_no_caller_of_the_pool_is_priced_apart_with_shared_crew_on_or_off(world, key):
+    """The owner's chat and a workflow step, teammates admitted or not: both take the one
+    pool, so on an engine that shares neither is kept on an engine of its own."""
+    assert turn_class.own_scope(key) is False
+
+
 @pytest.mark.parametrize("key", ["wf-pool:run1:0", "cron:job-1", "dashboard:chat-9-1"])
-def test_any_claim_the_placement_keeps_apart_pays_an_engine(isolated, monkeypatch, key):
-    """A workflow step, a cron run, and an unbound chat turn with no confirmed person."""
+def test_any_claim_the_placement_keeps_apart_pays_an_engine(kept_apart, monkeypatch, key):
+    """A workflow step, a cron run, and an unbound chat turn."""
     monkeypatch.setattr(turn_class, "classify_now", lambda key, **_k: (None, None))
     turn_class.forget()
     assert _claim_price(key) == sel.PRICE_OWN_ENGINE
 
 
-def test_a_conductors_own_claim_keeps_one_slot(isolated, monkeypatch):
+def test_a_conductors_own_claim_keeps_one_slot(kept_apart, monkeypatch):
     from kiro_crew.agent_budget import PRIORITY_CONDUCTOR
 
     monkeypatch.setattr(turn_class, "classify_now", lambda key, **_k: (PRIORITY_CONDUCTOR, KEY))
@@ -803,22 +801,22 @@ def test_a_conductors_own_claim_keeps_one_slot(isolated, monkeypatch):
     assert _claim_price(KEY) == ""
 
 
-def test_a_scope_of_one_on_a_claude_gateway_pays_one_slot(isolated, monkeypatch):
+def test_a_scope_of_one_on_a_claude_gateway_pays_one_slot(kept_apart, monkeypatch):
     """B1: KAS by positive identity; another harness has no own-engine figure."""
-    isolated.backend = "claude"
+    kept_apart.backend = "claude"
     monkeypatch.setattr(turn_class, "classify_now", lambda key, **_k: (None, "c1"))
     turn_class.forget()
     assert _claim_price(KEY) == ""
     assert turn_class.own_scope("wf-pool:run1:0") is False
 
 
-def test_a_sub_agent_on_its_parents_process_is_not_priced_apart(isolated):
+def test_a_sub_agent_on_its_parents_process_is_not_priced_apart(kept_apart):
     """A sub-agent shares its parent's process by another rule: its origin is not one
     the chat placement pools."""
     assert turn_class.own_scope("subagent:0123abcd") is False
 
 
-def test_a_pool_workers_turn_carries_the_own_engine_price(isolated, monkeypatch):
+def test_a_pool_workers_turn_carries_the_own_engine_price(kept_apart, monkeypatch):
     from kiro_crew.agent_budget import AGENT_BUDGET
     from kiro_crew.workflows.agent_pool import _WorkflowSessionWorker
 

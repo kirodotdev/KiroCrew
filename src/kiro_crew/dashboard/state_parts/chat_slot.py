@@ -159,7 +159,6 @@ class _ChatSlot:
         "_last_stop_reason",
         "_created_by",
         "_attribution",
-        "_live_attribution",
         "_participants",
         "_participants_dropped",
         "_created_by_sid",
@@ -539,8 +538,6 @@ class _ChatSlot:
     _last_stop_reason: str
     _created_by: str
     _attribution: Any
-    #: The attribution this process stamped (``shared_crew.attribution``); memory only.
-    _live_attribution: Any
     _participants: list[dict[str, Any]]
     _participants_dropped: dict[str, Any]
     _created_by_sid: str

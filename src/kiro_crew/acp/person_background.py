@@ -1,4 +1,4 @@
-"""Background work done FOR one person, run on that person's own KAS process.
+"""Background work done for one chat, run on the KAS process that chat is on.
 
 A title, a summary, a memory consolidation of one chat's transcript is work on
 that chat's behalf. Instead of the gateway-wide ``_bg`` runtime it runs on the
@@ -6,16 +6,12 @@ shared KAS process the chat itself is on: one fresh session per task, created
 tool-free (the background agent, an empty MCP array), destroyed with its record
 when the task ends, so no task shares context with another or with the chat.
 
-Who the process belongs to is not judged here. :func:`share_principal_of` is the
-one judgement (``shared_crew.attribution.individual_principal_id``), and this
-asks it about the owning chat: the task joins only when the answer is a scope
-wider than the chat alone and the process's key was placed for that same scope.
-Where people are isolated that scope is the owner as a known person; where they
-are not (``isolates_people`` off, a gateway one person drives) it is the one pool,
-``POOL_PRINCIPAL``, which every caller of the gateway takes. Anything else (no
-owner, an unknown or system owner while people are isolated, a process of its own,
-a closed or dead one, a non-KAS harness or background backend, a failed start)
-answers None, and the caller keeps the ``_bg`` path it always had.
+Which process is shareable is not judged here. :func:`share_principal_of` is the
+one judgement, and this asks it about the owning chat: the task joins only a
+process whose key was placed in that same sharing pool. Anything else (no owner,
+a process of its own, a closed or dead one, a non-KAS harness or background
+backend, a failed start) answers None, and the caller keeps the ``_bg`` path it
+always had.
 """
 
 from __future__ import annotations
@@ -89,7 +85,7 @@ async def release_lease(runtime: Any, lease: str | None) -> None:
 async def _apply_background_model(handle: Any, agent: str, config: Any) -> None:
     """Put the session on *agent*'s model as the ``_bg`` runtime's start selects it.
 
-    The process runs the person's chat, so without this the task would run, and be
+    The process runs the owning chat's agent, so without this the task would run, and be
     billed, on whatever that process gives a new session rather than the
     background role's model (``agent.role_models.background``), read from *config*, the
     session manager's own. A pin that cannot be read or sent leaves the session as it
@@ -118,7 +114,7 @@ async def open_person_background(
     config: Any,
     start_priority: StartPriority = StartPriority.BACKGROUND,
 ) -> PersonBackgroundSession | None:
-    """A fresh tool-free session on *owner_session_key*'s own KAS process, or None.
+    """A fresh tool-free session on the KAS process *owner_session_key* is on, or None.
 
     *background_backend* is the one main runs this turn on, read by the caller from
     its session manager (``_background_spawn_backend``); only KAS joins. *config* is
@@ -127,8 +123,7 @@ async def open_person_background(
     if not owner_session_key:
         return None
     principal = share_principal_of(owner_session_key)
-    if not principal or principal == owner_session_key:
-        # Not one known person: shared for nobody, so this is not a person's task.
+    if not principal:
         return None
     if background_backend == ACP_BACKEND_KAS:
         return await _open_on_owner_process(

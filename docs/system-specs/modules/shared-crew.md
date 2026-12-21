@@ -75,9 +75,9 @@ else is 400 `invalid_body`. Each PUT is written to the SEL
 Connected computers are off while Shared Crew is on, because ownership checks do
 not yet prevent a teammate's chat from reaching another person's computer.
 
-Chat runtime sharing keeps one person per agent process while Shared Crew is on,
-unless the operator wrote `agent.chat_runtime_sharing_isolate_people`
-([runtime-ownership](runtime-ownership.md), "Who shares").
+With the runtime fabric on, chat runtime sharing puts the owner's and every
+admitted teammate's chats in one pool of agent processes, as one person's chats
+share ([runtime-ownership](runtime-ownership.md), "Who shares").
 
 `GET /api/shared-crew/capabilities` reports the gate as `shared_crew_preview` (true or false).
 Each field's help in the Settings schema says it needs Shared Crew turned on in Feature Previews.
