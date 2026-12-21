@@ -95,9 +95,12 @@ def _read_denied_data() -> dict:
     toggle/delete pre-checks read through here off the event loop; folding that
     transient into ``{}`` would answer 404 "unknown user rule" for a rule that
     exists.
+
+    The bytes are decoded as the gate decodes them
+    (``hooks.load_denied_commands_state``): UTF-8 with or without a leading mark,
+    or UTF-16 / UTF-32 as Windows PowerShell 5.1 saves a file by default.
     """
     from kiro_crew.config import loosening_provenance
-    from kiro_crew.user_json import loads_user_json
 
     try:
         # Shows what the gate enforces: where the sandbox seals this keystone, a
@@ -109,7 +112,7 @@ def _read_denied_data() -> dict:
         )
         if content is None:
             return {}
-        loaded = loads_user_json(content.decode("utf-8"))
+        loaded = json.loads(content.decode(json.detect_encoding(content)))
         return loaded if isinstance(loaded, dict) else {}
     except OSError:
         # A read that raises is not an empty file: show what the gate enforces,
@@ -142,13 +145,19 @@ def _read_denied_strict() -> dict:
         )
         if content is None:
             return {}
-        raw = content.decode("utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
+    except OSError as exc:
         raise ConfigCorruptError(str(exc)) from exc
-    from kiro_crew.user_json import loads_user_json
-
     try:
-        loaded = loads_user_json(raw)
+        # Decoded as the gate decodes it: UTF-8 with or without a leading mark, or
+        # UTF-16 / UTF-32. Strict, so bytes that are not text still refuse the save.
+        raw = content.decode(json.detect_encoding(content))
+    except UnicodeDecodeError as exc:
+        from kiro_crew.user_json import NOT_UTF8_REASON, wide_bom_reason
+
+        reason = wide_bom_reason(content) or NOT_UTF8_REASON
+        raise ConfigCorruptError(f"denied_commands.json cannot be decoded: {reason}") from exc
+    try:
+        loaded = json.loads(raw)
     except json.JSONDecodeError as exc:
         raise ConfigCorruptError(f"denied_commands.json is not valid JSON: {exc}") from exc
     if not isinstance(loaded, dict):

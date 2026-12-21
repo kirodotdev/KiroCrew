@@ -5727,11 +5727,14 @@ no file, and a sandboxed process cannot create the file first with `disable_all`
   `denied_commands_user_added` (list of `UserDeniedPattern`). Missing file /
   keys → the default state: no built-in row turned on, only pins and the floors
   enforced. A file saved with one leading UTF-8 byte-order
-  mark is read like the same file without it (`user_json.loads_user_json`, also
-  on the Settings > Security read and write paths and for the webhook contexts in
-  `hooks.json`, whose script-hook readers hand `json.loads` the bytes, which drops
-  the mark too). A file
-  that is missing, not JSON or not an object also yields that state, clears
+  mark, or as UTF-16 or UTF-32 (Windows PowerShell 5.1's default for `Out-File`
+  and `>`), is read like the same text in plain UTF-8: the gate and the
+  Settings > Security read and write paths decode the encoding `json.loads` picks
+  for undecoded bytes (`json.detect_encoding`), strictly, so bytes that are not
+  text in that encoding stay unusable, and the next Settings save writes plain
+  UTF-8. (The webhook contexts in `hooks.json` drop a UTF-8 mark too: their
+  script-hook readers hand `json.loads` the bytes.) A file
+  that is missing, cannot be decoded, is not JSON or is not an object also yields that state, clears
   the last good state recorded for that path, and (when present) logs a
   WARNING because its `user_added` rules and the rows it turned on then do not
   apply. A read that RAISES (a Windows sharing violation outlasting the retry,
