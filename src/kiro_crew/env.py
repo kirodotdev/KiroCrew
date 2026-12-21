@@ -720,14 +720,10 @@ def node_augmented_path(base_path: str = "") -> str:
     ships node 18 against a ``>=22`` requirement), whereas
     ``ensure-node.sh`` installs a version chosen to satisfy the build. Where
     both exist the managed toolchain is the one that works.
-
-    On WSL *base_path*'s Windows drive folders are dropped
-    (:mod:`kiro_crew.env_wsl`), so :func:`find_node_tool` never returns a
-    Windows ``npx`` or ``npm`` wrapper.
     """
     parts = [*node_bin_dirs()]
     if base_path:
-        parts += env_wsl.without_windows_drives(base_path.split(os.pathsep))
+        parts.append(base_path)
     return os.pathsep.join(parts)
 
 
@@ -739,10 +735,18 @@ def find_node_tool(name: str, base_path: str | None = None) -> str | None:
     must surface an actionable message rather than spawning a bare name and
     letting the OS raise ``FileNotFoundError``.
 
+    On WSL the inherited ``PATH`` loses its Windows drive folders
+    (:mod:`kiro_crew.env_wsl`), so the default never returns a Windows ``npx``
+    or ``npm`` wrapper; an explicit *base_path* is searched as given.
+
     Absolute by design: on Windows npm is ``npm.CMD``, which PATHEXT-aware
     ``shutil.which`` finds but ``CreateProcess`` cannot spawn by bare name.
     """
-    base = os.environ.get("PATH", "") if base_path is None else base_path
+    if base_path is None:
+        inherited = os.environ.get("PATH", "").split(os.pathsep)
+        base = os.pathsep.join(env_wsl.without_windows_drives(inherited))
+    else:
+        base = base_path
     return shutil.which(name, path=node_augmented_path(base))
 
 

@@ -3,11 +3,11 @@
 WSL's ``appendWindowsPath`` puts the Windows ``PATH`` after the distro's, as
 ``/mnt/<drive>/...`` folders on a drvfs mount. drvfs marks every extensionless
 file executable, so a Windows ``npx`` or ``npm`` wrapper passes ``shutil.which``
-and wins wherever no Linux copy comes first. On a WSL host the Node tool
-resolver (:func:`kiro_crew.env.node_augmented_path`, behind
-:func:`kiro_crew.env.find_node_tool`) drops them, so ``npx``, ``npm`` and
-``node`` resolve to a Linux program or to nothing. Every other PATH the gateway
-builds keeps them.
+and wins wherever no Linux copy comes first. On a WSL host
+:func:`kiro_crew.env.find_node_tool` drops them from the inherited ``PATH`` it
+searches by default, so ``npx``, ``npm`` and ``node`` resolve to a Linux program
+or to nothing. An explicit ``base_path`` and every PATH the gateway builds keep
+them.
 """
 
 from __future__ import annotations

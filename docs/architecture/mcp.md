@@ -361,14 +361,14 @@ this order. `kirocrew service install` bakes the override into the unit
 **No Windows `npx` from the Node resolver on WSL.** WSL appends the Windows PATH
 as `/mnt/<drive>/...` folders, and drvfs marks every extensionless file
 executable, so a Windows `npx` or `npm` wrapper resolves wherever no Linux copy
-comes first. On a WSL host (`sandbox_probe.is_wsl`)
-`env_wsl.without_windows_drives` drops those folders from the inherited PATH in
-`env.node_augmented_path`, so `find_node_tool` returns a Linux `npx`, `npm` or
-`node`, or nothing. Every other PATH keeps them: the agent child's PATH, the
-service unit's PATH and the MCP server PATHs (`gateway_spec_path`,
-`mcp_search_path`, `mcp_runtime_path`), so a bare-name MCP `npx` can still reach
-the Windows wrapper there. Only WSL's default `/mnt` automount root is matched.
-Pinned by `test/test_env_wsl_windows_drives.py`.
+comes first. On a WSL host (`sandbox_probe.is_wsl`) `env.find_node_tool` drops
+those folders (`env_wsl.without_windows_drives`) from the inherited PATH it
+searches by default, so it returns a Linux `npx`, `npm` or `node`, or nothing.
+An explicit `base_path` is searched as given, and every other PATH keeps them:
+`node_augmented_path`, the agent child's PATH, the service unit's PATH and the
+MCP server PATHs, so a bare-name MCP `npx` can still reach the Windows wrapper.
+Only WSL's default `/mnt` automount root is matched. Pinned by
+`test/test_env_wsl_windows_drives.py`.
 
 ### `includeMcpJson` is pinned false
 
