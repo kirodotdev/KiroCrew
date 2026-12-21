@@ -21036,6 +21036,7 @@
       "schedule_last_run": "Letzter Lauf {{when}}",
       "schedule_never_ran": "Noch nicht gelaufen",
       "schedule_failed": "fehlgeschlagen",
+      "schedule_timed_out": "Zeitüberschreitung",
       "schedule_state_auto_paused_one": "Pausiert nach {{count}} Fehler",
       "schedule_state_auto_paused_other": "Pausiert nach {{count}} Fehlern",
       "schedule_failed_notice": "„{{name}}“ ist beim letzten Lauf fehlgeschlagen.",

@@ -21036,6 +21036,7 @@
       "schedule_last_run": "पिछला रन {{when}}",
       "schedule_never_ran": "अभी तक नहीं चला",
       "schedule_failed": "विफल",
+      "schedule_timed_out": "समय समाप्त",
       "schedule_state_auto_paused_one": "{{count}} विफलता के बाद रुका",
       "schedule_state_auto_paused_other": "{{count}} विफलताओं के बाद रुका",
       "schedule_failed_notice": "“{{name}}” का पिछला रन विफल हुआ।",
