@@ -1249,6 +1249,7 @@ A second notification, off by default, tells you once per day when today's credi
 | Key | Description | Default |
 |-----|-------------|---------|
 | `power.on_battery` | What Knowledge Library background sweeps do while this machine runs on battery; nothing else reads it yet. `normal` ignores the power source; `reduced` cuts each sweep to a quarter of `knowledge.sweep_chunk_budget`, at least 10 chunks and never more than the configured budget; `paused` skips the sweeps until the machine is back on mains. A document you add yourself always ingests; a folder you add ingests its first paced batch at once, and the rest of a large folder arrives with the sweeps, so under `paused` it waits for mains. A host that cannot report its power source counts as plugged in. Read on Linux and Windows; macOS always counts as plugged in for now | `"normal"` |
+| `power.low_battery_pct` | Send one notification, on the Host battery source, when this machine runs on battery and its charge drops to this percent or lower, for example `20`. It sends again after the machine has been back on wall power, or after Kiro Crew restarts. `0` turns it off; any value other than a whole number from 1 to 99 reads as `0`. The gateway checks once a minute. A machine with no system battery, or one that cannot report its power source (macOS today), never sends it | `0` |
 
 ### Monitoring
 

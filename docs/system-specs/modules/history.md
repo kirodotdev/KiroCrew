@@ -343,7 +343,13 @@ When every row of the disk suffix carries a `meta.mid`, a row the window holds
 under an id that appears once there is served as the window's copy, as the
 no-limit route serves it, so an in-place edit not yet flushed (a variant switch)
 does not repaint the text it replaced. A suffix row no window row matches (another
-writer's append) is served from disk where it sits.
+writer's append) is served from disk where it sits. While an unrotated transcript is
+still exactly what the slot's last save wrote (`dashboard/slot_saved_suffix.py`: the
+save's append basis names the file at the page's revision, the same frozen prefix
+and every window row unchanged, a transient row after them such as a turn's `done`
+aside) and each durable window row carries its own
+`meta.mid`, the merge is given the window's durable rows as that suffix: it serves
+the window's copy of each of them anyway, so the page reads no suffix row.
 
 A poller of the newest page reads it incrementally (`dashboard/slot_detail_delta.py`;
 its callers are the app-sdk `ChatEmbed`, which issues the read on a poll and,

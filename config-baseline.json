@@ -8786,11 +8786,12 @@
       "sensitive": false,
       "tags": [],
       "label": "Power",
-      "help": "What Knowledge Library sweeps do while on battery.",
+      "help": "What Knowledge Library sweeps do while on battery, and the low-battery note.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
-        "on_battery": "normal"
+        "on_battery": "normal",
+        "low_battery_pct": 0
       }
     },
     {
@@ -8810,6 +8811,20 @@
         "paused"
       ],
       "defaultValue": "normal"
+    },
+    {
+      "path": "power.low_battery_pct",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Low battery note",
+      "help": "Send one notification when this machine runs on battery and its charge drops to this percent or lower, for example 20. It sends again after the machine has been back on wall power, or after Kiro Crew restarts. 0, the default, turns it off. A machine with no system battery, or one that cannot report its power source (macOS today), never sends it.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 0
     },
     {
       "path": "resource_limits",

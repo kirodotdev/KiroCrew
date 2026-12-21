@@ -633,7 +633,8 @@ def migrate_legacy_member_schedules(store_dir: Path) -> list[str]:
             if not isinstance(records, list):
                 return []
             # Never re-publish a grant a sandboxed writer planted (``auto_vouch``).
-            strip_unvouched_records(store_dir, data)
+            unchecked: set[str] = set()
+            strip_unvouched_records(store_dir, data, unchecked)
             migrated: list[str] = []
             for record in records:
                 # The old build wrote no execution_context key at all.
@@ -665,7 +666,7 @@ def migrate_legacy_member_schedules(store_dir: Path) -> list[str]:
                 record["member_id"] = execution.member_id or ""
                 migrated.append(job.id)
             if migrated:
-                publish_store(store_dir, path, json.dumps(data, indent=2))
+                publish_store(store_dir, path, json.dumps(data, indent=2), unchecked=unchecked)
         return migrated
     except Exception:
         logger.warning("pre-identity member schedules were not upgraded", exc_info=True)
@@ -902,7 +903,8 @@ def migrate_member_named_template_schedules(store_dir: Path) -> list[str]:
             if not isinstance(records, list):
                 return []
             # Never re-publish a grant a sandboxed writer planted (``auto_vouch``).
-            strip_unvouched_records(store_dir, data)
+            unchecked: set[str] = set()
+            strip_unvouched_records(store_dir, data, unchecked)
             moved: list[str] = []
             for record in records:
                 if (
@@ -943,7 +945,7 @@ def migrate_member_named_template_schedules(store_dir: Path) -> list[str]:
                 record["memory_store"] = new.store.legacy_name
                 moved.append(job.id)
             if moved:
-                publish_store(store_dir, path, json.dumps(data, indent=2))
+                publish_store(store_dir, path, json.dumps(data, indent=2), unchecked=unchecked)
         return moved
     except Exception:
         logger.warning("schedules naming a crew member as a template were not moved", exc_info=True)

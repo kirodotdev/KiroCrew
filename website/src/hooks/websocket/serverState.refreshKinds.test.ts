@@ -101,6 +101,21 @@ describe('invalidateRefreshQueries', () => {
     ])
   })
 
+  it('refetches an open job\'s Logs tab for the history frame a run\'s end pushes', async () => {
+    await observeAll()
+    let logReads = 0
+    const logs = new QueryObserver(qc, {
+      queryKey: ['cron-history', 'job-1', 0, false],
+      queryFn: async () => { logReads += 1; return { entries: [] } },
+    })
+    unsubscribe.push(logs.subscribe(() => {}))
+    await settle()
+    logReads = 0
+    invalidateRefreshQueries(qc, ['cron_history'])
+    await settle()
+    expect(logReads).toBe(1)
+  })
+
   it.each([
     ['a rare kind', ['agents']],
     ['an unknown kind', ['something-new']],
