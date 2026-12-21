@@ -17,6 +17,7 @@ registered the scheme. ``--print`` skips the OS step.
 
 from __future__ import annotations
 
+import argparse
 import os
 import re
 import sys
@@ -95,7 +96,7 @@ def open_url(url: str, platform: str = sys.platform) -> tuple[bool, str]:
     return False, f"no application is registered for {SCHEME}://"
 
 
-def cmd_open(args) -> int:  # type: ignore[no-untyped-def]  # argparse.Namespace
+def cmd_open(args: argparse.Namespace) -> int:
     """Entry point for ``kirocrew open``."""
     try:
         url = build_deep_link(session=getattr(args, "session", None))
