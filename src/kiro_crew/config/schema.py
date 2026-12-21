@@ -499,9 +499,10 @@ def served(path: str) -> bool:
     return path not in {f"{section}.{key}" for section, key in _FABRIC_FIELDS}
 
 
-def served_entries() -> list[ConfigEntry]:
-    """:data:`SCHEMA_REGISTRY` as the settings schema serves it (:func:`served`)."""
-    return [entry for entry in SCHEMA_REGISTRY if served(entry.path)]
+def served_entries(entries: list[ConfigEntry]) -> list[ConfigEntry]:
+    """*entries* (:data:`SCHEMA_REGISTRY`'s) as the settings schema serves them
+    (:func:`served`)."""
+    return [entry for entry in entries if served(entry.path)]
 
 
 def _served_help(entry: ConfigEntry) -> str | None:

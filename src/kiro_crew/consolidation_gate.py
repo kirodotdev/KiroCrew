@@ -68,7 +68,10 @@ async def consolidation_lane() -> AsyncIterator[str]:
 
     A pass holds a gate slot and there are as many keys as slots, so a pass always
     finds one. A caller that finds none takes the first key, whose session then
-    serves it after the turn already on it.
+    serves it after the turn already on it. Passes run side by side this way, each
+    turn on a fresh conversation of its own lane's session; ``_call_llm`` takes the
+    lane before the shared session's start lock, which then serializes only the
+    starts.
     """
     free = _gate_state()[1]
     key = free.pop(0) if free else CONSOLIDATE_KEYS[0]

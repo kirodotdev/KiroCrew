@@ -275,7 +275,7 @@ def test_off_the_settings_schema_serves_mains_keys_and_none_of_the_fabrics(monke
     from kiro_crew.dashboard.handlers import config_all_settings as all_settings
 
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    paths = [e.path for e in schema.served_entries()]
+    paths = [e.path for e in schema.served_entries(schema.SCHEMA_REGISTRY)]
     # The switch's own preview row is served off: it is how the fabric is turned on.
     mains = [p for p in paths if p != "dashboard.feature_previews.runtime_fabric"]
     # MAIN_BASE value: sha256(json.dumps([e.path for e in SCHEMA_REGISTRY])), 1050
@@ -297,7 +297,7 @@ def test_on_the_settings_schema_serves_the_fabrics_keys(monkeypatch):
     from kiro_crew.dashboard.handlers import config_all_settings as all_settings
 
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
-    paths = {e.path for e in schema.served_entries()}
+    paths = {e.path for e in schema.served_entries(schema.SCHEMA_REGISTRY)}
     assert set(_FABRIC_PATHS) <= paths
     assert all_settings.generic_spec("dashboard.session_create_rate") is not None
 

@@ -558,9 +558,8 @@ def _refuse_foreign_worker_spec(path: Path, spec: dict[str, Any] | None) -> None
 
 
 def worker_prompt() -> str:
-    """The kirocrew-worker prompt: its reporting contract, then the coding rules a
-    crewmate's worker carries too (``crewmate_prompts`` ``worker.coding_rules``),
-    then the shared ask core and worker tail (``output_contract``)."""
+    """The kirocrew-worker prompt: its reporting contract, the coding rules a crewmate's worker
+    carries too (``crewmate_prompts``), then the ask core and tail (``output_contract``)."""
     rules = crewmate_prompts.text("worker.coding_rules")
     if on := edition_locks.runtime_fabric_on():
         from kiro_crew.fabric_texts import joined  # noqa: PLC0415 -- on only

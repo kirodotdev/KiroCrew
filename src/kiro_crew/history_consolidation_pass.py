@@ -1830,9 +1830,6 @@ async def _call_llm(
     async with contextlib.AsyncExitStack() as stack:
         from kiro_crew.consolidation_gate import consolidation_lane
 
-        # One of the gate's lanes: passes run side by side, each turn on a fresh
-        # conversation of its own lane's session. Taken before the shared session's
-        # start lock, which then serializes only the starts.
         lane = await stack.enter_async_context(consolidation_lane())
         async with gate:
             if shared and _time.monotonic() < getattr(self, "_shared_session_wait_until", 0.0):

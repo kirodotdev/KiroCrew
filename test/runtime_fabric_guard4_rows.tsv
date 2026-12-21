@@ -261,7 +261,7 @@ kiro_crew.dashboard.crew_api_bot_wake	_accept	f87db9f5b67f6a0c	ungated	L9	same-a
 kiro_crew.dashboard.crew_api_chats	_list_chats	1331a1575d78326d	main	L9		kiro_crew.dashboard.crew_api_chats:_list_chats	1331a1575d78326d	e3b0c44298fc1c14
 kiro_crew.dashboard.crew_api_responses	_run	aebcfd63d0dd18ba	ungated	L9	same-as-main (reason 3) (ungated-read-2.md)	kiro_crew.dashboard.crew_api_responses:_run	f8cb54b6015a8fc9	1daf4112722b64b1
 kiro_crew.dashboard.crew_api_schedule_runs	_turn	154e00036fa95e29	ungated	L9	same-as-main: off, live_slot_cap(MAX_LIVE_SLOTS) returns MAX_LIVE_SLOTS, as crew_api_responses._run reads it	kiro_crew.dashboard.crew_api_schedule_runs:_turn	ba225ec252b2b5c4	b66bbbed16db7438
-kiro_crew.dashboard.handlers.agents	api_config_schema	74571848368a300f	ungated	?	ruled S1 (ungated-read-2.md)	kiro_crew.dashboard.handlers.agents:api_config_schema	a5f79ee6d333c50f	8f5030c6b7ac0796
+kiro_crew.dashboard.handlers.agents	api_config_schema	526cb644f255e12a	ungated	?	ruled S1 (ungated-read-2.md)	kiro_crew.dashboard.handlers.agents:api_config_schema	a5f79ee6d333c50f	4b86b8649586d8a9
 kiro_crew.dashboard.handlers.ask_question	api_agent_ask_wait	9a4c0559abe1caad	main	L9		kiro_crew.dashboard.handlers.ask_question:api_agent_ask_wait	9a4c0559abe1caad	e3b0c44298fc1c14
 kiro_crew.dashboard.handlers.config_all_settings	descriptor	3a00eb9302ab4ad5	ungated	?	ruled S1 (ungated-read-2.md)	kiro_crew.dashboard.handlers.config_all_settings:descriptor	d909d819bafa8bb4	6503c8a86ecdfe52
 kiro_crew.dashboard.handlers.config_all_settings	generic_spec	6a698b4785d62ad4	ungated	?	same-as-main (reason 4) (ungated-read-2.md)	kiro_crew.dashboard.handlers.config_all_settings:generic_spec	3f8f74158bfd78a4	f2c3dbcd9e74f11b
