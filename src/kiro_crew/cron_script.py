@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew import _facade_mirror, platform_compat
-from kiro_crew.config.loader import config_dir
+from kiro_crew.config.loader import config_dir, inject_kiro_cli_api_key
 from kiro_crew.cron_script_child_env import (
     _SCRATCH_OWNER_ERROR,
     _allocate_cron_scratch,
@@ -579,6 +579,9 @@ def run_script_sandboxed(
         # Build clean env: secrets (Slack tokens, owner id, internal secret)
         # are never inherited; the internal secret is passed via the 0600 file.
         clean_env = _clean_cron_env()
+        # A container's entrypoint moved KIRO_API_KEY into the data home's .env; hand it
+        # back the way a native gateway's child inherits it. A job's own env block wins.
+        inject_kiro_cli_api_key(clean_env)
         _overlay_job_env(clean_env, job_env, granted=stdin_payload is not None, job_id=job_id)
         if cron_scratch is not None:
             # The whole temp triple, not only the keys the gateway carried, so
@@ -1254,6 +1257,7 @@ def run_command_sandboxed(
         )
         sandboxed_argv = cgroup_scope_argv(sandboxed_argv)  # cgroup DoS ceiling
         clean_env = _clean_cron_env()
+        inject_kiro_cli_api_key(clean_env)
         _overlay_job_env(clean_env, job_env, granted=False, job_id=job_id)
         if cron_scratch is not None:
             # The whole temp triple, not only the keys the gateway carried, so

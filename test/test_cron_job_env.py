@@ -176,3 +176,33 @@ def test_a_secret_granted_script_gets_no_job_env(spawn_env, tmp_path, monkeypatc
             job_env={"K6_ENV": "1"},
         )
     assert "K6_ENV" not in env
+
+
+def _store_key(home, monkeypatch, value="stored-key"):
+    """A container's state: the key only in the data home's .env, none in the gateway env."""
+    (home / ".env").write_text(f"KIRO_API_KEY={value}\n")
+    monkeypatch.delenv("KIRO_API_KEY", raising=False)
+
+
+def _spawned_env(kind, spawn_env, tmp_path, job_env=None):
+    if kind == "command":
+        return spawn_env(run_command_sandboxed, "true", job_id="keycmd", job_env=job_env)
+    spec = _script("def run(ctx):\n    pass\n")
+    with patch("pathlib.Path.home", return_value=tmp_path):
+        return spawn_env(run_script_sandboxed, spec, "keyjob", job_env=job_env)
+
+
+@pytest.mark.parametrize("kind", ["script", "command"])
+def test_child_gets_the_stored_kiro_api_key(kind, _isolated_home, monkeypatch, spawn_env, tmp_path):
+    _store_key(_isolated_home, monkeypatch)
+    assert _spawned_env(kind, spawn_env, tmp_path)["KIRO_API_KEY"] == "stored-key"
+
+
+@pytest.mark.parametrize("kind", ["script", "command"])
+def test_gateway_env_key_beats_the_stored_one(
+    kind, _isolated_home, monkeypatch, spawn_env, tmp_path
+):
+    _store_key(_isolated_home, monkeypatch)
+    monkeypatch.setenv("KIRO_API_KEY", "gateway-key")
+    assert _spawned_env(kind, spawn_env, tmp_path)["KIRO_API_KEY"] == "gateway-key"
+
