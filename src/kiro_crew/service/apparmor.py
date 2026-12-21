@@ -1322,6 +1322,14 @@ def uninstall_launcher(sudo_run) -> ProfileOutcome:
     return ProfileOutcome(True, f"AppArmor profile removed from {LAUNCHER_PROFILE_PATH}")
 
 
+def _parser_blocker() -> str:
+    """``should_install``'s reason, read only when status is about to give advice.
+
+    The parser check runs a subprocess, so a covered launch never pays for it.
+    """
+    return should_install()[1]
+
+
 def launcher_status(exec_path: str | None = None) -> tuple[bool, str]:
     """Whether the current launch is covered by the launcher profile, plus detail.
 
@@ -1334,14 +1342,13 @@ def launcher_status(exec_path: str | None = None) -> tuple[bool, str]:
         return (True, "this host does not restrict unprivileged user namespaces")
     attached = installed_attachment()
     target = exec_path or default_exec_path()
-    _needed, blocked = should_install()
     if attached is None:
         if not target:
             # The service profile needs the same parser, so name it first.
             first = (
                 f"The AppArmor profile cannot be installed yet: {blocked}. "
                 "Install apparmor-utils (apparmor_parser 4.x or newer) first. "
-                if isinstance(blocked, BlockedReason)
+                if isinstance(blocked := _parser_blocker(), BlockedReason)
                 else ""
             )
             return (
@@ -1350,7 +1357,7 @@ def launcher_status(exec_path: str | None = None) -> tuple[bool, str]:
                 f"is not an AppImage launch. {first}Use `kirocrew service install` to "
                 "confine the gateway as a systemd unit.",
             )
-        if isinstance(blocked, BlockedReason):
+        if isinstance(blocked := _parser_blocker(), BlockedReason):
             return (
                 False,
                 f"no launcher profile can be installed: {blocked}. {_STATUS_REMEDY}",
@@ -1365,7 +1372,7 @@ def launcher_status(exec_path: str | None = None) -> tuple[bool, str]:
     resolved, problem = validate_exec_path(target)
     current = str(resolved) if resolved is not None else target
     if attached != current:
-        if isinstance(blocked, BlockedReason):
+        if isinstance(blocked := _parser_blocker(), BlockedReason):
             return (
                 False,
                 f"the installed launcher profile attaches to {attached}, but this app is "

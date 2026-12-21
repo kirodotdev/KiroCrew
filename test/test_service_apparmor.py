@@ -148,6 +148,17 @@ class TestAppArmorGate:
         monkeypatch.setattr(aa.subprocess, "run", fake_run)
         assert aa.parser_version("/usr/sbin/apparmor_parser") == (4, 0)
 
+    def test_status_of_a_covered_launch_skips_the_parser_check(self, monkeypatch):
+        aa = self._gate(monkeypatch)
+        monkeypatch.setattr(aa, "installed_attachment", lambda *a, **k: "/opt/kiro/App.AppImage")
+        monkeypatch.setattr(aa, "validate_exec_path", lambda p, **k: (p, None))
+
+        def no_probe():
+            raise AssertionError("parser probed for a covered launch")
+
+        monkeypatch.setattr(aa, "should_install", no_probe)
+        assert aa.launcher_status("/opt/kiro/App.AppImage")[0] is True
+
     def test_unrestricted_host_stays_not_needed(self, monkeypatch):
         aa = self._gate(monkeypatch, sysctl="0", parser=None)
         outcome = aa.install_launcher(None, None, None, 1000, 1000, "/opt/kiro/App.AppImage")

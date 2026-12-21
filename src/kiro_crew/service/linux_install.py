@@ -440,6 +440,8 @@ def install(*, headless: bool = False) -> apparmor.ProfileOutcome:
         raise ServiceInstallError(user_unit_refusal(user_state))
 
     needs_profile, profile_reason = apparmor.should_install()
+    skipped = None if needs_profile else apparmor.skipped_outcome(profile_reason)
+    blocked_note = f"\n{skipped.message}" if skipped and not skipped.ok else ""
 
     def _unit_snapshot() -> object:
         try:
@@ -467,7 +469,7 @@ def install(*, headless: bool = False) -> apparmor.ProfileOutcome:
             f"{UNIT_PATH} is owned by root.\n"
             f"   sudo install said: {(write_res.stderr or write_res.stdout).strip()}\n"
             "   Without sudo rights, keep `kirocrew gateway` running under tmux or\n"
-            "   screen instead, or ask an administrator for sudo access."
+            "   screen instead, or ask an administrator for sudo access." + blocked_note
         )
 
     # Seed the operator-editable overrides file (create-if-absent), so a later
@@ -479,8 +481,8 @@ def install(*, headless: bool = False) -> apparmor.ProfileOutcome:
     # gateway process (and everything it forks) comes up unprofiled.
     profile_outcome = (
         install_apparmor_profile(_current_uid(user))
-        if needs_profile
-        else apparmor.skipped_outcome(profile_reason)
+        if skipped is None
+        else skipped
     )
 
     # A later systemd failure raises, so a failed profile step rides on that error

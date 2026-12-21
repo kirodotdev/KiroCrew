@@ -227,19 +227,18 @@ class TestLinuxControlPaths:
             lambda: (False, apparmor.BlockedReason("apparmor_parser is not installed")),
         )
         reload_failed = MagicMock(returncode=1, stdout="", stderr="systemctl: bad config")
-        responder = self._run_responder(("daemon-reload", reload_failed))
-
-        with (
-            patch(
-                "kiro_crew.service.common.shutil.which",
-                return_value="/usr/local/bin/kirocrew",
-            ),
-            patch("kiro_crew.service.linux.subprocess.run", side_effect=responder),
-        ):
-            with pytest.raises(svc_linux.ServiceInstallError) as exc_info:
-                svc_linux.install()
-        assert "daemon-reload" in str(exc_info.value)
-        assert "apparmor-utils" in str(exc_info.value)
+        for step in ("daemon-reload", "install"):
+            responder = self._run_responder((step, reload_failed))
+            with (
+                patch(
+                    "kiro_crew.service.common.shutil.which",
+                    return_value="/usr/local/bin/kirocrew",
+                ),
+                patch("kiro_crew.service.linux.subprocess.run", side_effect=responder),
+            ):
+                with pytest.raises(svc_linux.ServiceInstallError) as exc_info:
+                    svc_linux.install()
+            assert "apparmor-utils" in str(exc_info.value), step
 
     def test_install_propagates_failure_at_enable(self, monkeypatch):
         from kiro_crew.service import linux as svc_linux
