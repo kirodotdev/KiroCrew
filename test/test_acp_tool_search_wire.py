@@ -550,10 +550,10 @@ class TestHandshakeCodeIntelligence:
         kiro = self._caps(monkeypatch, tool_search=False, telemetry_on=telemetry_on)["_meta"][
             "kiro"
         ]
-        # Background jobs are stated off while their Feature Preview is off.
+        # The handshake states background jobs on; each session start states its own.
         assert kiro["settings"] == {
             "codeIntelligence": self._ON,
-            "universalBackgroundTool": {"enabled": False},
+            "universalBackgroundTool": {"enabled": True, "autoMoveToBackground": True},
         }
         assert kiro["telemetryEnabled"] is telemetry_on
         assert kiro["openExternalUrl"] is True

@@ -13087,8 +13087,6 @@
         "crew_api_data": "Crew API를 통한 아티팩트",
         "crew_api_data_desc": "대상: 아티팩트 목록, 아티팩트의 버전 목록과 댓글. 페이지가 열리지 않으면 끄세요.",
         "kas_subagents_permissions": "하위 에이전트는 자기 채팅이 승인 없이 실행하는 것만 승인 없이 실행합니다. 셸이 미리 승인되어 있어도 denyByDefault 목록은 계속 적용됩니다.",
-        "kas_background_jobs": "Kiro Agent 백그라운드 작업",
-        "kas_background_jobs_desc": "내 Kiro Agent 채팅에서 긴 명령은 백그라운드로 옮겨지고 채팅은 계속됩니다. 끝나면 에이전트가 결과를 읽고 답합니다.",
         "kas_background_jobs_cost": "작업이 끝날 때마다 턴이 시작되며 크레딧을 사용합니다.",
         "kas_auto_background": "긴 명령을 자동으로 백그라운드로 이동",
         "kas_auto_background_desc": "끄면 직접 옮길 때까지 각 긴 명령이 해당 턴에 남습니다. 변경 후 시작하거나 다시 시작한 채팅에 적용됩니다.",

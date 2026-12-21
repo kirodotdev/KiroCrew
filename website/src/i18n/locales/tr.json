@@ -14201,8 +14201,6 @@
         "kas_subagents": "Kiro Agent alt ajanları",
         "kas_subagents_desc": "Kiro Agent sohbetlerinde varsayılan ajan, hızlı alt ajanları kendi turu içinde çalıştırır. Kapalıyken alt ajanlar Alt ajanlar panelinde kendi oturumları olarak çalışır.",
         "kas_subagents_permissions": "Bir alt ajan yalnızca sohbetinin onaysız çalıştırdığı şeyleri onaysız çalıştırır. Kabuk önceden onaylanmış olsa bile denyByDefault listesi geçerliliğini korur.",
-        "kas_background_jobs": "Kiro Agent arka plan işleri",
-        "kas_background_jobs_desc": "Kendi Kiro Agent sohbetlerinizde uzun bir komut arka plana geçer ve sohbet sürer. Bittiğinde ajan sonucu okur ve yanıt verir.",
         "kas_background_jobs_cost": "Biten her iş bir tur başlatır ve kredi harcar.",
         "kas_auto_background": "Uzun komutları otomatik olarak arka plana taşı",
         "kas_auto_background_desc": "Kapalı: her uzun komut sen taşıyana kadar kendi turunda kalır. Değişiklikten sonra başlayan veya sürdürülen sohbetler için geçerlidir.",

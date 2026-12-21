@@ -4958,8 +4958,8 @@ own session, a sub-agent) leaves `on_agent_turn` unset, so its reader never star
 
 ### KAS background jobs and the turn KAS starts (`AcpSessionHandle`)
 
-KAS is in `ACP_BACKENDS_AGENT_STARTED_TURNS` too, but its sessions read such a turn
-only while the `kas_background_jobs` Feature Preview is on. Design record:
+KAS is in `ACP_BACKENDS_AGENT_STARTED_TURNS` too, but only its sessions that start
+with background jobs on read such a turn. Design record:
 `docs/request-for-change/rfc-crew-background-jobs.md` (Revision 2).
 
 - **The setting.** Every KAS `initialize`, `session/new` and `session/load` states

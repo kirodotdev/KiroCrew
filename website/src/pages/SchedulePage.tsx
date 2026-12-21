@@ -1800,7 +1800,7 @@ export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillW
             <Badge variant="ok">{i18nT('pages.schedulePage.new')}</Badge>
           </div>
         )}
-        {/* A running run's KAS background jobs, each with its Stop (kas_background_jobs preview).
+        {/* A running run's KAS background jobs, each with its Stop.
             Hand-off on Logs only: Details holds JobForm's unsaved edits. */}
         {job?.is_running && <RunBackgroundJobs source="cron" id={job.id} askAgent={detailTab === 'logs'} />}
         {detailTab === 'logs' && job ? (

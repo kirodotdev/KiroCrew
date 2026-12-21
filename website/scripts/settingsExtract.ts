@@ -245,9 +245,7 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // group (`dashboard.crewmate_threads`). Same tab, so a SettingRef to that
   // key deep-links to the row.
   'ReplyThreadsRow.tsx': DEVELOPER_PREVIEWS,
-  // The Auto background row FeaturePreviewsSection mounts under the KAS background
-  // jobs preview (`agent.kas_auto_background`), so a SettingRef deep-links to it.
-  'KasAutoBackgroundRow.tsx': DEVELOPER_PREVIEWS,
+
   // The per-harness switches under ACP runtime sharing, mounted inside that
   // preview's row while it is on. Their labels come from a table, so the
   // extractor skips them as dynamic; the parent preview row is the search hit.
@@ -368,6 +366,9 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'TitleInstructionsSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The all-bots Sessions list switch ChatPanel's Sessions page mounts.
   'ShowAllBotsSessionsRow.tsx': { tab: 'chat', params: { sub: 'sessions' } },
+  // The Auto background row ChatPanel mounts in its Advanced > Turns card
+  // (`agent.kas_auto_background`), so a SettingRef deep-links to it.
+  'KasAutoBackgroundRow.tsx': { tab: 'chat', params: { sub: 'advanced' } },
   // The per-app session mutes NotificationsPanel's Sources page mounts. Each row
   // is labelled with the app's own name, a dynamic label the extractor skips;
   // mapped so a static control added to it lands on the Sources deep link.

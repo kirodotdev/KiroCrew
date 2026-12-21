@@ -18,7 +18,6 @@ import { api } from '../../../api/client'
 import type { BackgroundTask } from '../../../api/client/backgroundTasks'
 import type { ChatMessage, ToolActivity } from '../../../types'
 import { moveToBackgroundAnswered, requestMoveToBackground } from '../../../lib/moveToBackgroundShortcut'
-import { BACKGROUND_TASKS_PREVIEW_KEY } from './backgroundTasksData'
 import { runningShellCallIds, useMoveToBackgroundShortcut } from './moveAllToBackground'
 
 const SLOT = 'chat-1'
@@ -86,16 +85,7 @@ describe('useMoveToBackgroundShortcut', () => {
     localStorage.clear()
   })
 
-  it('does not answer the chord with the preview off, so it falls through as on main', async () => {
-    vi.mocked(api.backgroundTasks).mockResolvedValue(list(true))
-    mount([shell('a')])
-    await flush()
-    expect(moveToBackgroundAnswered()).toBe(false)
-    expect(api.backgroundTasks).not.toHaveBeenCalled()
-  })
-
   it('does not answer for an engine that cannot move a call', async () => {
-    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
     vi.mocked(api.backgroundTasks).mockResolvedValue(list(false))
     mount([shell('a')])
     await flush()
@@ -103,7 +93,6 @@ describe('useMoveToBackgroundShortcut', () => {
   })
 
   it('moves every running shell call of the chat and says so; a held key moves nothing more', async () => {
-    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
     vi.mocked(api.backgroundTasks).mockResolvedValue(list(true))
     vi.mocked(api.backgroundTaskMove).mockResolvedValue({ outcome: 'moved', task_id: 'j' })
     const { store, view } = mount([shell('a'), shell('b')])
@@ -121,7 +110,6 @@ describe('useMoveToBackgroundShortcut', () => {
   })
 
   it('says so when one call moved and another failed', async () => {
-    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
     vi.mocked(api.backgroundTasks).mockResolvedValue(list(true))
     vi.mocked(api.backgroundTaskMove)
       .mockResolvedValueOnce({ outcome: 'moved', task_id: 'j' })
@@ -135,7 +123,6 @@ describe('useMoveToBackgroundShortcut', () => {
   })
 
   it('tells a call the engine would not move as a failure, and one that ended first as nothing', async () => {
-    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
     vi.mocked(api.backgroundTasks).mockResolvedValue(list(true))
     vi.mocked(api.backgroundTaskMove)
       .mockResolvedValueOnce({ outcome: 'moved', task_id: 'j' })
@@ -149,7 +136,6 @@ describe('useMoveToBackgroundShortcut', () => {
   })
 
   it('moves the calls of the slot it answers for, a split pane that is not the active slot included', async () => {
-    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
     vi.mocked(api.backgroundTasks).mockResolvedValue({ ...list(true), slot: 'chat-other' })
     vi.mocked(api.backgroundTaskMove).mockResolvedValue({ outcome: 'moved', task_id: 'j' })
     mount([shell('mine')], 'chat-other', [shell('theirs')])
@@ -161,7 +147,6 @@ describe('useMoveToBackgroundShortcut', () => {
   })
 
   it('leaves a notice published while the moves ran (a closed chat\'s Undo) in place', async () => {
-    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
     vi.mocked(api.backgroundTasks).mockResolvedValue(list(true))
     let settle: (v: unknown) => void = () => {}
     vi.mocked(api.backgroundTaskMove).mockReturnValue(new Promise(r => { settle = r }) as never)
@@ -177,7 +162,6 @@ describe('useMoveToBackgroundShortcut', () => {
   })
 
   it('still tells a failed move when the notice shown at the press was cleared meanwhile', async () => {
-    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
     vi.mocked(api.backgroundTasks).mockResolvedValue(list(true))
     let settle: (v: unknown) => void = () => {}
     vi.mocked(api.backgroundTaskMove).mockReturnValue(new Promise(r => { settle = r }) as never)
@@ -194,7 +178,6 @@ describe('useMoveToBackgroundShortcut', () => {
   })
 
   it('leaves a closed chat\'s Undo on the banner, whatever the move found', async () => {
-    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
     vi.mocked(api.backgroundTasks).mockResolvedValue(list(true))
     vi.mocked(api.backgroundTaskMove).mockResolvedValue({ outcome: 'move_failed' })
     const undo = { message: 'Chat closed.', undoClose: { key: 'chat-old' } as never }
@@ -215,7 +198,6 @@ describe('useMoveToBackgroundShortcut', () => {
   })
 
   it('says when nothing can move, and when a move failed', async () => {
-    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
     vi.mocked(api.backgroundTasks).mockResolvedValue(list(true))
     const { store, view } = mount([])
     await flush()
@@ -233,7 +215,6 @@ describe('useMoveToBackgroundShortcut', () => {
   })
 
   it('skips a call whose approval card is open and moves the rest, the other chat\'s cards included', async () => {
-    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
     vi.mocked(api.backgroundTasks).mockResolvedValue(list(true))
     vi.mocked(api.backgroundTaskMove).mockResolvedValue({ outcome: 'moved', task_id: 'j' })
     const { store, view } = mount([shell('a'), shell('b'), shell('c')], SLOT, [], [perm('a'), perm('c', 'allow_once')])
@@ -253,7 +234,6 @@ describe('useMoveToBackgroundShortcut', () => {
   })
 
   it('keeps the waiting line in a failure notice, and drops it once the card is answered', async () => {
-    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
     vi.mocked(api.backgroundTasks).mockResolvedValue(list(true))
     vi.mocked(api.backgroundTaskMove).mockResolvedValue({ outcome: 'move_failed' })
     const first = mount([shell('a'), shell('b')], SLOT, [], [perm('a')])
@@ -275,7 +255,6 @@ describe('useMoveToBackgroundShortcut', () => {
   })
 
   it('says a call waits for approval, not that nothing runs, when every running call does', async () => {
-    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
     vi.mocked(api.backgroundTasks).mockResolvedValue(list(true))
     const { store } = mount([shell('a')], SLOT, [], [perm('a')])
     await flush()

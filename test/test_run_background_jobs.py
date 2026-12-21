@@ -2,7 +2,7 @@
 
 ``background_settle.stop_running(only=...)`` stops the one job a person names, and the
 routes in ``dashboard/handlers/run_background_jobs.py`` list a live run's jobs and stop
-one behind the gates of the run's own stop. With the preview off nothing is shown.
+one behind the gates of the run's own stop.
 """
 
 from __future__ import annotations
@@ -39,7 +39,6 @@ def provider(monkeypatch):
         p.cancels.append(params)
         return {"results": [{"jobId": params["jobId"], "wasRunning": True, "confirmed": True}]}
 
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
     monkeypatch.setattr(bt, "provider_jobs_on", lambda prov: prov is p)
     monkeypatch.setattr(
         bt, "provider_session", lambda prov: (SID, bt.BACKEND_KAS) if prov is p else ("", "")
@@ -196,20 +195,6 @@ def test_an_untracked_cron_key_does_not_read_its_kept_session(provider, cron_ope
     )
     body = _json(asyncio.run(routes.api_cron_background_jobs(_request(state, {"job_id": "n"}))))
     assert body["jobs"] == []
-
-
-def test_with_the_preview_off_a_cron_run_lists_nothing_and_stops_nothing(
-    held, cron_open, monkeypatch
-):
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: False)
-    state = _cron_state()
-    body = _json(
-        asyncio.run(routes.api_cron_background_jobs(_request(state, {"job_id": "nightly"})))
-    )
-    assert body == {"enabled": False, "jobs": []}
-    match = {"job_id": "nightly", "task_id": "a"}
-    resp = asyncio.run(routes.api_cron_background_job_stop(_request(state, match, "POST")))
-    assert resp.status == 409 and held.cancels == []
 
 
 @pytest.mark.parametrize(

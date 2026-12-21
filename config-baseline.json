@@ -1564,7 +1564,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Move long commands to the background automatically",
-      "help": "While the kas_background_jobs feature preview is on, a long command in a Kiro Agent chat moves to the background on its own after a while, and the chat goes on. Set false to keep each command in its turn until you move it (the tool row's Move to background, or the shortcut). A cron run or a sub-agent keeps moving them. Applies to chats started or resumed after the change. No effect while the preview is off.",
+      "help": "A long command in a Kiro Agent chat moves to the background on its own after a while, and the chat goes on. Set false to keep each command in its turn until you move it (the tool row's Move to background, or the shortcut). A cron run or a sub-agent keeps moving them. Applies to chats started or resumed after the change.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
@@ -12770,20 +12770,6 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
-    },
-    {
-      "path": "dashboard.feature_previews.kas_background_jobs",
-      "kind": "core",
-      "type": "boolean",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Feature preview: kas_background_jobs",
-      "help": "Turn on the 'kas_background_jobs' feature preview.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": false
     },
     {
       "path": "dashboard.feature_previews.kas_subagents",
