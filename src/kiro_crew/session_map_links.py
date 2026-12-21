@@ -692,16 +692,9 @@ def mirror_claim_blockers(
     """
     key = canonical_key(key)
     selves = {key, self._mirror_key(key)}
-    rivals = [
-        other
-        for other in self.find_mirror_sessions(link)
-        if other not in selves and canonical_key(other) != key
-    ]
-    if not rivals:
-        return []
-    if accepts_inbound or any(
-        (self._data.get(other) or {}).get("mirror_accepts_inbound") for other in rivals
-    ):
+    matches = _matching_mirror_sessions(self, link)
+    rivals = [other for other in matches if other not in selves and canonical_key(other) != key]
+    if accepts_inbound or any(matches[other] for other in rivals):
         return rivals
     return []
 
@@ -928,19 +921,37 @@ def find_mirror_sessions(
     session. With ``inbound_only=True``, ordinary outbound-only dashboard
     mirrors are excluded.
     """
-    matches: list[str] = []
-    for key, entry in self._data.items():
+    return [
+        key
+        for key, inbound in _matching_mirror_sessions(self, link).items()
+        if not inbound_only or inbound
+    ]
+
+
+def _matching_mirror_sessions(
+    sessions: SessionMap, link: ChannelLink, *, include_pending: bool = True
+) -> dict[str, bool]:
+    """Match routing owners under the caller's map lock, including staged deletes."""
+    matches: dict[str, bool] = {}
+    for key, entry in sessions._data.items():
         raw = entry.get("mirror")
         if not isinstance(raw, dict):
-            continue
-        if inbound_only and not entry.get("mirror_accepts_inbound"):
             continue
         try:
             candidate = ChannelLink.from_dict(raw)
         except (TypeError, ValueError):
             continue
         if candidate == link:
-            matches.append(key)
+            matches[key] = bool(entry.get("mirror_accepts_inbound"))
+    if include_pending:
+        # The writer drains after rename without the map lock. Copy once for a
+        # stable view; failure leaves the original inbound owner in this queue.
+        for _, key, pending_link, _ in sessions._pending_deletes.copy():
+            current = sessions._data.get(key)
+            if current is not None and current.get("mirror") is not None:
+                continue  # An explicit successor binding owns this key now.
+            if pending_link == link:
+                matches[key] = True
     return matches
 
 
@@ -966,7 +977,7 @@ def clear_mirror_links_at(
     """
     cleared: list[str] = []
     lost: list[tuple[str, ChannelLink]] = []
-    for key in self.find_mirror_sessions(link):
+    for key in _matching_mirror_sessions(self, link, include_pending=False):
         entry = self._data.get(key)
         if entry is None:  # pragma: no cover - keys come from _data itself
             continue

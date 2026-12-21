@@ -219,17 +219,17 @@ async def _delete_claimed_session(
     if ok:
         # Also unsaved: it reports the removed slot, which the session map does not hold.
         state.push_slots_update()
+        state.push_refresh("history")
     if not saved:
         return web.json_response(
             {
                 "ok": False,
                 "error": _LINK_RELEASE_UNSAVED,
                 "code": "channel_link_release_unsaved",
+                "deleted": ok,
             },
             status=503,
         )
-    if ok:
-        state.push_refresh("history")
     return web.json_response({"ok": ok})
 
 
@@ -427,8 +427,7 @@ async def _clear_history_rows(
     if count:
         # Also unsaved, as in the single delete.
         state.push_slots_update()
-        if saved:
-            state.push_refresh("history")
+        state.push_refresh("history")
     logger.info(
         "api_sessions_clear: cleared=%d skipped=%d failed=%d undeletable=%d",
         count,

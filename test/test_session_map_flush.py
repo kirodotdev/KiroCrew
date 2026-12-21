@@ -433,11 +433,11 @@ async def test_aflush_restores_dirty_without_blocking_loop(session_map, monkeypa
     monkeypatch.setattr(session_map, "_write_payload", fail)
     task = asyncio.create_task(session_map.aflush())
     try:
-        await asyncio.wait_for(restoring.wait(), timeout=10)
+        await await_until(restoring, what="the flush starting to restore dirty state")
         assert not task.done()
     finally:
         release.set()
         await asyncio.to_thread(thread.join, 5)
     with pytest.raises(asyncio.CancelledError if cancel else OSError):
-        await asyncio.wait_for(task, timeout=10)
+        await await_until(task, what="the failed flush restoring dirty state")
     assert session_map._dirty
