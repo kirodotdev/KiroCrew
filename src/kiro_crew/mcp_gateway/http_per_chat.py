@@ -533,7 +533,8 @@ class PerChatSession:
         #: The grant's caller (``http_front._per_chat_session``): this session's calls
         #: are audited as sent by it, though forwarded as the copy's caller.
         self.caller: Any = None
-        #: Refusals of the server requests queued at :meth:`close`, held until done.
+        #: What :meth:`close` sends the copy, held until done: the refusals of the server
+        #: requests left queued, and the cancels of this session's calls in flight.
         self._refusals: set[asyncio.Future[None]] = set()
         copy.sessions[self.session_id] = self
 
@@ -646,9 +647,44 @@ class PerChatSession:
             asyncio.get_running_loop().call_soon(self._refuse_queued)
         except RuntimeError:
             self._refuse_queued()
+        self._cancel_outstanding()
         self.copy.orphaned.update(self.outstanding)
         self.copy.sessions.pop(self.session_id, None)
         self._on_close(self.session_id)
+
+    def _cancel_outstanding(self) -> None:
+        """Cancel this closed session's calls in flight on a copy that goes on running.
+
+        Another grant of the chat (a sub-agent's on its process) can hold the copy past
+        this session, so its calls would run to their end. A shared or private session's
+        close ends its own connection, whose teardown cancels its calls
+        (``connection._teardown_connection``); a copy that closes ends its connection
+        the same way, so it is sent nothing here.
+        """
+        inner_ids = list(self.outstanding)
+        if not inner_ids or self.copy.closed:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            # shortcut: no loop runs, so no copy can be written to from here.
+            return
+        task = loop.create_task(self._send_cancels(inner_ids))
+        self._refusals.add(task)
+        task.add_done_callback(self._refusals.discard)
+
+    async def _send_cancels(self, inner_ids: list[str]) -> None:
+        """Send the copy ``notifications/cancelled`` for each of *inner_ids*, under its ids."""
+        for inner in inner_ids:
+            if self.copy.closed or not self.copy.running:
+                return
+            params = {"requestId": inner, "reason": "the MCP session closed"}
+            cancel = {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": params}
+            try:
+                await self.copy.send_to_copy(cancel)
+            except (ConnectionError, OSError):
+                logger.debug("http_per_chat: %r closed before the cancel", self.server)
+                return
 
 
 async def _deliver(session: PerChatSession, msg: dict[str, Any]) -> None:

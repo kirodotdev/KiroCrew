@@ -130,6 +130,11 @@ def _refusals(sent: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [m for m in sent if m.get("id") == "srv-1" and "error" in m]
 
 
+def _only_cancels(sent: list[dict[str, Any]]) -> bool:
+    """Whether the server was sent nothing but the closed session's call's cancel."""
+    return [m.get("method") for m in sent] == ["notifications/cancelled"]
+
+
 @pytest.mark.asyncio
 async def test_a_request_for_one_sessions_call_reaches_that_session_not_the_newest(
     record_dir: Path, monkeypatch: pytest.MonkeyPatch
@@ -269,7 +274,11 @@ async def test_a_closed_session_is_never_chosen(
 async def _closed_x_and_live_y(
     sent: list, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[_HeldVirtual, http_per_chat.PerChatSession, asyncio.Task, str]:
-    """X closes with a call still at the server; Y, a new session of the chat, is the only live one."""
+    """X closes with a call still at the server; Y, a new session of the chat, is the only live one.
+
+    X's close sends the server a cancel of that call (``PerChatSession._cancel_outstanding``),
+    which this server has not acted on: the call is still in flight.
+    """
     copy, virtual = await _started(sent, monkeypatch)
     x = _session(copy)
     await _call(x, 1, "navigate")
@@ -301,7 +310,7 @@ async def test_with_a_closed_sessions_call_in_flight_a_request_naming_no_call_st
     virtual, y, held, _ = await _closed_x_and_live_y(sent, monkeypatch)
     virtual.events.put_nowait(_server_request())
     await await_until(virtual.outcome, what="the server request's outcome")
-    assert y.events.get_nowait()["id"] == "srv-1" and sent == []
+    assert y.events.get_nowait()["id"] == "srv-1" and _only_cancels(sent)
     virtual.release.set()
     await held
 
@@ -316,7 +325,7 @@ async def test_once_the_closed_sessions_call_is_answered_the_only_live_one_gets_
     await held
     virtual.events.put_nowait(_server_request(x_backend_id))
     await await_until(virtual.outcome, what="the server request's outcome")
-    assert y.events.get_nowait()["id"] == "srv-1" and sent == []
+    assert y.events.get_nowait()["id"] == "srv-1" and _only_cancels(sent)
 
 
 @pytest.mark.asyncio
