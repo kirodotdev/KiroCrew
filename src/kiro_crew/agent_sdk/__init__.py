@@ -379,9 +379,12 @@ def watch_agent_turns(provider: object, callback: Callable[[], None] | None) -> 
     False, with nothing registered, when *provider* is not an ACP session or its
     backend starts no such turn (``AcpProvider.watch_agent_turns``).
     """
+    from kiro_crew.acp.session_provider import AcpSessionProvider
     from kiro_crew.providers.acp import AcpProvider
 
-    if not isinstance(provider, AcpProvider):
+    # A ``spawn_run`` sub-agent on its parent's shared runtime runs on a bare
+    # ``AcpSessionProvider`` (``subagent_manager.run_start``), which watches too.
+    if not isinstance(provider, (AcpProvider, AcpSessionProvider)):
         return False
     return provider.watch_agent_turns(callback)
 

@@ -51,6 +51,7 @@ import QueueStack, { SubagentDeliveryProgress, splitPaneMessages } from './Queue
 import McpLoadingBar from '../pages/chat/McpLoadingBar'
 import { ChatTranscriptSkeleton } from './ChatTranscriptSkeleton'
 import SubagentProgressBar from '../pages/chat/SubagentProgressBar'
+import ActivityDock from '../pages/chat/backgroundTasks/ActivityDock'
 import ChatFooter, { allToolCallsReturned, transcriptActivityKey, turnSentHere } from '../pages/chat/ChatFooter'
 import { useChatProjectDir, useEnvironmentStartLabel, useSlotRunsHere } from './sessionEnvironmentHooks'
 import { ChatProjectDirCtx } from './markdown/contexts'
@@ -1426,7 +1427,20 @@ export default function ChatPane({
             (docs/decisions/2026-10-09-crewmate-chat-draws-messages-only.md),
             and the Bot says in its own words when a server it needs is not up. */}
         {!crewmate && <McpLoadingBar slot={slotKey} />}
-        {!crewmate && <SubagentProgressBar slot={slotKey} />}
+        {/* A Bot's chat draws no sub-agent chip, but it draws the Background
+            tasks bar: the person's own Stop for a job the Bot runs. The Members
+            page's side panel does not follow the chat page's open request, so
+            the bar leaves out its links into that panel. */}
+        {crewmate
+          // Keyed by the chat: a Stop's state stays with the Bot it was pressed for.
+          // Capped and scrolled as the chat page's stack (ComposerDockView), so a
+          // long list on a short screen keeps Stop all reachable.
+          ? (
+            <div className="max-h-[50svh] overflow-y-auto pt-1" data-testid="bot-activity-dock-scroll">
+              <ActivityDock key={slotKey} slot={slotKey} showSubagents={false} showTasks panelLinks={false} />
+            </div>
+          )
+          : <SubagentProgressBar slot={slotKey} />}
 
         {!crewmate && <SubagentDeliveryProgress count={systemDeliveryCount} />}
         {/* Rendered on server state only. A `steer-only` host never ASKS for a

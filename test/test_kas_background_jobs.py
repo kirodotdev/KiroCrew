@@ -68,6 +68,13 @@ def test_auto_background_is_on_when_the_config_cannot_be_read(monkeypatch):
     assert jobs.auto_background_on("dashboard:chat-1", SimpleNamespace()) is True
 
 
+def test_the_settings_switch_can_save_the_auto_background_key():
+    """The Settings row PATCHes this key; with no rule the route answers 400."""
+    from kiro_crew.dashboard.handlers.core_config_schema import _editable_config_spec
+
+    assert _editable_config_spec("agent.kas_auto_background") == {"type": "bool"}
+
+
 def test_the_auto_background_config_key_defaults_on_and_reads_false():
     from kiro_crew.config.loader_builders import _agent_section_fields
 
