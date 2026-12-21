@@ -1138,6 +1138,10 @@ def read_session_execution(
     if line_state != METADATA_LINE_READABLE:
         reason = _unreadable_reason_for(line_state)
         raise _unavailable(reason)
+    if runtime_fabric_on():
+        from kiro_crew.execution_context_fabric import note_lost_mcp_fields
+
+        note_lost_mcp_fields(session_key, record)
     execution = execution_from_record(record, required=required)
     if execution is not None:
         # Only contextual binding resolution can prove the active project. A

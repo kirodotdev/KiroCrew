@@ -2075,7 +2075,8 @@ gateway start). With it off each is main's:
   a workflow step's `ctx.agent(mcp_servers=...)` raises main's `TypeError`, and the gate's
   `mcp-not-given` row refuses nothing; `mcp_selection`, `mcp_granted` and `mcp_bare`
   are baggage off: carried and stored exactly as found (a record an on run wrote keeps
-  them, whatever process rewrites it), never cleared, dropped or chosen. Only the
+  them, whatever process of this build rewrites it), never cleared, dropped or chosen,
+  and no off write touches the generation mark beside them. Only the
   readers ignore them (`worker_mcp_selection.selection_of`, `bare_of`, `starter_scope`,
   `starter_ceiling`, and `ExecutionContext.__eq__`, which compares the other fields), and
   main ignores the unknown keys; a durable vouch file is withdrawn by its off form too
@@ -3690,6 +3691,20 @@ conducting worker also keeps `kirocrew-dashboard`, its session control. `work_gr
 widens the record for one item. It is a memory
 and start-time measure, not a permission fence: every call still meets the gate.
 Details: [session-control](../system-specs/modules/session-control.md).
+
+Main drops the three fields: its `to_record` has none of them, so after a rollback to
+main one more turn on a narrowed worker rewrites its payload without them, and back on
+the worker reads as no selection. A write on puts the generation mark
+`execution_mcp_generation` beside the payload of a chat's metadata line or a sub-agent
+run's `state.json` while that payload carries a field
+(`execution_context_fabric.stamp_mcp_mark`, from `history_projection.metadata_record_for_update`
+and the two `state.json` writers), and drops it when the payload carries none. Main
+merges into the record and keeps the mark, so the first read on of a marked record
+without the fields logs one WARNING per session and process
+(`note_lost_mcp_fields`, from `read_session_execution` and `read_run_execution`). The
+answer stays main's, every server: the lost names cannot be recovered, and narrowing
+to a default instead would refuse servers main gives. Off, nothing writes or reads the
+mark. Tests: `test/test_execution_mcp_generation_mark.py`.
 
 The same record field narrows every session automation starts on the default
 agent or its worker mirror (`template_mcp_additions.DEFAULT_TEMPLATES`), decided per
