@@ -74,7 +74,7 @@ MAX_SCOPE_CHARS = 256
 
 _INSTANCE_ID = re.compile(r"^[0-9a-f]{32}$")
 _MEMBER_ID = re.compile(r"^[A-Za-z0-9-]{1,200}$")
-_REMOTE_ID = re.compile(r"^crew-[0-9a-f]{40}-(\d{1,6})$")
+_REMOTE_ID = re.compile(r"^crew-[0-9a-f]{40}-([0-9]{1,6})$")
 #: The item fields a person can change. Ids, times and provenance are left out, so
 #: a copy that differs only in those is the same memory.
 _CONTENT_META = (
@@ -133,6 +133,10 @@ def remote_id(store: str, item_id: str, generation: int) -> str:
     """The record id of the item *item_id* of the store labelled *store*, in its *generation*."""
     digest = hashlib.sha256(f"{store}\0{item_id}".encode("utf-8")).hexdigest()[:40]
     return f"crew-{digest}-{generation}"
+
+
+def is_remote_id(value: object) -> TypeGuard[str]:
+    return isinstance(value, str) and len(value) <= 52 and _REMOTE_ID.fullmatch(value) is not None
 
 
 def generation_of(record_id: str) -> int:

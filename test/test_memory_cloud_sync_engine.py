@@ -675,3 +675,16 @@ def test_the_state_holds_ids_and_digests_never_memory_text(a, bff) -> None:
 
     for item in (LESSON, FACT, EPISODE):
         assert item.text not in on_disk
+
+
+def test_bad_listing_preserves_last_complete_cursor(a, bff):
+    a.memory.save(FACT, value='"Pacific time"')
+    a.sync()
+    a.sync()
+    before = a.state().cursor
+    assert before
+    bff.log[NAMESPACE].append(("remove", "invalid"))
+    with pytest.raises(CloudError) as err:
+        a.sync()
+    assert err.value.kind == "unavailable"
+    assert a.state().cursor == before

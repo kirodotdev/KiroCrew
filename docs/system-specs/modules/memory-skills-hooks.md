@@ -8577,6 +8577,8 @@ state (an item pass ran) are never replaced. A restored home
 has a new instance ID. Its first upload verifies the source's owner before registering
 the destination and confirms the destination's proof before sending items.
 
+A change listing retains at most 200,000 validated Crew record IDs across writes and removals, with at most 1,000 entries per page. An invalid or oversized page leaves the saved cursor unchanged.
+
 Structured facts project their text from the scrubbed native value. Their fingerprint includes the projection version, so the next successful upload pass refreshes older records without changing their IDs.
 
 ### One-time restore to a fresh home
