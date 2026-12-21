@@ -49,6 +49,8 @@ _NAME_MARKS = re.compile(r"[\[\]()<>:#@`]")
 #: First and longest wait between tries to save a delivered message that failed to save.
 FLUSH_RETRY_FIRST_SECS = 1.0
 FLUSH_RETRY_MAX_SECS = 30.0
+#: The longest one wait for a requeued steer to leave its turn (``_steer_settled``).
+STEER_SETTLE_MAX_SECS = 5.0
 #: How long a close that took the slot out may run before its archival save counts
 #: as failed and the message is delivered again.
 CLOSE_RECEIPT_WAIT_SECS = 120.0
@@ -293,6 +295,11 @@ async def deliver_to_session(
     *,
     trusted: bool = False,
     hold_under_grants: bool = False,
+    author: dict[str, Any] | None = None,
+    steer: bool = False,
+    initiator: str = "",
+    verified: bool = False,
+    owner: bool = False,
 ) -> bool:
     """True when *text* started a turn in the session; False to retry later.
 
@@ -309,6 +316,21 @@ async def deliver_to_session(
     Kiro Workflows can run (``boot``) or in a chat whose session was started with
     the workflow tools. Otherwise a chat message does not: the mark on its turn
     decides what it takes.
+
+    *author* is the person's author stamp (``attribution.author_stamp``) the row
+    carries, so the chat names who sent it as it does for a message typed there.
+    *steer* (a *trusted* message only) steers a running turn rather than waiting for
+    it to end; a steer the turn did not take is queued behind it, as the dashboard's.
+    *initiator* is the fair-admission budget the turn it starts is charged to (the
+    sender's, ``turn_gate.initiated_by``); unset, the turn is automation's.
+    *verified* (a person's message this gateway itself posted for them, or the
+    host's own words) is never held for a grant: it is no outside input, as a
+    message typed into the chat is not. It still takes no launch grant (the launch
+    flag keeps it untrusted).
+    *owner* (a *verified* message that is the host owner's own post) runs its turn,
+    or steers the running one, with the owner's provenance, as the owner's text
+    typed into the chat does (``session_deliver.Origin.owner``); never under the
+    launch flag, and never for anyone else's words.
     """
     from kiro_crew import crew_pause
     from kiro_crew.dashboard import session_deliver
@@ -331,6 +353,7 @@ async def deliver_to_session(
     # shortcut: that withholds the session's Trust as well under the launch flag;
     # carry the channel origin on the turn to withhold the launch grant alone.
     untrusted = not trusted or safety_override().is_cli_launch is True
+    owner = owner and verified and not untrusted
     slot = await _resolve_slot(state, session_key)
     if slot is None or slot.is_closing:
         logger.debug("channel host: session %r is not open; the message waits", session_key)
@@ -339,20 +362,37 @@ async def deliver_to_session(
     # turned off, so its chat is held under a grant as well. Only a turn that
     # takes no grant waits for one to end: a listed sender's turn follows the
     # grant itself, and a run it starts may follow it too.
-    hold_under_grants = untrusted and (hold_under_grants or _session_has_workflows(slot))
+    hold_under_grants = (
+        untrusted and not verified and (hold_under_grants or _session_has_workflows(slot))
+    )
     if hold_under_grants and state.is_yolo_active() and _yolo_holds(slot):
         logger.debug("channel host: the dashboard's YOLO grant is live; %r held", session_key)
         return False
     if hold_under_grants and _slot_trusted(slot):
         logger.debug("channel host: session %r trusts all tools; held", session_key)
         return False
-    # Never steered: a steer the turn did not use is requeued without the untrusted
-    # mark, and one turn cannot be both a listed sender's and another's. A busy or
-    # paused session leaves the cursor before this event, and the shim retries once
-    # the session can start a turn of its own.
-    # shortcut: no mid-turn steer; add one once a steer can carry the untrusted mark.
-    if slot.running or crew_pause.holds_slot(slot):
+    # Only a trusted message steers: a steer the turn did not use is requeued without
+    # the untrusted mark, and one turn cannot be both a listed sender's and another's.
+    # Any other message waits: a busy or paused session leaves the cursor before this
+    # event, and the shim retries once the session can start a turn of its own.
+    # shortcut: no mid-turn steer for an untrusted message; add one once a steer can
+    # carry the untrusted mark.
+    if crew_pause.holds_slot(slot):
         return False
+    if slot.running:
+        if not (steer and not untrusted):
+            return False
+        steered = await session_deliver.deliver(
+            state, slot, text, session_deliver.peer(steer=True, owner=owner), author=author
+        )
+        if steered not in (session_deliver.DELIVERED_STEERED, session_deliver.DELIVERED_REQUEUED):
+            return False  # the turn ended first: the next try starts a turn of its own
+        if steered == session_deliver.DELIVERED_REQUEUED:
+            # The text is in the turn's pending steers only, which no save writes: the
+            # turn's end puts it in the queue (or a turn of its own). Until then the
+            # source keeps the message, and it is never sent again from here.
+            await _steer_settled(slot)
+        return await _saved(state, slot, session_key)
     # An admitted message starts its turn now or waits in its source: from the
     # queue it would start at a later drain this check does not reach. Work a
     # drain may start, or anything a drain would wait for (the slot's lock, held
@@ -366,14 +406,36 @@ async def deliver_to_session(
         or not admit(slot)
     ):
         return False
-    outcome = await session_deliver.deliver(
-        state,
-        slot,
-        text,
-        session_deliver.peer(steer=False, untrusted=untrusted, start_only=admit is not None),
-    )
+    import contextlib
+
+    from kiro_crew.shared_crew.turn_gate import initiated_by
+
+    with initiated_by(initiator) if initiator else contextlib.nullcontext():
+        outcome = await session_deliver.deliver(
+            state,
+            slot,
+            text,
+            session_deliver.peer(
+                steer=False, untrusted=untrusted, start_only=admit is not None, owner=owner
+            ),
+            author=author,
+        )
     if outcome not in (session_deliver.DELIVERED_TURN, session_deliver.DELIVERED_QUEUED):
         return False
+    return await _saved(state, slot, session_key)
+
+
+async def _steer_settled(slot: Any) -> None:
+    """Wait until *slot*'s running turn has ended and handed its unconsumed steers
+    on (``_requeue_unconsumed_steers``), so the next save holds them."""
+    delay = FLUSH_RETRY_FIRST_SECS
+    while not slot.is_closing and (slot.running or getattr(slot, "_pending_steers", None)):
+        await asyncio.sleep(delay)
+        delay = min(delay * 2, STEER_SETTLE_MAX_SECS)
+
+
+async def _saved(state: Any, slot: Any, session_key: str) -> bool:
+    """True once the message just put in *slot* is on disk; False to deliver it again."""
     # The started turn's user row (or the queue entry) is in memory only until a
     # flush; the source drops the message once this returns, so it goes to disk
     # first. It is in the slot now, so a failed write is retried here, never

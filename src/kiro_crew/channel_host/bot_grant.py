@@ -151,7 +151,10 @@ def with_granted_servers(spec: dict[str, Any], session_key: str) -> dict[str, An
 
 
 def bot_chat_spec(spec: dict[str, Any], session_key: str) -> dict[str, Any]:
-    """A Bot's own chat spec: the app servers its owner turned on, then its grants."""
+    """A Bot's own chat spec: the app servers its owner turned on, then its grants,
+    then bot messaging's tools for its home channel."""
     from kiro_crew.bot_chat_app_tools import conductor_session_spec
+    from kiro_crew.channel_host.bot_messaging_session import home_chat_spec
 
-    return with_granted_servers(conductor_session_spec(spec, session_key), session_key)
+    granted = with_granted_servers(conductor_session_spec(spec, session_key), session_key)
+    return home_chat_spec(granted, session_key)
