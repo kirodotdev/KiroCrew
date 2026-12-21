@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -974,6 +975,12 @@ def open_fence_after(text: str, start: bool | str = False) -> str:
 
 
 def _fence_flags(text: str, in_code: bool | str) -> tuple[list[bool], str]:
+    flags, opener = _read_fences(text, in_code)
+    return list(flags), opener
+
+
+@functools.lru_cache(maxsize=8)
+def _read_fences(text: str, in_code: bool | str) -> tuple[tuple[bool, ...], str]:
     """Per line of ``text.split("\\n")``: whether it is inside or on a fence line.
 
     Also returns the opener line of the fence the text ends inside (``""`` if none).
@@ -997,7 +1004,7 @@ def _fence_flags(text: str, in_code: bool | str) -> tuple[list[bool], str]:
         at = next((i for i in range(len(pairs) - 1, -1, -1) if pairs[i][1] == FENCE_OPEN), None)
         opener = carried if at is None else originals[at]
     flags += [ends_inside] * (lines - len(flags))
-    return flags, opener
+    return tuple(flags), opener
 
 
 def _dedent_nested_fences(source: str) -> str:
@@ -1008,44 +1015,36 @@ def _dedent_nested_fences(source: str) -> str:
     A fence opened at column 0 to three spaces keeps its indented lines as body.
     """
     lines = source.split("\n")
-    skipped: set[int] = set()
-
-    def _roles(rows: list[str]) -> list[str]:
-        # The reader yields no row for a trailing empty line, so pad to one per row.
-        found = [role for _line, role in iter_fence_lines("\n".join(rows))]
-        return found + [FENCE_OUTSIDE] * (len(rows) - len(found))
-
-    for _ in range(len(lines)):
-        roles = _roles(lines)
-        at = next(
-            (
-                i
-                for i, line in enumerate(lines)
-                if roles[i] == FENCE_OUTSIDE
-                and i not in skipped
-                and (line.startswith("\t") or len(line) - len(line.lstrip()) >= 4)
-                and line.lstrip().startswith(("```", "~~~"))
-            ),
-            None,
-        )
-        if at is None:
+    pos = 0
+    while pos < len(lines):
+        # The reader is lazy: it is read only up to the next nested opener, then
+        # restarted after that fence's closer, so the whole text is read about once.
+        found = None
+        for offset, (_line, role) in enumerate(iter_fence_lines("\n".join(lines[pos:]))):
+            row = lines[pos + offset]
+            if (
+                role == FENCE_OUTSIDE
+                and (row.startswith("\t") or len(row) - len(row.lstrip()) >= 4)
+                and row.lstrip().startswith(("```", "~~~"))
+                and next(iter_fence_lines(row.lstrip()), ("", ""))[1] == FENCE_OPEN
+            ):
+                found = pos + offset
+                break
+        if found is None:
             break
-        trial = [*lines]
-        trial[at] = lines[at].lstrip()
-        if _roles(trial)[at] != FENCE_OPEN:
-            skipped.add(at)
-            continue
-        run = re.match(r"`{3,}|~{3,}", trial[at])
+        lines[found] = lines[found].lstrip()
+        run = re.match(r"`{3,}|~{3,}", lines[found])
         closer = (
             re.compile(rf"\s*{re.escape(run.group(0)[0])}{{{len(run.group(0))},}}\s*")
             if run
             else None
         )
-        for j in range(at + 1, len(trial)):
+        pos = len(lines)
+        for j in range(found + 1, len(lines)):
             if closer and closer.fullmatch(lines[j]):
-                trial[j] = lines[j].lstrip()
+                lines[j] = lines[j].lstrip()
+                pos = j + 1
                 break
-        lines = trial
     return "\n".join(lines)
 
 
