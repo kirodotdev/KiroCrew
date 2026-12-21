@@ -14,10 +14,16 @@ restart on its own: the restart is a step of the cutover, under its lock.
     token, an internal-secret caller and every other session is refused 403, each
     refusal written as the owner gate's own denial row. An app's page calls it with
     the owner's session, through an exact ``permissions.api`` entry it declares.
+``POST /api/gateway/live-target/restore``
+    The way back from a cutover: body ``{dry_run?}``. Clears the pointer and the
+    service definition a cutover staged and restarts into the build the installer put
+    on the host (``gateway_cutover.restore_installed``). The same owner-only gate, audit
+    row and single-flight lock as the cutover: it is a cutover to "no live target".
 ``GET /api/gateway/live-target``
     The pointer state, ``{ok, live, staged, staged_cancel_available, previous,
-    live_verified, service}``: which checkout is live, which is staged, the undo
-    target, and the gateway as a service (``gateway_service_facts.facts``:
+    live_verified, pinned, restore_restart_pending, service}``: which checkout is live,
+    which is staged, the undo target, whether the pointer names any checkout
+    (``pinned``), whether a restore is waiting on a manual restart, and the gateway as a service (``gateway_service_facts.facts``:
     ``{manager, active, start_id, reason, manual_restart_command}``). Paths, the
     service facts and the generic restart command only, no secret.
 ``POST`` / ``PUT`` / ``DELETE /api/gateway/live-target/removal-lease``
@@ -60,9 +66,11 @@ logger = logging.getLogger(__name__)
 
 POINTER_PATH = "/api/gateway/live-target"
 CUTOVER_PATH = f"{POINTER_PATH}/cutover"
+RESTORE_PATH = f"{POINTER_PATH}/restore"
 LEASE_PATH = f"{POINTER_PATH}/removal-lease"
 
 CUTOVER_OPERATION = "gateway.live_target.cutover"
+RESTORE_OPERATION = "gateway.live_target.restore"
 POINTER_OPERATION = "gateway.live_target.read"
 LEASE_OPERATION = "gateway.live_target.removal_lease"
 
@@ -231,6 +239,35 @@ async def run_cutover(
     return result
 
 
+async def api_gateway_restore(request: web.Request) -> web.Response:
+    """POST /api/gateway/live-target/restore — body ``{dry_run?}``."""
+    refused = await require_owner_dashboard_request(request, RESTORE_OPERATION)
+    if refused is not None:
+        return refused
+    body, err = await read_bounded_json(request, max_bytes=_MAX_BODY_BYTES)
+    if err is not None:
+        _audit(request, RESTORE_OPERATION, "denied", error="the request body is not a JSON object")
+        return err
+    assert body is not None
+    dry_run = body.get("dry_run")
+    if dry_run is not None and not isinstance(dry_run, bool):
+        return _bad_request(
+            request, RESTORE_OPERATION, "invalid_dry_run", "dry_run must be a boolean"
+        )
+    from kiro_crew.gateway_cutover import restore_installed
+
+    result = await restore_installed._restore_installed(dry_run is True)
+    ok = bool(result.get("ok"))
+    outcome = ("planned" if dry_run is True else "success") if ok else "denied"
+    _audit(
+        request,
+        RESTORE_OPERATION,
+        outcome,
+        error="" if ok else redact(f"{result.get('code', '')}: {result.get('error', '')}"),
+    )
+    return web.json_response(result)
+
+
 async def api_gateway_live_target(request: web.Request) -> web.Response:
     """GET /api/gateway/live-target — the pointer state and the service facts.
 
@@ -255,6 +292,8 @@ async def api_gateway_live_target(request: web.Request) -> web.Response:
             "staged_cancel_available": state.staged_cancel_available,
             "previous": state.previous,
             "live_verified": state.live_verified,
+            "pinned": state.pinned,
+            "restore_restart_pending": state.restore_restart_pending,
             "service": service,
         }
     )
@@ -344,6 +383,7 @@ async def api_gateway_removal_lease_release(request: web.Request) -> web.Respons
 def register(app: web.Application) -> None:
     """Register the live-target routes."""
     app.router.add_post(CUTOVER_PATH, api_gateway_cutover)
+    app.router.add_post(RESTORE_PATH, api_gateway_restore)
     app.router.add_get(POINTER_PATH, api_gateway_live_target)
     app.router.add_post(LEASE_PATH, api_gateway_removal_lease_take)
     app.router.add_put(LEASE_PATH, api_gateway_removal_lease_renew)
@@ -354,10 +394,12 @@ __all__ = (
     "CUTOVER_PATH",
     "LEASE_PATH",
     "POINTER_PATH",
+    "RESTORE_PATH",
     "api_gateway_cutover",
     "api_gateway_live_target",
     "api_gateway_removal_lease_release",
     "api_gateway_removal_lease_renew",
     "api_gateway_removal_lease_take",
+    "api_gateway_restore",
     "register",
 )

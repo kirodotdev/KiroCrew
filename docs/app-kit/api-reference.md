@@ -4580,6 +4580,10 @@ workflows your app ships through [`ctx.workflows`](#workflows-ctxworkflows) inst
 
 #### Live-target routes
 
+Level 104 adds `POST /api/gateway/live-target/restore`, the owner's way back from a
+cutover to the installed build (body `{dry_run?}`; an app's page calls it with the owner's
+session, as it does the cutover, and no app token reaches it).
+
 Level 34. The Gateway runs from one checkout, and can be pointed at a worktree of any
 operator-owned Kiro Crew repository and restarted into it: the cutover. Three routes
 expose it, and only through exact entries (an entry that starts with `=`): a broader
@@ -4587,12 +4591,16 @@ entry that matches the path admits your token past the scope check and is refuse
 route all the same.
 
 - `GET /api/gateway/live-target`, declared as `=/api/gateway/live-target`, answers
-  `{ok, live, staged, staged_cancel_available, previous, live_verified, service}`: the
+  `{ok, live, staged, staged_cancel_available, previous, live_verified, pinned,
+  restore_restart_pending, service}`: the
   checkout the Gateway runs from, the one a cutover has staged for its next start,
   whether that stage can be cancelled without a restart, the one-level undo target,
   `false` in `live_verified` when the Gateway cannot confirm the checkout it runs, and,
   from level 78, the Gateway as a service. Add `?fresh=1` to skip the pointer caches.
-  Paths and service facts only. `service` is `{manager, active, start_id, reason,
+  From level 104, `pinned` is `true` while the pointer names any checkout, usable or not,
+  and `restore_restart_pending` is `true` after a restore that could not restart the Gateway
+  itself, until it restarts. An older host answers neither key: read a missing key as
+  `false`. Paths and service facts only. `service` is `{manager, active, start_id, reason,
   manual_restart_command}`:
   - `manager`: `"systemd"`, `"launchd"` or `"foreground"`, what a restart from the
     Gateway runs through while one is automatic, else `null`. A Windows Gateway,
