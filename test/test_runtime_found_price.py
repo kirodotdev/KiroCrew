@@ -24,7 +24,7 @@ import kiro_crew.runtime_ownership_leases_fabric as rof
 from kiro_crew import agent_budget, cpu_lane
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
-from kiro_crew.testing.wait import finished
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, finished
 
 # The agent budget runs only with the Runtime Fabric preview on.
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on", "budget_reads_planted_memory")
@@ -936,10 +936,10 @@ _SITES = ["room", "ceiling", "burst"]
 
 def _hold_at(site: str, monkeypatch, budget: _Budget) -> None:
     """Hold the third start of a key whose one engine has both its start places taken."""
-    monkeypatch.setattr(rof, "PLACE_RECHECK_SECS", 3600.0)
+    monkeypatch.setattr(rof, "PLACE_RECHECK_SECS", FALLBACK_TIMEOUT_SECS)
     if site == "room":
         _room_short(budget)
-        monkeypatch.setattr(budget.budget, "reading_due_in", lambda: 3600.0)
+        monkeypatch.setattr(budget.budget, "reading_due_in", lambda: FALLBACK_TIMEOUT_SECS)
         return
     budget.read(EIGHT_GB_FREE_SLOTS)
     if site == "ceiling":
@@ -978,7 +978,7 @@ def test_a_wait_at_the_ceiling_or_mid_burst_is_counted_once_on_every_way_out(
 
         def queued(queue, record=pair[0]):
             record(queue)
-            monkeypatch.setattr(rof, "PLACE_RECHECK_SECS", 3600.0)
+            monkeypatch.setattr(rof, "PLACE_RECHECK_SECS", FALLBACK_TIMEOUT_SECS)
 
         pair = (queued, pair[1])
 
