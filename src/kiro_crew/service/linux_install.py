@@ -481,12 +481,7 @@ def install(*, headless: bool = False) -> apparmor.ProfileOutcome:
     # Before daemon-reload/enable/restart: a path-attached profile applies at the
     # kernel's own execve() time, so it must already be loaded or the first
     # gateway process (and everything it forks) comes up unprofiled.
-    profile_outcome = (
-        install_apparmor_profile(_current_uid(user))
-        if skipped is None
-        else skipped
-    )
-
+    profile_outcome = install_apparmor_profile(_current_uid(user)) if skipped is None else skipped
 
     reload_res = _systemctl("daemon-reload")
     if reload_res.returncode != 0:
@@ -519,8 +514,7 @@ def install(*, headless: bool = False) -> apparmor.ProfileOutcome:
             # execs, so a wrapper's delegated binary can still be denied and land
             # here. Name SELinux where the unit has actually failed rather than
             # leave the operator with only a journalctl command.
-            + selinux_start_failure_hint()
-            + blocked_note
+            + selinux_start_failure_hint() + blocked_note
         )
 
     return profile_outcome
