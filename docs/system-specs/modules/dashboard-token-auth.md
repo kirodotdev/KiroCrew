@@ -1390,8 +1390,12 @@ avoid it on a shared host is in the security model's
 [posture guide](../../../src/kiro_crew/docs/security-model.md#choosing-a-posture-for-your-host).
 
 Making the link single-use was considered and not adopted (a maintainer
-decision). Besides the breakage above (iframe re-navigation, self-nudge polling),
-it would not stop a reader who redeems the link first: the owner's own browser
+decision). For the gateway's startup link the cost is the printed link: a
+gateway started in a terminal prints the same link that auto-open hands to the
+browser (`service_boot.py` builds one `dashboard_url` for both), so consuming
+it on the first exchange would refuse the printed link when it is opened in
+another browser or profile inside the window. Single use would also not stop
+a reader who redeems the link first: the owner's own browser
 would be the one refused. No hand-off that keeps the link off the launcher's
 command line was found that works with a snap-confined browser and adds no step
 for the user. `try_consume` is the primitive a single-use link would use.
