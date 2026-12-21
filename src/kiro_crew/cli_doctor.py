@@ -553,15 +553,18 @@ def _is_native_executable(binary: str) -> bool:
 
     Any other file, a script or a ``.cmd``/``.ps1`` wrapper whose runtime may be the
     ``node`` on PATH, or a file that cannot be read, is not taken as native. Only a
-    regular file is opened, so a named pipe on PATH cannot block the read.
+    regular file is read, through the sensitive-path gate (``safe_read_prefix``), so
+    a named pipe cannot block the read and a protected path is refused, not opened.
     """
+    from kiro_crew.hooks import safe_read_prefix
+
     try:
-        real = Path(os.path.realpath(binary))
-        if not real.is_file():
+        if not Path(os.path.realpath(binary)).is_file():
             return False
-        with real.open("rb") as fh:
-            magic = fh.read(4)
     except OSError:
+        return False
+    magic = safe_read_prefix(binary, 4)
+    if magic is None:
         return False
     return magic in {
         b"\x7fELF",

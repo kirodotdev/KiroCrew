@@ -86,7 +86,8 @@ def test_a_missing_resolved_binary_needs_node(monkeypatch, tmp_path: Path) -> No
 def test_an_unreadable_resolved_binary_needs_node(monkeypatch, tmp_path: Path) -> None:
     binary = tmp_path / "opencode"
     binary.write_bytes(b"\x7fELF")
-    monkeypatch.setattr(Path, "open", lambda self, *args, **kwargs: (_ for _ in ()).throw(OSError))
+    # safe_read_prefix answers None for a path the sensitive-path gate refuses, too.
+    monkeypatch.setattr("kiro_crew.hooks.safe_read_prefix", lambda raw, n, **_kw: None)
     assert _need(monkeypatch, [ACP_BACKEND_OPENCODE], str(binary))
 
 
