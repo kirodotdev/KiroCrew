@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Literal, TypeVar
 
 from kiro_crew import macos_acl, platform_compat, windows_acl
+from kiro_crew.atomic_write_held_temp import _unlink_held_temp
 from kiro_crew.owner_only_files import (
     OWNER_ONLY_FILE_MODE,
     is_owner_only_target,
@@ -1627,7 +1628,11 @@ def atomic_write(
 
 
 def _unlink_temp(tmp: str, pin: int | None, *, acl_carried: bool = False) -> None:
-    """Remove a staged temp file, ignoring one that is already gone."""
+    """Remove a staged temp file, ignoring one that is already gone.
+
+    On Windows a by-name temp another program still holds is removed in the
+    background for about 3 s, then logged (:func:`_unlink_held_temp`).
+    """
     try:
         if pin is None:
             os.unlink(tmp)
@@ -1647,6 +1652,8 @@ def _unlink_temp(tmp: str, pin: int | None, *, acl_carried: bool = False) -> Non
                 )
             except OSError:
                 pass
+        elif pin is None and platform_compat.IS_WINDOWS:
+            _unlink_held_temp(tmp)
     except OSError:
         pass
 
@@ -1818,8 +1825,9 @@ def publish_replacement(staged: str, path: Path | str, *, budget_s: float | None
     """Rename a staged file over *path* (the retrying rename).
 
     ``atomic_write``'s by-name route publishes through here too. A failed rename
-    removes the staged file before raising. *budget_s* is forwarded to
-    :func:`replace_with_retry`: unset keeps the count-based Windows retry, set
+    removes the staged file before raising; on Windows a staged file another
+    program still holds is removed in the background instead (:func:`_unlink_temp`).
+    *budget_s* is forwarded to :func:`replace_with_retry`: unset keeps the count-based Windows retry, set
     gives the rename the elapsed-time budget a transcript rewrite needs against a
     held reader.
     """
