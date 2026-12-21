@@ -142,6 +142,9 @@ export interface CrewProfilePanelProps {
    *  the chat composer. Its pickers are pages it pushes over the card through
    *  `ProfilePagePushContext`, like the Goals tab's pages. */
   settingsBody?: ReactNode
+  /** The Bot's Channels group (BotChannelsSection), under the doors: the owner's
+   *  only, and empty unless the Channel servers preview is on. */
+  channelsBody?: ReactNode
   onClose: () => void
   /** Runs a pushed-page back action through the host's draft guard. */
   onRequestBack: (proceed: () => void) => void
@@ -608,6 +611,7 @@ export default function CrewProfilePanel(p: CrewProfilePanelProps) {
                   {p.canCopy && <Row icon={<Copy size={16} />} tone="info" label={t('pages.membersPage.copy_row')} sub={t('pages.membersPage.copy_row_sub')} onClick={() => push('copy')} testId="crew-profile-copy" />}
                   <ProfilePagePushContext.Provider value={pagePush}>{p.settingsBody}</ProfilePagePushContext.Provider>
                 </div>
+                {p.channelsBody}
               </div>
             )}
             {tab === 'schedule' && (

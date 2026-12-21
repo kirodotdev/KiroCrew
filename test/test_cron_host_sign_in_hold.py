@@ -6,8 +6,9 @@ scheduled agent turn starts; an expired answer leaves the run unstarted (retaine
 not counted) and tells the owner the edition's remedy, once per wait: a one-shot
 retried on every timer pass is told once and writes one history row, a recurring
 message job is told and writes a row at each held slot a day apart, and a Bot's
-tick writes no row. The public default answers ``None``, so every run starts as
-before.
+tick writes no row. Each held run that writes a row also logs one WARNING line, the
+gateway's default log level. The public default answers ``None``, so every run starts
+as before.
 
 The callback is the real one ``_init_cron`` builds; only the fire-time gate's pool
 and the turn itself (session acquire, stream) are stand-ins, and the cron service
@@ -19,6 +20,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import json
+import logging
 import threading
 from typing import AsyncIterator, Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -31,6 +34,7 @@ from kiro_crew import preflight
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.cron_service.execution import effective_wake_budget
 from kiro_crew.cron_service.model import CronSchedule
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.executors import cron_gate_budget
 from kiro_crew.platform.bootstrap import build_default_context
 from kiro_crew.platform.context import reset_context, set_context
@@ -139,6 +143,16 @@ def _told(gw) -> int:
     return sum(_REMEDY in str(call.args[2]) for call in gw.dashboard_state.notify.call_args_list)
 
 
+def _warned(caplog, job_id: str) -> int:
+    """The gateway's WARNING lines for *job_id*: one per held run that writes a history row."""
+    return sum(
+        r.name == gateway_module.logger.name
+        and r.levelno == logging.WARNING
+        and f"({job_id}): the host sign-in expired" in r.getMessage()
+        for r in caplog.records
+    )
+
+
 @contextlib.contextmanager
 def _bot_tick(kind: str) -> Iterator[AsyncMock]:
     """Make the callback read the job as a Bot's *kind* tick; yields the tick's fire."""
@@ -226,6 +240,34 @@ async def test_a_fresh_sign_in_starts_the_turn(install_identity) -> None:
     assert identity.retained_while_asked == [True]
     assert job.run_never_started is False
     assert _told(gw) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_job_set_not_to_wait_starts_on_an_expired_sign_in(install_identity) -> None:
+    identity = _Identity(_EXPIRED)
+    install_identity(identity)
+    gw, job = _make_gw_for_llm(), _make_llm_job(wait_for_host_sign_in=False)
+
+    _, stream, _ = await _fire(gw, job)
+
+    stream.assert_awaited()
+    assert identity.asked == 0  # not even asked
+    assert _told(gw) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_job_that_says_nothing_waits_as_before(install_identity) -> None:
+    install_identity(_Identity(_EXPIRED))
+    gw, job = _make_gw_for_llm(), _make_llm_job()
+    assert job.wait_for_host_sign_in is True
+
+    result, stream, _ = await _fire(gw, job)
+
+    assert result is None
+    stream.assert_not_awaited()
+    # The notice names the job's switch, so an agent asked why can turn it off.
+    notice = " ".join(str(c.args[2]) for c in gw.dashboard_state.notify.call_args_list)
+    assert "wait_for_host_sign_in" in notice and "cron_update" in notice
 
 
 @pytest.mark.asyncio
@@ -352,10 +394,11 @@ async def _timer_pass(svc, job_id: str) -> None:
 
 @pytest.mark.asyncio
 async def test_a_waiting_one_shot_writes_one_history_row_over_many_passes(
-    install_identity, tmp_path
+    install_identity, tmp_path, caplog
 ) -> None:
     from kiro_crew.cron import CronService
 
+    caplog.set_level(logging.INFO, logger=gateway_module.logger.name)
     install_identity(_Identity(_EXPIRED))
     gw = _make_gw_for_llm()
     svc = CronService(base_dir=tmp_path)
@@ -376,14 +419,17 @@ async def test_a_waiting_one_shot_writes_one_history_row_over_many_passes(
     assert kept is not None and kept.enabled
     assert kept.consecutive_failures == 0
     assert _told(gw) == 1
+    # The log says it as often as the history does, not on every timer pass.
+    assert _warned(caplog, job.id) == total
 
 
 @pytest.mark.asyncio
 async def test_a_recurring_job_held_two_nights_running_is_told_and_recorded_twice(
-    install_identity, tmp_path
+    install_identity, tmp_path, caplog
 ) -> None:
     from kiro_crew.cron import CronService
 
+    caplog.set_level(logging.INFO, logger=gateway_module.logger.name)
     install_identity(_Identity(_EXPIRED))
     gw = _make_gw_for_llm()
     svc = CronService(base_dir=tmp_path)
@@ -404,6 +450,7 @@ async def test_a_recurring_job_held_two_nights_running_is_told_and_recorded_twic
     kept = svc.get_job(job.id)
     assert kept.enabled and kept.consecutive_failures == 0
     assert _told(gw) == 2
+    assert _warned(caplog, job.id) == total
 
 
 @pytest.mark.asyncio
@@ -433,10 +480,11 @@ async def test_a_short_job_bounds_the_probe_by_its_own_budget(install_identity) 
     [("stale-wake", 600, 1), ("goal check-in", _DAY_SECS, 2)],
 )
 async def test_a_waiting_bot_tick_writes_no_history_row(
-    install_identity, tmp_path, kind, every_secs, told
+    install_identity, tmp_path, caplog, kind, every_secs, told
 ) -> None:
     from kiro_crew.cron import CronService
 
+    caplog.set_level(logging.INFO, logger=gateway_module.logger.name)
     install_identity(_Identity(_EXPIRED))
     gw = _make_gw_for_llm()
     svc = CronService(base_dir=tmp_path)
@@ -453,6 +501,7 @@ async def test_a_waiting_bot_tick_writes_no_history_row(
     fire.assert_not_awaited()
     assert (await svc._history.get_job_history(job.id))[1] == 0
     assert _told(gw) == told
+    assert _warned(caplog, job.id) == 0
 
 
 _HOUR_SECS = 3600
@@ -544,3 +593,28 @@ async def test_a_sign_in_that_expires_again_after_a_run_is_told_once_more(
     identity.reading = _EXPIRED
     await _hold_slots(gw, clock, [job], 15 * 60, 2)
     assert _told(gw) == 2
+
+
+def test_a_hold_turned_back_on_after_a_reload_is_saved_as_on(tmp_path, monkeypatch):
+    """``wait_for_host_sign_in`` is a key this build writes, not a newer build's.
+
+    A job saved with the hold off, reloaded from disk and turned back on is saved
+    with the key absent (the default, on), so the next load reads it as on.
+    """
+    from kiro_crew.cron import CronService
+
+    monkeypatch.setattr("kiro_crew.config.loader.config_dir", lambda: tmp_path)
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    job = CronService(base_dir=tmp_path).add_job(
+        name="held", message="m", cron_expr="0 9 * * *", wait_for_host_sign_in=False
+    )
+    path = tmp_path / _CRONS_FILE
+    (record,) = json.loads(path.read_text(encoding="utf-8"))["jobs"]
+    assert record["wait_for_host_sign_in"] is False
+
+    CronService(base_dir=tmp_path).update_job(job.id, wait_for_host_sign_in=True)
+
+    (record,) = json.loads(path.read_text(encoding="utf-8"))["jobs"]
+    assert "wait_for_host_sign_in" not in record, record
+    (reloaded,) = CronService(base_dir=tmp_path).list_jobs(include_disabled=True)
+    assert reloaded.wait_for_host_sign_in is True

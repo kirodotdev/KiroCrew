@@ -45,6 +45,7 @@ secret-bearing file it is given.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import fnmatch
 import functools
@@ -57,7 +58,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import NoReturn, TextIO
+from typing import Any, NoReturn, TextIO
 
 from kiro_crew import platform_compat
 
@@ -288,6 +289,86 @@ def open_log_for_append_owner_only(path: str | os.PathLike[str]) -> TextIO:
     if not platform_compat.IS_POSIX:
         restrict_file_to_owner_soft(path)
     return handle
+
+
+def open_append_only_fd(path: str | os.PathLike[str], *, text: bool = False) -> int | None:
+    """On Windows, a descriptor on *path* with append-only access; else None.
+
+    The Windows C runtime emulates ``O_APPEND`` and ``open(path, "a")`` with a
+    seek then a write, so two writers that reach the end of a file together write
+    over each other and a line is lost. A handle with ``FILE_APPEND_DATA`` and no
+    ``FILE_WRITE_DATA`` (:func:`platform_compat.win_open_no_reparse` with
+    ``append=True``) has the filesystem place every write at end-of-file, and that
+    holds for a child that inherits it as stdout/stderr too. The file is created
+    when absent; release the descriptor with ``os.close``. The descriptor is in
+    binary mode, as Python's own ``open`` gives; *text* puts it in the C runtime's
+    text mode instead, as ``os.open`` without ``O_BINARY`` gives.
+
+    None off Windows, where ``O_APPEND`` is already one kernel step, and when the
+    append-only open fails for any reason (a link or anything but a regular file
+    at the name, or a filesystem or share that refuses the access mask). The
+    caller then opens the file the way it always did, so nothing is logged less
+    than before.
+
+    It never logs and never raises: a logging handler opens its file through it,
+    and a record logged from here would reach that same handler again.
+    """
+    fd = None
+    try:
+        # Inside the try, so a module global gone at interpreter teardown answers None.
+        if not platform_compat.IS_WINDOWS:
+            return None
+        fd = platform_compat.win_open_no_reparse(
+            path, directory=False, links_only=True, append=True
+        )
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", os.fspath(path))
+        # Absent only under a test's Windows stand-in on another platform.
+        o_text = getattr(os, "O_TEXT", None)
+        if text and o_text is not None:
+            import msvcrt
+
+            msvcrt.setmode(fd, o_text)  # type: ignore[attr-defined,unused-ignore]
+    except Exception:  # noqa: BLE001 -- every failure falls back to the caller's own open
+        if fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        return None
+    return fd
+
+
+def open_append_only(
+    path: str | os.PathLike[str],
+    mode: str,
+    *,
+    open_func: Callable[..., Any] = open,
+    **kwargs: object,
+) -> Any:
+    """``open_func(path, mode, opener=..., **kwargs)`` on :func:`open_append_only_fd`'s descriptor.
+
+    None when there is no descriptor, and when wrapping it raises, so the caller
+    then opens *path* the way it always did. The descriptor reaches ``open_func``
+    through its ``opener``: once the opener has handed it over, ``io.open`` closes
+    it on any later failure, and before that this helper does, so it is closed
+    exactly once. Like :func:`open_append_only_fd`, it never logs.
+    """
+    fd = open_append_only_fd(path)
+    if fd is None:
+        return None
+    handed = False
+
+    def opener(_name: str, _flags: int) -> int:
+        nonlocal handed
+        handed = True
+        return fd
+
+    try:
+        return open_func(path, mode, opener=opener, **kwargs)
+    except Exception:  # noqa: BLE001 -- every failure falls back to the caller's own open
+        if not handed:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        return None
 
 
 def _tightenable(st: os.stat_result) -> bool:

@@ -61,7 +61,7 @@ def _held_port() -> int:
 
 
 def _marked() -> bool:
-    return reg.marks_pointers("0.66.117", relay=False)
+    return reg.marks_pointers("0.66.117")
 
 
 @pytest.mark.asyncio

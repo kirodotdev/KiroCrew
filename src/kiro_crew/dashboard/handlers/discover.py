@@ -153,7 +153,7 @@ def _build_registry() -> ProviderRegistry:
             # satisfy the same separator-free shape the install handler demands
             # of the slug — otherwise a path-like name could resolve outside
             # the skills root.
-            if not _SAFE_SLUG_RE.match(name):
+            if not _SAFE_SLUG_RE.fullmatch(name):
                 logger.warning("Skipping edition skill provider with unsafe name %r", name)
                 continue
             # Structural check: a provider missing part of the protocol (say,
@@ -545,7 +545,7 @@ async def api_skills_discover_install(request: web.Request) -> web.Response:
     # Determine the local slug for the installed skill. An explicit user-supplied
     # name still wins: the provider names the DEFAULT key, not the user's choice.
     slug = _slugify(custom_name) if custom_name else _install_slug(provider, skill_id, skill_id)
-    if not slug or not _SAFE_SLUG_RE.match(slug):
+    if not slug or not _SAFE_SLUG_RE.fullmatch(slug):
         return web.json_response(
             {"error": f"Cannot derive safe slug from '{skill_id}'", "code": "invalid_slug"},
             status=400,
@@ -769,12 +769,20 @@ async def api_skills_discover_install(request: web.Request) -> web.Response:
                         errno.EPERM, "the install path is outside the skills folder", key
                     ) from None
                 written = 0
+                shown = (
+                    next((c for n in ("SKILL.md", "AGENTS.md") for p, c in bundle if p == n), None)
+                    if isinstance(provider, SkillsShProvider)
+                    else None
+                )
                 for rel_path, file_content in bundle:
                     if ".." in rel_path or rel_path.startswith("/") or rel_path.startswith("./.."):
                         continue
                     file_path = stage / rel_path
-                    # Path traversal defense: resolve and verify containment
+                    # Path traversal defense: contained as text first, so resolve()
+                    # never touches a path outside the stage (a Windows network
+                    # path), then contained once resolved.
                     try:
+                        file_path.relative_to(stage)
                         file_path.resolve().relative_to(resolved_root)
                     except ValueError:
                         logger.warning("Skipping traversal path in bundle: %s", rel_path)
@@ -788,6 +796,10 @@ async def api_skills_discover_install(request: web.Request) -> web.Response:
                     # installed bytes match the preview on every platform.
                     file_path.write_text(file_content, encoding="utf-8", newline="")
                     written += 1
+                # A skills.sh download's SKILL.md gets the previewed SKILL.md, else AGENTS.md,
+                # text even if another case landed on it (macOS, Windows). Not counted again.
+                if shown is not None:
+                    (stage / "SKILL.md").write_text(shown, encoding="utf-8", newline="")
                 # Ensure SKILL.md exists (loader requires it for discovery).
                 # If only AGENTS.md was provided, copy it as SKILL.md.
                 if not (stage / "SKILL.md").exists() and (stage / "AGENTS.md").exists():

@@ -1,0 +1,101 @@
+name: Slack channel server (Rust)
+
+# The Rust build of the Slack channel server (channel-servers/slack-rs) ships
+# inside each platform wheel (build-platform-wheels.yml), where
+# `python -m kirocrew_channel_slack` runs it in place of the Python server.
+# Release builds are the only other place it compiles, so this run checks
+# format, lint and the crate's own tests on every change to it, on the two
+# host families the platform wheels are built on, and runs the Python server's
+# end-to-end checks (scripts/channel_slack/e2e_*.py) against the built binary,
+# so a control added to one server and not the other goes red here. Path-scoped:
+# a change to neither server, the channel host, the e2e scripts nor this file
+# cannot change its result.
+
+on:
+  pull_request:
+    paths:
+      - "channel-servers/slack-rs/**"
+      - "src/kirocrew_channel_slack/**"
+      - "src/kiro_crew/channel_host/**"
+      - "scripts/channel_slack/**"
+      - ".github/workflows/channel-slack-rs.yml"
+  push:
+    branches: [main]
+    paths:
+      - "channel-servers/slack-rs/**"
+      - "src/kirocrew_channel_slack/**"
+      - "src/kiro_crew/channel_host/**"
+      - "scripts/channel_slack/**"
+      - ".github/workflows/channel-slack-rs.yml"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: channel-slack-rs-${{ github.event.pull_request.number || github.ref }}
+  # A pull request's superseded revision is cancelled; a push to main is not.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: slack-rs (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        os: [ubuntu-22.04, macos-15]
+    defaults:
+      run:
+        working-directory: channel-servers/slack-rs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Same toolchain action and pin as the kc_native lane in ci.yml.
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # default-branch tip 2026-10-16
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - name: Format
+        run: cargo fmt --check
+      - name: Lint
+        run: cargo clippy --release --locked --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --release --locked
+
+  parity:
+    name: slack-rs parity e2e
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # default-branch tip 2026-10-16
+        with:
+          toolchain: stable
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            setup.cfg
+      - name: Install Kiro Crew (the channel host and the bot facade)
+        run: uv pip install --system -e .
+      - name: Build the server
+        working-directory: channel-servers/slack-rs
+        run: cargo build --release --locked
+      - name: e2e on the fake Slack, the Rust server in place of the Python one
+        env:
+          SERVER_COMMAND: '["${{ github.workspace }}/channel-servers/slack-rs/target/release/kirocrew-channel-slack"]'
+        run: |
+          set -euo pipefail
+          export HOME="$(mktemp -d)"
+          python scripts/channel_slack/e2e_fake_slack.py --out "$RUNNER_TEMP/e2e"
+          python scripts/channel_slack/e2e_files.py --out "$RUNNER_TEMP/e2e-files"

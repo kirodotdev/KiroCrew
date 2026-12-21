@@ -27,7 +27,8 @@ def full_language(powershell: str) -> bool:
 
     BLOCKING. The mode comes from the host's policy, so one probe per process
     answers it for each PowerShell path; its argv is fixed and its environment
-    scrubbed. A probe that cannot run says nothing about the mode and answers True.
+    scrubbed, without ``PSModulePath``. A probe that cannot run says nothing about
+    the mode and answers True.
     """
     try:
         proc = platform_compat.run_killing_tree_on_timeout(
@@ -39,7 +40,7 @@ def full_language(powershell: str) -> bool:
                 "-Command",
                 "$ExecutionContext.SessionState.LanguageMode",
             ],
-            env=scrub_env(),
+            env=platform_compat.windows_powershell_env(scrub_env()),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=15,

@@ -36,7 +36,6 @@ artifact write path already renders as a 400 rather than a 500.
 from __future__ import annotations
 
 import hashlib
-import html as _html
 import json
 import re
 from collections.abc import Callable, Mapping, Sequence
@@ -705,6 +704,9 @@ def _migrated_text(text: str) -> str:
     the same text, and a label that spells the run out is shown rather than read as a
     cell bound to a field.
     """
+    # ``html`` loads its 2,231-entry entity table; only a stored ``blocks`` view needs it.
+    import html as _html
+
     from kiro_crew.platform.context import redact_via_context
 
     safe = _html.escape(redact_via_context(text))
@@ -728,6 +730,8 @@ def _blocks_as_html(raw_blocks: Any, declared_fields: Mapping[str, Any]) -> str:
     :data:`MAX_VIEW_HTML_BYTES` is refused with that limit's own sentence before the
     whole page is held in memory.
     """
+    import html as _html  # loaded on first use, as in _migrated_text
+
     if not isinstance(raw_blocks, list):
         raise _refuse("view.blocks", f"must be a list, got {type(raw_blocks).__name__}")
     sections: list[str] = []

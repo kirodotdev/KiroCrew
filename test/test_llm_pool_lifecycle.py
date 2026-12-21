@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import json
 import time
 from unittest.mock import AsyncMock, patch
 
@@ -24,7 +23,7 @@ from llm_pool_helpers import (  # noqa: F401 -- the autouse fixture registers by
     _zero_tool_client,
 )
 
-from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KIRO
 from kiro_crew.knowledge.llm_pool import (
     DEFAULT_IDLE_TTL_SECS,
     WORKER_RECYCLE_CALLS,
@@ -422,7 +421,7 @@ class TestWorkerConversationRecycle:
     async def test_acp_worker_reset_respawns_the_client(self):
         """``AcpWorker.reset_conversation`` must produce a NEW ACP session, not
         reuse the one carrying the transcript."""
-        worker = AcpWorker(sandbox_mode="off")
+        worker = AcpWorker(sandbox_mode="off", acp_backend=ACP_BACKEND_CLAUDE)
         old_client = AsyncMock()
         old_client.is_process_alive = lambda: True
         worker._client = old_client
@@ -509,66 +508,3 @@ class TestWorkerConversationRecycle:
 
         start.assert_awaited_once()
         assert not worker.resets_in_place()
-
-
-def _real_kiro_worker(tmp_path, monkeypatch) -> tuple[AcpWorker, object]:
-    """An ``AcpWorker`` on the packaged fake backend, run as a child process with its
-    native store on, which records the whole conversation each prompt would send and
-    the pid that served it. Returns the worker and the store directory."""
-    from kiro_crew import agent as agent_mod
-    from kiro_crew.agent_materialization.service_agents import _install_knowledge_agent
-    from kiro_crew.testing import fake_acp_backend
-    from kiro_crew.testing.harness import fake_acp_backend_launcher
-
-    store = tmp_path / "native-store"
-    store.mkdir()
-    monkeypatch.setenv("KIROCREW_KIRO_BIN", str(fake_acp_backend_launcher(tmp_path)))
-    monkeypatch.setenv(fake_acp_backend.NATIVE_STORE_ENV, str(store))
-    agent_mod.kiro_agents_dir_path().mkdir(parents=True, exist_ok=True)
-    _install_knowledge_agent()
-    return AcpWorker(sandbox_mode="off", acp_backend=ACP_BACKEND_KIRO), store
-
-
-@pytest.mark.asyncio
-async def test_acp_worker_sends_each_prompt_alone_on_one_process(tmp_path, monkeypatch):
-    """Each prompt is sent alone on the same child; then, on that same child (one
-    interpreter start for both cases), a failure after the old session id is
-    dropped ends the process, as a failed start does, so the client is never left
-    alive with no session."""
-    from kiro_crew.acp.transport_errors import AcpError
-    from kiro_crew.config.paths import kiro_sessions_dir
-    from kiro_crew.testing import fake_acp_backend
-
-    worker, store = _real_kiro_worker(tmp_path, monkeypatch)
-    pool = _pool_with(worker)
-    try:
-        await worker.start()
-        await pool.send("FIRST chunk about apples")
-        # The pool has already reset, so this is the session the next prompt uses.
-        next_sid = worker._client._session_id
-        transcript = kiro_sessions_dir() / f"{next_sid}.json"
-        transcript.parent.mkdir(parents=True, exist_ok=True)
-        transcript.write_text("{}")
-        await pool.send("SECOND chunk about pears")
-
-        log = store / fake_acp_backend.NATIVE_REQUEST_LOG
-        lines = log.read_text(encoding="utf-8").splitlines()
-        first, second = [json.loads(line) for line in lines]
-        assert [first["turn"], second["turn"]] == [1, 1]
-        assert "FIRST" not in second["request"]
-        assert first["pid"] == second["pid"]
-        assert second["sid"] == next_sid != first["sid"]
-        # The reset after the second prompt ended its session and deleted the transcript.
-        assert not transcript.exists()
-
-        # Last, as it ends the shared child.
-        client = worker._client
-        process = client._process
-        client._initialize_session = AsyncMock(side_effect=AcpError("session/new refused"))
-        with pytest.raises(AcpError):
-            await client.new_conversation()
-        assert not client.is_ready
-        assert client._process is None
-        assert process.returncode is not None
-    finally:
-        await worker.shutdown()

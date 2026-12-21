@@ -99,6 +99,11 @@ BUNDLED_CLI_UPDATE_REFUSAL = (
     "This kiro-cli ships inside the desktop app and is updated with the app, "
     "not on its own. Update Kiro Crew to get a newer kiro-cli."
 )
+# The Update button's refusal where nothing runs kiro-cli (the KAS bundle route).
+KAS_BUNDLE_CLI_UPDATE_REFUSAL = (
+    "Kiro Crew runs its own engine here, which updates with Kiro Crew, so kiro-cli "
+    "is not updated from Kiro Crew. Run `kiro-cli update` yourself if you use it."
+)
 # The command that updates the CLI in place. Unlike the install/sign-in steps
 # above, which Kiro Crew only ever NAMES for the user to run, this one IS run on
 # the user's behalf (see :meth:`KiroPrerequisiteService.update_cli`): it is the

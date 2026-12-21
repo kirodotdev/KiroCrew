@@ -6,7 +6,7 @@
  * `utils/pathBasename`). The retry/skip calls still carry the full path.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { SourceFilesResponse } from './types'
 
@@ -64,6 +64,22 @@ describe('FolderProgress scan rows', () => {
     api.files = filesResponse('/tmp/we\\ird.md')
     renderProgress()
     await waitFor(() => expect(screen.getAllByText('we\\ird.md')).toHaveLength(3))
+  })
+
+  it('shows a failed file\'s whole reason in its row, not only in a native title', async () => {
+    const error = "Skipping oversized file 'corrupt.pdf' (101.0 MB > knowledge.max_ingest_file_mb=100 MB); raise knowledge.max_ingest_file_mb in config to ingest it"
+    api.files = {
+      files: [{ file_path: '/kb/corrupt.pdf', status: 'failed', mtime: 0, item_count: 0, error_message: error }],
+      total: 1, done: 0, failed: 1, skipped: 0,
+    }
+    renderProgress()
+    // A failed file's reason is an error, so it renders through ErrorNotice, uncut.
+    const reason = await screen.findByRole('alert')
+    expect(reason.textContent).toBe(error)
+    expect(within(reason).getByText(error).className).not.toContain('truncate')
+    expect(screen.getByText('corrupt.pdf').hasAttribute('title')).toBe(false)
+    // It takes its own line, outside the name's row, so it never narrows the name.
+    expect(screen.getByText('corrupt.pdf').parentElement!.contains(reason)).toBe(false)
   })
 })
 

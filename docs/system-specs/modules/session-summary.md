@@ -223,12 +223,17 @@ to 50; a long list stops being read. Durable cross-session preferences belong in
   blob on assistant rows — in one real 15.6 MB session, message content totalled
   602 KB and `meta` was the other 14.65 MB. Ignoring it rather than excerpting it
   is the single largest saving available. `meta` is read only to drop a whole
-  row: a warm task brief, or a steer marked `steerState: superseded` whose
+  row: a warm task brief, a steered wake (below), or a steer marked `steerState: superseded` whose
   `supersededBy` successor is in the same list (the chat's own rule), here and
   in the user-turn count. That steer's turn ended before reading it, so the text
   ran as its own turn under the successor row; reading both would count one
   message twice and call the turn that ran it a resend.
 - **Tool and error rows are dropped.** The assistant has already distilled them.
+- **A sub-agent report and a wake are read as automation.** A `subagent` row or a
+  monitor or AutoNudge `nudge` row opens a turn the assistant answers, so it is read
+  in place and marked automation, as a `[subagent completion event]` user row is; it
+  never counts as a user turn. One steered into a running turn (`meta.steer`) opened
+  none and is dropped.
 - **User messages capped at 4 000 characters (head kept), assistant messages
   excerpted** head-and-tail at `assistant_excerpt_chars` (default 400). A cut user
   message is labelled `[first N characters of a longer message]`, as a cut
@@ -686,8 +691,8 @@ call sites — the flag is already global, and every excluded surface skips the
 generator by never reaching its dispatch site. It needs either a turn-end dispatch
 in each surface's own loop, or one shared post-turn boundary that all of them
 cross. Note also that reaching the dispatch site is not sufficient: an auto-nudge
-cycle does reach it, but a nudge row is persisted under role `nudge` and
-`extract_turns` reads only `user` and `assistant`, so a nudge cycle never advances
+cycle does reach it, but a nudge row is persisted under role `nudge`, which
+`extract_turns` reads as automation, so a nudge cycle never advances
 `count_user_turns`. A nudge-only session therefore stays below `min_user_turns`
 until a person types.
 

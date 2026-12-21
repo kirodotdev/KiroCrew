@@ -160,6 +160,34 @@ async def kas_command_call(
     return result if isinstance(result, dict) else {"success": False}
 
 
+async def kas_job_call(
+    self: AcpSessionHandle, method: str, params: dict[str, Any], timeout: float
+) -> dict[str, Any] | None:
+    """Send one of KAS's job client methods for this session, off the session queue.
+
+    ``_kiro/job/cancel``, ``_kiro/job/output`` or ``_kiro/job/moveToBackground``
+    (``kas_background_jobs.JOB_CLIENT_METHODS``). Its ``result``, or None when the
+    backend is not KAS, *method* is not one of them, or the engine did not list all
+    three in ``initialize`` (fails closed). The answer resolves off the queue
+    (``AcpRuntime.extension_request``), so a poll while a turn streams takes none of
+    that turn's frames. An error answer raises ``AcpRuntimeError``; a timeout raises
+    ``AcpRuntimeError`` too. The session id is this handle's own: *params* cannot
+    name another session.
+    """
+    from kiro_crew.acp.kas_background_jobs import JOB_CLIENT_METHODS, engine_has_jobs
+
+    is_kas = getattr(self._runtime, "acp_backend", None) == ACP_BACKEND_KAS
+    if not is_kas or method not in JOB_CLIENT_METHODS:
+        return None
+    if not engine_has_jobs(getattr(self._runtime, "_agent_capabilities", None)):
+        return None
+    request = getattr(self._runtime, "extension_request", None)
+    if request is None:
+        return None
+    result = await request(method, {**params, "sessionId": self._session_id}, timeout=timeout)
+    return result if isinstance(result, dict) else {}
+
+
 #: How long a person's ``/context``, ``/knowledge`` or ``/code`` waits for KAS.
 #: The same bound as a kiro-cli command (``send_command``); ``/code init``
 #: starts language servers before it answers.
@@ -570,11 +598,15 @@ def _apply_kas_turn_completion(self: AcpSessionHandle, kiro: dict) -> None:
     the total is ASSIGNED, not accumulated: a duplicate or resume-replayed
     ``turn_completion`` reports the same total and must not inflate the
     displayed cost. A malformed frame (``turn_credits`` returns ``None``)
-    leaves the prior value untouched rather than zeroing.
+    leaves the prior value untouched rather than zeroing. The frame's
+    ``requestIds`` (``kas_wire.turn_request_ids``) are assigned by the same rule.
     """
     total = kas_wire.turn_credits(kiro)
     if total is not None:
         self.last_prompt_stats.credits = total
+    listed = kas_wire.turn_request_ids(kiro)
+    if listed is not None:
+        self.last_prompt_stats.request_ids, self.last_prompt_stats.request_ids_dropped = listed
     if _kas_turn_running(self):
         kas_profile.record_breakdown(self.last_prompt_stats, kiro)
 

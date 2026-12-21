@@ -65,7 +65,7 @@ from kiro_crew.platform import current_context
 from kiro_crew.security import redact, redact_local_paths
 from kiro_crew.sel import sel
 from kiro_crew.session_allocation import SessionClosingError
-from kiro_crew.slack import roles_notice, thread_trust
+from kiro_crew.slack import channel_yolo, roles_notice, thread_trust
 from kiro_crew.slack.agent_sessions.fence import fenced_turn
 from kiro_crew.slack.channel_crew import (
     chat_runs_bot,
@@ -855,6 +855,13 @@ async def handle_message_transport(
             if _channel_crew
             else {"agent": _agent}
         )
+        # Before the session starts: a thread bound to a Bot or Crew agent record gets
+        # no background jobs (``agent_sdk.background_tasks.note_slack_binding``).
+        from kiro_crew.agent_sdk.background_tasks import note_slack_binding
+
+        # A Code channel's top-level turn answers on the channel timeline, where no
+        # wake reader posts yet (see the watch below): it starts with jobs off too.
+        note_slack_binding(session_key, bound=_channel_crew is not None or post_thread_ts is None)
         # The claim token is minted inside the acquire, the instant get_or_create
         # returns and before any await, so the fenced re-projection reads this
         # turn's session and never a successor; the Stop count it carries cancels
@@ -966,6 +973,45 @@ async def handle_message_transport(
         # Publish this turn's session identity so managed MCP tools resolve
         # X-Session-Key; one shared writer lives in messaging.identity.
         await publish_turn_identity(sessions, session_key)
+        # A native thread reads the turn a background job's end starts (``slack.wake_turns``).
+        from kiro_crew.agent_sdk.background_tasks import provider_wake_request
+        from kiro_crew.slack import wake_turns
+
+        wake_turns.watch(
+            client,
+            slack=slack,
+            sessions=sessions,
+            channel=channel,
+            thread_ts=thread_ts,
+            reply_ts=reply_ts,
+            team_id=team_id,
+            session_key=session_key,
+            agent=_alloc.get("agent"),
+            spec_agent=_context_agent,
+            approval_mode=approval_mode,
+            context_builder=context_builder,
+            conversation_log=conversation_log,
+            consolidator=consolidator,
+            cron_service=cron_service,
+            subagent_manager=subagent_manager,
+            task_runner=task_runner,
+            channel_agent=agent_override,
+            # A Code channel answers this message on its timeline, which the wake's
+            # thread reply would not follow: no runner here, so the next message
+            # there reads the job-end turn (its asks refused) and answers in place.
+            # shortcut: carry the posting target to the wake when this is needed.
+            skip=post_thread_ts is None,
+        )
+        # A job-end turn still pending is read first, under its own rules and before
+        # this message's opener is noted, so this prompt's drain does not take it over.
+        if await wake_turns.read_before_prompt(client, session_key):
+            # The wake ended unfinished and the engine may still count it running:
+            # reset as an unfinished typed turn does, and ask for the message again.
+            await wake_turns.recover_for_typed(
+                sessions, session_key, slack, channel, post_thread_ts, client
+            )
+            await renderer.dispatch(OutputEvent(kind=DONE, stop_reason=STOP_REASON_CANCELLED))
+            return
         # A shared user's message marks this session so its Crew tools stay off the
         # owner's data; the owner's own clears it (slack.turn_requester).
         from kiro_crew.slack.turn_requester import note_slack_turn
@@ -1127,6 +1173,8 @@ async def handle_message_transport(
             # one-shot flag so this turn re-injects that context exactly once;
             # the finally re-arms it if this turn never lands.
             _needs_reinjection = consume_reinjection(sessions, session_key)
+            # Passed only when set, so a person's turn builds with the arguments it always did.
+            _bot_kwargs: dict[str, Any] = {"from_trusted_bot": True} if from_trusted_bot else {}
             # Off-loop: build_message embeds the episodic query (blocking urllib).
             full_message, _ = await run_in_embed_pool(
                 context_builder.build_message,
@@ -1163,6 +1211,7 @@ async def handle_message_transport(
                 tab_notices=_tab_notices,
                 # A Slack message opened this turn: its sender's role line and block.
                 slack_sender=user_id,
+                **_bot_kwargs,
                 _admission_timeout=TURN_BUILD_ADMISSION_TIMEOUT_SECS,
             )
         else:
@@ -1177,6 +1226,13 @@ async def handle_message_transport(
         # event's raw_tool_params so the arg-derived scopes (filesystem.write,
         # network.egress) are evaluated, matching native.
         def _tool_gate(event: Any) -> str:
+            if provider_wake_request(client, getattr(event, "request_id", None), session_key):
+                # An ask of a job-end turn this prompt's drain took over: no message
+                # opened it, so it is refused before any rung, as a wake turn's is.
+                _tool_gate.last_deny_rule = "wake_turn_unattended"  # type: ignore[attr-defined]
+                _tool_gate.last_deny_reason = wake_turns.UNOPENED_REASON  # type: ignore[attr-defined]
+                return "deny"
+            _tool_gate.last_deny_reason = ""  # type: ignore[attr-defined]
             if context_builder is None:
                 return ""
             result = context_builder.hooks.on_tool_call(
@@ -1214,8 +1270,9 @@ async def handle_message_transport(
             TeeRenderer(renderer, _live) if _live is not None else renderer,
             approval_mode=approval_mode,
             decider=decider,
-            # Slack's own YOLO (a dashboard-only CLI grant does not reach Slack).
-            soft_confirm_yolo=is_yolo_mode,
+            # Slack's own YOLO (a dashboard-only CLI grant does not reach Slack),
+            # or this channel's own (``channel_yolo``), read per request.
+            soft_confirm_yolo=lambda: is_yolo_mode() or channel_yolo.live(channel),
             # Preserve native handle_message's auto_approve_subagent_spawn hook:
             # auto-approve spawn_run when the context builder's hook is enabled,
             # regardless of the interactive ladder. The predicate takes the
@@ -1227,9 +1284,10 @@ async def handle_message_transport(
             # permission request so a mid-turn Trust click takes effect for the
             # remaining tools in the same turn. The grant is the owner's: a shared
             # user's turn in a trusted thread still asks.
-            auto_approve_session=lambda: (
-                not is_shared_listed(user_id) and is_slack_session_trusted(session_key)
-            ),
+            # This channel's own YOLO is read here too, per request, so its
+            # expiry or ``/yolo off`` stops it mid-turn.
+            auto_approve_session=lambda: channel_yolo.live(channel)
+            or (not is_shared_listed(user_id) and is_slack_session_trusted(session_key)),
             # A shared user's own grant on this session: it takes the event,
             # since it never answers a helper agent's call.
             auto_approve_sender=lambda event: (
@@ -1391,7 +1449,9 @@ async def handle_message_transport(
             note_turn_landed(sessions, session_key)
             # Per-interaction telemetry, on the landed verdict alone: a Stop
             # or a stream with no completion returns normally but did not land.
-            record_interaction_event(client, session_key, "slack")
+            record_interaction_event(
+                client, session_key, "slack", usage=getattr(driver, "completion_usage", None)
+            )
         if _unfinished:
             Stats().inc_message_failed()
         else:

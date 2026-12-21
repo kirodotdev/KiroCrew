@@ -21,10 +21,16 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from body_stream_helpers import attach_json_body
+from publish_sync_helpers import DummyPublishProvider
 
 from kiro_crew import artifacts as art_mod
-from kiro_crew import publish_sync
-from kiro_crew.artifacts import ArtifactNotFoundError, ArtifactStore, ArtifactValidationError
+from kiro_crew import publish_provider, publish_sync
+from kiro_crew.artifacts import (
+    ArtifactNotFoundError,
+    ArtifactPublication,
+    ArtifactStore,
+    ArtifactValidationError,
+)
 from kiro_crew.dashboard.handlers import artifacts as art_handlers
 from kiro_crew.dashboard.handlers.artifacts import (
     _validate_sharing_body,
@@ -109,6 +115,40 @@ def _json_body(resp) -> dict:
     return json.loads(resp.body)
 
 
+@pytest.fixture
+def provider():
+    """A recording destination under the default name, built through ``get_provider``
+    as in ``test_publish_dispatch_gate.py``, so the real ``publish_sync`` reaches it."""
+    inst = DummyPublishProvider()
+    saved = dict(publish_provider._FACTORIES)
+    publish_provider.reset_providers()
+    publish_provider.register_provider(inst.name, lambda: inst)
+    yield inst
+    publish_provider._FACTORIES.clear()
+    publish_provider._FACTORIES.update(saved)
+    publish_provider.reset_providers()
+
+
+def _published_with_its_content_linked_out(store: ArtifactStore, outside: Path) -> str:
+    """A PUBLIC artifact whose ``current.html`` is a link to *outside*."""
+    art = store.create(name="Doc", content="x", kind="html")
+    store.set_publication(
+        art.slug,
+        ArtifactPublication(
+            provider=DEFAULT_PROVIDER,
+            artifact_id="uuid-1",
+            view_url="https://d/doc",
+            visibility="PUBLIC",
+        ),
+    )
+    outside.write_text("a made-up line outside the store", encoding="utf-8")
+    current = store.root / art.slug / "current.html"
+    current.unlink()
+    # A file link needs a real symlink: listed in test/requires-real-symlinks.txt.
+    current.symlink_to(outside)
+    return art.slug
+
+
 # ── api_artifact_update_sharing: governance gate ──────────────────────────────
 
 
@@ -158,6 +198,23 @@ class TestUpdateSharingGovernance:
         assert kwargs["shared_with"] == ["alice"]
 
     @pytest.mark.asyncio
+    async def test_narrowing_an_artifact_whose_content_leads_outside_the_store(
+        self, isolated_store, patch_restricted, gate_open, provider, tmp_path
+    ):
+        """The record decides a sharing change, so a content file the store refuses to
+        read cannot keep a copy public, and the answer shows nothing from outside."""
+        slug = _published_with_its_content_linked_out(isolated_store, tmp_path / "outside.txt")
+
+        req = _request(match={"slug": slug}, body={"visibility": "PRIVATE"})
+        resp = await api_artifact_update_sharing(req)
+
+        assert resp.status == 200
+        assert [c["visibility"] for c in provider.called("update_sharing")] == ["PRIVATE"]
+        assert isolated_store.get_meta(slug).publication.visibility == "PRIVATE"
+        assert "made-up line" not in resp.body.decode()
+        assert "content" not in _json_body(resp)
+
+    @pytest.mark.asyncio
     async def test_restricted_session_denied_before_gate(
         self, isolated_store, patch_restricted, gate_open, monkeypatch
     ):
@@ -203,7 +260,41 @@ class TestUnpublish:
 
         assert resp.status == 200
         assert _json_body(resp)["slug"] == art.slug
-        unpub.assert_awaited_once_with(art.slug)
+        unpub.assert_awaited_once_with(
+            art.slug, expect_publication_id=None, expect_published_at=None
+        )
+
+    @pytest.mark.asyncio
+    async def test_unpublish_passes_the_confirmed_publication_and_refuses_a_mismatch(
+        self, isolated_store, patch_restricted, monkeypatch
+    ):
+        """The confirmed publication's identity reaches the sync layer, and its
+        mismatch refusal is a 409."""
+        unpub = AsyncMock(side_effect=publish_sync.PublishConflictError("published again"))
+        monkeypatch.setattr(publish_sync, "unpublish", unpub)
+        req = _request(match={"slug": "d"})
+        req.query = {"publication_id": "uuid-1", "published_at": "2026-12-01T00:00:00+00:00"}
+        resp = await api_artifact_unpublish(req)
+        assert resp.status == 409
+        unpub.assert_awaited_once_with(
+            "d", expect_publication_id="uuid-1", expect_published_at="2026-12-01T00:00:00+00:00"
+        )
+
+    @pytest.mark.asyncio
+    async def test_unpublish_an_artifact_whose_content_leads_outside_the_store(
+        self, isolated_store, patch_restricted, provider, tmp_path
+    ):
+        """The withdrawal needs the record alone, so a content file the store refuses to
+        read cannot keep the copy public, and the answer shows nothing from outside."""
+        slug = _published_with_its_content_linked_out(isolated_store, tmp_path / "outside.txt")
+
+        resp = await api_artifact_unpublish(_request(match={"slug": slug}))
+
+        assert resp.status == 200
+        assert provider.called("delete") == [{"artifact_id": "uuid-1"}]
+        assert isolated_store.get_meta(slug).publication is None
+        assert "made-up line" not in resp.body.decode()
+        assert "content" not in _json_body(resp)
 
     @pytest.mark.asyncio
     async def test_unpublish_not_found(
@@ -227,6 +318,39 @@ class TestUnpublish:
         resp = await api_artifact_unpublish(req)
         assert resp.status == 403
         unpub.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["unpublish", "make-private"])
+async def test_a_change_to_an_artifact_whose_content_is_not_utf8_answers_its_record(
+    route, isolated_store, patch_restricted, gate_open, provider
+):
+    """The destination change completed, so content that is not UTF-8 answers the
+    artifact's record without its content rather than a failure."""
+    slug = isolated_store.create(name="Doc", content="x", kind="html").slug
+    isolated_store.set_publication(
+        slug,
+        ArtifactPublication(
+            provider=DEFAULT_PROVIDER,
+            artifact_id="uuid-1",
+            view_url="https://d/doc",
+            visibility="PUBLIC",
+        ),
+    )
+    (isolated_store.root / slug / "current.html").write_bytes(b"\xff\xfe not utf-8")
+
+    if route == "unpublish":
+        resp = await api_artifact_unpublish(_request(match={"slug": slug}))
+        assert provider.called("delete") == [{"artifact_id": "uuid-1"}]
+        assert isolated_store.get_meta(slug).publication is None
+    else:
+        req = _request(match={"slug": slug}, body={"visibility": "PRIVATE"})
+        resp = await api_artifact_update_sharing(req)
+        assert [c["visibility"] for c in provider.called("update_sharing")] == ["PRIVATE"]
+        assert isolated_store.get_meta(slug).publication.visibility == "PRIVATE"
+
+    assert resp.status == 200
+    assert "content" not in _json_body(resp)
 
 
 # ── _validate_sharing_body ────────────────────────────────────────────────────

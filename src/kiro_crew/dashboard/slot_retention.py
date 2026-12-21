@@ -422,8 +422,10 @@ def kas_run_held(state: "DashboardState", slot: "_ChatSlot") -> bool:
     The run lives in the chat's Kiro Agent process, which closing the slot stops,
     and nothing reconnects a run a teardown the gateway chose ended. The chats
     are the session manager's idle hold's (``idle_held_sessions``). Run rows
-    that cannot be read keep the slot.
+    that cannot be read keep the slot. A running background job holds the chat the
+    same way (``agent_sdk.background_tasks``, the ``background_jobs`` idle hold).
     """
+    from kiro_crew.agent_sdk.background_tasks import STORE as background_tasks
     from kiro_crew.dashboard.chat_utils import effective_session_key  # circular
     from kiro_crew.dashboard.kas_workflow_triggers import idle_held_sessions
     from kiro_crew.kas_workflows import router as router_mod
@@ -435,7 +437,8 @@ def kas_run_held(state: "DashboardState", slot: "_ChatSlot") -> bool:
     except Exception:  # noqa: BLE001 - an unanswerable probe keeps the slot
         logger.debug("KAS run rows unreadable for %s", slot.key, exc_info=True)
         return True
-    return effective_session_key(slot) in idle_held_sessions(state)
+    key = effective_session_key(slot)
+    return key in idle_held_sessions(state) or key in background_tasks.busy_session_keys()
 
 
 def select_idle_slot_keys(

@@ -13,11 +13,11 @@
 // URLs are allowed to drive navigation. The string comes from the OS, which
 // hands the app whatever any other program asked LaunchServices (or the
 // Windows/Linux registration) to open, so it is untrusted input. The rule is an
-// allowlist of six shapes -- raise the window, open one session, open one
+// allowlist of seven shapes -- raise the window, open one session, open one
 // session on a remote crew, show one app's detail page, fill in the Remote
-// Crew add form, or open the Bots page on one Bot -- mirroring
-// `external-scheme.js`'s stance on outbound schemes: a deny-by-default shape,
-// never a pass-through.
+// Crew add form, open the Bots page on one Bot, or show the desktop agent's
+// panel (the Ask app's link) -- mirroring `external-scheme.js`'s stance on
+// outbound schemes: a deny-by-default shape, never a pass-through.
 //
 // Electron-free on purpose (like display-media.js and external-scheme.js) so
 // the parsing and the allowlist are unit-tested without a live app;
@@ -55,7 +55,7 @@ function deepLinkFromArgv(argv) {
 /**
  * Resolve a kirocrew:// URL to the dashboard route it may open.
  *
- * Exactly six forms are accepted:
+ * Exactly seven forms are accepted:
  *
  *   kirocrew://                              -> { route: "" }           (raise the window)
  *   kirocrew://chat?sid=<slot key>           -> { route: "/chat?sid=<encoded key>", slotKey }
@@ -66,6 +66,10 @@ function deepLinkFromArgv(argv) {
  *                                               (the Remote Crew add form, filled in; see resolveRemoteCrewAdd)
  *   kirocrew://members[?member=<name>]       -> { route: "/members[?member=<encoded name>]" }
  *                                               (the Bots page, on one Bot; see resolveMembers)
+ *   kirocrew://ask                           -> { desktopAgent: "ask", route: "/settings/computer-use" }
+ *                                               (the desktop agent's panel; see resolveAsk)
+ *   kirocrew://ask/quit                      -> { desktopAgent: "ask-quit", route: "" }
+ *                                               (the Ask app quit; the route is never read)
  *
  * A crew link's route carries no `sid`, so an older dashboard never opens a
  * same-named LOCAL session. A `crew` that is not a crew id routes to the
@@ -95,7 +99,8 @@ function deepLinkFromArgv(argv) {
  * URL encoding, so a percent-encoded segment is refused rather than decoded.
  *
  * @param {string} raw the URL as the OS delivered it.
- * @returns {{ok: true, route: string, slotKey: string} | {ok: false, reason: string}}
+ * @returns {{ok: true, route: string, slotKey: string, desktopAgent?: "ask" | "ask-quit"}
+ *   | {ok: false, reason: string}}
  */
 function resolveDeepLink(raw) {
   if (typeof raw !== "string" || !raw) return refuse("empty");
@@ -148,6 +153,62 @@ function resolveDeepLink(raw) {
 
   if (host === "members") return resolveMembers(raw, segments, url.searchParams);
 
+  if (host === "ask") return resolveAsk(raw);
+
+  return refuse("unknown route");
+}
+
+// What `kirocrew://ask` opens when the desktop agent is not offered: its card.
+const DESKTOP_AGENT_SETUP_ROUTE = "/settings/computer-use";
+
+// The Ask app's links, exactly as it sends them: the scheme and host, which
+// may come in another ASCII case, and nothing after them, or after them its
+// Quit's path, in this case only.
+const ASK_LINK = "kirocrew://ask";
+const ASK_QUIT_PATH = "/quit";
+
+/**
+ * What follows the Ask link's scheme and host in *raw*, or null when *raw*
+ * does not start with them: the same characters, except that an ASCII capital
+ * may stand for its small letter, as in the scheme and host of every other
+ * shape. No other folding.
+ */
+function afterAskLink(raw) {
+  if (raw.length < ASK_LINK.length) return null;
+  for (let i = 0; i < ASK_LINK.length; i += 1) {
+    const got = raw.charCodeAt(i);
+    const want = ASK_LINK.charCodeAt(i);
+    if (got === want) continue;
+    if (got < 65 || got > 90 || got + 32 !== want) return null;
+  }
+  return raw.slice(ASK_LINK.length);
+}
+
+/**
+ * The Ask app's links. `kirocrew://ask` shows the desktop agent's panel and
+ * carries nothing else. The deep-link handler, not the route, decides what it
+ * does: the route is the setup page it opens when the agent is not offered.
+ * `kirocrew://ask/quit` is the Ask app's Quit: the panel ends its listening,
+ * and nothing opens, so its route is never read.
+ *
+ * Read from the string the OS delivered, never from the parsed URL, which
+ * resolves dot segments, drops tabs, newlines and edge spaces or controls, and
+ * takes an empty user, password or port: each of those spellings, a query, a
+ * fragment, another path, a trailing slash or a percent-encoded letter is
+ * refused.
+ *
+ * @param {string} raw the link as the OS delivered it, its host `ask`
+ */
+function resolveAsk(raw) {
+  const rest = afterAskLink(raw);
+  if (rest === "") {
+    return { ok: true, route: DESKTOP_AGENT_SETUP_ROUTE, slotKey: "", desktopAgent: "ask" };
+  }
+  if (rest === ASK_QUIT_PATH) {
+    return { ok: true, route: "", slotKey: "", desktopAgent: "ask-quit" };
+  }
+  if (raw.includes("#")) return refuse("fragment not allowed");
+  if (raw.includes("?")) return refuse("unknown query parameter");
   return refuse("unknown route");
 }
 
@@ -351,6 +412,7 @@ function markTouchesNonAscii(chars, i) {
 }
 
 module.exports = {
+  DESKTOP_AGENT_SETUP_ROUTE,
   SCHEME,
   crewChatRoute,
   deepLinkFromArgv,

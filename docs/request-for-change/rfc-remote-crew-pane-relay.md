@@ -165,6 +165,16 @@ advertise it. `instances.pane_relay` is a new setting, default **off** from Phas
 1 until Phase 4 flips it to `auto`. Off means no capability is minted and the relay
 route answers `404`.
 
+**Known limitation: a front that signs in every request.** The relayed pane's
+scripts, styles and fetches leave its opaque origin with no cookie and with
+`Origin: null`. A front that authenticates each request by its own browser cookie
+(an SSO-gated tunnel, an authenticating reverse proxy) refuses them before they
+reach the hub; only the frame's own navigation carries the cookie. The relay
+cannot load a pane behind such a front, and loosening the front for
+`/instance-pane/` would leave the capability as the only credential in front of
+the owner's session. The dashboard detects the front with one credential-less
+`GET /api/health` and names the localhost route instead of offering the relay.
+
 ### 2. The capability
 
 `POST /api/instances/{id}/pane-relay` mints one. It is owner-only and refused

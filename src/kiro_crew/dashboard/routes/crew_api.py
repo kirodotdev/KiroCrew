@@ -3,11 +3,15 @@
 Each route but ``/v1/crew/grant`` is served through
 :func:`kiro_crew.dashboard.crew_api_owner.owner_route`.
 The Bot roster wraps the handler of an existing ``/api/*`` route, whose twin stays
-registered for the clients that still call it. So does an artifact's version list, for
-the machine owner alone (``crew_api_owner_artifacts``). The grant-request and grant routes have
+registered for the clients that still call it. So do the artifact library, an artifact's
+version list and its comments, for the machine owner alone (``crew_api_owner_artifacts``),
+a Bot's goals and their writes (``crew_api_owner_goals``), the list of change cards
+(``crew_api_owner_cards``), and one Bot's configuration (``crew_api_owner_bot_config``).
+The grant-request and grant routes have
 no twin: they are the owner's side of local authorization (``crew_api_grant_requests``). Nor
 have the approval routes: they name a tool approval by an ``apr_`` id the dashboard's
-own routes do not have (``crew_api_approvals``).
+own routes do not have (``crew_api_approvals``). Nor has a change card's decision: it runs
+the card's plan through the routes the plan names (``crew_api_owner_cards``).
 
 ``test/fixtures/crew_api_owner_openapi.json`` describes every Owner route registered
 here, and ``test_crew_api_owner.py`` fails when a route and its description
@@ -28,6 +32,9 @@ routes, the six ``/v1/conversations`` routes, the event stream and the two read-
 approval routes serve the owner alone. ``/v1/crew/capabilities`` and ``/v1/crew/info`` serve
 the machine owner and a verified app credential; the app's ``agents`` come from its
 grant alone.
+``POST /v1/crew/approvals/{approval_id}/decision`` is not behind ``owner_route`` either:
+it takes only the embed credential, which the embed page under ``/embed`` holds after
+the owner signs in there (``crew_api_embed``, ``crew_api_embed_decision``).
 ``/v1/crew/grant`` is not behind ``owner_route``: it serves an app credential its own
 grant and answers a first-party session 404 (``crew_api_grant_self``). Nor is
 ``/v1/crew/token``, which takes no bearer: on the entry port it trades an entry grant's
@@ -50,6 +57,20 @@ user's knowledge library for the machine owner and for an app credential that ho
 ``knowledge.read`` and ``knowledge:read`` (``crew_api_knowledge``). ``/v1/crew/notifications``
 puts a note in the user's bell for the machine owner and for an app credential that holds
 ``notifications.send`` and ``notifications:send`` (``crew_api_notifications``).
+``/v1/files`` keeps a file for its uploader's own turns, the machine owner's or an app
+credential's that holds ``responses:write``, and ``/v1/files/{file_id}`` deletes it
+(``crew_api_files``).
+``/v1/crew/workflows/runs`` lists, starts, reads and cancels saved-workflow runs for the
+machine owner and for an app credential that holds ``workflows.run`` and
+``workflows:run``, each app only its own runs (``crew_api_workflows``).
+``/v1/crew/memory/recall`` searches the user's Global memory for the machine owner and
+for an app credential whose grant holds ``memory.read``, ``memory.global``,
+``memory:read`` and the Global memory switch (``crew_api_memory``).
+``/v1/crew/schedules`` lists and creates, ``/v1/crew/schedules/{schedule_id}`` changes and
+deletes, and ``/v1/crew/schedules/{schedule_id}/run`` runs once the caller's own schedules,
+for the machine owner and for an app credential that holds ``schedules.manage`` and
+``schedules:manage`` (``crew_api_schedules``); each is a job of the cron store, run by
+``crew_api_schedule_runs``.
 """
 
 from __future__ import annotations
@@ -58,8 +79,11 @@ from aiohttp import web
 
 from kiro_crew.dashboard import (
     crew_api_approvals,
+    crew_api_bot_messaging_routes,
     crew_api_conversations,
+    crew_api_embed,
     crew_api_entry_grants,
+    crew_api_files,
     crew_api_grant_changes,
     crew_api_grant_requests,
     crew_api_idempotency,
@@ -95,20 +119,49 @@ from kiro_crew.dashboard.crew_api_conversation_lists import (
     api_conversation_items,
     api_conversation_list,
 )
+from kiro_crew.dashboard.crew_api_embed_decision import api_embed_decision
 from kiro_crew.dashboard.crew_api_events import api_events, close_event_waits
 from kiro_crew.dashboard.crew_api_github_commands import ROUTE_PATTERN as GITHUB_COMMAND_ROUTE
 from kiro_crew.dashboard.crew_api_github_commands import api_github_command
 from kiro_crew.dashboard.crew_api_grant_self import api_grant_self
 from kiro_crew.dashboard.crew_api_instance import api_capabilities, api_info
 from kiro_crew.dashboard.crew_api_knowledge import api_knowledge_search
+from kiro_crew.dashboard.crew_api_memory import api_memory_recall
 from kiro_crew.dashboard.crew_api_models import api_models
 from kiro_crew.dashboard.crew_api_notifications import api_notification_send
 from kiro_crew.dashboard.crew_api_owner import owner_route
+from kiro_crew.dashboard.crew_api_owner_bot_config import (
+    avatar_route,
+    delete_route,
+    read_route,
+    update_route,
+)
+from kiro_crew.dashboard.crew_api_owner_cards import (
+    DECIDE_OPERATION,
+    api_owner_card_decision,
+    owner_cards_list_route,
+    owner_cards_route,
+)
+from kiro_crew.dashboard.crew_api_owner_goals import owner_goals_route
 from kiro_crew.dashboard.crew_api_public_approvals import api_approval_list, api_approval_read
 from kiro_crew.dashboard.crew_api_response_cancel import api_response_cancel
 from kiro_crew.dashboard.crew_api_response_reads import api_response_input_items, api_response_read
 from kiro_crew.dashboard.crew_api_response_records import STORE_KEY, ResponseStore
 from kiro_crew.dashboard.crew_api_responses import api_responses
+from kiro_crew.dashboard.crew_api_schedule_runs import RUNS_ATTR, ScheduleRuns
+from kiro_crew.dashboard.crew_api_schedules import (
+    api_schedule_create,
+    api_schedule_delete,
+    api_schedule_list,
+    api_schedule_run,
+    api_schedule_update,
+)
+from kiro_crew.dashboard.crew_api_workflows import (
+    api_workflow_run_cancel,
+    api_workflow_run_read,
+    api_workflow_runs_list,
+    api_workflow_runs_start,
+)
 
 
 def register(app: web.Application) -> None:
@@ -165,11 +218,73 @@ def register(app: web.Application) -> None:
         "/v1/crew/owner/approvals/{approval_id}/decision",
         owner_route(crew_api_approvals.decide_approval, "crew_api.approvals.decide"),
     )
-    # Twin of GET /api/artifacts/{slug}/versions, for the machine owner alone
+    # Twins of GET /api/artifacts, GET /api/artifacts/{slug}/versions and
+    # GET /api/artifacts/{slug}/comments, for the machine owner alone
     # (crew_api_owner_artifacts).
+    app.router.add_get(
+        "/v1/crew/owner/artifacts", crew_api_owner_artifacts.api_owner_artifacts_list
+    )
     app.router.add_get(
         "/v1/crew/owner/artifacts/{artifact_id}/versions",
         crew_api_owner_artifacts.api_owner_artifact_versions,
+    )
+    app.router.add_get(
+        "/v1/crew/owner/artifacts/{artifact_id}/comments",
+        crew_api_owner_artifacts.api_owner_artifact_comments,
+    )
+    # Twins of the Bot profile's routes (/api/members, /api/agents), for the machine owner alone
+    # (crew_api_owner_bot_config).
+    app.router.add_get("/v1/crew/owner/bots/{slug}", read_route(handlers.api_members))
+    app.router.add_patch(
+        "/v1/crew/owner/bots/{slug}", update_route(handlers.api_kirocrew_agent_update)
+    )
+    app.router.add_delete(
+        "/v1/crew/owner/bots/{slug}", delete_route(handlers.api_kirocrew_agent_delete)
+    )
+    app.router.add_post(
+        "/v1/crew/owner/bots/{slug}/avatar",
+        avatar_route(handlers.api_kirocrew_agent_avatar_upload),
+    )
+    # Twins of the Goals tab's /api/members/{slug}/goals routes, for the machine owner
+    # alone (crew_api_owner_goals).
+    app.router.add_get(
+        "/v1/crew/owner/bots/{slug}/goals",
+        owner_goals_route("crew_api.owner_bots.goals.read", "api_member_goals_get"),
+    )
+    app.router.add_put(
+        "/v1/crew/owner/bots/{slug}/goals/long-term",
+        owner_goals_route("crew_api.owner_bots.goals.write", "api_member_goals_long_term"),
+    )
+    app.router.add_delete(
+        "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}",
+        owner_goals_route("crew_api.owner_bots.goals.remove", "api_member_goals_goal_delete"),
+    )
+    app.router.add_post(
+        "/v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore",
+        owner_goals_route("crew_api.owner_bots.goals.restore", "api_member_goals_goal_restore"),
+    )
+    app.router.add_put(
+        "/v1/crew/owner/bots/{slug}/goals/key-results",
+        owner_goals_route("crew_api.owner_bots.key_results.write", "api_member_goals_key_results"),
+    )
+    app.router.add_delete(
+        "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}",
+        owner_goals_route(
+            "crew_api.owner_bots.key_results.remove", "api_member_goals_key_result_delete"
+        ),
+    )
+    app.router.add_post(
+        "/v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore",
+        owner_goals_route(
+            "crew_api.owner_bots.key_results.restore", "api_member_goals_key_result_restore"
+        ),
+    )
+    # Twin of GET /api/cards/pending, and the owner's answer to one change card, for the
+    # machine owner alone (crew_api_owner_cards).
+    app.router.add_get("/v1/crew/owner/cards", owner_cards_list_route())
+    app.router.add_post(
+        "/v1/crew/owner/cards/{card_id}/decision",
+        owner_cards_route(api_owner_card_decision, DECIDE_OPERATION),
     )
     app.router.add_get("/v1/models", api_models)
     # One store for the Idempotency-Key of every Public POST that reads it.
@@ -208,6 +323,12 @@ def register(app: web.Application) -> None:
     # Read only: the Owner approval routes above keep the records and answer them.
     app.router.add_get("/v1/crew/approvals", api_approval_list)
     app.router.add_get("/v1/crew/approvals/{approval_id}", api_approval_read)
+    # The embed credential's one answer, and the embed page that holds it
+    # (crew_api_embed): an app shows the page in a frame, the owner signs in there.
+    # Its store is made here, with the route; the page's own routes are in the local
+    # authorization slice, beside the other local routes outside /v1.
+    app[crew_api_embed.STORE_KEY] = crew_api_embed.EmbedStore()
+    app.router.add_post("/v1/crew/approvals/{approval_id}/decision", api_embed_decision)
     app.router.add_get("/v1/crew/capabilities", api_capabilities)
     app.router.add_get("/v1/crew/info", api_info)
     app.router.add_get("/v1/crew/grant", api_grant_self)
@@ -220,6 +341,9 @@ def register(app: web.Application) -> None:
     app.router.add_get(CHATS_PATH, api_chats)
     app.router.add_get(CHAT_ITEMS_PATH, api_chat_items)
     app.router.add_get(CHAT_STREAM_PATH, api_chat_stream)
+    # Bot messaging for the Bot page, owner only: a light table whose handlers
+    # import crew_api_bot_messaging only once the preview is on.
+    crew_api_bot_messaging_routes.register(app)
     app.router.add_get("/v1/crew/artifacts", api_artifact_list)
     app.router.add_post("/v1/crew/artifacts", api_artifact_create)
     app.router.add_get("/v1/crew/artifacts/{artifact_id}", api_artifact_read)
@@ -231,4 +355,24 @@ def register(app: web.Application) -> None:
     # Only an installed App's credential; a command id holds ``/`` (crew_api_github_commands).
     app.router.add_post(GITHUB_COMMAND_ROUTE, api_github_command)
     app.router.add_post("/v1/crew/knowledge/search", api_knowledge_search)
+    app.router.add_post("/v1/crew/memory/recall", api_memory_recall)
     app.router.add_post("/v1/crew/notifications", api_notification_send)
+    # POST /v1/files and DELETE /v1/files/{file_id}, their store and its hourly sweep.
+    crew_api_files.register(app)
+    app.router.add_get("/v1/crew/workflows/runs", api_workflow_runs_list)
+    app.router.add_post("/v1/crew/workflows/runs", api_workflow_runs_start)
+    app.router.add_get("/v1/crew/workflows/runs/{run_id}", api_workflow_run_read)
+    app.router.add_post("/v1/crew/workflows/runs/{run_id}/cancel", api_workflow_run_cancel)
+    app.router.add_get("/v1/crew/schedules", api_schedule_list)
+    app.router.add_post("/v1/crew/schedules", api_schedule_create)
+    app.router.add_patch("/v1/crew/schedules/{schedule_id}", api_schedule_update)
+    app.router.add_delete("/v1/crew/schedules/{schedule_id}", api_schedule_delete)
+    app.router.add_post("/v1/crew/schedules/{schedule_id}/run", api_schedule_run)
+    # A schedule's run is fired by the cron service, outside any request: it finds the
+    # response and conversation stores here (crew_api_schedule_runs).
+    if state is not None:
+        setattr(
+            state,
+            RUNS_ATTR,
+            ScheduleRuns(app[STORE_KEY], app[crew_api_conversations.CONVERSATIONS_KEY]),
+        )

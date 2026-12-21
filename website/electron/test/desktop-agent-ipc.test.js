@@ -24,6 +24,7 @@ const INVOKES = {
   },
   "desktop-agent:mic-status": { args: [], refusal: "unknown" },
   "desktop-agent:ask-mic": { args: [], refusal: { granted: false, error: "unavailable" } },
+  "desktop-agent:open-ask-app": { args: [], refusal: false },
   "desktop-agent:panel-size": { args: [{ width: 160, height: 120 }], refusal: false },
   "desktop-agent:state": { args: [{ live: true, listening: false }], refusal: false },
 };

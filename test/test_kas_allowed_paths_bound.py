@@ -71,7 +71,8 @@ def test_a_deny_fallback_list_names_the_entry_its_allowlist_cuts() -> None:
     lost = _lost(settings)
     assert "toolsSettings.write.allowedPaths (read by Crew's gate)" in lost
     notice = _spec_keys_notice("a", lost)
-    assert "Kiro Crew's own approval gate still enforces them" in notice
+    # The list the gate applies gets no sentence of its own; its cut entry does.
+    assert "approvals" not in notice and "still enforces" not in notice
     assert f"These do not: entry {LIMIT + 1}: /work/dir{LIMIT}/**." in notice
     assert "no effect" not in notice
 

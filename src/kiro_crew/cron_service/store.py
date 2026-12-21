@@ -22,7 +22,7 @@ import math
 import os
 import time
 from collections.abc import Iterable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
@@ -34,6 +34,7 @@ from kiro_crew.cron_service.model import (
     CronJob,
     CronSchedule,
     parked_by_its_run,
+    used_servers_field,
 )
 from kiro_crew.cron_service.schedule import pin_random_cron_fields
 from kiro_crew.cron_service.zone_default_migration import (
@@ -138,14 +139,17 @@ def cron_store_lock(
 
     Off the event loop ONLY: the spin sleeps. Raises :class:`CronStoreBusy` after
     *timeout*. The lock file is opened without truncating so a contending opener
-    on Windows does not crash at open() before the spin starts.
+    on Windows does not crash at open() before the spin starts, and an open that
+    another process's handle refuses waits inside the same *timeout*
+    (:func:`_enter_lock_file`).
     """
     store_dir.mkdir(parents=True, exist_ok=True)
     # Beside the store's directory, not in it: that directory is read-only in the
     # sandbox, and a sandboxed reader still takes this lock for a fresh read.
     lock = store_dir / ".crons.lock"
     deadline = time.monotonic() + timeout
-    with platform_compat.open_lock_file(lock) as lock_fd:
+    with ExitStack() as stack:
+        lock_fd = _enter_lock_file(stack, lock, deadline, poll)
         while not platform_compat.try_acquire_lock(lock_fd, exclusive=True):
             if time.monotonic() >= deadline:
                 if try_lock_at_deadline(lock_fd, lock.name, timeout, logger):
@@ -156,6 +160,27 @@ def cron_store_lock(
             yield
         finally:
             platform_compat.release_lock(lock_fd)
+
+
+def _enter_lock_file(stack: ExitStack, lock: Path, deadline: float, poll: float) -> int:
+    """Open *lock* into *stack*, waiting until *deadline* while a Windows handle refuses it.
+
+    On Windows another process holding the sidecar without write sharing (a backup
+    or sync client) makes the open raise ``PermissionError``, which would fail the
+    lock at once instead of inside its timeout (GH-52488). The open is retried
+    only while :func:`platform_compat.file_held_open_elsewhere` sees that hold; any
+    other refusal, a POSIX one, or one past *deadline* raises as before. A hold
+    that ended before the probe gets one more open, so a release is never missed.
+    """
+    while True:
+        try:
+            return stack.enter_context(platform_compat.open_lock_file(lock))
+        except PermissionError:
+            if not platform_compat.IS_WINDOWS or time.monotonic() >= deadline:
+                raise
+            if not platform_compat.file_held_open_elsewhere(lock):
+                return stack.enter_context(platform_compat.open_lock_file(lock))
+        time.sleep(poll)
 
 
 def _is_representable_number(value: Any) -> bool:
@@ -387,6 +412,10 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         source_template_prompt=_guard_str("source_template_prompt"),
         managed_by=_guard_str("managed_by"),
         app_manifest_digest=_guard_str("app_manifest_digest"),
+        crew_api_conversation=_guard_str("crew_api_conversation"),
+        crew_api_response=_guard_str("crew_api_response"),
+        crew_api_run_at=_guard_num("crew_api_run_at", 0.0),
+        crew_api_status=_guard_str("crew_api_status"),
         silent=j.get("silent", False),
         header=_guard_opt_str("header"),
         session_key=_guard_str("session_key"),
@@ -414,6 +443,7 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         target_session_key=_guard_str("target_session_key"),
         project_path=_guard_str("project_path"),
         model=_guard_str("model"),
+        mcp_servers_used=used_servers_field(j.get("mcp_servers_used")),
         last_retry_count=_guard_num("last_retry_count", 0),
         last_retry_run_ts=_guard_num("last_retry_run_ts", 0.0),
         run_generation=_guard_num("run_generation", 0),
@@ -428,6 +458,7 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         auto_pause_after_failures=_guard_num("auto_pause_after_failures", _AUTO_PAUSE_THRESHOLD),
         alert_after_failures=_guard_num("alert_after_failures", _ALERT_AFTER_DEFAULT),
         strict_schedule=j.get("strict_schedule", False),
+        wait_for_host_sign_in=j.get("wait_for_host_sign_in") is not False,
         script=_selector_str("script"),
         command=_selector_str("command"),
         timeout=_guard_num("timeout", 0),
@@ -640,6 +671,14 @@ def job_record(j: CronJob) -> dict[str, Any]:
         record["managed_by"] = j.managed_by
     if j.app_manifest_digest:
         record["app_manifest_digest"] = j.app_manifest_digest
+    if j.crew_api_conversation:
+        record["crew_api_conversation"] = j.crew_api_conversation
+    if j.crew_api_response:
+        record["crew_api_response"] = j.crew_api_response
+    if j.crew_api_run_at:
+        record["crew_api_run_at"] = j.crew_api_run_at
+    if j.crew_api_status:
+        record["crew_api_status"] = j.crew_api_status
     if j.person_owner_key:
         record["person_owner_key"] = j.person_owner_key
     if j.released_app_origin:
@@ -662,6 +701,9 @@ def job_record(j: CronJob) -> dict[str, Any]:
         record["new_chat_per_run"] = True
     if j.notify_only:
         record["notify_only"] = True
+    # A job that waits for the host sign-in, the default, saves to the old bytes.
+    if j.wait_for_host_sign_in is False:
+        record["wait_for_host_sign_in"] = False
     if j.secret_env_resurfaced_pin:
         record["secret_env_resurfaced_pin"] = j.secret_env_resurfaced_pin
     if j.deny_rule_allows or j.deny_rule_allows_pin:
@@ -680,17 +722,21 @@ def job_record(j: CronJob) -> dict[str, Any]:
     # kind saves to the bytes an older build wrote.
     if j.last_error_kind:
         record["last_error_kind"] = j.last_error_kind
+    # The servers its agent runs called, by the same rule.
+    if j.mcp_servers_used:
+        record["mcp_servers_used"] = dict(j.mcp_servers_used)
     return record
 
 
 #: Every key :func:`job_record` can write, read off the encoder itself so the two
 #: cannot drift: a job that sets each conditionally written key
 #: (``user_pause_generation``, ``user_pause_requested``, ``managed_by``, ``app_manifest_digest``,
-#: ``person_owner_key``, ``released_app_origin``, ``owner_member_id`` with ``owner_approval_mode``,
+#: ``crew_api_conversation``, ``crew_api_response``, ``crew_api_run_at``, ``crew_api_status``, ``person_owner_key``, ``released_app_origin``, ``owner_member_id`` with ``owner_approval_mode``,
 #: ``acked_item_ids`` with ``acked_item_ids_digest``,
 #: ``project_path``, ``new_chat_per_run``, ``notify_only``, ``secret_env_resurfaced_pin``,
 #: ``on_tab_close``, ``header``, ``channel_type`` with ``target_id``, ``last_error_kind``,
-#: ``limit_hold_until``, and a
+#: ``limit_hold_until``, ``wait_for_host_sign_in`` (written only when off),
+#: ``mcp_servers_used``, and a
 #: non-default ``auto_pause_after_failures`` and ``alert_after_failures``, which are omitted
 #: at the default). A record key outside this set came from a newer build. A key
 #: inside it is this build's to write or to omit, so a value this build cleared
@@ -707,12 +753,17 @@ _KNOWN_JOB_KEYS = frozenset(
             limit_hold_until=1.0,
             managed_by="-",
             app_manifest_digest="-",
+            crew_api_conversation="-",
+            crew_api_response="-",
+            crew_api_run_at=1.0,
+            crew_api_status="-",
             person_owner_key="-",
             released_app_origin="-",
             owner_member_id="-",
             project_path="-",
             new_chat_per_run=True,
             notify_only=True,
+            wait_for_host_sign_in=False,
             secret_env_resurfaced_pin="-",
             deny_rule_allows=["-"],
             deny_rule_allows_pin="-",
@@ -721,6 +772,7 @@ _KNOWN_JOB_KEYS = frozenset(
             channel_type="-",
             target_id="-",
             last_error_kind="-",
+            mcp_servers_used={"-": 0},
             auto_pause_after_failures=0,
             alert_after_failures=2,
             acked_item_ids=["-"],

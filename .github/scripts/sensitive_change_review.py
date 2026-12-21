@@ -9,6 +9,14 @@ HEAD. Either of two records counts:
   current head SHA (the author did the checks, so the author writes them down);
 - a human approval on the current head whose review body carries the template.
 
+The author's comment may be an agent sign-off: an AI agent posting it from the
+author's own account, labelled with `<!-- agent-signoff on_behalf_of=<author>
+grant=<link> -->` and a visible "Agent sign-off on behalf of @<author>." line.
+It counts only when the link names a decision entry on the default branch that
+grants agent sign-off for the author (agent_signoff.py), and the verdict says it
+is an agent sign-off. A malformed or unbacked marker never counts as the
+author's own record, and a marker in a review never counts as an approval.
+
 A bare "Approve" click does not count. The gate checks format only: it cannot
 judge whether the reasoning is right, it only makes sure someone wrote it down.
 Merging still needs a second person's approval; GitHub's branch rules enforce
@@ -39,7 +47,17 @@ import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 from typing import Any, Callable
+
+# agent_signoff.py sits beside this file; the workflow checks out both from the
+# default branch.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import agent_signoff  # noqa: E402
+
+# The checkout this file runs from: the default branch, so a grant entry read
+# here is one that is merged.
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # Paths whose change can break every command, leak a secret, or lock a user
 # out. `*` in fnmatch also matches `/`, so a directory glob covers subdirs.
@@ -65,6 +83,7 @@ SENSITIVE_GLOBS: tuple[str, ...] = (
     "src/kiro_crew/dashboard/handlers/*redaction*.py",
     ".github/workflows/sensitive-change-review*.yml",
     ".github/scripts/sensitive_change_review.py",
+    ".github/scripts/agent_signoff.py",
 )
 
 HEADING = "## Sensitive change review"
@@ -263,6 +282,8 @@ def _approval_problems(
     why: list[str] = []
     if user.get("type") == "Bot" or login.endswith("[bot]"):
         why.append("bots do not count")
+    if agent_signoff.has_marker(review.get("body") or ""):
+        why.append("an agent sign-off never counts as an approval")
     if login == author:
         why.append("the PR author cannot approve their own change")
     if review.get("commit_id") != head:
@@ -282,8 +303,40 @@ def names_head(body: str, head: str) -> bool:
     return bool(head) and any(head.startswith(t) for t in _SHA_RE.findall((body or "").lower()))
 
 
+def read_grant_file(path: str) -> str | None:
+    """The text of a grant entry in this checkout, or None when there is none."""
+    target = (REPO_ROOT / path).resolve()
+    if REPO_ROOT / "docs" / "decisions" not in target.parents or not target.is_file():
+        return None
+    return target.read_text(encoding="utf-8")
+
+
+def agent_marker_problems(
+    body: str, author: str, pr: dict, read_grant: Callable[[str], str | None]
+) -> tuple[bool, list[str], str]:
+    """``(is agent sign-off, why it does not count, grant path)`` for one author comment."""
+    base_repo = (pr.get("base") or {}).get("repo") or {}
+    marker = agent_signoff.parse_marker(
+        body, author, base_repo.get("full_name") or "", base_repo.get("default_branch") or ""
+    )
+    if not marker["present"]:
+        return False, [], ""
+    if not marker["ok"]:
+        return True, [marker["notice"]], ""
+    path = marker["grant_path"]
+    text = read_grant(path)
+    if text is None:
+        return True, [f"the grant entry `{path}` is not on the default branch"], path
+    return True, agent_signoff.grant_problems(text, author), path
+
+
 def _author_comment_problems(
-    comment: dict, author: str, head: str, permission_of: Callable[[str], str]
+    comment: dict,
+    author: str,
+    head: str,
+    permission_of: Callable[[str], str],
+    pr: dict | None = None,
+    read_grant: Callable[[str], str | None] = read_grant_file,
 ) -> list[str]:
     """Why one PR-author comment does not count ([] when it does).
 
@@ -291,9 +344,14 @@ def _author_comment_problems(
     """
     why: list[str] = []
     body = comment.get("body") or ""
+    is_agent, marker_why, _ = agent_marker_problems(body, author, pr or {}, read_grant)
+    why.extend(marker_why)
     if not names_head(body, head):
         why.append(f"does not name the current head {head[:12]}; post it again for this head")
-    why.extend(template_problems(body))
+    # On an agent sign-off the sign-off lines are metadata, never an answer to a template field.
+    # A person's record is judged on its own text, as before.
+    template_body = agent_signoff.without_signoff_lines(body) if is_agent else body
+    why.extend(template_problems(template_body))
     if not why and permission_of(author) not in WRITE_PERMISSIONS:
         why.append("the author has no write access")
     return why
@@ -321,6 +379,7 @@ def evaluate(
     permission_of: Callable[[str], str],
     head: str | None = None,
     comments: list[dict] | None = None,
+    read_grant: Callable[[str], str | None] = read_grant_file,
 ) -> Verdict:
     """Decide the gate for `head` (defaults to the PR's head).
 
@@ -353,15 +412,20 @@ def evaluate(
 
     owned = _author_comments(comments or [], author)
     for comment in owned:
-        if not _author_comment_problems(comment, author, head, permission_of):
-            return Verdict(
-                ok=True,
-                sensitive=hits,
-                head=head,
-                messages=[f"@{author} posted a complete reasoning template for {head[:12]}."],
+        if not _author_comment_problems(comment, author, head, permission_of, pr, read_grant):
+            is_agent, _, grant = agent_marker_problems(
+                comment.get("body") or "", author, pr, read_grant
             )
+            text = f"@{author} posted a complete reasoning template for {head[:12]}."
+            if is_agent:
+                text = (
+                    f"Agent sign-off on behalf of @{author} (grant `{grant}`): a complete "
+                    f"reasoning template for {head[:12]}, posted by an AI agent from that "
+                    "account. It is not an approval."
+                )
+            return Verdict(ok=True, sensitive=hits, head=head, messages=[text])
     if owned:
-        latest = _author_comment_problems(owned[0], author, head, permission_of)
+        latest = _author_comment_problems(owned[0], author, head, permission_of, pr, read_grant)
         note = f" ({len(owned)} comments checked, none complete)" if len(owned) > 1 else ""
         messages.append(f"@{author} comment{note}: " + "; ".join(latest))
 
@@ -391,7 +455,9 @@ class PermissionReadError(RuntimeError):
 
 # Waits between attempts of one API read. A read that still fails after the
 # last one raises, so the caller fails closed exactly as it would have.
-READ_RETRY_DELAYS: tuple[float, ...] = (2.0, 5.0)
+# GitHub's 503s can last a minute, so the waits grow to a 30 s cap and add up
+# to 97 s per read, well inside the job's 25-minute timeout.
+READ_RETRY_DELAYS: tuple[float, ...] = (2.0, 5.0, 10.0, 20.0, 30.0, 30.0)
 _sleep: Callable[[float], None] = time.sleep
 
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import base64
 import errno
 import json
 import math
@@ -17,8 +16,17 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kiro_crew import beacon
+from kiro_crew import beacon, platform_compat
+from kiro_crew.atomic_write import retry_read_sharing_window
 from kiro_crew.cli_config_settings_checks import settings_value_error
+from kiro_crew.cli_config_values import (
+    _decode_value_base64,
+    _escaped_control_error,
+    _is_list_key,
+    _parse_list_value,
+    _parse_value,
+    _wide_encoding_reason,
+)
 from kiro_crew.config import KiroCrewConfig, loader, loosening_provenance
 from kiro_crew.config.loader import (
     ConfigReadError,
@@ -36,6 +44,10 @@ from kiro_crew.config.resolution import (
     drop_extra_section_keys,
 )
 from kiro_crew.config.sections import _migrate_workspaces, _sanitize_bot_name
+from kiro_crew.config.sections_dashboard import (
+    dashboard_replacing_non_object,
+    previews_replacing_non_object,
+)
 from kiro_crew.config.sections_tailnet import TAILNET_OPENING_PATHS
 from kiro_crew.config.superseded_defaults import (
     ack_explicit_write_tree,
@@ -45,6 +57,7 @@ from kiro_crew.config.superseded_defaults import (
     adoption_summary,
     coerced_value_drift,
     coercion_summary,
+    drift_is_acked,
     drift_summary,
     drop_acks,
     drop_drifted_keys,
@@ -56,7 +69,8 @@ from kiro_crew.config.superseded_defaults import (
 from kiro_crew.config.write_provenance import record_path
 from kiro_crew.hooks import safe_read_file
 from kiro_crew.sel import sel
-from kiro_crew.user_json import loads_user_json, strict_json_equal, strip_utf8_bom, wide_bom_reason
+from kiro_crew.user_json import loads_user_json, strict_json_equal, strip_utf8_bom
+from kiro_crew.windows_programs import editor_launch
 
 if TYPE_CHECKING:
     from kiro_crew.config.schema import ConfigEntry
@@ -330,6 +344,11 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
         d = cfg.to_dict(live=True)
         key = getattr(args, "key", None)
         _show_policy_registry_mode(d, key)
+        if isinstance(d.get("memory"), dict):
+            from kiro_crew import pinned_memory
+
+            # The runtime's reading, so a half-read config prints off here too.
+            d["memory"]["pinned_memory"] = pinned_memory.effective_mode(cfg)
         sel().log_api_access(
             caller="cli",
             operation="config_get",
@@ -395,9 +414,11 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                 sys.exit(1)
 
             local_warnings: list[str] = []
+            file_before: list[dict] = []
 
             def _mutate_from_file(cur: dict) -> dict:
                 local_warnings.clear()
+                file_before[:] = [cur]
                 # Every new or changed workspace dir must exist, as on a base write.
                 # The overlay wins over config.json, so for ``--local`` an entry is
                 # "unchanged" against what is in force now: the base with this
@@ -472,6 +493,19 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     print(f"⚠  {warning}", file=sys.stderr)
             else:
                 print(f"✅ Config loaded from {file_path}")
+            # Per top-level key, as the keyed writes judge theirs: for ``--local``
+            # the value that loads, merged over config.json. A top-level key with a
+            # literal dot names no section the loader reads, so it moves nothing.
+            moves = [
+                (top, file_before[0].get(top, _MISSING), data.get(top, _MISSING))
+                for top in dict.fromkeys([*file_before[0], *data])
+                if "." not in top
+            ]
+            if use_local:
+                moves = [
+                    (top, _loaded_at(top, old), _loaded_at(top, new)) for top, old, new in moves
+                ]
+            _print_restart_hint(moves, base=not use_local)
             gateway_section = data.get("mcp_gateway")
             if isinstance(gateway_section, dict):
                 _warn_unapproved_share_names(_SHARE_LIST_KEY, gateway_section.get("stub_servers"))
@@ -516,11 +550,13 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
             # value outside it is to degrade the setting with a WARNING nobody
             # reads. `stt.provider off` was accepted this way while `off` did not
             # exist, and the loader turned it into the one provider the user was
-            # trying to escape (kirodotdev/KiroCrew#13179).
+            # trying to escape (kirodotdev/KiroCrew#13179). An object is checked
+            # leaf by leaf, so `agent '{"sandbox": "zzz"}'` is refused as
+            # `agent.sandbox zzz` is.
             try:
-                parsed = _declared_enum_value(key, parsed)
+                parsed = _declared_enum_leaves(key, parsed)
             except ValueError as enum_error:
-                print(f"❌ {key}: {enum_error}", file=sys.stderr)
+                print(f"❌ {enum_error}", file=sys.stderr)
                 sys.exit(1)
             # `stt.threads` stores an int but accepts `auto` as the spelling of 0.
             # Refused here rather than written and degraded at load, for the same
@@ -654,7 +690,9 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     resources=f"{key}={json.dumps(parsed)}",
                 )
                 print(f"✅ {key} = {json.dumps(parsed)} (saved to config.local.json)")
-                _print_restart_hint(key, _loaded_at(key, local_before[0]), _loaded_at(key, parsed))
+                _print_restart_hint(
+                    [(key, _loaded_at(key, local_before[0]), _loaded_at(key, parsed))]
+                )
                 if dropped:
                     _print_dropped_overlay_keys(key, dropped)
                 _warn_if_bot_name_altered(key, parsed)
@@ -697,10 +735,10 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     resources=f"{key}={json.dumps(parsed)}",
                 )
                 print(f"✅ {key} = {json.dumps(parsed)}")
-                shadowed = _overlay_shadowing_keys(_written_leaf_paths(key, parsed))
+                shadowed = _written_leaves_overlay_decides(key, parsed)
                 if shadowed:
                     _print_overlay_shadowed_keys(sorted({_addressable_key(s) for s in shadowed}))
-                _print_restart_hint(key, base_before[0], parsed, base=True)
+                _print_restart_hint([(key, base_before[0], parsed)], base=True)
                 bot_name = ("agent", "bot_name")
                 if not any(bot_name[: len(s)] == s for s in shadowed):
                     # A shadowed name never loads, so its sanitized spelling
@@ -712,7 +750,8 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
     elif action == "edit":
 
         p = config_path()
-        if not p.exists():
+        # A dangling link is a config.json that cannot be read, not a fresh install.
+        if not p.exists() and not p.is_symlink():
             cfg = KiroCrewConfig()
             cfg.save()
             print(f"👻 Created default config: {p}")
@@ -740,13 +779,38 @@ def _run_editor(editor: str, path: Path) -> int:
 
     Ctrl-C is the editor's to handle, but the terminal also sends it to this process
     while the editor runs a shell command, so SIGINT is ignored here until it exits.
+
+    On Windows ``windows_programs.editor_launch`` chooses how it starts, and an editor
+    that ``CreateProcess`` cannot start prints one line here and exits 1.
     """
-    with subprocess.Popen([editor, str(path)], env=dict(os.environ)) as proc:
+    try:
+        proc = subprocess.Popen(editor_launch(editor, path), env=dict(os.environ))
+    except OSError as e:
+        if not platform_compat.IS_WINDOWS:
+            raise
+        print(
+            f"❌ Could not start the editor {editor!r} ({e.strerror or e}); nothing was "
+            "written. Set EDITOR to one program on PATH with no arguments, e.g. notepad",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    with proc:
         previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
         try:
             return proc.wait()
         finally:
             signal.signal(signal.SIGINT, previous)
+
+
+def _read_config_for_edit() -> str:
+    """``config.json`` as the loader reads it, retrying the Windows sharing window.
+
+    A sync client or a virus scanner can hold the file open for a moment without read
+    sharing, which fails the read with ``PermissionError``; the loader retries that
+    window, so the edit's reads do too.
+    """
+    path = config_path()
+    return retry_read_sharing_window(lambda: read_endorsed_config_text(path), path)
 
 
 def _edit_config_endorsed(editor: str) -> None:
@@ -760,11 +824,16 @@ def _edit_config_endorsed(editor: str) -> None:
     loosening_provenance.refuse_save_if_pending(loosening_provenance.LEAF_CONFIG)
     try:
         # As the loader reads it, so bytes swapped onto the file are never what is edited.
-        original_text = read_endorsed_config_text(config_path())
+        original_text = _read_config_for_edit()
     except UnicodeDecodeError as e:
         print(
             f"❌ {config_path()} is not UTF-8 text, so it cannot be edited here: {e}",
             file=sys.stderr,
+        )
+        sys.exit(1)
+    except PermissionError as e:
+        print(
+            f"❌ Could not read {config_path()}, so the editor was not opened: {e}", file=sys.stderr
         )
         sys.exit(1)
     original = original_text.encode("utf-8")
@@ -817,9 +886,13 @@ def _edit_config_endorsed(editor: str) -> None:
 
         def _mutate(_cur: dict) -> dict:
             try:
-                current: str | None = read_endorsed_config_text(config_path())
+                current: str | None = _read_config_for_edit()
             except (FileNotFoundError, UnicodeDecodeError):
                 current = None
+            except PermissionError as e:
+                raise ConfigWriteRefused(
+                    f"Could not read {config_path()}, so this edit was not saved: {e}"
+                ) from e
             if current != original_text:
                 raise ConfigWriteRefused(
                     "config.json changed while the editor was open, so this edit was not saved"
@@ -832,6 +905,16 @@ def _edit_config_endorsed(editor: str) -> None:
             update_config_locked(config_path(), mutate=_mutate, on_corrupt="reset")
         except (ConfigReadError, ConfigWriteRefused) as e:
             print(f"❌ {e}{kept}", file=sys.stderr)
+            sys.exit(1)
+        except OSError as e:
+            # A write still refused past its retry names the kept copy too. On Windows
+            # a PermissionError that gets this far is another program's hold: the
+            # harness mask refuses the staging copy before the editor runs.
+            if platform_compat.IS_WINDOWS and isinstance(e, PermissionError):
+                hint = f"❌ Could not write {config_path()} (another program may have it open): {e}"
+            else:
+                hint = _sandboxed_config_write_hint(e) or f"❌ Could not write {config_path()}: {e}"
+            print(f"{hint.removesuffix('.')}{kept}", file=sys.stderr)
             sys.exit(1)
         keep = False
         print(f"✅ Saved {config_path()}")
@@ -951,7 +1034,7 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
         # one of them: the operator already answered for that key, so sweeping it
         # up here would silently undo their decision. Naming a key explicitly
         # still acts on it -- that is the operator saying so again.
-        drifted = [e for e in drifted if e.dotted_key not in acked]
+        drifted = [e for e in drifted if not drift_is_acked(e, acked)]
         if not drifted and not coerced:
             print("✅ Nothing left to act on — every remaining value is acknowledged.")
             print("   Name a key explicitly to change one of those.")
@@ -967,8 +1050,10 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
         def _mutate(existing: dict) -> dict:
             # Re-detect inside the lock: the document read above is a snapshot, and
             # removing a key whose value changed since would discard a live choice.
+            # The row is what was selected, not its key: a key can have a row per old
+            # default, and a value moved from one of them to another is a new choice.
             fresh_entries = [
-                e for e in superseded_default_drift(existing, acked={}) if e.dotted_key in keys
+                e for e in superseded_default_drift(existing, acked={}) if e in drifted
             ]
             fresh = [e.dotted_key for e in fresh_entries]
             # An auto-adopt row is one-shot: record it as adopted BEFORE the removal,
@@ -1090,11 +1175,11 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
         return
 
     for entry in drifted:
-        mark = "✅ acknowledged as intentional" if entry.dotted_key in acked else "ℹ️ "
+        mark = "✅ acknowledged as intentional" if drift_is_acked(entry, acked) else "ℹ️ "
         print(f"{mark} {drift_summary(entry)}\n")
     for centry, stored in coerced:
         print(f"ℹ️  {coercion_summary(centry, stored)}\n")
-    if coerced or any(e.dotted_key not in acked for e in drifted):
+    if coerced or any(not drift_is_acked(e, acked) for e in drifted):
         print("Take the current defaults:  kirocrew config defaults --adopt")
         print("Affirm your values:         kirocrew config defaults --keep")
         print("Either accepts specific keys, e.g. --keep session.autocompact_pct")
@@ -1187,6 +1272,22 @@ def _written_leaf_paths(key: str, value: object) -> list[tuple[str, ...]]:
     return out
 
 
+def _written_leaves_overlay_decides(key: str, value: object) -> set[tuple[str, ...]]:
+    """The overlay key paths that decide a leaf a base ``config set <key> <value>`` wrote.
+
+    :func:`_overlay_shadowing_keys` over :func:`_written_leaf_paths`, less an empty
+    object written where the overlay holds an object: the deep merge keeps the
+    overlay's keys over it, so the write still clears every other key there.
+    """
+    overlay = _read_overlay()
+    depth = len(key.split("."))
+    return {
+        path
+        for path in _overlay_shadowing_keys(_written_leaf_paths(key, value))
+        if not (_leaf_at(value, path[depth:]) == {} and isinstance(_leaf_at(overlay, path), dict))
+    }
+
+
 def _addressable_key(path: tuple[str, ...]) -> str:
     """Spell *path* as a dotted key ``config get``/``config set`` can address.
 
@@ -1220,14 +1321,14 @@ def _print_overlay_shadowed_keys(keys: list[str]) -> None:
 
 
 def _print_restart_hint(
-    key: str,
-    before: object,
-    after: object,
+    moves: list[tuple[str, object, object]],
     base: bool = False,
 ) -> None:
     """Say that a running gateway keeps the old value of the ``restart=True`` keys a set moved.
 
-    The config watcher reloads such a key but no applier adopts it, so each leaf the
+    *moves* holds one ``(key, before, after)`` per key the write replaced: one for a
+    keyed ``config set``, one per top-level key for a ``--file`` document. The config
+    watcher reloads such a key but no applier adopts it, so each leaf the
     write set or dropped whose value moved and that the overlay does not shadow (a
     shadowed one never loads) is checked on its own, as ``config defaults --adopt``
     does per key. A leaf dropped from the overlay counts too: the base value it
@@ -1238,20 +1339,22 @@ def _print_restart_hint(
     # the other config actions never need.
     from kiro_crew.config.schema import requires_restart
 
-    depth = len(key.split("."))
     keys: list[str] = []
-    # Both sides: replacing an object can drop a leaf the write never names.
-    leaves = _written_leaf_paths(key, after)
-    if before is not _MISSING:
-        leaves += [leaf for leaf in _written_leaf_paths(key, before) if leaf not in leaves]
-    for leaf in leaves:
-        if base and _overlay_shadowing_keys([leaf]):
-            continue
-        if _leaf_at(before, leaf[depth:]) == _leaf_at(after, leaf[depth:]):
-            continue
-        dotted = _addressable_key(leaf)
-        if requires_restart(dotted) and dotted not in keys:
-            keys.append(dotted)
+    for key, before, after in moves:
+        depth = len(key.split("."))
+        # Both sides: replacing an object can drop a leaf the write never names.
+        leaves: list[tuple[str, ...]] = []
+        for side in (after, before):
+            if side is not _MISSING:
+                leaves += [leaf for leaf in _written_leaf_paths(key, side) if leaf not in leaves]
+        for leaf in leaves:
+            if base and _overlay_shadowing_keys([leaf]):
+                continue
+            if _leaf_at(before, leaf[depth:]) == _leaf_at(after, leaf[depth:]):
+                continue
+            dotted = _addressable_key(leaf)
+            if requires_restart(dotted) and dotted not in keys:
+                keys.append(dotted)
     if keys:
         print(
             "Restart the gateway for a running instance to pick up: "
@@ -1477,12 +1580,35 @@ def _print_dropped_overlay_keys(key: str, dropped: list[str]) -> None:
 def _dict_set_create(d: dict, key: str, value: object) -> None:
     """Set a value in a nested dict, creating intermediate dicts as needed."""
     parts = key.split(".")
+    before = {parts[0]: d[parts[0]]} if parts[0] in d else {}
     cur = d
-    for p in parts[:-1]:
+    for i, p in enumerate(parts[:-1]):
         if p not in cur or not isinstance(cur[p], dict):
-            cur[p] = {}
+            cur[p] = _replacement(parts[: i + 1], cur, {})
         cur = cur[p]
-    cur[parts[-1]] = value
+    cur[parts[-1]] = _replacement(parts, cur, value)
+    if len(parts) > 1:
+        # The whole section as written, over what it replaced: a key under a
+        # replaced ``dashboard`` can be the ``feature_previews`` map itself.
+        d[parts[0]] = _replacement(parts[:1], before, d[parts[0]])
+
+
+def _replacement(path: list[str], parent: dict, value: object) -> object:
+    """*value* as it is stored at *path* in *parent*, over what *parent* holds there.
+
+    A ``dashboard`` or ``dashboard.feature_previews`` stored as a non-object reads as
+    every preview off, so a map that replaces it keeps the default-on previews it does
+    not name off.
+    """
+    if not (
+        path[-1] in parent and not isinstance(parent[path[-1]], dict) and isinstance(value, dict)
+    ):
+        return value
+    if path == ["dashboard"]:
+        return dashboard_replacing_non_object(value)
+    if path == ["dashboard", "feature_previews"]:
+        return previews_replacing_non_object(value)
+    return value
 
 
 def _declared_entry(key: str) -> ConfigEntry | None:
@@ -1576,6 +1702,26 @@ def _declared_enum_value(key: str, value: object) -> object:
     raise ValueError(f"{value!r} is not one of the selectable values: {allowed}")
 
 
+def _declared_enum_leaves(key: str, value: object) -> object:
+    """:func:`_declared_enum_value` at *key*, then at every leaf of an object *value*.
+
+    An object written at a key above a declared enum holds each such leaf to it as
+    the dotted key would, and writes it in the enum's own spelling. A ``null`` leaf
+    is not checked: it is saved as before. The ``ValueError`` names the dotted key
+    it is about.
+    """
+    try:
+        value = _declared_enum_value(key, value)
+    except ValueError as error:
+        raise ValueError(f"{key}: {error}") from None
+    if not isinstance(value, dict):
+        return value
+    return {
+        name: leaf if leaf is None else _declared_enum_leaves(f"{key}.{name}", leaf)
+        for name, leaf in value.items()
+    }
+
+
 def _stt_model_canonical(value: str) -> str | None:
     """The catalog row a stored ``stt.model`` spelling selects, or ``None``.
 
@@ -1663,225 +1809,3 @@ def _model_pin_error(key: str, value: object) -> str | None:
         if not re.fullmatch(spec["pattern"], leaf):
             return f"{leaf!r} is not a model id Settings accepts ({takes})"
     return None
-
-
-def _decode_value_base64(token: str) -> str:
-    """The UTF-8 text a ``--value-base64`` token carries, or raise ``ValueError``.
-
-    Strict standard Base64: an alphabet or padding error is refused rather than
-    skipped, so a token a shell mangled never decodes to a different value. The empty
-    token is valid and decodes to empty text.
-    """
-    try:
-        raw = base64.b64decode(token, validate=True)
-    except ValueError:  # binascii.Error is a ValueError
-        raise ValueError("not valid standard Base64 (check the padding and alphabet)") from None
-    try:
-        return raw.decode("utf-8")
-    except UnicodeDecodeError:
-        raise ValueError("the decoded bytes are not valid UTF-8 text") from None
-
-
-def _wide_encoding_reason(error: Exception) -> str | None:
-    """The repair reason when a user-JSON file failed because it is UTF-16 or UTF-32.
-
-    Windows PowerShell 5.1's ``>`` saves UTF-16 with a mark, which fails the UTF-8
-    decode, and the error carries the file's bytes. UTF-16 with no mark and only
-    ASCII text decodes, NULs and all, and fails the JSON parse instead, whose error
-    carries the text. ``None`` for every other failure, UTF-32 with no mark included:
-    ``wide_bom_reason`` names only a marked one.
-    """
-    if isinstance(error, UnicodeDecodeError):
-        return wide_bom_reason(error.object)
-    if isinstance(error, json.JSONDecodeError):
-        return wide_bom_reason(error.doc.encode("utf-8"))
-    return None
-
-
-def _is_list_key(key: str) -> bool:
-    """True when *key* is declared ``array`` in the registry.
-
-    The declaration is the authority (a wildcard path such as
-    ``telegram.accounts.*.allowed_user_ids`` matches segment by segment). A key the
-    registry does not know returns False: the base write path refuses an unknown
-    key outright before this is consulted, so there is no reachable undeclared key
-    for the loader-reset harm to apply to.
-    """
-    from kiro_crew.config.schema import SCHEMA_REGISTRY
-
-    parts = key.split(".")
-    for entry in SCHEMA_REGISTRY:
-        e_parts = entry.path.split(".")
-        if len(e_parts) == len(parts) and all(
-            e == "*" or e == p for e, p in zip(e_parts, parts, strict=True)
-        ):
-            return entry.type == "array"
-    return False
-
-
-def _parse_list_value(key: str, raw: str) -> list:
-    """Parse *raw* as the value of the list-typed *key*, or raise ``ValueError``.
-
-    Only a JSON array is accepted. The case that matters is the array whose quotes
-    a shell removed (Windows PowerShell 5.1 delivers ``'["a","b"]'`` as ``[a,b]``):
-    it is not JSON, so the scalar parser stored it as a string and the loader then
-    dropped the whole field back to its default, un-trusting whatever the list
-    held. No other spelling is guessed at: a list field's item type (``list[int]``
-    for a Telegram user id, ``list[str]`` for a Slack one) is not known here, and a
-    wrongly typed list is dropped the same way.
-
-    An array with a control character in an item is refused too. Shells pass the
-    backslashes of a typed Windows path through unchanged, and JSON reads the ``\\t``
-    and ``\\b`` of ``["C:\\tools\\bin"]`` as a tab and a backspace, so the stored path
-    is not the one typed. Most list settings hold paths, ids, names and hosts, where a
-    control character is a typed escape; a value that needs one, such as a newline in
-    a ``taskrunner.test_command`` script, is written with ``config edit`` or ``--file``.
-    """
-    text = raw.strip()
-    try:
-        loaded = json.loads(text)
-    except ValueError:
-        backslash = _doubled_backslashes_mend(raw)
-        # repr doubles each backslash, which beside the advice to double them reads as
-        # done, so that value is shown as typed, with only an unprintable character escaped.
-        shown = (
-            "'" + "".join(c if c.isprintable() else repr(c)[1:-1] for c in raw) + "'"
-            if backslash
-            else repr(raw)
-        )
-        hint = _list_hint(key, backslash=backslash)
-        raise ValueError(f"expected a JSON array, got {shown}\n" + hint) from None
-    if isinstance(loaded, list):
-        for number, item in enumerate(loaded, start=1):
-            if _holds_control_character(item):
-                raise ValueError(
-                    f"item {number} holds a control character (a JSON escape such as \\t)\n"
-                    + _list_hint(key, backslash=True)
-                    + _CONTROL_CHARACTER_EDIT_LINE
-                )
-        return loaded
-    raise ValueError(
-        f"expected a JSON array, got a JSON {type(loaded).__name__}\n" + _list_hint(key)
-    )
-
-
-_CONTROL_CHARACTER_EDIT_LINE = (
-    "\n   A value that needs a tab or a newline is saved in config.json with kirocrew config edit."
-)
-
-
-def _escaped_control_error(key: str, raw: str, parsed: object) -> str | None:
-    """The refusal of *raw* for *key*, not list-typed, when JSON put a control character in it.
-
-    JSON refuses a raw control character inside a string, so one in a value read as
-    JSON came from an escape: the ``\\t`` and ``\\n`` of a typed ``C:\\temp\\new.pem``,
-    which a shell passes through unchanged (the list rule of ``_parse_list_value``).
-    Text the parser kept as typed (*parsed* equals *raw*) is never refused: None.
-    The retry example is an object for an object value, a JSON string otherwise.
-    """
-    if parsed == raw or not _holds_control_character(parsed):
-        return None
-    example = '{"NAME": "C:\\\\tools"}' if isinstance(parsed, dict) else '"C:\\\\tools"'
-    return (
-        "the value holds a control character (a JSON escape such as \\t)\n"
-        + _list_hint(key, backslash=True, example=example)
-        + _CONTROL_CHARACTER_EDIT_LINE
-    )
-
-
-def _holds_control_character(value: object) -> bool:
-    """Whether a decoded JSON *value* has a character below U+0020 in any of its strings."""
-    pending: list[object] = [value]
-    while pending:
-        item = pending.pop()
-        if isinstance(item, str):
-            if any(ord(char) < 0x20 for char in item):
-                return True
-        elif isinstance(item, dict):
-            pending.extend(item.keys())
-            pending.extend(item.values())
-        elif isinstance(item, list):
-            pending.extend(item)
-    return False
-
-
-def _doubled_backslashes_mend(raw: str) -> bool:
-    """Whether *raw* is an accepted list value once each of its backslashes is doubled."""
-    if "\\" not in raw:
-        return False
-    try:
-        loaded = json.loads(raw.strip().replace("\\", "\\\\"))
-    except ValueError:
-        return False
-    return isinstance(loaded, list) and not _holds_control_character(loaded)
-
-
-def _list_hint(key: str, *, backslash: bool = False, example: str | None = None) -> str:
-    """The retry lines for a refused list value: the forms that survive PowerShell.
-
-    Both the example items (``["a","b"]``) and the key are rendered so that nothing
-    the caller typed can break out of the retry line: the hint is printed for a
-    human or an agent to paste into a shell, so a shell metacharacter in either
-    would let the pasted command run something else. The items are a STATIC
-    example; the key is shown verbatim only when it is a plain config dot-path
-    (the only shape a real key has) and is replaced by a ``<key>`` placeholder
-    otherwise, so a wildcard segment carrying ``;`` or a quote never reaches the
-    shell. The task is to demonstrate the quoting that survives each shell, which
-    a safe key and fixed items do.
-
-    *backslash* asks for the backslash lines: in JSON a single backslash starts an
-    escape, so their static example is ``["C:\\\\tools"]``, a path with each
-    backslash doubled, and ``--value-base64`` is named as the other way to pass
-    it. ``_parse_list_value`` asks for them for an item with a control character,
-    which only an escape puts in a parsed string, and for a value that doubling
-    each backslash makes an accepted list. Every other refusal gets the quote
-    lines, the stripped-quote array of a doubled path (``[C:\\\\tools]``) included.
-    *example* replaces the static array with another static JSON text, for
-    ``_escaped_control_error``'s value that is not a list.
-    """
-    as_json = example or ('["C:\\\\tools"]' if backslash else '["a","b"]')
-    escaped = as_json.replace('"', '\\"')
-    safe_chars = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.*-")
-    safe_key = key if key and set(key) <= safe_chars else "<key>"
-    prefix = f"kirocrew config set {safe_key}"
-    retry = [
-        f"     PowerShell 7.3+, sh:    {prefix} '{as_json}'",
-        f"     Windows PowerShell 5.1: {prefix} '{escaped}'",
-    ]
-    if backslash:
-        return "\n".join(
-            [
-                "   Nothing was written. In JSON a backslash starts an escape (\\t is a tab), so",
-                "   write each backslash in a path twice. Retry with:",
-                *retry,
-                "   or give that JSON as Base64 in one attached argument: --value-base64=<token>",
-            ]
-        )
-    return "\n".join(
-        [
-            "   Nothing was written. A shell may have stripped the quotes of a JSON array",
-            "   (Windows PowerShell 5.1 does), leaving [a,b], which is not JSON. Retry with:",
-            *retry,
-        ]
-    )
-
-
-def _parse_value(raw: str) -> object:
-    """Parse a CLI value string into the appropriate Python type."""
-    if raw.lower() == "true":
-        return True
-    if raw.lower() == "false":
-        return False
-    try:
-        return int(raw)
-    except ValueError:
-        pass
-    try:
-        return float(raw)
-    except ValueError:
-        pass
-    try:
-        return json.loads(raw)
-    except ValueError:
-        pass
-    return raw

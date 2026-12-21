@@ -34,6 +34,7 @@ from kiro_crew.platform_compat_native import (
     _close_process_handle,
     _open_process_query_handle,
     _ProcessEntry32,
+    _windows_last_error,
 )
 from kiro_crew.platform_compat_proctable import (
     ProcessStartIdentity,
@@ -48,7 +49,7 @@ from kiro_crew.platform_compat_proctable import (
     read_proc_stat,
     read_proc_status_int,
 )
-from kiro_crew.platform_compat_trust import trusted_system_bin
+from kiro_crew.platform_compat_trust import trusted_system_bin, windows_powershell_env
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 
@@ -166,6 +167,58 @@ def process_executable_path(pid: int) -> str | None:
     except Exception:
         return None
     return None
+
+
+#: ``QueryFullProcessImageNameW`` buffer sizes in characters: the first read, and the one
+#: retry after ``ERROR_INSUFFICIENT_BUFFER`` at the longest path Windows allows.
+_WINDOWS_IMAGE_PATH_CHARS = (1024, 32768)
+_ERROR_INSUFFICIENT_BUFFER = 122
+
+
+def windows_process_image_path(pid: int, start_id: str) -> str | None:
+    """The program file Windows process *pid* runs, while it is the process *start_id* names.
+
+    The path is the kernel's record of the image the process was created from
+    (``QueryFullProcessImageNameW``), which the process cannot change afterwards.
+    It is read through one query-only handle, and the creation time read through
+    that same handle must equal *start_id* (:func:`get_process_start_id`). An
+    open handle keeps the pid from being reused, so the path belongs to that
+    process and no other. None off Windows, on any failure, on a cut-off path,
+    and when *pid* now names another process.
+    """
+    if not IS_WINDOWS or type(pid) is not int or pid <= 0 or not start_id:
+        return None
+    handle = _open_process_query_handle(pid)
+    if handle is None:
+        return None
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        path = ""
+        for chars in _WINDOWS_IMAGE_PATH_CHARS:
+            buf = ctypes.create_unicode_buffer(chars)
+            size = wintypes.DWORD(chars)
+            if kernel32.QueryFullProcessImageNameW(
+                wintypes.HANDLE(handle), 0, buf, ctypes.byref(size)
+            ):
+                path = buf.value if 0 < size.value < chars else ""
+                break
+            if _windows_last_error() != _ERROR_INSUFFICIENT_BUFFER:
+                return None
+        identity = _windows_process_handle_identity(handle, await_exit_time=False)
+    except Exception:
+        return None
+    finally:
+        _close_process_handle(handle)
+    if not path or identity is None or identity[0] != pid or str(identity[1]) != start_id:
+        return None
+    return path
 
 
 def _is_python_interpreter_path(path: str) -> bool:
@@ -1152,6 +1205,7 @@ def process_command_line(pid: int) -> str:
                     stderr=subprocess.DEVNULL,
                     timeout=10,
                     creationflags=_SUBPROCESS_NO_WINDOW,
+                    env=windows_powershell_env(os.environ),
                     **UTF8_TEXT,
                 )
                 text = "".join(chr(int(unit)) for unit in out.split())
@@ -1251,6 +1305,21 @@ def effective_uid() -> int | None:
     if not IS_POSIX:
         return None
     return os.geteuid()
+
+
+#: Where systemd keeps this host's id.
+MACHINE_ID_PATH = "/etc/machine-id"
+
+
+def machine_id() -> str:
+    """This host's systemd machine id, or ``""`` where there is none or it cannot be read."""
+    if sys.platform != "linux":
+        return ""
+    try:
+        with open(MACHINE_ID_PATH, encoding="ascii") as fh:
+            return fh.read().strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
 
 
 #: Linux ``struct ucred``, as ``SO_PEERCRED`` returns it: pid_t pid, uid_t uid, gid_t gid.

@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Collection, Mapping
 
-from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
+from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS, mcp_entry_is_muted
 from kiro_crew.mcp_gateway import hazards
 from kiro_crew.mcp_utils import mcp_server_alias
 
@@ -181,8 +181,10 @@ class FolderDeclarations:
     #: pooled, whatever the share list says.
     labelled: set[str] = field(default_factory=set)
     #: One digest per declared stdio launch read: the launch (name, command,
-    #: args, env, disabled) and the file that declares it, so a watcher can tell
-    #: an added, changed or removed launch from an unrelated spec edit. In memory only.
+    #: args, env, disabled), the file that declares it and the tools the specs'
+    #: ``tools`` grant its stub one by one, so a watcher can tell an added,
+    #: changed or removed launch, or a changed grant, from an unrelated spec
+    #: edit. In memory only.
     launch_digest: set[str] = field(default_factory=set)
     #: Set when a declaration file was read but would not parse: the read stays
     #: usable, but a server missing from it is not proven removed.
@@ -262,7 +264,9 @@ class FolderDeclarations:
         )
 
 
-def _launch_digest(source: str, name: str, entry: Mapping[str, Any]) -> str:
+def _launch_digest(
+    source: str, name: str, entry: Mapping[str, Any], granted: Collection[Any] = ()
+) -> str:
     import hashlib
     import json
 
@@ -283,6 +287,9 @@ def _launch_digest(source: str, name: str, entry: Mapping[str, Any]) -> str:
     # (``auto_share.edited_launch_names``): the same server added to one more
     # agent is a new stub for that agent's chats, not a new launch for the
     # daemon. A hex digest holds no colon; a server name may.
+    # The file's part also holds *granted* (:func:`_per_tool_grants`), the
+    # ``--granted-tools`` the overlay writes on this stub, so a ``tools`` edit
+    # reads as an overlay change, not a new launch.
     # The launch leaves out the VALUE of a per-launch env nonce
     # (``agent_spec_format.volatile_env_keys``), as the MCP source-file digest
     # does: a launcher re-stamps it into every agent spec on each launch, and a
@@ -309,7 +316,21 @@ def _launch_digest(source: str, name: str, entry: Mapping[str, Any]) -> str:
         command = _resolve_target_command(command, pairs, None) or command
     # No args and an empty list launch the same argv, as do no env and an empty one.
     launch = [name, command, args, env or {}, stable.get("disabled")]
-    return f"{name}:{sha(launch)}:{sha(source)}"
+    return f"{name}:{sha(launch)}:{sha([source, list(granted)])}"
+
+
+def _per_tool_grants(name: str, tools_by_file: Mapping[str, Any]) -> list[list[Any]]:
+    """``[file, tools]`` for each file whose ``tools`` grants *name*'s stub one tool at a time.
+
+    What ``rewriter_spec._build_stub_entry`` writes on that stub as
+    ``--granted-tools``; Kiro Crew's own servers carry none.
+    """
+    from kiro_crew.agent_sdk.mcp_refs import per_tool_grants
+
+    if name in KIROCREW_BIN_MCP_SERVERS:
+        return []
+    grants = ((path, per_tool_grants(tools, name)) for path, tools in tools_by_file.items())
+    return sorted([path, sorted(tools)] for path, tools in grants if tools is not None)
 
 
 def _owned_env_quietly(env: Any) -> dict[str, str]:
@@ -355,8 +376,15 @@ def read_declarations(source_dir: Path, mate_source_dir: Path | None = None) -> 
     from kiro_crew.user_json import loads_user_json
 
     facts = FolderDeclarations()
+    # Each spec's ``tools``: a spec's own server is granted from its own, and a
+    # settings server, injected into every spec under its alias, from each spec's.
+    spec_tools: dict[str, Any] = {}
 
-    def collect(spec: Any, *, source: str, binding: bool = False, mate: bool = False) -> None:
+    def collect(
+        spec: Any, *, source: str, binding: bool = False, mate: bool = False, injected: bool = False
+    ) -> None:
+        if isinstance(spec, dict) and not (binding or injected):
+            spec_tools[source] = spec.get("tools")
         servers = spec.get("mcpServers") if isinstance(spec, dict) else None
         if not isinstance(servers, dict):
             return
@@ -370,14 +398,19 @@ def read_declarations(source_dir: Path, mate_source_dir: Path | None = None) -> 
                         facts.mate_vault.update((name, mcp_server_alias(name)))
                 if entry.get("command"):
                     facts.stdio.add(name)
-                    facts.launch_digest.add(_launch_digest(source, name, entry))
+                    granted = (
+                        _per_tool_grants(mcp_server_alias(name), spec_tools)
+                        if injected
+                        else _per_tool_grants(name, {source: spec.get("tools")})
+                    )
+                    facts.launch_digest.add(_launch_digest(source, name, entry, granted))
                     if detects_chat_folder(name, entry):
                         facts.folder_named.add(name)
                     if declares_session_label(entry):
                         facts.labelled.add(name)
                 # The rebuild's own withhold of an unrouted ``secret://`` server
                 # is not the owner's off: routing is what lifts it.
-                if entry.get("disabled") is True and not is_withheld_mute(entry):
+                if mcp_entry_is_muted(entry) and not is_withheld_mute(entry):
                     facts.disabled.add(name)
                 continue
             command, args = entry.get("command"), entry.get("args")
@@ -422,7 +455,11 @@ def read_declarations(source_dir: Path, mate_source_dir: Path | None = None) -> 
                     continue
         settings = source_dir.parent / "settings" / "mcp.json"
         try:
-            collect(loads_user_json(settings.read_text(encoding="utf-8")), source=str(settings))
+            collect(
+                loads_user_json(settings.read_text(encoding="utf-8")),
+                source=str(settings),
+                injected=True,
+            )
         except FileNotFoundError:
             pass
         except ValueError:

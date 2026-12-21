@@ -51,7 +51,7 @@ const MIN_CPS = 50
  *  lower latency = closer tracking of the raw cadence). */
 const LAG_SECS = 0.4
 /** Ceiling on the reveal rate (chars/sec) — the smoothness guarantee. Bounds
- *  how many chars can mount per frame (~10 @60fps, roughly 1.7 words), so a
+ *  how many chars can mount per re-render (~20 at 30/s, roughly 3 words), so a
  *  fat burst reads as a fast per-word cascade the eye can follow, never a
  *  blur. Matters most at stream START: the controller has no standing state
  *  yet, and a large first chunk (typical after a long thinking/tool phase)
@@ -72,6 +72,14 @@ const MAX_DRAIN_SECS = 2.5
  *  rate turns those steps into smooth accelerations, so the reveal speeds up
  *  and coasts down instead of jerking. */
 const RATE_SLEW_TAU = 0.15
+/** Least time (ms) between two reveal re-renders. Each one is a full commit of
+ *  the message (markdown re-parse of the tail, layout, paint), and animation
+ *  frames come 60 or 120 times a second; a re-render on every frame keeps the
+ *  main thread busy most of the time a reply streams. About 30 a second still
+ *  reads as a smooth reveal; the 4 ms slack lets a 60 Hz display take every
+ *  second frame instead of every third. The rate controller runs on every
+ *  frame, so the reveal speed does not depend on this. */
+const MIN_EMIT_MS = 1000 / 30 - 4
 
 export function useSmoothStream(content: string, streaming: boolean, enabled: boolean, speed: number = 1): string {
   // Emitted (floored) character count. Initialized to full length so already-
@@ -143,6 +151,7 @@ export function useSmoothStream(content: string, streaming: boolean, enabled: bo
     const lag = LAG_SECS / speed
     let raf = 0
     let last = 0
+    let lastEmit = -Infinity
     const start = () => {
       if (raf) return
       last = 0
@@ -160,6 +169,7 @@ export function useSmoothStream(content: string, streaming: boolean, enabled: bo
         revRef.current = target
         emitRef.current = target
         rateRef.current = 0
+        lastEmit = t
         setEmitLen(target)
       }
 
@@ -182,7 +192,13 @@ export function useSmoothStream(content: string, streaming: boolean, enabled: bo
       // Emit at char granularity (no word snapping) for smooth per-char reveal.
       const caughtUp = revRef.current >= target
       const snapped = caughtUp ? target : Math.floor(revRef.current)
-      if (snapped !== emitRef.current) { emitRef.current = snapped; setEmitLen(snapped) }
+      // A frame inside MIN_EMIT_MS of the last re-render skips it; the next one
+      // shows the text revealed meanwhile. The final catch-up always lands.
+      if (snapped !== emitRef.current && (caughtUp || t - lastEmit >= MIN_EMIT_MS)) {
+        emitRef.current = snapped
+        lastEmit = t
+        setEmitLen(snapped)
+      }
 
       // Keep draining after the stream ends so the trailing ~LAG_SECS of text
       // (and short/fast messages) animate fully. Only once fully caught up does

@@ -1319,16 +1319,18 @@ class _StandInAnthropic:
         auth_token: str | None = None,
         base_url: str | None = None,
         http_client: Any = None,
+        default_headers: dict | None = None,
     ) -> None:
         import httpx
 
         self.api_key = api_key if api_key is not None else os.environ.get("ANTHROPIC_API_KEY")
         self.auth_token = auth_token
+        self.default_headers = dict(default_headers or {})
         self.base_url = base_url or os.environ.get("ANTHROPIC_BASE_URL", "")
         self.http_client = http_client or httpx.AsyncClient(follow_redirects=True)
 
     async def send(self, body: dict) -> None:
-        headers = {}
+        headers = dict(self.default_headers)
         if self.api_key is not None:
             headers["x-api-key"] = self.api_key
         if self.auth_token is not None:
@@ -1645,3 +1647,66 @@ def test_the_gate_url_rule_is_the_crew_rule(gated) -> None:
             name,
             url,
         )
+
+
+# ── an entry's extra headers ──
+
+_RELAY_VALUE = "relay-tenant-value-7f3a"
+
+
+@pytest.mark.parametrize("wire", ["responses", "chat", "anthropic"])
+def test_an_extra_header_reaches_the_base_url_on_every_wire(wires, monkeypatch, wire) -> None:
+    """Red before: no wire sent the entry's headers, so a relay that needs one refused
+    every request. Two requests each, and the 302 is still not followed."""
+    monkeypatch.setenv("OPENAI_BASE_URL", f"{wires.stub.url}/v1")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f"{wires.stub.url}/anthropic")
+    monkeypatch.setenv("KIROCREW_STRANDS_HEADER_1", _RELAY_VALUE)
+    monkeypatch.setattr(wires.gate, "_HEADER_NAMES", ["X-Relay-Token"])
+    if wire == "chat":
+        wires.gate._PRESET_FLAGS[wires.gate._OPENAI_WIRE_FLAG] = "chat"
+    model = wires.build("anthropic" if wire == "anthropic" else "openai", "vendor-model")
+    wires.twice(model)
+    assert len(wires.stub.hits) == 2
+    assert [h.get("x-relay-token") for _p, h, _b in wires.stub.hits] == [_RELAY_VALUE] * 2
+    assert wires.stub.followed() == []
+
+
+def test_no_header_names_send_no_extra_header(wires, monkeypatch) -> None:
+    monkeypatch.setenv("OPENAI_BASE_URL", f"{wires.stub.url}/v1")
+    monkeypatch.setenv("KIROCREW_STRANDS_HEADER_1", _RELAY_VALUE)
+    args = wires.build("openai", "vendor-model")._resolve_client_args()
+    assert "default_headers" not in args
+
+
+@pytest.mark.parametrize(
+    ("raw", "keys"),
+    [
+        ('["X-Relay"]', {}),
+        ("[]", {"KIROCREW_STRANDS_HEADER_1": "v"}),
+        ('["X-Relay"]', {"KIROCREW_STRANDS_HEADER_2": "v"}),
+        ('["Authorization"]', {"KIROCREW_STRANDS_HEADER_1": "v"}),
+        ('["X-A", "x-a"]', {"KIROCREW_STRANDS_HEADER_1": "v", "KIROCREW_STRANDS_HEADER_2": "v"}),
+        ("not json", {}),
+        ('{"X-A": 1}', {}),
+    ],
+)
+def test_header_settings_that_do_not_match_refuse_the_start(gated, raw, keys) -> None:
+    with pytest.raises(RuntimeError) as refused:
+        gated.gate._header_names(raw, {**keys, "KIROCREW_STRANDS_HEADER_NAMES": raw})
+    assert "X-Relay" not in str(refused.value) and "Authorization" not in str(refused.value)
+
+
+def test_matching_header_settings_pass(gated) -> None:
+    keys = {"KIROCREW_STRANDS_HEADER_NAMES": "x", "KIROCREW_STRANDS_HEADER_1": "v"}
+    assert gated.gate._header_names('["X-Relay"]', keys) == ["X-Relay"]
+    assert gated.gate._header_names("", {}) == []
+
+
+def test_the_gate_header_name_rule_is_the_crew_rule(gated) -> None:
+    """The gate imports nothing of Kiro Crew, so it carries a copy of the rule."""
+    from test_strands_provider_headers import HEADER_NAME_CASES
+
+    from kiro_crew.config.strands_providers import strands_header_name_issue
+
+    for name, _accepted in HEADER_NAME_CASES:
+        assert gated.gate._header_name_issue(name) == strands_header_name_issue(name), name

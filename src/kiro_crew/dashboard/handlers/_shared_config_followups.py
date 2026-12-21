@@ -105,8 +105,8 @@ def pip_extra_install_command(extra: str) -> str:
 
     Thin wrapper over :func:`kiro_crew.extras.pip_install_command`, which owns
     the two things that make this string correct: it names the extra's real
-    distributions rather than ``kirocrew[extra]`` (this project is not on any
-    index, so that form cannot resolve for anyone), and it spells out the
+    distributions rather than ``kirocrew[extra]`` (Kiro Crew is not on PyPI, so
+    that form can fetch a different project of that name), and it spells out the
     interpreter so the install cannot land in a different environment than the
     one that has to import it.
 

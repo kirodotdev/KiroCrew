@@ -5,6 +5,7 @@ import { AlertTriangle, Anchor, ChevronDown, Link2, Loader2, Lock, MoreHorizonta
 import { api } from '../api/client'
 import type { ChatTag } from '../types'
 import { membersRosterQuery } from '../api/membersQuery'
+import { useHeldReadError } from '../utils/queryReadFailed'
 import { crewDisplayName } from '../components/AgentSelector'
 import { crewmateForJob } from './ScheduleBotSections'
 import { useProvider } from '../providers'
@@ -509,9 +510,11 @@ export default function HooksPage({ embedded }: { embedded?: boolean } = {}) {
   // (`crewmateForJob`). Read again each time the page opens, so a bot made or deleted on
   // the Bots page shows here. Until it has loaded, a scoped hook names its bot by id and
   // no row reads as deleted.
-  const {
-    data: roster, isSuccess: rosterReady, error: rosterErr, errorUpdatedAt: rosterErrAt, refetch: refetchRoster,
-  } = useQuery({ ...membersRosterQuery, refetchOnMount: 'always' })
+  const rosterRead = useQuery({ ...membersRosterQuery, refetchOnMount: 'always' })
+  const { data: roster, isSuccess: rosterReady, errorUpdatedAt: rosterErrAt, refetch: refetchRoster } = rosterRead
+  // Held through the 30s re-read of a failed roster, which clears `error` while
+  // it runs: keyed on `error`, the notice would blink out for each re-read.
+  const { error: rosterErr } = useHeldReadError(rosterRead)
   // Closed for this page view; a new failure shows again.
   const [rosterErrClosed, setRosterErrClosed] = useState(0)
   // Only a bot with a saved member id can be matched when a hook fires

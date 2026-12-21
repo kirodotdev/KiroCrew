@@ -52,7 +52,9 @@ def claude_project_settings_text(
     if on:
         return (
             f"ℹ This folder's Claude Code settings ({files}) are turned on. "
-            "They load from your next session, until the files change."
+            "They load from your next session, until the files change. They also load "
+            "in other worktrees of this repository with the same files, and Turn off in "
+            "any of them turns them off in all of them."
         )
     from kiro_crew.dashboard.claude_settings_words import joined, key_words
 
@@ -73,8 +75,8 @@ def claude_project_settings_text(
         return lead + tail
     return (
         lead + " Open Show commands to read them first. Turn on loads them from your "
-        "next session, for this folder only. After you turn them on, Turn off undoes "
-        "it." + tail
+        "next session, in this folder and in other worktrees of this repository with the "
+        "same files. After you turn them on, Turn off undoes it." + tail
     )
 
 

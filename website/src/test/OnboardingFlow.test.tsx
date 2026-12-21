@@ -809,6 +809,18 @@ describe('OnboardingFlow — end of the tour', () => {
     expect(screen.queryByText(absent)).not.toBeInTheDocument()
   })
 
+  it('names the policy refusal on the last card, never "ready", where a policy denies every harness', async () => {
+    vi.mocked(api.kasBundleStatus).mockResolvedValueOnce({
+      chat_needs_sign_in: false,
+      policy_denies_every_harness: true,
+      policy_refusal: 'policy_denies_every_harness: ask the administrator.',
+    } as never)
+    renderWithProviders(<OnboardingFlow initialOpen onComplete={vi.fn()} />)
+    await advanceToLastPopover()
+    expect(await screen.findByText('policy_denies_every_harness: ask the administrator.')).toBeInTheDocument()
+    expect(screen.queryByText(/your agent is ready/)).not.toBeInTheDocument()
+  })
+
   it('Done on the last popover finishes onboarding', async () => {
     const onComplete = vi.fn()
     const onSkipAll = vi.fn()

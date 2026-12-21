@@ -170,7 +170,10 @@ class EnqueueOnlyThreadPoolExecutor(ThreadPoolExecutor):
             if _exiting:
                 raise RuntimeError("cannot schedule new futures after interpreter shutdown")
             self._work_queue.put((future, fn, args, kwargs, _monotonic()))
-        if not self._idle_semaphore.acquire(timeout=0):
+            # Under the lock the workers mark themselves idle under, so each token
+            # taken here has a worker behind it.
+            idle_worker = self._idle_semaphore.acquire(timeout=0)
+        if not idle_worker:
             self._wanted.release()
         return future
 
@@ -231,7 +234,7 @@ def _stop_threads(work: queue.SimpleQueue[Any], wanted: threading.Semaphore, _re
 def _start_worker(pool: EnqueueOnlyThreadPoolExecutor) -> None:
     worker = threading.Thread(
         target=_work,
-        args=(pool._work_queue, pool._idle_semaphore, pool._slow_waits),
+        args=(pool._work_queue, pool._idle_semaphore, pool._slow_waits, pool._shutdown_lock),
         name=f"{pool._thread_name_prefix}_{len(pool._threads)}",
         daemon=True,
     )
@@ -263,14 +266,22 @@ def _grow(
 
 
 def _work(
-    work: queue.SimpleQueue[Any], idle: threading.Semaphore, slow_waits: _SlowWaitLog
+    work: queue.SimpleQueue[Any],
+    idle: threading.Semaphore,
+    slow_waits: _SlowWaitLog,
+    submit_lock: threading.Lock,
 ) -> None:
     while True:
-        try:
-            item = work.get_nowait()
-        except queue.Empty:
-            # Idle only while nothing is queued, as the stdlib's worker counts it.
-            idle.release()
+        with submit_lock:
+            try:
+                item = work.get_nowait()
+                waiting = False
+            except queue.Empty:
+                # Idle only while nothing is queued, as the stdlib's worker counts it, and
+                # under submit's lock, so no call is queued between the check and the token.
+                idle.release()
+                waiting = True
+        if waiting:
             item = work.get()
         if item is None:
             work.put(None)  # pass the stop on to the next worker

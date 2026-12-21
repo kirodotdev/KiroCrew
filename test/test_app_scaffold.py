@@ -797,6 +797,16 @@ class TestScaffold:
         assert "react" in pkg["dependencies"]
         assert "vite" in pkg["devDependencies"]
 
+        # The dashboard provides these at runtime and @kirocrew/app-sdk is not
+        # on npm. npm 7+ installs required peers, so each must be an optional
+        # peer or `npm install` fails on a fresh scaffold with a 404.
+        host_provided = ("@kirocrew/app-sdk", "lucide-react")
+        for spec in host_provided:
+            assert spec not in pkg["dependencies"]
+            assert spec not in pkg["devDependencies"]
+            if spec in pkg.get("peerDependencies", {}):
+                assert pkg["peerDependenciesMeta"][spec] == {"optional": True}
+
         # vite config should externalize shared modules
         vite_cfg = (app_dir / "ui" / "vite.config.ts").read_text(encoding="utf-8")
         assert "@kirocrew/app-sdk" in vite_cfg

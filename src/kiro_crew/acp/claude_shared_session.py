@@ -43,6 +43,10 @@ from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 class ClaudeSharedSession(ClaudeAcpClient):
     """The state of one claude session on a shared claude-agent-acp process."""
 
+    #: The shared runtime does not start a session again when Claude Code refuses its
+    #: settings over stdin, so its envelopes name the ``--settings`` flag.
+    _claude_restarts_on_stdin_refusal = False
+
     # The three overrides below carry ``type: ignore[override]``: the base members are
     # owner functions whose ``self`` is annotated with the base class, which mypy reads
     # as a narrower receiver than a method's. The signatures are the same.
@@ -58,6 +62,7 @@ class ClaudeSharedSession(ClaudeAcpClient):
         permission_mode: str | None = None,
         side_read_only: bool = False,
         include_memory: bool = True,
+        governance_app: str = "",
     ) -> None:
         super().__init__(
             work_dir=work_dir,
@@ -70,6 +75,8 @@ class ClaudeSharedSession(ClaudeAcpClient):
             side_read_only=side_read_only,
             include_memory=include_memory,
         )
+        # The app the gate judges this session's calls under (``_harness_session_options``).
+        self._governance_app = governance_app
         self._shared_send: Callable[[str, dict[str, Any]], Awaitable[Any]] | None = None
         self._shared_close: Callable[[], Awaitable[None]] | None = None
         # Set by :meth:`adopt_allowlist_spec`; the envelope is refused until then.

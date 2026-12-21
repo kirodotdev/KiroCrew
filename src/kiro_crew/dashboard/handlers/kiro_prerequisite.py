@@ -81,6 +81,8 @@ def _setup_left_only_kiro_cli(snapshot: dict[str, Any]) -> bool:
             snapshot.get("sandbox_backend_available") or snapshot.get("unsandboxed_exec_permitted")
         )
         or "kas" in (snapshot.get("sandbox_blocked_backends") or ())
+        # A policy that denies every harness refuses every KAS spawn too.
+        or snapshot.get("policy_denies_every_harness")
     )
 
 
@@ -235,6 +237,33 @@ async def api_kiro_prerequisite_status(request: web.Request) -> web.Response:
             probe_error=f"{type(exc).__name__}: {exc}"[:400],
             cli_too_old=service.cli_too_old,
         )
+        snapshot_failed = True
+    else:
+        snapshot_failed = False
+    from kiro_crew.edition import is_lts
+
+    if is_lts() and "kas_bundle_route" not in snapshot:
+        from kiro_crew.agent_sdk import kas_bundle
+
+        # The fallback snapshot above has no LTS facts and no sandbox facts: say
+        # the check failed, so the gate shows that before reading the rest, and
+        # names no kiro-cli step. Off-loop: the route reads config.
+        snapshot = {
+            **snapshot,
+            "kiro_cli_offered": False,
+            "kas_bundle_route": await asyncio.to_thread(kas_bundle.kas_bundle_route),
+            "status_check_failed": snapshot_failed,
+        }
+    from kiro_crew.agent_sdk.backends import FLOOR_DENIED_REFUSAL, floor_denied_by_policy
+
+    if floor_denied_by_policy() and "policy_denies_every_harness" not in snapshot:
+        # The fallback snapshot above too: no setup screen may read success while
+        # a policy denies every harness. Set at boot; no IO.
+        snapshot = {
+            **snapshot,
+            "policy_denies_every_harness": True,
+            "policy_refusal": FLOOR_DENIED_REFUSAL,
+        }
     if _setup_left_only_kiro_cli(snapshot) and await workload_turns_ready():
         # A workload host's chat runs on KAS with its JWT-SVID, which kiro-cli's
         # probe cannot see; ``authenticated`` stays kiro-cli's own answer.
@@ -266,6 +295,27 @@ async def api_kiro_prerequisite_status(request: web.Request) -> web.Response:
                     "lts_sign_in_command": BARE_SIGN_IN_COMMAND,
                 }
                 if snapshot.get("lts_login_required")
+                else {}
+            ),
+            # Copied from the owner's snapshot when it carries them: whether KAS
+            # runs on Crew's own engine, whether nothing runs kiro-cli, and (LTS)
+            # that Kiro CLI is not offered, so the "ask the owner" screen does not
+            # name a kiro-cli install. Each names a route, not host state.
+            **{
+                key: bool(snapshot[key])
+                for key in (
+                    "kiro_cli_offered",
+                    "kiro_cli_unused",
+                    "kas_bundle_route",
+                    "policy_denies_every_harness",
+                )
+                if key in snapshot
+            },
+            # The refusal names the policy, not host state, so a non-owner reads it
+            # too: their screen says why no agent starts rather than "ask the owner".
+            **(
+                {"policy_refusal": str(snapshot.get("policy_refusal") or "")}
+                if snapshot.get("policy_denies_every_harness")
                 else {}
             ),
             "repair_required": False,

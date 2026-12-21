@@ -380,6 +380,34 @@ class TestMemoryCli:
             cc._memory_cmd(_ns(mem_action="audit"))
         assert "1 suspicious entries" in capsys.readouterr().out
 
+    def test_audit_prints_a_finding_without_its_control_codes(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        findings = [
+            {"type": "semantic", "key": "k\x1b[31mey", "warning": "w", "value": "v\x1b]0;x\x07al"}
+        ]
+        with _MemHarness(), patch("kiro_crew.cli_commands.scan_memory", return_value=findings):
+            cc._memory_cmd(_ns(mem_action="audit"))
+        out = capsys.readouterr().out
+        assert "1 suspicious entries" in out
+        assert "\x1b" not in out and "\x07" not in out
+
+    def test_audit_preview_keeps_a_phrase_after_many_newlines(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # The 120-character cut counts the stored text, not its escaped newlines.
+        findings = [
+            {
+                "type": "lesson",
+                "key": "k",
+                "warning": "w",
+                "value": "Step: ok\n" * 11 + "you are now",
+            }
+        ]
+        with _MemHarness(), patch("kiro_crew.cli_commands.scan_memory", return_value=findings):
+            cc._memory_cmd(_ns(mem_action="audit"))
+        assert "you are now" in capsys.readouterr().out
+
     def test_export_to_stdout(self, capsys: pytest.CaptureFixture[str]) -> None:
         with _MemHarness() as h:
             h.store.get_all_semantic.return_value = [{"key": "a"}]
@@ -1293,6 +1321,7 @@ def _turn(assertion: Any, ok: bool) -> Any:
     """A turn that ran without an error and holds *assertion* at *ok*."""
     return SimpleNamespace(
         assertion_results=[(assertion, ok)],
+        assertion_notes=[],
         user_message="hi",
         agent_response="hello",
         error="",

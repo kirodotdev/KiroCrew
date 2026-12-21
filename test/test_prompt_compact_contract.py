@@ -12,12 +12,13 @@ from pathlib import Path
 
 import pytest
 
+from kiro_crew import platform_compat
 from kiro_crew.context_assembly.sections import (
     browser_section,
     computer_use_block,
     subagent_section,
 )
-from kiro_crew.mcp_instructions import COMPUTER, CRON
+from kiro_crew.mcp_instructions import COMPUTER, cron_instructions
 from kiro_crew.validation_parts.cron_schemas import CRON_ADD_SCHEMA
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -155,10 +156,13 @@ def test_single_task_default_survives_prompt_compaction() -> None:
             assert retired.lower() not in section.lower(), (name, retired)
 
 
-def test_cron_modes_and_session_ownership_remain_explicit() -> None:
-    # The cron bullets are kirocrew-cron's own MCP instructions now.
+def test_cron_modes_and_session_ownership_remain_explicit(monkeypatch) -> None:
+    # The cron bullets are kirocrew-cron's own MCP instructions, here as a POSIX host
+    # gets them; test_windows_command_cron_text.py covers native Windows.
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
+    text = cron_instructions()
     _require(
-        CRON,
+        text,
         r"no-LLM.*mutually exclusive `command`.*deterministic",
         r"`Skip\(\)` to retry.*`Done\(msg\)` to deliver/remove.*`Report\(msg\)` to deliver/keep",
         r"synchronous runner refuses `async def`",
@@ -167,8 +171,14 @@ def test_cron_modes_and_session_ownership_remain_explicit() -> None:
         r"`timeout` bounds.*subprocess; `timeout_secs` bounds the whole wake",
     )
     for value in ("persistent_session=false", "minimal_context=true", "hide_in_chat=true"):
-        assert value in CRON
-    assert "kirocrew cron preview <script:function> -m <message>" in CRON
+        assert value in text
+    # An agent tests a script with a real run: preview's servers cannot start inside
+    # a macOS sandbox the agent's host built.
+    _require(
+        text,
+        r"one-shot `cron_add` job or `cron_trigger` an existing one; both are real runs",
+        r"`kirocrew cron preview` is for the user's own terminal",
+    )
     capabilities = _section(_read(), "## KiroCrew Capabilities")  # brand-ok: exact prompt heading
     _require(
         capabilities, r"`ask_question`.*DEFAULT TO SILENCE", r"one of the ask cases \(a\)-\(e\)"

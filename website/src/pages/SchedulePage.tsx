@@ -1,3 +1,4 @@
+import { sliceCodePoints } from '../utils/codePoints'
 import { safeSetItem } from '../utils/safeStorage'
 import { useState, useEffect, useCallback, useRef, useMemo, Fragment, type RefObject } from 'react'
 import { useSearchParams } from 'react-router-dom'
@@ -44,13 +45,16 @@ import CronFolderHeader from '../components/CronFolderHeader'
 import CronBatchActionsMenu from '../components/CronBatchActionsMenu'
 import { useScheduleBatchActions, BatchRunConfirmDialog, TelegramResultNotice } from './SchedulePageBatchActions'
 import ScheduleCrewmateRosterNotice from './ScheduleCrewmateRosterNotice'
+import ScheduleHostSignInHeld from './ScheduleHostSignInHeld'
+import { useIsMobile } from '../hooks/useIsMobile'
 import ScheduleBotSections, { crewmateForJob, crewmateLabel } from './ScheduleBotSections'
 import { JobRunText } from './SchedulePageJobRunText'
-import { JobWhen, jobWhenTitle } from './ScheduleJobWhen'
+import { JobWhen, jobStatePill, jobWhenTitle } from './ScheduleJobWhen'
 import CronRowActions from '../components/CronRowActions'
 import { useConfirm } from '../components/ConfirmDialog'
 import AddJobSplitButton from '../components/AddJobSplitButton'
 import ScheduleDenyRules from './ScheduleDenyRules'
+import RunBackgroundJobs from '../components/RunBackgroundJobs'
 import { useRenderedLocationIsCurrent } from '../hooks/useRenderedLocationIsCurrent'
 import {
   DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem,
@@ -72,6 +76,7 @@ import { compareText, fmtDateTimeNumeric } from '../i18n/format'
 import { formatCadence } from '../utils/scheduleCadence'
 import { browserTimeZone, isValidTimeZone, jobZoneCaption } from '../utils/tz'
 import { guideConfirm, guidePick, guidePickControl } from '../uiLocations/targetRegistry'
+import { useHeldReadError } from '../utils/queryReadFailed'
 const RENDER_TZ_STORAGE_KEY = 'kirocrew.schedule.renderTz'
 
 /**
@@ -112,11 +117,12 @@ const JOBS_TABLE_MIN_WIDTH = 948
  * the When cell's two lines (`JobWhen`).
  */
 const JOB_COLUMNS = {
-  name: { base: 220, min: 80, max: 640 },
-  schedule: { base: 232, min: 80, max: 480 },
-  // Wide enough for the label plus the sort arrow: the jobs open sorted by
-  // Next Run, and a narrower column ellipsized its own header ("Next R…").
-  nextRun: { base: 132, min: 72, max: 280 },
+  name: { base: 176, min: 80, max: 640 },
+  schedule: { base: 172, min: 80, max: 480 },
+  // Wide enough for the label plus the sort arrow (the jobs open sorted by
+  // Next Run) and for a one-line state pill such as "Paused after 5 failures"
+  // or "Waiting for sign-in": a pill never wraps.
+  nextRun: { base: 236, min: 72, max: 280 },
 } satisfies Record<string, TableColumnSpec>
 
 const JOB_COLUMNS_STORAGE_KEY = 'kc:schedule:jobs-column-widths'
@@ -142,6 +148,19 @@ export const BULK_DELETE_TOKEN = 'delete'
  */
 const queryErrorMessage = (e: unknown) =>
   e instanceof Error && e.message ? e.message : i18nT('pages.schedulePage.failed')
+
+/** The catalog key for each reason code a row's `mcp_missing` carries (cron_service/mcp_check). */
+const MCP_REASON_KEY: Readonly<Record<string, string>> = {
+  not_set_up: 'pages.schedulePage.mcp_reason_not_set_up',
+  switched_off: 'pages.schedulePage.mcp_reason_switched_off',
+  not_signed_in: 'pages.schedulePage.mcp_reason_not_signed_in',
+  program_not_found: 'pages.schedulePage.mcp_reason_program_not_found',
+}
+
+/** A missing server's reason in the page's language, or the backend's English
+ *  `reason` when its code is absent (an older gateway) or unknown. */
+const mcpReason = (m: { reason: string; code?: string }) =>
+  m.code && Object.hasOwn(MCP_REASON_KEY, m.code) ? i18nT(MCP_REASON_KEY[m.code]) : m.reason
 /**
  * Collapsed-by-default message cell. Shows a 1-line preview with a chevron;
  * click to toggle a <pre> block that preserves whitespace/indentation.
@@ -150,7 +169,7 @@ const queryErrorMessage = (e: unknown) =>
 export function CollapsibleMessage({ message }: { message: string }) {
   const [open, setOpen] = useState(false)
   const safe = useMemo(() => sanitizeLlmOutput(message), [message])
-  const preview = safe.length > 80 ? safe.slice(0, 80).replace(/\s+/g, ' ') + '…' : safe.replace(/\s+/g, ' ')
+  const preview = safe.length > 80 ? sliceCodePoints(safe, 0, 80).replace(/\s+/g, ' ') + '…' : safe.replace(/\s+/g, ' ')
   return (
     <div className="text-sm">
       <Btn
@@ -288,6 +307,9 @@ export function EmptyFolderChip({ folder, onRename, onDelete, error }: { folder:
 
 export default function SchedulePage() {
   const [jobs, setJobs] = useState<CronJob[]>([])
+  // A held job's note sits in its Next Run cell, or on a phone (that column off
+  // screen) on its own row under the job.
+  const isMobile = useIsMobile()
   const dispatch = useAppDispatch()
   const { agents, error: rosterError, reload: reloadRoster, reloading: rosterReloading } = useAgents(0)
   // A recovered roster must not be recovered for this form alone. `useAgents`
@@ -308,7 +330,11 @@ export default function SchedulePage() {
   // comes from the shared, WS-invalidated + focus-refetched query rather than
   // useAgents' one-shot value, so the agent-column label's freshness matches
   // the agents rail's — one source of truth (issue #6495).
-  const { data: defaultAgentData, isError: defaultAgentFailed, error: defaultAgentError } = useQuery({ ...defaultAgentQuery, select: d => d.default_template })
+  const defaultAgentRead = useQuery({ ...defaultAgentQuery, select: d => d.default_template })
+  const defaultAgentData = defaultAgentRead.data
+  // Held through the 30s re-read (`refetchWhileFailed`), which clears `error`
+  // while it runs: keyed on `isError`, the notice would blink out for each re-read.
+  const { failed: defaultAgentFailed, error: defaultAgentError } = useHeldReadError(defaultAgentRead)
   const defaultAgent = defaultAgentData ?? ''
   const [cronFilter, setCronFilter] = useState('')
   // "By crewmate": '' lists every job, a crewmate name lists only that
@@ -1019,15 +1045,15 @@ export default function SchedulePage() {
                       {...uiLocation('schedule.select-all', el => { if (el instanceof HTMLInputElement) el.indeterminate = !allVisibleSelected && someVisibleSelected })}
                     />
                   </TableHead>
-                  <SortableTableHead label={i18nT('pages.schedulePage.name')} sortKey="name" sort={schedSort} onToggle={toggleSchedSort} className="w-[220px] relative" style={jobCols.style('name')} resizer={jobCols.resizer('name')} />
-                  {/* 232px: the value is a repeat plus a clock
-                      (`Monthly on day 1 · 10:00 AM`), and a column that fits
-                      only part of it renders the same truncated string for
-                      every monthly job. Widening is paid for in the table's
-                      min-width below, NOT out of Message, which keeps its floor. */}
-                  <SortableTableHead label={i18nT('pages.schedulePage.schedule')} sortKey="schedule" sort={schedSort} onToggle={toggleSchedSort} className="w-[232px] relative" style={jobCols.style('schedule')} resizer={jobCols.resizer('schedule')} />
+                  <SortableTableHead label={i18nT('pages.schedulePage.name')} sortKey="name" sort={schedSort} onToggle={toggleSchedSort} className="w-[176px] relative" style={jobCols.style('name')} resizer={jobCols.resizer('name')} />
+                  {/* 172px: the value is a repeat plus a clock. The Next Run
+                      column took 104px so a state pill fits on one line, paid
+                      from here (60px) and from Name (44px), not from Message, which keeps its
+                      floor. A long value such as `Monthly on day 1 · 10:00 AM`
+                      is cut, with the whole text in the cell's hover. */}
+                  <SortableTableHead label={i18nT('pages.schedulePage.schedule')} sortKey="schedule" sort={schedSort} onToggle={toggleSchedSort} className="w-[172px] relative" style={jobCols.style('schedule')} resizer={jobCols.resizer('schedule')} />
                   <TableHead>{i18nT('pages.schedulePage.message')}</TableHead>
-                  <SortableTableHead label={i18nT('pages.schedulePage.next_run')} sortKey="nextRun" sort={schedSort} onToggle={toggleSchedSort} className="w-[132px] relative" style={jobCols.style('nextRun')} resizer={jobCols.resizer('nextRun')} />
+                  <SortableTableHead label={i18nT('pages.schedulePage.next_run')} sortKey="nextRun" sort={schedSort} onToggle={toggleSchedSort} className="w-[236px] relative" style={jobCols.style('nextRun')} resizer={jobCols.resizer('nextRun')} />
                   {/* 148px: under `table-fixed` a column width is a CONTRACT,
                       so a cell whose controls need more than it spills OUT of
                       the table instead of widening it. The two inline controls
@@ -1136,6 +1162,7 @@ export default function SchedulePage() {
                       </Badge>
                     )}
                   </span>
+                  {j.mcp_missing?.length ? <Badge variant="warn" className="max-w-full text-[11px]" data-testid="cron-mcp-missing"><span className="truncate min-w-0">{i18nT('pages.schedulePage.mcp_missing', { names: j.mcp_missing.map(m => m.server).join(', ') })}</span><InfoTip text={j.mcp_missing.map(m => `${m.server}: ${mcpReason(m)}`).join('; ')} /></Badge> : null}
                 </TableCell>
                 {/* The compact label in the cell, the verbose one in the
                     tooltip. `schedule` is cron_descriptor prose -- 53 chars for
@@ -1168,7 +1195,7 @@ export default function SchedulePage() {
                       <code className="truncate min-w-0 text-[12px] text-muted">{j.script || j.command}</code>
                     </span>
                   : <CollapsibleMessage message={j.safeMessage} />}</TableCell>
-                <TableCell className="text-muted" title={jobWhenTitle(j)}><JobWhen job={j} /></TableCell>
+                <TableCell className="text-muted" title={jobWhenTitle(j)}><JobWhen job={j} pillInRow={isMobile} />{!isMobile && !(j.script || j.command) && <ScheduleHostSignInHeld job={j} onChanged={load} />}</TableCell>
                 {/* Run (or Cancel) plus the overflow menu, which holds Delete.
                     Anything wider than this is what pushed the column off
                     screen; see CronRowActions.
@@ -1210,6 +1237,7 @@ export default function SchedulePage() {
                   </div>
                 </TableCell>
               </TableRow>
+              {isMobile && <ScheduleHostSignInHeld job={j} onChanged={load} colSpan={SCHEDULE_COLUMNS} pill={jobStatePill(j)} />}
               {/* Own full-width row, sticky and wrapping at the scroller's width (100cqw of the @container above). askAgent: job is persisted. */}
               {actionError?.id === j.id && (
                 <TableRow>
@@ -1721,7 +1749,7 @@ function TemplateUpdatedNotice({ job }: { job: CronJob }) {
 /** `confirmed`: the server refused the save, so it was not saved. */
 type LateSaveFailure = { name: string; message: string; confirmed: boolean }
 
-function JobDetailDialog({ job, initialTab = 'details', prefill, prefillWrites, agents, defaultAgent, rosterFailure, onClose, onChanged, onDirtyChange, onLateFailure, denyOffer = null, onDismissDenyOffer = () => {} }: {
+export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillWrites, agents, defaultAgent, rosterFailure, onClose, onChanged, onDirtyChange, onLateFailure, denyOffer = null, onDismissDenyOffer = () => {} }: {
   job?: CronJob; initialTab?: 'details' | 'logs'; prefill?: CronPrefill; prefillWrites?: boolean; agents: KiroCrewAgent[]; defaultAgent: string; rosterFailure?: { reloading: boolean; onReload: () => void }; onClose: () => void; onChanged: () => void; onDirtyChange: (dirty: boolean) => void; onLateFailure: (f: LateSaveFailure) => void; denyOffer?: string | null; onDismissDenyOffer?: () => void
 }) {
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -1772,6 +1800,9 @@ function JobDetailDialog({ job, initialTab = 'details', prefill, prefillWrites, 
             <Badge variant="ok">{i18nT('pages.schedulePage.new')}</Badge>
           </div>
         )}
+        {/* A running run's KAS background jobs, each with its Stop.
+            Hand-off on Logs only: Details holds JobForm's unsaved edits. */}
+        {job?.is_running && <RunBackgroundJobs source="cron" id={job.id} askAgent={detailTab === 'logs'} />}
         {detailTab === 'logs' && job ? (
           <JobLogsView jobId={job.id} jobName={job.name} canHideIdle={!!job.script} isRunning={job.is_running} runningSince={job.running_since} waitingUntil={runWaitingUntil(job)} cancelError={panelError} onCancel={async () => { setPanelError(null); try { await api.cancelCron(job.id); onSaved() } catch (e: unknown) { setPanelError(e instanceof Error ? e.message : i18nT('pages.schedulePage.failed')) } }} />
         ) : (
@@ -1827,7 +1858,7 @@ function JobDetailDialog({ job, initialTab = 'details', prefill, prefillWrites, 
       )}
       <DialogFooter className="justify-between">
         {job ? (
-          <Btn danger onClick={() => setConfirmDelete(true)} {...uiLocation('schedule.delete')}>
+          <Btn danger disabled={saving} onClick={() => setConfirmDelete(true)} {...uiLocation('schedule.delete')}>
             <span className="flex items-center gap-1.5">
               <Trash2 size={14} aria-hidden="true" />
               {i18nT('pages.schedulePage.delete')}

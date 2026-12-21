@@ -163,6 +163,7 @@ describe('dependency direction', () => {
     'composerCards.ts': ['attention.ts', 'retiredIds.ts'],
     'connection.ts': ['gatewayConnectivity.ts', 'relayClose.ts'],
     'foldWatch.ts': ['serverState.ts'],
+    'paneResync.ts': ['attention.ts'],
     'reconnectCatchUp.ts': ['bundleReload.ts', 'gatewayConnectivity.ts', 'serverState.ts'],
     'serverState.ts': ['browserEvents.ts'],
     'serverReads.ts': ['attention.ts'],

@@ -102,10 +102,12 @@ Crew's own program responsible instead: when it runs as a background service, or
 after the app that started it quit. Then no other app can take the grant for it,
 so the card says to start Kiro Crew from the desktop app or a terminal you keep
 open, and that your open chats restart and your messages stay. It offers no
-button for the permission then. The reading is advisory: macOS does not always report a grant given to the
-app that started Kiro Crew, so a "not detected" reading never blocks Computer Use
-on its own: once the desktop check passed, the card says Ready and shows no
-permission row. Otherwise, when a permission reads as missing, the card offers,
+button for the permission then. The reading is advisory: it answers for the app
+macOS holds responsible for the program that reads it, so
+`kirocrew computer doctor` run in another terminal reads that terminal's
+permissions, not those of the app that started Kiro Crew. A "not detected" reading
+never blocks Computer Use on its own: once the desktop check passed, the card says
+Ready and shows no permission row. Otherwise, when a permission reads as missing, the card offers,
 under that permission's row, the buttons for the first one, Accessibility before
 Screen Recording:
 **Open System Settings**, which opens that permission's pane once per click,
@@ -116,10 +118,21 @@ shows that request only once, so the app asks at most once each time it opens,
 and only right after your click. When Kiro Crew was started some other way, from
 a terminal say, or macOS names no app, the app cannot ask for it, so there is no
 such button. Once it has asked, the button goes away and Open System Settings is
-the way in. Kiro Crew never changes these settings for you.
+the way in. If the app finds at your click that it did not start Kiro Crew, the line
+under the button says to click Open System Settings and turn the permission on for
+the app macOS names. Kiro Crew never changes these settings for you. Until Accessibility
+is on, Kiro Crew sends no accessibility request, so macOS never asks for
+Accessibility on its own. That is not the card's reading: before it sends, Kiro Crew
+asks macOS in its own process, which answers for the same app macOS checks each
+request against. macOS reacts only to a Kiro Crew process's first look at the
+permission. When that look is Kiro Crew's own check, macOS shows nothing and lists
+the app that started Kiro Crew under Accessibility, switched off. So **Run check**
+has macOS ask only when nothing in Kiro Crew has looked since it started; otherwise
+choose **Open System Settings** and turn that app on there.
 
 Before the desktop check passed, a permission that reads as missing makes the card
-say **Needs permission**, and **Continue setup** opens the setup dialog on that
+say **Needs permission**, with the dialog's heading for that permission under it,
+such as "Turn on Accessibility for Terminal", and **Continue setup** opens the setup dialog on that
 permission: Accessibility first, then Screen Recording. Each step says what to
 turn on, with the card's info icon beside it, and offers **Open System Settings**,
 which opens that permission's pane, and **Run check**, in case the permission
@@ -725,7 +738,19 @@ and the display turns off.
 On a Mac you can ask Kiro Crew to act on the app in front of you from a small panel
 over that app, without switching to the dashboard. Computer Use must be on, and the
 panel comes with the Kiro Crew desktop app when it runs its own gateway: set it up in
-Settings, then press your shortcut or choose **Ask Kiro Crew** from the menu bar icon.
+Settings, then press your shortcut, choose **Ask Kiro Crew** from the menu bar icon,
+or click the **Ask Kiro Crew** app.
+
+- **The Ask Kiro Crew app.** It comes inside the Kiro Crew app, so Spotlight finds
+  it and you can keep it in the Dock. **Open** beside the **Ask Kiro Crew**
+  heading in Settings > Computer Use starts it, once your shortcut is on. A click shows the
+  panel over the app you are using, which stays in front, also on the click that
+  starts the Ask Kiro Crew app, and Kiro Crew starts first when it is not
+  running, without its window.
+  Quitting Kiro Crew quits it too. Quitting the Ask Kiro Crew app ends hands-free
+  listening in the panel and stops the reply it reads aloud; the panel and a run it
+  is doing stay.
+  It asks for no permission of its own.
 
 - **The panel.** It opens as a small bar at the top of the screen: the Kiro ghost,
   a field and the microphone. Once you ask, the same bar folds into a small capsule
@@ -744,6 +769,45 @@ Settings, then press your shortcut or choose **Ask Kiro Crew** from the menu bar
   question or needs a permission, you answer it in the panel, as in the chat. If
   voice input cannot record, the panel shows **Set up voice input in Settings**,
   which opens Settings > Voice in the dashboard.
+- **Hands-free voice.** With voice chosen, **Streaming** on in Settings > Voice and
+  Computer Use on, the microphone or your shortcut starts listening, and the panel keeps listening across requests,
+  also while it reads a reply aloud. The microphone stays on until listening ends.
+  Talk over a reply to stop it. It takes what you say when you start with its
+  name ("Kiro, open my mail" or "Hey Kiro, open my mail"). Only that name is taken
+  out, so "Kiro, what is Kiro Crew?" asks "what is Kiro Crew?". Its name later in
+  a sentence, as in "Tell Kiro Crew to open Mail", does not count as talking to it. A request whose transcript has a stray word before the name, such as a "you" the recognizer writes after a long silence, does not start with its name either, so it is not sent: it is held for one press of **Send**, which shows the words it holds, unless the decision model below takes it. It also takes what you start to say within 8 seconds
+  after you said only its name, or after a reply of its that ended on a question
+  has played to its end. Anything else is either taken or ignored by the decision
+  model, and only if you turned on **Also send what Kiro Crew hears on the
+  desktop** for **Voice: speech meant for Kiro Crew**, on the Decisions card under
+  Settings > Developer > Feature Previews. If you say something else to it while the
+  decision model is still judging earlier words, the earlier words are held for
+  **Send** instead of going after what you said since. Without that switch, only the speech
+  above is taken. The panel finds the end of what you said from the pause alone
+  and does not run AI Cleanup on it, so before that choice what it hears goes
+  only to the speech recognizer. Speech it ignores, also speech that repeats what it
+  just said, is not kept, logged or sent to the chat; the ghost pulses once, and
+  for 8 seconds **Send** with what you said in quotes takes its place: clicking it
+  sends those words. Clicking the capsule only opens it. If
+  the panel keeps hearing its own voice on your speakers, talking over a reply
+  stops working for that session; the shortcut still stops it. What it takes while
+  the agent works guides it, as typed words do; if listening ends before a request
+  it takes has gone to the agent, nothing is sent and your words come back into the
+  field. The capsule still says Working, Paused
+  or Stopping while it listens, and says Reading aloud while it reads a reply aloud. Listening ends with Stop or the **Stop listening** button (a stop sign in a circle) that takes the voice switch's place next to the field (while it reads a reply aloud it widens to say **Stop reading**, which stops only the reply and keeps listening), Escape twice (also with the panel open),
+  your shortcut (which sends what you are saying), switching to typing, typing in
+  the field, Computer Use or **Streaming** turned off, the panel going away
+  (turning the agent off, as Clear shortcut does, or anything else that hides
+  it, which also stops a reply it reads aloud), locking the screen on a Mac or Windows PC (which does the same, and nothing starts listening until you unlock it), quitting the Ask Kiro Crew app (which also stops a reply it reads aloud), or 5 minutes without speech meant for it. Typing in the field keeps what the field
+  holds and sends nothing, and so does a microphone or connection error; every other end but the
+  shortcut takes what you were saying out of the field. When typing ends listening,
+  the recognizer's last correction of your words still replaces them, next to what
+  you typed. If the 5 minutes run out
+  while you are speaking, it waits a few seconds for you to finish, and what you
+  were still saying then stays in the field. If listening cannot start again, the panel says **Listening stopped**,
+  or shows the microphone's error instead, and a run that already answered still reads Done.
+  With Computer Use or **Streaming** off, the microphone records one request at a
+  time.
 - **Its steps.** Each step it took is listed with a check once it did what it asked.
   A step whose approval was denied, that Kiro Crew refused, or that failed has a cross
   instead, read out as Not done. When you pause or stop the run, its last step says
@@ -753,6 +817,36 @@ Settings, then press your shortcut or choose **Ask Kiro Crew** from the menu bar
   the accessibility layer: no screenshot is taken and none reaches a live view.
   Screenshots are a separate switch, off by default, that only you can turn on; an
   agent cannot. It is **Screenshots from Ask Kiro Crew requests** in the setup card.
+- **Permissions.** The setup card's Permissions card has a row for Accessibility and
+  one for Screen Recording, each with **Allow** or reading Allowed; the info icon
+  beside each name says what it lets the app do. The panel shows the same card
+  until both are on. A change you make in System Settings shows
+  when you open the panel or come back to the app. If the app could not check them,
+  the card says so, with **Retry**. **Allow** has macOS show its own request for
+  the app, opens that permission's pane in System Settings, and shows a small window
+  under System Settings' window that names the permission, with an arrow pointing up
+  at the list, and shows the app's icon on a card with a grip that reads Turn on
+  its switch above. Not listed? Drag this in. The app is usually already in that
+  permission's list, switched off: turn its switch on. If the list does not show
+  it, drag that card into the list, then turn its switch on. If the small
+  window cannot show the icon, it says so, with **Retry** and **Ask the agent**,
+  which opens the chat in the main window with the error ready to send. If the page
+  you are on there has unsaved changes, the chat opens once you discard them, however
+  long you take to answer; if you keep them, the small window stays as it was.
+  Clicking **Ask the agent** again while that question is up does nothing: answer
+  it first. The small
+  window follows System Settings, and closes
+  once the permission is on, when System Settings closes, from its close button, or
+  after ten minutes. To follow it, Kiro Crew reads only where System Settings' window
+  is, and only while Computer Use is on; otherwise the small window sits at the
+  bottom of the screen. Kiro Crew never clicks, types or turns anything on in System
+  Settings for you. After you turn Screen Recording on, the row reads Allowed and
+  offers **Restart Kiro Crew**, which quits and reopens the app, because macOS applies Screen Recording only
+  to an app started after the change; your open chats restart and your messages stay,
+  and words you typed in the panel and did not send are back in its field.
+  If the app cannot restart itself, the row says so: quit it and open it again. The card shows
+  only in the desktop app when it started Kiro Crew itself; otherwise the Computer
+  Use card's own steps stay.
 - **You stay in charge.** **Pause** and **Stop** take effect on the agent's next
   action; Stop also ends its turn, and the panel says Stopping until it has. Your
   shortcut during a run and the menu bar's Stop stop it too. Once you stop the
@@ -771,7 +865,10 @@ Settings, then press your shortcut or choose **Ask Kiro Crew** from the menu bar
   Shared Crew teammate, an app and the agent's own tools are refused, and on Windows
   and Linux the panel is not offered.
 - **Preferences.** `computer_use.desktop_agent.speak_replies` in `config.json` sets
-  whether the panel reads replies aloud.
+  whether the panel reads replies aloud. It reads each sentence as the reply
+  arrives; when Kiro Crew cannot make the speech, the panel's built-in speech reads
+  it instead. Stop, the shortcut, the switch to voice and talking over it end the
+  reading.
 
 ## Troubleshooting
 

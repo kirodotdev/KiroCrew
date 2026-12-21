@@ -245,11 +245,13 @@ from kiro_crew.dashboard.messaging_api.run_views import (  # noqa: F401
     _answer_finished,
     _apply_result_view,
     _awaiting_spawn_approval,
+    _disk_tool_calls_field,
     _failover_fields,
     _parent_turn_holding,
     _redact,
     _session_turn_holding,
     _spawn_result_view,
+    _tool_calls_field,
     _worktree_field,
     api_spawn_list,
     api_spawn_status,
@@ -274,6 +276,8 @@ from kiro_crew.dashboard.messaging_api.slack_settings import (  # noqa: F401
     save_code_channel_dispatch,
 )
 from kiro_crew.dashboard.messaging_api.slack_workspace import (  # noqa: F401
+    _PROFILE_LOOKUP_WINDOW_SECS,
+    _PROFILE_LOOKUPS_PER_WINDOW,
     _missing_scope_message,
     api_slack_history,
     api_slack_manifest,
@@ -416,6 +420,10 @@ from kiro_crew.subagent_manager.admission.types import (  # noqa: F401
     QueuedReadUnavailable,
     QueuedRun,
     QueuedRunListing,
+)
+from kiro_crew.subagent_manager.card_tool_results import (  # noqa: F401 -- read by run_views
+    TOOL_CALLS_FILE,
+    read_tool_calls,
 )
 from kiro_crew.subagent_persistence import (  # noqa: F401
     DISMISSAL_FAILED,

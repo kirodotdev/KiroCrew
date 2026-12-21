@@ -310,11 +310,13 @@ Settings → Display → Appearance → **Font Family** reads through them:
 | Mono | the pack's `mono` face, else Kiro Crew's own monospace stack |
 | System | the OS face — no token, so a pack cannot reach the body font here |
 | OpenDyslexic | the bundled OpenDyslexic stack — no token, so a pack cannot take this accessibility choice away; it supplies its own monospace face too |
+| Atkinson Hyperlegible | the bundled Atkinson Hyperlegible Next / Mono stack — no token, so a pack cannot take this accessibility choice away; it supplies its own monospace face too |
 | Custom | the family the user types (`resolveCustomFontFamily`), bypassing the pack's sans token |
 
 `--mono` reads the mono token too, so code blocks, inline code and diffs follow a
 pack's monospace face without the user having to switch the whole UI to
-monospace. That applies under every option except OpenDyslexic, System included —
+monospace. That applies under every option except OpenDyslexic and Atkinson
+Hyperlegible, System included —
 System governs the body font, not the code font. The terminal is separate: it reads its family from a
 Settings field, not from CSS, so a pack never changes it.
 

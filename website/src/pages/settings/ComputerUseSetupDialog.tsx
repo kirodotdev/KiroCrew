@@ -28,6 +28,7 @@ import {
   checkFailedKey,
   grantPollInterval,
   grantStep,
+  holderName,
   openScreenRecordingWatch,
   openSystemSettings,
   permissionStep,
@@ -564,7 +565,7 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
           </p>
         ) : permission.line === 'grant_answer' && grantAsk.answer ? (
           // The dialog holds no draft, so the hand-off cannot lose anything.
-          <GrantAnswerLine answer={grantAsk.answer} handoff testId="cu-permission-grant-answer" className="text-[13px]" />
+          <GrantAnswerLine answer={grantAsk.answer} handoff holder={holderName(permissions?.responsible)} testId="cu-permission-grant-answer" className="text-[13px]" />
         ) : null
       const button = (action: PermissionAction, primary: boolean) => {
         const label = i18nT(STEP_ACTION_LABEL[action])

@@ -98,7 +98,8 @@ def is_primary_branch(branch: str) -> bool:
 
 
 #: Git binary override for :func:`_git_probe`, set only by
-#: :func:`nested_repo_exec_driver_reason` for the duration of one probe.
+#: :func:`nested_repo_exec_driver_reason` and :func:`nested_repo_config_keys` for
+#: the duration of one probe.
 _PROBE_GIT: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "update_governance_probe_git", default=None
 )
@@ -113,18 +114,29 @@ _PROBE_ALL_SCOPES: contextvars.ContextVar[bool] = contextvars.ContextVar(
 )
 
 
-#: Set only by :func:`nested_repo_exec_driver_reason`: a list each probe that
-#: TIMED OUT appends to. A timeout says nothing about whether the caller's own
-#: git can read the same repo, so that walk refuses rather than skipping it.
+#: Set only by :func:`nested_repo_exec_driver_reason` and
+#: :func:`nested_repo_config_keys`: a list each probe that TIMED OUT appends to. A
+#: timeout says nothing about whether the caller's own git can read the same repo,
+#: so that walk refuses rather than skipping it.
 _PROBE_TIMEOUTS: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
     "update_governance_probe_timeouts", default=None
 )
 
 
-#: Set only by :func:`nested_repo_exec_driver_reason`: its *run*, which every probe git uses.
+#: Set only by :func:`nested_repo_exec_driver_reason` and :func:`nested_repo_config_keys`:
+#: their *run*, which every probe git uses.
 _ProbeRun = Callable[..., subprocess.CompletedProcess[bytes]] | None
 _PROBE_RUN: contextvars.ContextVar[_ProbeRun] = contextvars.ContextVar(
     "update_governance_probe_run", default=None
+)
+
+
+#: Set only by :func:`nested_repo_config_keys`: probe each nested repository with
+#: ``GIT_DIR=.git`` from its own folder, the way ``status`` starts its child git
+#: there. git checks ``safe.directory`` only for a repository it discovers, so the
+#: probe then opens every submodule that child opens.
+_PROBE_AS_SUBMODULE_CHILD: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "update_governance_probe_as_submodule_child", default=False
 )
 
 
@@ -170,8 +182,10 @@ def _bound_driver_names(proj: str) -> set[tuple[str, str]] | None:
     return bound
 
 
-#: Env override for :func:`_git_probe` calls that pass no ``env=``, set only by
-#: :func:`repo_exec_config_reason` with ``human_transport=True``.
+#: Env override for :func:`_git_probe` calls that pass no ``env=``, set through
+#: :func:`_probing_with` by :func:`repo_exec_config_reason` with
+#: ``human_transport=True`` and by the nested-repository walks, and per nested
+#: repository under :data:`_PROBE_AS_SUBMODULE_CHILD`.
 _PROBE_ENV: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
     "update_governance_probe_env", default=None
 )
@@ -1035,15 +1049,7 @@ def nested_repo_exec_driver_reason(proj: str, *, git: str = "", run: _ProbeRun =
     timeouts: list[str] = []
     timeouts_token = _PROBE_TIMEOUTS.set(timeouts)
     try:
-        # The global-visible view its callers have, with the attributes-file pin
-        # they also carry (`GIT_SAFE_CONFIG`), so a global attributes file binds
-        # nothing here that it cannot bind in the real call.
-        probe_env = git_command_env(human_transport=True)
-        count = int(probe_env.get("GIT_CONFIG_COUNT") or 0)
-        probe_env[f"GIT_CONFIG_KEY_{count}"] = "core.attributesFile"
-        probe_env[f"GIT_CONFIG_VALUE_{count}"] = os.devnull
-        probe_env["GIT_CONFIG_COUNT"] = str(count + 1)
-        with _probing_with(git, probe_env):
+        with _probing_with(git, _nested_probe_env()):
             try:
                 keys = _nested_repo_config_keys(proj, _skip_unreadable=True)
             except _NestedRepoLimit:
@@ -1059,6 +1065,96 @@ def nested_repo_exec_driver_reason(proj: str, *, git: str = "", run: _ProbeRun =
     if timeouts:
         return _NESTED_REPO_INCOMPLETE
     return _driver_reason_of(keys, unreadable="" if run is None else _NESTED_REPO_INCOMPLETE)
+
+
+def nested_repo_config_keys(
+    proj: str, *, git: str = "", run: _ProbeRun = None, env: dict[str, str] | None = None
+) -> list[str] | None:
+    """Every config key the nested repositories a ``status`` in *proj* visits declare.
+
+    The walk :func:`nested_repo_exec_driver_reason` makes, with its bounds, scope
+    reads, probe environment, *git* and *run*, for a caller that judges the keys by
+    its own rule. Three differences. It starts at the work tree's root rather than at
+    *proj*, because ``status`` run from a subfolder still checks every submodule.
+    It opens each nested repository the way ``status``'s child git does
+    (``GIT_DIR=.git`` from its folder), so a submodule that ``safe.directory`` does
+    not name is read as that child reads it. And it lists only the nested
+    repositories' own ``--local``/``--worktree`` keys: a global or system driver
+    their attributes bind is not listed. The config of the repository holding
+    *proj* is not read.
+
+    *env* is the environment the caller's own git runs with. The probes then start
+    from it, as :func:`_nested_probe_env` says, so they can read every repository
+    that call can read.
+
+    ``None`` unless every probe finished: an index or a nested config git cannot
+    read, a probe that timed out, or a walk past its bounds. A bare repository
+    answers ``[]``: it has no work tree, so no ``status`` runs there.
+    """
+    try:
+        probe_env = _nested_probe_env(env)
+    except ValueError:
+        # A GIT_CONFIG_COUNT git refuses as well, so no probe could run.
+        return None
+    # The walk's `:/` is a magic pathspec; this variable makes it a literal path
+    # that matches no entry, so no nested repository would be listed at all.
+    probe_env.pop("GIT_LITERAL_PATHSPECS", None)
+    run_token = _PROBE_RUN.set(run)
+    child_token = _PROBE_AS_SUBMODULE_CHILD.set(True)
+    timeouts: list[str] = []
+    timeouts_token = _PROBE_TIMEOUTS.set(timeouts)
+    try:
+        with _probing_with(git, probe_env):
+            try:
+                keys = _nested_repo_config_keys(proj, _whole_tree=True)
+            except _NestedRepoLimit:
+                return None
+            if keys is None and not timeouts:
+                # The walk's first probe, `--show-toplevel`, fails without a work tree.
+                # Only git's own "bare" counts: a folder outside a `core.worktree`
+                # redirect is not inside the work tree either, and status runs there.
+                bare = _git_probe(proj, "rev-parse", "--is-bare-repository")
+                if bare is not None and bare.strip() == "true":
+                    keys = []
+    finally:
+        _PROBE_RUN.reset(run_token)
+        _PROBE_AS_SUBMODULE_CHILD.reset(child_token)
+        _PROBE_TIMEOUTS.reset(timeouts_token)
+    return None if timeouts else keys
+
+
+def _nested_probe_env(inherited: dict[str, str] | None = None) -> dict[str, str]:
+    """The env of every nested-repository probe git.
+
+    The global-visible view the callers' git has, with the attributes-file pin
+    they also carry (`GIT_SAFE_CONFIG`), so a global attributes file binds nothing
+    here that it cannot bind in the real call.
+
+    *inherited* is a caller's own git environment. The env then starts from it,
+    without the location variables, and the same pins come AFTER its own
+    ``GIT_CONFIG_*`` entries instead of over them. So a ``safe.directory`` set
+    there trusts the same repositories here as in that call. A count git would
+    refuse raises ``ValueError``.
+    """
+    probe_env = git_command_env(human_transport=True)
+    count = int(probe_env.get("GIT_CONFIG_COUNT") or 0)
+    pins = [
+        (probe_env[f"GIT_CONFIG_KEY_{i}"], probe_env[f"GIT_CONFIG_VALUE_{i}"]) for i in range(count)
+    ]
+    pins.append(("core.attributesFile", os.devnull))
+    start = 0
+    if inherited is not None:
+        raw = inherited.get("GIT_CONFIG_COUNT") or "0"
+        if not (raw.isascii() and raw.isdigit()):
+            raise ValueError(f"GIT_CONFIG_COUNT {raw!r}")
+        start = int(raw)
+        probe_env = {k: v for k, v in inherited.items() if k not in _GIT_LOCATION_VARS}
+        probe_env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    for offset, (key, value) in enumerate(pins):
+        probe_env[f"GIT_CONFIG_KEY_{start + offset}"] = key
+        probe_env[f"GIT_CONFIG_VALUE_{start + offset}"] = value
+    probe_env["GIT_CONFIG_COUNT"] = str(start + len(pins))
+    return probe_env
 
 
 def _driver_reason_of(keys: list[str] | None, *, unreadable: str) -> str:
@@ -1217,13 +1313,15 @@ def _nested_repo_config_keys(
     _depth: int = 0,
     _walked: list[str] | None = None,
     _skip_unreadable: bool = False,
+    _whole_tree: bool = False,
 ) -> list[str] | None:
     """The config key names of every initialized nested repo under *proj*, recursively.
 
     ``None`` when *proj*'s own index cannot be listed. With *_skip_unreadable* (the
     nested-only probe), a nested repo that cannot be fully probed raises
     :class:`_NestedProbeIncomplete` instead, so only *proj*'s own unreadable index
-    reads as ``None``.
+    reads as ``None``. With *_whole_tree*, *proj*'s index is listed from the work
+    tree's root, not only below *proj*.
     """
     walked = _walked if _walked is not None else []
     keys: list[str] = []
@@ -1239,7 +1337,10 @@ def _nested_repo_config_keys(
     root = toplevel[:-1] if toplevel.endswith("\n") else toplevel
     if _PROBE_RUN.get() is not None and not os.path.isdir(root):
         return None
-    listing = _git_probe(proj, "ls-files", "-s", "-z", "--full-name", decoder=utf8_path_stdout)
+    whole = ("--", ":/") if _whole_tree else ()
+    listing = _git_probe(
+        proj, "ls-files", "-s", "-z", "--full-name", *whole, decoder=utf8_path_stdout
+    )
     if listing is None:
         return None
     for entry in listing.split("\0"):
@@ -1252,9 +1353,17 @@ def _nested_repo_config_keys(
         walked.append(nested)
         if _depth + 1 > _MAX_NESTED_REPO_DEPTH or len(walked) > _MAX_NESTED_REPOS:
             raise _NestedRepoLimit
-        inner = _repo_scoped_config_keys(
-            nested, _depth=_depth + 1, _walked=walked, _skip_unreadable=_skip_unreadable
-        )
+        env_token = None
+        if _PROBE_AS_SUBMODULE_CHILD.get():
+            child_env = {**(_PROBE_ENV.get() or git_command_env()), "GIT_DIR": ".git"}
+            env_token = _PROBE_ENV.set(child_env)
+        try:
+            inner = _repo_scoped_config_keys(
+                nested, _depth=_depth + 1, _walked=walked, _skip_unreadable=_skip_unreadable
+            )
+        finally:
+            if env_token is not None:
+                _PROBE_ENV.reset(env_token)
         if inner is None:
             # Not skipped even when skipping: a nested repo with its config
             # deleted still gets a child git that runs a GLOBAL driver its
@@ -1592,6 +1701,7 @@ __all__ = [
     "manual_check_operator_transport",
     "min_version",
     "repo_exec_config_reason",
+    "nested_repo_config_keys",
     "nested_repo_exec_driver_reason",
     "repo_exec_driver_reason",
     "resolve_remote_url",

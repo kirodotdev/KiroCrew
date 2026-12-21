@@ -179,6 +179,28 @@ def test_the_first_start_of_this_build_keeps_existing_auto_jobs(tmp_path):
     assert _job(svc, "new1").approval_mode == ""
 
 
+def test_the_first_start_never_vouches_a_reads_job_no_older_build_could_write(tmp_path):
+    _write_store(
+        tmp_path,
+        {"version": 3, "jobs": [_planted("old1"), _planted("reads1", approval_mode="trust_reads")]},
+    )
+    svc = CronService(base_dir=tmp_path)
+    assert _job(svc, "old1").approval_mode == "auto"
+    assert _job(svc, "reads1").approval_mode == ""
+    assert _job(CronService(base_dir=tmp_path), "reads1").approval_mode == ""
+
+
+def test_a_planted_reads_job_loads_without_reads(tmp_path):
+    svc = CronService(base_dir=tmp_path)
+    owner = svc.add_job(name="o", message="m", every_secs=3600, approval_mode="trust_reads")
+    data = _store(tmp_path)
+    data["jobs"].append(_planted("planted1", approval_mode="trust_reads"))
+    _write_store(tmp_path, data)
+    reloaded = CronService(base_dir=tmp_path)
+    assert _job(reloaded, owner.id).approval_mode == "trust_reads"
+    assert _job(reloaded, "planted1").approval_mode == ""
+
+
 def test_a_sandboxed_writer_neither_strips_nor_vouches(tmp_path, monkeypatch):
     job_id = _owner_auto_job(tmp_path)
     vouch = auto_vouch.vouch_dir(tmp_path) / "auto.json"
@@ -640,7 +662,7 @@ def test_a_skipped_start_up_baseline_is_retried_by_the_next_sync(tmp_path):
 
 def test_the_stripped_note_names_the_one_step_re_enable():
     assert "Approval field" in auto_vouch.STRIPPED_NOTE
-    assert "--approval-mode auto" in auto_vouch.STRIPPED_NOTE
+    assert "--approval-mode trust" in auto_vouch.STRIPPED_NOTE
 
 
 #: What a sandbox started by a build from before the ``cron-store`` seal hides from the
@@ -832,3 +854,64 @@ def test_lowering_the_store_version_drops_an_unzoned_auto_job(tmp_path):
     data["version"] = 2  # an older store: its unzoned jobs are pinned to UTC on load
     _write_store(tmp_path, data)
     assert _job(CronService(base_dir=tmp_path), job.id).approval_mode == ""
+
+
+def test_raising_the_version_of_a_deferred_store_drops_an_unzoned_auto_job(
+    tmp_path, _floor_monkeypatch
+):
+    """While the upgrade waits for a readable config, the load must not sign the
+    current-version form of an unzoned job: raising the version would keep its grant."""
+    from kiro_crew.cron_service import zone_default_migration
+
+    job_id = _older_store_with_unzoned_auto_job(tmp_path)
+
+    def unreadable() -> str:
+        raise zone_default_migration.ConfigZoneUnknown("config.json did not parse")
+
+    _floor_monkeypatch.setattr(zone_default_migration, "configured_default_zone", unreadable)
+    CronService(base_dir=tmp_path)  # deferred upgrade: held on UTC in memory only
+    _floor_monkeypatch.setattr(zone_default_migration, "configured_default_zone", lambda: "")
+    data = _store(tmp_path)
+    data["version"] = 3  # an empty zone now reads as this computer's zone
+    _write_store(tmp_path, data)
+    assert _job(CronService(base_dir=tmp_path), job_id).approval_mode == ""
+
+
+def test_the_store_directory_is_synced_before_replaced_macs_are_dropped(
+    tmp_path, _floor_monkeypatch
+):
+    """A crash after the prune must not lose the store rename the prune relied on."""
+    job_id = _owner_auto_job(tmp_path)
+    svc = CronService(base_dir=tmp_path)
+    events: list[str] = []
+    real_write = auto_vouch._write_vouched
+
+    def recording_write(store_dir, macs, pending=()):
+        events.append("record")
+        real_write(store_dir, macs, pending)
+
+    _floor_monkeypatch.setattr(auto_vouch, "_write_vouched", recording_write)
+    _floor_monkeypatch.setattr(
+        "kiro_crew.atomic_write.fsync_dir",
+        lambda path, **kw: events.append(Path(path).name),
+    )
+    svc.update_job(job_id, message="edited")  # replaces the job's MAC
+    prune = len(events) - 1 - events[::-1].index("record")
+    assert "cron-store" in events[:prune]
+
+
+def test_an_older_stores_unzoned_interval_auto_job_keeps_auto_after_an_in_sandbox_save(
+    tmp_path, monkeypatch
+):
+    """A settled load still vouches the current-version form of a job no upgrade pins."""
+    svc = CronService(base_dir=tmp_path)
+    job = svc.add_job(name="owner", message="hi", every_secs=3600, approval_mode="auto")
+    data = _store(tmp_path)
+    data["version"] = 2
+    assert not data["jobs"][0].get("timezone")
+    _write_store(tmp_path, data)
+    shutil.rmtree(auto_vouch.vouch_dir(tmp_path))  # a data home from before vouching
+    assert _job(CronService(base_dir=tmp_path), job.id).approval_mode == "auto"  # host load
+    _in_sandbox_add(tmp_path, monkeypatch)  # before any host save: writes version 3
+    assert _store(tmp_path)["version"] == 3
+    assert _job(CronService(base_dir=tmp_path), job.id).approval_mode == "auto"

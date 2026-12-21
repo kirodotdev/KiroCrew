@@ -222,6 +222,21 @@ def test_an_undocumented_status_still_raises_with_the_status() -> None:
     assert (caught.value.status, caught.value.code, caught.value.body) == (418, None, None)
 
 
+def test_a_refusal_message_with_its_code_beside_it_is_no_oauth_error() -> None:
+    prune = {"error": "Bots are being tidied; retry shortly.", "code": "prune_in_progress"}
+    with pytest.raises(CrewApiError) as caught:
+        api.list_models(_crew(lambda request: httpx.Response(503, json=prune)))
+    error = caught.value
+    assert (error.status, error.code, error.type, error.message) == (503, "prune_in_progress", None, prune["error"])
+
+    # The local authorization routes repeat the OAuth error name as `code`.
+    oauth = {"error": "invalid_grant", "error_description": "used", "code": "invalid_grant"}
+    with pytest.raises(CrewApiError) as caught:
+        api.list_models(_crew(lambda request: httpx.Response(400, json=oauth)))
+    error = caught.value
+    assert (error.code, error.type, error.message) == ("invalid_grant", "oauth_error", "used")
+
+
 def test_a_success_body_off_the_spec_is_reported_as_such() -> None:
     crew = _crew(lambda request: httpx.Response(200, json={"object": "list"}))
     with pytest.raises(CrewResponseError):
@@ -263,6 +278,42 @@ def test_a_request_model_goes_out_under_the_spec_field_names() -> None:
     assert len(seen) == 2
     for request in seen:
         assert json.loads(request.content)["text"]["format"]["schema"] == {"type": "object"}
+
+
+def test_a_file_upload_goes_out_as_multipart_with_its_name() -> None:
+    seen: list[httpx.Request] = []
+    stored = {
+        "id": "file_" + "a" * 24,
+        "object": "file",
+        "bytes": 5,
+        "created_at": 1,
+        "expires_at": 2,
+        "filename": "notes.txt",
+        "mime_type": "text/plain",
+        "purpose": "user_data",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(201, json=stored)
+
+    made = api.create_file(
+        _crew(handler, token="tok-1"), {"purpose": "user_data", "file": ("notes.txt", b"hello", "text/plain")}
+    )
+    assert made.id == stored["id"]
+    request = seen[0]
+    assert request.headers["content-type"].startswith("multipart/form-data; boundary=")
+    sent = request.read()
+    assert b'name="purpose"\r\n\r\nuser_data' in sent
+    assert b'name="file"; filename="notes.txt"' in sent and b"\r\n\r\nhello\r\n" in sent
+
+
+def test_a_multipart_body_without_a_file_part_is_refused_before_sending() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("nothing is sent")
+
+    with pytest.raises(TypeError, match="file part"):
+        api.create_file(_crew(handler, token="tok-1"), {"purpose": "user_data", "file": "hello"})
 
 
 def test_a_refused_stream_raises_before_the_first_event() -> None:
@@ -686,3 +737,17 @@ def test_astream_chat_raises_a_404_before_any_event_without_retrying() -> None:
 
     asyncio.run(run())
     assert len(seen) == 1
+
+
+def test_a_schedule_update_offers_only_what_the_gateway_takes() -> None:
+    # A one-shot's time is set only when it is made: an update of at is refused.
+    assert models.UpdateScheduleRequest.model_validate({"schedule": {"cron": "0 9 * * *"}}).schedule
+    with pytest.raises(ValueError):
+        models.UpdateScheduleRequest.model_validate({"schedule": {"at": 1_900_000_000}})
+    with pytest.raises(ValueError):
+        models.UpdateScheduleRequest.model_validate(
+            {"schedule": {"every_secs": 60, "at": 1_900_000_000}}
+        )
+    assert models.CreateScheduleRequest.model_validate(
+        {"name": "n", "model": "m", "message": "x", "schedule": {"at": 1_900_000_000}}
+    ).schedule

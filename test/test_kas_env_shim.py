@@ -26,6 +26,8 @@ from kiro_crew.platform_compat_native import _JobObjectExtendedLimitInformation
 from kiro_crew.program_resolution import home_collapsed
 from kiro_crew.testing.wait import default_timeout
 
+pytestmark = pytest.mark.usefixtures("keep_interpreter_signals")
+
 SESSION, AGENT, SERVER, VERSION = "dashboard_chat-shim", "kirocrew", "srv", "a" * 32
 REF = ["--session", SESSION, "--agent", AGENT, "--server", SERVER, "--version", VERSION]
 
@@ -213,6 +215,21 @@ def test_main_execs_the_recorded_command_with_its_env(monkeypatch):
     assert env == {"TOKEN_FOR_TEST": "value"}
 
 
+def test_main_resets_the_interpreter_ignores_just_before_the_exec(monkeypatch):
+    _stub_resolve(monkeypatch)
+    order: list[str] = []
+    monkeypatch.setattr(
+        kas_env_shim.inherited_signal_ignores,
+        "default_interpreter_ignores",
+        lambda: order.append("reset"),
+    )
+    monkeypatch.setattr(kas_env_shim.os, "name", "posix")
+    monkeypatch.setattr(kas_env_shim.os, "execvpe", lambda *_a: order.append("exec"))
+    with pytest.raises(SystemExit):
+        kas_env_shim.main(list(REF))
+    assert order == ["reset", "exec"]
+
+
 def test_main_reads_its_own_argv_when_given_none(monkeypatch):
     refs = _stub_resolve(monkeypatch)
     monkeypatch.setattr(kas_env_shim.os, "name", "posix")
@@ -272,8 +289,22 @@ def _exit_raises(code):
     raise SystemExit(code)
 
 
-@pytest.mark.parametrize(("rc", "code"), [(3, 3), (-9, 1)])
+@pytest.mark.parametrize(
+    ("rc", "code"),
+    [
+        (0, 0),
+        (3, 3),
+        (-9, -9),
+        (0xC0000005, -0x3FFFFFFB),  # access violation
+        (0xC00000FD, -0x3FFFFF03),  # stack overflow
+    ],
+)
 def test_the_windows_child_exits_with_the_servers_status(monkeypatch, tmp_path, rc, code):
+    """A crash code reaches the engine as itself, not as the parent-gone 1.
+
+    Windows reads the low 32 bits of the launcher's exit status back as its exit
+    code, so the signed value ``os._exit`` accepts is the server's own code.
+    """
     started: list[list[str]] = []
 
     def _popen(argv, **kwargs):
@@ -287,6 +318,7 @@ def test_the_windows_child_exits_with_the_servers_status(monkeypatch, tmp_path, 
     with pytest.raises(SystemExit) as exc:
         kas_env_shim._spawn_child(["server-bin", "--flag"], {"PATH": str(tmp_path)})
     assert exc.value.code == code
+    assert exc.value.code & 0xFFFFFFFF == rc & 0xFFFFFFFF
     assert started == [[str(tmp_path / "server-bin"), "--flag"]]
 
 
@@ -365,6 +397,7 @@ def test_a_windows_launch_never_starts_a_file_from_the_working_directory(
     a relative PATH entry must not reach it either. Both Windows launchers share
     the lookup.
     """
+    from kiro_crew.deploy.engine import aws_spawn_command
     from kiro_crew.mcp_gateway import stub_fallback
 
     monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
@@ -383,8 +416,12 @@ def test_a_windows_launch_never_starts_a_file_from_the_working_directory(
     monkeypatch.chdir(work)
     started: list[str] = []
 
+    def spawned(argv):
+        # A .cmd head starts as one cmd.exe line, compared whole: its encoding rewrites `%`.
+        return os.path.normcase(argv if isinstance(argv, str) else argv[0])
+
     def _popen(argv, **_kwargs):
-        started.append(os.path.normcase(argv[0]))
+        started.append(spawned(argv))
         return _Proc(0)
 
     monkeypatch.setattr(subprocess, "Popen", _popen)
@@ -401,7 +438,8 @@ def test_a_windows_launch_never_starts_a_file_from_the_working_directory(
     real = plant(tools)
     with pytest.raises(SystemExit):
         spawn(["zzsrvcmd"], {"PATH": os.pathsep.join([os.curdir, str(tools)])})
-    assert started == [os.path.normcase(real)]
+    expected = aws_spawn_command([real]) if launcher == "stub_fallback" else [real]
+    assert started == [spawned(expected)]
 
 
 class _Kernel32:

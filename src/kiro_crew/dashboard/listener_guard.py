@@ -82,8 +82,8 @@ ACCEPT_FAILED_MESSAGE = "Accept failed on a socket"
 #: Process exit status when the listener is lost and cannot be rebound. Non-zero
 #: on purpose: a supervisor with restart-on-failure semantics relaunches the
 #: process only when it did NOT exit 0. 69 is ``EX_UNAVAILABLE`` from
-#: ``sysexits.h`` ("service unavailable"), distinct from the stale-asset
-#: watchdog's ``EX_TEMPFAIL`` (75) so a post-mortem can tell the two apart.
+#: ``sysexits.h`` ("service unavailable"), distinct from the persistence
+#: watchdog's 72 and the bind refresh's 77 so a post-mortem can tell them apart.
 LISTENER_LOST_EXIT_CODE = 69
 
 

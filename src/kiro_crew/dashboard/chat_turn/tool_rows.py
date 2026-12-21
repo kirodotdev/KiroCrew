@@ -45,7 +45,6 @@ if TYPE_CHECKING:
         sel,
         session_directive,
     )
-    from kiro_crew.dashboard.chat_turn.decisions_hooks import _tool_risk_meta
     from kiro_crew.dashboard.chat_turn.deny_chokepoints import _redact_display_text
     from kiro_crew.dashboard.chat_turn.file_change_shapes import _client_cwd, _snapshot_tool_writes
     from kiro_crew.dashboard.chat_turn.file_changes import (
@@ -561,7 +560,6 @@ async def _on_tool_call(turn: _ChatTurn, event) -> None:
     _wt_pending_dropped = turn._wt_pending_dropped
     client = turn.client
     in_tool_group = turn.in_tool_group
-    message = turn.message
     session_key = turn.session_key
     slot = turn.slot
     state = turn.state
@@ -680,24 +678,7 @@ async def _on_tool_call(turn: _ChatTurn, event) -> None:
         diff_path=event.diff_path or "",
         is_shell=bool(event.is_shell),
     )
-    # AFTER the live ``tool_call`` broadcast above and BEFORE the
-    # row is appended: the pill the open tab draws is not delayed by
-    # the annotation, and the record reaches both doors -- the
-    # ``chat_message`` frame ``append`` broadcasts from inside the
-    # call, and the persisted transcript line -- from one write.
-    # Returns None for every session this seam is off or unsampled
-    # for, which is every session by default.
     _tool_row_meta: dict[str, Any] | None = _tool_meta(event)
-    _risk_meta = await _tool_risk_meta(
-        state,
-        slot,
-        event,
-        session_key=session_key,
-        message=message,
-        calls_this_turn=_turn_tool_calls,
-    )
-    if _risk_meta:
-        _tool_row_meta = {**(_tool_row_meta or {}), **_risk_meta}
     if _file_snapshots:
         # The turn's changed-files card records this write, so the
         # dashboard may fold the row's diff card (rfc-fold-recorded-edit-cards).

@@ -1433,7 +1433,9 @@ async def api_chat_slot_delete(request: web.Request) -> web.Response:
                 "the slot was rebound to another session", code="owner_only", status=403
             )
 
-    check = _still_own_session if request.get(OWN_SESSION_KEY) else None
+    from kiro_crew.dashboard.background_tasks import JobsAtClose  # counted at the pop
+
+    check = JobsAtClose(slot, _still_own_session if request.get(OWN_SESSION_KEY) else None)
     try:
         if request_app:
             # An app's close takes only its own slot, never the sessions it manages.
@@ -1453,9 +1455,9 @@ async def api_chat_slot_delete(request: web.Request) -> web.Response:
         if exc.status == 409:
             return web.json_response({"error": exc.message, "code": exc.code}, status=409)
         return web.json_response({"error": exc.message, "code": exc.code}, status=500)
-    if not closed and not failed:
-        return web.json_response({"ok": True})
-    return web.json_response({"ok": True, "closed_workers": closed, "failed_workers": failed})
+    reply: dict = {"ok": True}
+    reply.update({"closed_workers": closed, "failed_workers": failed} if closed or failed else {})
+    return web.json_response({**reply, **check.reply()})
 
 
 async def api_chat_slots_cleanup(request: web.Request) -> web.Response:

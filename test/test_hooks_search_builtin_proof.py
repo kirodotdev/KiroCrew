@@ -133,6 +133,15 @@ class TestEverythingElseKeepsItsPrompt:
         for path in ("~", os.path.expanduser("~"), "/"):
             assert _judge("grep", {"pattern": "BEGIN", "path": path}).action == TOOL_ALLOW
 
+    @pytest.mark.skipif(os.name != "nt", reason="an admin share is a Windows spelling")
+    def test_a_search_over_a_loopback_share_of_the_home_folder_asks(self):
+        # ``\\localhost\C$\Users\me`` opens the home folder, so it walks ``~/.ssh`` too.
+        home = os.path.expanduser("~")
+        climb = ".\\UNC\\localhost\\" + home[0] + "$\\.."  # Win32 normalizes it back onto C$
+        for host in ("localhost", "127.0.0.1", "?\\UNC\\localhost", climb):
+            share = "\\\\" + host + "\\" + home[0] + "$" + home[2:]
+            assert _judge("grep", {"pattern": "BEGIN", "path": share}).action == TOOL_ALLOW
+
     def test_a_search_whose_containment_check_stalls_asks(self, root, monkeypatch):
         monkeypatch.setattr(hooks_mod.security, "path_contains_sensitive", lambda _p: True)
         assert _judge("glob", {"pattern": "*", "path": root}).action == TOOL_ALLOW

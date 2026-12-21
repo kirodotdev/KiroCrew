@@ -1,0 +1,35 @@
+[package]
+name = "kiro-crew"
+version = "1.0.0-preview.0"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+description = "Rust client for the Crew API of a Kiro Crew (preview)."
+repository = "https://github.com/kirodotdev/KiroCrew"
+readme = "README.md"
+keywords = ["kiro", "kiro-crew", "agent", "api-client"]
+categories = ["api-bindings", "web-programming::http-client"]
+# Released to crates.io by .github/workflows/publish-crew-sdk-rs.yml on a
+# kiro-crew-rs-v<version> tag. That workflow copies the repository's LICENSE and
+# NOTICE into this folder before it packages the crate.
+publish = ["crates-io"]
+include = ["src/**/*.rs", "src/generated/spec.sha256", "Cargo.toml", "README.md", "LICENSE", "NOTICE"]
+
+[features]
+default = ["rustls"]
+# TLS through rustls (the default) or the platform's own library. A Kiro Crew on
+# 127.0.0.1 is plain HTTP and needs neither.
+rustls = ["reqwest/rustls"]
+native-tls = ["reqwest/native-tls"]
+
+# All MIT or Apache-2.0 (Cargo.lock holds the full tree).
+[dependencies]
+reqwest = { version = "0.13.5", default-features = false, features = ["stream", "form", "multipart"] }
+serde = { version = "1.0.226", features = ["derive"] }
+serde_json = "1.0.150"
+# typify's runtime helper for fields that may be absent or null.
+json-serde = "1.1.1"
+futures-util = { version = "0.3.31", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+tokio = { version = "1.47", features = ["rt", "macros", "net", "io-util", "time"] }

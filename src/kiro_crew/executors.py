@@ -30,6 +30,9 @@ is an ``EnqueueOnlyThreadPoolExecutor``, whose ``submit`` only enqueues.  The ma
 * :func:`local_auth_executor` -- the local-owner process check, for
   ``/api/token/local`` and the relay viewer token route, so a full default
   executor cannot hold that check for minutes.
+* :func:`result_check_executor` -- the ``submit_result`` tool's schema check
+  (``crew_api_structured_output.submit``), whose ``pattern`` checks run seconds
+  of bounded child processes, so retried app turns queue among themselves.
 * :func:`relay_viewer_executor` -- the relay viewer routes' settings, credential,
   initial sign-in and marker reads, plus control-plane DNS, so the desktop app's
   Crew token mint does not wait behind unrelated work. Refresh-lock work stays
@@ -79,6 +82,7 @@ __all__ = [
     "cron_queue_depth",
     "discovery_executor",
     "local_auth_executor",
+    "result_check_executor",
     "system_metrics_executor",
     "relay_viewer_executor",
     "embed_executor",
@@ -92,6 +96,7 @@ __all__ = [
     "memory_preparation_executor",
     "governance_executor",
     "identity_executor",
+    "guard_executor",
     "cron_gate_executor",
     "tool_gate_executor",
     "run_in_tool_gate_pool",
@@ -160,6 +165,11 @@ _MAX_STATIC_ASSET_WORKERS = 4
 # after the local secret matched, so two threads cover every legitimate caller.
 _MAX_LOCAL_AUTH_WORKERS = 2
 
+# One result check can run a bounded child process per ``pattern`` string, seconds in
+# all, and the tool retries while the first check still runs; two workers let one
+# app turn's check overlap another's, and a burst of retries queues among itself.
+_MAX_RESULT_CHECK_WORKERS = 2
+
 # ``/api/system`` coalesces its collections behind one lock, so only one runs at a
 # time and a second thread would never be used.
 _MAX_SYSTEM_METRICS_WORKERS = 1
@@ -202,6 +212,11 @@ _MAX_GOVERNANCE_WORKERS = 4
 # The cleanup sweeps can hold every mc-maint worker for minutes, so these writes
 # get their own pool and never queue behind housekeeping.
 _MAX_IDENTITY_WORKERS = 2
+
+# The host memory guard's pass (its process-tree scans and its stop) runs while memory
+# is critical, so it never queues behind the cleanup sweeps on mc-maint either.  The
+# pass is single-flight and runs its steps one after another, so one worker is enough.
+_MAX_GUARD_WORKERS = 1
 
 # Cron FIRE-TIME gates get their OWN pool, not the governance one above, because
 # that pool is paced by REMOTE senders (one submit per inbound message, plus the
@@ -406,6 +421,7 @@ _cron_pool: ThreadPoolExecutor | None = None
 _discovery_pool: ThreadPoolExecutor | None = None
 _static_asset_pool: ThreadPoolExecutor | None = None
 _local_auth_pool: ThreadPoolExecutor | None = None
+_result_check_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, no test data
 _system_metrics_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, no test data
 _relay_viewer_pool: ThreadPoolExecutor | None = None
 _embed_pool: ThreadPoolExecutor | None = None
@@ -416,6 +432,7 @@ _temp_copy_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, 
 _stt_pool: ThreadPoolExecutor | None = None
 _governance_pool: ThreadPoolExecutor | None = None
 _identity_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, no test data
+_guard_pool: ThreadPoolExecutor | None = None  # process-cache-ok: threads, no test data
 _cron_gate_pool: ThreadPoolExecutor | None = None
 _tool_gate_pool: ThreadPoolExecutor | None = None
 _path_resolve_pool: SubprocessPoolExecutor | None = None
@@ -617,6 +634,25 @@ def local_auth_executor() -> ThreadPoolExecutor:
     return _local_auth_pool
 
 
+def result_check_executor() -> ThreadPoolExecutor:
+    """Return the pool for ``submit_result``'s schema check, creating it on first use.
+
+    Threads are named ``mc-result``. Kept off the default executor: a schema with
+    ``pattern`` strings runs one bounded child process per string, so a few app
+    turns could otherwise hold every default worker for many seconds.
+    """
+    global _result_check_pool
+    if _result_check_pool is None:
+        with _lock:
+            if _result_check_pool is None:
+                _result_check_pool = EnqueueOnlyThreadPoolExecutor(
+                    max_workers=_MAX_RESULT_CHECK_WORKERS,
+                    thread_name_prefix="mc-result",
+                )
+                atexit.register(shutdown_maintenance_executor)
+    return _result_check_pool
+
+
 def system_metrics_executor() -> ThreadPoolExecutor:
     """Return the pool for ``/api/system``'s metrics collection, creating it on first use.
 
@@ -740,6 +776,8 @@ def path_resolve_executor() -> SubprocessPoolExecutor:
                 _path_resolve_pool = SubprocessPoolExecutor(
                     workers=_MAX_PATH_RESOLVE_WORKERS,
                     thread_name_prefix="mc-pathres",
+                    # A spare per app-row listing kind (security.paths_targets._listed_rows).
+                    submit_workers=_MAX_PATH_RESOLVE_WORKERS + 2,
                 )
                 atexit.register(shutdown_maintenance_executor)
     return _path_resolve_pool
@@ -945,6 +983,24 @@ def identity_executor() -> ThreadPoolExecutor:
                 )
                 atexit.register(shutdown_maintenance_executor)
     return _identity_pool
+
+
+def guard_executor() -> ThreadPoolExecutor:
+    """Return the process-wide memory-guard pool, creating it on first use.
+
+    Threads are named ``mc-guard``.  Runs the guard pass's ``/proc`` walks and its
+    stop, apart from :func:`maintenance_executor`.
+    """
+    global _guard_pool
+    if _guard_pool is None:
+        with _lock:
+            if _guard_pool is None:
+                _guard_pool = EnqueueOnlyThreadPoolExecutor(
+                    max_workers=_MAX_GUARD_WORKERS,
+                    thread_name_prefix="mc-guard",
+                )
+                atexit.register(shutdown_maintenance_executor)
+    return _guard_pool
 
 
 def cron_gate_executor() -> ThreadPoolExecutor:
@@ -1615,10 +1671,11 @@ def shutdown_maintenance_executor() -> None:
     global _memory_background_pool
     global _static_asset_pool, _local_auth_pool, _system_metrics_pool, _relay_viewer_pool
     global _governance_pool, _identity_pool, _image_pool, _cron_gate_pool, _tool_gate_pool, _stt_pool
-    global _temp_copy_pool
+    global _temp_copy_pool, _guard_pool
     global _path_resolve_pool
     global _path_probe_pool, _path_transfer_pool
     global _crew_log_pool, _kiro_spawn_pool, _mcp_probe_pool, _update_pool
+    global _result_check_pool
     with _lock:
         pool, _pool = _pool, None
         subprocess_pool, _subprocess_pool = _subprocess_pool, None
@@ -1628,6 +1685,7 @@ def shutdown_maintenance_executor() -> None:
         discovery_pool, _discovery_pool = _discovery_pool, None
         static_asset_pool, _static_asset_pool = _static_asset_pool, None
         local_auth_pool, _local_auth_pool = _local_auth_pool, None
+        result_check_pool, _result_check_pool = _result_check_pool, None
         system_metrics_pool, _system_metrics_pool = _system_metrics_pool, None
         relay_viewer_pool, _relay_viewer_pool = _relay_viewer_pool, None
         embed_pool, _embed_pool = _embed_pool, None
@@ -1635,6 +1693,7 @@ def shutdown_maintenance_executor() -> None:
         recall_pool, _recall_pool = _recall_pool, None
         governance_pool, _governance_pool = _governance_pool, None
         identity_pool, _identity_pool = _identity_pool, None
+        guard_pool, _guard_pool = _guard_pool, None
         image_pool, _image_pool = _image_pool, None
         temp_copy_pool, _temp_copy_pool = _temp_copy_pool, None
         cron_gate_pool, _cron_gate_pool = _cron_gate_pool, None
@@ -1661,6 +1720,8 @@ def shutdown_maintenance_executor() -> None:
         static_asset_pool.shutdown(wait=False, cancel_futures=True)
     if local_auth_pool is not None:
         local_auth_pool.shutdown(wait=False, cancel_futures=True)
+    if result_check_pool is not None:
+        result_check_pool.shutdown(wait=False, cancel_futures=True)
     if system_metrics_pool is not None:
         system_metrics_pool.shutdown(wait=False, cancel_futures=True)
     if relay_viewer_pool is not None:
@@ -1675,6 +1736,8 @@ def shutdown_maintenance_executor() -> None:
         governance_pool.shutdown(wait=False, cancel_futures=True)
     if identity_pool is not None:
         identity_pool.shutdown(wait=False, cancel_futures=True)
+    if guard_pool is not None:
+        guard_pool.shutdown(wait=False, cancel_futures=True)
     if image_pool is not None:
         image_pool.shutdown(wait=False, cancel_futures=True)
     if temp_copy_pool is not None:

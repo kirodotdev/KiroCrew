@@ -588,7 +588,11 @@ class TestChatPermissionRequestConsentSurface(_TestChatPermissionRequestHarness)
         # would pass no matter what this branch does. Escape bytes written to a
         # pipe or a redirected file are literal noise in someone's log.
         import kiro_crew.cli_chat as cli_chat
+        import kiro_crew.platform_compat as pc
 
+        # The POSIX decision on every host; the Windows console half is
+        # test_windows_console_vt.py's.
+        monkeypatch.setattr(pc, "IS_WINDOWS", False)
         monkeypatch.setattr(sys.stdout, "isatty", lambda: False, raising=False)
         assert cli_chat._terminal_reset() == ""
         monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)

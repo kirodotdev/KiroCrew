@@ -31,7 +31,9 @@ field, a button's file picker with `via: chooser`, or a drop zone with
 height, or reset) / `reflex`, and `ask` for a step only the user may do. When no op fits, `js`
 runs JavaScript in your tab, `cdp` sends one DevTools Protocol command to it
 (`iframe_target` finds a cross-site frame for `js`), and `http_get` fetches a
-public URL without the browser's cookies; prefer the ops above. Call `snapshot`
+public URL without the browser's cookies; prefer the ops above. A sub-agent
+run can never use `js`, `cdp`, `http_get` or `upload`, in any mode: do not
+retry one, report the step to whoever started the run. Call `snapshot`
 first to get refs before a `click` or `type`. To read a page's content, use
 `read`, not a scroll and a screenshot per screen. An unselected tab or a
 closed section (`details`) is left out, so click the tab or open the section

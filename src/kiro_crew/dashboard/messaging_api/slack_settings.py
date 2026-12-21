@@ -48,7 +48,13 @@ async def _validate_slack_token(key: str, token: str) -> str | None:
     from slack_sdk.errors import SlackApiError
     from slack_sdk.web.async_client import AsyncWebClient
 
-    client = AsyncWebClient(token=token, timeout=_TOKEN_VERIFY_TIMEOUT)
+    from kiro_crew.slack.web_api import proxy_kwargs
+
+    # The running channel's proxy rule, so a host that reaches Slack only through
+    # the system proxy verifies the token the way the channel will use it. Reading
+    # the OS proxy settings blocks, so it runs off the loop.
+    proxy = await asyncio.to_thread(proxy_kwargs)
+    client = AsyncWebClient(token=token, timeout=_TOKEN_VERIFY_TIMEOUT, **proxy)
     try:
         if key == "SLACK_APP_TOKEN":
             await client.apps_connections_open(app_token=token)

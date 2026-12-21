@@ -1433,32 +1433,6 @@ def sanitized_seed_config(seed_dir: Path) -> dict | None:
     return data
 
 
-def _share_host_kas_engines(env: dict[str, str]) -> None:
-    """Let the pod run a KAS engine the host already installed, instead of fetching it.
-
-    The pod's data home starts with no ``engines/kas``, so its first KAS chat would
-    download the pinned engine again (hundreds of MB). ``KIROCREW_BUNDLED_KAS_DIR``
-    is the root ``acp.kas_bundle.installed_bundle`` asks after the pod's own, so
-    pointing it at the host's ``engines/kas`` lets a pod whose pin the host has
-    installed run that copy; any other pin is fetched into the pod's home as before.
-    A root the environment already names (the desktop app's staged engine) is kept.
-
-    This saves a download and is not a boundary: the pod's gateway runs the
-    worktree's code as the operator outside the agent sandbox, so it can write
-    that directory like any other. Only the sandboxed agents inside the pod see
-    the root read-only (``sandbox_tiers``).
-    """
-    from kiro_crew.constants import BUNDLED_KAS_DIR_ENV
-
-    if (env.get(BUNDLED_KAS_DIR_ENV) or "").strip():
-        return
-    from kiro_crew.agent_sdk.kas_bundle import kas_engines_root
-
-    root = kas_engines_root()
-    if root.is_dir():
-        env[BUNDLED_KAS_DIR_ENV] = str(root)
-
-
 def build_pod_env(
     cfg: PodConfig,
     home_dir: Path,
@@ -1618,7 +1592,7 @@ def build_pod_env(
     from kiro_crew.agent_scratch import drop_inherited_scratch_env
 
     drop_inherited_scratch_env(env)
-    _share_host_kas_engines(env)
+    env_overrides.share_host_kas_engines(env)
     # The host's dashboard socket, only while the pod_host_sign_in preview is on
     # in *host_home* (the data home of the host that ran `pod up`): the pod's
     # bundled KAS engine borrows the host's Crew sign-in through it.
@@ -1838,12 +1812,10 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
         "EXIT_PROVISIONING",
         "EXIT_REFUSED_UNRECOVERABLE",
         "TERMINAL_BOOT_EXIT_CODES",
-        "_CHILD_VIABILITY_TIMEOUT_SECS",
         "_POD_EQUIVALENT",
         "_POD_SAFE_VERBS",
         "_boot_unguarded",
         "_clear_refusal",
-        "_probe_pod_child_bootstrap",
         "_record_refusal",
         "_refuse",
         "boot",

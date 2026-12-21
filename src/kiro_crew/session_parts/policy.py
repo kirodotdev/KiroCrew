@@ -107,6 +107,7 @@ POOL_DECISIONS: frozenset[str] = frozenset(
         "bypass_parent_denies",
         "bypass_session_masks",
         "bypass_spawn_policy",
+        "bypass_kas_jobs",
         "bypass_model_at_launch",
         "bypass_required_run",
         "disabled",

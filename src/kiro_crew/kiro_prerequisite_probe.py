@@ -35,6 +35,7 @@ from kiro_crew.kiro_prerequisite_identity_store import _prepare_auth_workspace
 from kiro_crew.kiro_prerequisite_process import _UNVERIFIED_SANDBOX_MODE, ProcessResult
 from kiro_crew.kiro_prerequisite_status import (
     BUNDLED_CLI_UPDATE_REFUSAL,
+    KAS_BUNDLE_CLI_UPDATE_REFUSAL,
     KIRO_CLI_UPDATE_COMMAND,
     PrerequisiteStatus,
     _platform_label,
@@ -337,20 +338,27 @@ def _binary_stamp(binary: str | None) -> tuple[object, ...]:
 
 
 def _relay_route_configured() -> bool:
-    """Whether config still sends KAS sessions through the kiro-cli relay.
+    """Whether config selects KAS, the harness the too-old latch was raised for.
 
-    True while ``agent.acp_backend`` is KAS and ``agent.kas_bundle`` is off: the
-    only route that passes ``--auth-method``. Blocking (reads config); an
-    unreadable config reads as the relay, the default.
+    A saved ``agent.kas_bundle`` is ignored: every KAS spawn runs Kiro Crew's own
+    engine, so :func:`_relay_route_resolved` decides. Blocking (reads config); an
+    unreadable config reads as KAS, the default.
     """
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
     from kiro_crew.config import KiroCrewConfig
 
     try:
         agent = KiroCrewConfig.load().agent
-    except Exception:  # noqa: BLE001 - the default route is the relay
+    except Exception:  # noqa: BLE001 - the default harness is KAS
         return True
-    return agent.acp_backend == ACP_BACKEND_KAS and not agent.kas_bundle
+    return agent.acp_backend == ACP_BACKEND_KAS
+
+
+def _kiro_cli_outside_installation() -> bool:
+    """``crewmate_harness.kiro_cli_outside_installation`` on a fresh config. Blocking."""
+    from kiro_crew.crewmate_harness import kiro_cli_outside_installation
+
+    return kiro_cli_outside_installation()
 
 
 def _whoami_skip_allowed() -> bool:
@@ -477,6 +485,12 @@ async def _probe(
             self._home,
             self._environ,
         )
+        # Where nothing runs kiro-cli, an installed copy is reported as a host
+        # without one, and nothing is spawned. First run included: no selectable
+        # harness runs kiro-cli, so the first-run screens never describe it.
+        unused: bool = bool(candidates) and await asyncio.to_thread(_kiro_cli_outside_installation)
+        if unused:
+            candidates = []
         # ACP resolves the first executable candidate. Probe that exact
         # candidate instead of skipping a broken entry and approving a
         # different binary than the session launcher will use.
@@ -864,6 +878,9 @@ async def update_cli(self: KiroPrerequisiteService, caller: str = "") -> dict[st
     error = ""
     if not executable:
         error = "Kiro CLI could not be found to update."
+    elif await asyncio.to_thread(_kiro_cli_outside_installation):
+        # The engine moves with the release's pin, and nothing here runs kiro-cli.
+        error = KAS_BUNDLE_CLI_UPDATE_REFUSAL
     elif is_bundled_kiro_cli(executable, self._environ):
         # The bundled copy lives inside the signed app bundle: writing there
         # breaks the codesign seal (Gatekeeper then calls the app "damaged"),

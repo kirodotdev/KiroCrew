@@ -16,6 +16,8 @@ import gc
 import subprocess
 import sys
 import threading
+from concurrent.futures import Future
+from typing import Any, Callable
 
 import pytest
 
@@ -201,6 +203,63 @@ def test_a_worker_counts_as_idle_once_however_many_queued_calls_it_ran() -> None
         assert pool._idle_semaphore._value == 1
     finally:
         gate.set()
+        pool.shutdown(wait=True)
+
+
+def test_a_call_queued_while_the_worker_turns_idle_leaves_one_token_per_idle_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The worker is held between finding the queue empty and marking itself idle, and a
+    # call is queued then. Had that call asked for a new worker and been taken on the
+    # worker's own token, the count would stay one above the idle workers, and a later
+    # call would take a token no thread backs and wait while the pool is below its cap.
+    built = threading.Event()
+    pools: list[EnqueueOnlyThreadPoolExecutor] = []
+    submitters: list[threading.Thread] = []
+    queued: list[Future[int]] = []
+    real_work: Callable[..., None] = enqueue_only_pool._work
+
+    class HeldFirstMark:
+        def __init__(self, idle: threading.Semaphore) -> None:
+            self._idle = idle
+            self.marks = 0
+
+        def release(self) -> None:
+            if self.marks == 0:
+                assert built.wait(_HOLD_BOUND_SECS), "the pool was never built"
+                submit = pools[0].submit
+                # A submit that nothing holds back lands inside the window; one that
+                # waits on the lock this worker holds lands once the mark is made.
+                lands_now = not pools[0]._shutdown_lock.locked()
+                submitters.append(threading.Thread(target=lambda: queued.append(submit(int, "1"))))
+                submitters[0].start()
+                if lands_now:
+                    submitters[0].join(_HOLD_BOUND_SECS)
+            self._idle.release()
+            self.marks += 1
+
+    marks: list[HeldFirstMark] = []
+
+    def work(queue: Any, idle: threading.Semaphore, *rest: Any) -> None:
+        if threading.current_thread().name != "t-turning-idle_0":
+            return real_work(queue, idle, *rest)  # another pool's worker: untouched
+        marks.append(HeldFirstMark(idle))
+        real_work(queue, marks[-1], *rest)
+
+    monkeypatch.setattr(enqueue_only_pool, "_work", work)
+    pool = EnqueueOnlyThreadPoolExecutor(max_workers=1, thread_name_prefix="t-turning-idle")
+    pools.append(pool)
+    built.set()
+    try:
+        wait_until(lambda: bool(queued), describe=lambda: "the call was never queued")
+        assert queued[0].result(default_timeout()) == 1
+        # Marked idle again after that call, the pool's one worker holds one token.
+        wait_until(lambda: marks[0].marks == 2, describe=lambda: marks[0].marks)
+        assert pool._idle_semaphore._value == 1
+    finally:
+        built.set()
+        for submitter in submitters:
+            submitter.join(_HOLD_BOUND_SECS)
         pool.shutdown(wait=True)
 
 

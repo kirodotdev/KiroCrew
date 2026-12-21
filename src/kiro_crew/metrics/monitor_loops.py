@@ -218,6 +218,7 @@ _PASSED_THROUGH_REASONS = (
     monitor_models.MONITOR_STOP_COMPLETION_UNAVAILABLE,
     monitor_models.MONITOR_STOP_SESSION_UNAVAILABLE,
     monitor_models.MONITOR_STOP_USER,
+    monitor_models.MONITOR_STOP_AGENT,
     monitor_models.MONITOR_STOP_SESSION_CLOSE,
     # ``autonudge_stop_log``'s own defaults: the row was gone with no note, or it
     # went inactive carrying nothing.
@@ -276,6 +277,7 @@ ENDED_BY: dict[str, str] = {
     # The agent declared the goal met.
     "autonudge_stop": "agent_stop",
     "stop_sentinel": "agent_stop",
+    "agent_stop": "agent_stop",
     # A person stopped it, or removed what it ran on.
     "user_stop": "user_stop",
     "manual": "user_stop",

@@ -25,6 +25,7 @@ from copy import deepcopy
 from dataclasses import dataclass, fields
 from typing import TYPE_CHECKING, Awaitable, Callable, Iterator, Mapping, Sequence
 
+from kiro_crew import autonudge_stop_log
 from kiro_crew.autonudge_service.maintenance import (
     _DurabilityDrain,
     _maintenance_lock,
@@ -74,7 +75,11 @@ from kiro_crew.monitoring.limits import validate_runtime_secs
 from kiro_crew.monitoring.models import (
     MONITOR_BUSY_RETRY_SECS,
     MONITOR_COMPLETION_EVIDENCE_TIMEOUT_SECS,
+    MONITOR_REARM_RECORD_UNSAVED,
+    MONITOR_REPLACE_IN_FLIGHT,
+    MONITOR_RETARGET_IN_FLIGHT,
     MONITOR_STATE_VERSION,
+    MONITOR_STOP_AGENT,
     MONITOR_STOP_APPROVAL_STALL,
     MONITOR_STOP_COMPLETION_UNAVAILABLE,
     MONITOR_STOP_SESSION_CLOSE,
@@ -91,6 +96,7 @@ from kiro_crew.monitoring.models import (
     MonitorProbeResult,
     MonitorState,
     MonitorVerdict,
+    agent_stop_admits_rearm,
 )
 from kiro_crew.monitoring.registry import kind_supports_objective
 
@@ -277,10 +283,17 @@ async def _add_monitor_locked(
                     and replace_stopped
                     and not displaces_default
                     and not _stopped_row_is_replaceable(existing)
+                    and not (
+                        existing_monitor is not None
+                        and agent_stop_admits_rearm(
+                            existing_monitor.outcome, existing_monitor.stopped_reason
+                        )
+                    )
                 ):
                     # Same owner ruling as the legacy add: consumer-recorded
                     # stops (USER_STOP, SESSION_CLOSE, tombstones) are
-                    # evidence, never displaced by a re-arm.
+                    # evidence, never displaced by a re-arm. The one exception
+                    # is a stop the session's own agent made (``agent_stop``).
                     raise MonitorUpdateConflict(
                         "the session's stopped automation is retained as evidence "
                         "and is not replaceable by a re-arm; its owner must clear "
@@ -291,9 +304,21 @@ async def _add_monitor_locked(
                     and existing_monitor.wake_in_flight
                     and not displaces_default
                 ):
-                    raise MonitorUpdateConflict(
-                        "existing monitor cannot be replaced while a wake is in flight"
+                    raise MonitorUpdateConflict(MONITOR_REPLACE_IN_FLIGHT)
+                if (
+                    not replace_existing
+                    and replace_stopped
+                    and not displaces_default
+                    and not _stopped_row_is_replaceable(existing)
+                    and not await asyncio.to_thread(
+                        autonudge_stop_log.keep_replaced_stop,
+                        self._store.path.parent,
+                        self._serialize_loop(existing),
                     )
+                ):
+                    # The agent_stop row reaches here only: every other kept stop
+                    # was refused above. Its record is in the stop file first.
+                    raise MonitorUpdateConflict(MONITOR_REARM_RECORD_UNSAVED)
             due = created + cadence
             # Refused HERE rather than discovered later. This is the one place a
             # caller-supplied kind reaches persistence, and a monitor stored under
@@ -676,8 +701,13 @@ async def stop_monitor(
     *,
     now: float | None = None,
     user_reason: str = "",
+    by_agent: bool = False,
 ) -> NudgeLoop | None:
-    """Retain a structured record with a durable user-stop outcome."""
+    """Retain a structured record with a durable user-stop outcome.
+
+    *by_agent* marks a stop the session's own agent asked for through its stop
+    tool; a dashboard stop leaves it False.
+    """
     admission = self._admit_mutation()
     return await _run_admitted_transaction(
         self,
@@ -685,6 +715,7 @@ async def stop_monitor(
             monitor_id,
             now=now,
             user_reason=user_reason,
+            by_agent=by_agent,
             admission=admission,
         ),
         cancel_callback_on_exit=True,
@@ -699,6 +730,7 @@ async def _stop_monitor_admitted(
     *,
     now: float | None,
     user_reason: str,
+    by_agent: bool = False,
     admission: _MutationAdmission,
 ) -> NudgeLoop | None:
     """The user-stop transaction ``stop_monitor`` owns once admitted."""
@@ -710,17 +742,34 @@ async def _stop_monitor_admitted(
             if loop is None or state is None:
                 return None
             if state.outcome is not None:
-                return loop
-            stopped = deepcopy(loop)
-            self._apply_monitor_user_stop(stopped, stopped_at=stopped_at)
-            assert stopped.monitor is not None
-            stopped.monitor.user_stop_reason = user_reason
-            # Keep the live state and timer untouched until the terminal
-            # snapshot is durable. A failed write must leave memory matching
-            # the still-active record on disk so restart cannot resurrect work
-            # the current process already considers stopped.
-            await self._persist_staged_monitor_locked(loop, stopped, admission=admission)
-            self._sync_terminal_completion_timer(loop)
+                if (
+                    by_agent
+                    or state.outcome is not MonitorOutcome.USER_STOP
+                    or state.stopped_reason != MONITOR_STOP_AGENT
+                ):
+                    return loop
+                # A person's stop takes precedence over an earlier agent stop.
+                stopped = deepcopy(loop)
+                assert stopped.monitor is not None
+                stopped.monitor.stopped_reason = MONITOR_STOP_USER
+                await self._persist_staged_monitor_locked(loop, stopped, admission=admission)
+            else:
+                stopped = deepcopy(loop)
+                # Only a LIVE watch takes the agent's reason: a row a person paused is
+                # inactive already, and the agent's stop must not change who stopped it.
+                self._apply_monitor_user_stop(
+                    stopped,
+                    stopped_at=stopped_at,
+                    reason=MONITOR_STOP_AGENT if by_agent and loop.active else MONITOR_STOP_USER,
+                )
+                assert stopped.monitor is not None
+                stopped.monitor.user_stop_reason = user_reason
+                # Keep the live state and timer untouched until the terminal
+                # snapshot is durable. A failed write must leave memory matching
+                # the still-active record on disk so restart cannot resurrect work
+                # the current process already considers stopped.
+                await self._persist_staged_monitor_locked(loop, stopped, admission=admission)
+                self._sync_terminal_completion_timer(loop)
         self._emit("updated", loop)
         return loop
 
@@ -905,9 +954,7 @@ async def _update_monitor_admitted(
                 objective is not None and objective != state.objective
             )
             if reset_baseline and state.wake_in_flight:
-                raise MonitorUpdateConflict(
-                    "target or objective cannot change while a wake is in flight"
-                )
+                raise MonitorUpdateConflict(MONITOR_RETARGET_IN_FLIGHT)
             prior = deepcopy(loop)
             if _prior_snapshot_out is not None:
                 _prior_snapshot_out.append(deepcopy(prior))
@@ -1272,7 +1319,13 @@ def _apply_monitor_budget_stop(
     state.stopped_at = stopped_at
 
 
-def _apply_monitor_user_stop(self: AutoNudgeService, loop: NudgeLoop, *, stopped_at: float) -> None:
+def _apply_monitor_user_stop(
+    self: AutoNudgeService,
+    loop: NudgeLoop,
+    *,
+    stopped_at: float,
+    reason: str = MONITOR_STOP_USER,
+) -> None:
     """Apply a user stop after its replacement snapshot is durable."""
     state = loop.monitor
     if state is None:
@@ -1280,7 +1333,7 @@ def _apply_monitor_user_stop(self: AutoNudgeService, loop: NudgeLoop, *, stopped
     loop.active = False
     self._retain_accepted_terminal_completion(loop, stopped_at=stopped_at)
     state.outcome = MonitorOutcome.USER_STOP
-    state.stopped_reason = MONITOR_STOP_USER
+    state.stopped_reason = reason
     state.stopped_at = stopped_at
 
 

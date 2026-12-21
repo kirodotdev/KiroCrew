@@ -26,6 +26,7 @@ from kiro_crew.agent_sdk.drivers.acp_turn_vocab import (
     EVENT_TEXT_CHUNK,
     EVENT_TOOL_CALL,
     AcpError,
+    TurnUsage,
 )
 from kiro_crew.agent_sdk.drivers.acp_vocab import RefusalHopText
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
@@ -232,6 +233,7 @@ async def run_bg_oneliner(
     start_priority: StartPriority = StartPriority.BACKGROUND,
     memory_gate: bool = True,
     confirm_session: Callable[[Any], Awaitable[None]] | None = None,
+    prompt_gate: Callable[[], None] | None = None,
 ) -> str:
     """Stream a single prompt through an ephemeral background session and return
     the accumulated text.
@@ -240,6 +242,9 @@ async def run_bg_oneliner(
     set and before anything is sent; raising refuses the turn, and the session
     is destroyed as after any other failure. For a caller that must judge what
     this session itself consumed, which a check before acquisition cannot see.
+    ``prompt_gate`` is handed to the session's prompt, which calls it as close to
+    the write as the session allows (under the write lock on a Kiro handle); a
+    raise there ends the turn with nothing sent.
 
     ``start_priority`` orders the session's start; FOREGROUND only for a caller a
     person is waiting on (rule: ``kiro_crew.start_priority``). A BACKGROUND call
@@ -347,7 +352,10 @@ async def run_bg_oneliner(
         # quoted history, not an attachment. Inlining it would send image blocks
         # that a text-only background model rejects, so the turn goes out
         # text-only; the scrub only swaps a readable reference for the marker.
-        async for event in session.prompt(strip_image_refs(prompt), allow_image=False):
+        prompt_kwargs: dict[str, Any] = {"allow_image": False}
+        if prompt_gate is not None:
+            prompt_kwargs["prompt_gate"] = prompt_gate
+        async for event in session.prompt(strip_image_refs(prompt), **prompt_kwargs):
             text = refusal.fold(event, text)
             if event.kind == EVENT_TEXT_CHUNK:
                 if max_output_bytes is not None:
@@ -380,13 +388,14 @@ async def run_bg_oneliner(
                 )
                 await session.reject_tool(event.request_id, **reject_kwargs)
             elif event.kind == EVENT_TOOL_CALL:
-                # An AUTO-APPROVED tool arrives with no permission request to
-                # reject; audit it so no invocation escapes the SEL log
-                # (backend-security-controls).
+                # Audit every announced call so no invocation escapes the SEL log
+                # (backend-security-controls). The frame precedes the permission
+                # request, which this surface may still reject, so the row records
+                # the call, not an approval.
                 _sel().log_tool_invocation(
                     session_key=sel_session_key,
                     tool_name=getattr(event, "title", "unknown") or "unknown",
-                    outcome="allowed",
+                    outcome="invoked",
                     source=sel_source or "bg_oneliner",
                 )
             elif event.kind == EVENT_COMPLETE:
@@ -445,6 +454,9 @@ async def run_bg_oneliner(
         # the session's runtime. A cancel during the close is raised once the
         # turn is accounted for and destroyed, so it cannot skip the row.
         close_cancelled: asyncio.CancelledError | None = None
+        # The turn's usage as accounted below, for the interaction event; None
+        # when the accounting failed first, and the event then reads it itself.
+        turn_usage: TurnUsage | None = None
         try:
             try:
                 # Lazy: the usage module's import chain reaches back into this
@@ -465,6 +477,7 @@ async def run_bg_oneliner(
                 if isinstance(at_permit, tuple):
                     since = at_permit[0] if at_permit else _billing_stats(session)
                 usage = provider_last_turn_usage(session, since=since)
+                turn_usage = usage
                 # The shared predicate: a claude-seam turn can bill cost or cache
                 # tokens with zero credits AND zero fresh tokens, which a gate on
                 # the kiro dimensions alone would drop.
@@ -501,7 +514,7 @@ async def run_bg_oneliner(
             # Before destroy(), which releases the session the model is read from.
             # Best-effort inside the helper, so it cannot skip the destroy below.
             if completed:
-                record_interaction_event(session, sel_session_key, "background")
+                record_interaction_event(session, sel_session_key, "background", usage=turn_usage)
         finally:
             await session.destroy()
             # A provider-backed handle appended this turn to the ONE shared ``_bg``
@@ -1070,7 +1083,7 @@ async def background_turn(
             # the guard the usage row below uses. Read before release, while the
             # served model is still this turn's.
             if block_completed and usage_has_billing(usage):
-                record_interaction_event(client, key, "background")
+                record_interaction_event(client, key, "background", usage=usage)
             # On a backend with no shared runtime, ``_bg``'s one-liners wait on
             # this very entry (``_ProviderBgSession``) and the reset fallback would
             # pop it under them, so such a ``_bg`` turn recycles instead.

@@ -1128,6 +1128,7 @@ class InstancesConfig:
             "Cap on the per-attempt backoff between self-heal attempts. The wait grows "
             "1, 2, 4, 8, 16 then holds at this cap; raising it spaces retries further "
             "across a slow reconnect.",
+            exclusive_min=0,
         ),
     )
     probe_failure_threshold: int = field(

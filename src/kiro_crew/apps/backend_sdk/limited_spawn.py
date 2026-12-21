@@ -306,12 +306,19 @@ def _kill_pinned(descendants: list[tuple[int, str]]) -> None:
         platform_compat._signal_pinned_pid(pid, start_id, platform_compat.SIGKILL)
 
 
-async def kill_tree_and_reap(proc: asyncio.subprocess.Process, *, timeout: float | None) -> None:
+async def kill_tree_and_reap(
+    proc: asyncio.subprocess.Process, *, timeout: float | None, grace: float | None = None
+) -> None:
     """``kill_and_reap(proc, tree=True)``: refuse a handle no start of this module recorded.
 
     Only a ``Process`` :func:`spawn_limited` or ``spawn_python`` returned is taken. The
     refusal comes before anything is signalled. The kills and the reap run shielded, so
     a cancelled caller still leaves no child behind.
+
+    With *grace* (seconds), on POSIX: the descendants are walked; then, for a child
+    still unreaped that leads its own group, ``platform_compat.terminate_and_reap``
+    sends the group SIGTERM, waits up to *grace* for it to empty, then sends SIGKILL
+    to what is left and to each walked descendant. Otherwise *grace* changes nothing.
     """
     if not _spawned_here(proc):
         raise TypeError(
@@ -332,6 +339,22 @@ async def kill_tree_and_reap(proc: asyncio.subprocess.Process, *, timeout: float
             descendants: list[tuple[int, str]] | None = None
             with contextlib.suppress(Exception):
                 descendants = await asyncio.to_thread(_descendants_of, proc.pid, start_id)
+            # Only picks the route: the stop reads the group again before it signals, and
+            # ends the walk by identity if the leader was reaped by then.
+            if (
+                grace is not None
+                and platform_compat._isolated_group_of_live_child(
+                    proc.pid, reaped=proc.returncode is not None
+                )
+                is not None
+            ):
+                await platform_compat.terminate_and_reap(
+                    proc,
+                    grace=grace,
+                    reap_timeout=timeout,
+                    pinned=list(reversed(descendants or ())),
+                )
+                return
             if descendants:
                 with contextlib.suppress(Exception):
                     await asyncio.to_thread(_kill_pinned, descendants)

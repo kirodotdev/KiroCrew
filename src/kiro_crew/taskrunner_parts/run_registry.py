@@ -51,7 +51,13 @@ def _home_runs_file(work_dir: Path, default: str) -> str:
     if override is not None and override != _paths._default_home().resolve():
         # Both macOS bases count (``/Volumes/workplace`` and ``~/workplace``), so a
         # volume mounting after start never changes which name a folder gets.
-        for base in {_paths._default_workspace_base(), Path.home() / "workplace"}:
+        bases = {Path.home() / "workplace"}
+        try:
+            bases.add(_paths._default_workspace_base())
+        except OSError:
+            # A base that cannot even be probed holds no work dir of this process.
+            pass
+        for base in bases:
             shared_root = _resolve_workspace_root(base / _paths._WORKSPACE_DIR_NAME, create=False)
             if work_dir.is_relative_to(shared_root):
                 return f"runs-{data_home_id()}.json"

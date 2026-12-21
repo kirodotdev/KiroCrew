@@ -33,6 +33,7 @@ from pathlib import Path
 import pytest
 from computer_use_point_guard_helpers import point_facts_fixture  # noqa: F401 -- by name
 
+from conftest import requires_symlinks
 from kiro_crew.computer_use import apps_macos, enable_state, macos_driver, macos_ffi, policy
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_SKY_CLICK,
@@ -41,7 +42,6 @@ from kiro_crew.computer_use.types import (
     ComputerUseError,
     PolicyConfig,
 )
-from kiro_crew.platform_compat import IS_POSIX
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 # The live finding, as a fixture. Both entries claim the same owner name; only the
@@ -609,11 +609,7 @@ def test_a_plist_on_the_sensitive_path_floor_is_never_read(
     assert apps_macos.resolve_identity(5150).resolved is False
 
 
-@pytest.mark.skipif(
-    not IS_POSIX,
-    reason="creating a symlink needs elevation on Windows; the resolved-target check "
-    "it exercises is platform-independent and covered by the sensitive-dir case above",
-)
+@requires_symlinks
 def test_a_plist_that_is_a_SYMLINK_into_a_protected_dir_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):

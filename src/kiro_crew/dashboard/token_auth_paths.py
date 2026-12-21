@@ -270,7 +270,50 @@ POD_HOST_SIGN_IN_PATHS = frozenset(
     {"/api/pods/host-sign-in/token", "/api/pods/host-sign-in/refused"}
 )
 
+#: The embed page (``crew_api_embed``): the frame an app shows, its files, the trade of
+#: the owner's one-time code for the embed credential, and the read of one approval
+#: with that credential. A frame in another site's page carries no dashboard cookie, so
+#: each handler judges its own caller: only a direct local request, a POST only from
+#: the gateway's own origin, the read only with an embed credential. The confirm window
+#: (``/embed/confirm``) is a static page the frame hands the credential to. The sign-in
+#: window (``GET /embed/sign-in``) is a static page too: its script asks for a code at
+#: ``POST /embed/sign-in``, which stays behind this gate, since only the host owner
+#: signs it in.
+EMBED_OPEN_METHODS: dict[str, frozenset[str]] = {
+    "/embed": frozenset({"GET"}),
+    "/embed/embed.js": frozenset({"GET"}),
+    "/embed/sign-in": frozenset({"GET"}),
+    "/embed/sign-in.js": frozenset({"GET"}),
+    "/embed/confirm": frozenset({"GET"}),
+    "/embed/confirm.js": frozenset({"GET"}),
+    "/embed/embed.css": frozenset({"GET"}),
+    "/embed/approval": frozenset({"GET"}),
+    "/embed/session": frozenset({"POST"}),
+}
+
+#: ``POST /v1/crew/approvals/{approval_id}/decision`` takes only the embed credential
+#: (``crew_api_embed_decision``). A request that carries one and no other credential
+#: skips the token gate and the handler verifies it; any other meets the gate.
+_EMBED_DECISION_RE = re.compile(r"/v1/crew/approvals/[^/]+/decision")
+#: The credential travels in this header only. No cookie carries it: a cookie of a
+#: loopback host is sent to every port of that host, an app's own server included.
+EMBED_CREDENTIAL_HEADER = "X-Crew-Embed-Credential"
+
+
+def is_embed_decision_request(path: str, request: "web.Request") -> bool:
+    """Whether *request* is the embed page's answer: a POST to the decision route that
+    carries an embed credential and no bearer or internal secret."""
+    return (
+        request.method == "POST"
+        and _EMBED_DECISION_RE.fullmatch(path) is not None
+        and "Authorization" not in request.headers
+        and "X-Internal-Secret" not in request.headers
+        and bool(request.headers.get(EMBED_CREDENTIAL_HEADER))
+    )
+
+
 _BYPASS_EXACT_METHODS: dict[str, frozenset[str]] = {
+    **EMBED_OPEN_METHODS,
     AGENT_HOOK_PATH: _SELF_AUTH_WEBHOOK_METHODS,
     LOCAL_AUTH_METADATA_PATH: frozenset({"GET"}),
     LOCAL_AUTH_AUTHORIZE_PATH: frozenset({"GET"}),
@@ -295,6 +338,8 @@ def _exact_method_bypass(path: str, method: str, request: "web.Request | None" =
     or before a configuration is loaded, it meets the token gate like any path.
     """
     if method in _BYPASS_EXACT_METHODS.get(path, frozenset()):
+        return True
+    if request is not None and is_embed_decision_request(path, request):
         return True
     if path == ENTRY_TOKEN_PATH:
         return (

@@ -81,6 +81,7 @@ from pathlib import Path
 from typing import Callable
 
 from kiro_crew import platform_compat
+from kiro_crew.kiro_cli_bundle import powershell_single_quoted
 from kiro_crew.platform.context import redact_via_context
 from kiro_crew.sandbox import run_limited, sandboxed_spawn_argv
 from kiro_crew.shell_quoting import shell_quoted
@@ -1182,9 +1183,18 @@ class PytestBugRunner:
     def agent_test_hint(self, worktree: Path) -> str:
         """The exact test command the gate itself uses, handed to the fix-authoring
         agent. Without it the agent burns ~20 minutes per candidate hunting for an
-        interpreter that has the dependencies — this one already does."""
-        root = shell_quoted(_repo_root(Path(worktree) / "src"))
-        return f"cd {root} && {shell_quoted(sys.executable)} -m pytest -q <test_path>"
+        interpreter that has the dependencies — this one already does.
+
+        On Windows the agent's shell is PowerShell: 5.1 has no ``&&``, so ``if ($?)``
+        gates the run on the folder change, and a quoted command word runs only
+        behind the call operator ``&``."""
+        root = _repo_root(Path(worktree) / "src")
+        if platform_compat.IS_WINDOWS:
+            return (
+                f"Set-Location -LiteralPath {powershell_single_quoted(str(root))}; "
+                f"if ($?) {{ & {powershell_single_quoted(sys.executable)} -m pytest -q <test_path> }}"
+            )
+        return f"cd {shell_quoted(root)} && {shell_quoted(sys.executable)} -m pytest -q <test_path>"
 
 
 # ── ③ the edit allowlist: source in, tests-of-record out ────────────────────

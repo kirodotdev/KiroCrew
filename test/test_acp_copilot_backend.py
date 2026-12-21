@@ -1285,14 +1285,6 @@ def test_a_nested_path_spelling_is_a_target(tmp_path) -> None:
     assert "/w/nested.txt" in event.raw_tool_params["path"]
 
 
-def test_a_copilot_delete_keeps_its_caution_badge() -> None:
-    from kiro_crew.platform.tool_paths import is_workspace_edit_call
-
-    assert not is_workspace_edit_call("delete", "/w/x.txt")
-    assert not is_workspace_edit_call("move", "/w/x.txt")
-    assert is_workspace_edit_call("", "/w/x.txt") and is_workspace_edit_call("other", "/w/x.txt")
-
-
 def test_a_relative_location_is_unresolved(tmp_path) -> None:
     frame = _edit_frame_with({"fileName": "/w/x.txt", "diff": "+x"}, locations=[{"path": "r.txt"}])
     assert _event_for(tmp_path, frame).diff_path == "copilot-edit-target-unresolved"

@@ -1,9 +1,9 @@
 /**
- * A FigJam-style canvas editor: stickies, shapes, text, sections and connectors
- * on an infinite dot grid.
+ * A FigJam-style canvas editor: stickies, shapes, text, sections, connectors and
+ * pen strokes on an infinite dot grid.
  *
  * Layers, back to front:
- * - the world: shapes (DOM) and connectors (SVG), moved and scaled by the view;
+ * - the world: shapes (DOM), then pen strokes and connectors (SVG), moved and scaled by the view;
  * - screen chrome: selection, handles, connect dots and the selection toolbar.
  *   Placed from each shape's box on every render, so they follow drags, pans and
  *   zooms and stay crisp at any zoom;
@@ -18,7 +18,7 @@ import { useTranslation } from 'react-i18next'
 import { useImeGuard } from '../../hooks/useImeGuard'
 import { copyToClipboard } from '../../utils/clipboard'
 import {
-  ArrowUpRight, ChevronDown, Circle, Diamond, Frame, Hand, ImagePlus, Maximize2, Minus, MousePointer2, Plus, Square, StickyNote, Type, X,
+  ArrowUpRight, ChevronDown, Circle, Diamond, Frame, Hand, ImagePlus, Maximize2, Minus, MousePointer2, Pencil, Plus, Square, StickyNote, Type, X,
 } from 'lucide-react'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu'
 import { useIsMobile } from '../../hooks/useIsMobile'
@@ -47,6 +47,10 @@ import ImageToolbar from './ImageToolbar'
 import { IMAGE_TYPES, lockAspect } from './canvasImages'
 import { useCanvasImages, type UploadImage } from './useCanvasImages'
 import ShapeToolbar from './ShapeToolbar'
+import StrokeLayer from './StrokeLayer'
+import StrokeToolbar from './StrokeToolbar'
+import { useCanvasPen } from './useCanvasPen'
+import { canHoldStrokes } from './canvasStrokes'
 import { textBoxType, useFittedCanvas } from './textFit'
 import {
   SIDES, connectorRoute, movedSegment, pointBox, segmentDrag, sideAnchor, sideNear, type SegmentDrag, type Side,
@@ -54,7 +58,7 @@ import {
 import { attach, collapsed, detach, endBox, freePoints, isFree, routeBetween, sameLine, shifted, touches, type End } from './connectorEnds'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
-type Tool = 'select' | 'hand' | 'connector' | ShapeKind
+type Tool = 'select' | 'hand' | 'connector' | 'pen' | ShapeKind
 
 type Box = { x: number; y: number; w: number; h: number }
 
@@ -219,6 +223,7 @@ const TOOL_KEYS: { tool: Tool; key: string }[] = [
   { tool: 'text', key: 'T' },
   { tool: 'section', key: 'F' },
   { tool: 'connector', key: 'L' },
+  { tool: 'pen', key: 'P' },
 ]
 const TOOL_BY_KEY = new Map(TOOL_KEYS.map(t => [t.key.toLowerCase(), t.tool]))
 
@@ -286,7 +291,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
   const closeMenu = useCallback(() => setMenu(null), [])
   const [spaceDown, setSpaceDown] = useState(false)
 
-  const tools: { tool: Tool; icon: ReactNode; label: string; key: string }[] = [
+  const dock: { tool: Tool; icon: ReactNode; label: string; key: string }[] = [
     { tool: 'select', icon: <MousePointer2 size={18} />, label: t('components.canvas.tool_select'), key: 'V' },
     { tool: 'hand', icon: <Hand size={18} />, label: t('components.canvas.tool_hand'), key: 'H' },
     { tool: 'sticky', icon: <StickyNote size={18} />, label: t('components.canvas.tool_sticky'), key: 'S' },
@@ -296,7 +301,9 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     { tool: 'text', icon: <Type size={18} />, label: t('components.canvas.tool_text'), key: 'T' },
     { tool: 'section', icon: <Frame size={18} />, label: t('components.canvas.tool_section'), key: 'F' },
     { tool: 'connector', icon: <ArrowUpRight size={18} />, label: t('components.canvas.tool_connector'), key: 'L' },
+    { tool: 'pen', icon: <Pencil size={18} />, label: t('components.canvas.tool_pen'), key: 'P' },
   ]
+  const tools = dock.filter(d => d.tool !== 'pen' || canHoldStrokes(canvas))
 
   // The latest values for handlers that outlive a render (window listeners).
   const canvasRef = useRef(canvas)
@@ -356,6 +363,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     const v = viewRef.current
     return { x: (clientX - (r?.left ?? 0) - v.x) / v.zoom, y: (clientY - (r?.top ?? 0) - v.y) / v.zoom }
   }, [])
+  const pen = useCanvasPen({ canvas, canvasRef, viewRef, toWorld, onChange, commit, othersSelected: selected.size > 0 || !!selectedConn, readOnly, epoch })
 
   const byId = useMemo(() => new Map(canvas.shapes.map(s => [s.id, s])), [canvas.shapes])
   const selShapes = canvas.shapes.filter(s => selected.has(s.id))
@@ -400,7 +408,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
 
   const fit = () => {
     // Free line ends count too, so a line drawn away from every shape stays in view.
-    const b = pointBounds([...canvas.shapes.flatMap(s => [{ x: s.x, y: s.y }, { x: s.x + s.w, y: s.y + s.h }]), ...freePoints(canvas.connectors)])
+    const b = pointBounds([...canvas.shapes.flatMap(s => [{ x: s.x, y: s.y }, { x: s.x + s.w, y: s.y + s.h }]), ...freePoints(canvas.connectors), ...(canvas.strokes ?? []).flatMap(s => s.points)])
     const r = root.current?.getBoundingClientRect()
     if (!b || !r) { setView({ x: 120, y: 100, zoom: 1 }); return }
     const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.min((r.width - 160) / b.w, (r.height - 200) / b.h, 1.4)))
@@ -820,6 +828,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     const world = toWorld(e.clientX, e.clientY)
     const panning = readOnly || tool === 'hand' || spaceDown || e.button === 1
     if (panning) { setDrag({ kind: 'pan', sx: e.clientX, sy: e.clientY, view0: viewRef.current }); return }
+    if (pen.press(target, world, tool, doc)) { setSelected(new Set()); setSelectedConn(null); return }
 
     const handle = target.closest('[data-handle]') as HTMLElement | null
     if (handle) {
@@ -867,7 +876,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
       return
     }
 
-    if (tool !== 'select' && tool !== 'connector') {
+    if (tool !== 'select' && tool !== 'connector' && tool !== 'pen') {
       // The press creates a shape and focuses its text editor. Left to its
       // default, the same press then moves focus to the canvas, which ends the
       // edit at once (and an empty text box or sticky is deleted when its edit ends).
@@ -1140,7 +1149,9 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
   }
 
   const onDoubleClick = (e: React.MouseEvent) => {
-    if (readOnly || (e.target as HTMLElement).closest('[data-canvas-ui]')) return
+    if (readOnly || tool === 'pen' || (e.target as HTMLElement).closest('[data-canvas-ui]')) return
+    // A stroke is drawn over the shapes, so a double-click on it is not one on the shape beneath.
+    if ((e.target as Element).closest('[data-stroke-id]')) return
     // A line under the pointer (the first click captured the pointer, so the event
     // lands on the canvas).
     const under = document.elementsFromPoint?.(e.clientX, e.clientY) ?? []
@@ -1191,8 +1202,8 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
       runAction(mod ? (up ? 'forward' : 'backward') : (up ? 'front' : 'back'), [...selected])
       return
     }
-    if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSelection(); return }
-    if (e.key === 'Escape') { setSelected(new Set()); setSelectedConn(null); setTool('select'); return }
+    if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); if (!pen.remove()) deleteSelection(); return }
+    if (e.key === 'Escape') { setSelected(new Set()); setSelectedConn(null); pen.deselect(); setTool('select'); return }
     if (e.key === 'Enter' && selectedConn) { e.preventDefault(); setLabeling(selectedConn); return }
     const arrow = ARROWS[e.key]
     if (arrow && !drag && !mod && !e.altKey && !e.shiftKey) { e.preventDefault(); nudgeSelection(...arrow); return }
@@ -1205,7 +1216,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     }
     if (!mod && !e.altKey) {
       const next = TOOL_BY_KEY.get(e.key.toLowerCase())
-      if (next) setTool(next)
+      if (next && (next !== 'pen' || canHoldStrokes(canvas))) setTool(next)
     }
   }
 
@@ -1268,7 +1279,8 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     const r = root.current!.getBoundingClientRect()
     const at = toWorld(e.clientX, e.clientY)
     // A locked shape still takes a right-click, so it can be unlocked.
-    const hit = shapeAt(doc.shapes, at, { locked: true, zoom: view.zoom })
+    // A right-click on a stroke, drawn over the shapes, has no shape under it.
+    const hit = (e.target as Element).closest('[data-stroke-id]') ? null : shapeAt(doc.shapes, at, { locked: true, zoom: view.zoom })
     let ids: string[] = []
     if (hit && selected.has(hit.id)) ids = [...selected]
     else if (hit) { ids = [hit.id]; setSelected(hit.locked ? new Set() : new Set([hit.id])) }
@@ -1335,6 +1347,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
               <path d="M4,0.5 L8.5,5 L4,9.5" fill="none" stroke="context-stroke" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" />
             </marker>
           </defs>
+          <StrokeLayer strokes={canvas.strokes ?? []} selected={pen.selected?.id} drawing={pen.drawing} zoom={view.zoom} interactive={!readOnly && tool === 'select'} />
           {canvas.connectors.map(c => {
             const route = routeOf(c)
             if (!route) return null
@@ -1489,6 +1502,16 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
         }} />
       )}
 
+      {/* The selected pen stroke's toolbar: colour, thickness, delete. */}
+      {showChrome && pen.selected && !pen.dragging && (() => {
+        const r = screenBox(pointBounds(pen.selected.points)!)
+        return (
+          <ToolbarPlace narrow={narrow} at={toolbarAt(r.x + r.w / 2, r.y, r.y + r.h)}>
+            <StrokeToolbar stroke={pen.selected} onChange={pen.restyle} onDelete={pen.remove} />
+          </ToolbarPlace>
+        )
+      })()}
+
       {/* The selection toolbar: kind, colours, outline, delete, over the whole selection. */}
       {showChrome && oneKind && selBox && !editing && (() => {
         const r = screenBox(selBox)
@@ -1513,7 +1536,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
       })()}
 
       {/* Empty canvas. */}
-      {canvas.shapes.length === 0 && canvas.connectors.length === 0 && (
+      {canvas.shapes.length === 0 && canvas.connectors.length === 0 && !canvas.strokes?.length && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
           <div className="text-center text-muted">
             <div className="text-base font-medium text-text">{t('components.canvas.empty_title')}</div>

@@ -4,7 +4,7 @@
     "frame": "_claude/sdkMessage",
     "params": {
       "message": {
-        "claude_code_version": "2.1.331",
+        "claude_code_version": "2.1.333",
         "mcp_servers": [
           {
             "name": "probe",
@@ -30,7 +30,7 @@
       {
         "kind": "tool_call",
         "title": "Read File",
-        "tool_call_id": "toolu_0003",
+        "tool_call_id": "toolu_0002",
         "tool_kind": "read",
         "wire_title": "Read File"
       }
@@ -44,7 +44,7 @@
       {
         "kind": "tool_call_update",
         "title": "Read seed.txt",
-        "tool_call_id": "toolu_0003",
+        "tool_call_id": "toolu_0002",
         "wire_title": "Read seed.txt"
       }
     ],
@@ -62,7 +62,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_0003",
+        "tool_call_id": "toolu_0002",
         "tool_final": true,
         "tool_status": "completed"
       }
@@ -77,7 +77,7 @@
         "is_shell": true,
         "kind": "tool_call",
         "title": "Terminal",
-        "tool_call_id": "toolu_0004",
+        "tool_call_id": "toolu_0003",
         "tool_kind": "execute",
         "wire_title": "Terminal"
       }
@@ -92,7 +92,7 @@
         "is_shell": true,
         "kind": "tool_call_update",
         "title": "echo outside",
-        "tool_call_id": "toolu_0004",
+        "tool_call_id": "toolu_0003",
         "wire_title": "echo outside"
       }
     ],
@@ -104,7 +104,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_0004",
+        "tool_call_id": "toolu_0003",
         "tool_status": "failed"
       }
     ],

@@ -53,7 +53,7 @@ import InstanceTabBar, { visibleInstanceTabs, chainRows, useCrewPins, toggleCrew
 import { crewIconOf, useCrewIcons } from './crewIcons'
 import { PanePorts, isPanePortHello } from '../lib/panePort'
 import { isEmbeddableLoopbackOrigin, resolvePaneBySource, resolveTunnelOrigin } from '../lib/tunnelOrigin'
-import { usePaneRelayCapability } from './usePaneRelayCapability'
+import { paneTimeoutMessage, usePaneRelayCapability, useSignInFront } from './usePaneRelayCapability'
 // Lazy: these cards show only for a pane the relay serves or refuses, which most
 // dashboards never open, so they stay out of the first-load chunk.
 const NonLoopbackCard = lazy(() => import('./PaneRelayCards').then(m => ({ default: m.NonLoopbackCard })))
@@ -108,6 +108,8 @@ import type { DragGap } from '../lib/dragGaps'
 import { useFocusMode, useFocusChromeVisible, setFocusModeEnabled, setFocusChromeVisible } from '../hooks/useFocusMode'
 import { useChatCompleteNotify } from '../hooks/chatCompleteNotify'
 import { useCrewWarmSet } from '../hooks/useCrewWarmSet'
+import { useWinRootReserve } from '../hooks/useWinRootReserve'
+import { useFrontPaneKeyboard } from '../hooks/useFrontPaneKeyboard'
 
 import { i18nT } from '../i18n/t'
 // What a pane's frame delegates; why each grant, at the pane's <iframe> below.
@@ -168,30 +170,6 @@ const MAX_REACTIVE_REMINTS = 3
 
 const NO_RELAY_CREWS: RelayCrewEntry[] = []
 const NO_RELAY_TABS: RelayTab[] = []
-
-/**
- * A live reserve the main process sets inline on this document's <html>
- * (pushWinCaptionReserve in electron/runtime/window/chrome.js), followed across
- * every rewrite (zoom step, reload): `--mc-win-caption-reserve` is relayed into
- * embedded panes, which are separate documents and never inherit it, and
- * `--mc-win-drag-reserve` re-clips the host drag strips. Empty when there is no
- * Windows inset or the main process has not pushed a value yet.
- */
-function useWinRootReserve(enabled: boolean, name: string): string {
-  const [value, setValue] = useState(() => (enabled ? document.documentElement.style.getPropertyValue(name).trim() : ''))
-  useEffect(() => {
-    if (!enabled) {
-      setValue('')
-      return
-    }
-    const read = () => document.documentElement.style.getPropertyValue(name).trim()
-    setValue(read())
-    const observer = new MutationObserver(() => setValue(read()))
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
-    return () => observer.disconnect()
-  }, [enabled, name])
-  return value
-}
 
 export default function InstancesViewport({ macInset = false }: { macInset?: boolean } = {}) {
   // Windows counterpart of `macInset`: the caption overlay is a shell property,
@@ -330,6 +308,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
     dispatch,
     instancesQuery.data?.instances,
   )
+  const signInFront = useSignInFront(nonLoopbackOrigin && activeId !== null) // can the relay work at this address?
 
   // Read inside the message listener rather than closed over: the listener is
   // registered once, and only the ACTIVE pane may speak for the window's chrome.
@@ -1649,6 +1628,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   // embedded switcher is a black pane with NO tabs — the local header is
   // display:none while a remote tab is active, so the user would be stranded.
   const showLoading = !showPanel && activeId !== null && !!warm[activeId] && !activeReady
+  useFrontPaneKeyboard(iframeRefs, activeId, activeReady && !showPanel && !showNonLoopbackCard && !activeRelayMintError)
   // Journal the failure this panel is about to show, so its hand-off carries the
   // diagnosis ladder instead of the one sentence on screen. Recorded here rather
   // than by the API client because the panel's evidence arrives on a SUCCESSFUL
@@ -1822,7 +1802,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
             })
             postModelTo(id, true)
           }}
-          className="absolute inset-0 w-full h-full border-0"
+          className="absolute inset-0 w-full h-full border-0 outline-hidden"
           style={{ display: id === activeId ? 'block' : 'none' }}
         />
       ))}
@@ -1865,7 +1845,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         <Suspense fallback={null}><RelayMintErrorCard name={nameFor(activeId)} error={activeRelayMintError} onRetry={() => retryRelayMint(activeId)} onHandoff={() => dispatch(setActiveId(null))} dragStrip={overlayDragStrip} stripInsetStyle={stripInsetStyle} /></Suspense>
       )}
       {showNonLoopbackCard && activeId && (
-        <Suspense fallback={null}><NonLoopbackCard name={nameFor(activeId)} dragStrip={overlayDragStrip} stripInsetStyle={stripInsetStyle} /></Suspense>
+        <Suspense fallback={null}><NonLoopbackCard name={nameFor(activeId)} front={signInFront} dragStrip={overlayDragStrip} stripInsetStyle={stripInsetStyle} /></Suspense>
       )}
       {activeHasRelayPane && activeId && warm[activeId]?.relayReconnectNeeded && (
         <Suspense fallback={null}><RelayReconnectBar key={activeId} onReconnect={() => reconnectRelayPane(activeId)} /></Suspense>
@@ -1928,7 +1908,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
                   className="w-full text-left text-xs"
                   message={panePortUnreachable && activeWarmPort !== undefined
                     ? panePortUnreachableMessage(activeWarmPort, forwardPorts)
-                    : i18nT('components.instancesViewport.the_tunnel_looks_connected_but_the_remote_dashbo')}
+                    : paneTimeoutMessage(activeHasRelayPane, signInFront)}
                   report={panelReport ?? undefined}
                   askAgent={!!panelReport}
                   onHandoff={() => dispatch(setActiveId(null))}

@@ -8,6 +8,7 @@ import { isInstancesDisabledError } from '../../utils/instancesDisabled'
 import { ACP_BACKEND_KAS, type AcpBackendConfig } from '../../api/acpBackend'
 import { fetchConfigSchema } from '../settingRef/useConfigSchema'
 import type { SchemaEntry } from '../settingRef/resolveSettingRef'
+import { readModelRouteDerive } from '../../pages/settings/decisionsPreview'
 import type { SettingsSearchGovernance } from './settingsSearchCore'
 
 /**
@@ -72,6 +73,9 @@ export function useSettingsSearchGovernance(
     && (cfgQ.data as { dashboard?: { channels_enabled?: unknown } } | undefined)?.dashboard?.channels_enabled === true
   // The same read says whether Feature Previews draws Kiro Managed Environments.
   const managedEnvAvailable = (cfgQ.data as { managed_env_available?: unknown } | undefined)?.managed_env_available === true
+  // And whether the Decisions card draws its sub-agent task switch, through the card's
+  // own reader so the two cannot disagree about what counts as on.
+  const modelRouteDeriveOn = cfgQ.isSuccess && readModelRouteDerive(cfgQ.data)
   // The `['slack-config']` read Settings > Slack itself renders from, from cache
   // only: it carries the server's own answer to whether Connections offers the
   // Slack card (`slack_mcp_card`), which with the saved switch is the page's whole
@@ -106,7 +110,7 @@ export function useSettingsSearchGovernance(
     ? computerUse.supported && computerUse.cursor_motion_supported
     : undefined
   return useMemo(
-    () => ({ decisionsEnabled, tipsEnabled, updateSwitches: { app, gateway }, kiroSignInOffered, remoteCrewsEnabled, channelsOn, managedEnvAvailable, slackToolsShown, remoteControlShown, cursorMotionShown }),
-    [decisionsEnabled, tipsEnabled, app, gateway, kiroSignInOffered, remoteCrewsEnabled, channelsOn, managedEnvAvailable, slackToolsShown, remoteControlShown, cursorMotionShown],
+    () => ({ decisionsEnabled, tipsEnabled, updateSwitches: { app, gateway }, kiroSignInOffered, remoteCrewsEnabled, channelsOn, managedEnvAvailable, slackToolsShown, remoteControlShown, cursorMotionShown, modelRouteDeriveOn }),
+    [decisionsEnabled, tipsEnabled, app, gateway, kiroSignInOffered, remoteCrewsEnabled, channelsOn, managedEnvAvailable, slackToolsShown, remoteControlShown, cursorMotionShown, modelRouteDeriveOn],
   )
 }

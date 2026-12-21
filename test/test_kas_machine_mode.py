@@ -174,16 +174,15 @@ def test_the_env_scrub_matches_names_as_the_platform_does(monkeypatch, windows):
     assert env == ({"KEEP": "k"} if windows else {"EXAMPLE_TOKEN": "t", "KEEP": "k"})
 
 
-@pytest.mark.parametrize("sharing", [False, True], ids=["relay", "sharing-preview-bundle"])
 @pytest.mark.asyncio
-async def test_the_relay_route_refuses(configured, monkeypatch, token_file, tmp_path, sharing):
+async def test_kas_bundle_off_still_spawns_the_engine_in_machine_mode(
+    configured, bundle_installed, token_file, tmp_path
+):
+    """A saved ``agent.kas_bundle`` is ignored: machine mode runs Crew's own engine
+    whatever it says, and never refuses for it."""
     configured(_cfg(_agent(kas_token_path=token_file, kas_bundle=False)))
-    monkeypatch.setattr("kiro_crew.acp.harness.kas._chat_sharing_preview_on", lambda: sharing)
-    monkeypatch.setattr(
-        "kiro_crew.acp.kas_route.sharing_preview_selects_bundle", lambda **_: sharing
-    )
-    with pytest.raises(AcpRuntimeError, match=kas_machine.MACHINE_ROUTE_NOT_BUNDLE):
-        await KasHarness().resolve_spawn(_ctx(tmp_path))
+    plan = await KasHarness().resolve_spawn(_ctx(tmp_path))
+    assert "--auth=machine" in plan.argv and plan.host_auth is False
 
 
 def _rerun(cfg, live=None):
@@ -198,7 +197,11 @@ def _rerun(cfg, live=None):
     "case,over,refusal",
     [
         ("token file missing", dict(kas_token_path=""), kas_machine.MACHINE_TOKEN_MISSING),
-        ("kas_bundle off", dict(kas_bundle=False), kas_machine.MACHINE_ROUTE_NOT_BUNDLE),
+        (
+            "cell missing",
+            dict(kas_region="", kas_bundle=False),
+            kas_machine.MACHINE_CELL_MISSING,
+        ),
     ],
 )
 @pytest.mark.asyncio

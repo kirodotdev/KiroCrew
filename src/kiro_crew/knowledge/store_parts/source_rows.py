@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+from kiro_crew import _sqlite_compat
 from kiro_crew._sqlite_compat import sqlite3
 
 if TYPE_CHECKING:
@@ -453,7 +454,7 @@ def retire_auto_registered_folder(self: KnowledgeStore, source_id: str) -> bool:
         self.db.execute("COMMIT")
         return moved
     except Exception:
-        self.db.execute("ROLLBACK")
+        _sqlite_compat.rollback_if_open(self.db)
         raise
 
 
@@ -567,7 +568,7 @@ def revise_source_properties(
         self.db.execute("COMMIT")
         return props if cur.rowcount > 0 else None
     except Exception:
-        self.db.execute("ROLLBACK")
+        _sqlite_compat.rollback_if_open(self.db)
         raise
 
 

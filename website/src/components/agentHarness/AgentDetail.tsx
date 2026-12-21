@@ -26,6 +26,11 @@ const NODE_DOWNLOAD_URL = 'https://nodejs.org/en/download'
  * line says which release this host has instead of "Install it": the command
  * below replaces it with the verified one.
  *
+ * A harness whose own CLI resolves while its ACP adapter does not
+ * (`present_components`) is not "Install Codex": the first line names the
+ * adapter, and the next one says the CLI was found, so a reader who has the CLI
+ * does not go and reinstall it.
+ *
  * An `npm ...` command gets one more line naming Node.js and linking its
  * download page: npm ships with Node.js, so on a host without it the command
  * fails with "npm: command not found" and nothing else on the card says why.
@@ -38,6 +43,7 @@ const NODE_DOWNLOAD_URL = 'https://nodejs.org/en/download'
  * card says "Install it" and gives the reader nothing to install it with.
  */
 export function AgentInstallDetail({ name, probe, installGuideUrl }: { name: string; probe: AcpBackendProbe; installGuideUrl?: string }) {
+  const cliFound = (probe.present_components?.length ?? 0) > 0
   return (
     <>
       <p className="text-[13px] font-medium text-text">
@@ -46,8 +52,18 @@ export function AgentInstallDetail({ name, probe, installGuideUrl }: { name: str
               name,
               version: probe.found_version,
             })
-          : i18nT('components.kiroPrerequisiteGate.agent_install_on_host', { name })}
+          : cliFound
+            ? i18nT('components.kiroPrerequisiteGate.agent_install_adapter_on_host', {
+                name,
+                components: fmtList(probe.missing_components, { style: 'narrow' }),
+              })
+            : i18nT('components.kiroPrerequisiteGate.agent_install_on_host', { name })}
       </p>
+      {cliFound && (
+        <p className="text-[12px] text-muted">
+          {i18nT('components.kiroPrerequisiteGate.agent_cli_found', { name })}
+        </p>
+      )}
       {probe.install_command ? (
         <>
           <CopyCommand>
@@ -107,7 +123,8 @@ export function AgentInstallDetail({ name, probe, installGuideUrl }: { name: str
  * omits it for the harness already in use. `onRecheck` absent means no Check
  * again: there is nothing to re-check on an agent that is installed, ready and
  * allowed to start, and nothing this machine holds decides an option the build
- * never offers.
+ * never offers. `stillMissing` adds the line saying a finished Check again
+ * found the harness missing, so a press that changed nothing shows it ran.
  */
 export function AgentDetailActions({
   name,
@@ -119,6 +136,7 @@ export function AgentDetailActions({
   switching,
   onRecheck,
   rechecking,
+  stillMissing = false,
 }: {
   name: string
   onUse?: () => void
@@ -135,6 +153,8 @@ export function AgentDetailActions({
   switching: boolean
   onRecheck?: () => void
   rechecking: boolean
+  /** The last Check again of this harness finished and its row still reads missing. */
+  stillMissing?: boolean
 }) {
   // Nothing to press: no row rather than an empty one holding its padding.
   if (!onUse && !onRecheck) return null
@@ -171,6 +191,16 @@ export function AgentDetailActions({
           {i18nT('components.kiroPrerequisiteGate.check_again')}
         </Btn>
       )}
+      {onRecheck && stillMissing && <RecheckStillMissing name={name} />}
     </div>
+  )
+}
+
+/** The answer to a finished Check again that finds the harness missing. */
+export function RecheckStillMissing({ name }: { name: string }) {
+  return (
+    <p role="status" data-testid="agent-recheck-still-missing" className="m-0 basis-full text-[12px] leading-relaxed text-muted">
+      {i18nT('components.kiroPrerequisiteGate.agent_recheck_still_missing', { name })}
+    </p>
   )
 }

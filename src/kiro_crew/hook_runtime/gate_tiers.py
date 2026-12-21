@@ -18,15 +18,14 @@ it.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from kiro_crew.hooks import (
-        _GATE_TIER_KINDS,
+        _APPROVER_PRESENT,
         _HOST_SEARCH_BUILTIN_TOOLS,
         _READ_ONLY_TOOL_KINDS,
-        GateRule,
         GateTier,
         HookManager,
         HooksConfig,
@@ -49,7 +48,7 @@ if TYPE_CHECKING:
         _is_host_search_builtin_call,
         _normalize_tool_name,
         _note_title_only_grant_pattern,
-        _search_deny_target,
+        _search_deny_targets,
         _tool_matches,
         audit_bash_exfiltration,
         builtin_names,
@@ -70,6 +69,8 @@ if TYPE_CHECKING:
         security,
         sensitive_path_refusal,
         sensitive_write_path_refusal,
+        share_read_asks,
+        share_read_needs_card,
         target_paths,
         title_is_trusted_mcp_identity,
         untruncated_shell_title,
@@ -909,8 +910,7 @@ def _tier_search_target(facts: GateFacts, tier: GateTier) -> ToolHookResult | No
     (ratcheted in the tests), so a built-in's only possible hit is the incidental
     one this tier exists to drop.
     """
-    targets = (_search_deny_target(facts.call.raw_params, trim=t) for t in (True, False))
-    for search_target in filter(None, dict.fromkeys(targets)):
+    for search_target in _search_deny_targets(facts.call.raw_params):
         reason = facts.authority.is_denied_synthesized_target(
             search_target,
             facts.manager.operator_denied_regexes(),
@@ -1274,14 +1274,23 @@ def _spec_command_granted(call: ToolCall, names: tuple[str, ...]) -> bool:
     by :mod:`kiro_crew.platform.allowed_commands`, which accepts only the syntax
     both engines read alike and matches it in linear time; any other grants nothing.
     Every file a redirect opens must pass Crew's floors
-    (:func:`kiro_crew.platform.redirect_floor.redirects_clear`).
+    (:func:`kiro_crew.platform.redirect_floor.redirects_clear`), and, where a person
+    can answer, one the read-only row's share test (:func:`share_read_needs_card`)
+    leaves to the card, whole or after a ``::`` (PowerShell's ``FileSystem::``),
+    keeps the prompt.
     """
     if not call.spec_granted_commands or "execute_bash" not in names or not call.is_shell:
         return False
     from kiro_crew.platform.redirect_floor import redirects_clear
 
     return _command_matches_any(call.command, call.spec_granted_commands) and redirects_clear(
-        call.command, call.spec_write_cwd
+        call.command,
+        call.spec_write_cwd,
+        lambda target: _APPROVER_PRESENT.get()
+        and any(
+            share_read_needs_card(name, project_dir=call.session_cwd)
+            for name in (target, target.rsplit("::", 1)[-1])
+        ),
     )
 
 
@@ -1451,7 +1460,7 @@ def _write_target_uncovered(target: str, patterns: Sequence[str], cwd: str) -> s
         _resolved_forms_bounded,
     )
 
-    expanded = _fold_same_file_alias(os.path.expanduser(target))
+    expanded = _fold_same_file_alias(os.path.expanduser(target), loopback=False)
     if not os.path.isabs(expanded):
         if not os.path.isabs(cwd):
             return "it is a relative path and the session directory is unknown"
@@ -1803,6 +1812,8 @@ def _tier_read_only(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
         # watching, so git falls through to the surface's own approval instead.
         command = call.command
         if command and not command_invokes_git(command) and is_read_only_bash(command):
+            if not facts.classifier_only and share_read_asks(call, command):
+                return None
             return ToolHookResult.auto_approve(read_only=True)
         return None
     from kiro_crew.slack.gateway import _is_read_only_tool
@@ -1859,6 +1870,8 @@ def _tier_read_only(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
         ):
             return ToolHookResult.auto_approve(read_only=True)
         return ToolHookResult.allow()
+    if share_read_asks(call):
+        return ToolHookResult.allow() if kind else None
     # kiro-cli's file searches (``grep``, ``glob``, a read-only ``code`` lookup),
     # proven by the host-stamped identity and the call's own arguments
     # (``_is_host_search_builtin_call``): the kind kiro-cli stamps on them is
@@ -1947,52 +1960,3 @@ def _tier_read_only(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
     if _is_read_only_tool(call.title):
         return ToolHookResult.auto_approve(read_only=True)
     return None
-
-
-# ── the table's own soundness ─────────────────────────────────────────────────
-
-
-def shell_rules(tiers: Sequence[GateTier]) -> Iterator[GateTier | GateRule]:
-    """Every check of *tiers* that judges a shell command line, in table order.
-
-    A per-target tier contributes its rules that name a ``shell_rule``; any other
-    tier contributes itself when it names one. ``hooks.SHELL_DENY_TIERS`` is this
-    projection of ``GATE_TIERS`` written out as a literal, so the denial
-    differential can read it without importing the product.
-    """
-    for tier in tiers:
-        if tier.rules:
-            yield from (rule for rule in tier.rules if rule.shell_rule)
-        elif tier.shell_rule:
-            yield tier
-
-
-def gate_tier_problems(tiers: Sequence[GateTier]) -> list[str]:
-    """Why *tiers* is not a sound gate table, or ``[]``.
-
-    The kinds must be monotone in ``_GATE_TIER_KINDS`` order -- every security deny
-    before the policy deny, every deny before any grant, the classifier last --
-    because a deny tier that moved below a grant would let the grant re-admit
-    something the deny blocked. Names, rule names included, are unique, since a
-    verdict's ``tier`` names the row that decided. Only a deny tier carries
-    per-target rules, because a rule can only refuse.
-    """
-    problems: list[str] = []
-    ranks = [_GATE_TIER_KINDS.index(t.kind) if t.kind in _GATE_TIER_KINDS else -1 for t in tiers]
-    for tier, rank in zip(tiers, ranks):
-        if rank < 0:
-            problems.append(f"tier {tier.name!r} has unknown kind {tier.kind!r}")
-        if tier.rules and tier.kind != "deny":
-            problems.append(f"tier {tier.name!r} carries per-target rules but is {tier.kind!r}")
-    for (before, rank_before), (after, rank_after) in zip(
-        zip(tiers, ranks), zip(tiers[1:], ranks[1:])
-    ):
-        if rank_after < rank_before:
-            problems.append(
-                f"tier {after.name!r} ({after.kind}) runs after {before.name!r} ({before.kind})"
-            )
-    names = [t.name for t in tiers] + [r.name for t in tiers for r in t.rules]
-    problems.extend(
-        f"name {name!r} is used twice" for name in sorted({n for n in names if names.count(n) > 1})
-    )
-    return problems

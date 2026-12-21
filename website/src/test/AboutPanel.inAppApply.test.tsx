@@ -152,6 +152,9 @@ function mountWeb() {
   )
 }
 
+/** Moves the fake clock inside act(): the armed countdown ticks every second and the poll every five. */
+const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+
 describe('AboutPanel in-app update (arm + approve)', () => {
   beforeEach(() => {
     delete (window as unknown as { updateAPI?: unknown }).updateAPI
@@ -625,13 +628,13 @@ describe('AboutPanel in-app update (arm + approve)', () => {
       await screen.findByTestId('in-app-update-armed')
       // Let the 5s liveness poll fire; the state flip lands on the poll's
       // own microtask, so wait for the rerender rather than asserting inline.
-      await vi.advanceTimersByTimeAsync(5100)
+      await advance(5100)
       await waitFor(() => expect(screen.getByTestId('in-app-update-applying')).toBeTruthy())
       // A progress push renders inline.
-      store.dispatch(setUpdateProgress({ step: 'building', detail: 'Building the new environment…' } as never))
+      act(() => { store.dispatch(setUpdateProgress({ step: 'building', detail: 'Building the new environment…' } as never)) })
       await waitFor(() => expect(screen.getByTestId('apply-progress').textContent).toContain('Installing v9.9.9'))
       // A failed push pins the failure with a retry — never a silent reset.
-      store.dispatch(setUpdateProgress({ step: 'failed', detail: 'wheel SHA-256 mismatch' } as never))
+      act(() => { store.dispatch(setUpdateProgress({ step: 'failed', detail: 'wheel SHA-256 mismatch' } as never)) })
       const failed = await screen.findByTestId('in-app-update-failed')
       expect(failed.textContent).toContain('wheel SHA-256 mismatch')
       expect(screen.getByRole('button', { name: /try again/i })).toBeTruthy()
@@ -661,12 +664,12 @@ describe('AboutPanel in-app update (arm + approve)', () => {
       mountWeb()
       fireEvent.click(await screen.findByRole('button', { name: /update to v9\.9\.9/i }))
       await screen.findByTestId('in-app-update-armed')
-      await vi.advanceTimersByTimeAsync(5100)
+      await advance(5100)
       await waitFor(() => expect(screen.getByTestId('in-app-update-applying')).toBeTruthy())
-      store.dispatch(setUpdateProgress({ step: 'building', detail: 'Building the new environment…' } as never))
+      act(() => { store.dispatch(setUpdateProgress({ step: 'building', detail: 'Building the new environment…' } as never)) })
       // The gateway's staged success: the new version is installed beside the
       // running one and starts at the next restart.
-      store.dispatch(setUpdateProgress({ step: 'done', detail: 'v9.9.9 installed. Restart to use it.' } as never))
+      act(() => { store.dispatch(setUpdateProgress({ step: 'done', detail: 'v9.9.9 installed. Restart to use it.' } as never)) })
       // Until the next status push, the flow offers nothing to click.
       await waitFor(() => expect(screen.getByTestId('in-app-update-done')).toBeTruthy())
       expect(screen.queryByTestId('in-app-update-action')).toBeNull()
@@ -681,7 +684,7 @@ describe('AboutPanel in-app update (arm + approve)', () => {
       await waitFor(() => expect(screen.getByTestId('in-app-update-installed')).toBeTruthy())
       expect(screen.queryByTestId('in-app-update-action')).toBeNull()
       // Past the grace window that used to turn a silent apply into "ended".
-      await vi.advanceTimersByTimeAsync(60_000)
+      await advance(60_000)
       expect(screen.queryByTestId('arm-ended-note')).toBeNull()
       expect(screen.getByTestId('gateway-restart-installed')).toBeTruthy()
     } finally {
@@ -709,7 +712,7 @@ describe('AboutPanel in-app update (arm + approve)', () => {
       mountWeb()
       fireEvent.click(await screen.findByTestId('in-app-update-action'))
       await screen.findByTestId('in-app-update-armed')
-      await vi.advanceTimersByTimeAsync(5100)
+      await advance(5100)
       await waitFor(() => expect(screen.getByTestId('in-app-update-applying')).toBeTruthy())
     }
 
@@ -719,7 +722,7 @@ describe('AboutPanel in-app update (arm + approve)', () => {
         await approveAndApply()
         // A gateway that relaunches before applying arms the update for the next
         // start and pushes `done`; the next frame names the arm, never an install.
-        store.dispatch(setUpdateProgress({ step: 'done', detail: 'armed' } as never))
+        act(() => { store.dispatch(setUpdateProgress({ step: 'done', detail: 'armed' } as never)) })
         await waitFor(() => expect(screen.getByTestId('in-app-update-done')).toBeTruthy())
         act(() => { store.dispatch(sseStatus({ ...ARMABLE_STATUS, update_armed_version: '9.9.9' } as never)) })
         await waitFor(() => expect(screen.getByTestId('gateway-restart-armed')).toBeTruthy())
@@ -764,7 +767,7 @@ describe('AboutPanel in-app update (arm + approve)', () => {
         await approveAndApply()
         // A channel switch moves the offer while 9.9.9 is still installing.
         act(() => { store.dispatch(sseStatus({ ...ARMABLE_STATUS, update_latest_version: '9.10.0' } as never)) })
-        store.dispatch(setUpdateProgress({ step: 'done', detail: 'v9.9.9 installed' } as never))
+        act(() => { store.dispatch(setUpdateProgress({ step: 'done', detail: 'v9.9.9 installed' } as never)) })
         await waitFor(() => expect(screen.getByTestId('in-app-update-done')).toBeTruthy())
         // The next frame marks 9.9.9 installed, which is not the version offered now.
         act(() => {
@@ -805,11 +808,11 @@ describe('AboutPanel in-app update (arm + approve)', () => {
       mountWeb()
       fireEvent.click(await screen.findByRole('button', { name: /update to v9\.9\.9/i }))
       await screen.findByTestId('in-app-update-armed')
-      await vi.advanceTimersByTimeAsync(5100)
+      await advance(5100)
       await waitFor(() => expect(screen.getByTestId('in-app-update-applying')).toBeTruthy())
       // Installing has its progress line and nothing to press.
       expect(screen.queryByTestId('in-app-update-action')).toBeNull()
-      await vi.advanceTimersByTimeAsync(APPLY_START_GRACE_MS + 100)
+      await advance(APPLY_START_GRACE_MS + 100)
       await waitFor(() => expect(screen.getByTestId('in-app-update')).toBeTruthy())
       expect(screen.getByTestId('arm-ended-note')).toBeTruthy()
       expect(screen.getByRole('button', { name: /update to v9\.9\.9/i })).not.toBeDisabled()
@@ -974,7 +977,7 @@ describe('AboutPanel in-app update (arm + approve)', () => {
       releaseMountRead({ armed: false })
 
       // The next liveness poll still finds the arm, and the panel is still waiting.
-      await vi.advanceTimersByTimeAsync(5100)
+      await advance(5100)
       await waitFor(() => expect(qc.getQueryData(['update-arm-status'])).toEqual(LIVE_ARM))
       expect(screen.getByTestId('in-app-update-armed')).toBeTruthy()
       expect(screen.getByTestId('approve-command').textContent).toContain('kirocrew update approve')
@@ -1011,7 +1014,7 @@ describe('AboutPanel in-app update (arm + approve)', () => {
       const pollsFailed = async (polls: number) => {
         const settled = () => failedReads === polls * 2 && qc.getQueryState(['update-arm-status'])?.fetchStatus === 'idle'
         // Bounded: 20 s of fake time (four 5 s poll intervals), in quarter-second steps.
-        for (let step = 0; step < 80 && !settled(); step++) await vi.advanceTimersByTimeAsync(250)
+        for (let step = 0; step < 80 && !settled(); step++) await advance(250)
         expect(failedReads).toBe(polls * 2)
         expect(qc.getQueryState(['update-arm-status'])?.fetchStatus).toBe('idle')
         await act(async () => {})
@@ -1055,7 +1058,7 @@ describe('AboutPanel in-app update (arm + approve)', () => {
         } as never
       })
       // Bounded: 25 s of fake time (five 5 s poll intervals), in quarter-second steps.
-      for (let step = 0; step < 100 && reads < 7; step++) await vi.advanceTimersByTimeAsync(250)
+      for (let step = 0; step < 100 && reads < 7; step++) await advance(250)
       expect(reads).toBe(7)
       expect(qc.getQueryState(['update-arm-status'])?.fetchFailureReason).toBeNull()
       const err = await screen.findByTestId('arm-poll-error')
@@ -1085,10 +1088,10 @@ describe('AboutPanel in-app update (arm + approve)', () => {
       fireEvent.click(within(about).getByRole('button', { name: /update to v9\.9\.9/i }))
       await waitFor(() => expect(within(overlay).getByTestId('in-app-update-armed')).toBeTruthy())
       server = { armed: false }
-      await vi.advanceTimersByTimeAsync(5100)
+      await advance(5100)
       await waitFor(() => expect(within(about).getByTestId('in-app-update-applying')).toBeTruthy())
       await waitFor(() => expect(within(overlay).getByTestId('in-app-update-applying')).toBeTruthy())
-      store.dispatch(setUpdateProgress({ step: 'failed', detail: 'wheel SHA-256 mismatch' } as never))
+      act(() => { store.dispatch(setUpdateProgress({ step: 'failed', detail: 'wheel SHA-256 mismatch' } as never)) })
       await waitFor(() => expect(within(about).getByTestId('in-app-update-failed')).toBeTruthy())
       await waitFor(() => expect(within(overlay).getByTestId('in-app-update-failed')).toBeTruthy())
 
@@ -1126,7 +1129,7 @@ describe('AboutPanel in-app update (arm + approve)', () => {
       // The arm lapses unapproved. The cache still holds this copy's own live
       // answer from before the lapse, which must not bring it back.
       vi.setSystemTime(Date.now() + 601_000)
-      await vi.advanceTimersByTimeAsync(1000)
+      await advance(1000)
       await within(about).findByTestId('arm-expired-note')
 
       // The update-found dialog opens, reads "nothing armed", arms, and closes.
@@ -1161,10 +1164,10 @@ describe('AboutPanel in-app update (arm + approve)', () => {
       await screen.findByTestId('in-app-update-armed')
 
       // The arm goes away before its deadline with no apply, and another tab arms.
-      await vi.advanceTimersByTimeAsync(5100)
+      await advance(5100)
       await screen.findByTestId('in-app-update-applying')
       server = LIVE_ARM
-      await vi.advanceTimersByTimeAsync(APPLY_START_GRACE_MS + 100)
+      await advance(APPLY_START_GRACE_MS + 100)
 
       await screen.findByTestId('in-app-update-armed')
       expect(screen.getByTestId('approve-command').textContent).toContain('kirocrew update approve')

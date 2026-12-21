@@ -54,7 +54,7 @@ describe('KasEngineNotice', () => {
     kasBundleStatus.mockResolvedValue(status({ installing: true, progress: { done: 25, total: 100 } }))
     renderWithProviders(<KasEngineNotice />)
     const notice = await screen.findByTestId('kas-engine-downloading', {}, CHAINED_QUERY_TIMEOUT)
-    expect(notice.textContent).toMatch(/Downloading .*KAS engine/)
+    expect(notice.textContent).toMatch(/Downloading .*Kiro Agent engine/)
     expect(notice.textContent).toMatch(/25/)
   })
 

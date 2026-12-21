@@ -25,6 +25,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock
 import pytest
 
 from kiro_crew import runtime_death
+from kiro_crew.acp.liveness import ToolCallState
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.dashboard.chat_runner import _STARTED_QUEUE_IDS, _STARTED_TURN_CONSUMPTION
 from kiro_crew.dashboard.handlers import messaging as messaging_handlers
@@ -812,3 +813,169 @@ async def test_an_agent_only_notice_reaches_the_agent_and_adds_no_row(done: _Don
     assert await notify("dashboard:main", "resumed SECRET", None, visible=False) is True
     tab.append.assert_not_called()
     assert tab._pending_subagent_failures == ["resumed [R]"]
+
+
+# ── health notices ───────────────────────────────────────────────────────────
+
+
+def _health_tab(
+    done: _Done, monkeypatch: pytest.MonkeyPatch, *, takes: bool = True, paused: bool = False
+) -> MagicMock:
+    """An idle tab bound to the parent; *takes* is whether the queue drain starts the notice."""
+    from kiro_crew import crew_pause
+    from kiro_crew.dashboard import session_control, session_deliver
+
+    slot = MagicMock(name="tab", key="main", executor="local", window_pending=False)
+    slot.linked_session_key = ""
+    slot.running = False
+    slot._queue = []
+
+    def _append(text: str, *, kind: str = "", meta: Any = None) -> str:
+        slot._queue.append({"id": "h1", "content": text, "kind": kind, "meta": meta})
+        return "h1"
+
+    def _remove(queue_id: str) -> str | None:
+        kept = [item for item in slot._queue if item["id"] != queue_id]
+        gone = len(kept) != len(slot._queue)
+        slot._queue[:] = kept
+        return "removed" if gone else None
+
+    async def _drain(_state: Any, drained: Any, ids_before: set[str]) -> bool:
+        assert drained is slot and ids_before == set()
+        if takes:
+            slot._queue.clear()  # the drain consumed the head and started its turn
+        return takes
+
+    slot.queue_append = MagicMock(side_effect=_append)
+    slot.queue_remove_by_id = MagicMock(side_effect=_remove)
+    monkeypatch.setattr(session_deliver, "drain_behind_waiting", _drain)
+    monkeypatch.setattr(session_control, "containment_meta", lambda _state, _slot: {"fence": 1})
+    monkeypatch.setattr(crew_pause, "holds_slot", lambda _slot: paused)
+    done.bound_slot = slot
+    return slot
+
+
+def _running_child(parent: str = "dashboard:main") -> SubagentInfo:
+    """A running child flagged stalled outside any tool call: the fact a notice states."""
+    info = make_info(parent=parent)
+    info.done = False
+    info.stalled = True
+    return info
+
+
+@pytest.mark.asyncio
+async def test_a_health_notice_starts_an_idle_parents_turn_through_the_queue_drain(
+    done: _Done, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slot = _health_tab(done, monkeypatch)
+
+    took = await done.manager_kwargs["on_health_notice"](
+        _running_child(), "stuck SECRET", reason="stalled"
+    )
+
+    assert took is True
+    slot.queue_append.assert_called_once_with(
+        "stuck [R]",
+        kind="subagent_health_prompt",
+        # The admission stamp, injected text, no commands or `$skill` expansions (an
+        # automatic prompt), and the fact the drain rechecks before it starts.
+        meta={
+            "fence": 1,
+            "textInjected": True,
+            "commands_off": True,
+            "expansions_off": True,
+            "subagentHealth": {"id": "a1", "reason": "stalled"},
+        },
+    )
+    slot.queue_remove_by_id.assert_not_called()
+
+
+def test_a_health_notice_turn_is_attributed_to_the_runtime() -> None:
+    from kiro_crew.dashboard.chat_turn.steer_queue import _actor_for_queue_items
+
+    assert _actor_for_queue_items([{"kind": "subagent_health_prompt"}]) == "autonudge"
+
+
+@pytest.mark.parametrize(
+    "why", ["running", "queued", "paused", "stopped", "stale", "in_tool", "finished", "refused"]
+)
+@pytest.mark.asyncio
+async def test_a_health_notice_is_never_left_waiting_in_a_parents_queue(
+    done: _Done, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """A notice that waits can outlive the fact it states, so every such parent declines."""
+    slot = _health_tab(done, monkeypatch, takes=why != "refused", paused=why == "paused")
+    slot.running = why == "running"
+    # A person's Stop holds the tab's sub-agent reports for its next turn.
+    slot._reports_held = why == "stopped"
+    if why == "queued":
+        slot._queue.append({"id": "q0", "content": "an older message", "kind": ""})
+    info = _running_child()
+    info.done = why == "finished"
+    info.stalled = why != "stale"  # "stale": the stalled run streamed again
+    if why == "in_tool":  # waiting on its own tool call, which is not idle
+        info._tool_tracker.dispatch(
+            "call-1", ToolCallState(title="bash", command="sleep 840", is_shell=True)
+        )
+
+    took = await done.manager_kwargs["on_health_notice"](info, "stuck", reason="stalled")
+
+    assert took is False
+    # "refused": the drain would not start it (a closing tab, a Stop), so it is taken back.
+    assert slot.queue_append.called is (why == "refused")
+    assert [item["id"] for item in slot._queue] == (["q0"] if why == "queued" else [])
+    # The drain publishes the slot with the notice still queued, so taking it back
+    # publishes the empty queue; a notice that was never queued publishes nothing.
+    assert done.state.push_slots_update.called is (why == "refused")
+
+
+@pytest.mark.asyncio
+async def test_a_health_notice_never_wakes_a_session_other_than_the_parents(
+    done: _Done, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tab that shows the parent but runs on another session holds none of its context."""
+    slot = _health_tab(done, monkeypatch)
+    slot.key = "other"
+    slot.linked_session_key = "dashboard:other"
+
+    took = await done.manager_kwargs["on_health_notice"](
+        _running_child(), "stuck", reason="stalled"
+    )
+
+    assert took is False
+    slot.queue_append.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "parent", ["cron:nightly", "cron:nightly:run7", "slack:1700000000.000100", "subagent:p1"]
+)
+@pytest.mark.asyncio
+async def test_a_health_notice_wakes_only_a_dashboard_parent(
+    done: _Done, monkeypatch: pytest.MonkeyPatch, parent: str
+) -> None:
+    """Decided by the parent's origin, with or without a tab linked to its exact key: a
+    scheduled job takes no turn outside its schedule."""
+    slot = _health_tab(done, monkeypatch)
+    slot.key = "linked-tab"
+    slot.linked_session_key = parent
+    done.tabs[parent] = "linked-tab"
+
+    took = await done.manager_kwargs["on_health_notice"](
+        _running_child(parent), "stuck", reason="stalled"
+    )
+
+    assert took is False
+    slot.queue_append.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_health_notice_for_a_dashboard_parent_with_no_tab_is_declined(
+    done: _Done,
+) -> None:
+    done.tabs.clear()
+
+    took = await done.manager_kwargs["on_health_notice"](
+        _running_child(), "stuck", reason="stalled"
+    )
+
+    assert took is False

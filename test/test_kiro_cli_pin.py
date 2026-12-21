@@ -265,6 +265,16 @@ def update_checkout(monkeypatch, git_checkout):  # noqa: F811 -- pytest fixture 
 
 
 class TestUpdateKiroCliPin:
+    @pytest.fixture(autouse=True)
+    def _a_role_runs_kiro_cli(self, _floor_monkeypatch):
+        """A configured role runs kiro-cli, so the update reaches its kiro-cli step.
+
+        The default harness, KAS, runs Kiro Crew's own engine and never kiro-cli.
+        """
+        _floor_monkeypatch.setattr(
+            "kiro_crew.crewmate_harness.kiro_cli_runs_anywhere", lambda cfg: True
+        )
+
     def test_update_execs_the_pinned_absolute_path(self, monkeypatch, update_checkout) -> None:
         """argv0 is the RESOLVED path, never the bare name.
 
@@ -342,6 +352,21 @@ class TestUpdateKiroCliPin:
 
 
 class TestDiagnosticsKiroCliPin:
+    @pytest.fixture(autouse=True)
+    def _kiro_cli_selected(self, _floor_monkeypatch):
+        """Select the Kiro CLI harness unless a test picks its own route.
+
+        The default harness, KAS, runs Kiro Crew's own engine, and the version line
+        names that engine instead of asking kiro-cli.
+        """
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
+        from kiro_crew.config import KiroCrewConfig
+
+        agent = SimpleNamespace(acp_backend=ACP_BACKEND_KIRO, kas_bundle=False)
+        _floor_monkeypatch.setattr(
+            KiroCrewConfig, "load", classmethod(lambda cls: SimpleNamespace(agent=agent))
+        )
+
     @staticmethod
     def _capture(monkeypatch, stdout: str = "kiro-cli 9.9.9\n"):
         argvs: list[list[str]] = []
@@ -474,9 +499,17 @@ class TestDiagnosticsKiroCliPin:
         assert line.startswith("not installed")
         assert "kirocrew kas install" in line
 
-    def test_the_engine_line_is_not_selected_on_the_relay_route(self, monkeypatch) -> None:
-        self._route(monkeypatch, backend="kas", bundle=False)
+    def test_the_engine_line_is_not_selected_on_the_kiro_cli_harness(self, monkeypatch) -> None:
+        self._route(monkeypatch, backend="", bundle=False)
         assert diagnostics._kas_engine_version() == "not selected"
+
+    def test_a_saved_kas_bundle_off_still_selects_the_engine_line(self, monkeypatch) -> None:
+        """``agent.kas_bundle`` is ignored: KAS always runs Kiro Crew's own engine."""
+        from kiro_crew.agent_sdk import kas_bundle
+
+        self._route(monkeypatch, backend="kas", bundle=False)
+        monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: None)
+        assert diagnostics._kas_engine_version().startswith("not installed")
 
     @posix_only
     def test_probe_never_runs_a_path_shadowed_shim(self, shadowed_path, monkeypatch) -> None:
@@ -515,12 +548,7 @@ _BARE_NAME_CONSTANTS = {"KIRO_CLI_BIN", "KIRO_CLI_NAME"}
 #: exposure the pin closes — an unattended or click-reachable spawn — does not
 #: apply. Shrink-only: a fixed site must be deleted here or the test fails,
 #: and a new site anywhere is refused outright.
-_KNOWN_INTERACTIVE_SITES = frozenset(
-    {
-        # `kirocrew setup` prerequisite notice: which(KIRO_CLI_BIN), no spawn.
-        "cli_setup.py::_ensure_prerequisites",
-    }
-)
+_KNOWN_INTERACTIVE_SITES: frozenset[str] = frozenset()
 
 
 def _spells_bare_name(node: ast.AST) -> bool:

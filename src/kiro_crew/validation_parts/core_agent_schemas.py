@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from kiro_crew.config.sections import SUBAGENT_MAX_TURNS_CEILING, TASK_KINDS
+from kiro_crew.config.sections import TASK_KINDS
 from kiro_crew.constants import MAX_BANNER_CHARS, MAX_SHORT_STRING
 
 # Reasoning-effort vocabulary: ``effort.py`` is the single source of truth for
@@ -45,6 +45,7 @@ from kiro_crew.validation_parts.input_bounds import (
     LESSON_LIST_OFFSET_MAX,
     MAX_LONG_STRING,
     MAX_MEDIUM_STRING,
+    MODEL_NAME_HINT,
     REGISTERED_AGENT_NAME_RE,
     WORKSPACE_NAME_RE,
 )
@@ -76,7 +77,13 @@ SPAWN_RUN_TASK_ITEM_SCHEMA = ToolSchema(
     tool_name="spawn_run.tasks[]",
     fields=[
         FieldSpec("task", str, required=True, max_len=MAX_LONG_STRING),
-        FieldSpec("model", str, max_len=MAX_SHORT_STRING, pattern=_MODEL_NAME_RE),
+        FieldSpec(
+            "model",
+            str,
+            max_len=MAX_SHORT_STRING,
+            pattern=_MODEL_NAME_RE,
+            pattern_hint=MODEL_NAME_HINT,
+        ),
         FieldSpec("reasoning_effort", str, allowed=EFFORT_VALUES),
         FieldSpec("backend", str, max_len=MAX_SHORT_STRING, pattern=_BACKEND_NAME_RE),
         # Display name for this task's row; see ``normalize_spawn_label``.
@@ -116,10 +123,8 @@ SPAWN_RUN_SCHEMA = ToolSchema(
             item_pattern=REGISTERED_AGENT_NAME_RE,
         ),
         # 0 = "not set" → falls through to config default via `0 or config_value`.
-        # Bounded by the same ceiling the config loader clamps
-        # ``agent.subagent_max_turns`` to, so a per-spawn override can never
-        # exceed what a pinned default is allowed to be.
-        FieldSpec("max_turns", int, min_val=0, max_val=SUBAGENT_MAX_TURNS_CEILING),
+        # No upper bound: a limit is the caller's own choice.
+        FieldSpec("max_turns", int, min_val=0),
         # Optional working directory for the subagent subprocess. Must be
         # absolute, exist, and be under subagent_cwd_allowed_roots. Validated
         # in SubagentManager.spawn.
@@ -130,7 +135,13 @@ SPAWN_RUN_SCHEMA = ToolSchema(
         FieldSpec("isolate", str, max_len=MAX_SHORT_STRING),
         # Optional model override for the subagent (e.g. "deepseek-3.2").
         # When set, the subagent runs on this model instead of the gateway default.
-        FieldSpec("model", str, max_len=MAX_SHORT_STRING, pattern=_MODEL_NAME_RE),
+        FieldSpec(
+            "model",
+            str,
+            max_len=MAX_SHORT_STRING,
+            pattern=_MODEL_NAME_RE,
+            pattern_hint=MODEL_NAME_HINT,
+        ),
         # Optional per-call reasoning-effort override for the subagent(s).
         # Batch-wide, like ``model``. ``""`` (in EFFORT_VALUES) means "unset —
         # defer to the role_efforts['subagent'] pin, else the provider default".
@@ -200,8 +211,14 @@ SPAWN_CONTINUE_SCHEMA = ToolSchema(
         FieldSpec("conversation", str, required=True, max_len=MAX_SHORT_STRING),
         FieldSpec("task", str, required=True, max_len=MAX_LONG_STRING),
         FieldSpec("agent", str, max_len=MAX_SHORT_STRING, pattern=REGISTERED_AGENT_NAME_RE),
-        FieldSpec("max_turns", int, min_val=0, max_val=SUBAGENT_MAX_TURNS_CEILING),
-        FieldSpec("model", str, max_len=MAX_SHORT_STRING, pattern=_MODEL_NAME_RE),
+        FieldSpec("max_turns", int, min_val=0),
+        FieldSpec(
+            "model",
+            str,
+            max_len=MAX_SHORT_STRING,
+            pattern=_MODEL_NAME_RE,
+            pattern_hint=MODEL_NAME_HINT,
+        ),
     ],
 )
 
@@ -347,6 +364,18 @@ PINNED_MEMORY_SCHEMA = ToolSchema(
         FieldSpec("content", str, max_len=2000),
         # The worker a starter acts on: a session key session_create returned.
         FieldSpec("chat", str, max_len=512),
+    ],
+)
+
+# ``memory_rate``: one verdict on one memory after it was used. ``id`` and
+# ``replaced_by`` are a memory as recall or a pinned label shows it; the route
+# resolves them in the caller's own store.
+MEMORY_RATE_SCHEMA = ToolSchema(
+    tool_name="memory_rate",
+    fields=[
+        FieldSpec("id", str, required=True, max_len=600),
+        FieldSpec("verdict", str, required=True, allowed=frozenset({"helped", "wrong"})),
+        FieldSpec("replaced_by", str, max_len=600),
     ],
 )
 

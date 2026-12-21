@@ -22,12 +22,14 @@ Routes (registered in dashboard/server.py):
   POST /api/workflows/definitions                   → explicitly save a definition
   GET/PATCH /api/workflows/definitions/{ref}        → view or append a revision
   DELETE /api/workflows/definitions/{ref}           → remove (tombstone) a saved workflow
+  PUT  /api/workflows/definitions/{ref}/apps        → allow Crew API apps to run it, or stop
   POST /api/workflows/definitions/{ref}/run         → run the exact saved revision
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import math
@@ -39,6 +41,7 @@ from kiro_crew.dashboard.handlers._shared import internal_memory_scope, read_bou
 from kiro_crew.dashboard.request_priority import owner_start_priority
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.workflows.library import APPS_ALLOWED_KEY
 from kiro_crew.workflows.preview import plan_from_source
 from kiro_crew.workflows.step_transcripts import get as step_transcript
 
@@ -47,6 +50,7 @@ logger = logging.getLogger(__name__)
 _OP_DEFINITION_CREATE = "workflow_definition_create"
 _OP_DEFINITION_UPDATE = "workflow_definition_update"
 _OP_DEFINITION_REMOVE = "workflow_definition_remove"
+_OP_DEFINITION_APPS = "workflow_definition_apps"
 _OP_DEFINITION_RUN = "workflow_definition_run"
 _OP_DEFINITION_PROMOTE = "workflow_definition_promote"
 _OP_DEFINITION_UPDATE_PREVIEW = "workflow_definition_update_preview"
@@ -608,6 +612,98 @@ async def api_workflow_definition_remove(request: web.Request) -> web.Response:
     )
 
 
+async def api_workflow_definition_apps(request: web.Request) -> web.Response:
+    """PUT /api/workflows/definitions/{ref}/apps — allow Crew API apps to run it, or stop.
+
+    Body ``{"allowed": true|false, "expected_revision"?: n}``, optional ``expected_id``
+    query as on remove. With ``expected_revision`` (the revision the owner saw) a newer
+    current revision is 409 and nothing is allowed.
+    Owner-only, like every library write: this is the owner's consent that an app
+    holding ``workflows.run`` may start this workflow (``crew_api_workflows``). It
+    allows the revision current now; a later revision needs the owner again.
+    """
+    denied = _require_dashboard_user(request, _OP_DEFINITION_APPS)
+    if denied is not None:
+        return denied
+    # Body-scope import, as in ``api_workflow_definition_remove``.
+    from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
+
+    owner_denied = await require_owner_dashboard_request(request, _OP_DEFINITION_APPS)
+    if owner_denied is not None:
+        return owner_denied
+    # The consent is the machine owner's alone, as every other app consent is
+    # (``crew_api_grant_requests._host_owner_refusal``): a Shared Crew teammate who
+    # passed the gate above may not give an app this workflow.
+    from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
+
+    if not is_host_owner_dashboard_request(request):
+        error = "only the machine owner may allow apps to run a workflow"
+        _audit_authorization(request, _OP_DEFINITION_APPS, "denied", error=error)
+        return _error(error, "owner_only", 403)
+    svc = _svc(request)
+    if svc is None:
+        return _error("workflows not available", "workflows_unavailable", 503)
+    expected_id, id_err = _expected_id(request.query.get("expected_id"))
+    if id_err is not None:
+        return id_err
+    body, body_err = await read_bounded_json(request)
+    if body_err is not None:
+        return body_err
+    assert body is not None  # read_bounded_json returns (dict, None) on success
+    allowed = body.get("allowed")
+    if not isinstance(allowed, bool):
+        return _error("allowed must be true or false", "workflow_apps_invalid", 400)
+    expected_revision = body.get("expected_revision")
+    if expected_revision is not None and (
+        isinstance(expected_revision, bool)
+        or not isinstance(expected_revision, int)
+        or expected_revision < 1
+    ):
+        return _error(
+            "expected_revision must be a whole number from 1", "workflow_apps_invalid", 400
+        )
+    workflow_ref = request.match_info.get("workflow_ref", "")
+    try:
+        out = await asyncio.to_thread(
+            functools.partial(
+                svc.set_definition_apps_allowed,
+                workflow_ref,
+                allowed,
+                expected_id=expected_id,
+                expected_revision=expected_revision,
+            )
+        )
+    except Exception:
+        logger.exception("workflow definition apps change failed")
+        _audit_authorization(
+            request, _OP_DEFINITION_APPS, "failed", error="workflow definition apps change failed"
+        )
+        return _error("could not change the workflow", "workflow_definition_write_failed", 500)
+    if out.get("conflict"):
+        return _error(
+            _redact_obj(out.get("error") or "workflow revision conflict"),
+            "workflow_definition_conflict",
+            409,
+        )
+    if out.get("builtin"):
+        return _builtin_error(out)
+    if out.get("unsupported"):
+        return _error(_redact_obj(out.get("error")), "workflow_apps_unsupported", 400)
+    if not out.get("ok"):
+        return _error("no such saved workflow", "workflow_definition_not_found", 404)
+    definition = out.get("definition") or {}
+    _audit_authorization(
+        request,
+        _OP_DEFINITION_APPS,
+        "completed",
+        resources=(
+            f"workflow_definition:{definition.get('id', '')}"
+            f" apps_allowed_revision:{definition.get(APPS_ALLOWED_KEY, 0)}"
+        ),
+    )
+    return web.json_response(_redact_obj({"ok": True, "definition": definition}))
+
+
 async def api_workflow_definition_run(request: web.Request) -> web.Response:
     """POST /api/workflows/definitions/{ref}/run — execute the exact saved source."""
     denied = _reject_app_caller(request, _OP_DEFINITION_RUN)
@@ -777,18 +873,34 @@ def _rerun_from_index(value: Any) -> int:
     return max(0, value)
 
 
-async def _admit_workflow_run(request: web.Request, svc: Any, body: object) -> Any:
-    """Fair admission (Shared Crew) for a workflow run: it starts now or is refused."""
+async def _admit_workflow_run(
+    request: web.Request,
+    svc: Any,
+    body: object,
+    *,
+    session_key: str | None = None,
+    request_key: bool = True,
+) -> Any:
+    """Fair admission (Shared Crew) for a workflow run: it starts now or is refused.
+
+    *session_key* is the admission's session when the caller names it (a Crew API app,
+    whose headers say nothing trusted); else the ``X-Session-Key`` header's.
+    *request_key* is ``admit_background_run``'s: False never replays on the
+    request's ``Idempotency-Key``.
+    """
     from kiro_crew.shared_crew.admission import OperationKind
     from kiro_crew.shared_crew.admission_entry import admit_background_run, workflow_probe
 
+    if session_key is None:
+        session_key = request.headers.get("X-Session-Key", "")
     return await admit_background_run(
         request,
         operation=OperationKind.WORKFLOW,
-        session_key=request.headers.get("X-Session-Key", "") or "workflow",
+        session_key=session_key or "workflow",
         probe=workflow_probe(svc),
         cancel=getattr(svc, "cancel", None),
         body=body,
+        request_key=request_key,
     )
 
 
@@ -797,15 +909,21 @@ async def _start_admitted(
     svc: Any,
     body: object,
     start: Callable[[], Awaitable[dict[str, Any]]],
+    *,
+    session_key: str | None = None,
+    request_key: bool = True,
 ) -> dict[str, Any] | web.Response:
     """Start a workflow run under fair admission (Shared Crew): now, or refused.
 
     Returns the refusal response, or the start's own result. An admitted start
-    that produced no run gives its slot back.
+    that produced no run gives its slot back. *session_key* and *request_key*
+    are :func:`_admit_workflow_run`'s.
     """
     from kiro_crew.shared_crew.containment import principal_scope
 
-    run_admission = await _admit_workflow_run(request, svc, body)
+    run_admission = await _admit_workflow_run(
+        request, svc, body, session_key=session_key, request_key=request_key
+    )
     if run_admission.rejected:
         return run_admission.refusal_response()
     if run_admission.replayed:

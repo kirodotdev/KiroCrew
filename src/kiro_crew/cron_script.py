@@ -48,6 +48,7 @@ from kiro_crew.cron_script_child_env import (
     _publish_script_session_token,
     _record_cron_scratch_owner,
     _resolve_dial_port,
+    _secret_file_dir,
 )
 from kiro_crew.cron_script_grants import (
     GRANT_REAPPROVAL_ERRORS,
@@ -248,8 +249,8 @@ def run_script_sandboxed(
     script_body: bytes | None = None
     pinned_dir: str | None = None
     # Validated BEFORE the first temp file of this run: the pinned dir, the
-    # launcher and the secret file below all use ``dir=None``, which is the
-    # process-wide default -- a value cached at gateway start that can name a
+    # launcher and the secret file (on Windows its folder) below use ``dir=None``,
+    # the process-wide default -- a value cached at gateway start that can name a
     # directory reclaimed since. See ``_default_temp_dir``.
     _default_temp_dir()
     if secret_env:
@@ -456,8 +457,8 @@ def run_script_sandboxed(
     # inside a live gateway a stale KIROCREW_INTERNAL_SECRET or a stale per-port
     # .secret file would win the derivation and 403 every notify().
     internal_secret = _child_internal_secret(internal_secret_provider, dial_port)
-    # Write secret to temp file for ScriptContext (scrubbed from env)
-    secret_fd, secret_path = tempfile.mkstemp(prefix="kirocrew_secret_")
+    secret_dir = _secret_file_dir()  # secret file for ScriptContext (scrubbed from env)
+    secret_fd, secret_path = tempfile.mkstemp(prefix="kirocrew_secret_", dir=secret_dir)
     from kiro_crew.session_token_sig import retract_session_token
 
     script_session_token = ""
@@ -820,8 +821,8 @@ def run_script_sandboxed(
         retract_session_token(script_session_token)
         Path(launcher_path).unlink(missing_ok=True)
         Path(secret_path).unlink(missing_ok=True)
-        if pinned_dir:
-            shutil.rmtree(pinned_dir, ignore_errors=True)
+        for private_dir in filter(None, (secret_dir, pinned_dir)):
+            shutil.rmtree(private_dir, ignore_errors=True)
         if not cron_scratch_used:
             _discard_unused_cron_scratch(cron_scratch)
         if sandbox_cleanup:
@@ -1438,6 +1439,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
     )
     from kiro_crew.cron_script_context import (  # noqa: F401
         _ACCOUNT_RESOURCE_RE,
+        _BOT_CRON_SESSION_HINT,
         _CFN_PHYSICAL_NAME_RE,
         _COULD_CARRY_DATA_OUT,
         _READS_AS_CREDENTIAL,

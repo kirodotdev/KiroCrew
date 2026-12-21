@@ -8,8 +8,11 @@ teammate and an app credential cannot pause, narrow or resume any grant, the app
 own included.
 
 The update takes ``status: paused``, ``bots`` and ``entitlements``, each of which may
-only take something away. An installed App's grant takes only ``status``: its Bots
-follow the App's page, and a resume of one paused because the App is off is 409. The other fields of the contract's
+only take something away, and ``rate_limit_per_minute``, the grant's requests a minute
+from 1 to ``crew_api_auth.REQUESTS_PER_MINUTE``, the number a grant gets until the owner
+lowers it, so even setting it back gives no more than the consent did. An installed
+App's grant takes only ``status`` and ``rate_limit_per_minute``: its Bots follow the
+App's page, and a resume of one paused because the App is off is 409. The other fields of the contract's
 ``UpdateGrantRequest`` are not served, and a body with any of them is 422 with nothing
 changed. A pause is written and synced first, then the grant's running turns are
 stopped as a revoke stops them, with no lock of the grant record held; while it lasts
@@ -24,6 +27,7 @@ from typing import Any, Final
 
 from aiohttp import web
 
+from kiro_crew.dashboard import crew_api_auth
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard.crew_api_grant_requests import (
     _BODY_MAX,
@@ -39,7 +43,9 @@ logger = logging.getLogger(__name__)
 UPDATE_OPERATION: Final = "crew_api.grants.update"
 RESUME_OPERATION: Final = "crew_api.grants.resume"
 #: The ``UpdateGrantRequest`` fields this gateway serves.
-SERVED_FIELDS: Final = frozenset({"status", "bots", "entitlements"})
+SERVED_FIELDS: Final = frozenset(
+    {"status", "bots", "entitlements", la.RATE_LIMIT, "workspace_roots"}
+)
 #: The ones the contract defines that are not served yet: each answers 422.
 NOT_SERVED_FIELDS: Final = frozenset({"quota", "wake_limits", "monitor", "notify_per_hour"})
 
@@ -51,9 +57,9 @@ _NOT_FOUND = (404, "not_found", "no such grant, or it has been revoked or has ex
 
 def _read_update(
     body: Any,
-) -> tuple[bool, list[str] | None, list[str] | None] | web.Response:
-    """``(pause, bots, entitlements)`` from an update's body, or the 400 or 422 that
-    refuses it."""
+) -> tuple[bool, list[str] | None, list[str] | None, int | None, list[str] | None] | web.Response:
+    """``(pause, bots, entitlements, rate limit, work folders)`` from an update's body, or the 400 or
+    422 that refuses it."""
     if not isinstance(body, dict) or not body:
         return _error(400, "invalid_request", "the body must be an object with a field")
     unknown = set(body) - SERVED_FIELDS - NOT_SERVED_FIELDS
@@ -87,11 +93,28 @@ def _read_update(
         if not (isinstance(given, list) and all(isinstance(e, str) for e in given)):
             return _error(400, "invalid_request", "entitlements must be a list of strings")
         entitlements = given
-    return "status" in body, bots, entitlements
+    rate: int | None = None
+    if la.RATE_LIMIT in body:
+        given = body[la.RATE_LIMIT]
+        # JSON Schema's integer type accepts 3.0; store it as the int the grant reads.
+        rate = int(given) if isinstance(given, float) and given.is_integer() else given
+        most = crew_api_auth.REQUESTS_PER_MINUTE
+        if isinstance(rate, bool) or not isinstance(rate, int) or not 1 <= rate <= most:
+            return _error(
+                400, "invalid_request", f"{la.RATE_LIMIT} must be a whole number from 1 to {most}"
+            )
+    roots: list[str] | None = None
+    if "workspace_roots" in body:
+        given = body["workspace_roots"]
+        if not (isinstance(given, list) and all(isinstance(r, str) for r in given)):
+            return _error(400, "invalid_request", "workspace_roots must be a list of strings")
+        roots = given
+    return "status" in body, bots, entitlements, rate, roots
 
 
 async def update_grant(request: web.Request) -> web.Response:
-    """Pause a grant, drop some of its Bots or entitlements. Raising anything is refused."""
+    """Pause a grant, drop some of its Bots or entitlements, or set its requests a
+    minute. Raising anything past what the consent gave is refused."""
     if (denied := await _host_owner_refusal(request, UPDATE_OPERATION)) is not None:
         return denied
     if request.content_length is None or request.content_length > _BODY_MAX:
@@ -103,14 +126,20 @@ async def update_grant(request: web.Request) -> web.Response:
     read = _read_update(body)
     if isinstance(read, web.Response):
         return read
-    pause, bots, entitlements = read
+    pause, bots, entitlements, rate, roots = read
     grant_id = request.match_info["grant_id"]
     # Token auth set this subject; _host_owner_refusal proved it is the host owner's.
     subject = str(request["user"])
     try:
         changed = await asyncio.to_thread(
             lambda: la.gateway_local_authorization().update(
-                grant_id, pause=pause, bots=bots, entitlements=entitlements, caller=subject
+                grant_id,
+                pause=pause,
+                bots=bots,
+                entitlements=entitlements,
+                rate_limit=rate,
+                workspace_roots=roots,
+                caller=subject,
             )
         )
     except la.EntitlementsNotHeld:
@@ -123,11 +152,17 @@ async def update_grant(request: web.Request) -> web.Response:
         return _error(
             403, "insufficient_scope", "bots can only be removed; adding one needs a new consent"
         )
+    except la.RootsNotHeld:
+        return _error(
+            403,
+            "insufficient_scope",
+            "workspace_roots can only be removed; adding one needs a new consent",
+        )
     except la.InstalledGrantField:
         return _error(
             422,
             "capability_unavailable",
-            "an installed App's Bots and entitlements change on the App's page; the grant was "
+            "an installed App's Bots, entitlements and work folder follow the App; the grant was "
             "not changed",
         )
     except Exception:

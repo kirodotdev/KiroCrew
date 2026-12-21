@@ -22,6 +22,7 @@ export type AcpBackendInstalled = 'installed' | 'missing' | 'unknown'
 export type StrandsProviderTestCode =
   | 'unknown_entry'
   | 'no_key'
+  | 'header_unusable'
   | 'url_refused'
   | 'redirect'
   | 'auth'
@@ -31,6 +32,51 @@ export type StrandsProviderTestCode =
   | 'timeout'
   | 'unreachable'
   | 'vendor_error'
+
+/**
+ * Why a Strands provider's Fetch models failed (`POST /api/strands-providers/models`).
+ * A code, not text, so the card words the remedy in the reader's language.
+ */
+export type StrandsProviderModelsCode =
+  | 'unknown_entry'
+  | 'no_key'
+  | 'header_unusable'
+  | 'url_refused'
+  | 'redirect'
+  | 'auth'
+  | 'not_listed'
+  | 'bad_reply'
+  | 'no_models'
+  | 'timeout'
+  | 'unreachable'
+  | 'vendor_error'
+
+/** The answer of Fetch models: the vendor's model ids when `ok`, else `code`. */
+export interface StrandsProviderModelsResult {
+  ok: boolean
+  code?: StrandsProviderModelsCode
+  /** The vendor's HTTP status, when it answered. */
+  status?: number
+  /** Model ids that passed the gateway's allowlist, in the vendor's order. */
+  models?: string[]
+}
+
+/** The Strands project's Python environment (`GET /api/strands-python-env`). */
+export interface StrandsPythonEnvStatus {
+  /** The environment's path on the gateway host. */
+  venv: string
+  /** Why a session cannot run on it, `''` when it can. */
+  issue: string
+  /** Each pinned package: the pin and the releases installed, empty when absent. */
+  packages: { name: string; pinned: string; installed: string[] }[]
+  /** A pinned package is installed at another release than its pin. */
+  behind: boolean
+  installing: boolean
+  /** Why the last install failed, `''` when it did not. */
+  error: string
+  /** The known cause of that failure (`no_release`, `unreachable`, `timeout`), `''` otherwise. */
+  error_code: string
+}
 
 /** The answer of a Test connection. `code` is set when `ok` is false. */
 export interface StrandsProviderTestResult {
@@ -95,12 +141,27 @@ export interface AcpBackendProbe {
    */
   found_version?: string
   /**
+   * Set only on a `'missing'` row whose ACP adapter is the missing component: the
+   * harness's own CLI, which DOES resolve on the gateway host (`codex` beside a
+   * missing `codex-acp`). The card then asks for the adapter by name, not for the
+   * harness. OPTIONAL because a gateway that predates this field sends none.
+   */
+  present_components?: string[]
+  /**
    * Installed on disk, but the RUNNING gateway already resolved its absence and
    * cached that for the process's life — so a session started now would still
    * fail. Disables the option and says restart, rather than offering a control
    * that is guaranteed to error.
    */
   restart_required: boolean
+  /**
+   * Listed only as the placeholder of a deployment policy that denies every
+   * harness: the gateway keeps it so every reader gets an id, and its spawn
+   * refuses. Apart from `selectable`. OPTIONAL: an older gateway sends none.
+   */
+  policy_denied?: boolean
+  /** That refusal's sentence, rendered verbatim like `auth.sign_in_remedy`; `''` otherwise. */
+  policy_refusal?: string
   /**
    * Set when every session start refuses this harness on this host: it is
    * enforced and its credential mask cannot apply here. `'host'` = the host has
@@ -276,13 +337,11 @@ export function createConfigEndpoints({ post, put, j, jfetch: fetch }: ClientTra
     // caller as a rejection, which is the intended signal: "no probe information",
     // to be treated as fail-open rather than as a verdict.
     // `kiro_selection_runs_on_kas`: `agent.acp_backend` is stored as Kiro CLI and
-    // sessions run it on KAS, so the Agent Harness panel offers to save KAS.
-    // `kiro_cli_runs_on_kas`: a Kiro CLI pick would run on KAS here, whatever is saved.
+    // sessions run it on KAS, so the Agent Harness panel explains that.
     acpBackends: () =>
       fetch('/api/acp-backends').then(j) as Promise<{
         backends: AcpBackendProbe[]
         kiro_selection_runs_on_kas?: boolean
-        kiro_cli_runs_on_kas?: boolean
         crewmate_harness?: CrewmateHarnessReadout
       }>,
     // Re-take ONE backend's verdict with this gateway's cached absence dropped first,
@@ -295,6 +354,14 @@ export function createConfigEndpoints({ post, put, j, jfetch: fetch }: ClientTra
     // model; the answer names a status and a reason code, never the vendor's body.
     strandsProviderTest: (id: string) =>
       post('/api/strands-providers/test', { id }).then(j) as Promise<StrandsProviderTestResult>,
+    strandsProviderModels: (id: string) =>
+      post('/api/strands-providers/models', { id }).then(j) as Promise<StrandsProviderModelsResult>,
+    // Owner-only. The Strands project's Python environment, and the background job
+    // that creates it and installs the pinned packages, from one https index if named.
+    strandsPythonEnv: () =>
+      fetch('/api/strands-python-env').then(j) as Promise<StrandsPythonEnvStatus>,
+    strandsPythonEnvInstall: (indexUrl: string) =>
+      post('/api/strands-python-env/install', indexUrl ? { index_url: indexUrl } : {}).then(j) as Promise<StrandsPythonEnvStatus>,
   }
 
   const dashboardRead = {

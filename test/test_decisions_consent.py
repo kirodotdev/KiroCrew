@@ -291,6 +291,7 @@ class TestWrite:
             "compaction": False,
             "memory_text": False,
             "nudge_evidence": False,
+            "desktop_text": False,
             # Neither browser scope is written: both are on by default, so an enable
             # that does not mention them leaves them absent.
         }
@@ -312,6 +313,7 @@ class TestWrite:
             "compaction": False,
             "memory_text": False,
             "nudge_evidence": False,
+            "desktop_text": False,
         }
         assert consent.permits(CUSTOM) is False
 
@@ -327,6 +329,7 @@ class TestWrite:
             "compaction": False,
             "memory_text": False,
             "nudge_evidence": False,
+            "desktop_text": False,
         }
 
     def test_records_the_history_ceiling_it_was_given(self, keystone):
@@ -560,6 +563,7 @@ class TestHandler:
             "compaction": False,
             "memory_text": False,
             "nudge_evidence": False,
+            "desktop_text": False,
             # Both browser scopes read TRUE when absent (on by default once consent
             # stands).
             "browser": True,
@@ -1547,9 +1551,9 @@ class TestPointProjection:
     What is pinned is the projection, not the membership: a build that ships another
     point must light up a row with no edit in the handler and none in the frontend,
     which is only true while the rows are read from
-    ``gate.DECISION_POINT_NAMES``. The one membership fact asserted is that
-    ``tool.risk`` is the point carrying a scope, because its ``needs_scope`` is what
-    the card's per-point switch is drawn from.
+    ``gate.DECISION_POINT_NAMES``. The one membership fact asserted is that every
+    scope a point carries is a keystone field, because a row's ``needs_scope`` is
+    what the card's per-point switch is drawn from.
     """
 
     @pytest.mark.asyncio
@@ -1575,6 +1579,7 @@ class TestPointProjection:
             consent.STATE_KEY_MEMORY_TEXT,
             consent.STATE_KEY_NUDGE_EVIDENCE,
             consent.STATE_KEY_BROWSER,
+            consent.STATE_KEY_DESKTOP_TEXT,
         }
 
     @pytest.mark.asyncio
@@ -1614,7 +1619,7 @@ class TestPointProjection:
         # The keystone is untouched by the report: the share is a config value, and a
         # reader who raises it must not have to re-consent.
         assert consent.is_enabled() is True
-        assert consent.consented_tool_args() is True
+        assert consent.consented_compaction() is True
 
     @pytest.mark.asyncio
     async def test_the_share_is_read_off_the_event_loop(

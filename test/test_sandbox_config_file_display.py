@@ -170,12 +170,12 @@ def _doctor(monkeypatch, capsys, config_state: str) -> str:
         ),
         pytest.param(
             lambda mp, _c, _l: _launcher(mp, "no-prctl"),
-            "agent.sandbox_allow_unsandboxed_exec=true in {}.",
+            "agent.sandbox='off' in {}.",
             marks=_LINUX_ONLY,
         ),
         pytest.param(
             lambda mp, _c, _l: _launcher(mp, "no-seccomp-table"),
-            "agent.sandbox_allow_unsandboxed_exec=true in {}.",
+            "agent.sandbox='off' in {}.",
             marks=_LINUX_ONLY,
         ),
     ],

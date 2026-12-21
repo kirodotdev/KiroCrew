@@ -7,7 +7,7 @@ the functions that answer a question about ONE record (is it a structured monito
 has its runtime budget run out, which session keys name a channel conversation, what
 its cycle header says) live here with it, because each is a reading of the record's
 fields and nothing else. Nothing here touches a service, a clock beyond ``time.time``
-or a file.
+and :func:`platform_compat.awake_now`, or a file.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal
 
+from kiro_crew import platform_compat
 from kiro_crew.monitoring.models import MonitorOutcome, MonitorState, retained_outcome_blocks_rearm
 
 if TYPE_CHECKING:
@@ -687,9 +688,10 @@ def runtime_elapsed(loop: "NudgeLoop | MonitorState", created_ts: float) -> floa
 
     ``created_ts`` is wall-clock and persisted, which is what lets the budget
     survive a restart. The time spent is read from it once per process -- on
-    the first read after a load -- and advanced on the monotonic clock from
-    there, so a wall-clock step while the gateway runs neither spends the budget
-    nor gives it back. A writer that moves ``created_ts`` in this process moves
+    the first read after a load -- and advanced on
+    :func:`platform_compat.awake_now` from there, so a host suspend while the
+    gateway runs spends none of the budget on any platform, and a wall-clock step
+    neither spends it nor gives it back. A writer that moves ``created_ts`` in this process moves
     the anchor with it (:func:`restart_runtime_clock`,
     :func:`credit_held_runtime`); a ``created_ts`` the anchor was not taken for
     is read again as after a load. The anchor lives in the instance's
@@ -698,13 +700,13 @@ def runtime_elapsed(loop: "NudgeLoop | MonitorState", created_ts: float) -> floa
     """
     anchor = loop.__dict__.get(_RUNTIME_ANCHOR)
     if anchor is None or anchor[0] != created_ts:
-        anchor = (created_ts, max(0.0, time.time() - created_ts), time.monotonic())
+        anchor = (created_ts, max(0.0, time.time() - created_ts), platform_compat.awake_now())
         loop.__dict__[_RUNTIME_ANCHOR] = anchor
-    return max(0.0, float(anchor[1] + (time.monotonic() - anchor[2])))
+    return max(0.0, float(anchor[1] + (platform_compat.awake_now() - anchor[2])))
 
 
 #: Where :func:`runtime_elapsed` keeps the budget's anchor on a loop, and where
-#: :func:`note_hold_start` keeps each hold's monotonic start. Both live in the
+#: :func:`note_hold_start` keeps each hold's start on the same clock. Both live in the
 #: instance's ``__dict__``, outside the dataclass fields, so neither is stored.
 _RUNTIME_ANCHOR = "_runtime_anchor"
 _HOLD_STARTS = "_hold_monotonic_starts"
@@ -720,7 +722,7 @@ def restart_runtime_clock(loop: "NudgeLoop") -> None:
     resume that re-anchors a spent budget), so the first read does not take the
     spent time from the wall clock, which may have stepped since the write.
     """
-    loop.__dict__[_RUNTIME_ANCHOR] = (loop.created_ts, 0.0, time.monotonic())
+    loop.__dict__[_RUNTIME_ANCHOR] = (loop.created_ts, 0.0, platform_compat.awake_now())
 
 
 def snapshot_runtime_anchor(loop: "NudgeLoop") -> tuple[float, float, float] | None:
@@ -746,22 +748,22 @@ def restore_runtime_anchor(loop: "NudgeLoop", anchor: tuple[float, float, float]
 def note_hold_start(
     loop: "NudgeLoop", kind: str, since: float, *, mono: float | None = None
 ) -> None:
-    """Pair the start of *loop*'s *kind* hold, wall stamp *since*, with a monotonic reading."""
+    """Pair the start of *loop*'s *kind* hold, wall stamp *since*, with an awake-clock reading."""
     loop.__dict__.setdefault(_HOLD_STARTS, {})[kind] = (
         since,
-        time.monotonic() if mono is None else mono,
+        platform_compat.awake_now() if mono is None else mono,
     )
 
 
 def hold_span(loop: "NudgeLoop", kind: str, since: float, now: float) -> tuple[float, float]:
-    """The monotonic start of *loop*'s *kind* hold, and how many seconds it has lasted.
+    """The awake-clock start of *loop*'s *kind* hold, and how many seconds it has lasted.
 
     Measured from :func:`note_hold_start`'s reading when the hold began in this
     process. A hold that began before a restart has none, and the wall clock's
     span from *since* to *now* is all there is; a stamp that is not a positive
     number at or before *now* spans nothing.
     """
-    mono = time.monotonic()
+    mono = platform_compat.awake_now()
     start = loop.__dict__.get(_HOLD_STARTS, {}).get(kind)
     if start is not None and start[0] == since:
         return start[1], max(0.0, mono - start[1])

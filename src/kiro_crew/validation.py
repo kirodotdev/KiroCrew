@@ -45,7 +45,6 @@ from kiro_crew.artifact_store.rules import normalize_tag as _normalize_artifact_
 # no native library is loaded on any platform. Aliased so the schema block below
 # reads as "the computer-use vocabulary" rather than bare names.
 from kiro_crew.computer_use import types as _cu_types
-from kiro_crew.config.sections import SUBAGENT_MAX_TURNS_CEILING
 
 # ``MAX_SHORT_STRING`` is re-exported, not just used: it is part of this
 # module's surface and 15 other modules read it from here. It is DEFINED in
@@ -247,6 +246,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         MAX_JUDGE_CRITERION_CHARS,
         MAX_JUDGE_TARGET_CHARS,
         MAX_JUDGE_TARGETS,
+        MEMORY_RATE_SCHEMA,
         MONITOR_INSPECT_SCHEMA,
         MONITOR_START_SCHEMA,
         MONITOR_STOP_SCHEMA,

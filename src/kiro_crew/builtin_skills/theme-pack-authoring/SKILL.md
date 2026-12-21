@@ -70,8 +70,11 @@ name it does not bundle, keeps the stock `pierre-dark` / `pierre-light` scheme.
 
 - Each face carries `role: "sans"` or `"mono"`. Absent role = `sans`.
 - `sans` faces feed the **Sans** Font Family option; `mono` faces feed **Mono**
-  AND code surfaces (code blocks, inline code, diffs) under every option.
-- **System always stays the OS font** — a pack cannot reach it. Unfilled roles
+  AND code surfaces (code blocks, inline code, diffs) under every option except
+  the two built-in accessibility fonts, OpenDyslexic and Atkinson Hyperlegible,
+  which draw code in their own mono face.
+- **System always stays the OS font**, and OpenDyslexic and Atkinson
+  Hyperlegible always stay their bundled fonts — a pack cannot reach them. Unfilled roles
   fall back to Kiro Crew's own stacks.
 - Max **6 faces across both roles**; pick weights deliberately. The UI uses
   400/500/600/700; with 3 sans slots ship 400/500/600 (`font-bold` resolves to

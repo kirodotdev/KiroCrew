@@ -18,6 +18,7 @@ import { useJevAutoSend } from '../useJevAutoSend'
 import { Btn } from '../../../components/ui'
 import QuestionCard from '../../../components/QuestionCard'
 import { ApprovalInputText } from '../../../components/ApprovalInputText'
+import { showInvisible } from '../../../utils/invisibleText'
 import ErrorNotice from '../../../components/ErrorNotice'
 import StatusNotice from '../../../components/StatusNotice'
 import { APPROVAL_MODE_KEYS, approvalTitle, questionText, type AttentionItem } from './model'
@@ -310,7 +311,7 @@ export default function AttentionCard({ item, title, context, onDraftChange, onO
       : item.question ? <QuestionCard questions={followUpQuestions || item.question.questions} askId={item.question.ask_id} submitLabel={t('commandCenter.send_answer')} busy={mutation.isPending} onDraftChange={onDraftChange} onSubmit={answers => submit({ answers })} />
       : item.approval ? <>
         {/* A spawn held with a reason says it below: "no reason given" would contradict it. */}
-        {(item.approval.tool_purpose?.trim() || !spawnReason) && <p className="text-sm break-words">{item.approval.tool_purpose?.trim() || t('commandCenter.purpose_missing')}</p>}
+        {(item.approval.tool_purpose?.trim() || !spawnReason) && <p className="text-sm break-words">{showInvisible(item.approval.tool_purpose?.trim() || '') || t('commandCenter.purpose_missing')}</p>}
         {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users must be able to scroll the exact command without splitting its tokens. */}
         <pre tabIndex={0} role="region" aria-label={t('commandCenter.approval_needed')} className="max-w-full max-h-[40vh] overflow-auto whitespace-pre break-normal bg-bg-hover rounded-md px-3 py-2 text-[13px] font-mono"><ApprovalInputText text={typeof item.approval.tool_input === 'string' ? item.approval.tool_input : JSON.stringify(item.approval.tool_input, null, 2) || ''} /></pre>
         {/* A gone approval has nothing left to answer: no buttons, no help on them. */}

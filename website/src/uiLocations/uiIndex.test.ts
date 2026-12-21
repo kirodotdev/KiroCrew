@@ -1524,13 +1524,23 @@ describe('the committed index', () => {
     expect(byId.get('setting:developer.explore')!.placements[0].requires).toEqual([])
   })
 
+  it('names decisions.model_route_derive as the prerequisite of the sub-agent task switch', () => {
+    expect(byId.get('setting:developer.also-send-tool-call-arguments-so-jev-can-flag-risky-calls')!.placements[0].requires)
+      .toEqual([{ kind: 'condition', id: 'model_route_derive_on' }])
+  })
+
   it('shows Start New Chats in conductor mode with no prerequisite, and no conductor mode preview switch', () => {
     expect(byId.get('setting:chat.start-new-chats-in-conductor-mode')!.placements[0].requires).toEqual([])
     expect(byId.has('setting:developer.conductor-mode')).toBe(false)
   })
 
-  it('shows Mates with no prerequisite', () => {
-    expect(byId.get('page.members')!.placements[0].requires).toEqual([])
+  it('puts the Bots and Schedule switches on their rail rows only, so their controls stay guided', () => {
+    for (const page of ['page.members', 'page.schedule']) {
+      expect(byId.get(page)!.placements[0].requires).toEqual([{ kind: 'condition', id: 'page_switched_on' }])
+    }
+    const addBot = byId.get('members.add-menu') as { guide_plan?: unknown; placements: { requires: unknown[] }[] }
+    expect(addBot.placements[0].requires).not.toContainEqual({ kind: 'condition', id: 'page_switched_on' })
+    expect(addBot.guide_plan).toBeDefined()
   })
 
   it('resolves every parent, prerequisite and label it references', () => {
@@ -1581,9 +1591,9 @@ describe('the committed index', () => {
     const crews = byId.get('tab.capabilities.crews') as { alias_keys?: string[]; placements: { route: string }[] }
     expect(crews.placements[0].route).toBe('/capabilities?tab=crews')
     expect(crews.alias_keys).toContain('components.commandPalette.providers.pagesProvider.kirocrew_agents')
-    // "Tasks" keeps the Task Runner page's own gate, its on/off setting.
+    // "Tasks" keeps the Task Runner page's own gate, its on/off setting, off by default.
     const projects = byId.get('page.projects')!
-    expect(projects.placements[0].requires).toEqual([{ kind: 'condition', id: 'page_switched_on' }])
+    expect(projects.placements[0].requires).toEqual([{ kind: 'condition', id: 'page_turned_on' }])
   })
 
   it('names an explicit tab for every Customize location, so a remembered tab cannot answer instead', () => {

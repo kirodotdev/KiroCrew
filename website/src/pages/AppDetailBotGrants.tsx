@@ -22,6 +22,7 @@ import { usePreviewFlag } from '../hooks/usePreviewFlag'
 import { i18nT } from '../i18n/t'
 import { compareText } from '../i18n/format'
 import { PREVIEW_BOT_CHAT_APP_TOOLS } from '../utils/previewFlags'
+import { useHeldReadError } from '../utils/queryReadFailed'
 
 const SCOPE_TEXT: Record<string, () => string> = {
   read: () => i18nT('pages.appDetailPage.bots_scope_read'),
@@ -53,6 +54,10 @@ export default function AppDetailBotGrants({ appName, declared, crewApi }: { app
     queryFn: () => api.getAppBotGrants(appName),
     enabled: shown,
   })
+  // Each read's last error, held through the re-read that clears `error` (a
+  // failed read with nothing cached re-reads every 30s), so the notice holds.
+  const grantsRead = useHeldReadError(grants)
+  const rosterRead = useHeldReadError(roster)
   const [ticked, setTicked] = useState<string[] | null>(null)
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
@@ -86,7 +91,7 @@ export default function AppDetailBotGrants({ appName, declared, crewApi }: { app
   }
 
   // A failed load of either query, as an Error (the query client types it loosely).
-  const queryError = (grants.error ?? roster.error ?? null) as Error | null
+  const queryError = (grantsRead.error ?? rosterRead.error ?? null) as Error | null
   return (
     <Card data-testid="app-bot-grants">
       <CardTitle>{i18nT('pages.appDetailPage.bots_title')}</CardTitle>

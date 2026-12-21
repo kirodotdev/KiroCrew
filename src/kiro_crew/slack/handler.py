@@ -180,6 +180,10 @@ from kiro_crew.messaging.driver_quoted_markers import (  # noqa: F401 - read by 
 from kiro_crew.messaging.identity import channel_inbound_permitted, publish_turn_identity
 from kiro_crew.messaging.inbound_spool import InboundRoute
 from kiro_crew.messaging.link import canonical_key
+from kiro_crew.messaging.markup import (  # noqa: F401 - read by the owners
+    strip_thinking_after,
+    strip_thinking_tags,
+)
 from kiro_crew.messaging.renderer import (  # noqa: F401 - read by the owners
     count_redaction_tags,
     mcp_identity_line,
@@ -282,12 +286,12 @@ from kiro_crew.slack.format import (  # noqa: F401 - read by the owners
     markdown_table_parts,
     render_one_for_slack,
     split_message,
-    strip_thinking_tags,
 )
 from kiro_crew.slack.handler_runtime import access as _owner_access
 from kiro_crew.slack.handler_runtime import agent_names as _owner_agent_names
 from kiro_crew.slack.handler_runtime import approvals as _owner_approvals
 from kiro_crew.slack.handler_runtime import commands as _owner_commands
+from kiro_crew.slack.handler_runtime import commands_yolo as _owner_commands_yolo
 from kiro_crew.slack.handler_runtime import delivery as _owner_delivery
 from kiro_crew.slack.handler_runtime import dispatch as _owner_dispatch
 from kiro_crew.slack.handler_runtime import finalize as _owner_finalize
@@ -354,6 +358,7 @@ from kiro_crew.slack.handler_runtime.commands import (  # noqa: F401
     _bang_channel,
     _bang_conductor,
     _bang_dashboard,
+    _bang_jobs,
     _bang_link_to_dashboard,
     _bang_project,
     _bang_stop,
@@ -361,15 +366,16 @@ from kiro_crew.slack.handler_runtime.commands import (  # noqa: F401
     _bang_title,
     _bang_trust,
     _bang_voice,
-    _bang_yolo,
     _handle_compact_command,
     _handle_cron_command,
     _handle_run_command,
     _handle_slash_command,
     _handle_spawn_command,
+    _is_jobs_command,
     _is_sessions_keyword,
     _route_bang_command,
 )
+from kiro_crew.slack.handler_runtime.commands_yolo import _bang_yolo  # noqa: F401
 from kiro_crew.slack.handler_runtime.delivery import (  # noqa: F401
     _deliver_answer,
 )
@@ -430,6 +436,7 @@ from kiro_crew.slack.handler_runtime.permission_ladder import (  # noqa: F401
     _screen_tool_call,
     _should_auto_approve_spawn,
     _steer_host_deny,
+    _yolo_for,
     handle_interaction,
 )
 from kiro_crew.slack.handler_runtime.reactions import (  # noqa: F401
@@ -931,7 +938,7 @@ _background_tasks: set[asyncio.Task] = set()  # type: ignore[type-arg]
 # requester (in addition to bot owner) to act on their own drafts.
 # Bounded with TTL to prevent memory leaks from abandoned drafts.
 _REVIEW_PLACEHOLDER_TS = "review_placeholder"
-_REVIEW_DRAFT_TTL = 3600  # 1 hour
+_REVIEW_DRAFT_TTL = 60 * 60
 _REVIEW_DRAFT_MAX = 1024
 # key → (draft, requester_user_id, timestamp)
 _review_drafts: dict[str, tuple[str, str, float]] = {}
@@ -1076,11 +1083,11 @@ async def handle_message(
     ``start_priority`` orders a cold start: the Slack event and interaction paths
     pass FOREGROUND for a person's message (rule: ``kiro_crew.start_priority``).
 
-    NOTE: ``from_trusted_bot`` is consumed only in the error path (echo-loop
-    suppression). Early-reply paths (hook auto-reply, !status, !sessions) still
-    post to Slack unconditionally — safe today because trusted bots send
-    structured commands (``[TASK:id]``, ``[ACK:id]``) that don't match those
-    patterns. Extend if that assumption changes.
+    NOTE: ``from_trusted_bot`` is consumed in the error path (echo-loop suppression)
+    and by ``build_message``, which keeps no request of it. Early-reply paths (hook
+    auto-reply, !status, !sessions) still post to Slack unconditionally — safe today
+    because trusted bots send structured commands (``[TASK:id]``, ``[ACK:id]``) that
+    don't match those patterns. Extend if that assumption changes.
 
     This function accepts individual parameters for backward compatibility.
     New callers can use ``MessageContext`` to group the service parameters.
@@ -1247,6 +1254,7 @@ _facade_compose(
         _owner_agent_names,
         _owner_approvals,
         _owner_commands,
+        _owner_commands_yolo,
         _owner_delivery,
         _owner_dispatch,
         _owner_finalize,

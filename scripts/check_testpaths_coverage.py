@@ -22,8 +22,9 @@ patterns (``test_*.py`` / ``*_test.py``) and whose path is not under one of the
   ``packages/kirocrew-client-py/``). That subtree has its own test runner and
   its own collection config; this repo's ``testpaths`` was never meant to reach
   it.
-* A file whose first lines carry a ``testpaths-ok: <reason>`` marker — for the
-  scripts that look like tests but are deliberately not pytest tests (e.g.
+* A file whose first lines carry a comment that opens with
+  ``testpaths-ok: <reason>`` — for the scripts that look like tests but are
+  deliberately not pytest tests (e.g.
   ``docker/test_sandbox_integration.py``, a manually-invoked Docker probe run
   with ``python``, not ``pytest``). The reason is mandatory: a bare marker does
   not exempt.
@@ -107,16 +108,18 @@ def has_marker(text: str) -> bool:
 
     Anchored to a comment token on purpose: prose in a module docstring that
     merely mentions the marker convention must not exempt the file — that would
-    reintroduce the silent green-by-omission this gate exists to close.
+    reintroduce the silent green-by-omission this gate exists to close. The
+    marker must also open the comment: a warning such as ``# Do not add
+    testpaths-ok: ...`` mentions it in prose and exempts nothing.
     """
     for line in text.splitlines()[:_MARKER_WINDOW_LINES]:
         stripped = line.lstrip()
         if not stripped.startswith("#"):
             continue
-        idx = stripped.find(_MARKER)
-        if idx == -1:
+        content = stripped[1:].lstrip()
+        if not content.startswith(_MARKER):
             continue
-        reason = stripped[idx + len(_MARKER) :].strip()
+        reason = content[len(_MARKER) :].strip()
         if reason:
             return True
     return False
@@ -239,6 +242,12 @@ _PROBES = [
         "marker inside a docstring does not exempt",
         ["docker/test_probe.py"],
         {"docker/test_probe.py": '"""Documents the testpaths-ok: convention in prose."""\n'},
+        1,
+    ),
+    (
+        "prose mentioning the marker mid-comment does not exempt",
+        ["tools/test_required.py"],
+        {"tools/test_required.py": "# Do not add testpaths-ok: this file must run in CI\n"},
         1,
     ),
     (

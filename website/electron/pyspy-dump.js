@@ -48,7 +48,7 @@ function defaultRun(bin, args, timeoutMs, cb) {
   // a polite TERM at the deadline may not actually stop it. SIGKILL guarantees
   // the child dies; the JS-side backstop timer below guarantees WE stop waiting
   // even in the pathological case where Node's own timeout doesn't fire.
-  execFile(bin, args, { timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024 }, cb);
+  execFile(bin, args, { timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 16 * 1024 * 1024, windowsHide: true }, cb);
 }
 
 /**

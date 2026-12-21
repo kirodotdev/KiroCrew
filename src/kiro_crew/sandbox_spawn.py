@@ -878,8 +878,7 @@ def sandboxed_spawn_argv(
     #
     # It describes the TREE, not each process in it, and this function is not limited
     # to non-harness argv: ``is_kiro_cli`` exists precisely so a DELEGATING spawn can
-    # route here, and callers do (a pod child probe, an unattended fix-authoring
-    # agent). Since the marker is inherited, a harness can carry it without being tool
+    # route here, and callers do (an unattended fix-authoring agent). Since the marker is inherited, a harness can carry it without being tool
     # work, so the reconciler's exclusion requires this marker AND a non-harness argv0
     # -- see ``runtime_reconcile.RuntimeReconciler._unowned``. Stamping it here is
     # therefore safe for any argv: it never decides an exclusion on its own.

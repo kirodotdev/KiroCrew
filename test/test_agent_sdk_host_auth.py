@@ -779,80 +779,47 @@ def test_kas_messages_name_the_route_the_last_spawn_took(monkeypatch):
     from kiro_crew.agent_sdk import kas_bundle
 
     base = host_auth.signed_out_message("kas")
-    monkeypatch.setattr(
-        kas_route,
-        "_LAST_SPAWN_ROUTE",
-        kas_route.KasRoute(bundle=True, reason=kas_route.REASON_NO_KIRO_CLI),
-    )
+    monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", kas_route.OWN_ENGINE)
     led = host_auth.signed_out_message("kas")
-    assert led == ("KAS runs on Kiro Crew's own engine because kiro-cli is not installed. " + base)
+    assert led == ("KAS runs on Kiro Crew's own engine. " + base)
     assert host_auth.sign_in_remedy("kas").startswith("KAS runs on Kiro Crew's own engine")
     assert "Kiro Crew's own engine" not in host_auth.signed_out_message("")
-    # A relay pinned to kiro-cli's launcher names kiro-cli's sign-in, and still
-    # ends at sending again, as the bundle route's doctor remedy does.
-    monkeypatch.setattr(
-        kas_route,
-        "_LAST_SPAWN_ROUTE",
-        kas_route.KasRoute(bundle=False, reason=kas_route.REASON_KIRO_CLI_LAUNCHER),
-    )
-    assert host_auth.signed_out_message("kas").endswith(
-        "Run `kiro-cli login` in your terminal, then send your message again."
-    )
+    # A KAS spawn never runs kiro-cli, so its message never names kiro-cli's sign-in.
+    assert "kiro-cli login" not in led
     assert "start a new chat" not in kas_bundle.KAS_BUNDLE_SIGN_IN_REMEDY
 
 
 def test_a_kas_message_for_a_runtime_names_that_runtimes_route(monkeypatch):
     """The route a caller passes is the failing runtime's own, so another
-    chat's later spawn on a different route does not change the message."""
+    chat's later spawn does not change the message."""
     from kiro_crew.acp import kas_route
 
     base = host_auth.declaration_for("kas").signed_out_message
-    bundle = kas_route.KasRoute(bundle=True, reason=kas_route.REASON_NO_KIRO_CLI)
-    launcher = kas_route.KasRoute(bundle=False, reason=kas_route.REASON_KIRO_CLI_LAUNCHER)
-    # The last spawn in the process went to the launcher relay...
-    monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", launcher)
+    engine = kas_route.OWN_ENGINE
+    # No spawn in the process recorded a route yet...
+    monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", None)
     # ...but this runtime runs Crew's own engine: its message says so.
-    assert host_auth.signed_out_message("kas", route=bundle) == f"{bundle.describe()}. {base}"
-    # And the reverse: a launcher runtime names kiro-cli's sign-in while the last
-    # spawn was the bundle.
-    monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", bundle)
-    assert host_auth.signed_out_message("kas", route=launcher).endswith(
-        "Run `kiro-cli login` in your terminal, then send your message again."
-    )
+    assert host_auth.signed_out_message("kas", route=engine) == f"{engine.describe()}. {base}"
+    monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", engine)
     # ``None`` is a runtime that recorded no route: the bare sentence.
     assert host_auth.signed_out_message("kas", route=None) == base
     # Unset keeps the process-wide reading for a caller holding no runtime.
-    assert host_auth.signed_out_message("kas") == f"{bundle.describe()}. {base}"
+    assert host_auth.signed_out_message("kas") == f"{engine.describe()}. {base}"
     # Another harness never takes a KAS route, passed or not.
-    assert host_auth.signed_out_message("", route=bundle) == host_auth.signed_out_message("")
+    assert host_auth.signed_out_message("", route=engine) == host_auth.signed_out_message("")
 
 
-def test_every_route_reason_reads_back_from_its_own_sentence():
-    """``kas_sentence_route`` rebuilds the sentence for a listed set of routes, so
-    a ``REASON_*`` added to ``kas_route`` and missed there would quietly keep the
-    English and lose its row kind. Every reason, on the arm a spawn records it on,
-    reads back as the route that wrote it."""
+def test_the_one_route_reads_back_from_its_own_sentence():
+    """``kas_sentence_route`` rebuilds the sentence for the one route a spawn
+    records (:data:`kas_route.OWN_ENGINE`), so the row keeps its kind; the bare
+    sentence reads back as no route."""
     from kiro_crew.acp import kas_route
 
-    reasons = [
-        value
-        for name, value in vars(kas_route).items()
-        if name.startswith("REASON_") and isinstance(value, str)
-    ]
-    assert reasons
-    routes = [kas_route.RELAY, kas_route.KasRoute(bundle=True)]
-    for reason in reasons:
-        if reason == kas_route.REASON_KIRO_CLI_LAUNCHER:
-            # The launcher reason is only ever recorded on the relay arm.
-            routes += [
-                kas_route.KasRoute(bundle=False, reason=reason, crew_auth=crew_auth)
-                for crew_auth in (False, True)
-            ]
-        else:
-            routes.append(kas_route.KasRoute(bundle=True, reason=reason))
-    for route in routes:
-        text = host_auth.signed_out_message("kas", route=route)
-        assert host_auth.kas_sentence_route(text) == route, route
+    assert kas_route.KasRoute() == kas_route.OWN_ENGINE
+    text = host_auth.signed_out_message("kas", route=kas_route.OWN_ENGINE)
+    assert host_auth.kas_sentence_route(text) == kas_route.OWN_ENGINE
+    bare = host_auth.signed_out_message("kas", route=None)
+    assert host_auth.kas_sentence_route(bare) is None
 
 
 def test_a_kas_message_names_the_sign_out_that_lets_a_waiting_key_in(monkeypatch):
@@ -862,8 +829,8 @@ def test_a_kas_message_names_the_sign_out_that_lets_a_waiting_key_in(monkeypatch
     from kiro_crew.acp import kas_route
 
     monkeypatch.delenv("KIROCREW_POD", raising=False)
-    plain = kas_route.KasRoute(bundle=True, reason=kas_route.REASON_CONFIGURED)
-    waiting = kas_route.KasRoute(bundle=True, reason=kas_route.REASON_CONFIGURED, key_waits=True)
+    plain = kas_route.OWN_ENGINE
+    waiting = kas_route.KasRoute(key_waits=True)
     base = host_auth.signed_out_message("kas", route=plain)
     assert "kirocrew kas logout" not in base
 

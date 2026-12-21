@@ -1,5 +1,6 @@
 import type { ChatSlot, SubagentActivity } from '../../../types'
 import { isAwaitingSpawnApproval } from '../../../store/chatSlice'
+import { slotRowByKey } from '../../../store/slotIndex'
 import { slotApprovalMode } from '../../../utils/slotApprovalMode'
 import type { ApprovalModeKey } from '../../../components/ApprovalModePicker'
 import { i18nT } from '../../../i18n/t'
@@ -8,10 +9,12 @@ import { fmtNumber } from '../../../i18n/format'
 import { slotChannelNamespace } from '../../../utils/channelOrigin'
 import { deriveToolCallTitle, parseToolArgs } from '../../../utils/toolCallTitle'
 import { spawnPromptLabel } from '../../../utils/spawnApprovalText'
+import { showInvisible } from '../../../utils/invisibleText'
 import { isPrivateMemoryMode } from '../../../utils/sessionRefs'
 import { crewApprovalDecidableHere, crewRootOf, liveMateThreads, mateRootOf } from '../../../lib/crewMode'
 import { readyQueueDepth, turnRunning } from '../sessionLane'
 import { isUntitledSession } from '../../../utils/sessionDisplayTitle'
+import { creatorParent } from '../../../lib/creatorParent'
 
 export type RunState = 'running' | 'idle' | 'done' | 'blocked' | 'waiting' | 'needs_input' | 'stopped'
 export const APPROVAL_MODE_KEYS: Record<ApprovalModeKey, string> = {
@@ -92,16 +95,18 @@ export interface AttentionItem {
    *  page leaves out, waits on the person and is reached from the Bot's chat. */
   mateChat?: boolean
 }
-/** The command an approval asks about, as the transcript would title it. Empty
- * when the inventory carried no tool input to title. */
+/** The command an approval asks about, as the transcript would title it, with
+ * hidden characters drawn as their code (`showInvisible`): it heads the card
+ * that asks for the decision. Empty when the inventory carried no tool input
+ * to title. */
 export function approvalTitle(approval: PendingApproval): string {
   const input = approval.tool_input
   // A spawn approval's reason is drawn on its own line; the title names the task.
   const tool = approval.tool === undefined ? undefined : spawnPromptLabel(approval.id, approval.tool)
-  return deriveToolCallTitle({
+  return showInvisible(deriveToolCallTitle({
     toolName: tool, title: tool || '',
     rawInput: parseToolArgs(input) ?? (typeof input === 'string' ? { command: input } : input),
-  }).title
+  }).title)
 }
 export interface WorkItem {
   item_id: string
@@ -180,11 +185,14 @@ export function slotKey(key: string): string {
 /** The slot *key* and every slot it was created under, nearest first: the roots
  * whose `scopedSlots` team contains it. A cycle in `created_by` stops the walk. */
 export function teamRoots(slots: ChatSlot[], key: string): string[] {
-  const byKey = new Map(slots.map(s => [s.key, s]))
   const roots: string[] = []
+  // `slotRowByKey` is the shared index over this same array. A repeated key
+  // resolves to its first row, as every other slot lookup in the dashboard
+  // does (a local Map took the last one); it is built once per `slots` identity
+  // rather than once per call, and the walk is almost always one or two links.
   for (let current = slotKey(key); current && !roots.includes(current); ) {
     roots.push(current)
-    const creator = byKey.get(current)?.created_by
+    const creator = slotRowByKey(slots, current)?.created_by
     current = creator ? slotKey(creator) : ''
   }
   return roots
@@ -211,7 +219,7 @@ export function teamRoots(slots: ChatSlot[], key: string): string[] {
  * An unknown slot answers true, as the frame has always done: the row may not have
  * reached this tab yet, and the route is the authority on what it holds. */
 export function canCarryCard(slot: ChatSlot | undefined | null): boolean {
-  return !isPrivateMemoryMode(slot?.memory_mode) && slot?.executor !== 'remote' && !slot?.parent
+  return !isPrivateMemoryMode(slot?.memory_mode) && slot?.executor !== 'remote' && !creatorParent(slot?.parent)
 }
 
 /** Whether `slot` owns a dashboard PACKAGE, the side panel's Overview: a ROOT
@@ -221,7 +229,7 @@ export function canCarryCard(slot: ChatSlot | undefined | null): boolean {
  *  otherwise, so this only keeps a caller from offering a page it would be
  *  refused. An unknown slot answers false: there is nothing to offer yet. */
 export function isRootSession(slot: ChatSlot | undefined | null): boolean {
-  return !!slot && !slot.created_by && !slot.parent
+  return !!slot && !slot.created_by && !creatorParent(slot.parent)
 }
 
 export function scopedSlots(slots: ChatSlot[], root: string | null): ChatSlot[] {

@@ -1443,6 +1443,7 @@ the routes still read that cache.
 | `status` | string | optional | The worker's status, set by `report`. | `progress`, `done`, `blocked`, `question`, `reply` (closed) |
 | `reason` | string | optional | Why a `blocked` or `question` report waits on a person, set by `report`. A report without it clears the item's reason. | `approval`, `needs_human` (closed) |
 | `wake_at` | string | optional | When a `progress` report's worker will resume, set by `report`. A report without it clears the item's `wake_at`, and so does a `bind`: the newly bound worker has not reported yet. | |
+| `deliverables` | array of object | optional | The item's whole list of reported files and links, newest first (`seq`, `ref`, `at`), set by `report`. A row a remote worker reported also carries its crew (`worker_instance_id`). A report without it keeps the item's list. | |
 | `discussion` | object | optional | Where a discussion the worker hosts stands, set by report: phase, round, minutes, direction, agreed, disputed, checking, recent and thread, checked for shape by the fold. A report without it clears the item's discussion. | |
 | `summary` | string | optional | The worker's summary, set by `report`. | |
 | `artifacts` | object | optional | String-to-string pointers replacing the item's map, set by `report`. The members are the worker's own keys and are checked for shape. | |
@@ -1468,6 +1469,7 @@ the routes still read that cache.
 | `peer_event_id` | string | optional | On a report the hub ingested from a remote peer: the peer's own id for that report event, verbatim (also the entry's `event_id`). The work fold files each peer event id once per binding and derives where ingest stands from the ids it holds. | |
 | `peer_seen` | array[string] | optional | On an ingested peer report: peer ids before it the hub passes over for good (reports that can never file, or, on a binding filed before peer ids were kept, the reports filed then). The work fold holds them as filed. | |
 | `peer_skipped` | int | optional | On an ingested peer report: places before it in the peer's reports the hub could not file. A peer log that rolled past where ingest stood counts one; a report that can never file counts one. | |
+| `peer_deliverable_seq` | int | optional | On an ingested peer report that read new rows of the peer's `deliverables` (taken, or dropped as too large): the highest peer row `seq` among them. The work fold keeps the highest per binding, and the hub takes only the rows numbered above it. | |
 | `relay` | string | optional | Set on a copy relayed up from a sub-board's log into its parent board's log: the origin entry as `<unit>:<seq>`. | |
 
 **Invariants** — A delta: only the fields the one `action` set are present,
@@ -1799,7 +1801,7 @@ that writer's next record replaces the row, and `custom.failures` lists the writ
 ### `dashboard/stale_wake`
 
 Kind `session`, `src` `gateway`. Written by the gateway (`dashboard/stale_wake.py`,
-preview `dashboard_stale_wake`) right after it starts a hidden turn in this Bot's thread
+every build but LTS) right after it starts a hidden turn in this Bot's thread
 because agentic fields on its page went out of date. Best-effort: a Bot with no crew log
 yet gets none. No fold reads it; it is the record of a model turn no one typed, for a
 reader adding up what wakes cost.

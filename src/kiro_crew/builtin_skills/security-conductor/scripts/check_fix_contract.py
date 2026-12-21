@@ -337,8 +337,11 @@ def _kill_tree(process: subprocess.Popen) -> None:
         pass
 
 
-def _run_captured(argv: list[str], timeout: int) -> subprocess.CompletedProcess:
-    """``subprocess.run`` capturing text, whose timeout also returns the call on Windows.
+def _run_captured(
+    argv: list[str], timeout: int, *, text: bool = True
+) -> subprocess.CompletedProcess:
+    """``subprocess.run`` capturing text (bytes when *text* is False), whose timeout
+    also returns the call on Windows.
 
     There CPython's timeout kills only the direct child and then reads the pipes
     with no bound, and the real ``git.exe`` behind Git for Windows' ``cmd\\git.exe``
@@ -350,18 +353,18 @@ def _run_captured(argv: list[str], timeout: int) -> subprocess.CompletedProcess:
         return subprocess.run(
             argv,
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
+            text=text,
+            encoding="utf-8" if text else None,
+            errors="replace" if text else None,
             timeout=timeout,
         )
     process = subprocess.Popen(
         argv,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
+        text=text,
+        encoding="utf-8" if text else None,
+        errors="replace" if text else None,
     )
     try:
         stdout, stderr = process.communicate(timeout=timeout)
@@ -389,19 +392,27 @@ def run_git(worktree: Path, args: list[str]) -> tuple[bool, str, str]:
     the caller has a single ``unreadable`` branch instead of three. ``-C`` is used
     rather than ``cwd`` so the invocation names the worktree it is asking about in
     its own argv, which is what a reviewer reads off a failure.
+
+    A ``-z`` listing is read as bytes and decoded here: text mode turns a CR inside
+    a name into a newline.
     """
     argv = ["git", "-C", str(worktree), *args]
+    listing = "-z" in args
     try:
-        completed = _run_captured(argv, GIT_TIMEOUT)
+        completed = _run_captured(argv, GIT_TIMEOUT, text=not listing)
     except OSError as exc:
         return False, "", f"git could not be run ({exc})"
     except subprocess.TimeoutExpired:
         return False, "", f"git did not answer within {GIT_TIMEOUT}s: {' '.join(args)}"
+    stdout, stderr = completed.stdout, completed.stderr
+    if listing:
+        stdout = (stdout or b"").decode("utf-8", "replace")
+        stderr = (stderr or b"").decode("utf-8", "replace")
     if completed.returncode != 0:
-        detail = (completed.stderr or "").strip().splitlines()
+        detail = (stderr or "").strip().splitlines()
         reason = detail[-1] if detail else f"exit {completed.returncode}"
         return False, "", f"git {' '.join(args)} failed: {reason}"
-    return True, completed.stdout, ""
+    return True, stdout, ""
 
 
 def changed_paths(worktree: Path, base: str) -> tuple[list[str], list[str], str]:
@@ -421,6 +432,10 @@ def changed_paths(worktree: Path, base: str) -> tuple[list[str], list[str], str]
     prefix would be judged by its new name alone and the contract would report honoured.
     Off, the same move is a delete plus an add, and the forbidden source path is in the
     judged set where it belongs.
+
+    ``-z`` on both, here and in the two listings below: line output C-quotes a name
+    holding a non-ASCII byte, a quote, a backslash or a control character, and the
+    quoted spelling sits under no prefix the contract names.
     """
     ok, merge_base, problem = run_git(worktree, ["merge-base", base, "HEAD"])
     if not ok:
@@ -429,15 +444,17 @@ def changed_paths(worktree: Path, base: str) -> tuple[list[str], list[str], str]
     if not merge_base:
         return [], [], f"git named no merge base for {base} and HEAD"
     ok, committed_text, problem = run_git(
-        worktree, ["diff", "--name-only", "--no-renames", f"{merge_base}..HEAD"]
+        worktree, ["diff", "--name-only", "-z", "--no-renames", f"{merge_base}..HEAD"]
     )
     if not ok:
         return [], [], problem
-    ok, working_text, problem = run_git(worktree, ["diff", "--name-only", "--no-renames", "HEAD"])
+    ok, working_text, problem = run_git(
+        worktree, ["diff", "--name-only", "-z", "--no-renames", "HEAD"]
+    )
     if not ok:
         return [], [], problem
-    committed = [normalise_path(line) for line in committed_text.splitlines() if line.strip()]
-    working = [normalise_path(line) for line in working_text.splitlines() if line.strip()]
+    committed = [normalise_path(name) for name in committed_text.split("\0") if name.strip()]
+    working = [normalise_path(name) for name in working_text.split("\0") if name.strip()]
     return committed, working, ""
 
 
@@ -475,10 +492,10 @@ def untracked_paths(worktree: Path) -> tuple[list[str], str]:
     that could disagree with ``.gitignore``. The caller exempts only
     :data:`UNTRACKED_RESIDUE`, by name; see the module docstring.
     """
-    ok, text, problem = run_git(worktree, ["ls-files", "--others", "--exclude-standard"])
+    ok, text, problem = run_git(worktree, ["ls-files", "-z", "--others", "--exclude-standard"])
     if not ok:
         return [], problem
-    return [normalise_path(line) for line in text.splitlines() if line.strip()], ""
+    return [normalise_path(name) for name in text.split("\0") if name.strip()], ""
 
 
 def tracked_paths(worktree: Path) -> tuple[set[str], str]:
@@ -489,10 +506,10 @@ def tracked_paths(worktree: Path) -> tuple[set[str], str]:
     file. An unreadable answer is a problem the caller reports, never an empty set --
     an empty one would silently exempt every PoC-shaped path again.
     """
-    ok, text, problem = run_git(worktree, ["ls-tree", "-r", "--name-only", "HEAD"])
+    ok, text, problem = run_git(worktree, ["ls-tree", "-r", "-z", "--name-only", "HEAD"])
     if not ok:
         return set(), problem
-    return {normalise_path(line) for line in text.splitlines() if line.strip()}, ""
+    return {normalise_path(name) for name in text.split("\0") if name.strip()}, ""
 
 
 def judge(considered: list[str], contract: dict[str, Any]) -> dict[str, Any]:

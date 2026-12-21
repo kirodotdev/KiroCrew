@@ -39,6 +39,7 @@ from pathlib import Path  # noqa: F401
 from typing import Any, cast  # noqa: F401  (cast: crew_records reads it)
 
 from aiohttp import BodyPartReader, web  # noqa: F401
+from aiohttp.http_exceptions import BadHttpMessage  # noqa: F401  (avatars reads it)
 
 from kiro_crew import agent_state  # noqa: F401
 from kiro_crew import crew_teams as teams_mod  # noqa: F401
@@ -247,11 +248,14 @@ from kiro_crew.dashboard.agent_admin.crew_removal import (  # noqa: F401
     _reclaim_deleted_member_page_offer,
     _remove_goal_check_ins,
     _remove_member_leftovers,
+    _revoke_bot_messaging_keys,
     api_kirocrew_agent_delete,
 )
 from kiro_crew.dashboard.agent_admin.crew_update import (  # noqa: F401
     _apply_member_approval_to_live_thread,
     _effort_inputs,
+    _starters_masked,
+    _starters_masked_response,
     api_kirocrew_agent_update,
 )
 from kiro_crew.dashboard.agent_admin.default_agent import (  # noqa: F401
@@ -280,6 +284,7 @@ from kiro_crew.dashboard.agent_admin.installed_agents import (  # noqa: F401
 from kiro_crew.dashboard.agent_admin.roster import (  # noqa: F401
     _agent_roster_row,
     _carries_mask,
+    _crew_model_settings,
     _name_would_be_masked,
     _roster_avatar,
     _roster_mask,
@@ -1676,7 +1681,7 @@ async def api_kirocrew_agents(request: web.Request) -> web.Response:
             backend = None
         return resolve_agent_tier_model(cfg, name, backend=backend)
 
-    def _file_derived() -> tuple[set[str], dict[str, str]]:
+    def _file_derived() -> tuple[set[str], dict[str, str], dict[str, str | None]]:
         owners: set[str] = set()
         own_models: dict[str, str] = {}
         for name, agent_cfg in cfg.agents.items():
@@ -1685,9 +1690,10 @@ async def api_kirocrew_agents(request: web.Request) -> web.Response:
             if owns_mate_file(name, agent_cfg.kiro_agent):
                 owners.add(name)
             own_models[name] = _own_model(name)
-        return owners, own_models
+        # The crew's default and fallback model, masked, or ``None`` where it cannot send one.
+        return owners, own_models, _crew_model_settings(cfg)
 
-    mate_owners, own_models = await asyncio.to_thread(_file_derived)
+    mate_owners, own_models, model_settings = await asyncio.to_thread(_file_derived)
     agents = []
     for name, agent_cfg in cfg.agents.items():
         if name in hidden:
@@ -1752,15 +1758,15 @@ async def api_kirocrew_agents(request: web.Request) -> web.Response:
         except Exception:
             logger.warning("Failed to sort agents by usage; using config order", exc_info=True)
 
-    return web.json_response(
-        {
-            "agents": agents,
-            "default_agent": cfg.default_agent,
-        }
-    )
+    reply = {"agents": agents, "default_agent": cfg.default_agent, **model_settings}
+    return web.json_response(reply)
 
 
 _config_lock = LoopBoundLock()
+
+#: Seconds a Bot's removal waits for each worker it closed to finish its close cleanup
+#: before the worktree step (``_close_member_thread_workers``).
+_CLOSED_WORKER_CLEANUP_WAIT_SECS = 10.0
 
 
 def _get_config_lock() -> LoopBoundLock:

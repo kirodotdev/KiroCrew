@@ -22,6 +22,10 @@ callback and ``DashboardState``:
   tick as ONE ``subagent_batch_chunks`` frame
   ``{chunks: [{id, slot, text, thinking?}, ...]}`` to subagent subscribers only
   — preserving the existing heavy-data routing split.
+  A ``subagent_tool_result`` decorates the card row its ``tool_call_id`` names,
+  so it is never merged. One for an agent with a buffered delta waits behind it
+  (arrival order, bounded) and is sent to subagent subscribers with the next
+  flush, after its ``subagent_batch_update``; any other passes through.
 - **Lifecycle events are NEVER coalesced**: ``subagent_spawn``,
   ``subagent_done``, ``subagent_recovering``, ``subagent_injection_failed``,
   ``spawn_batch_started``, and ``batch_finished`` always pass through
@@ -44,6 +48,10 @@ _COALESCABLE = frozenset({"subagent_tool", "subagent_stalled", "subagent_retryin
 # Per-agent buffered chunk text cap: the UI truncates streaming text anyway;
 # bounding here keeps one slow-consumer tick from accumulating unbounded text.
 _CHUNK_BUF_CAP = 16_000
+# Call results held behind buffered deltas until the next flush. A result
+# carries up to ~6K characters, so this bounds the hold; past it the oldest goes,
+# since its row can still be read back when it is opened.
+_HELD_RESULTS_CAP = 256
 
 BroadcastFn = Callable[[str, dict], None]
 ActiveCountFn = Callable[[], int]
@@ -70,6 +78,8 @@ class SubagentEventCoalescer:
         self._updates: dict[str, dict] = {}
         # id -> {"slot": str, "text": str, "thinking": str}  (append-concatenated)
         self._chunks: dict[str, dict] = {}
+        # subagent_tool_result payloads, in arrival order, sent after the updates
+        self._results: list[dict] = []
         self._tick_task: asyncio.Task | None = None  # type: ignore[type-arg]
         self._closed = False
 
@@ -90,6 +100,18 @@ class SubagentEventCoalescer:
         forward it immediately (pass-through)."""
         if self._closed:
             return False
+        if etype == "subagent_tool_result":
+            if self._active() <= self._threshold:
+                self._flush_if_pending()
+                return False
+            if payload.get("id", "") not in self._updates:
+                return False
+            # Its call frame is buffered: the card lists the row only once the
+            # batch update carrying it lands, and drops a result for no row.
+            self._results.append(payload)
+            del self._results[:-_HELD_RESULTS_CAP]
+            self._ensure_tick()
+            return True
         if etype in ("subagent_chunk", "subagent_thinking"):
             if self._active() <= self._threshold:
                 self._flush_if_pending()
@@ -116,6 +138,11 @@ class SubagentEventCoalescer:
             elif etype == "subagent_retrying" and aid in self._chunks:
                 # This agent's older chunk item would clear the retrying flag.
                 self._flush_if_pending()
+            elif etype == "subagent_retrying" and "tool" in self._updates.get(aid, {}):
+                # So would its older buffered tool: the client applies a merged entry's
+                # `attempt` before its `tool`, which means work resumed. Only this
+                # agent's entry goes out first; the others wait for the tick.
+                self._send_updates([{"id": aid, **self._updates.pop(aid)}])
             entry = self._updates.setdefault(aid, {"slot": payload.get("slot", "")})
             # Latest state wins; merge so a tool update and a stalled update
             # for the same agent ride one entry. Incompatible fields are
@@ -203,6 +230,13 @@ class SubagentEventCoalescer:
                     self._broadcast_subs("subagent_batch_chunks", {"chunks": chunks})
                 except Exception:
                     logger.debug("batch_chunks broadcast failed", exc_info=True)
+        if self._results:
+            results, self._results = self._results, []
+            for result in results:
+                try:
+                    self._broadcast_subs("subagent_tool_result", result)
+                except Exception:
+                    logger.debug("tool_result broadcast failed", exc_info=True)
 
     def _send_updates(self, updates: list[dict]) -> None:
         try:

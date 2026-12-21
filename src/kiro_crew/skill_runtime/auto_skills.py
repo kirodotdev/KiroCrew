@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import shutil
 import time
 from dataclasses import replace
@@ -23,6 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterator, Literal
 
+from kiro_crew.skill_runtime import audit as _audit
 from kiro_crew.skill_runtime import authoring as _authoring
 
 if TYPE_CHECKING:
@@ -69,7 +69,7 @@ def find_similar(
     """
     if not description:
         return None
-    query_words = set(re.findall(r"\w+", description.lower()))
+    query_words = _audit._words(description)
     if not query_words:
         return None
     best_name: str | None = None
@@ -85,7 +85,7 @@ def find_similar(
         existing = meta.get("description", "")
         if not existing:
             continue
-        existing_words = set(re.findall(r"\w+", existing.lower()))
+        existing_words = _audit._words(existing)
         if not existing_words:
             continue
         intersection = query_words & existing_words

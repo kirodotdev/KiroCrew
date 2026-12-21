@@ -348,7 +348,11 @@ def _rows(
     """
     if query.get("meaning"):
         raise MemoryEditError("Invalid memory filter.")
-    from kiro_crew.memory_record_metadata import get_record_metadata, record_identity_or_none
+    from kiro_crew.memory_record_metadata import (
+        binary_columns,
+        get_record_metadata,
+        record_identity_or_none,
+    )
 
     # A UNION over the compatibility relations preserves both physical schemas.
     # No vector column is read; row width and Python memory remain bounded.
@@ -442,6 +446,11 @@ def _rows(
     matched = -1
     try:
         for row in cursor:
+            if binary_columns(row):
+                # Edited by hand to hold a BLOB where text belongs: the record is
+                # JSON, which has no form for bytes, and an edit could not journal
+                # it, so it is left out as the journal leaves it out.
+                continue
             if identities is not None and (row["kind"], row["id"]) not in identities:
                 continue
             if query["kind"] != "all" and row["kind"] != query["kind"]:
@@ -1177,10 +1186,11 @@ def _restored_value(store: Any, before: dict, revision_id: int) -> object:
     try:
         value = json.loads(saved.get("value_json"))
         # An old snapshot can hold NaN or Infinity, which the edit path cannot
-        # write back. Refuse it here as unreadable instead of crashing later.
+        # write back, or a value nested past the interpreter's limit, which neither
+        # reads nor writes. Refuse it here as unreadable instead of crashing later.
         _json(value)
         return value
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         raise MemoryEditError(
             "That version cannot be restored.", "memory_revision_unreadable", 409
         ) from None

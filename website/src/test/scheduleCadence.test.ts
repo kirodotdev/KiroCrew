@@ -67,6 +67,12 @@ describe('formatCadence interval unit words (#32066)', () => {
   it('keeps a readable unit in English', () => {
     expect(formatCadence(sixHours)).toBe('Every 6\u00A0hr')
   })
+
+  it('spaces the number from the unit in Simplified Chinese (#52750)', async () => {
+    await i18next.changeLanguage('zh-CN')
+    expect(formatCadence(sixHours)).toBe('每 6\u00A0小时')
+    expect(formatCadence({ ...sixHours, intVal: 30, intUnit: 'minutes' })).toBe('每 30\u00A0分钟')
+  })
 })
 
 describe('formatCadence weekday list (#34103)', () => {

@@ -21,7 +21,14 @@ from aiohttp import web
 from kiro_crew import pinned_fs
 from kiro_crew.dashboard.folder_ownership import _folder_owner_app
 from kiro_crew.folder_steering import crosses_memory_silo, memory_silo_fence
-from kiro_crew.hooks import is_unc_shape, unc_probe_allowed, validate_file_path
+from kiro_crew.hooks import (
+    _mapped_drives,
+    _mapped_shares,
+    _share_of,
+    is_unc_shape,
+    unc_probe_allowed,
+    validate_file_path,
+)
 from kiro_crew.sandbox import voice_runtime_workspace_conflict
 from kiro_crew.sandbox_probe import is_wsl
 from kiro_crew.security import canonical_path_refusal, is_unverifiable_path_refusal
@@ -110,54 +117,6 @@ def _validate_project_dir(raw: str) -> tuple[str, str | None]:
     ):
         return "", "Project directory must not be a network (UNC) path"
     return _resolve_project_dir(raw)
-
-
-def _share_of(raw: str) -> str:
-    """The case-folded ``\\\\server\\share`` a UNC-shaped *raw* starts with, lexically."""
-    try:
-        drive = ntpath.splitdrive(ntpath.normpath(raw))[0]
-    except ValueError:  # a NUL byte in the path
-        return ""
-    if drive[:8].upper() == "\\\\?\\UNC\\":
-        drive = "\\\\" + drive[8:]
-    return ntpath.normcase(drive)
-
-
-def _mapped_shares() -> frozenset[str]:
-    """The case-folded ``\\\\server\\share`` of every drive letter mapped to a share.
-
-    A drive linked below a share's top folder counts as that share.
-    """
-    return frozenset(_share_of(remote) for remote in _mapped_drives().values())
-
-
-def _mapped_drives() -> dict[str, str]:
-    """Each drive letter (``Z:``) linked to a network name, and that name.
-
-    Windows only. ``WNetGetConnectionW`` reads the name each drive letter of this
-    logon session is linked to (a remembered drive that is not connected answers an
-    error, not a reconnect). Unreadable: none.
-    """
-    if os.name != "nt":
-        return {}
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        mpr = ctypes.WinDLL("mpr", use_last_error=True)  # type: ignore[attr-defined]
-        get = mpr.WNetGetConnectionW
-        get.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
-        get.restype = wintypes.DWORD
-        drives = {}
-        for root in getattr(os, "listdrives")():
-            size = wintypes.DWORD(1024)
-            remote = ctypes.create_unicode_buffer(size.value)
-            if get(root[:2], remote, ctypes.byref(size)) == 0 and remote.value:
-                drives[root[:2]] = remote.value
-        return drives
-    except Exception:  # noqa: BLE001 - an unreadable table maps nothing
-        logger.debug("chat folders: mapped drives unreadable", exc_info=True)
-        return {}
 
 
 def _drive_spelling(raw: str) -> str | None:

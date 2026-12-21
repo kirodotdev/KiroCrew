@@ -1286,7 +1286,7 @@ def test_provider_directory_uses_windows_acl_policy(monkeypatch, tmp_path):
     monkeypatch.setattr(github_runner.platform_compat, "current_user_sid", lambda: "S-1-5-21-me")
     monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
 
-    def _check(path, *, label, me_sid, strict):
+    def _check(path, *, label, me_sid, strict, volume_root=False):
         checked.append((path, label, me_sid, strict))
 
     monkeypatch.setattr(github_runner, "check_provider_path_component_windows", _check)

@@ -10,6 +10,7 @@ registers. These tests keep three things in step:
 
 from __future__ import annotations
 
+import inspect
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -125,7 +126,25 @@ def test_each_owner_route_wraps_the_handler_of_the_twin_it_names():
             chain = [table[(method.upper(), path)]]
             while chain[-1] is not twin and hasattr(chain[-1], "__wrapped__"):
                 chain.append(chain[-1].__wrapped__)
-            assert chain[-1] is twin and 2 <= len(chain) <= 3, (method, path)
+            assert _same_handler(chain[-1], twin) and 2 <= len(chain) <= 3, (method, path)
+
+
+def _same_handler(a: Any, b: Any) -> bool:
+    """*a* is *b*, or both bind the same handler on first use (``mcp_routes._deferred``).
+
+    The Goals tab's routes and their Owner twins (``crew_api_owner_goals``) are bound
+    that way: two closures of one module and one handler name serve the same function.
+    """
+    if a is b:
+        return True
+
+    def target(fn: Any) -> tuple[str, str] | None:
+        if getattr(fn, "__qualname__", "") != "_deferred.<locals>._route":
+            return None
+        names = inspect.getclosurevars(fn).nonlocals
+        return names.get("module_name"), names.get("handler_name")
+
+    return target(a) is not None and target(a) == target(b)
 
 
 @pytest.mark.asyncio
@@ -283,7 +302,11 @@ async def test_no_owner_route_answers_an_app_credential(tmp_path):
     assert len(routes) >= 9
     state = _owner_state(tmp_path)
     sel = MagicMock()
-    with patch("kiro_crew.sel.sel", return_value=sel):
+    # A started log: with a cold one the Bot routes answer 503 before their gate.
+    with (
+        patch("kiro_crew.sel.sel", return_value=sel),
+        patch("kiro_crew.sel.sel_is_warm", return_value=True),
+    ):
         for (method, pattern), handler in sorted(routes.items()):
             resp = await handler(_app_credential_request(state, method, pattern))
             body = json.loads(resp.body)

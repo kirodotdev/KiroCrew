@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useMemo, useRef, type HTMLAttributes } from 'react'
+import { lazy, Suspense, useEffect, useState, useCallback, useMemo, useRef, type HTMLAttributes } from 'react'
 import { createPortal } from 'react-dom'
 import { OverlayPortal, useCloseWhenCrewHidden, useLocalCrewHidden } from '../../components/overlayRoot'
 import { useLocation, useNavigate, useNavigationType } from 'react-router-dom'
@@ -17,9 +17,7 @@ import { animateDrawer, registerDrawerTargets, takeOverDrawer } from '../../hook
 import { useGuardedLeave } from '../../components/NavigationLeaveGuard'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import AskAgentButton from '../../components/AskAgentButton'
-import NotificationDetailPanel from '../../components/notifications/NotificationDetailPanel'
 import { useFeedFocusOnDetailClose } from '../../components/notifications/feedFocus'
-import NotificationFeed from '../../components/notifications/NotificationFeed'
 import NotificationBanner from '../../components/notifications/NotificationBanner'
 import FileMenuResultToast from '../../components/notifications/FileMenuResultToast'
 import GuideLinkNotice from '../../guide/guideLinkNotice'
@@ -27,6 +25,19 @@ import MilestoneNoticeToast from '../../components/milestones/MilestoneNoticeToa
 import { recordEvent } from '../../rum'
 import { i18nT } from '../../i18n/t'
 import { uiLocation } from '../../uiLocations/uiLocation'
+import { whenIdle } from '../../lib/whenIdle'
+import { loadNotificationDetail, loadNotificationFeed } from '../../components/notifications/notificationSheetLoad'
+
+// The sheet's feed and detail card are not on the dashboard's first load:
+// they are warmed once the page is idle after boot (notificationSheetLoad.ts),
+// so the first opening finds them loaded and the slide never shows an empty
+// column. Opened before then, the sheet's own load is the demanded one. A
+// chunk that fails to load is caught by the sheet's boundary below, like any
+// other crash inside it.
+const NotificationFeed = lazy(() => loadNotificationFeed())
+const NotificationDetailPanel = lazy(() => loadNotificationDetail())
+/** At most this long after boot, the feed and detail card are warmed. */
+const SHEET_WARM_IDLE_TIMEOUT_MS = 3000
 
 /**
  * Desktop width of the notification sheet, in px.
@@ -409,6 +420,11 @@ export function NotificationSheet({ sheet }: { sheet: ReturnType<typeof useNotif
   // the panel shut behind it.
   const leave = useGuardedLeave()
   const explore = useExplorePreview()
+  // A failed warm-up is retried by the sheet's own load on opening.
+  useEffect(() => whenIdle(() => {
+    loadNotificationFeed({ demanded: false }).catch(() => {})
+    loadNotificationDetail({ demanded: false }).catch(() => {})
+  }, SHEET_WARM_IDLE_TIMEOUT_MS), [])
   const {
     isMobile, phase, open, closing, selectedTs, setSelectedTs, selected,
     popoverRef, bellRef, sheetRef, sheetX, leavingProps, closePanel, openPanelOn,
@@ -505,6 +521,7 @@ export function NotificationSheet({ sheet }: { sheet: ReturnType<typeof useNotif
             className="absolute inset-y-0 -left-20 right-0 -z-10 pointer-events-none bg-black/[.02] backdrop-blur-[2px] [mask-image:linear-gradient(to_right,transparent,black_80px)] [-webkit-mask-image:linear-gradient(to_right,transparent,black_80px)]"
           />
           <div className="flex-1 min-h-0 px-3 py-2 flex flex-col">
+            <Suspense fallback={null}>
             <NotificationFeed
               variant="mac"
               header={
@@ -526,6 +543,7 @@ export function NotificationSheet({ sheet }: { sheet: ReturnType<typeof useNotif
               selectedTs={selectedTs}
               onSelect={n => setSelectedTs(n.ts)}
             />
+            </Suspense>
           </div>
         </div>
         {/* Detail panel — overlays feed on mobile, sits beside it on desktop.
@@ -534,6 +552,8 @@ export function NotificationSheet({ sheet }: { sheet: ReturnType<typeof useNotif
             Material, not background: it is an opaque card, so a press on it
             keeps the sheet like a press on a row does. */}
         {selected && (
+          // The card's frame waits with its body, so a first open draws no empty card.
+          <Suspense fallback={null}>
           <div
             data-nc-material
             className={`absolute top-0 bottom-0 pointer-events-auto ${isMobile ? 'left-0 right-0' : 'left-0 right-[408px]'} bg-card border border-border rounded-xl shadow-xl overflow-hidden`}
@@ -546,6 +566,7 @@ export function NotificationSheet({ sheet }: { sheet: ReturnType<typeof useNotif
               onLeave={closePanel}
             />
           </div>
+          </Suspense>
         )}
         </ErrorBoundary>
       </div>

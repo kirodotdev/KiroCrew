@@ -316,6 +316,21 @@ async def _teams_config_save(request: web.Request) -> web.Response:
         except ValueError as exc:
             return _deny(str(exc))
 
+    # 409, nothing verified or written, when config.local.json sets a key this
+    # save changes to another value: the overlay would keep its own in force.
+    # The credential and access fields are not checked here.
+    from kiro_crew.dashboard.channel_overlay import overlay_owned_key, overlay_owned_response
+
+    checked = ("enabled", "soft_threshold_pct", "hard_threshold_pct", "session_folder")
+    owned = await asyncio.to_thread(
+        overlay_owned_key,
+        "teams",
+        {key: staged[key] for key in checked if key in staged},
+    )
+    if owned:
+        _audit_denial(f"teams.{owned}=overlay_owned")
+        return overlay_owned_response(f"teams.{owned}")
+
     # ── Phase 1.5: verify the app credentials against Azure AD before storing.
     # Runs whenever any part of the credential triple changes: a mistyped App ID
     # or tenant is as fatal as a bad secret, and all three are checked by the one

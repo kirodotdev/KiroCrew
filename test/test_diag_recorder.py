@@ -773,6 +773,60 @@ def test_the_adaptive_cap_falling_emits_an_event_and_climbing_does_not(tmp_path:
     assert drops[0]["payload"] == {"from": 8, "to": 3, "reason": "memory"}
 
 
+@pytest.mark.parametrize("flag", [True, None])
+def test_a_cap_drop_with_adaptation_on_or_unstated_is_an_event(
+    tmp_path: Path, flag: bool | None
+) -> None:
+    recorder = _make(tmp_path)
+    gateway = {"adaptive_cap": 8, "adaptive_reason": "memory"}
+    if flag is not None:
+        gateway["adaptive_enabled"] = flag
+    recorder.register_source("gateway", lambda: dict(gateway))
+
+    recorder.sample_now()
+    gateway["adaptive_cap"] = 3
+    recorder.sample_now()
+    gateway["adaptive_cap"] = 9
+    recorder.sample_now()
+
+    drops = [r for r in _rows(recorder) if r.get("kind") == rec.EVENT_ADAPTIVE_CAP_LOWERED]
+    assert [d["payload"] for d in drops] == [{"from": 8, "to": 3, "reason": "memory"}]
+
+
+def test_a_cap_edit_with_adaptation_off_is_no_adaptive_event(tmp_path: Path) -> None:
+    """Off, the cap is the person's own ``max_subagents``: lowering it is not a
+    policy cut, and the next enabled drop is measured from the last cap seen."""
+    recorder = _make(tmp_path)
+    gateway: dict = {"adaptive_cap": 8, "adaptive_reason": "memory", "adaptive_enabled": True}
+    recorder.register_source("gateway", lambda: dict(gateway))
+
+    recorder.sample_now()  # enabled at 8
+    gateway["adaptive_enabled"] = False
+    recorder.sample_now()  # disabled at 8
+    gateway["adaptive_cap"] = 4
+    recorder.sample_now()  # disabled at 4: the person's edit
+    gateway["adaptive_enabled"] = True
+    recorder.sample_now()  # re-enabled at 4
+    gateway.update(adaptive_cap=2, adaptive_reason="start timeouts")
+    recorder.sample_now()  # enabled at 2: a policy cut
+
+    drops = [r for r in _rows(recorder) if r.get("kind") == rec.EVENT_ADAPTIVE_CAP_LOWERED]
+    assert [d["payload"] for d in drops] == [{"from": 4, "to": 2, "reason": "start timeouts"}]
+
+
+def test_a_cut_on_the_first_row_after_re_enabling_is_an_event(tmp_path: Path) -> None:
+    recorder = _make(tmp_path)
+    gateway: dict = {"adaptive_cap": 8, "adaptive_reason": None, "adaptive_enabled": False}
+    recorder.register_source("gateway", lambda: dict(gateway))
+
+    recorder.sample_now()  # disabled at 8
+    gateway.update(adaptive_cap=5, adaptive_reason="memory", adaptive_enabled=True)
+    recorder.sample_now()  # re-enabled straight into a cut
+
+    drops = [r for r in _rows(recorder) if r.get("kind") == rec.EVENT_ADAPTIVE_CAP_LOWERED]
+    assert [d["payload"] for d in drops] == [{"from": 8, "to": 5, "reason": "memory"}]
+
+
 def test_a_rewritten_config_file_emits_an_event_without_reading_its_bytes(
     tmp_path: Path,
 ) -> None:

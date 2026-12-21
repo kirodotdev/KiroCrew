@@ -43,6 +43,13 @@ function installBridge({ offered = true, mic = 'not-determined' as DesktopAgentM
   return bridge
 }
 
+/** The desktop app's grant bridge, with its own readings of the two grants. */
+function installGrantBridge(readings: Record<string, string> = { accessibility: 'missing', screen_recording: 'missing' }) {
+  const grant = { ask: vi.fn(async () => 'asked'), state: vi.fn(async () => readings) }
+  window.computerUseGrantAPI = grant
+  return grant
+}
+
 function renderCard(props: Partial<DesktopAgentCardProps> = {}, state: DesktopAgentState | Error = STATE) {
   const read = vi.spyOn(api, 'getDesktopAgentState')
   if (state instanceof Error) read.mockRejectedValue(state)
@@ -68,6 +75,7 @@ beforeEach(() => {
 
 afterEach(() => {
   delete window.desktopAgentAPI
+  delete window.computerUseGrantAPI
   vi.restoreAllMocks()
 })
 
@@ -90,11 +98,13 @@ describe('DesktopAgentCard: where it shows', () => {
 
   it('renders the steps when offered', async () => {
     installBridge()
+    installGrantBridge()
     renderCard()
     expect(await screen.findByTestId('desktop-agent-card')).toBeInTheDocument()
     expect(screen.getByText('Shortcut')).toBeInTheDocument()
     expect(screen.getByText('Allow microphone')).toBeInTheDocument()
-    expect(screen.getByText('Let macOS give Kiro Crew control of apps')).toBeInTheDocument()
+    const permissions = await screen.findByTestId('permissions-card')
+    expect(within(screen.getByTestId('desktop-agent-card')).getByTestId('permissions-card')).toBe(permissions)
   })
 })
 
@@ -221,43 +231,60 @@ describe('DesktopAgentCard: each step', () => {
     expect(bridge.askMic).not.toHaveBeenCalled()
   })
 
-  it('Let macOS give Kiro Crew control of apps (the Accessibility grant) shows the existing step until granted', async () => {
+  it('the permission step is the Permissions card, whose Allow restarts the page\'s grant poll', async () => {
     installBridge()
-    const { props } = renderCard({ permissions: grants({ accessibility: 'missing' }) })
-    const step = await screen.findByTestId('desktop-agent-step-accessibility')
-    expect(step).toHaveAttribute('data-done', 'false')
-    expect(step).toHaveTextContent('Let macOS give Kiro Crew control of apps')
-    const open = vi.spyOn(window, 'open').mockReturnValue(null)
-    fireEvent.click(screen.getByTestId('desktop-agent-open-accessibility'))
-    expect(open).toHaveBeenCalledTimes(1)
-    expect(props.onOpenSystemSettings).toHaveBeenCalledTimes(1)
+    const grant = installGrantBridge({ accessibility: 'missing', screen_recording: 'granted' })
+    const { props } = renderCard()
+    const card = await screen.findByTestId('permissions-card')
+    expect(within(card).getByTestId('permissions-row-accessibility')).toHaveAttribute('data-view', 'allow')
+    expect(within(card).getByTestId('permissions-row-screen_recording')).toHaveAttribute('data-view', 'on')
+    expect(grant.ask).not.toHaveBeenCalled()
+    fireEvent.click(within(card).getByTestId('permissions-allow-accessibility'))
+    await waitFor(() => expect(grant.ask).toHaveBeenCalledWith('accessibility'))
+    await waitFor(() => expect(props.onOpenSystemSettings).toHaveBeenCalledTimes(1))
   })
 
-  it('Screenshots from Ask Kiro Crew requests is off by default and writes the keystone leaf', async () => {
+  it('a Screen Recording turn-on the gateway\'s probe saw reads Restart on its row', async () => {
     installBridge()
-    const { props } = renderCard({ permissions: grants({ screen_recording: 'missing' }) })
+    installGrantBridge({ accessibility: 'granted', screen_recording: 'granted' })
+    const { rerender, props } = renderCard({ permissions: grants({ screen_recording: 'missing' }), configReadAt: 1 })
+    expect(await screen.findByTestId('permissions-row-screen_recording')).toHaveAttribute('data-view', 'on')
+    rerender(<DesktopAgentCard {...props} permissions={grants()} configReadAt={2} />)
+    await waitFor(() => expect(screen.getByTestId('permissions-row-screen_recording')).toHaveAttribute('data-view', 'restart'))
+    expect(screen.getByTestId('permissions-restart-cost-screen_recording')).toHaveTextContent('Your open chats restart. Your messages stay.')
+  })
+
+  it('a grant read that fails says so in the permission step, with no hand-off', async () => {
+    installBridge()
+    const grant = installGrantBridge()
+    grant.state.mockRejectedValue(new Error('computer-use:grant-state is restricted to the local dashboard'))
+    renderCard()
+    const notice = await screen.findByTestId('permissions-read-error')
+    expect(within(screen.getByTestId('desktop-agent-card')).getByTestId('permissions-read-error')).toBe(notice)
+    expect(notice).toHaveTextContent('Could not check permissions')
+    expect(within(notice).queryByRole('button', { name: HANDOFF })).toBeNull()
+    expect(screen.getByTestId('permissions-retry')).toBeInTheDocument()
+  })
+
+  it('a desktop app with no grant readings shows no permission step', async () => {
+    installBridge()
+    renderCard()
+    expect(await screen.findByTestId('desktop-agent-card')).toBeInTheDocument()
+    expect(screen.queryByTestId('permissions-card')).toBeNull()
+  })
+
+  it('Screenshots from Ask Kiro Crew requests is off by default and writes the keystone leaf, its own switch beside the Screen Recording row', async () => {
+    installBridge()
+    installGrantBridge()
+    const { props } = renderCard()
     const toggle = await screen.findByRole('switch', { name: 'Screenshots from Ask Kiro Crew requests' })
     await waitFor(() => expect(toggle).not.toBeDisabled())
     expect(toggle).toHaveAttribute('aria-checked', 'false')
-    expect(screen.queryByTestId('desktop-agent-step-screen-recording')).toBeNull()
+    // The Screen Recording row shows whatever the switch says.
+    expect(await screen.findByTestId('permissions-row-screen_recording')).toBeInTheDocument()
     fireEvent.click(toggle)
     expect(props.onSave).toHaveBeenCalledWith({ desktop_agent_screenshots: true })
-    // On: the Screen Recording grant, with its pane button and run check.
-    expect(await screen.findByTestId('desktop-agent-step-screen-recording')).toBeInTheDocument()
-    const run = vi.spyOn(api, 'runComputerUseSetupAction').mockResolvedValue({} as never)
-    fireEvent.click(screen.getByTestId('desktop-agent-run-check'))
-    await waitFor(() => expect(run).toHaveBeenCalledWith('verify'))
-    expect(screen.getByTestId('desktop-agent-open-screen-recording')).toBeInTheDocument()
-  })
-
-  it('a failed check shows short text with no hand-off', async () => {
-    installBridge()
-    renderCard({ permissions: grants({ screen_recording: 'missing' }) }, { ...STATE, screenshots: true })
-    vi.spyOn(api, 'runComputerUseSetupAction').mockRejectedValue(new Error('down'))
-    fireEvent.click(await screen.findByTestId('desktop-agent-run-check'))
-    const error = await screen.findByTestId('desktop-agent-check-error')
-    expect(error).toHaveTextContent('Could not run the check')
-    expect(error).not.toHaveTextContent(HANDOFF)
+    expect(screen.getByTestId('permissions-row-screen_recording')).toBeInTheDocument()
   })
 
   it('Speak replies writes its config key', async () => {

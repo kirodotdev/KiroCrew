@@ -95,6 +95,34 @@ class TestFindBrew:
             monkeypatch.setattr("kiro_crew.transcribe._BREW_CANDIDATE_PATHS", ["/nonexistent/brew"])
             assert find_brew() is None
 
+    def test_macos_does_not_probe_the_automounted_linuxbrew_prefix(self, monkeypatch):
+        # macOS automounts /home, so each probe under it is a directory-service query.
+        # The candidate that must be probed sits outside /home: tmp_path can be under it.
+        missing = "/nonexistent/brew"
+        probed: list[str] = []
+        real_isfile = os.path.isfile
+        test_thread = threading.get_ident()
+
+        def recording_isfile(path):
+            # Only find_brew's own probes count, not another caller in the worker.
+            if threading.get_ident() != test_thread:
+                return real_isfile(path)
+            probed.append(path)
+            # Every candidate misses, whatever the host has at that path.
+            return False
+
+        monkeypatch.setattr(transcribe.platform_compat, "IS_MACOS", True)
+        monkeypatch.setattr(
+            "kiro_crew.transcribe._BREW_CANDIDATE_PATHS",
+            [missing, "/home/linuxbrew/.linuxbrew/bin/brew"],
+        )
+        with (
+            patch("kiro_crew.transcribe.shutil.which", return_value=None),
+            patch("kiro_crew.transcribe.os.path.isfile", side_effect=recording_isfile),
+        ):
+            assert find_brew() is None
+        assert probed == [missing]
+
 
 # availability_detail / is_available
 class TestIsAvailable:

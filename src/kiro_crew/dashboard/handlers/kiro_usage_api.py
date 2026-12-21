@@ -280,6 +280,7 @@ _SQLITE_AUDIT_READ_ID = "kiro_usage_api.sqlite_token"
 # browser), and still rejects an int32-max "unlimited" placeholder
 # (2,147,483,647). The overage rate, overage charges and bonus grants share it.
 _MAX_CREDITS = 1_000_000_000.0
+_NO_LIMIT_PLACEHOLDER = 999_999.0  #: The service's "no personal limit" stand-in; matched exactly.
 _MAX_BONUS_GRANTS = 32
 _MAX_BONUS_NAME_CHARS = 100
 #: Longest ``days_left`` a nested grant reports, matching the text parser's bound.
@@ -952,8 +953,8 @@ def _limit_absent(node: object, depth: int = 0) -> bool:
     """True when no ``usageLimit*`` value inside ``node`` is a limit.
 
     Every such key down to a bounded depth (a pool, a grant nested in it, a trial
-    block) must be null or exactly zero. Strict on purpose: any other value, readable
-    or not, is a limit this module cannot rule out, and so is a shape nested deeper.
+    block) must be null, exactly zero or the no-limit placeholder. Strict on purpose: any
+    other value, readable or not, is a limit this module cannot rule out, as is a deeper shape.
     """
     if depth > 6:
         return False
@@ -964,13 +965,20 @@ def _limit_absent(node: object, depth: int = 0) -> bool:
     for key, value in node.items():
         if key.startswith("usageLimit") and value is not None:
             try:
-                if float(value) != 0:
+                if float(value) not in (0, _NO_LIMIT_PLACEHOLDER):
                     return False
             except (TypeError, ValueError, OverflowError):
                 return False
         if not _limit_absent(value, depth + 1):
             return False
     return True
+
+
+def _used_plan_pool(data: object) -> dict | None:
+    """The plan pool :func:`_map_response` picks, when it carries a used amount."""
+    rows = data.get("usageBreakdownList") if isinstance(data, dict) else None
+    pool = _plan_pool([b for b in rows if isinstance(b, dict)]) if isinstance(rows, list) else None
+    return pool if pool and _pool_used(pool) is not None else None
 
 
 def _plan_without_limit(data: object) -> bool:
@@ -981,12 +989,14 @@ def _plan_without_limit(data: object) -> bool:
     it (a second pool, a bonus or trial grant, expired or not, another quota) keeps
     the generic no-reading message rather than claim there is none.
     """
-    if not isinstance(data, dict) or not isinstance(data.get("usageBreakdownList"), list):
-        return False
-    pool = _plan_pool([b for b in data["usageBreakdownList"] if isinstance(b, dict)])
-    if not pool or _pool_used(pool) is None:
-        return False
-    return _limit_absent(data)
+    return _used_plan_pool(data) is not None and _limit_absent(data)
+
+
+def _plan_is_placeholder(data: object) -> bool:
+    """True when the used plan pool's limit fields hold the placeholder, beside nothing or zero."""
+    pool = _used_plan_pool(data) or {}
+    limits = {_bounded(pool.get("usageLimitWithPrecision")), _bounded(pool.get("usageLimit"))}
+    return _NO_LIMIT_PLACEHOLDER in limits and limits <= {None, 0.0, _NO_LIMIT_PLACEHOLDER}
 
 
 def _map_response(data: dict) -> dict | None:
@@ -1048,9 +1058,9 @@ def _map_response(data: dict) -> dict | None:
     # currentUsage/usageLimit rather than reject an otherwise-valid response.
     used = _pool_used(credit)
     plan = _bounded(credit.get("usageLimitWithPrecision"))
-    if plan is None:
+    if plan is None or plan == _NO_LIMIT_PLACEHOLDER:
         plan = _bounded(credit.get("usageLimit"))
-    if used is None or plan is None or plan <= 0:
+    if used is None or plan is None or plan <= 0 or plan == _NO_LIMIT_PLACEHOLDER:
         return None
 
     overage = _bounded(credit.get("currentOverages"))
@@ -1202,6 +1212,7 @@ class UsageResult(NamedTuple):
     #: The service answered with a used amount and no credit limit anywhere
     #: (:func:`_plan_without_limit`), so there is no balance to read.
     plan_without_limit: bool = False
+    no_limit_placeholder: bool = False  #: The plan's limit is the no-limit placeholder.
 
 
 class _Attempt(NamedTuple):
@@ -1289,13 +1300,13 @@ def _get_usage(
     if mapped is None:
         # A shape problem, not an auth one: another token would return the same
         # body, so the caller stops here.
-        without_limit = _plan_without_limit(body)
+        without_limit, placeholder = _plan_without_limit(body), _plan_is_placeholder(body)
         _note_api_outcome(
             False,
             "no usable CREDIT breakdown in response"
             + ("; credits used and no credit limit" if without_limit else ""),
         )
-        return _Attempt(UsageResult(None, AUTH_OTHER, plan_without_limit=without_limit))
+        return _Attempt(UsageResult(None, AUTH_OTHER, None, without_limit, placeholder))
     # WHO the plan belongs to: the profile display name the ARN probe cached.
     # Absent for individual Builder ID accounts, which have no profile, and for
     # a key, which is never probed (so no digest of it is made for the lookup).

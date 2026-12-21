@@ -1347,8 +1347,8 @@ def _healthy_marker_path(dumps_dir: Path | None = None) -> Path:
     return (dumps_dir or get_dumps_dir()) / HEALTHY_MARKER_NAME
 
 
-def _read_healthy_marker(dumps_dir: Path | None = None) -> str:
-    """Read the marker without letting its path decide how long this takes.
+def _read_healthy_marker(dumps_dir: Path | None = None) -> tuple[str, float]:
+    """Read the marker and its mtime without letting its path decide how long it takes.
 
     The marker sits in the data home's dumps directory, which the agent can
     write to. ``read_text`` would FOLLOW a symlink planted at that name and
@@ -1366,9 +1366,10 @@ def _read_healthy_marker(dumps_dir: Path | None = None) -> str:
         _healthy_marker_path(dumps_dir), nonblocking=True, links_only=True
     )
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return ""
-        return os.read(fd, _HEALTHY_MARKER_MAX_BYTES).decode("utf-8", "replace")
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return "", 0.0
+        return os.read(fd, _HEALTHY_MARKER_MAX_BYTES).decode("utf-8", "replace"), info.st_mtime
     finally:
         os.close(fd)
 
@@ -1423,7 +1424,7 @@ def dump_owner_reached_healthy(dump_path: Path, dumps_dir: Path | None = None) -
         pid, domain, start_id = owner
         if domain is None or start_id is None:
             return False
-        raw = _read_healthy_marker(dumps_dir).strip()
+        raw = _read_healthy_marker(dumps_dir)[0].strip()
         parts = raw.split()
         if len(parts) != 3:
             return False
@@ -1431,5 +1432,26 @@ def dump_owner_reached_healthy(dump_path: Path, dumps_dir: Path | None = None) -
         if m_start == "-":
             return False
         return m_pid == str(pid) and m_domain == domain and m_start == start_id
+    except Exception:  # noqa: BLE001 - unreadable marker means "not healthy"
+        return False
+
+
+def later_boot_reached_healthy(dump_path: Path, dumps_dir: Path | None = None) -> bool:
+    """Did a gateway in the dump's PID domain finish starting up after *dump_path*'s stall?
+
+    The marker holds only the newest gateway that reached a serving state, so
+    once a recovery boot comes up healthy it names that boot, not the dump's
+    own writer. A marker written after the dump's last write (the stall) says a
+    whole startup battery ran in that PID domain since. Same asymmetry as
+    :func:`dump_owner_reached_healthy`: a dump header without a PID domain, a
+    marker from another domain, or a marker not strictly newer answer False.
+    """
+    try:
+        owner = _dump_owner(dump_path)
+        if owner is None or owner[1] is None:
+            return False
+        raw, marker_mtime = _read_healthy_marker(dumps_dir)
+        parts = raw.split()
+        return len(parts) == 3 and parts[1] == owner[1] and marker_mtime > dump_path.stat().st_mtime
     except Exception:  # noqa: BLE001 - unreadable marker means "not healthy"
         return False

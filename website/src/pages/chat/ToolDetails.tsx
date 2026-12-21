@@ -18,6 +18,7 @@ import { Zap, Wrench } from 'lucide-react'
 import { ToolInputText } from '../../components/ToolInputText'
 import { AppendOnlyText } from '../../components/AppendOnlyText'
 import { isDiffText } from '../../utils/diffUtils'
+import { showInvisible } from '../../utils/invisibleText'
 import { ROW_RAIL_CLASS } from './rowPill'
 import { PierreCode } from '../../pierre'
 import SegmentedControl from '../../components/SegmentedControl'
@@ -38,6 +39,10 @@ const CMD_CODE_OPTIONS = { disableLineNumbers: true, overflow: 'wrap' } as const
 const isJsonish = (text: string): boolean => /^\s*[{[]/.test(text)
 
 import { i18nT } from '../../i18n/t'
+
+/** The identity, for a text drawn as stored. */
+const asStored = (s: string): string => s
+
 export function ToolDetails({ purpose, pillLabel, toolName, input, output, inputCut, outputCut, auto, pending, ts, hasEntry, fmtTime, barColor, layoutId, compact, flush, payloadTabStop }: {
   purpose: string
   /** What the pill itself displays. The meta row hides the `→ purpose` line
@@ -122,12 +127,21 @@ export function ToolDetails({ purpose, pillLabel, toolName, input, output, input
   // the `compact` contract above — and there the label would say nothing anyway,
   // since a ghost only ever mirrors a pending call, which has input and no output.
   const showSection = (hasInput && hasOutput) || !compact
+  // While the call waits for approval, the purpose, the tool's title and the
+  // input pane draw hidden characters as their code (`showInvisible`): this
+  // panel is what the person reads before Approve. The output pane, and a
+  // settled call, are drawn as stored. Each comparison below reads both sides
+  // the same way, so a label the pill already shows still dedupes.
+  const shown = pending ? showInvisible : asStored
+  const shownPurpose = shown(purpose)
+  const shownToolName = shown(toolName ?? '')
+  const shownPill = shown(pillLabel).trim()
   // Only show the purpose line when it adds info the pill isn't already showing.
-  const showPurpose = !!purpose && purpose.trim() !== pillLabel.trim()
+  const showPurpose = !!purpose && shownPurpose.trim() !== shownPill
   // Show the raw tool name when the pill is displaying something else (the
   // purpose, under simplifiedToolNames) — otherwise the expanded panel would
   // never reveal which tool actually ran. Suppressed when it duplicates the pill.
-  const showToolName = !!toolName && toolName.trim() !== pillLabel.trim()
+  const showToolName = !!toolName && shownToolName.trim() !== shownPill
   // Recompute `empty` against the actual render predicates: the empty hint
   // should appear whenever the meta row, I/O blocks, and purpose line are all
   // suppressed. Without this, a historical tool whose only persisted meta is
@@ -150,9 +164,9 @@ export function ToolDetails({ purpose, pillLabel, toolName, input, output, input
           {showToolName && (
             <span
               className="inline-flex items-center gap-1 min-w-0 max-w-[min(100%,320px)] px-2 py-0.5 rounded-md border border-border bg-bg-elevated text-text text-[11px] leading-4 font-mono"
-              title={toolName}
+              title={shownToolName}
             >
-              <Wrench size={10} className="text-muted shrink-0" /> <span className="truncate">{toolName}</span>
+              <Wrench size={10} className="text-muted shrink-0" /> <span className="truncate">{shownToolName}</span>
             </span>
           )}
           {ts > 0 && <span className="inline-flex items-center px-2 py-0.5 rounded-md border border-border bg-bg-elevated text-muted text-[11px] leading-4 font-mono">{fmtTime(ts)}</span>}
@@ -169,7 +183,7 @@ export function ToolDetails({ purpose, pillLabel, toolName, input, output, input
             </span>
           )}
           {auto && <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-border bg-bg-elevated text-muted text-[11px] leading-4 font-mono"><Zap size={10} /> {i18nT('pages.chat.toolDetails.auto')}</span>}
-          {showPurpose && <span className={`text-[12px] leading-5 text-muted/50 break-words min-w-0 ${compact ? 'line-clamp-1' : ''}`}>→ {purpose}</span>}
+          {showPurpose && <span className={`text-[12px] leading-5 text-muted/50 break-words min-w-0 ${compact ? 'line-clamp-1' : ''}`}>→ {shownPurpose}</span>}
         </div>
       )}
       {(hasInput || hasOutput) && (
@@ -215,7 +229,7 @@ export function ToolDetails({ purpose, pillLabel, toolName, input, output, input
                 transition={{ duration: 0.18, ease: [0.4, 0, 0.2, 1] }}
                 className="overflow-hidden"
               >
-                <PayloadView text={input} cut={inputCut} raw={rawMode} maxH={compact ? 'max-h-[160px]' : 'max-h-[400px]'} tabStop={payloadTabStop} />
+                <PayloadView text={input} cut={inputCut} raw={rawMode} maxH={compact ? 'max-h-[160px]' : 'max-h-[400px]'} tabStop={payloadTabStop} escapeHidden={pending} />
               </motion.div>
             )}
             {active === 'output' && hasOutput && (
@@ -340,7 +354,7 @@ export function FormattedPayloadCard({ text, children }: { text: string; childre
       <div role="presentation" className="flex justify-end" onClick={e => e.stopPropagation()}>
         <ViewModeToggle mode={viewMode} onChange={setViewMode} layoutId={layoutId} />
       </div>
-      {viewMode === 'raw' ? children : <PayloadView text={text} raw={false} maxH="" />}
+      {viewMode === 'raw' ? children : <PayloadView text={text} raw={false} maxH="" escapeHidden />}
     </div>
   )
 }
@@ -364,7 +378,8 @@ function tryParseJsonObject(text: string): Record<string, unknown> | null {
  *  JSON.parse, so a multi-line command shows real quotes + line breaks in a
  *  <pre> cell; scalars render inline with type coloring; nested objects/arrays
  *  fall back to indented, highlighted JSON. */
-function JsonValue({ value, lang }: { value: unknown; lang?: string }): ReactNode {
+function JsonValue({ value, lang, escapeHidden }: { value: unknown; lang?: string; escapeHidden: boolean }): ReactNode {
+  const shown = escapeHidden ? showInvisible : asStored
   if (value === null) return <span style={{ color: 'var(--json-bool)' }}>{i18nT('pages.chat.toolDetails.null')}</span>
   if (typeof value === 'boolean') return <span style={{ color: 'var(--json-bool)' }}>{String(value)}</span>
   if (typeof value === 'number') return <span style={{ color: 'var(--json-num)' }}>{value}</span>
@@ -374,7 +389,7 @@ function JsonValue({ value, lang }: { value: unknown; lang?: string }): ReactNod
       return (
         <div className="pierre-surface pierre-transparent">
           <PierreCode
-            file={{ name: `value.${lang}`, contents: value }}
+            file={{ name: `value.${lang}`, contents: shown(value) }}
             langHint={lang}
             options={CMD_CODE_OPTIONS}
           />
@@ -383,21 +398,22 @@ function JsonValue({ value, lang }: { value: unknown; lang?: string }): ReactNod
     }
     if (value.includes('\n')) {
       return (
-        <pre className="m-0 whitespace-pre-wrap break-all font-mono" style={{ color: 'var(--json-str)' }}>{value}</pre>
+        <pre className="m-0 whitespace-pre-wrap break-all font-mono" style={{ color: 'var(--json-str)' }}>{shown(value)}</pre>
       )
     }
-    return <span className="break-all" style={{ color: 'var(--json-str)' }}>{value}</span>
+    return <span className="break-all" style={{ color: 'var(--json-str)' }}>{shown(value)}</span>
   }
   return (
     <pre className="m-0 whitespace-pre-wrap break-all font-mono">
-      <ToolInputText text={JSON.stringify(value, null, 2)} />
+      <ToolInputText text={JSON.stringify(value, null, 2)} escapeHidden={escapeHidden} />
     </pre>
   )
 }
 
 /** Formatted table view of a parsed JSON object: one row per top-level key,
  *  key in the left column, {@link JsonValue}-rendered value on the right. */
-function JsonTable({ data }: { data: Record<string, unknown> }): ReactNode {
+function JsonTable({ data, escapeHidden }: { data: Record<string, unknown>; escapeHidden: boolean }): ReactNode {
+  const shown = escapeHidden ? showInvisible : asStored
   return (
     <table className="w-full border-collapse text-[12px] font-mono">
       <tbody>
@@ -406,8 +422,8 @@ function JsonTable({ data }: { data: Record<string, unknown> }): ReactNode {
           const lang = /^(command|cmd|script|shell|bash)$/i.test(k) ? 'bash' : undefined
           return (
             <tr key={k} className="align-top border-b border-border/40 last:border-b-0">
-              <td className="py-1 pr-3 align-top whitespace-nowrap" style={{ color: 'var(--json-key)' }}>{k}</td>
-              <td className="py-1 align-top"><JsonValue value={v} lang={lang} /></td>
+              <td className="py-1 pr-3 align-top whitespace-nowrap" style={{ color: 'var(--json-key)' }}>{shown(k)}</td>
+              <td className="py-1 align-top"><JsonValue value={v} lang={lang} escapeHidden={escapeHidden} /></td>
             </tr>
           )
         })}
@@ -425,7 +441,12 @@ function JsonTable({ data }: { data: Record<string, unknown> }): ReactNode {
  *  nothing here nests a border inside a border. `px-2` matches the meta-row
  *  chips' own padding, giving the chip row and the table one shared inner inset
  *  rather than a 2px step between them. */
-function PayloadView({ text, cut, raw, maxH, tabStop }: { text: string; cut?: ToolPayloadCut | null; raw: boolean; maxH: string; tabStop?: boolean }): ReactNode {
+function PayloadView({ text, cut, raw, maxH, tabStop, escapeHidden }: { text: string; cut?: ToolPayloadCut | null; raw: boolean; maxH: string; tabStop?: boolean; escapeHidden?: boolean }): ReactNode {
+  // The text as drawn: with `escapeHidden`, hidden characters as their code
+  // (see ToolDetails). Applied after the payload is split or parsed, so the
+  // clamp's offset and the JSON parse read the stored text, and a character
+  // JSON wrote as an escape is drawn as its code too.
+  const shown = escapeHidden ? showInvisible : asStored
   // The focus ring of a tab stop is drawn inside the box: the animated wrapper
   // around it clips one drawn outside.
   const base = `px-2 py-2 bg-bg-elevated rounded-md text-[12px] font-mono ${maxH} overflow-y-auto leading-5 border border-border${tabStop ? ' focus-visible:outline-offset-[-2px]' : ''}`
@@ -444,23 +465,23 @@ function PayloadView({ text, cut, raw, maxH, tabStop }: { text: string; cut?: To
     const jsonish = isJsonish(text)
     return (
       <pre {...stop} className={`${base} whitespace-pre-wrap break-all`}>
-        <ClampedHalf text={text.slice(0, cut.at)} jsonish={jsonish} raw={raw} />
+        <ClampedHalf text={text.slice(0, cut.at)} jsonish={jsonish} raw={raw} escapeHidden={!!escapeHidden} />
         <TruncationMarker count={cut.count} />
         {'\n'}
-        <ClampedHalf text={text.slice(cut.at)} jsonish={jsonish} raw={raw} />
+        <ClampedHalf text={text.slice(cut.at)} jsonish={jsonish} raw={raw} escapeHidden={!!escapeHidden} />
       </pre>
     )
   }
   if (!raw) {
     const parsed = tryParseJsonObject(text)
     if (parsed) {
-      return <div {...stop} className={`${base} overflow-x-auto`}><JsonTable data={parsed} /></div>
+      return <div {...stop} className={`${base} overflow-x-auto`}><JsonTable data={parsed} escapeHidden={!!escapeHidden} /></div>
     }
   }
   // Plain text (a running shell's streamed stdout) grows by appending to its
   // one text node, so a reader's selection in it survives the next frame.
   const plain = !isJsonish(text) && !isDiffText(text)
-  return <pre {...stop} className={`${base} whitespace-pre-wrap break-all`}>{plain ? <AppendOnlyText text={text} /> : <ToolInputText text={text} raw={raw} />}</pre>
+  return <pre {...stop} className={`${base} whitespace-pre-wrap break-all`}>{plain ? <AppendOnlyText text={shown(text)} /> : <ToolInputText text={text} raw={raw} escapeHidden={escapeHidden} />}</pre>
 }
 
 /** One side of a clamped payload, rendered as a FRAGMENT of a larger whole.
@@ -477,9 +498,9 @@ function PayloadView({ text, cut, raw, maxH, tabStop }: { text: string; cut?: To
  *  the tail, which starts mid-line, cannot be parsed at all. Only the lexical
  *  work is safe on a fragment, and only the lexical work is what the toggle
  *  promises. */
-function ClampedHalf({ text, jsonish, raw }: { text: string; jsonish: boolean; raw: boolean }): ReactNode {
-  if (jsonish) return <ToolInputText text={text} raw={raw} jsonish />
-  return <span>{text}</span>
+function ClampedHalf({ text, jsonish, raw, escapeHidden }: { text: string; jsonish: boolean; raw: boolean; escapeHidden: boolean }): ReactNode {
+  if (jsonish) return <ToolInputText text={text} raw={raw} jsonish escapeHidden={escapeHidden} />
+  return <span>{escapeHidden ? showInvisible(text) : text}</span>
 }
 
 /** The "…(N characters truncated — reopen the session…)" line at a clamp seam.

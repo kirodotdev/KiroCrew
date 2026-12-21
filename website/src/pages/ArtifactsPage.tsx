@@ -8,7 +8,7 @@ import { DndContext, DragOverlay, MeasuringStrategy, type DragEndEvent, type Dra
 import SegmentedControl from '../components/SegmentedControl'
 import { api } from '../api/client'
 import { PageHeader, Btn, SearchInput, EmptyState, Input } from '../components/ui'
-import ErrorNotice from '../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../components/ErrorNotice'
 import SimpleSelect from '../components/SimpleSelect'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '../components/ui/dropdown-menu'
@@ -1017,7 +1017,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
           className="mb-4 animate-rise"
         />
         {pickHint && (
-          <div role="status" className="mb-4 flex items-start gap-3 text-[13px] text-muted">
+          <div role="status" className="mb-4 flex items-start gap-3 text-[13px] text-muted pl-rail-offset-0 pr-rail-offset-0">
             <span className="flex-1 min-w-0">{pickHint}</span>
             <Btn aria-label={i18nT('app.dismiss')} onClick={() => setPickHint(null)} className="shrink-0"><X className="lucide-inline" /></Btn>
           </div>
@@ -1034,14 +1034,14 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
         ] as const).map(([q, id]) => q.isError && !(id === 'all-tags' && errMessage) && (
           <div key={id} className="mb-4 flex items-start gap-2">
             <ErrorNotice message={asMessage(q.error)} askAgent={handoffSafe} className="flex-1" />
-            <Btn onClick={() => q.refetch()} className="shrink-0">{i18nT('pages.artifactsPage.retry')}</Btn>
+            <HiddenWhileWaiting message={asMessage(q.error)}><Btn onClick={() => q.refetch()} className="shrink-0">{i18nT('pages.artifactsPage.retry')}</Btn></HiddenWhileWaiting>
           </div>
         ))}
         {/* The public-web links on the entries come from one site listing. */}
         <LiveSitesNotice askAgent={handoffSafe} />
 
         {savedNotice && (
-          <div className="mb-4 bg-ok-subtle border border-ok/20 rounded-lg p-3 flex items-center gap-3 animate-rise" role="status">
+          <div className="mb-4 bg-ok-subtle border border-ok/20 rounded-lg pl-rail-offset-3 pr-rail-offset-3 py-3 flex items-center gap-3 animate-rise" role="status">
             <Star size={16} className="text-ok shrink-0" aria-hidden="true" />
             <div className="flex-1 min-w-0 text-sm text-ok break-words">
               {i18nT('pages.artifactsPage.saved_to_library_notice', { name: savedNotice.name })}
@@ -1051,7 +1051,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
           </div>
         )}
         {collisionNotice && (
-          <div ref={collisionNoticeRef} tabIndex={-1} className="mb-4 bg-warn-subtle border border-warn/20 rounded-lg p-3 flex items-start gap-3 animate-rise" role="status">
+          <div ref={collisionNoticeRef} tabIndex={-1} className="mb-4 bg-warn-subtle border border-warn/20 rounded-lg pl-rail-offset-3 pr-rail-offset-3 py-3 flex items-start gap-3 animate-rise" role="status">
             <span className="text-warn text-lg shrink-0"><AlertTriangle className="lucide-inline" aria-hidden="true" /></span>
             <div className="flex-1 min-w-0">
               <div className="text-sm text-warn font-medium">{i18nT('pages.artifactsPage.promote_slug_taken_title')}</div>
@@ -1084,7 +1084,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
           * wrap, which is what would cost the row its ranking. Without it the
           * title is the flex item that gives, and at 320px it is squeezed to a
           * few pixels while the view switcher still hangs off the right edge. */}
-        <div className="flex items-center justify-between gap-3 mb-3 flex-wrap">
+        <div className="flex items-center justify-between gap-3 mb-3 flex-wrap pl-rail-offset-0 pr-rail-offset-0">
           <h3 className="text-sm font-semibold text-text-strong">
             {!sideNav
               ? i18nT('pages.artifactsPage.your_artifacts')
@@ -1194,7 +1194,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
           * `md:contents` dissolves the mobile grouping wrappers so the same
           * children are direct flex items again and the desktop row is
           * byte-for-byte the layout it was. */}
-        <div className="flex flex-col gap-2 mb-3 md:flex-row md:flex-wrap md:items-center">
+        <div className="flex flex-col gap-2 mb-3 pl-rail-offset-0 pr-rail-offset-0 md:flex-row md:flex-wrap md:items-center">
             <SearchInput
               placeholder={i18nT('pages.artifactsPage.filter_by_name_slug_description')}
               value={filter}

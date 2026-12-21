@@ -105,10 +105,25 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "you made each one and the field name that worked instead. Those "
                 "are mistakes you made in earlier cycles and cannot remember, so "
                 "reading them is the difference between fixing a wrong field name "
-                "once and rediscovering it every cycle. Takes no arguments: the "
-                "dashboard it describes is your own."
+                "once and rediscovering it every cycle. Pass `names` to read only "
+                "the fields you are about to write; the dashboard it describes is "
+                "always your own."
             ),
-            "inputSchema": {"type": "object", "properties": {}},
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "names": {
+                        "type": "array",
+                        "items": {"type": "string", "maxLength": 64},
+                        "maxItems": 64,
+                        "description": (
+                            "Optional. Field names to read: only those fields and "
+                            "the mistake-book rows about them come back. Leave it "
+                            "out to read every field."
+                        ),
+                    },
+                },
+            },
         },
         {
             "name": "dashboard_types",
@@ -260,6 +275,16 @@ def _tool_definitions() -> list[dict[str, Any]]:
                             "sink. The dashboard skill covers the frame and design."
                         ),
                     },
+                    "view_file": {
+                        "type": "string",
+                        "description": (
+                            "Instead of `view`, an absolute path to the page's HTML "
+                            "file, for a page too large to send in one call. The "
+                            "file must be inside your working directory or your "
+                            "$KIROCREW_SCRATCH directory; the gateway reads it and "
+                            "saves it as view.html. Send `view` or `view_file`, not both."
+                        ),
+                    },
                     "theme": {
                         "type": "object",
                         "description": (
@@ -301,7 +326,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
                         ),
                     },
                 },
-                "required": ["model", "view"],
+                "required": ["model"],
             },
         },
         {

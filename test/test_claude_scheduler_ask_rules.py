@@ -69,7 +69,7 @@ class TestSchedulerAskRules:
         client._write_claude_local_settings()
 
         assert client._claude_settings_authored is True
-        assert _seed(tmp_path) == {"permissions": {"ask": _CREW_ASKS}}
+        assert _seed(tmp_path) == {"permissions": {"defaultMode": "default", "ask": _CREW_ASKS}}
 
     def test_a_seed_with_deny_rules_and_a_model_still_asks(self, tmp_path, monkeypatch, agents_dir):
         """The rules ride beside the spec's deny rules and an adopted substitute model, not

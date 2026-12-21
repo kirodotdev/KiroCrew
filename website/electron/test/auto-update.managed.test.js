@@ -1195,6 +1195,18 @@ test("on Windows the managed PATH and SystemRoot ignore a planted SystemRoot", a
   assert.strictEqual(optsList[0].env.SystemRoot, "D:\\Windows");
 });
 
+test("the managed command runs with no console window on Windows", async (t) => {
+  const { deps } = makeDeps({
+    osPlatform: "win32",
+    externallyManaged: { managedBy: "m", updateCommand: "pkgtool update kirocrew", checkCommand: "pkgtool check kirocrew" },
+  });
+  const { optsList, restore } = stubSpawn({ code: 0, out: "1.5.0.5" });
+  t.after(restore);
+  await initAutoUpdate(deps).check();
+  assert.strictEqual(optsList.length, 1, "the check shelled exactly one command");
+  assert.strictEqual(optsList[0].windowsHide, true, "cmd.exe would otherwise open a console window over the app");
+});
+
 // ---------------------------------------------------------------------------
 // relaunchPath (#22774). A macOS app opened from the Dock was started as its
 // version's own payload path, and a bare app.relaunch() re-runs that path, so a

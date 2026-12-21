@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import urllib.parse
 from dataclasses import dataclass
+from pathlib import PurePath
 from typing import Any
 
 from kiro_crew.skill_providers import _http
@@ -167,8 +168,7 @@ class SkillsShProvider:
             return None
 
         # SKILL.md first, then AGENTS.md, then any .md. First match in bundle
-        # order wins at each tier, so a bundle carrying two SKILL.md entries
-        # resolves deterministically to the earlier one.
+        # order wins at each tier.
         for wanted in ("SKILL.md", "AGENTS.md"):
             named = next((f for f in bundle if f[0] == wanted), None)
             if named:
@@ -215,7 +215,7 @@ class SkillsShProvider:
         if not isinstance(files, list) or not files:
             return None
 
-        result: list[tuple[str, str]] = []
+        result: dict[str, str] = {}
         for f in files:
             # Each entry and its path/contents are attacker-controllable. A
             # non-dict entry crashes at f.get(); a truthy non-string contents
@@ -234,9 +234,10 @@ class SkillsShProvider:
             # Skip paths with traversal attempts
             if ".." in path or path.startswith("/"):
                 continue
-            result.append((path, contents))
+            # One entry per path (this platform's separators), the first: what the preview reads.
+            result.setdefault(PurePath(path).as_posix(), contents)
 
-        return result if result else None
+        return list(result.items()) if result else None
 
 
 def _fetch_failure(exc: _http.FetchError, what: str) -> SkillProviderError:

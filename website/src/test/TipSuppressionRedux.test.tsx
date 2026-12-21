@@ -37,7 +37,7 @@ function Harness() {
       a => a.status === 'running' || a.status === 'tool' || a.status === 'pending',
     ),
   )
-  const { tip } = useTipTrigger(true, suppressed, 'slot-a')
+  const { tip } = useTipTrigger(true, suppressed, 'slot-a', false, 'g:1')
   return <div data-testid="tip-out">{tip ? tip.title : 'none'}</div>
 }
 

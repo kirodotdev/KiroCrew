@@ -268,6 +268,38 @@ def _child_internal_secret(
     return _resolve_internal_secret(port)
 
 
+def _secret_file_dir() -> str | None:
+    """The folder a script run's secret file is created in; ``None`` (the temp dir) off Windows.
+
+    On Windows the owner-only access list does not stop a Low-integrity process of the
+    same account, such as a masked harness, which keeps the user's SID. So the file goes
+    in a private temp folder carrying the harness mask's hide label, which the file
+    inherits as it is created: a handle opened before a label is written keeps its
+    access. Script crons run at Medium or above and read it as before. A folder that
+    cannot be labelled is used unlabelled, as the file was before, with a warning.
+    """
+    if not platform_compat.IS_WINDOWS:
+        return None
+    # Here, not at the top: the cron_script facade serves this module's globals as its own.
+    from kiro_crew import sandbox_windows_launcher as launcher
+
+    folder = tempfile.mkdtemp(prefix="kirocrew_secret_")
+    try:
+        advapi32, kernel32 = launcher._win()
+        handle, is_dir = launcher.open_entry(kernel32, folder)
+        try:
+            launcher.write_label(advapi32, handle, launcher.HIDE, is_dir)
+        finally:
+            launcher.close_entry(kernel32, handle)
+    except Exception:  # noqa: BLE001 -- an unlabelled folder keeps the run going
+        logger.warning(
+            "could not label the script cron's secret folder; the secret file is "
+            "readable below Medium integrity for this run",
+            exc_info=True,
+        )
+    return folder
+
+
 def _resolve_dial_port() -> int:
     """The ONE port this cron dials, used for both the credential and the child.
 

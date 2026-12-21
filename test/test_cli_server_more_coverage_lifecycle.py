@@ -458,6 +458,7 @@ class TestStopOnWindows:
             cli_server._stop(None)
         assert exc.value.code == 1
         out = capsys.readouterr().out
+        assert "taskkill /T did not finish" in out
         assert "did not finish within" in out
         assert "No permission" not in out
 
@@ -1051,6 +1052,19 @@ class TestGateway:
         assert cfg_cls.saved == 1
         assert "Created default config" in capsys.readouterr().out
 
+    def test_a_config_link_whose_target_is_gone_gets_no_default(
+        self, gw, monkeypatch, tmp_path, capsys
+    ) -> None:
+        """The file the link names holds the owner's settings, so the start saves
+        no default through it."""
+        _, cfg_cls = gw
+        link = tmp_path / "linked.json"
+        link.symlink_to(tmp_path / "unmounted" / "config.json")
+        monkeypatch.setattr(cli_server, "config_path", lambda: link)
+        asyncio.run(cli_server._gateway())
+        assert cfg_cls.saved == 0
+        assert "Created default config" not in capsys.readouterr().out
+
     def test_missing_dist_warns_but_still_starts(self, gw, monkeypatch, caplog) -> None:
         captured, _ = gw
         monkeypatch.setattr(cli_server, "ensure_dev_dist_symlink", lambda: None)
@@ -1503,6 +1517,22 @@ class TestRunTask:
         # The factory stays wired even without the model.
         assert taskrunner_env["vector"].embed_fn_factory is not None
         assert "keyword search for this run" in capsys.readouterr().err
+
+    def test_ollama_backend_binds_embed_fn_with_no_model_file(
+        self, taskrunner_env, tmp_path, monkeypatch, capsys
+    ) -> None:
+        """An Ollama server makes the vectors: embed_fn is bound and no download is announced."""
+        from kiro_crew import embeddings
+
+        monkeypatch.setattr(cli_server, "model_file_present", lambda: False)
+        monkeypatch.setattr(embeddings, "ollama_backend_selected", lambda memory=None: True)
+        taskrunner_env["install_runner"](_Result("completed"))
+        args = argparse.Namespace(
+            spec=str(_spec(tmp_path)), no_test=False, fresh=False, timeout=0, name=""
+        )
+        asyncio.run(cli_server._run_task(args))
+        assert taskrunner_env["vector"].embed_fn is not None
+        assert "not downloaded yet" not in capsys.readouterr().err
 
     def test_stale_vector_space_clears_both_embed_hooks(
         self, taskrunner_env, tmp_path, monkeypatch, capsys

@@ -23,7 +23,7 @@ export type SubmitVerdict = void | boolean | string
  *  Its own module so the chat side panel (`ArtifactPanel`) and the standalone
  *  artifact page's comments sidebar render the SAME bar, rather than growing a
  *  second one that drifts. */
-export function SubmitBar({ count, submitting, onSubmit, bleed = false, connected = true, stacked = false, hostReportsRefusal = false }: {
+export function SubmitBar({ count, submitting, onSubmit, bleed = false, connected = true, connecting = false, stacked = false, hostReportsRefusal = false }: {
   count: number; submitting: boolean
   onSubmit: (extraPrompt?: string) => SubmitVerdict | Promise<SubmitVerdict>
   /** Bleed to the panel edges (non-fullscreen, inside the negative-margin
@@ -31,6 +31,8 @@ export function SubmitBar({ count, submitting, onSubmit, bleed = false, connecte
   bleed?: boolean
   /** Gateway connection flag — disables Submit while offline. */
   connected?: boolean
+  /** With `connected` false: the page's first socket is still opening (`useGatewayConnecting()`). */
+  connecting?: boolean
   /** Put the label on its own line, above the controls. For narrow hosts (the
    *  340px comments sidebar), where one line cuts the label off before it
    *  names where the comments go. */
@@ -97,7 +99,7 @@ export function SubmitBar({ count, submitting, onSubmit, bleed = false, connecte
           {!stacked && label}
           {toggle}
         </div>
-        <SendBtn onClick={submit} disabled={submitting || !connected} {...offlineProps(connected, i18nT('utils.offline.submit_comments'), i18nT('components.artifactPanel.submit'))}>
+        <SendBtn onClick={submit} disabled={submitting || !connected} {...offlineProps(connected, i18nT('utils.offline.submit_comments'), i18nT('components.artifactPanel.submit'), connecting)}>
           {i18nT('components.artifactPanel.submit')} <Send className="lucide-inline" />
         </SendBtn>
       </div>

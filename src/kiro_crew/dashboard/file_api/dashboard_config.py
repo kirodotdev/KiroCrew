@@ -9,7 +9,7 @@ from aiohttp import web
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.files import (
-        DEFAULT_APPROVAL_MODES,
+        ALL_CHATS_CHOICES,
         LINK_PATTERN_PATTERN_MAX_LEN,
         LINK_PATTERN_URL_MAX_LEN,
         LINK_PATTERNS_MAX,
@@ -20,8 +20,11 @@ if TYPE_CHECKING:
         VALID_MEMORY_MODES,
         _body_err_code,
         _sel,
+        all_chats_choice,
+        all_chats_stored,
         body_int,
         bytes_to_mb_figure,
+        dashboard_replacing_non_object,
         default_session_folder_choosable,
         knowledge_ceiling_bytes,
         link_pattern_url_ok,
@@ -280,18 +283,19 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                     status=403,
                 )
             val = body["default_approval_mode"]
-            if not isinstance(val, str) or val not in DEFAULT_APPROVAL_MODES:
+            if not isinstance(val, str) or val not in ALL_CHATS_CHOICES:
                 _sel().log_tool_invocation(
                     session_key="dashboard", tool_name="dashboard_config_write", outcome="failure"
                 )
                 return web.json_response(
                     {
-                        "error": "default_approval_mode must be 'normal', 'trust_reads' or 'trust'",
+                        "error": "default_approval_mode must be 'off', 'normal', "
+                        "'trust_reads', 'approve_for_me' or 'trust'",
                         "code": "invalid_default_approval_mode",
                     },
                     status=400,
                 )
-            updates["default_approval_mode"] = val
+            updates["default_approval_mode"] = all_chats_stored(val)
         if "new_chat_crew_mode" in body:
             val = body["new_chat_crew_mode"]
             if not isinstance(val, bool):
@@ -697,6 +701,49 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             if error_response is not None:
                 return error_response
             updates["model_picker_configured"] = True
+        # 409, nothing written, when config.local.json sets a key this save writes:
+        # it merges over config.json, so the value would not take effect (the
+        # Settings save's answer, ``core_config_patch``).
+        from kiro_crew.config.loader import overlay_pins
+
+        written = [*updates]
+        if hidden_model_add is not None or hidden_model_remove is not None:
+            written.append("model_picker_hidden_models")
+        owned = await asyncio.to_thread(
+            lambda: next((key for key in written if overlay_pins("dashboard", key)), None)
+        )
+        if owned is not None:
+            _sel().log_tool_invocation(
+                session_key="dashboard",
+                tool_name="dashboard_config_write",
+                outcome="failure",
+                error="config_overlay_owned",
+            )
+            return web.json_response(
+                {
+                    "error": f"dashboard.{owned} is set in config.local.json, which "
+                    "overrides this setting. Change or remove it there.",
+                    "code": "config_overlay_owned",
+                    "overlay_override": True,
+                },
+                status=409,
+            )
+        if "default_approval_mode" in updates:
+            # Newer than an old-YOLO move still waiting for the chats: dropped under
+            # the All chats lock the move runs under, so the move either finished
+            # before this save or never runs. A drop the disk refused writes nothing.
+            from kiro_crew.dashboard import mode_scope, yolo_migration
+
+            async with mode_scope._all_chats_lock(request.app["state"]):
+                move_dropped = await asyncio.to_thread(yolo_migration.cancel)
+            if not move_dropped:
+                _sel().log_tool_invocation(
+                    session_key="dashboard",
+                    tool_name="dashboard_config_write",
+                    outcome="failure",
+                    error="mode_not_saved",
+                )
+                return mode_scope.not_saved_response()
         # Serialize the read-modify-write under BOTH config locks so no concurrent
         # writer -- in-process OR another process -- can clobber it:
         #  * update_config_locked holds the cross-process advisory file lock
@@ -724,10 +771,13 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             # with a fresh dict rather than raising TypeError mid-write. The prior
             # non-dict value carried no valid dashboard settings, so this recovers
             # the section instead of losing data, and leaves other config keys
-            # untouched.
+            # untouched. It did read as every default-on preview off, and still does.
             section = data.get("dashboard")
             if not isinstance(section, dict):
-                section = data["dashboard"] = {}
+                fresh: dict = {}
+                if "dashboard" in data:
+                    fresh = dashboard_replacing_non_object(fresh)
+                section = data["dashboard"] = fresh
             if hidden_model_add is not None or hidden_model_remove is not None:
                 current = section.get("model_picker_hidden_models")
                 current_models = current if isinstance(current, list) else []
@@ -891,7 +941,7 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             "restore_window_minutes": cfg.dashboard.restore_window_minutes,
             "merge_queued_messages": cfg.dashboard.merge_queued_messages,
             "default_memory_mode": cfg.dashboard.default_memory_mode,
-            "default_approval_mode": cfg.dashboard.default_approval_mode,
+            "default_approval_mode": all_chats_choice(cfg.dashboard.default_approval_mode),
             "new_chat_crew_mode": cfg.dashboard.new_chat_crew_mode,
             "new_chat_previous_project": cfg.dashboard.new_chat_previous_project,
             "widget_density": cfg.dashboard.widget_density,

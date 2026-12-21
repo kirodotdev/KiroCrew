@@ -346,6 +346,7 @@ async def _inject_with_retry(
     """
     from kiro_crew.agent_sdk.spec_hooks import live_session_entry
     from kiro_crew.channel_spec_hooks import SessionSpecGate
+    from kiro_crew.cron_turn_agents import cron_turn_agent
     from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
     from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt
     from kiro_crew.session_directive import strip_quoted_markers
@@ -357,6 +358,9 @@ async def _inject_with_retry(
     # With hooks.fail_closed_unattended on, the report turn is judged as an
     # unattended one: a governance evaluation that raises refuses its call.
     unattended = await unattended_kwargs()
+    # The cron turn's agent the child recorded when it registered; read with a
+    # default, as this module's callers hand it lean records.
+    agent = getattr(info, "parent_agent", "")
     _snf_reloaded = False
     attempt = 0
     while True:
@@ -368,20 +372,26 @@ async def _inject_with_retry(
             _box["reason"] = str(getattr(event, "stop_reason", "") or "")
 
         try:
-            response = await stream_and_collect(
-                client,
-                SegmentedPrompt([(SOURCE_INJECTED, msg)]),
-                retry_transient=False,
-                on_complete=_note_complete,
-                on_event=_refuse_person_only,
-                # The parent agent's own spec PreToolUse hooks, read from this
-                # attempt's session (a reload hands the next attempt a new one).
-                spec_hooks=SessionSpecGate(client, parent_key),
-                # Judged as a turn of the parent's session, so the profile bound to
-                # the parent's surface applies, as it does to this turn's spawns.
-                session_key=parent_key,
-                **unattended,
-            )
+            # A spawn from this turn is judged as the agent its tool gate judges
+            # it as, as on the cron turn itself (``cron_turn_agents``).
+            with cron_turn_agent(parent_key, agent):
+                response = await stream_and_collect(
+                    client,
+                    SegmentedPrompt([(SOURCE_INJECTED, msg)]),
+                    retry_transient=False,
+                    on_complete=_note_complete,
+                    on_event=_refuse_person_only,
+                    # The parent agent's own spec PreToolUse hooks, read from this
+                    # attempt's session (a reload hands the next attempt a new one).
+                    spec_hooks=SessionSpecGate(client, parent_key),
+                    # Judged as a turn of the parent's session, so the profile bound
+                    # to the parent's surface applies, as it does to this turn's
+                    # spawns; a cron parent's child names the cron turn's agent it
+                    # recorded, and a task profile bound to that name replaces it.
+                    session_key=parent_key,
+                    agent=agent,
+                    **unattended,
+                )
             # The parent's turn consumed the report: the positive
             # acknowledgement an owed expiry report is cleared on.
             info._report_delivered = True

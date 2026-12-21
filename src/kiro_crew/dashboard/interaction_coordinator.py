@@ -170,14 +170,16 @@ class ApprovalCoordinator:
         A caller that records who decided passes *on_host_decision*: it is told
         ``DENY_CAUSE_APPROVAL_TIMEOUT`` before an expiry's ``False``, and a
         cancellation is raised to it, because nobody refused. *person_only* marks
-        a request a trust grant's sweep must leave open (``web_ask_rule``).
+        a request a trust grant's sweep must leave open (``person_ask``).
         *aws_first_use* is a first-use AWS card's mark (``person_ask.aws_card_mark``);
         *soft_confirm* and *soft_confirm_why* name a soft-confirm card's catalog row
         and its reason (``person_ask.soft_card_mark``). *deny_override* makes the
         card a deny-rule override card: its display fields (``deny_override_*``,
         already redacted) go on the record, only :meth:`resolve_state_override`
         can allow it, and on an allow the answer's scope (``"once"`` /
-        ``"session"``) is written back to it under ``"scope"``. *requester* names what asked
+        ``"session"``) is written back to it under ``"scope"``. Its ``"key"``, the exact
+        refusal key, is kept with the future in memory only (``deny_override.hold_exact_key``),
+        never on the record. *requester* names what asked
         (a cron job's id, agent and name); it is user-authored, so it is folded to
         one line, redacted and bounded like the purpose.
         """
@@ -210,6 +212,8 @@ class ApprovalCoordinator:
             record["soft_confirm"] = soft_confirm
             record["soft_confirm_why"] = soft_confirm_why
         if deny_override is not None:
+            from kiro_crew.dashboard.deny_override import hold_exact_key
+
             # Redacted here like the record's other display fields.
             record.update(
                 {
@@ -218,6 +222,8 @@ class ApprovalCoordinator:
                     if k.startswith("deny_override_")
                 }
             )
+            # The exact refusal key stays with the future, off the record.
+            hold_exact_key(future, deny_override.get("key", ""))
         if run_task_id and isinstance(task_index, int) and not isinstance(task_index, bool):
             # A task gate names its run and task as fields, so a project page
             # finds its own run's gate in the global listing without reading

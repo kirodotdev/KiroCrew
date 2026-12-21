@@ -320,10 +320,13 @@ def turn_ended(state: Any, slot: Any, turn: int, result: str, *, replied: bool) 
 
 
 def on_frame(state: Any, msg_type: str, data: Any) -> None:
-    """Read one broadcast frame for the chat events it reports. Called by
-    ``state.broadcast_ws`` for every frame; never awaits and never raises."""
+    """Read one broadcast frame for the chat events it reports, and hand a tool frame
+    to the running turn's live stream record whether or not a chat stream is open.
+    Called by ``state.broadcast_ws`` for every frame; never awaits and never raises."""
     if msg_type not in FRAMES:
         return
+    if msg_type != "todo_update":
+        _feed_stream(state, msg_type, data)
     try:
         chats = _CHATS.get(state)
         if chats is not None and not chats.loaded:
@@ -362,6 +365,23 @@ def on_frame(state: Any, msg_type: str, data: Any) -> None:
         logger.warning("Crew API chat frame not read: %s", type(exc).__name__)
 
 
+def _feed_stream(state: Any, msg_type: str, data: Any) -> None:
+    """Hand a ``tool_call`` or ``tool_result`` frame to the running turn's live
+    stream record (``crew_api_chat_stream``). Never raises."""
+    try:
+        from kiro_crew.dashboard import crew_api_chat_stream
+
+        key = data.get("slot") if isinstance(data, dict) else None
+        if not isinstance(key, str) or not key:
+            return
+        if msg_type == "tool_call":
+            crew_api_chat_stream.note_tool_call(state, key, data)
+        else:
+            crew_api_chat_stream.note_tool_result(state, key, data)
+    except Exception as exc:  # noqa: BLE001 - the broadcast never fails for it
+        logger.warning("Crew API chat stream frame not read: %s", type(exc).__name__)
+
+
 def _lose(state: Any, chat: str) -> None:
     """Mark *chat*'s stream lost, in its place on the chain. On the loop; never raises."""
     try:
@@ -387,24 +407,51 @@ def approval_raised(state: Any, slot: Any, request_id: str, future: Any) -> None
 
     ``approval.requested`` takes its place on the chain now, and ``approval.decided``
     takes its place when *future* ends, so both keep the order the dashboard sees.
-    Each is written in its place once the approval record holds what it names. On the
-    loop; never raises."""
+    Each is written in its place once the approval record holds what it names. The
+    running turn's live stream record takes the approval too, sharing the record read
+    when this stream makes one. On the loop; never raises."""
+    lookup = None
     try:
         chats = _CHATS.get(state)
         found = None if chats is None or not chats.opened else _chat_of(state, slot, chats)
         turn = _TURNS.get(slot)
-        if chats is None or found is None or turn is None:
-            return
-        chat, row = found
-        asked = _Asked(chat, row, str(getattr(state, "owner_id", "") or ""))
-        # The record is read now, while the request still waits: a quick answer ends
-        # it before the chain reaches its place, and an ended request is not listed.
-        lookup = asyncio.ensure_future(_raised_now(state, slot.key))
-        make = functools.partial(_announce_raised, slot, turn, str(request_id), asked, lookup)
-        _queue(state, chats, make, on_loop=True)
-        future.add_done_callback(functools.partial(_decided, state, chats, slot, asked))
+        if chats is not None and found is not None and turn is not None:
+            chat, row = found
+            asked = _Asked(chat, row, str(getattr(state, "owner_id", "") or ""))
+            # The record is read now, while the request still waits: a quick answer
+            # ends it before the chain reaches its place, and an ended request is not
+            # listed.
+            lookup = asyncio.ensure_future(_raised_now(state, slot.key))
+            make = functools.partial(_announce_raised, slot, turn, str(request_id), asked, lookup)
+            _queue(state, chats, make, on_loop=True)
+            future.add_done_callback(functools.partial(_decided, state, chats, slot, asked))
     except Exception as exc:  # noqa: BLE001 - the prompt never fails for it
         logger.warning("Crew API chat approval not queued: %s", type(exc).__name__)
+    _stream_approval(state, slot, str(request_id), lookup)
+
+
+def _stream_approval(state: Any, slot: Any, request_id: str, lookup: Any) -> None:
+    """Hand the approval to the running turn's live stream record: its id is read
+    with *lookup* when there is one, else by a fresh record read once a reader needs
+    it. Never raises."""
+    try:
+        from kiro_crew.dashboard import crew_api_chat_stream
+
+        if crew_api_chat_stream.running(state, slot.key) is None:
+            return
+        read = (
+            functools.partial(_shared, lookup)
+            if lookup is not None
+            else functools.partial(_raised_now, state, slot.key)
+        )
+        crew_api_chat_stream.note_approval(state, slot, request_id, read, now=lookup is not None)
+    except Exception as exc:  # noqa: BLE001 - the prompt never fails for it
+        logger.warning("Crew API chat stream approval not fed: %s", type(exc).__name__)
+
+
+async def _shared(lookup: Any) -> list[tuple[dict[str, Any], Any]]:
+    """The result of the record read this stream already made."""
+    return list(await lookup)
 
 
 async def _raised_now(state: Any, slot_key: str) -> list[tuple[dict[str, Any], Any]]:

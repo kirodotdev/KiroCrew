@@ -102,6 +102,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     # for a later retry.
     "drain_active_turns": ("function", True, "5944c6af44b2", "fleet"),
     "drain_all_providers": ("function", True, "ea01599e24e7", "fleet"),
+    "reset_after_turns": ("function", True, "f9e72fdc099a", "fleet"),
     "end_children_for": ("function", True, "958babeb61c8", "parent_end"),
     "flag_identity_stamp_mismatches": ("function", True, "946212e80718", "identity_retirement"),
     "has_open_replay_gap": ("function", False, "1eda252b53bd", "turn_stop"),
@@ -117,8 +118,8 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "reload_provider_factory": ("function", True, "80d446c30ec5", "fleet"),
     "remove": ("function", True, "654d7fbe52bc", "teardown"),
     "remove_if_unclaimed": ("function", True, "1eda252b53bd", "teardown"),
-    "reset": ("function", True, "5c423b13a12d", "teardown"),
-    "retire_kiro_identity_sessions": ("function", True, "0929bcd2b0e5", "identity_retirement"),
+    "reset": ("function", True, "57ab425c2968", "teardown"),
+    "retire_kiro_identity_sessions": ("function", True, "e80045c17ffe", "identity_retirement"),
     "retire_turn_permit": ("function", False, "a6707a152144", "turn_stop"),
     "set_child_teardown_handler": ("function", False, "fdd1c8c5bbb9", "parent_end"),
     "set_recycle_callback": ("function", False, "eb879633e29d", "session_lifecycle"),

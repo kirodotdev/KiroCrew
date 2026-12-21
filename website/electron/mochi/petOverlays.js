@@ -270,6 +270,8 @@ let lastIgnoreState = true;
 
 /** @type {ReturnType<typeof setInterval>|null} */
 let hitPollTimer = null;
+/** The active overlay's page zoom at the poll's last tick; null before one. */
+let pollZoom = null;
 /** @type {ReturnType<typeof setInterval>|null} */
 let dragPollTimer = null;
 /** @type {ReturnType<typeof setTimeout>|null} */
@@ -315,9 +317,15 @@ function getSavedPetPos() {
 
 // ── Display geometry helpers (upstream, verbatim logic) ────────────────────
 
-function getAllDisplayInfo() {
+/**
+ * Every display's geometry in whole page pixels at `zoom` (see toPagePixels):
+ * the page clamps walks against this work area and reports this list to the
+ * backend, so a move target computed from it is in page pixels too.
+ */
+function getAllDisplayInfo(zoom = 1) {
   const primaryId = screen.getPrimaryDisplay().id;
   const all = screen.getAllDisplays();
+  const page = (v) => Math.round(v / zoom);
   return all.map((d, i) => ({
     id: d.id,
     // 1-based, in the order the OS reports them — this is the number the user
@@ -325,10 +333,10 @@ function getAllDisplayInfo() {
     // has to guess which monitor it is standing on.
     index: i + 1,
     primary: d.id === primaryId,
-    x: d.bounds.x,
-    y: d.bounds.y,
-    width: d.bounds.width,
-    height: d.bounds.height,
+    x: page(d.bounds.x),
+    y: page(d.bounds.y),
+    width: page(d.bounds.width),
+    height: page(d.bounds.height),
     // EXTENSION over the original payload. Upstream computed walk targets in the
     // main process, where `workArea` was in scope; as a builtin the walk intent
     // arrives on the gateway's event bus, which the shell cannot subscribe to,
@@ -336,12 +344,26 @@ function getAllDisplayInfo() {
     // minus Dock / menu bar / taskbar) to clamp against. Additive, so the
     // vendored useDisplayActivation is unaffected.
     workArea: {
-      x: d.workArea.x,
-      y: d.workArea.y,
-      width: d.workArea.width,
-      height: d.workArea.height,
+      x: page(d.workArea.x),
+      y: page(d.workArea.y),
+      width: page(d.workArea.width),
+      height: page(d.workArea.height),
     },
   }));
+}
+
+/** Send every overlay the display geometry at its own page zoom. */
+function broadcastDisplaysInfo() {
+  for (const [id, win] of overlays) {
+    if (!win.isDestroyed()) {
+      win.webContents.send(
+        "mochi-pet:displays-info",
+        getAllDisplayInfo(overlayZoom(win)),
+        id,
+        activeDisplayId,
+      );
+    }
+  }
 }
 
 function findDisplayAtPoint(sx, sy) {
@@ -395,14 +417,18 @@ function clampLocal(localX, localY, bounds) {
  * serves them all.
  */
 function toPagePixels(point, bounds) {
-  const win = getActiveOverlay();
-  const zoom = win ? win.webContents.getZoomFactor() : 1;
+  const zoom = overlayZoom(getActiveOverlay());
   return {
     x: (point.x - bounds.x) / zoom,
     y: (point.y - bounds.y) / zoom,
     width: bounds.width / zoom,
     height: bounds.height / zoom,
   };
+}
+
+/** An overlay's page zoom; 1 when there is no live overlay. */
+function overlayZoom(win) {
+  return win && !win.isDestroyed() ? win.webContents.getZoomFactor() : 1;
 }
 
 // ── Click-through state ───────────────────────────────────────────────────
@@ -577,6 +603,12 @@ function startHitPoll() {
     const win = overlays.get(activeDisplayId);
     if (!win || win.isDestroyed()) return;
 
+    // A dashboard zoom change re-renders every overlay at the new zoom and
+    // tells this process nothing, so re-send the geometry the page walks in.
+    const zoom = overlayZoom(win);
+    if (pollZoom !== null && zoom !== pollZoom) broadcastDisplaysInfo();
+    pollZoom = zoom;
+
     if (petHitbox === null) {
       // Safety net: an interactive overlay with no known hitbox swallows every
       // click on the display — the worst failure this module can produce.
@@ -611,6 +643,7 @@ function stopHitPoll() {
     clearInterval(hitPollTimer);
     hitPollTimer = null;
   }
+  pollZoom = null;
 }
 
 /**
@@ -720,25 +753,6 @@ function bindIpc() {
 
 // ── Overlay lifecycle ─────────────────────────────────────────────────────
 
-/**
- * Keep the HOST app in the Dock.
- *
- * The original ran as a macOS accessory app (`LSUIElement`, `app.dock.hide()`)
- * and re-asserted that on every window show, because Electron flips a
- * window-owning app back to Regular when a window is SHOWN. As a builtin the
- * requirement inverts: the pet's window has the shape macOS associates with
- * accessory apps, so Regular is re-asserted after showing it.
- */
-function assertHostStaysInDock() {
-  if (process.platform !== "darwin") return;
-  try {
-    app.setActivationPolicy?.("regular");
-    app.dock?.show?.();
-  } catch {
-    /* older Electron / already regular */
-  }
-}
-
 function createOverlayForDisplay(display) {
   const win = new BrowserWindow({
     x: display.bounds.x,
@@ -787,7 +801,11 @@ function createOverlayForDisplay(display) {
   // could never be clicked or dragged. acceptFirstMouse is the macOS-only analogue.
   if (process.platform !== "win32") win.setFocusable(false);
   setClickThrough(win);
-  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  // On every Space and over full-screen apps. `skipTransformProcessType` keeps the
+  // app Regular: without it Electron on macOS makes the app an accessory here, which
+  // takes its Dock tile away and makes an active app hand activation to the next
+  // one. The panel `type` above alone keeps the pet over a full-screen app.
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
   // INVISIBLE TO SCREEN CAPTURE (macOS NSWindowSharingNone, Windows
   // WDA_EXCLUDEFROMCAPTURE; no-op elsewhere). This window covers a whole display,
   // so without this it is the topmost window at EVERY point: the macOS screenshot
@@ -832,16 +850,16 @@ function createOverlayForDisplay(display) {
   return win;
 }
 
-/** Where the pet should start when there is no saved position. */
-function defaultStartPos(display) {
+/** Where the pet should start when there is no saved position, in page pixels at `zoom`. */
+function defaultStartPos(display, zoom = 1) {
   return {
-    x: Math.max(0, display.bounds.width - PET_W - 80),
-    y: Math.max(0, display.bounds.height - PET_H - 120),
+    x: Math.max(0, display.bounds.width / zoom - PET_W - 80),
+    y: Math.max(0, display.bounds.height / zoom - PET_H - 120),
   };
 }
 
 /**
- * The start position each overlay was wired with, used when no saved position
+ * The saved position each overlay was wired with, used when no saved position
  * names that overlay's display.
  *
  * @type {WeakMap<BrowserWindow, {x:number,y:number}>}
@@ -851,7 +869,7 @@ const handshakePos = new WeakMap();
 /**
  * Where the active overlay should draw the pet: the saved position when it was
  * saved on this display, otherwise the overlay's wired start position, otherwise
- * the display's default corner.
+ * the display's default corner at the overlay's zoom.
  */
 function activationPos(win, displayId) {
   if (savedPetPos !== null && savedPetPos.displayId === displayId) return savedPetPos;
@@ -860,7 +878,7 @@ function activationPos(win, displayId) {
   if (savedPetPos !== null) return savedPetPos;
   const display =
     screen.getAllDisplays().find((d) => d.id === displayId) || screen.getPrimaryDisplay();
-  return defaultStartPos(display);
+  return defaultStartPos(display, overlayZoom(win));
 }
 
 /**
@@ -876,7 +894,7 @@ function sendActivationTo(win, displayId) {
   if (win.isDestroyed()) return;
   win.webContents.send(
     "mochi-pet:displays-info",
-    getAllDisplayInfo(),
+    getAllDisplayInfo(overlayZoom(win)),
     displayId,
     activeDisplayId,
   );
@@ -927,7 +945,7 @@ function handlePetReady(event) {
  * delivery that cannot be missed.
  */
 function wireHandshake(win, displayId, pos) {
-  handshakePos.set(win, pos);
+  if (pos) handshakePos.set(win, pos);
   win.webContents.on("did-finish-load", () => {
     const send = () => sendActivationTo(win, displayId);
     send();
@@ -937,7 +955,6 @@ function wireHandshake(win, displayId, pos) {
     // reveal policy.
     if (canRevealOverlay(win) && !win.isVisible()) win.showInactive();
     startHitPoll();
-    assertHostStaysInDock();
   });
 }
 
@@ -1006,11 +1023,12 @@ function onDisplayChange() {
     // The pet was on the display that vanished — move it to primary, clamped.
     const primary = screen.getPrimaryDisplay();
     activeDisplayId = primary.id;
-    const pos = savedPetPos ?? defaultStartPos(primary);
-    const x = Math.max(0, Math.min(primary.bounds.width - PET_W, pos.x));
-    const y = Math.max(0, Math.min(primary.bounds.height - PET_H, pos.y));
-    savePetPos(x, y, primary.id);
     const pWin = overlays.get(primary.id);
+    const zoom = overlayZoom(pWin);
+    const pos = savedPetPos ?? defaultStartPos(primary, zoom);
+    const x = Math.max(0, Math.min(primary.bounds.width / zoom - PET_W, pos.x));
+    const y = Math.max(0, Math.min(primary.bounds.height / zoom - PET_H, pos.y));
+    savePetPos(x, y, primary.id);
     if (pWin && !pWin.isDestroyed()) {
       pWin.webContents.send("mochi-pet:set-active", true, x, y, false);
     }
@@ -1022,19 +1040,14 @@ function onDisplayChange() {
     if (existing === undefined) {
       const win = createOverlayForDisplay(d);
       registerOverlay(d.id, win);
-      wireHandshake(win, d.id, savedPetPos ?? defaultStartPos(d));
+      wireHandshake(win, d.id, savedPetPos);
     } else if (!existing.isDestroyed()) {
       existing.setBounds(d.bounds);
     }
   }
 
   // Everyone needs the new geometry for edge detection.
-  const info = getAllDisplayInfo();
-  for (const [id, win] of overlays) {
-    if (!win.isDestroyed()) {
-      win.webContents.send("mochi-pet:displays-info", info, id, activeDisplayId);
-    }
-  }
+  broadcastDisplaysInfo();
 }
 
 /**
@@ -1058,18 +1071,17 @@ function openPetWindow(baseUrl, token = "") {
     activeDisplayId = primary.id; // saved display is no longer connected
   }
 
-  const activeDisplay =
-    screen.getAllDisplays().find((d) => d.id === activeDisplayId) || primary;
-  const startPos = savedPetPos ?? defaultStartPos(activeDisplay);
-
   // Pre-seed the hitbox so the active overlay is interactive before the
-  // renderer's first updateHitbox arrives (upstream did the same).
-  petHitbox = { x: startPos.x, y: startPos.y, w: PET_W, h: PET_H };
+  // renderer's first updateHitbox arrives (upstream did the same). With no
+  // saved position the start depends on the page's zoom, known only once it
+  // loads, so the poll's no-hitbox safety net holds until the page reports.
+  petHitbox = savedPetPos ? { x: savedPetPos.x, y: savedPetPos.y, w: PET_W, h: PET_H } : null;
 
   for (const d of screen.getAllDisplays()) {
     const win = createOverlayForDisplay(d);
     registerOverlay(d.id, win);
-    wireHandshake(win, d.id, startPos);
+    // No default here: the page's zoom is known only once it loads (activationPos).
+    wireHandshake(win, d.id, savedPetPos);
   }
 
   bindDisplayListeners();
@@ -1192,7 +1204,7 @@ async function transferPetToDisplayById(displayId, localX, localY) {
         }
         win.webContents.send(
           "mochi-pet:displays-info",
-          getAllDisplayInfo(),
+          getAllDisplayInfo(overlayZoom(win)),
           displayId,
           activeDisplayId,
         );

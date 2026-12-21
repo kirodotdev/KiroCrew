@@ -355,9 +355,14 @@ def _refuse_unpersistable_data_home() -> None:
     created is the usual cause). ``config_dir()``, not the probe's own mkdir,
     creates a missing home, so it is owner-only from the start. On Windows a home
     folder another account owns, or whose owner this account cannot read, is
-    refused too (``foreign_owner_refusal``).
+    refused too (``foreign_owner_refusal``), and so is a cron store folder this
+    account cannot open (``locked_cron_store_refusal``).
     """
-    from kiro_crew.data_home_owner import foreign_owner_refusal, print_if_data_home_not_owned
+    from kiro_crew.data_home_owner import (
+        foreign_owner_refusal,
+        locked_cron_store_refusal,
+        print_if_data_home_not_owned,
+    )
 
     try:
         error = platform_compat.probe_file_persistence(config_dir())
@@ -367,7 +372,7 @@ def _refuse_unpersistable_data_home() -> None:
         print(f"❌ Cannot persist state: {error}", file=sys.stderr)
         print_if_data_home_not_owned(peek_data_home())
         raise SystemExit(1)
-    refusal = foreign_owner_refusal(peek_data_home())
+    refusal = foreign_owner_refusal(peek_data_home()) or locked_cron_store_refusal(peek_data_home())
     if refusal:
         print(f"❌ {refusal}", file=sys.stderr)
         raise SystemExit(1)

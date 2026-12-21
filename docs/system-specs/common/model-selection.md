@@ -1028,7 +1028,15 @@ its own once the cache refreshes with a list that carries it.
   Settings harness), and masked like `model` because a template file is agent-
   and package-writable. It reads Inherited only when `own_model` is
   empty. The row's `model` stays the crew pin alone, which the editor writes
-  back; a crew PUT reads no `own_model` key. The guide's `agents.model` target
+  back; a crew PUT reads no `own_model` key. Beside the rows, the reply
+  carries `default_model`, the model a session with no agent and no model
+  starts on (the `resolve_effective_model(cfg)` answer, on the Settings
+  harness), and `fallback_model` (`agent.fallback_model` as set). Each is
+  masked like `model`, and a hub's `crew_list` shows them per crew. The crew
+  sends `null` for one it cannot read or one over
+  `ADVERTISED_MODEL_ID_MAX_CHARS`, never a cut value, and the hub names it
+  unread.
+  The guide's `agents.model` target
   (the editor's model field) carries the "switch a bot over to auto" term, so
   "switch this bot to auto" opens the Bot's own field, not Settings ▸ Chat ▸
   Default Model. find_ui needs the content words both sides share to be 60% of
@@ -1269,7 +1277,12 @@ its own once the cache refreshes with a list that carries it.
   reads `provider_model_pin_refused` after the call the same way and answers a
   refusal with its failed-switch reply ("Couldn't switch this conversation … it
   applies to your next conversation"), keeping the stored preference for the next
-  session. `AcpClient.set_model` (dedicated runtime) raises inside the call itself.
+  session. While a live session reports serving another advertised row than the
+  stored pick, with no fallback in play, a bare `/model` names and marks that
+  served model, so a pick the session did not take (a reply was running, or the
+  switch was refused or raised) never reads as current; a retiring session, whose
+  next message starts fresh on the pick, names the pick. `AcpClient.set_model`
+  (dedicated runtime) raises inside the call itself.
   The same raise reaches `session_control.apply_deferred_model_switch` when a pick
   taken mid-turn lands at the turn boundary; with no request left to answer it arms
   the deferred reset instead, and the cold start's withheld-pin handling is what
@@ -1315,7 +1328,7 @@ the member DM harness (`agent.member_acp_backend`) share a model-registry
 namespace, the default scopes the entitlement evidence; when they diverge the
 member backend does, because the DM thread runs on it. Entitlement evidence then
 comes only from live providers sharing that scoped backend's namespace: `kiro`
-(including the empty default backend) and `kas` share `acp`. Providers with
+(runtime id `""`) and `kas` share `acp`. Providers with
 unknown identity or another namespace supply no evidence, so a pin the scoped
 backend has no live catalog for is treated as unknown (allowed), never rejected
 by an unrelated harness's advertised ids. The one exception: when the scoped

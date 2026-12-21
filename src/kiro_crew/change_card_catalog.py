@@ -180,7 +180,11 @@ def extract_evidence(
         )
     if kind == KIND_CONNECTION_CONNECT:
         # ``reason`` is a code word: the mint's own, or a provider OAuth code cut to code characters.
-        return pick("state", "reason")
+        # ``not_saved`` marks a sign-in nothing kept (``mint_kas``), so the card did not connect.
+        picked = pick("state", "reason")
+        if data.get("not_saved") is True:
+            picked["not_saved"] = True
+        return picked
     if kind == KIND_SECRET_SAVE:
         return pick("name", "revision")
     if kind == KIND_DENIED_COMMAND and op == OP_APPLY:
@@ -193,7 +197,8 @@ def poll_outcome(kind: str, evidence: dict[str, Any]) -> str | None:
     if kind == KIND_CONNECTION_CONNECT:
         state = evidence.get("state")
         if state == "granted":
-            return "done"
+            # A sign-in that was not saved leaves the account not connected.
+            return "failed" if evidence.get("not_saved") is True else "done"
         if state in ("failed", "expired", "idle"):
             return "failed"
     return None
@@ -676,6 +681,10 @@ HOOKED_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("PUT", "/api/members/{slug}/goals/long-term"),
         ("PUT", "/api/members/{slug}/goals/key-results"),
         ("PUT", "/api/members/{slug}/goals/schedules"),
+        # The Goals tab's Crew API Owner twins (`dashboard/crew_api_owner_goals.py`);
+        # the hook reads each as its /api template (`OWNER_TWIN_ROUTE_ALIASES`).
+        ("PUT", "/v1/crew/owner/bots/{slug}/goals/long-term"),
+        ("PUT", "/v1/crew/owner/bots/{slug}/goals/key-results"),
         ("PUT", "/api/members/{slug}/rules"),
         ("POST", "/api/members/{slug}/import-files"),
         ("DELETE", "/api/members/{slug}/import-files"),
@@ -715,6 +724,13 @@ HOOKED_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", _memory_send_kind.UNDO_ROUTE),
     }
 )
+#: The Crew API Owner twin of each hooked /api route, as registered. The change-card
+#: hook reads a twin's request as its /api template (``change_cards.route_key``), so
+#: an owner's save through either route writes the same memory line.
+OWNER_TWIN_ROUTE_ALIASES: dict[str, str] = {
+    "/v1/crew/owner/bots/{slug}/goals/long-term": "/api/members/{slug}/goals/long-term",
+    "/v1/crew/owner/bots/{slug}/goals/key-results": "/api/members/{slug}/goals/key-results",
+}
 #: The folder PATCH is hooked only so a ``folder.steering`` card can be applied
 #: through it; it is sidebar organization, not a setting, so it writes no
 #: memory line. The rules PUT and the import-files routes are hooked so a
@@ -727,6 +743,9 @@ HOOKED_ROUTES: frozenset[tuple[str, str]] = frozenset(
 #: page's bulk edit routes are hooked so a ``crewmate.memory`` card can be applied
 #: through them; an ordinary edit from the Memory page writes no memory line.
 MEMORY_ROUTES: frozenset[tuple[str, str]] = HOOKED_ROUTES - {
+    # An Owner twin is read as its /api route (``OWNER_TWIN_ROUTE_ALIASES``), which is
+    # the memory route; the twin's own template never reaches the memory line.
+    *(("PUT", twin) for twin in OWNER_TWIN_ROUTE_ALIASES),
     # A launch line is code, never described in Global memory; the card itself
     # is the record.
     ("POST", "/api/agents/detail/{name}/mcp-additions"),

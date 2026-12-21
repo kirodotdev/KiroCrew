@@ -29,6 +29,7 @@ import subprocess
 import threading
 from dataclasses import dataclass
 
+from kiro_crew import platform_compat
 from kiro_crew.dashboard.handlers import worktree as _wt
 from kiro_crew.git_config_hooks import ConfigHookScanError, config_hook_disable_args_sandboxed
 from kiro_crew.sandbox import popen_limited, sandboxed_spawn_argv
@@ -125,12 +126,12 @@ def run_git_capped(
         reader.join(timeout)
         timed_out = reader.is_alive()
         if timed_out or overflow:
-            proc.kill()
+            platform_compat.kill_popen_tree(proc)
             reader.join(5)
         try:
             rc = proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            proc.kill()
+            platform_compat.kill_popen_tree(proc)
             rc = -9
         if timed_out:
             rc = rc or -9

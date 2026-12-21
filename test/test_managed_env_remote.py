@@ -19,6 +19,8 @@ from kiro_crew.managed_env import install, machine, mint_and_attach, remote, ssh
 from kiro_crew.managed_env.settings import Cell
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
+pytestmark = pytest.mark.usefixtures("keep_interpreter_signals")
+
 HOST = "crew-sbx-env-001"
 
 
@@ -493,6 +495,21 @@ def test_main_execs_the_plugin_with_the_session(monkeypatch):
     with pytest.raises(SystemExit) as ei:
         mint_and_attach.main(["x", "not-an-alias"], execvpe=execvpe)
     assert ei.value.code == 255
+
+
+def test_main_resets_the_interpreter_ignores_just_before_the_exec(monkeypatch):
+    monkeypatch.setattr(mint_and_attach, "mint_tuple", lambda sid: TUPLE)
+    monkeypatch.setattr(
+        "kiro_crew.deploy.engine.resolve_aws_tool_bin", lambda name: f"/opt/aws/{name}"
+    )
+    order: list[str] = []
+    monkeypatch.setattr(
+        mint_and_attach.inherited_signal_ignores,
+        "default_interpreter_ignores",
+        lambda: order.append("reset"),
+    )
+    mint_and_attach.main(["x", "crew-sbx-env-001"], execvpe=lambda *_a: order.append("exec"))
+    assert order == ["reset", "exec"]
 
 
 def test_the_ssh_block_goes_first_so_a_wildcard_default_cannot_override_it(tmp_path):

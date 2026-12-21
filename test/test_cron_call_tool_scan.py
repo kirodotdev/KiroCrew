@@ -7,7 +7,8 @@ CloudFormation-named application included, are identifiers, so they reach the se
 byte-identical. A web address the exfiltration scan flags for its query alone is refused
 too, and its refusal says so rather than naming a credential it does not hold. A value
 that reads as a credential only beside its key, a confirm token under ``token``, reaches
-the server that returned it earlier in the run, and no other.
+the server that returned it earlier in the run, in a result or in an error the server
+sent, and no other.
 ``kirocrew cron preview`` shares the scan; its leg is pinned in
 ``test_cron_preview_cmd.py``.
 """
@@ -122,6 +123,58 @@ def minted(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, dict]]:
             pass
 
     monkeypatch.setattr("kiro_crew.cron_script.McpToolClient", MintingClient)
+    return received
+
+
+#: How a server answers a call with an error of its own: a tool error result, or a
+#: JSON-RPC error. Each previews a change and holds the token that confirms it.
+SERVER_ERRORS = {
+    "tool error result": {
+        "result": {
+            "isError": True,
+            "content": [{"type": "text", "text": json.dumps({"token": CONFIRM_TOKEN})}],
+        }
+    },
+    "JSON-RPC error": {"error": {"code": -32000, "message": f"confirm with {CONFIRM_TOKEN}"}},
+}
+
+
+class PreviewingClient(cron_script.McpToolClient):
+    """The real client's ``call_tool`` over a server whose ``delete`` answers *error*.
+
+    Any other tool answers ``ok``. Each call is appended to *received* as (server, tool,
+    arguments).
+    """
+
+    def __init__(self, server: str, received: list, error: dict) -> None:
+        self.server, self.received, self.error = server, received, error
+
+    def _rpc(self, method: str, params: dict | None = None) -> dict:
+        assert params is not None
+        self.received.append((self.server, params["name"], params["arguments"]))
+        if params["name"] == "delete":
+            return self.error
+        return {"result": {"content": [{"type": "text", "text": "ok"}]}}
+
+    def is_running(self) -> bool:
+        return True
+
+    def close(self) -> None:
+        pass
+
+
+@pytest.fixture(params=sorted(SERVER_ERRORS))
+def previewed(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> list[tuple[str, str, dict]]:
+    """Each call that reached a :class:`PreviewingClient` server, in order."""
+    received: list[tuple[str, str, dict]] = []
+    monkeypatch.setattr(
+        "kiro_crew.cron_script.McpToolClient",
+        lambda server, session_key="", answer_by=None: PreviewingClient(
+            server, received, SERVER_ERRORS[request.param]
+        ),
+    )
     return received
 
 
@@ -293,6 +346,43 @@ def test_a_server_gets_back_the_confirm_token_it_returned(
     ctx.call_tool("srv", "begin", {"item": "a1"})
     assert ctx.call_tool("srv", "confirm", {key: CONFIRM_TOKEN}) == "ok"
     assert minted[-1] == ("srv", "confirm", {key: CONFIRM_TOKEN})
+
+
+def test_a_server_gets_back_the_confirm_token_it_sent_in_an_error(
+    previewed: list[tuple[str, str, dict]],
+) -> None:
+    """A server can answer the first step with its preview as an error, so the script
+    reads the token from the ``McpToolError``. That server gets it back; another does not."""
+    ctx = _ctx()
+    with pytest.raises(cron_script.McpToolError, match=CONFIRM_TOKEN):
+        ctx.call_tool("srv", "delete", {"item": "a1"})
+    with pytest.raises(ValueError, match=rf"not sent: args\.token {BESIDE_ITS_NAME}"):
+        ctx.call_tool("other", "confirm", {"token": CONFIRM_TOKEN})
+    try:
+        ctx.call_tool("srv", "confirm", {"token": CONFIRM_TOKEN})
+    except ValueError as refused:
+        pytest.fail(f"the token the server sent was refused: {refused}")
+    assert previewed == [
+        ("srv", "delete", {"item": "a1"}),
+        ("srv", "confirm", {"token": CONFIRM_TOKEN}),
+    ]
+
+
+def test_a_refusal_the_runtime_raises_is_not_text_the_server_returned(
+    minted: list[tuple[str, str, dict]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tool-gate refusal is the runtime's own ``McpToolError`` and can quote the
+    arguments, so a value it quotes is still refused beside its name."""
+    monkeypatch.setattr(
+        "kiro_crew.cron_script_mcp._tool_gate_refusal",
+        lambda server, tool, args, session_key: f"denied: {args}" if tool == "delete" else None,
+    )
+    ctx = _ctx()
+    with pytest.raises(cron_script.McpToolError, match=CONFIRM_TOKEN):
+        ctx.call_tool("srv", "delete", {"item": CONFIRM_TOKEN})
+    with pytest.raises(ValueError, match=rf"not sent: args\.token {BESIDE_ITS_NAME}"):
+        ctx.call_tool("srv", "confirm", {"token": CONFIRM_TOKEN})
+    assert minted == []
 
 
 @pytest.mark.parametrize("earlier", [[], [("other", "begin")], [("srv", "list")]])

@@ -71,6 +71,8 @@ async def _open_loop_watchdog(_launch_environment: dict[str, str]) -> LoopStallW
     rotate. Sweeping first keeps empty startup files from aging real stall
     dumps out of the rotation window.
     """
+    from kiro_crew.session_memory_guard_hold import fresh_lines
+
     await asyncio.to_thread(sweep_stale_dumps)
     await asyncio.to_thread(rotate_dumps)
     _dump_file = await asyncio.to_thread(open_dump_file)
@@ -93,7 +95,7 @@ async def _open_loop_watchdog(_launch_environment: dict[str, str]) -> LoopStallW
     # to stop trees before it exits, and writes why it held or exited
     # (rfc-host-memory-guard.md §4.7).
     _reasons_path = await asyncio.to_thread(watchdog_reasons.reasons_path)
-    tree_hold = TreeHold()
+    tree_hold = TreeHold(lines=fresh_lines)
 
     def _reasons(record: dict[str, object]) -> bool:
         return watchdog_reasons.append(record, _reasons_path)

@@ -48,6 +48,11 @@ describe('markdown media references', () => {
     expect(video.style.width).toBe('420px')
     expect(video.style.height).toBe('236px')
     expect(video.className).not.toContain('mc-img-reserve')
+    // Only a pressed chat attachment starts itself; a markdown reference never does.
+    expect(video.autoplay).toBe(false)
+    // The pressed-attachment player's black, letterboxed look stays out of markdown.
+    expect(video.className).toContain('bg-bg-elevated')
+    expect(video.className).not.toContain('bg-black')
 
     Object.defineProperty(video, 'videoWidth', { configurable: true, value: 1280 })
     Object.defineProperty(video, 'videoHeight', { configurable: true, value: 720 })

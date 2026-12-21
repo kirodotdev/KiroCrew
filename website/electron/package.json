@@ -1,6 +1,6 @@
 {
   "name": "kirocrew-desktop",
-  "version": "0.17.0",
+  "version": "0.18.0",
   "description": "Kiro Crew \u2014 AI agent desktop app",
   "homepage": "https://github.com/kirodotdev/KiroCrew",
   "desktopName": "kirocrew-desktop.desktop",
@@ -52,7 +52,14 @@
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.plist",
       "notarize": false,
-      "x64ArchFiles": "{**/backend-dist/**,**/backend-dist/**/.*/**}",
+      "x64ArchFiles": "{**/backend-dist/**,**/backend-dist/**/.*/**,Contents/Applications/*.app/Contents/MacOS/Ask}",
+      "sign": "./scripts/mac-sign.js",
+      "extraFiles": [
+        {
+          "from": "native/ask-app/build/app.noindex",
+          "to": "Applications"
+        }
+      ],
       "extraResources": [
         {
           "from": "node_modules/electron/dist/LICENSE",
@@ -69,7 +76,8 @@
         "NSLocalNetworkUsageDescription": "Kiro Crew connects to devices on your local network so agent commands can reach your own servers, NAS, containers, and dev machines. Only the addresses a command names are contacted."
       }
     },
-    "afterPack": "scripts/universal-backend-dist.js",
+    "beforePack": "scripts/ask-app-stage.js",
+    "afterPack": "scripts/after-pack.js",
     "afterSign": "scripts/notarize.js",
     "linux": {
       "category": "Development",
@@ -188,6 +196,13 @@
       "runtime/desktop-agent/ipc.js",
       "runtime/desktop-agent/mic-owner.js",
       "runtime/desktop-agent/run-stop.js",
+      "runtime/desktop-agent/ask-app.js",
+      "runtime/desktop-agent/front-app.js",
+      "runtime/permission-guide/index.js",
+      "runtime/permission-guide/guide-window.js",
+      "runtime/permission-guide/placement.js",
+      "runtime/permission-guide/session.js",
+      "runtime/permission-guide/ipc.js",
       "runtime/window/contents.js",
       "runtime/window/remote-host.js",
       "window-lifecycle.js",
@@ -197,6 +212,7 @@
       "runtime/window/linux-captions.js",
       "runtime/window/browser-panels.js",
       "runtime/window/relaunch-windows.js",
+      "runtime/window/resize-settle.js",
       "ipc-registrar.js",
       "app-window-error-latch.js",
       "app-menu.js",
@@ -243,6 +259,7 @@
       "runtime/update/startup-apply.js",
       "runtime/update/gateway-probe.js",
       "runtime/update/install-splash.js",
+      "runtime/update/install-retry.js",
       "runtime/update/policy-source.js",
       "runtime/update/freshness-gate.js",
       "runtime/update/feed-lane.js",
@@ -336,6 +353,7 @@
       "focus-cursor.js",
       "folder-pick.js",
       "session-lock.js",
+      "session-end-stop.js",
       "display-journal.js",
       "permission-handler.js",
       "browser-view.js",

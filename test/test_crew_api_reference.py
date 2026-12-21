@@ -175,6 +175,27 @@ def test_what_is_not_served_yet_is_named_at_the_top_and_on_its_row() -> None:
         generator.render(docs)
 
 
+def test_event_types_not_served_yet_are_listed_apart() -> None:
+    docs = _docs()
+    read = docs["crew-public.yaml"]["paths"]["/v1/widgets/{widget_id}"]["get"]
+    read["responses"]["200"]["content"]["text/event-stream"] = {
+        "schema": {"type": "string"},
+        "x-crew-sse-data": {"$ref": "./components.yaml#/components/schemas/Widget"},
+        "x-crew-sse-events": ["widget.made", "widget.lost"],
+    }
+    read["x-crew-not-served-yet"] = {"events": ["widget.lost"]}
+
+    page = generator.render(docs)["public-widgets.md"].split("## DELETE ")[0]
+
+    assert "Not served yet:\n\n- Event types: `widget.lost`.\n" in page
+    assert "Event types: `widget.made`.\n" in page
+    assert "Event types not served yet: `widget.lost`.\n" in page
+
+    read["x-crew-not-served-yet"] = {"events": ["widget.gone"]}
+    with pytest.raises(ValueError, match="widget.gone"):
+        generator.render(docs)
+
+
 def test_a_page_says_where_each_field_lives_and_who_may_call() -> None:
     page = generator.render(_docs())["public-widgets.md"]
     read, delete = page.split("## DELETE ")

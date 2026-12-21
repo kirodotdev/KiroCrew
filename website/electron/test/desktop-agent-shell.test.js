@@ -10,18 +10,19 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const Module = require("node:module");
 
 const { trayMenuTemplate, createCloseHideWiring } = require("../close-hide-notice");
 const { createPermissionRequestHandler } = require("../permission-handler");
 const { desktopAgentTrayItems } = require("../runtime/desktop-agent/tray-items");
 const { harness: registrarHarness } = require("./ipc-registrar-test-helpers");
-const { BOUNDED } = require("./desktop-agent-test-helpers");
+const { BOUNDED, loadPreload } = require("./desktop-agent-test-helpers");
 
 const ROOT = path.join(__dirname, "..");
 // Line endings normalized: a checkout with core.autocrlf reads "\r\n".
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8").split("\r\n").join("\n");
-const OWNER_FILES = ["index.js", "hotkey.js", "panel-window.js", "tray-items.js", "ipc.js", "mic-owner.js", "run-stop.js"];
+const OWNER_FILES = [
+  "index.js", "hotkey.js", "panel-window.js", "tray-items.js", "ipc.js", "mic-owner.js", "run-stop.js", "ask-app.js",
+];
 
 // --- tray -------------------------------------------------------------------
 
@@ -205,56 +206,10 @@ test("the registrar's gate admits the panel while it is admitted, and no other w
 
 // --- the preload bridge -------------------------------------------------------
 
-const PRELOAD = path.join(ROOT, "preload.js");
 const API_METHODS = [
-  "getConfig", "setConfig", "onShortcut", "reportState", "hidePanel",
-  "getMicStatus", "askMic", "onShellStop", "onStopOtherVoice", "claimMic", "setPanelSize",
+  "getConfig", "setConfig", "openAskApp", "onShortcut", "onSummon", "reportState", "hidePanel",
+  "getMicStatus", "askMic", "onShellStop", "onPanelHidden", "onStopOtherVoice", "claimMic", "setPanelSize",
 ];
-
-function loadPreload(options = {}) {
-  // `remote` is what the shell answers the preload's remote check; given as
-  // undefined, the check goes unanswered.
-  const remote = "remote" in options ? options.remote : false;
-  const platform = options.platform || "darwin";
-  const exposed = {};
-  const calls = [];
-  const on = new Map();
-  const fakeElectron = {
-    contextBridge: { exposeInMainWorld: (key, api) => { exposed[key] = api; } },
-    ipcRenderer: {
-      send: (channel, ...args) => calls.push(["send", channel, ...args]),
-      sendSync: (channel) => (channel === "dashboard:is-remote-gateway" ? remote : undefined),
-      invoke: (channel, ...args) => {
-        calls.push(["invoke", channel, ...args]);
-        return Promise.resolve(`answer:${channel}`);
-      },
-      on: (channel, fn) => {
-        if (!on.has(channel)) on.set(channel, new Set());
-        on.get(channel).add(fn);
-      },
-      removeListener: (channel, fn) => on.get(channel)?.delete(fn),
-    },
-    webUtils: { getPathForFile: () => "" },
-  };
-  const emit = (channel) => {
-    for (const fn of [...(on.get(channel) || [])]) fn({ sender: "ipc" }, "payload");
-  };
-  const origLoad = Module._load;
-  const realPlatform = Object.getOwnPropertyDescriptor(process, "platform");
-  Object.defineProperty(process, "platform", { ...realPlatform, value: platform });
-  Module._load = function (request, ...rest) {
-    if (request === "electron") return fakeElectron;
-    return origLoad.call(this, request, ...rest);
-  };
-  try {
-    delete require.cache[require.resolve(PRELOAD)];
-    require(PRELOAD);
-  } finally {
-    Module._load = origLoad;
-    Object.defineProperty(process, "platform", realPlatform);
-  }
-  return { api: exposed.desktopAgentAPI, calls, emit, listening: (channel) => (on.get(channel) || new Set()).size };
-}
 
 test("the preload exposes desktopAgentAPI with exactly the contract's methods, on macOS for a local gateway only", () => {
   const { api } = loadPreload();
@@ -278,6 +233,7 @@ test("the preload's calls carry only what the contract names", BOUNDED, async ()
   api.hidePanel("extra");
   await api.getMicStatus("extra");
   await api.askMic("extra");
+  assert.equal(await api.openAskApp("/Applications/Other.app"), "answer:desktop-agent:open-ask-app");
   api.claimMic("extra");
   const notSizes = [120, "120", NaN, null, undefined, [160, 56], { height: 120 }, { width: 160 },
     { width: "160", height: 56 }, { width: 160, height: NaN }, { width: Infinity, height: 56 }];
@@ -295,46 +251,85 @@ test("the preload's calls carry only what the contract names", BOUNDED, async ()
     ["send", "desktop-agent:hide"],
     ["invoke", "desktop-agent:mic-status"],
     ["invoke", "desktop-agent:ask-mic"],
+    ["invoke", "desktop-agent:open-ask-app"],
     ["send", "desktop-agent:claim-mic"],
     ["invoke", "desktop-agent:panel-size", { width: 160.5, height: 140 }],
     ["invoke", "desktop-agent:panel-size", { width: 0, height: 0 }],
   ]);
 });
 
-test("a shortcut press before the page subscribes is kept once for its first subscriber", BOUNDED, async () => {
-  const { api, emit } = loadPreload();
-  emit("desktop-agent:shortcut");
-  emit("desktop-agent:shortcut");
-  const heard = [];
-  let delivered;
-  const first = new Promise((resolve) => { delivered = resolve; });
-  const off = api.onShortcut((...args) => {
-    heard.push(["a", ...args]);
-    delivered();
+for (const [method, channel] of [["onShortcut", "desktop-agent:shortcut"], ["onSummon", "desktop-agent:summon"]]) {
+  test(`${method}: an arrival before the page subscribes is kept once for its first subscriber`, BOUNDED, async () => {
+    const { api, emit } = loadPreload();
+    emit(channel);
+    emit(channel);
+    const heard = [];
+    let delivered;
+    const first = new Promise((resolve) => { delivered = resolve; });
+    const off = api[method]((...args) => {
+      heard.push(["a", ...args]);
+      delivered();
+    });
+    assert.deepEqual(heard, [], "delivered after subscribe returns");
+    await first;
+    assert.deepEqual(heard, [["a"]], "two early arrivals arrive as one, with no payload");
+    api[method](() => heard.push(["b"]));
+    emit(channel);
+    assert.deepEqual(heard, [["a"], ["a"], ["b"]], "once subscribed, every subscriber hears every arrival");
+    off();
+    emit(channel);
+    assert.deepEqual(heard, [["a"], ["a"], ["b"], ["b"]]);
   });
-  assert.deepEqual(heard, [], "delivered after subscribe returns");
-  await first;
-  assert.deepEqual(heard, [["a"]], "two early presses arrive as one, with no payload");
-  api.onShortcut(() => heard.push(["b"]));
+}
+
+test("a summon never reaches a shortcut subscriber, nor a shortcut a summon subscriber", BOUNDED, async () => {
+  const { api, emit } = loadPreload();
+  const heard = [];
+  api.onShortcut(() => heard.push("shortcut"));
+  api.onSummon(() => heard.push("summon"));
+  emit("desktop-agent:summon");
   emit("desktop-agent:shortcut");
-  assert.deepEqual(heard, [["a"], ["a"], ["b"]], "once subscribed, every subscriber hears every press");
-  off();
-  emit("desktop-agent:shortcut");
-  assert.deepEqual(heard, [["a"], ["a"], ["b"], ["b"]]);
+  assert.deepEqual(heard, ["summon", "shortcut"]);
 });
 
-test("shell stop and stop-other-voice subscribe, carry no payload, and unsubscribe", () => {
+test("shell stop, panel hidden and stop-other-voice subscribe, carry no payload, and unsubscribe", () => {
   const { api, emit, listening } = loadPreload();
-  for (const [method, channel] of [["onShellStop", "desktop-agent:shell-stop"], ["onStopOtherVoice", "desktop-agent:stop-other-voice"]]) {
+  for (const [method, channel] of [
+    ["onShellStop", "desktop-agent:shell-stop"],
+    ["onPanelHidden", "desktop-agent:panel-hidden"],
+    ["onStopOtherVoice", "desktop-agent:stop-other-voice"],
+  ]) {
     const heard = [];
+    // The preload's own listener (a hide drops a kept press) stays.
+    const before = listening(channel);
     const off = api[method]((...args) => heard.push(args));
     emit(channel);
     assert.deepEqual(heard, [[]], method);
     off();
     emit(channel);
     assert.deepEqual(heard, [[]], `${method} after unsubscribe`);
-    assert.equal(listening(channel), 0);
+    assert.equal(listening(channel), before);
   }
+});
+
+test("a press kept for the page is dropped when the panel hides or the screen locks first; a summon is not", BOUNDED, async () => {
+  const { api, emit } = loadPreload();
+  emit("desktop-agent:shortcut");
+  emit("desktop-agent:summon");
+  emit("desktop-agent:panel-hidden");
+  const heard = [];
+  let delivered;
+  const summoned = new Promise((resolve) => { delivered = resolve; });
+  api.onShortcut(() => heard.push("shortcut"));
+  api.onSummon(() => {
+    heard.push("summon");
+    delivered();
+  });
+  await summoned;
+  await Promise.resolve();
+  assert.deepEqual(heard, ["summon"]);
+  emit("desktop-agent:shortcut");
+  assert.deepEqual(heard, ["summon", "shortcut"], "a press after the page subscribed still arrives");
 });
 
 // --- composition and packaging --------------------------------------------------
@@ -347,8 +342,8 @@ test("main.js composes the owner after the registrar and before the first window
   const watch = main.indexOf("const realInput = watchRealInput({ app });");
   const grant = main.indexOf("registerComputerUseGrant({", watch);
   const init = main.indexOf("desktopAgent = initDesktopAgent({");
-  const firstWindow = main.indexOf("const mainWindow = windows.createMainWindow();");
-  const connect = main.indexOf("await gateway.connect(mainWindow);");
+  const firstWindow = main.indexOf("const mainWindow = windows.createMainWindow(");
+  const connect = main.indexOf("await gateway.connect(mainWindow, ");
   for (const [name, at] of Object.entries({ registrar, watch, grant, init, firstWindow, connect })) {
     assert.notEqual(at, -1, name);
   }

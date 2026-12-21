@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from 'react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
 import { RefreshCw, ShieldCheck } from 'lucide-react'
 import {
   PANEL_CLASS,
@@ -13,6 +13,9 @@ import { CopyCommand } from './agentHarness'
 import ErrorNotice from './ErrorNotice'
 import { i18nT } from '../i18n/t'
 import { signInSentence } from '../api/signInCommand'
+import { isUnansweredRead } from '../api/queryClient'
+import { isRelayCrewPane, isRelayCrewWindow, offlineCover } from '../utils/offlineReason'
+import { QUIET_RECONNECT_GRACE_MS } from '../utils/reconnectBackoff'
 
 // Shared full-screen chrome for every gate state. This is the SAME container the
 // first-run onboarding chapters use (Import setup / Customize): the identical
@@ -54,9 +57,10 @@ export function SetupShell({
             ariaLabel: label,
             panelHeadline:
               asideHeadline || i18nT('components.kiroPrerequisiteGate.your_crew_is_almost_ready'),
+            // An empty string shows no body; only an absent one gets the default.
             panelBody:
               asideBody
-              || i18nT('components.kiroPrerequisiteGate.install_kiro_cli_sign_in_once_and_kiro_crew_will'),
+              ?? i18nT('components.kiroPrerequisiteGate.install_kiro_cli_sign_in_once_and_kiro_crew_will'),
             panelFootnote: i18nT(
               'components.kiroPrerequisiteGate.secure_setup_on_your_gateway_host',
             ),
@@ -245,5 +249,55 @@ export function SessionSignInRequired() {
         noHandoffReason="this gate stands between the user and the chat the hand-off would open, and the dashboard sign-in that chat needs is the credential the gateway just refused"
       />
     </SetupShell>
+  )
+}
+
+/**
+ * A setup screen, or "Can't reach the gateway" in its place when the status
+ * read behind the screen got no answer (the gateway stopped, or the forward to
+ * it dropped) on a page where the app shows its own host offline view
+ * (`offlineCover`'s `host`). That view lives in the app shell, which only
+ * App.tsx may import (test/App.shell.owners.test.ts), so this one shows its
+ * title and reconnect line in the setup shell. The cached screen would still
+ * show its last answer (the first-run one says it continues on its own). As in
+ * the app, the notice waits out the quiet-reconnect grace first, so a short blip
+ * keeps the screen. The status poll goes on, so the screen comes back with the
+ * gateway.
+ */
+export function SetupScreenUnlessOffline({ statusError, children }: { statusError: unknown; children: ReactNode }) {
+  const offline = isUnansweredRead(statusError) && offlineCover({
+    connected: false,
+    connecting: false,
+    authRequired: false,
+    cause: null,
+    relayCrewWindow: isRelayCrewWindow(),
+    relayCrewPane: isRelayCrewPane(),
+    hostname: window.location.hostname,
+  }) === 'host'
+  const [graceOver, setGraceOver] = useState(false)
+  useEffect(() => {
+    if (!offline) return
+    const timer = setTimeout(() => setGraceOver(true), QUIET_RECONNECT_GRACE_MS)
+    return () => { clearTimeout(timer); setGraceOver(false) }
+  }, [offline])
+  const covered = offline && graceOver
+  // Hidden, not unmounted, as the app keeps <main> under its view: a start URL
+  // typed on the screen is still there when the gateway answers.
+  return (
+    <>
+      {covered && (
+        <SetupShell asideBody="">
+          <div data-testid="host-offline">
+            <h1 className="text-3xl font-bold tracking-tight text-text-strong">{i18nT('app.host_offline_title')}</h1>
+            <ErrorNotice
+              className="mt-4"
+              message={i18nT('app.host_offline_reconnects', { command: 'kirocrew gateway' })}
+              noHandoffReason="The agent runs behind the gateway this notice says cannot be reached, so the chat a hand-off opens could not run it."
+            />
+          </div>
+        </SetupShell>
+      )}
+      <div style={{ display: covered ? 'none' : 'contents' }}>{children}</div>
+    </>
   )
 }

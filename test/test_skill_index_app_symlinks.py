@@ -14,25 +14,22 @@ root is enumerated, and a symlink to an arbitrary target is still refused.
 from __future__ import annotations
 
 import os
-import sys
 from pathlib import Path
 
 import pytest
 
 import kiro_crew.skills as skills_mod
 import kiro_crew.skills_discovery as skills_disc
+from conftest import requires_symlinks
 from kiro_crew.skills import _iter_skill_files, _within_any
 from kiro_crew.skills_builtin_provenance import _skill_script_index
+from kiro_crew.testing.links import make_dir_link
 
 # Creating a symlink on Windows needs elevation or Developer Mode, which CI
 # runners do not have. The repo's established idiom is to skip such a test there
 # (see test/test_agent_home_isolation.py). Applied per-class rather than to the
 # whole module on purpose: the pure path-semantics tests below carry their weight
 # precisely ON Windows, where separators and case-folding differ.
-requires_symlinks = pytest.mark.skipif(
-    sys.platform == "win32",
-    reason="symlink creation needs elevation on Windows",
-)
 
 
 def _write_skill(directory: Path, body: str = "# Skill\n") -> Path:
@@ -322,6 +319,90 @@ class TestOutsideRootLinkIsReported:
         assert not [
             r for r in caplog.records if "skills.extra_paths" in r.getMessage()
         ], "a link whose target is under an extra-path root must not warn"
+
+
+class _NtNameOs:
+    """Delegate everything to the real ``os`` except ``name``.
+
+    Patched through the ``kiro_crew.skills`` facade, which sets it on every module
+    of the family, so ``skills_discovery``'s Windows-only branch runs here while
+    ``os.path`` and ``pathlib`` keep the host's own semantics.
+    """
+
+    name = "nt"
+
+    def __getattr__(self, attr):
+        return getattr(os, attr)
+
+
+class TestWindowsContainmentDiagnostic:
+    """The Windows-only containment diagnostic repeats no line and skips extra paths.
+
+    A child of the skills base that resolves outside every allowed root is
+    refused on every platform; on Windows the walk also logs the rejected
+    (candidate, roots) pair. That line is said once per candidate per process,
+    and a target under a configured ``skills.extra_paths`` root is not logged,
+    since it loads through the extra-path walk. The refusal itself is unchanged.
+    """
+
+    _LINE = "_within_any rejected a child of base"
+
+    @pytest.fixture(autouse=True)
+    def _reset_dedup(self):
+        skills_disc._CHAIN_REFUSALS_WARNED.clear()
+        yield
+        skills_disc._CHAIN_REFUSALS_WARNED.clear()
+
+    def _linked_base(self, tmp_path: Path) -> tuple[Path, Path]:
+        outsider = tmp_path / "repo" / "my-skill"
+        _write_skill(outsider)
+        base = tmp_path / "skills"
+        base.mkdir()
+        make_dir_link(base / "my-skill", outsider)
+        return base, outsider
+
+    def test_a_target_under_an_extra_path_root_is_not_logged(
+        self, tmp_path: Path, monkeypatch, caplog
+    ) -> None:
+        base, _ = self._linked_base(tmp_path)
+        extra_root = os.path.realpath(str(tmp_path / "repo"))
+        monkeypatch.setattr(skills_mod, "os", _NtNameOs())
+
+        with caplog.at_level("WARNING", logger="kiro_crew.skills"):
+            for _ in range(3):
+                names = {
+                    name
+                    for name, _ in _iter_skill_files(
+                        base, warn_outside_links=True, extra_path_roots=(extra_root,)
+                    )
+                }
+                assert "my-skill" not in names, "the base walk still refuses the link"
+
+        lines = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "kiro_crew.skills" and self._LINE in r.getMessage()
+        ]
+        assert lines == [], f"a target under an extra-path root must not be logged, got {lines}"
+
+    def test_a_refused_child_is_logged_once_per_process(
+        self, tmp_path: Path, monkeypatch, caplog
+    ) -> None:
+        base, outsider = self._linked_base(tmp_path)
+        monkeypatch.setattr(skills_mod, "os", _NtNameOs())
+
+        with caplog.at_level("WARNING", logger="kiro_crew.skills"):
+            for _ in range(3):
+                names = {name for name, _ in _iter_skill_files(base)}
+                assert "my-skill" not in names, "the containment boundary must still refuse it"
+
+        lines = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "kiro_crew.skills" and self._LINE in r.getMessage()
+        ]
+        assert len(lines) == 1, f"expected one line over three walks, got {lines}"
+        assert repr(os.path.realpath(str(outsider))) in lines[0]
 
 
 class TestPreExistingBehaviourPreserved:

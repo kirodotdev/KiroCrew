@@ -9,8 +9,6 @@ import {
 import {
   applyNavIntentInMain,
   chatDeepLinkSlot,
-  isAppDetailPath,
-  isMembersPath,
   claimChatLaunch,
   takeDeferredPendingInput,
   writePrefill,
@@ -709,34 +707,5 @@ describe('claimChatLaunch', () => {
 
   it('is undefined when nothing is staged', () => {
     expect(claimChatLaunch()).toBeUndefined()
-  })
-})
-
-describe('isAppDetailPath', () => {
-  it('recognises one app\u2019s detail page', () => {
-    expect(isAppDetailPath('/apps/detail/demo-app')).toBe(true)
-    expect(isAppDetailPath('/apps/detail/demo-app?tab=logs')).toBe(true)
-  })
-
-  it('rejects other routes and a detail prefix with no app name', () => {
-    expect(isAppDetailPath('/apps/detail/')).toBe(false)
-    expect(isAppDetailPath('/apps/detail')).toBe(false)
-    expect(isAppDetailPath('/apps')).toBe(false)
-    expect(isAppDetailPath('/settings/about')).toBe(false)
-    expect(isAppDetailPath('/chat?sid=apps/detail/x')).toBe(false)
-  })
-})
-
-describe('isMembersPath', () => {
-  it('recognises the Bots page, bare or on one Bot', () => {
-    expect(isMembersPath('/members')).toBe(true)
-    expect(isMembersPath('/members?member=Code%20Reviewer')).toBe(true)
-  })
-
-  it('rejects other routes that merely mention members', () => {
-    expect(isMembersPath('/members/extra')).toBe(false)
-    expect(isMembersPath('/membersx')).toBe(false)
-    expect(isMembersPath('/chat?sid=member-fixer')).toBe(false)
-    expect(isMembersPath('/settings/members')).toBe(false)
   })
 })

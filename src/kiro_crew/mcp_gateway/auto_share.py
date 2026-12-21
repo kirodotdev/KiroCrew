@@ -246,9 +246,10 @@ def edited_launch_names(
 ) -> frozenset[str]:
     """The names among :func:`changed_launch_names` whose launch itself differs.
 
-    A name it leaves out moved only between declaring files: every launch it has
-    after was already declared before, by some file, and none was dropped. The
-    daemon holds that launch already, so only the agents' overlays are stale.
+    A name it leaves out moved only between declaring files, or had the tools a
+    spec grants it one by one changed: every launch it has after was already
+    declared before, by some file, and none was dropped. The daemon holds that
+    launch already, so only the agents' overlays are stale.
     A read that was not complete (``None``) names none. Pure.
     """
     if before is None or after is None:

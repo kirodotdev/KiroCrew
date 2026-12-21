@@ -3,8 +3,8 @@
 OpenClaw's root depends on a profile and a state-dir override, and its content
 lives under one or more agent workspaces (``workspace/``, ``workspace-main/``,
 ``workspace-<agentId>/``, or wherever ``openclaw.json`` points). ``SOUL.md``'s
-directive text and ``AGENTS.md`` become instructions; ``MEMORY.md`` and
-``memory/`` become memories. OpenClaw is a live foreign agent, so its own MCP
+directive text and ``AGENTS.md`` become instructions; ``MEMORY.md``, ``USER.md``
+and ``memory/`` become memories. OpenClaw is a live foreign agent, so its own MCP
 servers are excluded from import but never purged.
 """
 
@@ -279,9 +279,16 @@ def _scan_openclaw(scan: _Scan) -> None:
     ordered_workspaces = sorted(workspace_roots)
     _add_skills(scan, [workspace / "skills" for workspace in ordered_workspaces])
     _add_memories(scan, [workspace / "memory" for workspace in ordered_workspaces])
+    # USER.md is the workspace's notes about its person, kept beside MEMORY.md.
+    # Every MEMORY.md is read before any USER.md: both draw on one memories
+    # byte budget, so a large USER.md must not push out a MEMORY.md read after it.
     _add_memory_files(
         scan,
-        [(workspace / "MEMORY.md", workspace) for workspace in ordered_workspaces],
+        [
+            (workspace / filename, workspace)
+            for filename in ("MEMORY.md", "USER.md")
+            for workspace in ordered_workspaces
+        ],
     )
     # SOUL.md's DIRECTIVE text becomes lessons; its persona ROLE is not imported
     # (see _add_instruction_files). AGENTS.md is a plain instruction document.

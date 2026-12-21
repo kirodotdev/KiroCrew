@@ -456,6 +456,8 @@ _PROJECT_DIR_OPEN_FLAGS = (
 #: once per link. The outside-root skill-link warning (a direct-child link in the
 #: skills base whose target is outside every allowed root) shares it too under
 #: ``(str(link), _OUTSIDE_ROOT_MARKER, 0)``, so that drop is named once per link.
+#: The Windows containment diagnostic shares it under
+#: ``(candidate, _WINDOWS_REJECT_MARKER, 0)``, once per rejected candidate.
 #: Bounded: past the cap the warning is still emitted, just not
 #: recorded.
 _CHAIN_REFUSALS_WARNED: set[tuple[str, str, int]] = set()
@@ -678,6 +680,10 @@ def _walk_confined_skill_tree(base: Path) -> Iterator[tuple[str, list[str], list
 #: and from ``_LINKED_ENTRIES_MARKER`` (a NUL cannot appear in a filename).
 _OUTSIDE_ROOT_MARKER = "\x00outside-root-link"
 
+#: Sentinel "component" that marks a Windows containment diagnostic in the
+#: shared ``_CHAIN_REFUSALS_WARNED`` set.
+_WINDOWS_REJECT_MARKER = "\x00windows-containment-reject"
+
 
 def _warn_skill_link_outside_roots(link: Path, target: str) -> None:
     """Warn that a link placed in the skills tree was skipped as out of bounds.
@@ -748,8 +754,10 @@ def _iter_skill_files(
     direct-child link whose resolved target is under one of ``extra_path_roots``
     (the configured ``skills.extra_paths``) does NOT warn, because that target
     loads through a separate extra-path walk and the operator already followed
-    the advice. This gates only the warning; the containment decision that
-    refuses the link in THIS walk is unchanged.
+    the advice. On Windows such a target also skips the containment diagnostic,
+    which is otherwise logged once per rejected candidate. This gates only the
+    warnings; the containment decision that refuses the link in THIS walk is
+    unchanged.
     """
     if confine_to is not None:
         if len(confine_to) != 1:
@@ -804,13 +812,22 @@ def _iter_skill_files(
                 if is_direct_child_link and not _within_any(real, extra_path_roots):
                     _warn_skill_link_outside_roots(directory, real)
                     warned = True
-            if not warned and os.name == "nt":
+            marker = (real, _WINDOWS_REJECT_MARKER, 0)
+            if (
+                not warned
+                and os.name == "nt"
+                and not _within_any(real, extra_path_roots)
+                and marker not in _CHAIN_REFUSALS_WARNED
+            ):
                 # On Windows, record the resolved child and the roots it is
-                # judged against whenever the containment gate turns a child of
-                # the skills base away, so a CI run surfaces the exact
-                # (candidate, roots) pair the gate rejects. Windows-only and
-                # logging-only: the return is unchanged, so no platform's
-                # behaviour is affected.
+                # judged against when the containment gate turns a child of the
+                # skills base away, so a CI run surfaces the exact (candidate,
+                # roots) pair the gate rejects. Once per candidate per process,
+                # and silent for a target under ``extra_path_roots`` (it loads
+                # through the extra-path walk). Windows-only and logging-only:
+                # the return is unchanged, so no platform's behaviour is affected.
+                if len(_CHAIN_REFUSALS_WARNED) < _CHAIN_REFUSALS_WARNED_CAP:
+                    _CHAIN_REFUSALS_WARNED.add(marker)
                 logger.warning(
                     "skill discovery: _within_any rejected a child of base "
                     "(candidate=%r, roots=%r)",

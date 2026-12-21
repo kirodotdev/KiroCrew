@@ -391,16 +391,25 @@ def test_without_the_new_flags_the_argv_is_the_control_mode_one() -> None:
     ]
 
 
-def _venv(root: Path) -> Path:
-    """A virtual environment of this interpreter under *root*; its ``bin/python``."""
+def _venv(root: Path, *, copies: bool = False) -> Path:
+    """A virtual environment of this interpreter under *root*; its ``bin/python``, a
+    copy of the interpreter when *copies* is set and a symlink to it otherwise."""
     venv = root / "venv"
+    layout = ["--copies"] if copies else []
     subprocess.run(  # noqa: S603 - fixed argv, test-local
-        [sys.executable, "-I", "-m", "venv", "--without-pip", str(venv)],
+        [sys.executable, "-I", "-m", "venv", "--without-pip", *layout, str(venv)],
         check=True,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         timeout=FALLBACK_TIMEOUT_SECS,
     )
+    if copies:
+        # ``venv`` copies the executable alone, and a build that loads ``libpython``
+        # from ``$ORIGIN/../lib`` starts only with the library in the environment's
+        # ``lib``.
+        libdir = Path(sysconfig.get_config_var("LIBDIR") or sys.base_prefix)
+        for shared in libdir.glob("libpython*"):
+            (venv / "lib" / shared.name).symlink_to(shared)
     return venv / "bin" / "python"
 
 
@@ -469,10 +478,11 @@ def test_without_proc_the_supervisor_runs_the_path_this_process_started_from(
     assert argv[0] == sys.executable
 
 
-def _prefix_of(interpreter: str) -> str:
-    """``sys.prefix`` of *interpreter* started as the supervisor is, with ``-I -S``."""
+def _base_prefix_of(interpreter: str) -> str:
+    """``sys.base_prefix``, the folder the standard library comes from, of *interpreter*
+    started as the supervisor is, with ``-I -S``."""
     done = subprocess.run(  # noqa: S603 - fixed argv, test-local
-        [interpreter, "-I", "-S", "-c", "import sys; print(sys.prefix)"],
+        [interpreter, "-I", "-S", "-c", "import sys; print(sys.base_prefix)"],
         capture_output=True,
         check=True,
         encoding="utf-8",
@@ -490,7 +500,10 @@ def test_the_supervisor_takes_no_standard_library_an_environment_names(
     """An environment's ``pyvenv.cfg``, which the account can write, names the folder its
     ``bin/python`` takes the standard library from; the supervisor's interpreter reads no
     environment's, so its prefix is the runtime's own."""
-    python = _venv(tmp_path)
+    # A copied interpreter takes the folder on every build. A symlinked one built by
+    # python-build-standalone (uv, mise, rye) finds the library from the binary the
+    # link resolves to, so a ``home`` line would not move it.
+    python = _venv(tmp_path, copies=True)
     home = tmp_path / "home"
     (home / sys.platlibdir).mkdir(parents=True)
     version = f"python{sys.version_info.major}.{sys.version_info.minor}"
@@ -500,11 +513,11 @@ def test_the_supervisor_takes_no_standard_library_an_environment_names(
     named = [f"home = {home / 'bin'}" if line.startswith("home") else line for line in lines]
     cfg.write_text("\n".join(named) + "\n", encoding="utf-8")
     # The file is live: the environment's own interpreter takes the folder it names.
-    assert _prefix_of(str(python)) == str(home)
+    assert _base_prefix_of(str(python)) == str(home)
 
     monkeypatch.setattr(supervised_tree.sys, "executable", str(python))
     interpreter = supervised_tree.supervisor_argv(["/bin/true"], control_fd=9, stop_grace=0)[0]
-    assert _prefix_of(interpreter) == sys.base_prefix
+    assert _base_prefix_of(interpreter) == sys.base_prefix
 
 
 @stops_trees

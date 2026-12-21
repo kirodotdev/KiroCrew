@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
 from uuid import uuid4
 
-from kiro_crew import _facade_mirror
+from kiro_crew import _facade_mirror, _sqlite_compat
 from kiro_crew.embeddings import PRIORITY_NORMAL
 from kiro_crew.llm_helpers import _extract_json_of_type
 from kiro_crew.security import (  # noqa: F401 - pinned by test_ingestion_facade.py
@@ -573,7 +573,7 @@ class IngestionPipeline:
                 on_duplicate(content_hash)
             self.store.db.execute("COMMIT")
         except Exception:
-            self.store.db.execute("ROLLBACK")
+            _sqlite_compat.rollback_if_open(self.store.db)
             raise
         # The in-txn delete swept orphaned entities the graph still holds; rebuild
         # it once the transaction is durable.
@@ -1264,7 +1264,7 @@ class IngestionPipeline:
                         on_committed(list(created_item_ids))
                         self.store.db.execute("COMMIT")
                     except BaseException:
-                        self.store.db.execute("ROLLBACK")
+                        _sqlite_compat.rollback_if_open(self.store.db)
                         raise
                     if _old_item_ids:
                         # The duty delete_items_batch_in_txn hands its caller.

@@ -39,7 +39,7 @@
         "title": {}
       }
     },
-    "agent_version": "0.113.0",
+    "agent_version": "0.115.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -207,7 +207,7 @@
       {
         "kind": "tool_call",
         "title": "Read File",
-        "tool_call_id": "toolu_stub_001_0",
+        "tool_call_id": "toolu_stub_002_0",
         "tool_kind": "read",
         "wire_title": "Read File"
       }
@@ -224,7 +224,7 @@
           "file_path": "/work/seed.txt"
         },
         "title": "Read seed.txt",
-        "tool_call_id": "toolu_stub_001_0",
+        "tool_call_id": "toolu_stub_002_0",
         "tool_input": "{\n  \"file_path\": \"/work/seed.txt\"\n}",
         "wire_title": "Read seed.txt"
       }
@@ -243,7 +243,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_stub_001_0",
+        "tool_call_id": "toolu_stub_002_0",
         "tool_final": true,
         "tool_output": "```\n1\tseed\n```",
         "tool_output_bytes": 14,
@@ -509,8 +509,8 @@
     "frame": "response",
     "id": 4,
     "prompt_tokens": [
-      39544,
-      120,
+      37933,
+      12,
       0,
       0
     ],

@@ -333,6 +333,8 @@ def _walk_claude_imports(
     Returns the targets newly reached, resolved, in walk order; with *inside*, only
     those under it.
     """
+    from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
+
     reached_all: list[Path] = []
     judged = 0
     for _hop in range(_CLAUDE_IMPORT_HOPS):
@@ -344,7 +346,7 @@ def _walk_claude_imports(
             # The path gate before any stat: the target is file text, and on Windows
             # a stat of a UNC path it names is an SMB lookup of that host. Judged
             # inline (off the loop here), not one resolver round trip per token.
-            canonical = validate_file_path(str(target), canonical_gate=True)
+            canonical = validate_file_path(_share_as_drive(str(target)), canonical_gate=True)
             if not _claude_import_admitted(canonical):
                 continue
             plain = Path(strip_extended_length_prefix(canonical))
@@ -366,6 +368,8 @@ def claude_memory_imports_agents_md(project: str | None) -> bool:
     file in a folder above, ``CLAUDE.local.md`` and the user's own ``CLAUDE.md`` are not
     counted: a miss only leaves Crew's copy in.
     """
+    from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
+
     if not project:
         return False
     try:
@@ -385,7 +389,7 @@ def claude_memory_imports_agents_md(project: str | None) -> bool:
         holders.append(name)
     for target in _claude_imports(holders):
         # The path gate before any stat, as in :func:`_claude_memory_targets`.
-        canonical = validate_file_path(str(target), canonical_gate=True)
+        canonical = validate_file_path(_share_as_drive(str(target)), canonical_gate=True)
         if _claude_import_admitted(canonical) and Path(canonical) == agents_md:
             return True
     return False
@@ -440,9 +444,11 @@ def _without_code_spans(line: str) -> str:
 def _claude_imports(holders: Iterable[Path]) -> Iterator[Path]:
     """The ``@path`` imports in *holders*, outside fenced code blocks and inline code
     spans, read lazily."""
+    from kiro_crew.dashboard.chat_folders_paths import _share_as_drive
+
     for holder in holders:
         # Through the sensitive-path gate: an import can name a credential file.
-        head = safe_read_prefix(str(holder), _CLAUDE_MEMORY_READ_BYTES)
+        head = safe_read_prefix(_share_as_drive(str(holder)), _CLAUDE_MEMORY_READ_BYTES)
         if head is None:
             continue
         text = head.decode("utf-8", errors="replace")

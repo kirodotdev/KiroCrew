@@ -37,7 +37,7 @@ from __future__ import annotations
 import logging
 import os
 import stat
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path, PurePosixPath
 
 from kiro_crew import platform_compat
@@ -189,11 +189,13 @@ def _file_in_the_way(path: str) -> str | None:
         ancestors.append(parent)
         parent = os.path.dirname(parent)
     for ancestor in reversed(ancestors):
+        # One ``stat`` per name, read as ``exists`` and ``isdir`` would read it.
         try:
-            if os.path.exists(ancestor) and not os.path.isdir(ancestor):
-                return ancestor
-        except (OSError, ValueError):  # pragma: no cover - defensive; never raises
-            return None
+            mode = os.stat(ancestor).st_mode
+        except (OSError, ValueError):
+            continue
+        if not stat.S_ISDIR(mode):
+            return ancestor
     return None
 
 
@@ -243,24 +245,32 @@ def run_later_targets(
         if sealed:
             continue
         (held if _link_to_hold(blocker, home) else unsealed).append(blocker)
+    # Call-time import: ``sandbox_seals`` is one of the owners ``kiro_crew.sandbox``
+    # is carved into, and this module must not change that facade's census.
+    from kiro_crew.sandbox_seals import _warn_link_once
+
+    def reaches(name: str) -> str:
+        try:
+            return os.path.realpath(name)
+        except (OSError, ValueError, RecursionError):  # pragma: no cover - defensive
+            return ""
+
+    # Each warning is keyed on what the name reaches too, so a repointed link warns again.
     for blocker in dict.fromkeys(held):
-        logger.warning(
+        _warn_link_once(
             "%s links out of the home to a file: the link is held, what it reaches is "
             "not sealed",
-            safe_terminal_line(blocker),
+            blocker,
+            key=(reaches(blocker),),
         )
-    reached = set()
-    for link in held:
-        try:
-            reached.add(os.path.realpath(link))
-        except (OSError, ValueError):  # pragma: no cover - defensive; never raises
-            pass
+    reached = {reaches(link) for link in held}
     # What a held link reaches is named once, by the line above, not again here.
     for blocker in dict.fromkeys(b for b in unsealed if b not in reached):
-        logger.warning(
+        _warn_link_once(
             "%s is not a folder and is not sealed, so the run-later folders under it are "
             "not either",
-            safe_terminal_line(blocker),
+            blocker,
+            key=(reaches(blocker),),
         )
     return list(dict.fromkeys(kept))
 
@@ -427,12 +437,9 @@ def run_later_link_folders(
 
     The seal covers a folder's names, not what a link there points to, and the user
     manager or the desktop follows the link when it loads a unit or an entry
-    (``systemctl --user link``, a dotfiles manager). Returns ``(folders, linked, links)``:
-    every folder under a sealed run-later folder, each to be scanned for linked files
-    (``sandbox_seals._linked_kiro_hook_files`` with no suffix filter); every folder
-    outside them that a folder link there reaches and the caller could change, to be
-    sealed as well (and scanned too); and each such folder link, whose chain the caller
-    guards so a link on its way cannot be re-pointed. Never raises.
+    (``systemctl --user link``, a dotfiles manager). Returns :func:`link_folder_walk` of
+    the sealed run-later folders, keeping a folder a link reaches when the caller could
+    change it. Never raises.
     """
     roots: list[str] = []
     for spelling in run_later_targets(home, namespace=namespace, env=env, tier=tier):
@@ -441,6 +448,22 @@ def run_later_link_folders(
                 roots.append(spelling)
         except (OSError, ValueError):
             continue
+    return link_folder_walk(roots, lambda _link, folder: writable_by_caller(folder))
+
+
+def link_folder_walk(
+    roots: list[str], can_seal: Callable[[str, str], bool]
+) -> tuple[list[str], list[str], list[str]]:
+    """Walk the sealed *roots* and the folders their folder links reach, for the run-later
+    folders and the hooks folders alike.
+
+    Returns ``(folders, linked, links)``: every folder under *roots*, each to be scanned
+    for linked files (``sandbox_seals._linked_kiro_hook_files`` with no suffix filter);
+    every folder outside them that a folder link there reaches and ``can_seal(link,
+    folder)`` keeps, to be sealed as well (and walked and scanned too); and each such
+    folder link, whose chain the caller guards so a link on its way cannot be re-pointed.
+    Never raises.
+    """
     folders: list[str] = []
     linked: list[str] = []
     links: list[str] = []
@@ -465,7 +488,7 @@ def run_later_link_folders(
                     if (
                         os.path.isdir(resolved)
                         and not _inside_any(resolved, roots)
-                        and writable_by_caller(resolved)
+                        and can_seal(entry, resolved)
                     ):
                         linked.append(resolved)
                         pending.append(resolved)

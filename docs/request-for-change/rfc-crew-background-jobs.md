@@ -1,10 +1,10 @@
 ---
 title: Crew background jobs — run a long step off the chat and wake the same chat when it ends
-status: draft
+status: partial
 author: iamwhatever
 created: 2026-11-22
-last-audited: 2026-11-27
-audited-at: 20827a7313
+last-audited: 2026-12-16
+audited-at: 15d0c41e25
 doc-pr: null
 implementation-prs: []
 tracking-issues: [40712]
@@ -19,6 +19,49 @@ superseded-by: []
 - Related: [`rfc-agent-started-turns`](rfc-agent-started-turns.md) (the claude-only path this generalises), [`rfc-app-sdk-durable-jobs-and-view-state`](rfc-app-sdk-durable-jobs-and-view-state.md) (the app-scoped job record this borrows from), [`rfc-crew-log-wake`](rfc-crew-log-wake.md).
 
 Code facts were first measured at `c11cc04317` (kirodotdev/KiroCrew main, 2026-11-22) and read again at `6c870d9a41` (main, 2026-11-25), `2bc1117160` (main, 2026-11-26) and `20827a7313` (main, 2026-11-27). They cite symbols, not line numbers. Paths are under `src/kiro_crew/` unless they say otherwise. KAS facts are read in the KAS source, kiro-team/kiro-agent `main` at `92c8574f19` (mainly `packages/acp-type-covenant/JOBS.md` and `packages/kiro-agent/src/jobs/`), and checked at tag `agent-v-0.66.117`, the engine Crew pinned when they were read (`KAS_PIN_VERSION` in `acp/kas_pin.py`, which now pins a later release).
+
+## Revision 3 (2026-12-21): out of Feature Previews
+
+The `kas_background_jobs` Feature Preview is gone (`docs/decisions/2026-12-21-kas-background-jobs-graduate-from-feature-previews.md`). Every session Revision 2 gives jobs with the preview on gets them with no switch, and a stored switch is ignored. Where Revision 2 says "with the preview on", read "always"; where it says "with the preview off", that state no longer exists. The Auto background switch is now at Settings > Chat > Advanced.
+
+## Revision 2 (2026-12-16): KAS-native jobs behind a Feature Preview
+
+The owner ruled on 2026-12-16 that Kiro Crew turns on KAS's own background jobs for KAS chats instead of running jobs itself first. These rulings supersede decision 11 (run time) and decision 15 (Crew runs jobs on every backend). Decision 12 (approval lifetime fails closed) stays. Decision 16 (plain chats only, not conductor mode) is superseded for workers and conductors by `docs/decisions/2026-12-17-kas-background-jobs-reach-worker-and-conductor-chats.md`. Sections 1 to 8 below describe the Crew-run runner, which is not built; this section describes what is.
+
+**What a person sees.** With the `kas_background_jobs` Feature Preview on (Settings > Developer > Feature Previews, default off), a person's own plain dashboard chat on KAS starts with `universalBackgroundTool: {enabled: true, autoMoveToBackground: <on>}` in `_meta.kiro.settings` (`initialize`, `session/new`, `session/load`). `initialize` always states `autoMoveToBackground: true` (`jobs_settings(jobs_preview)` in `acp/runtime_spawn_launch.py`); `session/new` and `session/load` state the chat's own value, which follows `agent.kas_auto_background` (on by default, Settings > Developer > Feature Previews > **Move long commands to the background automatically**; `acp/kas_background_jobs.auto_background_on`); a cron run or a `spawn_run` sub-agent that reads its own jobs keeps it on. With that value on, a long tool call moves to a KAS job when the turn stops waiting for it; with it off, the call stays in its turn until the person moves it, and KAS still moves a call the model starts in the background. When the job ends, KAS starts a turn of its own, and the chat shows it as its own reply (the agent-started turn path, [`rfc-agent-started-turns`](rfc-agent-started-turns.md) Phase 3). With the preview off, every session states `enabled: false` and the chat runs as before.
+
+**Owner rulings.**
+
+1. KAS-native jobs. The setting is stated on or off on every KAS start, never left out.
+2. One Feature Preview, default off. Off is today's behaviour.
+3. KAS joins the agent-started turns. A wake turn opens on KAS's `turn_start` and ends on its `turn_end`; a job frame between turns opens nothing.
+4. A permission request in a wake turn shows the normal card and waits; it is never auto-rejected, and the approval notification is sent.
+5. A chat with a running job is busy: not idle-expired, recycled or closed by Crew. No maximum run time (supersedes decision 11).
+6. Sub-agent routing does not change in v1.
+7. One backend-neutral record of background tasks, fed by per-backend adapters (below).
+
+**Which sessions get jobs.** A person's own plain dashboard chat, a dispatched worker (`kirocrew-worker`) and a conductor (`agent_sdk/background_tasks.chat_kind`, `JOB_CHAT_KINDS`), and, since the owner's 2026-12-17 ruling, a Bot's own `member-<slug>` thread on its conductor agent (`is_bot_thread`), plus a model cron run and a `spawn_run` sub-agent, which read the turns their jobs start before they end, so their result carries each job's outcome, by their own deadline (`acp/kas_background_jobs.run_reads_jobs`, `agent_sdk/background_settle.py`; a sub-agent with no deadline or no turn limit, the default, waits for its jobs with none, `subagent_manager/turn_support.jobs_wait` reads its 0 as no limit, and a run over its credit budget waits for none: its jobs are stopped and its result says so); and a native Slack thread's own `slack:<thread ts>` session on no worker, conductor or Bot agent, whose typed turn the Slack handler recorded unbound to a Bot or a Crew agent record (`background_tasks.slack_thread_unbound`), whose wake turn the Slack handler reads and posts to the thread (while the channel is in Review mode or off, or the channel policy refuses it, the wake waits and the next typed turn there reads it as its own, so its reply is a draft too: `wake_turns._hold_now`), denying every call it would ask about (`chat_kind`'s `CHAT_SLACK_THREAD`, in `JOB_CHAT_KINDS`, so the worker and conductor exclusions and the another-crew binding check apply to it on the same path; `slack/wake_turns.py`); never another Bot's chat (an app's turn for a Bot, a Bot's worker) or any other messaging channel's chat, each a named kind that stays off. A worker or conductor with a running job counts as live (the `background_job` session activity, so `is_stale`, `item_liveness`, the board badge and the stall wake agree), `work_report` refuses `done` while the session's job runs, and a gateway-wide cap bounds job turns across chats. The engine must list `_kiro/job/cancel`, `_kiro/job/output` and `_kiro/job/moveToBackground` in its `initialize` answer (the floor, `kas_version_floors.KAS_JOBS_MIN_KIRO_CLI`); below it the session states the setting off and the chat's job list says why.
+
+**The record.** `agent_sdk/background_tasks.py` keeps one `BackgroundTask` per task, by ACP session: `id`, `backend`, `kind` (`shell`, `subagent`, `tool`), `description` (one redacted line), `status`, `stop_reason`, `started_at`, `ended_at`, `duration_ms`, `exit_code`, `tool_call_id`, `notice`, `updated_at`, plus `can_cancel` and `can_read_output` on the wire. Frames are read in the runtime's reader loop before any session reader (`kas_background_jobs.observe_frame`), so the pre-turn drain that discards a between-turns frame costs the record nothing. A card's text is never parsed.
+
+| Backend | Records from | End known | Cancel | Move to background | Read output |
+|---|---|---|---|---|---|
+| KAS | `_kiro/job/update`, the card's `_meta.kiro.job` | yes (`_meta.kiro.job.end`) | `_kiro/job/cancel` | `_kiro/job/moveToBackground` | `_kiro/job/output`, proxied |
+| Claude Code | raw SDK `task_started` of a backgrounded shell (`acp/raw_sdk_tasks.py`) | when `task_notification` reports it; until then `launched` | no | no | no |
+| Codex | the adapter seam only: no structured signal, so no rows | - | no | no | no |
+
+**Routes and live updates.** `GET /api/chat/slots/{slot}/background-tasks` (the list, `enabled`, `unavailable_reason`, `actions`, `wake_paused_until`), `POST .../background-tasks/{task_id}/cancel`, `POST .../background-tasks/cancel-all` (one `_kiro/job/cancel` with `all: true`; both cancel routes answer `timed_out: true` when the engine does not answer in time; with `{"wake": true}` it also stops the turn the agent started, only while that turn is the one running and never as an escalated second Stop, and answers `wake_stopped`), `POST .../background-tasks/move` (`{tool_call_id}`), `GET .../background-tasks/{task_id}/output?lines=N` (`dashboard/handlers/background_tasks.py`). A running cron run's and `spawn_run` sub-agent's jobs are listed and stopped one at a time through `GET /api/crons/{job_id}/background-jobs`, `POST /api/crons/{job_id}/background-jobs/{task_id}/stop`, `GET /api/spawn/{agent_id}/background-jobs` and `POST /api/spawn/{agent_id}/background-jobs/{task_id}/stop` (`dashboard/handlers/run_background_jobs.py`), offered to whoever may stop the run itself; in a native Slack thread, `!jobs`, `!jobs stop <id>` and `!jobs stop all` do the same for the jobs of the thread's own session, for the people `!stop` admits; a thread linked to a dashboard chat is pointed to that chat's Background tasks panel and nothing is stopped (`slack/thread_jobs.py`). Each checks the caller may reach the slot. Output lines pass the tool-output redactor and the route fails closed; the poll is capped at 2 per second per slot. Changes reach open dashboards on the WebSocket as `background_task_update`, `background_tasks_reset` and `background_wake_state`, all slot-scoped; a dashboard that does not know them ignores them.
+
+**Limits that keep the owner's "no maximum run time".**
+
+- The RSS watchdog stays on. Over the ceiling, a chat with a running KAS job keeps its session and its longest-running job is stopped instead (`stop_reason: memory_watchdog`, a notice row); KAS reports no per-job memory, so the oldest goes first.
+- At most 20 running KAS jobs per gateway; a job past it is stopped at once (`stop_reason: job_cap`, a notice row).
+- A job that moved to the background while a time-limited Trust grant was on stops when that grant ends (decision 12; `stop_reason: trust_expired`).
+- When a KAS engine process exits, its running jobs are recorded `outcome_unknown` at once and each chat gets one notice row; KAS itself records the end only at the session's next load.
+- The idle hold is a union of named sources (`SessionManager.set_idle_hold(fn, name=...)`), so the jobs hold and the KAS workflows hold both apply.
+- Each wake costs a model turn. Past 10 wake turns in an hour on one chat, the next wakes are stopped at their first event and the chat says so once (`wake_paused_until`).
+- A wake turn reads job output no person saw, so it follows the background-turn mode rule: no Trust or YOLO answer when the chat is shared or someone else wrote in it. KAS's own notification row tells the model the result is data, not instructions. A live send or steer from the chat's gateway-verified creator does not count as someone else for this rule (the owner's 2026-12-20 ruling, `docs/decisions/2026-12-20-a-workers-job-wake-keeps-trust-when-only-its-creator-wrote.md`): a conductor's worker keeps its Trust on its wakes. The creator must be live, the owner's, not a Bot's, without a remote-dispatch Trust, and clean itself; a queued or restored entry, a workflow script's send and every other writer still count (`dashboard/background_tasks.creator_vouches`, the slot's in-memory `_wake_foreign_wrote`). A restart the user did not choose keeps that clean state for a chat whose mode it keeps, as `wake_clean` in the signed kept-grant record (`dashboard/chat_trust_restart`); the session file never clears it, and a user stop ends it with the mode. Deny-rule override cards on a wake are unchanged.
+- A wake turn in a Bot's chat asks nobody (the owner's 2026-12-17 ruling, which narrows ruling 4 for Bots). Other people write there, and only a typed message names who may answer a turn's cards; a wake turn was typed by nobody, so its cards could only be answered by the owner, for work someone else asked for. So does a typed turn whose stream reads a wake KAS queued before its prompt. Such a turn takes no Trust or YOLO, and each card or elicitation it would raise is declined unasked (cause `bot_wake_no_asker`), with a notice in the chat and in the Bot's linked Slack thread that a new message runs the step. A call the Bot runs without a card runs as before; a job itself starts only from a call that already passed the Bot's normal approval (`dashboard/background_tasks.wake_asks_nobody`).
 
 ## Summary
 
@@ -177,7 +220,7 @@ The 60-minute default fits the builds named under [Who uses it](#who-uses-it); t
 
 | Event | Outcome |
 |---|---|
-| Chat busy when the job ends | The notice goes in as a steer, read at the agent's next model call, where the backend takes steers (`supports_steer` on the ACP client). A re-wake is owed: if the turn ends without the agent calling `job_output` for that job, the follow-up is queued with `enqueue_or_run_prompt`. A backend with no steer gets the queued follow-up only. A conductor "Pause all" also queues it (`crew_pause.holds_slot` in `chat_slot.py`). |
+| Chat busy when the job ends | The notice goes in as a steer, read at the agent's next model call, where the backend takes steers (`supports_steer` on the ACP client). A re-wake is owed: if the turn ends without the agent calling `job_output` for that job, the follow-up is queued with `enqueue_or_run_prompt`. A backend with no steer gets the queued follow-up only. A conductor "Pause all" also queues it (`crew_pause.holds_slot` in `chat_slot.py`). A wake KAS starts in a paused Bot's thread, or while its Resume all runs, is cancelled at its first event and nothing continues it; Pause all stopping a Bot's wake turn owes it nothing either. The job's record stays. |
 | Several jobs end together | Each appends its row. One queued follow-up per chat is enough: a second finish while one is queued adds its job id and state to that queued prompt instead of queuing a second one, so the prompt names every job that ended since the last follow-up. |
 | Session recycled or swept while the job runs | No effect on the job: Crew owns the process, not the backend. The follow-up turn starts or resumes the session as any queued turn does. |
 | Sub-agent released while its job runs | The job keeps running; the wake goes to `root_session_key or parent_session_key` (§4). |
@@ -259,7 +302,7 @@ The owner's words for decision 4 leave two details open. This revision picks the
 
 ### Decided by the owner on 2026-11-27
 
-16. **Jobs are for plain chats; v1 leaves them off in conductor mode.** In conductor mode the worker already is the background, so jobs add little there. v1 does not mount `job_*` on conductor, `kirocrew-worker`, Bot or app specs (§1). Enabling them for workers later first needs a session that owns a running job to count as live in `is_stale` and `item_liveness` (§1).
+16. **Jobs are for plain chats; v1 leaves them off in conductor mode.** (Superseded for workers and conductors by `docs/decisions/2026-12-17-kas-background-jobs-reach-worker-and-conductor-chats.md`: they get jobs, with the liveness the last sentence asks for.) In conductor mode the worker already is the background, so jobs add little there. v1 does not mount `job_*` on conductor, `kirocrew-worker`, Bot or app specs (§1). Enabling them for workers later first needs a session that owns a running job to count as live in `is_stale` and `item_liveness` (§1).
 
 ## Migration plan
 

@@ -70,6 +70,7 @@ its Bot, its Conductor or the bare `!channel` status line.
 | `!dashboard 2h` | Dashboard link with custom duration (max 20h) |
 | `!title <text>` | Set this thread's title (up to 80 characters) |
 | `!stop` | Force-halt the current agent turn in this thread. Bypasses the per-session semaphore and cancels the active task. See "Emergency Stop" below |
+| `!jobs` / `!jobs stop <id>` / `!jobs stop all` | List this thread's background jobs, stop one, or stop every running one. A command only while the **Kiro Agent background jobs** Feature Preview is on. While it is off, `!jobs` is not a command: it gets the reply any unrecognized `!` command gets from that sender, except in a thread linked to a dashboard chat, where the text goes to that chat the way any other message in the thread does. In a thread linked to a dashboard chat it runs nothing and says the jobs are in that chat's Background tasks panel. A thread whose session started with jobs off gets the same "no background jobs" reply as a thread with none. The people who may send `!stop` may send it, in a channel the channels policy allows |
 | `!steer <msg>` | While a reply is running, fold `<msg>` into it now. See "Messages sent while a reply runs" below |
 | `!queue <msg>` | While a reply is running, answer `<msg>` after it finishes |
 
@@ -844,7 +845,8 @@ them; anything empty falls through:
 - model and effort: set here, else the agent's own;
 - approval mode (`approval_mode`): `ask` (the default: look-ups such as file reads, web
   searches and read-only shell commands run on their own, everything else waits for
-  approval), `trust_reads` (also searches of memory, past chats, skills and the knowledge
+  approval; on Windows a read of a network share outside your project, mapped drives and
+  home waits too), `trust_reads` (also searches of memory, past chats, skills and the knowledge
   library) or `trust` (every tool
   runs without asking). The page labels them Normal, Reads and Trust, as the session's own
   approval picker does.

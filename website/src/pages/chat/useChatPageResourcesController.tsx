@@ -895,11 +895,14 @@ export function useChatPageResourcesController({
           setResizedInfo(prev => ({ ...prev, ...res.resizedByPath }))
         }
       } catch (err) {
-        // A cancel the user asked for is not a failure. Without this branch the
-        // blanket message blames file type and a 50 MB cap for a 150 MB
-        // recording the user deliberately stopped.
+        // A cancel the user asked for is not a failure. A refusal of the file
+        // itself returns as `res.error` above, so a throw here is the transport
+        // or the session, never the file's type or size. A transport reject is
+        // a TypeError reading "Failed to fetch", which is not user-facing copy.
         if ((err as Error | undefined)?.name !== 'AbortError') {
-          failure = i18nT('pages.chatPage.upload_failed_check_file_type_and_size_max_50_mb')
+          const message = (err as Error | undefined)?.message
+          const reason = !message || err instanceof TypeError ? i18nT('pages.chatPage.connection_error') : message
+          failure = i18nT('pages.chatPage.upload_failed_error', { error: reason })
         }
       } finally {
         // Where THIS upload lives now: the replacement when a memory-mode switch

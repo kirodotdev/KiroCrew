@@ -393,6 +393,17 @@ def test_a_call_only_a_person_may_approve_still_asks(store, app) -> None:
     assert _decide(f"local-grant:{grant_id}", _call(), held=True)[:2] == (False, [])
 
 
+def test_a_kas_plan_approval_on_a_listed_tool_is_left_to_the_owner(store, app) -> None:
+    """A Kiro Agent workflow plan approval is one only a person may approve
+    (``person_ask.PLAN_TERM``): the App's list does not answer it."""
+    # Given: an installed grant whose list holds the call's tool
+    grant_id = _grant(store)
+    plan = SimpleNamespace(**vars(_call()), harness_tool_id="update_workflow")
+    # When: the call is a plan approval
+    # Then: nothing approves it unasked, and no unattended row is written
+    assert _decide(f"local-grant:{grant_id}", plan)[:2] == (False, [])
+
+
 def test_a_call_that_cannot_be_undone_asks_even_under_the_owners_yolo(store, app) -> None:
     grant_id = _grant(store)
     claim = f"local-grant:{grant_id}"

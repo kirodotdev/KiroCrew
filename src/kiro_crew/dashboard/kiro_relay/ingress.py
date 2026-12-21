@@ -107,8 +107,15 @@ class RelayIngress:
     loop; the binding is an immutable value swapped in one assignment.
     """
 
-    def __init__(self, *, enabled: bool, handle_email_domains: Iterable[str] = ()) -> None:
+    def __init__(
+        self, *, enabled: bool, handle_email_domains: Iterable[str] = (), team_capable: bool = True
+    ) -> None:
         self._enabled = bool(enabled)
+        # Whether the lease settings the relay client started with could bind this
+        # Crew as a team (a team key or a workload identity, not the Crew's own Kiro
+        # sign-in). Fixed at gateway start, as the client's settings are, so an
+        # unbound window answers from what the running client will lease as.
+        self._team_capable = team_capable is not False
         self._handover = secrets.token_urlsafe(32) if self._enabled else ""
         self._binding: HostBinding | None = None
         self._handle_email_domains = frozenset(handle_email_domains)
@@ -116,6 +123,10 @@ class RelayIngress:
     @property
     def enabled(self) -> bool:
         return self._enabled
+
+    @property
+    def team_capable(self) -> bool:
+        return self._team_capable
 
     @property
     def handle_email_domains(self) -> frozenset[str]:
@@ -186,6 +197,45 @@ class RelayIngress:
             presented.encode("utf-8", "surrogatepass"),
             self._handover.encode("utf-8", "surrogatepass"),
         )
+
+
+#: The app's relay ingress: the one holder, read by the sharing gate
+#: (``caller.relay_team_may_reach``) and by the relay client
+#: (``relay_client.provider.gateway_ingress``). Kept here, in the light ingress
+#: module, so the boot path publishes it without importing the relay client;
+#: ``relay_client.provider.publish_gateway_ingress`` writes through to it when the
+#: tunnel starts.
+_published_ingress: RelayIngress | None = None
+
+
+def published_relay_ingress() -> RelayIngress | None:
+    """The relay ingress published at app build, or None when the relay is not selected."""
+    return _published_ingress
+
+
+def install_relay_ingress(app: Any, cfg: Any) -> RelayIngress:
+    """Build the app's relay ingress from *cfg* and publish it before any request.
+
+    Built off unless the relay is selected (``edition_locks.relay_selected``), and
+    ``team_capable`` from the lease settings the relay client starts with. When the
+    relay is selected the ingress is published for the sharing gate here, at app
+    build, so a chat or route that runs before the tunnel starts already sees the
+    relay on and unbound (``caller.relay_team_may_reach``), never "no relay". No
+    relay client module is imported here.
+    """
+    global _published_ingress
+    from kiro_crew.edition_locks import relay_selected
+    from kiro_crew.remote_control.hosting import personal_sign_in
+
+    selected = relay_selected(cfg)
+    ingress = RelayIngress(
+        enabled=selected,
+        handle_email_domains=cfg.tunnel.relay_handle_email_domains,
+        team_capable=not personal_sign_in(cfg.tunnel),
+    )
+    app[RELAY_INGRESS_APP_KEY] = ingress
+    _published_ingress = ingress if selected else None
+    return ingress
 
 
 def _clone(request: web.Request, **changes: Any) -> web.Request | None:

@@ -13,9 +13,10 @@ this module. This module never imports the facade.
 from __future__ import annotations
 
 import argparse
-import json
 import sys
+from sqlite3 import Error as StdlibSQLiteError
 
+from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.learn import LessonStore
 from kiro_crew.project_scope import scope_is_admissible, scope_selector_is_inadmissible
@@ -225,8 +226,8 @@ def _learn(args: argparse.Namespace) -> None:
         print("Usage: kirocrew learn {add|list|remove}")
         return
     vs = VectorMemoryStore(embedding_dim=cfg.memory.embedding_dim, config=cfg)
-    vs.init()
     try:
+        vs.init()
         if action == "add":
             # The sanitized values the schema validated and capped, not the raw
             # args: the store must hold the same cleaned text POST /api/lessons
@@ -340,14 +341,28 @@ def _learn(args: argparse.Namespace) -> None:
                     return shown
 
                 lines = "".join(f"\n    - {_safe(s)}" for s in result.superseded)
+                # Inside an agent session a re-add of a removed lesson is refused
+                # too, so the restore path is the owner's own terminal.
+                # The restore deletes this rule's own row on the Memory page: that
+                # Delete names one row, where `learn remove` matches a substring and
+                # would also take a longer lesson that contains this rule.
+                restore = (
+                    "and a re-add from an agent session is refused, so only the owner "
+                    "can restore one: they delete this rule's own row on the Memory "
+                    "page (that Delete removes only that row), then `learn add` that "
+                    "one from their own terminal."
+                    if origin is not None and origin.source != "user_explicit"
+                    else "so to restore one exactly, first delete this rule's own row "
+                    "on the Memory page (that Delete removes only that row; `learn "
+                    "remove` matches a substring and can take other lessons too); "
+                    "wording that shares few significant words with it can coexist."
+                )
                 lost = (
                     f"\n  REMOVED {len(result.superseded)} stored "
                     f"lesson{'s' if len(result.superseded) != 1 else ''} this rule "
                     f"contains or overlaps:{lines}\n"
                     "  Those are no longer in effect. A verbatim re-add is DECLINED "
-                    "while this rule is stored, so to restore one exactly, "
-                    "`learn remove` this rule first; wording that shares few "
-                    "significant words with it can coexist."
+                    f"while this rule is stored, {restore}"
                 )
             # The category is echoed ONLY where the store adopted the submitted one.
             # It is write-once (write_lesson's exact-rule pass, `resolve_exact_rule` in
@@ -386,8 +401,43 @@ def _learn(args: argparse.Namespace) -> None:
                     "changing one means `learn remove` then `learn add`."
                 )
             elif result.outcome is LessonWriteOutcome.DEDUPED:
-                covered = f"Not saved: an existing lesson already covers this ({result.reason})"
+                if result.reason == "higher_authority_overlap":
+                    # A keyword match can say the opposite of the submission: the
+                    # stored lesson was kept, it does not cover it.
+                    covered = (
+                        "Not saved: a stored lesson with higher authority overlaps this "
+                        f"one and was kept ({result.reason}); `learn list` shows it"
+                    )
+                elif result.reason == "stored_clause_kept":
+                    covered = (
+                        "Not saved: a stored lesson with a NOT-clause overlaps this one and "
+                        f"was kept ({result.reason}); `learn list` shows it"
+                    )
+                else:
+                    covered = f"Not saved: an existing lesson already covers this ({result.reason})"
                 print(f"{covered}{lost}")
+            elif result.proposal_id is not None:
+                # The store kept the write as a review proposal: name it and who can
+                # act on it, so the refusal is not read as a wording problem.
+                if result.proposal_restores:
+                    why = (
+                        "this lesson was removed earlier, and only the owner can "
+                        "restore a removed lesson"
+                    )
+                    act = (
+                        "To restore it, the owner runs `kirocrew learn add` with this "
+                        "rule from their own terminal, outside any agent session."
+                    )
+                else:
+                    why = "only the owner can change this stored lesson"
+                    act = "The owner can accept it on the Memory page."
+                print(
+                    f"NOT saved: {why} ({result.reason}).\n"
+                    f"  The memory store kept this write as review proposal "
+                    f"{result.proposal_id} instead. {act}{lost}",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
             else:
                 # REFUSED -- and any outcome a later change adds, which is deliberate:
                 # every branch above names ONE outcome, so a new one lands here and
@@ -406,12 +456,15 @@ def _learn(args: argparse.Namespace) -> None:
             # hide every other lesson. When no vector row decodes, the JSONL
             # file is listed instead, as that route does. The exit status still
             # reports the skipped rows.
+            from kiro_crew.lesson_value_decode import UNREADABLE, decode_lesson_value
+
             readable: list = []
             unreadable = 0
             for e in vs.get_lessons():
-                try:
-                    readable.append(json.loads(e["value_json"]))
-                except (json.JSONDecodeError, TypeError):
+                decoded = decode_lesson_value(e["value_json"])
+                if decoded is not UNREADABLE:
+                    readable.append(decoded)
+                else:
                     unreadable += 1
                     print(
                         "  skipped unreadable lesson row "
@@ -505,5 +558,15 @@ def _learn(args: argparse.Namespace) -> None:
             else:
                 print(f"No lessons match: {remove_query}", file=sys.stderr)
                 sys.exit(1)
+    except (sqlite3.Error, StdlibSQLiteError) as exc:
+        # The boundary `kirocrew memory` has: SQLite raises its own error on a damaged
+        # memory.db, from init() or any read above, and a traceback names no file.
+        from kiro_crew.memory_startup import damaged_database_remedy
+
+        print(f"Error: {_TERMINAL_CTRL_RE.sub('', str(exc))}", file=sys.stderr)
+        remedy = damaged_database_remedy(vs._db_path, exc)
+        if remedy:
+            print(remedy, file=sys.stderr)
+        sys.exit(1)
     finally:
         vs.close()

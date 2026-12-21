@@ -100,7 +100,7 @@ describe('desktopAgentFeed', () => {
 
   it('marks a reply that is still streaming', () => {
     const feed = desktopAgentFeed([user('hi'), assistant('Work', 'streaming')])
-    expect(feed).toEqual({ steps: [], reply: 'Work', streaming: true })
+    expect(feed).toEqual({ steps: [], reply: 'Work', streaming: true, request: '\u0000hi' })
   })
 
   it('a reply carries the words the chat shows, with none of its choice or card markup', () => {
@@ -116,7 +116,7 @@ describe('desktopAgentFeed', () => {
   })
 
   it('is empty before anything was asked', () => {
-    expect(desktopAgentFeed([])).toEqual({ steps: [], reply: '', streaming: false })
+    expect(desktopAgentFeed([])).toEqual({ steps: [], reply: '', streaming: false, request: '' })
   })
 
   // A steer guides the running request; it starts none, so the request's steps

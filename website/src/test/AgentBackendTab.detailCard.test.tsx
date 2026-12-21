@@ -66,6 +66,7 @@ vi.mock('../pages/developer/DeepSeekKeyCard', () => ({
 
 import { AgentBackendTab } from '../pages/developer/AgentBackendTab'
 import { SETTINGS_REGISTRY } from '../components/commandPalette/settingsRegistry.gen'
+import { AGENT_SANDBOX_PATH } from '../pages/overview/agentSandboxLink'
 import {
   schemaWith,
   card,
@@ -600,6 +601,29 @@ describe('AgentBackendTab detail card', () => {
       expect(screen.getByText('Kiro CLI supports 1 of 2 features')).toBeInTheDocument(),
     )
     expect(screen.queryByRole('radio', { name: 'Claude Code' })).toBeNull()
+  })
+
+  it.each([
+    ['setting', true],
+    ['host', false],
+    ['platform', false],
+  ] as const)('a %s sandbox refusal links to the Sandbox control: %s', async (cause, linked) => {
+    // Only the setting has a control to open; the host and Windows causes have none.
+    acpBackendsMock.mockResolvedValue({
+      backends: [probeRow('kiro'), { ...probeRow('claude'), sandbox_refusal: cause }],
+    })
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/settings/agent']}><AgentBackendTab /></MemoryRouter>
+      </QueryClientProvider>,
+    )
+    await waitFor(() => expect(row('Claude Code')).toBeInTheDocument())
+    highlight('Claude Code')
+    await waitFor(() => expect(useButton('Claude Code')).toBeDisabled())
+    const link = panel().queryByRole('link', { name: 'Change Process Sandbox' })
+    if (linked) expect(link).toHaveAttribute('href', AGENT_SANDBOX_PATH)
+    else expect(link).toBeNull()
   })
 })
 

@@ -45,8 +45,8 @@ class _RunClaim:
     identity. ``eq=False`` keeps identity semantics, so a copied or reconstructed
     claim can never pass a fence (:meth:`RunClaims.holds`).
 
-    ``trigger``, ``claimed_at`` and ``marker_run`` are fixed at claim time; the
-    other stamps are set by ``_run_job_isolated`` as the run body reaches them.
+    ``trigger``, ``claimed_at``, ``marker_run`` and ``initiator`` are fixed at claim
+    time; the other stamps are set by ``_run_job_isolated`` as the run body reaches them.
     Releasing a claim is popping it, so a field added here inherits every fence
     instead of needing its own pop at every release site.
     """
@@ -59,6 +59,10 @@ class _RunClaim:
     #: Per-run token in the on-disk in-flight marker's file name, so the
     #: finalizer clears only its own run's marker (see ``cron_inflight``).
     marker_run: str = field(default_factory=lambda: uuid.uuid4().hex)
+    #: The fair-admission budget key the manual run's request is charged to
+    #: (``admission_entry.run_initiator``); empty for the due-scan, an app's SDK run
+    #: and a run started with an app's own credential.
+    initiator: str = ""
     #: The run generation drawn at the run's first step (:meth:`RunClaims.next_generation`),
     #: stamped on the record the finalizer merges. None until drawn.
     generation: int | None = None
@@ -69,6 +73,10 @@ class _RunClaim:
     started_monotonic: float | None = None
     #: Jitter seconds the run slept before executing; the reaper's allowance.
     jitter: float | None = None
+    #: ``platform_compat.awake_now()`` at which the execution deadline ends the run, set
+    #: when ``_execute_with_timeout`` arms it; a run waiting for its background jobs
+    #: stops them before it (``held_fires.background_jobs_until``). None until armed.
+    deadline_awake: float | None = None
     #: Epoch time the run's jitter wait ends, while it is in that wait; None before
     #: the wait and from the moment it ends. A run that holds this has executed
     #: nothing yet, so a reader shows it as waiting, not running.
@@ -133,7 +141,7 @@ class RunClaims:
         self.claims: dict[str, _RunClaim] = {}
         self.generations: dict[str, int] = {}
 
-    def claim(self, job_id: str, trigger: str) -> _RunClaim:
+    def claim(self, job_id: str, trigger: str, initiator: str = "") -> _RunClaim:
         """Claim ``job_id`` for a new run and return the claim. Loop-side, await-free.
 
         The caller has just established that the job is idle in this same loop
@@ -141,7 +149,7 @@ class RunClaims:
         so the claim is stored unconditionally and becomes the job's occupancy at
         once. The claim is handed to the run task rather than read back by it.
         """
-        claim = _RunClaim(trigger=trigger, claimed_at=time.time())
+        claim = _RunClaim(trigger=trigger, claimed_at=time.time(), initiator=initiator)
         self.claims[job_id] = claim
         return claim
 
@@ -251,8 +259,7 @@ class RunClaims:
         """Return the epoch start time of a running job, or None.
 
         Silent for a run ``cancel()`` or the reaper has taken: its terminal row
-        is being written and the badge clears, as it did when they popped the
-        run's start stamp ahead of their kill awaits.
+        is being written and the badge clears.
         """
         claim = self.claims.get(job_id)
         if claim is None or claim.taken:

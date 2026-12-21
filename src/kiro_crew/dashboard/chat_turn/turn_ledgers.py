@@ -13,9 +13,14 @@ from kiro_crew.dashboard.chat_delivery import (
     SOUND_AUTOMATION_META_KEY,
     attachment_meta,
 )
-from kiro_crew.dashboard.chat_utils import RecoveryPayload
+from kiro_crew.dashboard.chat_utils import (
+    RECOVERY_PROVENANCE_META_KEY,
+    RecoveryPayload,
+    RecoveryProvenance,
+)
 from kiro_crew.dashboard.chat_utils_injected_rows import (
     CARRIED_USER_SEGMENT_META_KEY,
+    DRAINS_ALONE_META,
     MENTION_TYPED_WORDS_META_KEY,
     TEXT_INJECTED_META_KEY,
 )
@@ -41,12 +46,15 @@ if TYPE_CHECKING:
         note_coding_cadence,
     )
     from kiro_crew.dashboard.chat_turn.file_changes import _turn_line_changes
+    from kiro_crew.dashboard.chat_turn.kas_workflow_turn import _router_sent
     from kiro_crew.dashboard.chat_turn.queue_drain import (
         _RECOVERED_WAKE_KEY,
         _RECOVERY_TURN_META_KEY,
         _REPLAYS_COMPLETION_KEY,
         _RESTORED_RETRY_KEY,
         TURN_ACTOR_META_KEY,
+        stamp_reported_agent,
+        turn_reported_agent,
     )
     from kiro_crew.dashboard.chat_turn.recipient import (
         MIRROR_ECHO_OWED_META_KEY,
@@ -126,6 +134,7 @@ def _queue_recovery(
     payload: str = "",
     extra_meta: dict | None = None,
     keep_merge_cards: bool = False,
+    provenance: RecoveryProvenance | None = None,
 ) -> str:
     """Queue a retry without losing a producer's consumption settlement.
 
@@ -257,6 +266,11 @@ def _queue_recovery(
         # is the person's: the retry of an API request reads only its last user
         # message for `$skill` and skill triggers, as the first attempt did.
         _recovery_meta[CARRIED_USER_SEGMENT_META_KEY] = _carried
+    if _replays_this_turn and _router_sent(turn):
+        # A retry of a reconnect or observe marker the workflow router sent is still
+        # the router's, so on a chat now on another harness the router answers it
+        # instead of the model getting its text.
+        _recovery_meta[DRAINS_ALONE_META] = True
     if turn._turn_start_background:
         # The same holds for a BACKGROUND start a bulk Resume asked for: nobody
         # waits on its retry either, so the retry starts BACKGROUND too.
@@ -278,6 +292,12 @@ def _queue_recovery(
         # retry. True keeps the peer quiet; False tells the drain not to fall
         # back to an unchanged automation actor. Restore trusts only False.
         _recovery_meta[SOUND_AUTOMATION_META_KEY] = turn._sound_automation
+    # Host-minted recovery ownership (see RecoveryProvenance). Callers that
+    # requeue within the current recovery episode pass its recognized owner; a
+    # producer that starts a new episode omits it, and an intentional ownership
+    # change names its tag.
+    if provenance is not None:
+        _recovery_meta[RECOVERY_PROVENANCE_META_KEY] = provenance.value
     if payload == RecoveryPayload.ORIGINAL and isinstance(_current_replay_message, dict):
         # ORIGINAL replays must preserve the triggering row's attachment
         # lists. The provider prompt already carries the full markers, but
@@ -348,6 +368,8 @@ def _queue_recovery(
             if _entry.get("id") == _recovery_qid:
                 _entry[_REPLAYS_COMPLETION_KEY] = True
                 break
+        # And it reports as the agent the completion did.
+        stamp_reported_agent(slot, _recovery_qid, turn_reported_agent(turn))
     if turn._wake_cycle:
         # A loop's own cycle retried is still that cycle: its fault charges the loop.
         for _entry in slot._queue:
@@ -434,6 +456,7 @@ def _requeue_owed_completion(turn) -> None:
             if _current_message is not None and isinstance(_current_message.get("meta"), dict)
             else None
         ),
+        provenance=turn._current_recovery_provenance,
     )
 
 

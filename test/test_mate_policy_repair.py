@@ -254,6 +254,28 @@ def test_array_form_hooks_the_file_lacks_are_put_back_or_held(layout, persisted)
     assert _ledger(mates)[HELD_KEY]["zxc"]["rules"]
 
 
+#: A nameless ``preToolUse`` hook written as a hook document (the array form) with a
+#: ``*`` matcher, and the object-form entry the carry writes for it.
+_ARRAY_HOOK = {
+    "trigger": "preToolUse",
+    "matcher": "*",
+    "action": {"type": "command", "command": "guard"},
+    "timeout": 5,
+}
+_CARRIED_HOOK = {"command": "guard", "matcher": "*", "timeout_ms": 5000}
+
+
+def test_a_bot_moved_without_its_array_form_hooks_gets_them_back_with_no_hold(layout, persisted):
+    user, mates = layout
+    cfg = _moved_before(user, mates, _old(hooks=[_ARRAY_HOOK]), _MOVED_FILE)
+    persisted(cfg)
+
+    assert restore_dropped_policy(cfg) == ["zxc"]
+
+    assert _file(mates, "zxc")["hooks"] == {"preToolUse": [_CARRIED_HOOK]}
+    assert "zxc" not in (_ledger(mates).get(HELD_KEY) or {})
+
+
 def test_a_bot_the_migration_moves_now_is_not_repaired_at_the_next_start(layout, persisted):
     from kiro_crew.config.loader import KiroCrewAgentConfig
     from kiro_crew.mate_config_migration import migrate_existing_crewmates
@@ -637,6 +659,130 @@ def test_a_bot_an_earlier_recheck_left_with_the_asks_is_cleaned_once(layout, per
     before = (mates / "zxc.json").read_bytes()
     restore_dropped_policy(cfg)
     assert (mates / "zxc.json").read_bytes() == before
+
+
+def test_a_bot_held_on_every_call_for_array_form_hooks_is_rechecked_once(layout, persisted):
+    """The every-call recheck already listed such a Bot and kept its hold, so the
+    hooks recheck runs under its own marker."""
+    from kiro_crew.mate_held_rules import _ASKABLE, ANY
+    from kiro_crew.mate_policy_repair import ASKS_KEY, RESPLIT_KEY
+
+    user, mates = layout
+    asks = [{"capability": c, "effect": "ask"} for c in sorted(_ASKABLE)]
+    moved = {**_MOVED_FILE, "permissions": {"rules": asks}}
+    cfg = _moved_before(user, mates, _old(hooks=[_ARRAY_HOOK]), moved)
+    persisted(cfg)
+    ledger = _ledger(mates)
+    ledger.update({CHECKED_KEY: ["zxc"], RESPLIT_KEY: ["zxc"], ASKS_KEY: ["zxc"]})
+    hold = [{"text": "its preToolUse hook on *", "capability": ANY}]
+    ledger[HELD_KEY] = {"zxc": {"member_id": "zxc", "rules": hold}}
+    (mates.parent / "migrated.json").write_text(json.dumps(ledger), encoding="utf-8")
+
+    assert restore_dropped_policy(cfg) == ["zxc"]
+
+    after = _ledger(mates)
+    assert "zxc" not in (after.get(HELD_KEY) or {})
+    assert after["held_array_hooks_rechecked"] == ["zxc"]
+    assert _file(mates, "zxc") == {**_MOVED_FILE, "hooks": {"preToolUse": [_CARRIED_HOOK]}}
+    before = (mates / "zxc.json").read_bytes()
+    assert restore_dropped_policy(cfg) == []
+    assert (mates / "zxc.json").read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "extra", [{}, {"permissions": {"rules": DENIES}}], ids=["hook", "hook-and-denies"]
+)
+def test_a_bot_this_release_moved_with_a_held_array_hook_keeps_its_notice(layout, persisted, extra):
+    """The move derived its hold with this release's carry, so no recheck reads it
+    again: no repair, and no notice saying earlier work ran without its limits."""
+    from kiro_crew.config.loader import KiroCrewAgentConfig
+    from kiro_crew.mate_config_migration import migrate_existing_crewmates
+    from kiro_crew.mate_held_rules import ANY
+    from kiro_crew.mate_upgrade_notice import POLICY_OWED_FILENAME
+    from kiro_crew.members import member_dir, member_slug
+
+    user, mates = layout
+    _write(user, "crew-qwe", _old(hooks=[{**_ARRAY_HOOK, "confirm": True}], **extra))
+    cfg = KiroCrewConfig()
+    cfg.agents = {"qwe": KiroCrewAgentConfig(member_id="qwe", kiro_agent="crew-qwe")}
+    persisted(cfg)
+    migrate_existing_crewmates(cfg)
+    assert [r["capability"] for r in _ledger(mates)[HELD_KEY]["qwe"]["rules"]] == [ANY]
+    owed = member_dir(member_slug("qwe")) / POLICY_OWED_FILENAME
+    before = owed.read_bytes()
+
+    assert restore_dropped_policy(cfg) == []
+
+    assert owed.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "extra", [{}, {"permissions": {"rules": DENIES}}], ids=["hook", "hook-and-denies"]
+)
+def test_an_earlier_held_array_hook_still_not_carried_owes_no_second_notice(
+    layout, persisted, extra
+):
+    """The hooks recheck derives the hold an earlier release recorded: the worker
+    asks as it did, so no notice says its work ran without its limits."""
+    from kiro_crew.config.loader import KiroCrewAgentConfig
+    from kiro_crew.mate_config_migration import migrate_existing_crewmates
+    from kiro_crew.mate_policy_repair import HOOKS_KEY
+    from kiro_crew.mate_upgrade_notice import POLICY_OWED_FILENAME
+    from kiro_crew.members import member_dir, member_slug
+
+    user, mates = layout
+    _write(user, "crew-qwe", _old(hooks=[{**_ARRAY_HOOK, "confirm": True}], **extra))
+    cfg = KiroCrewConfig()
+    cfg.agents = {"qwe": KiroCrewAgentConfig(member_id="qwe", kiro_agent="crew-qwe")}
+    persisted(cfg)
+    migrate_existing_crewmates(cfg)
+    ledger = _ledger(mates)
+    hold = ledger[HELD_KEY]["qwe"]["rules"]
+    ledger[HOOKS_KEY] = []
+    (mates.parent / "migrated.json").write_text(json.dumps(ledger), encoding="utf-8")
+    owed = member_dir(member_slug("qwe")) / POLICY_OWED_FILENAME
+    owed.unlink()
+
+    assert restore_dropped_policy(cfg) == []
+
+    assert not owed.exists()
+    after = _ledger(mates)
+    assert after[HELD_KEY]["qwe"]["rules"] == hold
+    assert after[HOOKS_KEY] == ["qwe"]
+
+
+def test_an_earlier_hold_worded_otherwise_owes_no_second_notice(layout, persisted, monkeypatch):
+    """An earlier release named a hook by its trigger as written (``PreToolUse``), this
+    one by the event it fires on: the hold asks for the same calls, so no notice."""
+    from kiro_crew.config.loader import KiroCrewAgentConfig
+    from kiro_crew.mate_config_migration import migrate_existing_crewmates
+    from kiro_crew.mate_held_rules import ANY
+    from kiro_crew.mate_policy_repair import HOOKS_KEY
+    from kiro_crew.mate_upgrade_notice import POLICY_OWED_FILENAME
+    from kiro_crew.members import member_dir, member_slug
+
+    monkeypatch.setattr(mate_worker, "crewmate_worker_backend", lambda c, n=None: "claude")
+    user, mates = layout
+    _write(user, "crew-qwe", _old(hooks=[{**_ARRAY_HOOK, "trigger": "PreToolUse"}]))
+    cfg = KiroCrewConfig()
+    cfg.agents = {"qwe": KiroCrewAgentConfig(member_id="qwe", kiro_agent="crew-qwe")}
+    persisted(cfg)
+    migrate_existing_crewmates(cfg)
+    ledger = _ledger(mates)
+    hold = ledger[HELD_KEY]["qwe"]["rules"]
+    assert [r["capability"] for r in hold] == [ANY]
+    worded = [{**r, "text": r["text"].replace("preToolUse", "PreToolUse")} for r in hold]
+    assert worded != hold
+    ledger[HELD_KEY]["qwe"]["rules"] = worded
+    ledger[HOOKS_KEY] = []
+    (mates.parent / "migrated.json").write_text(json.dumps(ledger), encoding="utf-8")
+    owed = member_dir(member_slug("qwe")) / POLICY_OWED_FILENAME
+    owed.unlink()
+
+    assert restore_dropped_policy(cfg) == []
+
+    assert not owed.exists()
+    assert _ledger(mates)[HOOKS_KEY] == ["qwe"]
 
 
 def test_a_bot_never_held_on_every_call_keeps_a_full_set_of_asks(layout, persisted):

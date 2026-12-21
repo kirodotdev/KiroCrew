@@ -15,6 +15,7 @@ import ctypes.util
 import errno
 import functools
 import logging
+import ntpath
 import os
 import shutil
 import stat
@@ -25,7 +26,7 @@ import threading
 import time
 from ctypes import wintypes
 from pathlib import Path
-from typing import Optional
+from typing import Mapping, Optional
 
 from kiro_crew.platform_compat_native import _ACCESS_HONOURS_EFFECTIVE_IDS, IS_POSIX, IS_WINDOWS
 
@@ -214,6 +215,20 @@ def windows_powershell_profile_paths() -> tuple[str, ...] | None:
     return tuple(
         os.path.join(documents, subdir, filename) for subdir, filename in _POWERSHELL_USER_PROFILES
     )
+
+
+def windows_powershell_env(base: Mapping[str, str], **extra: str) -> dict[str, str]:
+    """*base* plus *extra*, without ``PSModulePath``, for a Windows PowerShell 5.1 child.
+
+    A gateway started from a PowerShell 7 window inherits 7's module path, and
+    5.1 reading it loads 7's copies of shared modules, which can fail
+    (``Microsoft.PowerShell.Security`` does). Without the variable 5.1 builds its
+    own path from the registry. Windows upper-cases ``os.environ`` keys, so the
+    match ignores case.
+    """
+    env = {key: value for key, value in base.items() if key.upper() != "PSMODULEPATH"}
+    env.update(extra)
+    return env
 
 
 # Names already probed for the diagnostic below, so the message costs one PATH
@@ -1194,10 +1209,18 @@ def reveal_in_file_manager(target: str) -> bool:
     unconditionally so: ``explorer.exe <file>`` launches the file's *associated
     application* — the execution sink this capability exists to avoid — and making
     the rule structural means a caller handing over a request-derived path cannot
-    reach it, with no filesystem probe of that path needed to decide. It also
-    matches what this endpoint already did before the launcher moved here. macOS is
-    the exception that needs no derivation: ``open -R`` reveals its argument and
-    never opens it.
+    reach it. It also matches what this endpoint already did before the launcher
+    moved here. macOS is the exception that needs no derivation: ``open -R``
+    reveals its argument and never opens it.
+
+    The folder is the target's string parent, which on Windows need not be a
+    folder: the parent of ``C:\\a\\b.exe\\x`` is the program ``C:\\a\\b.exe``, and a
+    relative name, a ``ms-settings:`` moniker, a ``file:`` URL or an Explorer switch
+    string reaches ``explorer.exe`` as given. So on Windows the folder must also be
+    a drive-absolute path or a share :func:`kiro_crew.hooks.unc_root_refused`
+    allows, and an existing directory. The share test is lexical and comes first,
+    so a refused share is never contacted; the directory test stats the folder, so a
+    caller on a request path runs this on a bounded pool.
 
     This lives beside :func:`trusted_system_bin` rather than in the dashboard
     handler that wants it, because three separate rules meet on the ``Popen``
@@ -1231,8 +1254,7 @@ def reveal_in_file_manager(target: str) -> bool:
             return True
         # Everything else opens the CONTAINING FOLDER, never the target itself —
         # `explorer.exe <file>` would launch the file's associated application, the
-        # execution sink this capability exists to avoid. Unconditional, so no
-        # filesystem probe of a caller-supplied path is needed to decide, and so a
+        # execution sink this capability exists to avoid. Unconditional, so a
         # caller cannot reach the sink by handing over a file.
         # A trailing separator or `.` segment names the target itself, and
         # `dirname` would hand it back, so they are folded away first. A trailing
@@ -1246,6 +1268,20 @@ def reveal_in_file_manager(target: str) -> bool:
         if not folder or last == "..":
             return False
         if IS_WINDOWS:
+            # Imported here because ``hooks`` imports ``platform_compat``, which
+            # imports this module.
+            from kiro_crew.hooks import is_unc_shape, unc_root_refused
+
+            # A parent that is a program, a relative name, a moniker, a URL or a
+            # switch string is not a folder (see the docstring). The isdir runs
+            # last, right before the launch, and never on a refused share.
+            drive = ntpath.splitdrive(folder)[0]
+            if unc_root_refused(folder) or not (
+                is_unc_shape(folder) or (drive[1:] == ":" and ntpath.isabs(folder))
+            ):
+                return False
+            if not os.path.isdir(folder):
+                return False
             # A literal, so the command position stays constant. The conventional
             # location is not universal, so an image that keeps Windows elsewhere
             # reads as "no file manager here" rather than spawning something else.

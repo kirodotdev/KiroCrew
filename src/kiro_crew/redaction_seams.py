@@ -163,6 +163,7 @@ SEAM_SITES: Mapping[str, tuple[str, ...]] = MappingProxyType(
             "slack/format.py",
             "slack/handler.py",
             "slack/transport_dispatch.py",
+            "slack/wake_turns.py",
         ),
     }
 )
@@ -193,6 +194,17 @@ ALWAYS_REDACTED: tuple[str, ...] = (
 #: context that no seam reaches.
 ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
     {
+        "dashboard/crew_api_bot_wake_view.py": (
+            "_reply_of: the start of an app wake turn's reply, kept for the Bot page's "
+            "Sessions list, which every dashboard reader of that list sees, not the owner alone"
+        ),
+        "dashboard/crew_api_chat_stream.py": (
+            "_full_scan: a tool's text the live record of a POST /v1/responses turn keeps "
+            "for the Crew API's answer, which is redacted whatever the setting, is redacted "
+            "before the record cuts it, and a text the chat's frame already cut keeps none of "
+            "what a stream redactor would hold back at the cut; the dashboard's own view is "
+            "unchanged"
+        ),
         "apps/app_redaction.py": (
             "redacted_for_app: the output of a gh command the gateway ran for an app, the "
             "reply an app's agent turn hands back, a pooled turn's tool title and a pull "
@@ -215,6 +227,12 @@ ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
             "splits a credential, and stores the text masked only then; the owner's view "
             "is as written in every other case, and every other reader's pass runs after "
             "the cut"
+        ),
+        "dashboard/file_diff/blob_store.py": (
+            "put_captured_text: a chat turn's snapshot side captured as redacted is "
+            "redacted in full on the store's thread, so a setting changed after the "
+            "capture cannot leave raw text under a redacted id; a side captured with the "
+            "setting off is stored as written and runs no pass"
         ),
         "dashboard/file_api/channel_upload.py": (
             "_gate_upload_file decides whether a file, by its name or its text, may leave "

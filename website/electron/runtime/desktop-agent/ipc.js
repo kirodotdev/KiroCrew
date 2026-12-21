@@ -24,10 +24,13 @@
 // after it; a refusal is never kept; and the top frame and the panel's own
 // contents are checked on every call.
 //
-// Main to renderer, no payload: `desktop-agent:shortcut` and
-// `desktop-agent:shell-stop` (a stop the shell sent, so the panel ends its own
-// listening and sends) to the panel, `desktop-agent:stop-other-voice` to every
-// other dashboard document.
+// Main to renderer, no payload: `desktop-agent:shortcut`,
+// `desktop-agent:summon` (the Ask app's `kirocrew://ask`, a link any program
+// can open: the field takes the keys, and it is never a listen, a send or a
+// stop), `desktop-agent:shell-stop` (a stop the shell sent, so the panel
+// ends its own listening and sends) and `desktop-agent:panel-hidden` (the
+// panel's window hid, so the panel ends its listening) to the panel,
+// `desktop-agent:stop-other-voice` to every other dashboard document.
 
 const { SUGGESTED_HOTKEY } = require("./hotkey");
 
@@ -44,7 +47,7 @@ function refusedConfig() {
  *   real-input watch (computer-use-grant.js `watchRealInput`)
  * @param {object} deps.agent what each channel does once admitted:
  *   `getConfig()`, `setConfig(cfg)`, `micStatus()`, `askMic(arrival)`,
- *   `reportState(state)`, `hidePanel()`, `claimMic(sender)`,
+ *   `openAskApp()`, `reportState(state)`, `hidePanel()`, `claimMic(sender)`,
  *   `fitPanel(size)`, `isPanelContents(webContents)` and, optionally,
  *   `panelDocument(webContents)` (the panel's document now, null for any other
  *   contents; without it every panel call goes through the gate)
@@ -206,6 +209,13 @@ function registerDesktopAgentIpc({ ipcMain, assertLocalDashboard, inputWatch, ag
       event, "desktop-agent:ask-mic", () => ({ granted: false, error: "unavailable" }), () => agent.askMic(arrival),
     );
   });
+
+  // Settings' Open in the Ask Kiro Crew heading: start the Ask app nested in
+  // this app, as a Dock click does. No argument is read: the path is the
+  // shell's own (ask-app.js). Answers whether it opened.
+  ipcMain.handle("desktop-agent:open-ask-app", async (event) => answer(
+    event, "desktop-agent:open-ask-app", () => false, async () => (await agent.openAskApp()) === true,
+  ));
 
   // What the panel is doing, answered true once the shell has applied it and
   // false when it was refused: the panel asks for a run only after the shell

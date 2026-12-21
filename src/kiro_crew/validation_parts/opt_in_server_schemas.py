@@ -25,6 +25,8 @@ from kiro_crew.work_vocab import (
     WORK_BLOCKED_REASONS,
     WORK_CONDUCTOR_RETIRE_REASONS,
     WORK_ITEM_STATES,
+    WORK_MAX_DELIVERABLE_CHARS,
+    WORK_MAX_DELIVERABLES,
     WORK_REASON_STATUSES,
     WORK_VERDICTS,
     WORK_WORKER_STATUSES,
@@ -251,6 +253,15 @@ WORK_REPORT_SCHEMA = ToolSchema(
         # Where a hosted discussion stands. Its parts and their caps are the store's
         # check (``_require_discussion``), which names the part that failed.
         FieldSpec("discussion", dict),
+        # Files or links the person asked for, the moment they exist. Whether each is
+        # an absolute path or a URL is the store's check (``_require_deliverables``).
+        FieldSpec(
+            "deliverables",
+            list,
+            max_items=WORK_MAX_DELIVERABLES,
+            item_type=str,
+            item_max_len=WORK_MAX_DELIVERABLE_CHARS,
+        ),
     ],
     custom_validator=lambda cleaned: _validate_work_report(cleaned),
 )
@@ -430,10 +441,12 @@ PANEL_PUBLISH_SCHEMA = ToolSchema(
 # would pass it through unvalidated.
 PANEL_TEMPLATES_SCHEMA = ToolSchema(tool_name="panel_templates")
 
-#: Empty and registered, for ``PANEL_TEMPLATES_SCHEMA``'s reason: the tool takes no
-#: arguments, and an empty registered schema REJECTS an unexpected one where no
-#: schema at all would pass it through unvalidated.
-DASHBOARD_FIELDS_SCHEMA = ToolSchema(tool_name="dashboard_fields")
+#: ``names`` narrows the read to the fields a crewmate is about to write; each name is
+#: capped like ``dashboard_write``'s ``field``.
+DASHBOARD_FIELDS_SCHEMA = ToolSchema(
+    tool_name="dashboard_fields",
+    fields=[FieldSpec("names", list, item_type=str, item_max_len=64)],
+)
 
 DASHBOARD_WRITE_SCHEMA = ToolSchema(
     tool_name="dashboard_write",
@@ -532,7 +545,15 @@ DASHBOARD_SAVE_SCHEMA = ToolSchema(
         # was wrong; a second shape here would either contradict it or restate it,
         # and a restatement goes stale the day the catalog grows.
         FieldSpec("model", dict, required=True),
-        FieldSpec("view", dict, required=True),
+        # One of the two, never both: the page inline, or an absolute path to the
+        # page's HTML that the gateway reads through the outbound-file gate
+        # (``dashboard/handlers/dashboard_view_file.py``). Which one was sent is the
+        # route's check, since a ToolSchema has no "exactly one of". The path reaches
+        # the route byte-for-byte (item_no_sanitize), as ``deploy_artifact``'s
+        # ``local_dir`` does: normalising a decomposed (NFD) file name would name
+        # another file than the one on disk.
+        FieldSpec("view", dict),
+        FieldSpec("view_file", str, max_len=4096, item_no_sanitize=True),
         # Optional: a client can drop an empty object, and the package store reads a
         # missing theme as ``{"tokens": {}}``.
         FieldSpec("theme", dict),
@@ -690,6 +711,12 @@ MCP_GUIDE_SCHEMAS: dict[str, ToolSchema] = {
                 str,
                 max_len=16,
                 pattern=re.compile(r"^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})?$"),
+                # find_ui's catalogue (mcp_guide_tool_list) states the same shape.
+                pattern_hint=(
+                    "expected a language code of 2-3 letters with at most one more part "
+                    "of 2-8 letters or digits after '-' or '_', such as 'en', 'zh-CN' "
+                    "or 'zh-Hant'"
+                ),
             ),
             FieldSpec("surface", str, max_len=64, pattern=re.compile(r"^[a-z][a-z0-9-]{0,63}$")),
             FieldSpec(

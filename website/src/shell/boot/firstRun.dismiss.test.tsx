@@ -3,6 +3,7 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError } from '../../api/client'
+import { FILE_PENDING_REVIEW_URL } from '../../api/apiError'
 import { renderWithProviders } from '../../test/helpers'
 import { FirstRunChapters, useFirstRunChapters } from './firstRun'
 
@@ -26,9 +27,9 @@ const markOnboarded = vi.fn()
 const markImportOnboarded = vi.fn()
 
 /** The real first-run host, with the given completion flags. */
-function Host({ importOnboarded = false }: { importOnboarded?: boolean }) {
+function Host({ importOnboarded = false, onboarded = false }: { importOnboarded?: boolean; onboarded?: boolean }) {
   const firstRun = useFirstRunChapters({
-    onboarded: false,
+    onboarded,
     importOnboarded,
     themeBootReady: true,
     markOnboarded,
@@ -36,7 +37,7 @@ function Host({ importOnboarded = false }: { importOnboarded?: boolean }) {
   return (
     <FirstRunChapters
       firstRun={firstRun}
-      onboarded={false}
+      onboarded={onboarded}
       markOnboarded={markOnboarded}
       markImportOnboarded={markImportOnboarded}
     />
@@ -201,5 +202,91 @@ describe('first run counts each chapter it finishes, once', () => {
     await waitFor(() => expect(screen.queryByText('Pick your look')).not.toBeInTheDocument())
     expect(api.onboardingImportState).toHaveBeenCalled()
     expect(reports()).toEqual([])
+  })
+})
+
+describe('first run while config.json has a change waiting for review', () => {
+  const pendingReview = () => new ApiError(
+    409,
+    'request failed',
+    '{"error":"config.json was changed outside Kiro Crew","code":"file_pending_review"}',
+  )
+  const SKIP_ALL = { name: 'Skip all setup and onboarding' }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+    vi.mocked(api.onboardingImportScan).mockResolvedValue({
+      sources: [{
+        id: 'claude_code',
+        name: 'Claude Code',
+        detected: true,
+        detail: '~/.claude',
+        categories: [{ id: 'skills', label: 'Skills', count: 1 }],
+      }],
+      skipped: [],
+      merge_only: true,
+    } as never)
+    vi.mocked(api.onboardingImportState).mockRejectedValue(pendingReview())
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ dashboard: { user_role: '', user_technical_level: '' } } as never)
+    vi.mocked(api.patchConfig).mockRejectedValue(pendingReview())
+    vi.mocked(api.reportOnboardingStep).mockResolvedValue(undefined as never)
+  })
+
+  // A new tab draws first run again over Settings -> Security, so a link there
+  // only opens this same screen: the notice names the chapter's own way out.
+  it('Skip all on Import setup names Close setup for now, not a link back into first run', async () => {
+    renderWithProviders(<Host />)
+    await screen.findByRole('heading', { name: 'Choose sources' })
+
+    await userEvent.click(screen.getByRole('button', SKIP_ALL))
+
+    const notice = await screen.findByTestId('agent-import-completion-error')
+    expect(notice).toHaveTextContent(
+      'Failed to save. This settings file was changed outside Kiro Crew. Press Close setup for now, '
+      + 'review the change in Settings → Security, then try again.',
+    )
+    expect(within(notice).queryByRole('link')).toBeNull()
+
+    await userEvent.click(within(notice).getByRole('button', { name: 'Close setup for now' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(markOnboarded).toHaveBeenCalled()
+  })
+
+  it('Skip all on Customize with an answer picked names Skip all as the way out', async () => {
+    renderWithProviders(<Host importOnboarded />)
+    await screen.findByText('Pick your look')
+    await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await userEvent.click(await screen.findByRole('radio', { name: 'Developer' }))
+
+    await userEvent.click(screen.getByRole('button', SKIP_ALL))
+
+    const notice = await screen.findByTestId('onboarding-profile-save-error')
+    expect(notice).toHaveTextContent(
+      'Failed to save. This settings file was changed outside Kiro Crew. Press Skip all, '
+      + 'review the change in Settings → Security, then try again.',
+    )
+    expect(within(notice).queryByRole('link')).toBeNull()
+
+    await userEvent.click(screen.getByRole('button', SKIP_ALL))
+
+    await waitFor(() => expect(markOnboarded).toHaveBeenCalled())
+  })
+
+  // A replay is not first run: a new tab opens the app, so the notice keeps the
+  // link, which leaves this window and its answers in place.
+  it('a replay of Import setup keeps the link to the review', async () => {
+    renderWithProviders(<Host importOnboarded onboarded />)
+    act(() => { window.dispatchEvent(new CustomEvent('mc-start-import')) })
+    await screen.findByRole('heading', { name: 'Choose sources' })
+
+    await userEvent.click(screen.getByRole('button', { name: 'Skip import' }))
+
+    const notice = await screen.findByTestId('agent-import-completion-error')
+    const link = within(notice).getByRole('link', { name: 'Review the change' })
+    expect(link).toHaveAttribute('href', FILE_PENDING_REVIEW_URL)
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(notice).not.toHaveTextContent('Press Close setup for now')
   })
 })

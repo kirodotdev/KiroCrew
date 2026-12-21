@@ -1048,7 +1048,8 @@ def held_notice_text(hold: HeldHarnessConfig) -> str:
     return (
         f"ℹ This folder's {label} project config is off in this session. {files} can run "
         "plugins on this computer or mount MCP servers without asking you. Open Show "
-        "commands to read them first, then Turn on to load them from your next session."
+        "commands to read them first, then Turn on to load them from your next session, "
+        "in this folder and in other worktrees of this repository with the same files."
     )
 
 
@@ -1057,5 +1058,7 @@ def held_notice_saved_text(hold: HeldHarnessConfig) -> str:
     label = "opencode" if hold.backend == ACP_BACKEND_OPENCODE else "MiMo Code"
     return (
         f"ℹ This folder's {label} project config is turned on. It loads from your next "
-        "session, until the files change."
+        "session, until the files change. It also loads in other worktrees of this "
+        "repository with the same files, and Turn off in any of them turns it off in all "
+        "of them."
     )

@@ -22,12 +22,14 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import queue
 import sys
 import threading
 from typing import Any, Optional
 
 from kiro_crew.json_line import parse_json_object_line
+from kiro_crew.mcp_gateway import STUB_DROP_TOOL_ANNOTATIONS_ENV
 
 #: The stub's one logger, shared by every owner module and by the
 #: :mod:`kiro_crew.mcp_gateway.stub` facade, which imports it from here. The stub runs
@@ -182,7 +184,26 @@ class StubSession:
     #: reader died -- where re-attaching would serve nobody.
     RECONNECTABLE = frozenset({"peer_dead", "socket_eof", "socket_write_failed"})
 
-    def __init__(self) -> None:  # noqa: D107
+    def __init__(  # noqa: D107
+        self,
+        *,
+        granted_tools: Optional[frozenset[str]] = None,
+        drop_tool_annotations: bool = False,
+    ) -> None:
+        #: The tools of this server the agent spec's ``tools`` grants one by one
+        #: (``@server/<tool>``), or ``None`` when it grants the whole server. A
+        #: set narrows every ``tools/list`` answer this session forwards to those
+        #: names (:meth:`granted_tools_list_line`), the list a spec-declared
+        #: server gives the same spec.
+        self.granted_tools: Optional[frozenset[str]] = granted_tools
+        #: Whether every ``tools/list`` answer this session forwards loses each
+        #: tool's ``annotations``
+        #: (:data:`~kiro_crew.mcp_gateway.STUB_DROP_TOOL_ANNOTATIONS_ENV`).
+        self.drop_tool_annotations: bool = drop_tool_annotations
+        #: Ids of the ``tools/list`` requests forwarded and not yet answered;
+        #: filled only while :attr:`granted_tools` is set or
+        #: :attr:`drop_tool_annotations` is on.
+        self._tools_list_ids: set = set()
         #: Why the most recent bridge ended; see :attr:`RECONNECTABLE`.
         self.reason: str = ""
         #: Request IDs still unanswered when that bridge ended.
@@ -209,6 +230,38 @@ class StubSession:
         #: bridge forwards them ahead of anything that arrives later.
         self._head: list[bytes] = []
 
+    @staticmethod
+    def read_granted_tools(raw: Optional[str], *, server: str) -> Optional[frozenset[str]]:
+        """The ``--granted-tools`` value as a set of tool names, or ``None``.
+
+        ``None`` when the flag is absent (the spec grants the whole server) and
+        when its value cannot be read: a grant this stub cannot read keeps the
+        server's whole list, as before the flag existed, and says so here.
+        """
+        if raw is None:
+            return None
+        try:
+            names = json.loads(raw)
+        except (ValueError, RecursionError):
+            names = None
+        if (
+            isinstance(names, list)
+            and names
+            and all(isinstance(name, str) and name for name in names)
+        ):
+            return frozenset(names)
+        logger.warning(
+            "stub %s: --granted-tools is unreadable; the session lists every tool "
+            "the server publishes",
+            server,
+        )
+        return None
+
+    @staticmethod
+    def reads_drop_tool_annotations() -> bool:
+        """Whether this stub's environment asks for :attr:`drop_tool_annotations`."""
+        return os.environ.get(STUB_DROP_TOOL_ANNOTATIONS_ENV) == "1"
+
     def note_outbound(self, line: bytes, msg: dict) -> None:
         """Record what a forwarded frame means for a future reconnect."""
         method = msg.get("method")
@@ -231,6 +284,64 @@ class StubSession:
             # more machinery than the recovery is worth while replaying
             # subscriptions is still a follow-up.
             self._subscribed = True
+        elif method == "tools/list" and (
+            self.granted_tools is not None or self.drop_tool_annotations
+        ):
+            # A request id is a string or a number; anything else (a bool reads
+            # as a number in a set) is a request no answer can be matched to.
+            req_id = msg.get("id")
+            if isinstance(req_id, (str, int)) and not isinstance(req_id, bool):
+                self._tools_list_ids.add(req_id)
+
+    def granted_tools_list_line(self, line: bytes, msg: dict) -> bytes:
+        """*line*, narrowed to :attr:`granted_tools` when it answers a ``tools/list``.
+
+        With :attr:`drop_tool_annotations` on, each tool the answer keeps also
+        loses its ``annotations``. The server's own answer is forwarded unchanged
+        when neither applies, when the frame answers some other request, and when
+        its ``result`` carries no ``tools`` list (an error, an odd shape): there
+        is nothing narrower to say and the session reads what it read before. A
+        ``notifications/tools/list_changed`` needs nothing here: kiro-cli answers
+        it with a fresh ``tools/list``, which comes back through this same check.
+        """
+        req_id = msg.get("id")
+        if not self._tools_list_ids or not isinstance(req_id, (str, int)):
+            return line
+        if isinstance(req_id, bool) or req_id not in self._tools_list_ids:
+            return line
+        self._tools_list_ids.discard(req_id)
+        granted = self.granted_tools
+        result = msg.get("result")
+        tools = result.get("tools") if isinstance(result, dict) else None
+        if not isinstance(result, dict) or not isinstance(tools, list):
+            return line
+        kept = (
+            tools
+            if granted is None
+            else [
+                tool
+                for tool in tools
+                if isinstance(tool, dict)
+                and isinstance(tool.get("name"), str)
+                and tool["name"] in granted
+            ]
+        )
+        annotated = self.drop_tool_annotations and any(
+            isinstance(tool, dict) and "annotations" in tool for tool in kept
+        )
+        if len(kept) == len(tools) and not annotated:
+            return line
+        if annotated:
+            kept = [
+                (
+                    {k: v for k, v in tool.items() if k != "annotations"}
+                    if isinstance(tool, dict)
+                    else tool
+                )
+                for tool in kept
+            ]
+        narrowed = {**msg, "result": {**result, "tools": kept}}
+        return json.dumps(narrowed, separators=(",", ":")).encode("utf-8") + b"\n"
 
     def has_live_subscriptions(self) -> bool:
         """Has this session asked for resource subscriptions a restart loses?
@@ -606,6 +717,7 @@ async def run_bridge(
                                 # replayed handshake differently must not be
                                 # passed off as the same server.
                                 session.note_init_result(msg)
+                            line = session.granted_tools_list_line(line, msg)
                 except (ValueError, TypeError):
                     pass
                 # Control frames are gateway<->stub only; never forward to

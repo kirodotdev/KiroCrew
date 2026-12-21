@@ -1157,7 +1157,14 @@ async def _dispatch_events(
                     _echo = self._goose_steer_echo(msg)
                     if _echo is not None:
                         yield _echo
-                _boundary = self._observed_turn_boundary(msg) if observe_idle is not None else None
+                # An observed turn, and a turn KAS started on its own (a job's
+                # wake, read from its ``turn_start`` on), both end on the engine's
+                # own ``turn_end``. On any other backend the boundary is None.
+                _boundary = (
+                    self._observed_turn_boundary(msg)
+                    if observe_idle is not None or req_id == AGENT_STARTED_REQUEST_ID
+                    else None
+                )
                 if _boundary is not None and _boundary[0] == kas_wire.KIND_TURN_START:
                     _observe_started = True
                 elif _boundary is not None and _observe_started:
@@ -1224,7 +1231,9 @@ async def _dispatch_events(
                         self._tool_dispatched = False
                         self._turn_done.set()
                         yield AcpEvent(
-                            kind=EVENT_COMPLETE, usage=self.last_prompt_stats.to_turn_usage()
+                            kind=EVENT_COMPLETE,
+                            usage=self.last_prompt_stats.to_turn_usage(),
+                            tool_interrupted=True,
                         )
                         return
                 if req_id == AGENT_STARTED_REQUEST_ID and _ends_agent_started_turn(msg):

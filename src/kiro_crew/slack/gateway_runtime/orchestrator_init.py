@@ -8,7 +8,8 @@ for the type checker; this module assigns them.
 Orchestrator fields read: none.
 Orchestrator fields written: ``_adaptive_controller``, ``_allowed_users``,
 ``_app_token``, ``_app_update_task``, ``_approval_mode``, ``_auto_migrate_task``, ``_background_tasks``,
-``_batch_progress``, ``_bot_token``, ``_cfg``, ``_channel_handles``,
+``_batch_progress``, ``_bot_token``, ``_cfg``, ``_channel_handles``, ``_channel_host_task``,
+``_bot_messaging_task``,
 ``_channel_restart_gen``, ``_channel_restart_lock``, ``_channel_restart_tasks``,
 ``_channel_transports_started``, ``_config_subs``, ``_console_script_repair_task``,
 ``_cron_armed``, ``_cron_injecting``, ``_cron_reconciled``, ``_cron_runs_holding``,
@@ -29,6 +30,7 @@ Orchestrator fields written: ``_adaptive_controller``, ``_allowed_users``,
 ``_running_script_ids``, ``_session_environments_ready``, ``_session_tasks``, ``_sign_in_refresher_task``,
 ``_slack_enabled``, ``_socket_client``, ``_subagent_coalescer_inst``, ``_test_mode``,
 ``_tracking_channels``, ``_update_apply_deferred``, ``_update_check_task``,
+``_update_refusal_logged``,
 ``_wecom_client``, ``_wheel_update_noticed``, ``autonudge_svc``, ``channel_history``,
 ``consolidator``, ``conv_log``, ``cron_svc``, ``ctx_builder``, ``dashboard_state``,
 ``heartbeat_svc``, ``secretary_svc``, ``sessions``, ``slack``, ``slack_command``,
@@ -273,6 +275,9 @@ def __init__(
     # distribution refresher, so no rebuild starts into a closing gateway.
     self._profile_watch_task = None
     self._update_apply_deferred = False
+    # Set once the scheduled check has logged that this platform refuses the
+    # policy's update commands: one line per run, not one per check.
+    self._update_refusal_logged = False
     # Whose update pause admission is under: "dashboard_restart" or None.
     self._update_pause_holder = None
     # Managed-venv notices already sent in this process, so each reaches the
@@ -288,6 +293,10 @@ def __init__(
     # and so broker shutdown can cancel an install still in flight.
     self._mcp_resolve_prefetch = None
     self._mcp_resource_subscription_task = None
+    # The channel host (kiro_crew/channel_host/boot.py); None while it is off.
+    self._channel_host_task = None
+    # Bot messaging (channel_host/bot_messaging_boot.py); None while it is off.
+    self._bot_messaging_task = None
     # The rewriter's ``KIROCREW_MCP_TARGET_*`` mapping from the last broker
     # start, kept so an explicit refresh resolves the same launches the
     # daemon is actually serving rather than a freshly re-derived guess.

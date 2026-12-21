@@ -158,6 +158,17 @@ describe('useSessionSort', () => {
     expect(hook.result.current.sortKey).toBe('name-asc')
   })
 
+  it('a pick refused over an unreadable config.json says so in the notice text', async () => {
+    const { hook } = harness()
+    await waitFor(() => expect(hook.result.current.sortKey).toBe('date-desc'))
+    mocks.patchConfig.mockRejectedValueOnce(new ApiError(500, 'failed to read config file', JSON.stringify({
+      error: 'failed to read config file', code: 'config_unreadable',
+    })))
+    act(() => hook.result.current.setSortKey('name-desc'))
+    // The exact sentence, which ErrorNotice links to the config.json note.
+    await waitFor(() => expect(hook.result.current.sortError).toEqual({ key: 'name-desc', message: "Failed to save. config.json can't be read." }))
+  })
+
   it('carries a browser-held choice to a gateway on the default once, then clears the local key', async () => {
     localStorage.setItem(LEGACY, 'name-asc')
     const { qc, hook } = harness()

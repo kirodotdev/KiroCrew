@@ -82,6 +82,7 @@ def _state(rows: list[dict[str, Any]]) -> Any:
         serialize_slots=serialize_slots,
         serialize_slots_yielding=_yielding(serialize_slots),
         get_slot=lambda key: None,
+        conversation_log=SimpleNamespace(get_metadata_status=lambda key: ({}, True)),
         _slots={r["key"]: object() for r in rows},
     )
 
@@ -397,3 +398,549 @@ def test_a_peer_crews_item_never_stands_for_a_local_session(monkeypatch):
     assert crew_workers._ledger_work_items(MATE)["m1"].item_id == "it_local001"
     monkeypatch.setattr(work_ledger_board, "task_records", lambda key: (None, [peer]))
     assert crew_workers._ledger_work_items(MATE) == {}
+
+
+def _sent(sender: str, text: str, ts: str = "2026-11-05T01:00:00Z") -> dict[str, Any]:
+    from kiro_crew.dashboard import relay_spans
+    from kiro_crew.dashboard.session_control import _SEND_PROVENANCE
+
+    header = _SEND_PROVENANCE.format(caller=sender, via="session_send")
+    relay = {
+        "senderKey": sender,
+        "via": "session_send",
+        "envelope": relay_spans.leading_span(header),
+    }
+    return {"role": "user", "content": header + text, "ts": ts, "meta": {"relay": relay}}
+
+
+def test_queued_single_task_omits_drain_time():
+    from kiro_crew.dashboard.handlers.crew_worker_recap import _last_task
+    from kiro_crew.dashboard.session_control import SEND_ORIGIN_META_KEY
+
+    row = _sent(MATE, "Count the blue cards", ts="2026-11-05T09:30:00Z")
+    row["meta"][SEND_ORIGIN_META_KEY] = {"slot": MATE, "tab": "bot-tab"}
+    assert _last_task([row], {MATE}) == ("Count the blue cards", "")
+
+
+@pytest.mark.parametrize("closed", [False, True], ids=["live", "saved"])
+@pytest.mark.parametrize(
+    ("parent_mode", "new_delivery", "expected"),
+    [
+        ("persistent", False, ""),
+        ("persistent", True, "For this worker"),
+        ("unreadable", False, "For the parent"),
+        ("temporary", False, "For the parent"),
+    ],
+)
+def test_old_fork_hides_only_proved_copies(
+    recap, tmp_path, closed, parent_mode, new_delivery, expected
+):
+    from chat_test_helpers import _make_state
+
+    log = _make_state(tmp_path).conversation_log
+    rows = [_sent(MATE, "For the parent")]
+    rows[0]["meta"]["mid"] = "copied-id"
+    parent = log._path("dashboard:parent")
+    header = {"_type": "metadata", "memory_mode": parent_mode}
+    parent.write_text(
+        ('{"_type":"metadata",\n' if parent_mode == "unreadable" else json.dumps(header) + "\n")
+        + json.dumps(rows[0])
+        + "\n",
+        encoding="utf-8",
+    )
+    if parent_mode != "unreadable":
+        log.read_messages_chained_page("dashboard:parent", limit=0)
+    if new_delivery:
+        rows.append(_sent(MATE, "For this worker"))
+        rows[-1]["meta"]["mid"] = "new-id"
+    state = _state(_TREE)
+    state.conversation_log = log
+    meta = {"_type": "metadata", "forked_from": "dashboard:parent", "fork_direction": "head"}
+    log._path("dashboard:m2").write_text(
+        "".join(json.dumps(r) + "\n" for r in [meta, *rows]), encoding="utf-8"
+    )
+    if not closed:
+        state.get_slot = lambda key: SimpleNamespace(messages=rows, **meta)
+    result = recap.build_recap(state, MATE, "m2", None if closed else _TREE[2], [])
+    assert result["summary"] == result["ledger_item"] == ""
+    assert result["task"] == expected
+
+
+@pytest.mark.parametrize("closed", [False, True], ids=["live", "saved"])
+def test_old_copy_without_direction_keeps_task_without_reading_parent(
+    recap, tmp_path, monkeypatch, closed
+):
+    from chat_test_helpers import _make_state
+
+    state = _make_state(tmp_path)
+    log = state.conversation_log
+    meta = {"_type": "metadata", "forked_from": "dashboard:parent"}
+    sent = _sent(MATE, "Count the green cards.")
+    log._path("dashboard:m2").write_text(
+        json.dumps(meta) + "\n" + json.dumps(sent) + "\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(log, "derive_within_chain", lambda *_: pytest.fail("read parent"))
+    slot = None if closed else SimpleNamespace(messages=[sent], **meta)
+    assert recap._session_task(state, slot, "m2", {MATE}) == ("Count the green cards.", sent["ts"])
+
+
+@pytest.mark.parametrize("closed", [False, True], ids=["live", "saved"])
+def test_a_kept_fork_whose_marker_row_is_gone_never_reads_its_source(tmp_path, monkeypatch, closed):
+    from chat_test_helpers import _make_state
+
+    from kiro_crew.dashboard.handlers.crew_worker_recap import _session_task
+
+    state = _make_state(tmp_path)
+    log = state.conversation_log
+    kept = {"_type": "metadata", "forked_from": "dashboard:temp", "fork_copy_end_mid": "gone"}
+    task = _sent(MATE, "Task still here")
+    log._path("dashboard:kept").write_text(
+        json.dumps(kept) + "\n" + json.dumps(task) + "\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(log, "derive_within_chain", lambda *_: pytest.fail("read temporary source"))
+    slot = None if closed else SimpleNamespace(messages=[task], **kept)
+    assert _session_task(state, slot, "kept", {MATE}) == ("Task still here", task["ts"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [ValueError, RecursionError])
+async def test_closed_recap_survives_metadata_decoder_refusal(
+    recap, tmp_path, monkeypatch, failure
+):
+    from chat_test_helpers import _make_state
+
+    from kiro_crew import history_projection
+    from kiro_crew.dashboard.handlers import crew_workers
+
+    state = _state(_TREE)
+    log = state.conversation_log = _make_state(tmp_path).conversation_log
+    log._path("dashboard:gone").write_text(
+        '{"_type":"metadata","nested":[[[]]]}\n', encoding="utf-8"
+    )
+
+    # A small decoder limit exercises the same refusal without a process-wide
+    # recursion-limit change. Other headers still go through the real parser.
+    parse = history_projection.parse_metadata_line
+
+    def refuse(raw):
+        if b"[[[" in raw:
+            raise failure("metadata exceeds decoder limit")
+        return parse(raw)
+
+    monkeypatch.setattr(history_projection, "parse_metadata_line", refuse)
+    monkeypatch.setattr(crew_workers, "_closed_workers", lambda root, live: ["gone"])
+    monkeypatch.setattr(
+        recap,
+        "_session_folds",
+        lambda _: {
+            "last_turn": "2026-11-05T01:00:00Z",
+            "approvals": [],
+            "approvals_count": 0,
+            "questions": 1,
+        },
+    )
+    response = await _get(recap, state, MATE, "gone")
+    assert response.status == 200
+    body = json.loads(response.text)
+    assert body["last_update"] == "2026-11-05T01:00:00Z" and body["open_questions"] == 1
+
+
+@pytest.mark.parametrize("status", ["cold", "indexed", "stale"])
+def test_parent_lookup_never_decodes_more_than_one_tail_budget(tmp_path, monkeypatch, status):
+    from chat_test_helpers import _make_state
+
+    from kiro_crew.dashboard.handlers import crew_worker_recap, crew_workers
+
+    log = _make_state(tmp_path).conversation_log
+    parent = "dashboard:parent"
+    older = "dashboard:older"
+    budget = crew_workers.CLOSED_LANE_ROWS
+    total = budget + 37
+    # The newest member alone is shorter than the budget. A read that gives
+    # each member its own budget would also admit the oldest row of the parent.
+    for key, numbers in ((older, range(budget)), (parent, range(budget, total))):
+        with log._path(key).open("w", encoding="utf-8") as handle:
+            handle.write('{"_type":"metadata"}\n')
+            for i in numbers:
+                row = {"role": "user", "content": "note", "meta": {"mid": str(i)}}
+                handle.write(json.dumps(row) + "\n")
+    if status != "cold":
+        for key in (older, parent):
+            log.read_messages_chained_page(key, limit=0)
+    monkeypatch.setattr(log, "chained_keys", lambda key: [older, parent])
+    if status == "stale":
+        with log._path(parent).open("a", encoding="utf-8") as handle:
+            handle.write('{"role":"user","content":"later"}\n')
+    reads = type(log._read_projection)
+    decode = reads._message_record
+    calls = 0
+
+    def count(raw):
+        nonlocal calls
+        calls += 1
+        return decode(raw)
+
+    monkeypatch.setattr(reads, "_message_record", staticmethod(count))
+    ids = crew_worker_recap._parent_row_ids(log, parent, None, "worker")
+    assert calls <= budget, (calls, budget)
+    if status == "indexed":
+        assert 0 < calls <= budget
+        assert {str(total - 1), str(budget - 1)} <= ids and "0" not in ids
+    else:
+        assert calls == 0 and not ids
+
+
+def test_a_closed_chat_with_an_unreadable_header_still_shows_its_task(recap, tmp_path):
+    from chat_test_helpers import _make_state
+
+    state = _make_state(tmp_path)
+    log = state.conversation_log
+    log._path("dashboard:m2").write_text(
+        '{"_type":"metadata",\n' + json.dumps(_sent(MATE, "Read the notes")) + "\n",
+        encoding="utf-8",
+    )
+    assert not log.get_metadata_status("dashboard:m2")[1]
+    assert recap._session_task(state, None, "m2", {MATE})[0] == "Read the notes"
+
+
+@pytest.mark.asyncio
+async def test_a_fork_and_its_copy_each_mark_their_last_copied_row(tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+
+    from chat_test_helpers import _make_state
+
+    from kiro_crew.dashboard import chat_fork
+    from kiro_crew.dashboard import chat_persistence as cp
+    from kiro_crew.dashboard.handlers.crew_worker_recap import _session_task
+
+    state = _make_state(tmp_path)
+
+    def deliver(slot, text, ts):
+        row = _sent(MATE, text, ts)
+        slot.append("user", row["content"], "msg msg-u", meta=row["meta"], ts=ts)
+        slot.drain()
+
+    async def copy(slot):
+        source = await chat_fork.resolve_fork_source(slot, audit_caller="dashboard")
+        result = await chat_fork.fork_slot(
+            state,
+            source,
+            at_index=None,
+            at_message_id=None,
+            direction="head",
+            prompt="",
+            mode_override=None,
+            request_app="",
+            origin="user",
+            count_user_session=False,
+            jev_route_allowed=False,
+            folder_principal="owner",
+            audit_caller="dashboard",
+        )
+        return result.slot
+
+    parent = state.get_or_create_slot("parent")
+    parent.append("assistant", "Ready", "msg msg-a", ts="2026-11-05T00:00:00Z")
+    deliver(parent, "For the parent", "2026-11-05T00:15:00Z")
+    # The clock steps back before the fork is created.
+    birth = datetime(2026, 11, 5, 0, 10, tzinfo=UTC)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.state.datetime",
+        SimpleNamespace(now=lambda tz: birth),
+    )
+    child = await copy(parent)
+    assert child.created_at == birth.isoformat()
+    assert _session_task(state, child, child.key, {MATE}) == ("", "")
+    # The copied task's clock runs ahead of the fork; the new delivery's runs behind.
+    deliver(child, "For the child", "2000-01-01T00:10:00Z")
+    expected = ("For the child", "2000-01-01T00:10:00Z")
+    assert _session_task(state, child, child.key, {MATE}) == expected
+    grandchild = await copy(child)
+    assert _session_task(state, grandchild, grandchild.key, {MATE}) == ("", "")
+    deliver(grandchild, "For the grandchild", "2000-01-01T00:00:00Z")
+    assert await cp.save_slot_off_loop(state, grandchild, force=True, best_effort=False)
+    restarted = _make_state(tmp_path)
+    for slot, task in [
+        (child, expected),
+        (grandchild, ("For the grandchild", "2000-01-01T00:00:00Z")),
+    ]:
+        reopened = await cp.rehydrate_slot_from_history_async(restarted, slot.key)
+        assert reopened is not None
+        assert _session_task(restarted, reopened, slot.key, {MATE}) == task
+        assert _session_task(restarted, None, slot.key, {MATE}) == task
+
+
+@pytest.mark.parametrize("relay", [None, {"senderKey": "other"}], ids=["absent", "different"])
+def test_a_restored_composer_row_keeps_the_prior_task(relay):
+    from kiro_crew.dashboard.chat_title import RESTORED_TURN_META_KEY
+    from kiro_crew.dashboard.handlers.crew_worker_recap import _last_task
+
+    prior = _sent(MATE, "Prior task")
+    row = _sent(MATE, "Personal reminder")
+    row["meta"] = {RESTORED_TURN_META_KEY: True}
+    if relay:
+        row["meta"]["relay"] = relay
+    assert _last_task([prior, row], {MATE, "other"}) == ("Prior task", prior["ts"])
+
+
+def test_only_a_restored_queue_entry_needs_a_relay():
+    from kiro_crew.dashboard.handlers.crew_worker_recap import _last_task
+    from kiro_crew.dashboard.session_control import SEND_ORIGIN_META_KEY
+
+    row = _sent(MATE, "Count the cards")
+    del row["meta"]
+    assert _last_task([row], {MATE}) == ("Count the cards", row["ts"])
+    row["meta"] = {SEND_ORIGIN_META_KEY: {"slot": MATE, "tab": "bot-tab"}}
+    assert _last_task([row], {MATE}) == ("Count the cards", "")
+
+
+def test_a_restored_queue_entry_does_not_show_its_drain_time():
+    from kiro_crew.dashboard.chat_title import RESTORED_TURN_META_KEY
+    from kiro_crew.dashboard.handlers.crew_worker_recap import _last_task
+
+    row = _sent(MATE, "Delivered after restart")
+    row["meta"][RESTORED_TURN_META_KEY] = True
+    assert _last_task([row], {MATE}) == ("Delivered after restart", "")
+
+
+@pytest.mark.parametrize("keep", [1, 2], ids=["marker-rotated-out", "marker-retained"])
+def test_a_rotated_fork_uses_the_marked_row_not_its_old_offset(tmp_path, monkeypatch, keep):
+    from chat_test_helpers import _make_state
+
+    from kiro_crew.dashboard.handlers.crew_worker_recap import _session_task
+
+    state = _make_state(tmp_path)
+    log = state.conversation_log
+    key = "dashboard:worker"
+    meta = {
+        "_type": "metadata",
+        "forked_from": "parent",
+        "fork_copy_end_mid": "last-copy",
+        "created_at": "2026-11-05T00:00:00Z",
+    }
+    last = _sent(MATE, "Parent task")
+    last["meta"]["mid"] = "last-copy"
+    received = _sent(MATE, "Child task")
+    rows = [meta, _sent(MATE, "First copy"), last, received]
+    path = log._path(key)
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    monkeypatch.setattr("kiro_crew.history._SESSION_MAX_BYTES", path.stat().st_size - 1)
+    monkeypatch.setattr("kiro_crew.history._SESSION_KEEP_LINES", keep)
+    with log._locked(key):
+        log._maybe_rotate(path, key)
+    assert len(log.read_messages_chained_tail(key, 2000)) == keep
+    assert _session_task(state, None, "worker", {MATE}) == ("Child task", received["ts"])
+
+
+def test_a_trimmed_live_fork_shows_its_unsaved_task_when_the_marker_is_on_disk(recap, monkeypatch):
+    marker = _sent(MATE, "Parent task")
+    marker["meta"]["mid"] = "copy-end"
+    saved = _sent(MATE, "Earlier child task")
+    saved["meta"]["mid"] = "saved-child-task"
+    _closed_with(monkeypatch, [marker, saved])
+    state = _state(_TREE)
+    slot = SimpleNamespace(
+        forked_from="parent",
+        fork_copy_end_mid="copy-end",
+        messages=[saved, _sent(MATE, "Latest child task")],
+    )
+    state.get_slot = lambda key: slot
+    assert recap.build_recap(state, MATE, "m2", _TREE[2], [])["task"] == "Latest child task"
+    # The rewind leaves one row with no id, so it cannot be proved copied.
+    slot._pending_rewrite = True
+    slot.messages = [_sent(MATE, "Earlier parent task")]
+    assert recap.build_recap(state, MATE, "m2", _TREE[2], [])["task"] == "Earlier parent task"
+
+
+def test_a_pending_fork_reads_past_its_own_marker_on_disk(recap, monkeypatch):
+    state = _state(_TREE)
+    state.get_slot = lambda key: SimpleNamespace(
+        forked_from="parent-fork",
+        fork_copy_end_mid="child-copy",
+        window_pending=True,
+        sidebar_messages=lambda: pytest.fail("read the restore preview"),
+    )
+    last = _sent(MATE, "For the parent fork")
+    last["meta"]["mid"] = "child-copy"
+    rows = [last]
+    _closed_with(monkeypatch, rows)
+    assert recap.build_recap(state, MATE, "m2", _TREE[2], [])["task"] == ""
+    rows.append(_sent(MATE, "For the new fork"))
+    assert recap.build_recap(state, MATE, "m2", _TREE[2], [])["task"] == "For the new fork"
+
+
+def test_a_mixed_sender_batch_keeps_the_prior_task():
+    from kiro_crew.dashboard.handlers.crew_worker_recap import _last_task
+
+    prior = _sent(MATE, "Prior task")
+    batch = {
+        "role": "user",
+        "content": "[2 queued messages merged]\n\n"
+        + _sent(MATE, "First")["content"]
+        + "\n\n"
+        + _sent("sibling", "Second")["content"],
+        "ts": "2026-11-05T03:00:00Z",
+    }
+    assert _last_task([prior, batch], {MATE}) == ("Prior task", prior["ts"])
+
+
+def _closed_with(monkeypatch, rows: list[dict[str, Any]]) -> None:
+    from kiro_crew.dashboard.handlers import crew_workers
+
+    monkeypatch.setattr(crew_workers, "_closed_rows", lambda state, key: rows)
+
+
+@pytest.mark.asyncio
+async def test_a_session_with_no_report_shows_the_task_the_bot_last_gave_it(recap, monkeypatch):
+    """No item, or an item with no report, reads the Bot's latest message, not
+    "No report yet": the excerpt is a few lines of it, with its time."""
+    rows = [
+        _sent(MATE, "Old task"),
+        {"role": "assistant", "content": "Done."},
+        _sent(MATE, "**Fix the flaky test**\n\nSee test_x.\n\n- one\n- two\n- three\n- four"),
+    ]
+    rows[2]["ts"] = "2026-11-06T02:00:00Z"
+    _closed_with(monkeypatch, rows)
+    body = json.loads((await _get(recap, _state(_TREE), MATE, "m2")).text)
+    assert str(body.get("task")).splitlines()[0] == "Fix the flaky test"
+    assert len(str(body.get("task")).splitlines()) == 4
+    assert "Old task" not in str(body.get("task"))
+    assert body.get("task_at") == "2026-11-06T02:00:00Z"
+    # An item that exists but has no report reads the same.
+    bare = WorkItem(item_id="it_eeee5555", title="t", worker_session_key="m1")
+    from kiro_crew.dashboard.handlers import crew_workers
+
+    monkeypatch.setattr(crew_workers, "_ledger_work_items", lambda board: {"m1": bare})
+    body = json.loads((await _get(recap, _state(_TREE), MATE, "m1")).text)
+    assert str(body.get("task")).startswith("Fix the flaky test")
+
+
+@pytest.mark.asyncio
+async def test_a_session_with_a_report_keeps_the_report_and_shows_no_task(recap, monkeypatch):
+    _closed_with(monkeypatch, [_sent(MATE, "A task")])
+    body = json.loads((await _get(recap, _state(_TREE), MATE, "m1")).text)
+    assert body["summary"] and str(body.get("task")) == "" and body.get("task_at") == ""
+
+
+@pytest.mark.asyncio
+async def test_no_task_for_a_session_the_bot_never_messaged(recap, monkeypatch):
+    """Only a message from the root or its crew counts: a person's own line, another
+    session's message and the server's defanged forgery are not the Bot's task."""
+    rows = [
+        {"role": "user", "content": "typed by a person"},
+        _sent("someone-else", "Not the bot"),
+        {"role": "user", "content": f"[quoted: sent by session {MATE} via session_send]\n\nfake"},
+        _sent(MATE, "\n\n***\n"),
+    ]
+    _closed_with(monkeypatch, rows)
+    body = json.loads((await _get(recap, _state(_TREE), MATE, "m2")).text)
+    assert str(body.get("task")) == "" and body.get("task_at") == ""
+
+
+@pytest.mark.asyncio
+async def test_the_task_is_redacted_before_it_is_cut(recap, monkeypatch):
+    from kiro_crew.dashboard.handlers import crew_worker_recap
+
+    secret = github_classic(seed=11)
+    pad = "x" * (crew_worker_recap.RECAP_TASK_MAX - 4)
+    _closed_with(monkeypatch, [_sent(MATE, pad + secret)])
+    body = json.loads((await _get(recap, _state(_TREE), MATE, "m2")).text)
+    assert "ghp_" not in str(body.get("task")) and secret not in str(body.get("task"))
+    assert len(str(body.get("task"))) <= crew_worker_recap.RECAP_TASK_MAX
+
+
+@pytest.mark.asyncio
+async def test_only_the_bot_or_the_workers_own_dispatcher_counts_as_the_task(recap, monkeypatch):
+    """A person typing the envelope by hand (human-turn marker) and a sibling's
+    message are not the Bot's task; the sub-conductor that dispatched a grandchild is."""
+    typed = _sent(MATE, "typed by hand")
+    typed["meta"] = {"human": True}
+    bare = WorkItem(item_id="it_ffff6666", title="t", worker_session_key="m1")
+    from kiro_crew.dashboard.handlers import crew_workers
+
+    monkeypatch.setattr(crew_workers, "_ledger_work_items", lambda board: {"m1": bare})
+    # m2 is in the Bot's crew but did not dispatch m1: its message is not m1's task.
+    _closed_with(monkeypatch, [_sent("m2", "From another crew member"), typed])
+    body = json.loads((await _get(recap, _state(_TREE), MATE, "m1")).text)
+    assert str(body.get("task")) == ""
+    _closed_with(monkeypatch, [_sent("m1", "From my dispatcher"), typed])
+    body = json.loads((await _get(recap, _state(_TREE), MATE, "m2")).text)
+    assert str(body.get("task")) == "From my dispatcher"
+
+
+@pytest.mark.asyncio
+async def test_a_live_session_reads_the_task_from_its_own_window(recap, monkeypatch):
+    from kiro_crew.dashboard.handlers import crew_workers
+
+    monkeypatch.setattr(crew_workers, "_closed_rows", lambda state, key: pytest.fail("read"))
+    state = _state(_TREE)
+    state.get_slot = lambda key: SimpleNamespace(messages=[_sent(MATE, "Live task")])
+    body = json.loads((await _get(recap, state, MATE, "m2")).text)
+    assert str(body.get("task")) == "Live task"
+
+
+@pytest.mark.asyncio
+async def test_a_fenced_example_is_one_line_and_leaves_room_for_the_instruction(recap, monkeypatch):
+    text = "```diff\n-a\n+b\n-c\n+d\n```\n\nApply this diff to x.py and run the tests."
+    _closed_with(monkeypatch, [_sent(MATE, text)])
+    body = json.loads((await _get(recap, _state(_TREE), MATE, "m2")).text)
+    assert str(body.get("task")).splitlines() == [
+        "(diff)",
+        "Apply this diff to x.py and run the tests.",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_live_session_whose_window_is_pending_reads_its_transcript(recap, monkeypatch):
+    """A pending window's restore tail can hold no envelope, and has no human-turn
+    marker: the task comes from the bounded transcript, as for a closed session."""
+    typed = _sent(MATE, "typed by hand")
+    typed["meta"] = {"human": True}
+    _closed_with(monkeypatch, [_sent(MATE, "The real task"), typed])
+    state = _state(_TREE)
+    tail = [_sent(MATE, "typed by hand")] + [{"role": "tool", "content": "x"}] * 3
+    state.get_slot = lambda key: SimpleNamespace(
+        window_pending=True, sidebar_messages=lambda: tail, messages=[]
+    )
+    body = json.loads((await _get(recap, state, MATE, "m2")).text)
+    assert str(body.get("task")) == "The real task"
+
+
+@pytest.mark.asyncio
+async def test_a_live_window_with_no_envelope_left_reads_its_transcript(recap, monkeypatch):
+    _closed_with(monkeypatch, [_sent(MATE, "Older task")])
+    state = _state(_TREE)
+    state.get_slot = lambda key: SimpleNamespace(messages=[{"role": "tool", "content": "x"}])
+    body = json.loads((await _get(recap, state, MATE, "m2")).text)
+    assert str(body.get("task")) == "Older task"
+
+
+@pytest.mark.asyncio
+async def test_a_closed_grandchild_reads_its_sub_conductors_task(recap, monkeypatch):
+    """A closed session has no row: its dispatcher comes from the saved session tree,
+    so a closed grandchild still shows the task its sub-conductor gave it."""
+    from kiro_crew.dashboard.handlers import crew_worker_recap, crew_workers
+
+    monkeypatch.setattr(crew_workers, "_closed_workers", lambda root, live: ["gone"])
+    monkeypatch.setattr(
+        crew_worker_recap, "_saved_parent", lambda key: "m1" if key == "gone" else ""
+    )
+    _closed_with(monkeypatch, [_sent("m1", "Task from the sub-conductor"), _sent("m2", "Not mine")])
+    body = json.loads((await _get(recap, _state(_TREE), MATE, "gone")).text)
+    assert body["live"] is False
+    assert str(body.get("task")) == "Task from the sub-conductor"
+
+
+def test_the_saved_parent_is_the_session_trees_parent_slot(monkeypatch):
+    from kiro_crew.crew_log import session_tree_projection
+    from kiro_crew.dashboard.handlers import crew_worker_recap
+
+    tree = SimpleNamespace(
+        seeded_for_current_store=True,
+        nodes=lambda: {"gone": SimpleNamespace(parent_slot="m1")},
+    )
+    monkeypatch.setattr(session_tree_projection, "projection", lambda: tree)
+    assert crew_worker_recap._saved_parent("gone") == "m1"
+    assert crew_worker_recap._saved_parent("other") == ""
+    tree.seeded_for_current_store = False
+    assert crew_worker_recap._saved_parent("gone") == ""

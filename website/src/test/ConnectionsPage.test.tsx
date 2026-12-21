@@ -558,9 +558,9 @@ describe('the visible provider roster', () => {
   })
 
   it('still hides a provider awaiting vendor approval', () => {
-    // Figma is vendor_approval_pending in the registry today; assert on the
+    // Canva is vendor_approval_pending in the registry today; assert on the
     // predicate rather than only the slug so the test says WHY it is hidden.
-    expect(bySlug('figma')).toBeUndefined()
+    expect(bySlug('canva')).toBeUndefined()
     const hidden: ConnectionProvider = {
       name: 'Pending', slug: 'pending', tier: 3, mcp_url: 'https://mcp.pending.example/mcp',
       revoke_page_url: '', docs_url: '', gotcha_copy: '', smoke_fixture: { tool: 't', args: {} },

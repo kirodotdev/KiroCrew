@@ -197,7 +197,7 @@ async def _consolidate(
         # would strand the key and refuse every later consolidation for that
         # session — reachable when the switch is flipped off in the gap
         # between create_task and the task's first line.
-        if _persistence_disabled():
+        if await asyncio.to_thread(_persistence_disabled):
             self._logger.info("consolidation skipped for %s: automatic memory writes are off", key)
             return _CONSOLIDATION_REFUSED
 
@@ -356,21 +356,16 @@ async def _consolidate(
         # Retry-eligibility choke point: every entry point funnels through
         # this function, so a span inside its durable backoff is refused
         # here — before anything that can bill a provider turn — even if a
-        # caller carries no pre-check of its own (a future entry point, or
-        # a pre-check that raced the backoff being recorded). Callers keep
-        # their cheaper pre-checks as scheduling short-circuits and UX (the
-        # idle sweep's per-tick skip, maybe_consolidate's per-turn skip,
-        # the dashboard trigger's 429); this gate is the enforcement that
-        # holds when a new entry point forgets one. The count comes
-        # from the atomic snapshot above — the same consistent read the
-        # rest of this function uses — and retry_eligible costs one
-        # metadata-line read, so no second transcript read lands on the
-        # event loop. The refusal returns a sentinel rather than raising:
-        # the finally block still releases self._running and the callers'
-        # done-callbacks run normally (so the key is never stranded), while
-        # the sentinel lets those callbacks tell a refusal from a completed
-        # pass and leave their bookkeeping untouched.
-        if not self.retry_eligible(key, message_count=total):
+        # caller has no pre-check of its own (a future entry point, or one that
+        # raced the backoff being recorded). The callers' pre-checks are
+        # scheduling short-circuits and UX (the dashboard trigger's 429). The
+        # count comes from the atomic snapshot above, and retry_eligible costs
+        # one metadata-line read, in a worker thread. The refusal returns a
+        # sentinel rather than raising: the finally block still releases
+        # self._running and the callers' done-callbacks run normally (so the key
+        # is never stranded), while the sentinel lets those callbacks tell a
+        # refusal from a completed pass and leave their bookkeeping untouched.
+        if not await asyncio.to_thread(self.retry_eligible, key, message_count=total):
             self._logger.info("_consolidate refused for %s: consolidation retry backoff", key)
             return _CONSOLIDATION_REFUSED
         # Freeze the whole span identity from that one snapshot. The offset is
@@ -423,7 +418,7 @@ async def _consolidate(
             # A window that stops short of the total is a span of at least
             # ``DEFER_MAX_ROWS`` rows (or deferral is off): never deferred.
             span_rows = unconsolidated
-            if reached_total and defer_unattended_span(key, span_rows):
+            if reached_total and await asyncio.to_thread(defer_unattended_span, key, span_rows):
                 self._logger.info(
                     "consolidation deferred for %s: %d row(s), none sent by a person",
                     key,
@@ -906,9 +901,9 @@ async def _consolidate(
 
             # The prompt asks for no kind under any mode: enforce labels the items
             # in one separate call.
-            routing_mode = configured_kind_routing_mode()
+            routing_mode = await asyncio.to_thread(configured_kind_routing_mode)
             # Read once, so the prompt and the routing agree; only enforce adds a line.
-            pref_mode = _pref_kinds.configured_mode()
+            pref_mode = await asyncio.to_thread(_pref_kinds.configured_mode)
             deletion_policy = (
                 'To propose removal of a stale/invalidated key, set "delete": true. '
                 "Changes to existing values and deletions require owner review; confidence does not authorize overwrites. "
@@ -973,7 +968,9 @@ async def _consolidate(
         # Local, so the facade serves no constant its owners do not define.
         from kiro_crew.constants import MAX_SHORT_STRING
 
-        tier_mode = _tier_policy.configured_mode() if include_history else _tier_policy.MODE_OFF
+        tier_mode = _tier_policy.MODE_OFF
+        if include_history:
+            tier_mode = await asyncio.to_thread(_tier_policy.configured_mode)
         if include_history:
             keys.append(
                 '"lessons": Array of corrections the user taught '
@@ -1030,7 +1027,7 @@ async def _consolidate(
                 )
             prompt_parts.append(f"\n\n## Current Preferences\n{current_prefs or '(empty)'}")
             prompt_parts.append(f"\n\n## Current Projects\n{current_projects or '(empty)'}")
-        prompt_parts.append(configured_guidance_block())
+        prompt_parts.append(await asyncio.to_thread(configured_guidance_block))
         if has_vector:
             # A Crew several people use: say who wrote the span, so a `user.*`
             # fact names its person. Empty on a Crew one person uses.
@@ -1143,7 +1140,11 @@ async def _consolidate(
                     result = pref_routing.result
             except _kinds.KindLabelUnavailable as exc:
                 # Writing unlabelled items would store every status as a fact.
-                if include_history and not unsent and self._next_charge_abandons(key, attempted):
+                if (
+                    include_history
+                    and not unsent
+                    and await self._next_charge_abandons(key, attempted)
+                ):
                     # That charge would abandon the span and every other item with it.
                     self._logger.warning(
                         "Consolidation for %s writes the span without its routed items: %s",
@@ -1199,15 +1200,17 @@ async def _consolidate(
         from kiro_crew.memory_origin_gate import gate_consolidation_lessons, gate_shared_span
 
         # First: a span a Slack shared person wrote in gives no lesson or person fact.
-        result = gate_shared_span(result, lesson_rows)
-        origin = gate_consolidation_lessons(result, lesson_rows, _origin_mode(), session_key=key)
+        result = await asyncio.to_thread(gate_shared_span, result, lesson_rows)
+        origin_mode = await asyncio.to_thread(_origin_mode)
+        origin = gate_consolidation_lessons(result, lesson_rows, origin_mode, session_key=key)
         result = origin.result
         # The fact origin gate: pref.* / user.* facts and the preferences file, over
         # the same rows, on the same shared result.
         from kiro_crew import memory_fact_origin_gate as _fact_gate
 
+        fact_mode = await asyncio.to_thread(_fact_gate.configured_mode)
         fact_origin = _fact_gate.gate_consolidation_facts(
-            result, _prompt_rows(chunk), _fact_gate.configured_mode(), session_key=key
+            result, _prompt_rows(chunk), fact_mode, session_key=key
         )
         result = fact_origin.result
         # The lesson tier policy, on the answer the origin gate returned, over the
@@ -1240,7 +1243,9 @@ async def _consolidate(
             # the member store writes its log inside the span's transaction.
             from kiro_crew.memory_kind_routing import route_consolidation_by_kind
 
-            kind_routing = route_consolidation_by_kind(consolidation, self._logger)
+            kind_routing = await asyncio.to_thread(
+                route_consolidation_by_kind, consolidation, self._logger
+            )
             consolidation = kind_routing.result
             # The consolidation size bound, on the answer routing returned, as the V1
             # writer applies it: routing reads and logs every item as it would without
@@ -1255,7 +1260,7 @@ async def _consolidate(
             # memory.lesson_extraction_enabled covers the member store too:
             # its extracted lessons are dropped from the payload, and every
             # other update still applies.
-            if _lesson_extraction_disabled():
+            if await asyncio.to_thread(_lesson_extraction_disabled):
                 consolidation = {k: v for k, v in consolidation.items() if k != "lessons"}
 
             # ``source_total`` is the receipt-identity token and must satisfy
@@ -1286,7 +1291,7 @@ async def _consolidate(
             receipt_messages = _prompt_rows(chunk) if is_sub_slice else chunk
             from kiro_crew.memory_lesson_dedup import configured_mode as _dedup_mode
 
-            lesson_dedup_mode = _dedup_mode()
+            lesson_dedup_mode = await asyncio.to_thread(_dedup_mode)
 
             def _apply_member_consolidation() -> dict:
                 with self._publication_hold_checked(key, commit_state) as publication:
@@ -1313,9 +1318,13 @@ async def _consolidate(
 
         # An empty or blank entry is the model's answer that nothing in the span
         # is worth a dated history line: write nothing, as the member store's
-        # ``apply_consolidation`` does. The marker still advances.
+        # ``apply_consolidation`` does. The marker still advances. An entry that
+        # is not UTF-8 encodable (a lone surrogate) is left out the same way:
+        # the history file is written as UTF-8, and the raise would fail the pass.
+        from kiro_crew.lesson_validation import utf8_encodable
+
         entry = result.get("history_entry")
-        if not member_memory and isinstance(entry, str) and entry.strip():
+        if not member_memory and isinstance(entry, str) and entry.strip() and utf8_encodable(entry):
             stage = "history entry"
 
             # Offloaded to a worker thread: append_history takes a blocking
@@ -1394,8 +1403,8 @@ async def _consolidate(
                 if not _is_plausible_memory_file(prefs, "# User Preferences"):
                     self._logger.warning(
                         "Discarding implausible preferences_update from "
-                        "consolidation (missing '# User Preferences' header "
-                        "or placeholder body; %d chars)",
+                        "consolidation (missing '# User Preferences' header, "
+                        "placeholder body or text that is not UTF-8; %d chars)",
                         len(prefs),
                     )
                 elif prefs.strip() != current_prefs.strip():
@@ -1426,8 +1435,8 @@ async def _consolidate(
                 if not _is_plausible_memory_file(projects, "# Active Projects"):
                     self._logger.warning(
                         "Discarding implausible projects_update from "
-                        "consolidation (missing '# Active Projects' header "
-                        "or placeholder body; %d chars)",
+                        "consolidation (missing '# Active Projects' header, "
+                        "placeholder body or text that is not UTF-8; %d chars)",
                         len(projects),
                     )
                 elif projects.strip() != current_projects.strip():
@@ -1455,7 +1464,7 @@ async def _consolidate(
         if (
             not member_memory
             and (lessons_store or vector_store)
-            and not _lesson_extraction_disabled()
+            and not await asyncio.to_thread(_lesson_extraction_disabled)
             and (raw_lessons := result.get("lessons"))
         ):
             stage = "lessons"
@@ -1481,7 +1490,7 @@ async def _consolidate(
             and tier.loggable
             and tier.mode == _tier_policy.MODE_SHADOW
             and vector_store is not None
-            and not _lesson_extraction_disabled()
+            and not await asyncio.to_thread(_lesson_extraction_disabled)
         ):
             quote_kw = {"memory_store": store_name} if member_memory else {}
             quote_run = await _tier_policy.gather_quotes(
@@ -1497,7 +1506,11 @@ async def _consolidate(
 
         # The origin gate's log, once the lessons it read reached a writer, under
         # the same hold as every other write of this pass.
-        if origin.loggable and vector_store is not None and not _lesson_extraction_disabled():
+        if (
+            origin.loggable
+            and vector_store is not None
+            and not await asyncio.to_thread(_lesson_extraction_disabled)
+        ):
             from kiro_crew.memory_origin_gate import record_origin_gate
 
             origin_store = vector_store
@@ -1544,7 +1557,11 @@ async def _consolidate(
 
             await _run_in_memory_background_pool(_record_pref_kinds)
 
-        if tier.loggable and vector_store is not None and not _lesson_extraction_disabled():
+        if (
+            tier.loggable
+            and vector_store is not None
+            and not await asyncio.to_thread(_lesson_extraction_disabled)
+        ):
             tier_store = vector_store
 
             def _record_tier() -> None:

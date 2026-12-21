@@ -418,7 +418,9 @@ class TestDownloadInto:
         """The age rule is turned off here, so only the running fetch's lock keeps its file."""
         artifact, meanwhile = _artifact(), []
         target = tmp_path / artifact.filename
-        monkeypatch.setattr(stt_models, "_STALE_STAGING_SECS", -3600)  # flake-ok: age rule off
+        monkeypatch.setattr(
+            stt_models.asset_downloader, "_STALE_STAGING_SECS", -3600
+        )  # flake-ok: age rule off
         _serve(monkeypatch, _PAYLOAD)
 
         def _another_fetch(_done, _total):

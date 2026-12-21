@@ -55,6 +55,7 @@ from kiro_crew.messaging.link import (
 )
 from kiro_crew.messaging.renderer import render_options_as_text
 from kiro_crew.messaging.split import bounded_for_delivery, split_markdown_safe
+from kiro_crew.messaging.transport import MessagingTransport
 from kiro_crew.mirror_admission import restorable_link, sign_mirror_admission
 from kiro_crew.platform.context import redact_via_context
 from kiro_crew.platform.governance_profiles import vet_and_audit
@@ -676,8 +677,15 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
     selection = await asyncio.to_thread(select_backfill_messages, state, slot)
     capabilities = getattr(live_transport, "capabilities", None)
     max_chars = getattr(capabilities, "max_message_chars", 0) or _FALLBACK_MAX_MESSAGE_CHARS
+    # An answer is markdown and goes out through ``send_markdown``, as the live
+    # mirror's does. Where that renders (a transport overriding the base's plain
+    # send: Telegram), the label takes its own line, so an answer that opens with
+    # a heading, a list or a fence is read as one.
+    label_own_line = isinstance(live_transport, MessagingTransport) and (
+        type(live_transport).send_markdown is not MessagingTransport.send_markdown
+    )
 
-    def _units_for(row: dict) -> list[str]:
+    def _units_for(row: dict) -> list[tuple[str, bool]]:
         # redact_via_context is the canonical egress shim (a loaded companion's
         # extra credential regexes apply, not just the OSS baseline) and it never
         # truncates. Splitting at the transport's own limit matches how a normal
@@ -685,6 +693,7 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
         # message arrives in full instead of being cut at 2,000 chars. No Slack
         # mrkdwn conversion here: this path targets Telegram/Discord/Teams.
         speaker = "You" if row.get("role") == "user" else "Kiro Crew"
+        answer = speaker == "Kiro Crew"
         # DISPLAY form, not just the byte scan: a catch-up row reaches the channel
         # without passing a renderer, so a markdown-collapse credential would be
         # reassembled whole by the client. Same floor and same context-aware
@@ -692,18 +701,21 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
         text, _ = redact_for_display(
             strip_control_comments(backfill_content(row)), redact_via_context
         )
-        if speaker == "Kiro Crew" and capabilities is not None:
-            # ``send_message`` takes no choices, so a backfilled answer builds no
+        if answer and capabilities is not None:
+            # ``send_markdown`` takes no choices, so a backfilled answer builds no
             # button: number its ``[OPTIONS:]`` choices rather than ship the raw
             # marker, as the live mirror in ``_deliver_cross_surface_reply`` does.
             text = render_options_as_text(text, capabilities)
-        units = split_markdown_safe(f"{speaker}: {text}", max_chars, redactor=redact_via_context)
+        label = f"{speaker}:\n" if answer and label_own_line else f"{speaker}: "
+        units = split_markdown_safe(f"{label}{text}", max_chars, redactor=redact_via_context)
         # Re-bound: the splitter declines to cut when no budget is clean, and a
         # transport that caps what it accepts truncates the rest after every
-        # scan has run.
-        return bounded_for_delivery(units, max_chars, redact_via_context)
+        # scan has run. Each unit carries whether it is markdown.
+        return [
+            (unit, answer) for unit in bounded_for_delivery(units, max_chars, redact_via_context)
+        ]
 
-    def _compose_units() -> tuple[list[list[str]], list[str]]:
+    def _compose_units() -> tuple[list[list[tuple[str, bool]]], list[tuple[str, bool]]]:
         """Every selected row's units, composed off the loop thread.
 
         Offloaded for the same reason the selection above is, and it matters more
@@ -773,7 +785,7 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
         + (1 if selection.first_turn and not include_head else 0)
     )
 
-    units: list[str] = list(head_units) if include_head else []
+    units: list[tuple[str, bool]] = list(head_units) if include_head else []
     if skipped_total and kept:
         summary = gap_summary(skipped_total)
         deep_link = ""
@@ -792,11 +804,11 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
             deep_link = session_deep_link(cfg.dashboard.url, slot.key, tunnel_url=tunnel_url)
         except Exception:
             logger.debug("mirror-link: could not build session link", exc_info=True)
-        units.append(f"… {summary} — {deep_link}" if deep_link else f"… {summary}")
+        units.append((f"… {summary} — {deep_link}" if deep_link else f"… {summary}", False))
     for turn_units in kept:
         units.extend(turn_units)
 
-    for unit in units:
+    for unit, markdown in units:
         try:
             # Historical context is a sequence of separate egress actions.
             # Stop immediately if policy narrows while the loop is yielding.
@@ -812,11 +824,8 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
                     status=403,
                 )
             _, live_transport = governed
-            await live_transport.send_message(
-                conversation_id,
-                unit,
-                thread_id=thread_id,
-            )
+            send = live_transport.send_markdown if markdown else live_transport.send_message
+            await send(conversation_id, unit, thread_id=thread_id)
         except Exception:
             logger.debug("mirror-link context delivery failed", exc_info=True)
 
@@ -932,7 +941,7 @@ async def api_chat_slot_mirror_pause(request: web.Request) -> web.Response:
                 note_permitted = False
             if note_permitted:
                 try:
-                    await transport.send_message(
+                    await transport.send_markdown(
                         mirror_link.channel_id,
                         "\U0001f50c _Disconnected — the conversation continues in the dashboard._",
                         thread_id=mirror_link.thread_id,

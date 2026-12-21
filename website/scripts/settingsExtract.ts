@@ -139,10 +139,13 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // The Touch screen layout choice, mounted by GeneralSettings. Drawn only on a
   // touch-first device, so a search offers it only there (`settingEntryOffered`).
   'TouchLayoutSetting.tsx': 'general',
+  // The Agent data and Back up & restore configuration sections below GeneralSettings.
+  // Buttons only; mapped so their manual entries (`general.import-from-another-agent`,
+  // `general.back-up-restore-configuration`) stay anchored to their source.
+  'ImportPanel.tsx': 'general',
   // Session colors and session cards, mounted at the foot of Chat > Sessions.
   'SessionColorsSettings.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The Bots page's keep-the-roster-open switch, mounted by DisplayPanel's Sidebar page.
-  'KeepBotsRosterOpenSetting.tsx': { tab: 'display', params: { sub: 'dock' } },
   'BrowserPanel.tsx': 'browser',
   // The Browser tab's sections (RFC browser-live-harness section 8), each mounted
   // by BrowserPanel: the live-view and Advanced controls, and the Preview tab's
@@ -162,6 +165,7 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'SecurityPanelPosture.tsx': 'security',
   'SecurityPanelApprovals.tsx': 'security',
   'SecurityPanelDeniedCommands.tsx': 'security',
+  'SecurityPanelDenyScope.tsx': 'security',
   'SecurityPanelSoftConfirm.tsx': 'security',
   'SecurityPanelTailnet.tsx': 'security',
   'SecurityPanelTrust.tsx': 'security',
@@ -241,6 +245,7 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // group (`dashboard.crewmate_threads`). Same tab, so a SettingRef to that
   // key deep-links to the row.
   'ReplyThreadsRow.tsx': DEVELOPER_PREVIEWS,
+
   // The per-harness switches under ACP runtime sharing, mounted inside that
   // preview's row while it is on. Their labels come from a table, so the
   // extractor skips them as dynamic; the parent preview row is the search hit.
@@ -328,7 +333,7 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // (AgentRunSettings), which SettingsPage mounts from pages/overview. Their rows
   // are raw inputs and the file's own CfgNumber and CfgSelect, so they have no
   // extractable primitive; mapped so their hand-written search entries
-  // (`agent.max-turns-per-subagent` and the rest in settingsManual.ts) stay
+  // (`agent.max-concurrent-subagents` and the rest in settingsManual.ts) stay
   // anchored to their source.
   'KiroCrewCfgTab.tsx': 'agent',
   'OrchestratorMemoryToggle.tsx': 'agent',
@@ -361,6 +366,9 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'TitleInstructionsSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The all-bots Sessions list switch ChatPanel's Sessions page mounts.
   'ShowAllBotsSessionsRow.tsx': { tab: 'chat', params: { sub: 'sessions' } },
+  // The Auto background row ChatPanel mounts in its Advanced > Turns card
+  // (`agent.kas_auto_background`), so a SettingRef deep-links to it.
+  'KasAutoBackgroundRow.tsx': { tab: 'chat', params: { sub: 'advanced' } },
   // The per-app session mutes NotificationsPanel's Sources page mounts. Each row
   // is labelled with the app's own name, a dynamic label the extractor skips;
   // mapped so a static control added to it lands on the Sources deep link.

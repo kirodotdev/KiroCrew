@@ -24,6 +24,7 @@ Instance fields written: ``_capability_projection_gaps``, ``_copilot_mcp_config_
 
 Instance fields read: ``_acp_backend``, ``_agent``, ``_channel_id``, ``_child_env_names``,
 ``_extra_env``, ``_mcp_gateway_overlay``, ``_mcp_gateway_socket``, ``_mcp_json_names``,
+``_mcp_launch_left_out``,
 ``_mcp_notifications``, ``_mcp_ref_spec``, ``_mcp_report``, ``_mcp_spec_dropped``,
 ``_native_skill_projection``,
 ``_pi_gate_nonce``, ``_pi_mcp_refused``, ``_pi_mcp_server_names``, ``_process``, ``_session_id``,
@@ -95,6 +96,7 @@ from kiro_crew.mcp_gateway.session_servers import (
     attach_stub_session_token,
     injection_server_names,
     pooled_session_servers,
+    whole_server_stubs,
 )
 from kiro_crew.providers.mirrors import MIRRORS, ProjectionKind, mirror_for, projection_for
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -436,6 +438,9 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
     # A crewmate's worker withholds exactly the entries its stubs replace, from
     # that one lookup: the by-name ``injection_server_names`` answers nothing for it.
     stubs = self._pooled_broker_stubs()
+    # Every stub kept, without the per-tool grant (``whole_server_stubs``): a mirror
+    # mounts a server ``tools`` names whole, so its stub lists what a declared one does.
+    stubs = whole_server_stubs(stubs)
     # Kept beside the array they are placed in, for a caller that asks which of
     # its elements are shared.
     record_placed_stubs(self, stubs)
@@ -1687,6 +1692,7 @@ def _begin_session_report(self: AcpClient, servers: Any) -> None:
     pruned = (
         *pruned,
         *getattr(self, "_mcp_spec_dropped", ()),
+        *getattr(self, "_mcp_launch_left_out", ()),
         *getattr(self, "_mcp_lag_dropped", ()),
         *getattr(self, "_mcp_stub_lost", ()),
     )

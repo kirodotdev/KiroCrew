@@ -431,6 +431,13 @@ export function useGuideStepTracker({
   onPreselected?: () => void
 }): GuideRect | null {
   const [rect, setRect] = useState<GuideRect | null>(null)
+  // Cleared in the render the step changes, not an effect later: an earlier
+  // step's box must never read as this step's target found.
+  const [rectStep, setRectStep] = useState(stepId)
+  if (rectStep !== stepId) {
+    setRectStep(stepId)
+    setRect(null)
+  }
   const cb = useRef({ onObserved, onMissing, onFound, suppressMissing, earlierSteps, onPreselected })
   cb.current = { onObserved, onMissing, onFound, suppressMissing, earlierSteps, onPreselected }
 

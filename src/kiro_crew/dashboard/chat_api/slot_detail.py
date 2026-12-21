@@ -671,7 +671,9 @@ def _bounded_slot_page(
     when the window starts on disk where its row count says (``archived_prefix``).
     """
     disk_older_count, _window = snapshot
-    if disk_older_count != durable_prefix_count:
+    # The base also counts the rows size rotation moved out of the live files.
+    rotated_rows = int(getattr(slot, "_disk_older_rotated_rows", 0) or 0)
+    if disk_older_count + rotated_rows != durable_prefix_count:
         # Deterministic for this snapshot (both counters are slot state, not file
         # state), so retrying re-reads nothing new: hand over to the full reader.
         raise _DurablePrefixMismatch("raw and durable history prefix counters differ")
@@ -1466,6 +1468,10 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
     cursor_bytes = cursor_mode and request.query.get("page_bytes") == "1"
     paged = not cursor_mode and (limit_raw is not None or before_raw is not None)
     use_memo, fill = wire_render.plan_read(memo_scope)
+    # ``crew_chat_id=1``: the slot's Crew API chat id, for the machine owner alone.
+    from kiro_crew.dashboard.crew_api_slot_chat_id import slot_detail_field
+
+    crew_chat_field = await slot_detail_field(request, state, name)
 
     def _render(live_child: str) -> str:
         # Off-loop on purpose. Rendering applies a regex-heavy redaction
@@ -1583,6 +1589,7 @@ async def api_chat_slot_detail(request: web.Request) -> web.Response:
                 **({"full_chat_question_only": True} if question_only else {}),
                 "activity": activity,
                 **({"thinking": _redact_for_display(live_thinking)} if live_thinking else {}),
+                **crew_chat_field,
             }
         )
         tail = json.dumps(

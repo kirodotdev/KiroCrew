@@ -339,6 +339,7 @@ REFLEXIVE_TOOL_MODULES: frozenset[str] = frozenset(
         "mcp_tools/messaging.py",
         "mcp_tools/permissions.py",
         "mcp_tools/resources.py",
+        "mcp_tools/result.py",
         "mcp_tools/server_request.py",
         "mcp_tools/sessions.py",
         "mcp_tools/skills.py",

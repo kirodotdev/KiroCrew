@@ -57,13 +57,13 @@ afterEach(() => {
 describe('Feature previews: Kiro Managed Environments', () => {
   it('is hidden when the sign-in values are not set', async () => {
     renderSection(false)
-    await waitFor(() => expect(screen.getByRole('switch', { name: 'KAS sub-agents' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Kiro Agent sub-agents' })).toBeInTheDocument())
     expect(screen.queryByRole('switch', { name: NAME })).toBeNull()
   })
 
   it('is hidden on a gateway that does not report it', async () => {
     renderSection(undefined)
-    await waitFor(() => expect(screen.getByRole('switch', { name: 'KAS sub-agents' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Kiro Agent sub-agents' })).toBeInTheDocument())
     expect(screen.queryByRole('switch', { name: NAME })).toBeNull()
   })
 

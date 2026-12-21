@@ -11,6 +11,7 @@ import { fmtTime } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import { guideTrustRoot, GuideTrustRootProvider } from '../guide/trustRoot'
 import { CommandFamily } from './chat-input/commandFamily'
+import { showInvisible } from '../utils/invisibleText'
 import { COMMAND_WRAP, CommandText, CuedMenuContent, CuedScrollBox, PendingCallItem, pageScrollBox, type PendingCall } from './chat-input/CuedScrollBox'
 import { Btn } from './ui'
 import { CONFIRM_DEAD_TIME_MS } from './useOverLimitSendConfirm'
@@ -226,7 +227,7 @@ function AlwaysAllowBody({ tool, refusal }: { tool?: string; refusal?: string })
     <span className="min-w-0">
       {i18nT('components.trustDropdown.always_allow_this_tool')}
       {tool
-        ? <> <span data-testid="trust-always-ref" className={`bg-bg-elevated px-1.5 py-0.5 rounded font-mono ${COMMAND_WRAP} border border-border`}>{tool}</span></>
+        ? <> <span data-testid="trust-always-ref" className={`bg-bg-elevated px-1.5 py-0.5 rounded font-mono ${COMMAND_WRAP} border border-border`}>{showInvisible(tool)}</span></>
         : refusal ? <span className="block text-muted text-[11px]">{refusal}</span> : null}
     </span>
   )
@@ -248,7 +249,9 @@ function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
   // Pattern shaping lives in utils/trustPatterns so every surface that offers
   // tiered trust grants an identical scope for the same click.
   const basePattern = trustBasePattern(baseCommand)
-  const baseLabel = baseCommandLabel(baseCommand)
+  // What the menu SHOWS draws hidden characters as their code; each grant
+  // still sends the original command and base.
+  const baseLabel = showInvisible(baseCommandLabel(baseCommand))
   const commandKey = trustCommandLabelKey ?? 'components.trustDropdown.trust_this_command'
   const baseKey = trustBaseLabelKey ?? 'components.trustDropdown.trust_all_base'
 
@@ -307,7 +310,7 @@ function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
       // The command is the <mono/> chip's child, never a value: <Trans> parses
       // its string as markup, so a value would be parsed with it.
       body: (
-        <span className="min-w-0 whitespace-pre-wrap" title={fullCommand}>
+        <span className="min-w-0 whitespace-pre-wrap" title={showInvisible(fullCommand)}>
           <Trans
             i18nKey={commandKey}
             values={labelValues}

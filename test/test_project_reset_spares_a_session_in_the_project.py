@@ -1,12 +1,12 @@
-"""A deferred project-change reset spares a session that already runs in the chat's project.
+"""A deferred project-change reset spares a Kiro Agent session already in the chat's project.
 
 A project pick on a chat with a session arms ``_pending_reset_history_key``. When the
 chat's first turn then creates its session in the picked project, the reset has
 nothing left to move, and tearing that session down at the turn's end would stop
 what the turn started in it (a Kiro Workflows run included). The consume spends such
-a reset with no teardown, but only while project changes alone armed it: a model or
-session environment change owed on top still tears the session down, and so does a
-project clear.
+a reset with no teardown, but only on Kiro Agent and only while project changes alone
+armed it: a session on another harness, a model or session environment change owed
+on top, and a project clear all still tear the session down.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from chat_runner_coverage_helpers import _slot, _state
 
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard.session_control_parts.model_switch import arm_model_switch_reset
 from kiro_crew.dashboard.transcript_binding import arm_project_reset
@@ -26,11 +27,15 @@ KEY = "dashboard:chat-cov-1"
 PICKED = "/work/picked"
 
 
-def _chat_with_session_in(tmp_path, cwd: str):
-    """A chat whose project is PICKED, and whose live session runs in *cwd*."""
+def _chat_with_session_in(tmp_path, cwd: str, backend: str = ACP_BACKEND_KAS):
+    """A chat whose project is PICKED, and whose live session on *backend* runs in *cwd*."""
     state, slot = _state(tmp_path), _slot()
     slot.project = PICKED
-    state.sessions.get_provider = MagicMock(return_value=SimpleNamespace(cwd=cwd))
+    # Shaped as a started provider: its client is the session on a shared runtime.
+    runtime = SimpleNamespace(acp_backend=backend)
+    session = SimpleNamespace(runtime=runtime, session_id="acp-1")
+    provider = SimpleNamespace(cwd=cwd, client=session)
+    state.sessions.get_provider = MagicMock(return_value=provider)
     state.sessions.reset = AsyncMock(return_value=True)
     return state, slot
 
@@ -55,6 +60,21 @@ async def test_a_session_already_in_the_picked_project_is_kept(tmp_path):
     assert slot._pending_reset_history_key is None
     assert slot._pending_reset_project_only is False
     assert slot.key not in state._pending_reset_retries
+
+
+@pytest.mark.asyncio
+async def test_a_session_in_the_picked_project_on_another_harness_is_torn_down(tmp_path):
+    # Given: a chat whose live kiro-cli session already runs in the picked project
+    state, slot = _chat_with_session_in(tmp_path, PICKED, backend=ACP_BACKEND_KIRO)
+    arm_project_reset(state, slot, KEY)
+
+    # When: the project-change reset is consumed
+    torn_down = await chat_runner._consume_pending_reset(state, slot, allow_discard=True)
+
+    # Then: the session is torn down, as it was before sessions in the project were spared
+    state.sessions.reset.assert_awaited_once_with(KEY, skip_if_busy=True, forget_unused_start=True)
+    assert torn_down is True
+    assert slot._pending_reset_history_key is None
 
 
 @pytest.mark.asyncio

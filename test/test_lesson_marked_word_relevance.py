@@ -53,8 +53,9 @@ def test_a_preference_that_speaks_to_the_request_survives_the_startup_cut(tmp_pa
     try:
         for i in range(40):
             store.set_semantic(f"pref.row_{i:02d}", f"filler-{i} " * 20, 0.9, "user_explicit")
-        # Sorted last by key, so it is the first to fall to a key-ordered cut.
-        store.set_semantic("pref.zzz_tests", f"{TESTS} " * 3, 0.9, "user_explicit")
+        # Sorted last by key, so a key-ordered cut tries it last, and longer than
+        # a filler row, so it cannot fit the room that cut leaves.
+        store.set_semantic("pref.zzz_tests", f"{TESTS} " * 12, 0.9, "user_explicit")
         assert "pref.zzz_tests" not in store.get_preferences_context(cap=1_800)
         assert "pref.zzz_tests" in store.get_preferences_context(query_text=RUN_TESTS, cap=1_800)
     finally:

@@ -41,6 +41,7 @@ __all__ = [
     "flatten_pipe_tables",
     "open_table_start",
     "open_thinking_start",
+    "strip_thinking_after",
     "strip_thinking_tags",
 ]
 
@@ -131,6 +132,30 @@ def strip_thinking_tags(
     if strip_whitespace:
         cleaned = cleaned.strip()
     return cleaned, "\n\n".join(thinking_parts)
+
+
+def strip_thinking_after(sent: str, text: str) -> str:
+    """*text*, the part of a reply that follows *sent*, less its ``<thinking>`` blocks.
+
+    For a channel that sends a reply in parts it cannot take back. The blocks are
+    those of the whole reply so far, read as :func:`strip_thinking_tags` reads it, so
+    a fence or inline code *sent* opened still makes a tag in *text* code. A block
+    *sent* opened is on screen up to there: of the rest of it, only a pair *text*
+    holds whole goes, as when each part was read alone. The text after such a block
+    is read as if the block were gone.
+    """
+    whole = sent + text
+    pieces: list[str] = []
+    at = len(sent)
+    for start, end in _thinking_blocks(whole)[0]:
+        if end <= at:
+            continue
+        if start < at:
+            inner = _THINKING_OPENER_RE.search(whole, at, end)
+            start = inner.start() if inner else end
+        pieces.append(whole[at:start])
+        at = end
+    return "".join(pieces) + whole[at:]
 
 
 def open_thinking_start(text: str) -> int | None:

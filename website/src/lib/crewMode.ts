@@ -24,6 +24,7 @@ import { tabStatus } from './sessionTabs'
 import type { ProfileTab } from '../pages/members/CrewProfilePanel'
 import type { ViewKind } from '../hooks/usePanelTabs'
 import { registerModuleStateReset } from './moduleStateReset'
+import { creatorParent } from './creatorParent'
 
 /** Whether this build offers conductor mode: every build but LTS, the one that
  *  turns every Feature Preview off. Off until the gateway's lock is known (a cached
@@ -58,9 +59,13 @@ export function mateRootOf(row: { mate_root?: string | null } | null | undefined
 /** Navigation state asking the Mates page to open the named member's Profile
  *  card once that member is active: on Sessions (a mate session's breadcrumb)
  *  unless the opener names a `tab` (the sidebar bot row menu's Profile). */
-export interface OpenMateSessionsState { openMateSessions: true; tab?: ProfileTab }
+export interface OpenMateSessionsState { openMateSessions: true; tab?: ProfileTab; setting?: 'acp_backend' }
 export function wantsMateSessions(state: unknown): boolean {
   return !!state && typeof state === 'object' && (state as Partial<OpenMateSessionsState>).openMateSessions === true
+}
+/** The Profile setting an `OpenMateSessionsState` asks to open, when it names the one it may. */
+export function requestedMateSetting(state: unknown): 'acp_backend' | undefined {
+  return wantsMateSessions(state) && (state as Partial<OpenMateSessionsState>).setting === 'acp_backend' ? 'acp_backend' : undefined
 }
 /** The `tab` an `OpenMateSessionsState` names, unchecked: the page validates it against its own tabs. */
 export function requestedMateProfileTab(state: unknown): unknown {
@@ -290,12 +295,15 @@ export const BOARD_VIEWS: readonly ViewKind[] = ['workers']
  *  Incognito or Temporary chat included, already keeps its picker. */
 export function conductorDefaultPicker(slot: {
   agent?: string; agent_kind?: string; crew_mode_agent?: string; crew_mode_root?: boolean; crew_root?: string | null
-  mode?: string; memory_mode?: string; instance_id?: string; origin?: string; created_by?: unknown; parent?: unknown
+  mode?: string; memory_mode?: string; instance_id?: string; origin?: string; created_by?: unknown; parent?: { via?: string } | null
 } | undefined, defaultAgent: string): boolean {
   if (!slot || !gatewayRunsCrewMode() || slot.mode || slot.instance_id || slot.origin === 'app') return false
   if (!memoryModeAllowsCrewMode(slot.memory_mode) || !runsConductor(defaultAgent, 'template') || !showsAsCrewMode(slot)) return false
-  // `isRootSession` (command-center/model.ts) imports this module, so not reused here.
-  return !slot.created_by && !slot.parent
+  // A conductor `session_release` let go keeps its `created_by` birth stamp and is
+  // a root by the gateway's own stamp, so the stamp outranks the birth stamp; a
+  // creator `parent` edge still refuses. `isRootSession` (command-center/model.ts)
+  // imports this module, so not reused here.
+  return (crewModeRoot(slot) || !slot.created_by) && !creatorParent(slot.parent)
 }
 
 /** Rows of a normal chat's agent picker: every conductor left out, since the

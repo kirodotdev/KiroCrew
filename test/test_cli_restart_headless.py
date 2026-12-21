@@ -372,6 +372,7 @@ def test_the_home_lock_is_held_for_the_whole_gateway_run(monkeypatch, run_fails)
     lock_cls = MagicMock()
     held = MagicMock()
     held.release.side_effect = lambda: order.append("release")
+    failure = RuntimeError("gateway run failed")
 
     def acquire():
         order.append("acquire")
@@ -380,7 +381,7 @@ def test_the_home_lock_is_held_for_the_whole_gateway_run(monkeypatch, run_fails)
     def run(*args, **kwargs):
         order.append("run")
         if run_fails:
-            raise RuntimeError("gateway run failed")
+            raise failure
 
     lock_cls.return_value.acquire.side_effect = acquire
     monkeypatch.setattr(sys, "argv", ["kirocrew", "gateway"])
@@ -394,12 +395,43 @@ def test_the_home_lock_is_held_for_the_whole_gateway_run(monkeypatch, run_fails)
 
         try:
             main()
-        except (SystemExit, RuntimeError):
-            pass
+        except RuntimeError as exc:
+            # Only the fake run's own failure, by identity. Any other error, a
+            # SystemExit or a RuntimeError before the lock included, fails the test
+            # as itself instead of as an empty ``order``.
+            if exc is not failure:
+                raise
         finally:
             _stop_log_queue_listener()
 
     assert order == ["acquire", "run", "release"]
+
+
+@pytest.mark.parametrize(
+    ("step", "error", "run_fails"),
+    [
+        ("_install_child_watcher", SystemExit(0), True),
+        ("_install_child_watcher", SystemExit("refused before the lock"), True),
+        ("_install_child_watcher", RuntimeError("gateway run failed"), True),
+        ("_sign_in_after_refusal", RuntimeError("failed after the release"), False),
+    ],
+    ids=["exit-0", "exit-with-a-message", "the-run-failure-text", "after-the-release"],
+)
+def test_any_other_error_fails_the_home_lock_check_as_itself(monkeypatch, step, error, run_fails):
+    """Positive control: only the fake run's own failure is absorbed by the check above.
+
+    ``_install_child_watcher`` is the last step before the lock is taken and
+    ``_sign_in_after_refusal`` the first after it is released, so a start that never
+    reached the lock, or failed after it, is reported by its own error.
+    """
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(cli, step, fail)
+    with pytest.raises(type(error)) as raised:
+        test_the_home_lock_is_held_for_the_whole_gateway_run(monkeypatch, run_fails)
+    assert raised.value is error
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="reads /proc")

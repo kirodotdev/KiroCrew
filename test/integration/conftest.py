@@ -188,11 +188,12 @@ cross-home flake three tests later.
      install-reporter claim, through its own ``reset_for_testing()`` -- the
      cached counts are the home's, and each boot claims the reporter role
      itself, as a fresh process does.
-   * ``diag.threads._prev_reading`` -- the per-thread CPU sample the thread
-     ledger reports deltas against. The diag recorder takes one on every
-     sample (``DEFAULT_SAMPLE_SECS``) and ``debug_threads mode=now`` takes one
-     on request, so whether a boot leaves entries depends on how long it ran;
-     a fresh process has none.
+   * ``diag.threads._prev_reading`` and ``_ondemand_prev`` -- the per-thread
+     CPU samples the thread ledger reports deltas against. The diag recorder
+     takes one into both on every sample (``DEFAULT_SAMPLE_SECS``) and
+     ``debug_threads mode=now`` takes one into ``_ondemand_prev`` on request, so
+     whether a boot leaves entries depends on how long it ran; a fresh process
+     has none.
    * ``notifications.resource_pressure``'s published posture, its decline step
      and the per-session growth marks -- the boot's notifier writes them from
      live host memory and disk samples, so what a boot leaves depends on the
@@ -386,6 +387,7 @@ from kiro_crew.platform import governance
 from kiro_crew.relay_client import provider as relay_provider
 from kiro_crew.security import paths as security_paths
 from kiro_crew.testing import fake_acp_backend
+from kiro_crew.testing.fake_kas_engine import fake_kas_engine_env
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, finished
 
 try:  # POSIX only; the layer is Linux-only in CI, but keep the import honest.
@@ -960,6 +962,7 @@ def _reset_home_bound_globals() -> None:
     resource_pressure._session_marks.clear()
     with diag_threads._prev_lock:
         diag_threads._prev_reading.clear()
+        diag_threads._ondemand_prev.clear()
     resource_pressure._current_posture = None
     resource_pressure._worsened = None
     # Cleared in place, never rebound: the second-boot witness compares each
@@ -1444,13 +1447,16 @@ async def booted_gateway(
 
 #: Home-override variables production reads that neither the agent auth table
 #: nor the import sources declare: the OpenClaw adapter's config, workspace and
-#: profile selectors (``onboarding_sources/openclaw.py``) and mise's data root
-#: (``env.mise_data_dir``).
+#: profile selectors (``onboarding_sources/openclaw.py``) and mise's data,
+#: config and state roots (``env.mise_data_dir``; a gateway child inherits all
+#: three from ``env_mise._pin_mise_dirs``).
 _UNDECLARED_HOME_OVERRIDES = (
     "OPENCLAW_CONFIG_PATH",
     "OPENCLAW_WORKSPACE_DIR",
     "OPENCLAW_PROFILE",
     "MISE_DATA_DIR",
+    "MISE_CONFIG_DIR",
+    "MISE_STATE_DIR",
 )
 
 
@@ -1591,6 +1597,10 @@ def integration_home(
     # exempts -- so its "read-only use" caveat (writes would reach the operator's
     # live agents) does not apply here.
     monkeypatch.setenv("KIROCREW_KIRO_BIN", str(fake_acp_backend.__file__))
+    # Every KAS spawn runs Kiro Crew's own engine, never ``KIROCREW_KIRO_BIN``:
+    # point it at the fake engine root so no chat downloads or runs the real one.
+    for name, value in fake_kas_engine_env(tmp_path / "kas-engine").items():
+        monkeypatch.setenv(name, value)
     monkeypatch.delenv("KIROCREW_PROJECT_DIR", raising=False)
     # Unsandboxed consent, for THIS disposable home only, written as the operator
     # would write it. The agent binary is the fake above -- a stdlib echo stub --

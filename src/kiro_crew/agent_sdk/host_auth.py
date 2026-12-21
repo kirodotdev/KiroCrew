@@ -427,11 +427,9 @@ _KIRO_SIGNED_OUT = (
     f"kiro-cli is not logged in. Run `{KIRO_CLI_LOGIN_COMMAND}` in your terminal, then "
     "send your message again."
 )
-# Choosing KAS means Kiro Crew's own sign-in: the Kiro sign-in card is the remedy
-# on every KAS route. A spawn takes Crew's sign-in through kiro-cli's relay or on
-# Crew's own engine, whichever runs here (``acp/kas_route.py``), so the remedy never
-# sends the user to kiro-cli. :func:`sign_in_remedy` and :func:`signed_out_message`
-# name the route of the running engine in front of it once a spawn has chosen one.
+# Choosing KAS means Kiro Crew's own engine and sign-in (``acp/kas_route.py``): the
+# Kiro sign-in card is the remedy, never kiro-cli. :func:`sign_in_remedy` and
+# :func:`signed_out_message` name the engine in front of it once a spawn has run.
 # Plain prose (no backticks, no "--") in the remedy: the panel renders it as text.
 # The path names the Kiro account tab, which holds the card on every harness.
 _KAS_CARD = "Settings → Kiro account"
@@ -467,18 +465,11 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
     ),
     AgentAuthDeclaration(
         backend=ACP_BACKEND_KAS,
-        # Not an independent harness: it is spawned as ``kiro-cli acp
-        # --agent-engine v3 --auth-method cli`` unless Crew's own vault holds an
-        # identity, in which case the relay draws its access token from Crew
-        # (``ACP_BACKENDS_HOST_AUTH_CALLBACK``) instead of kiro-cli's store. It
-        # stores nothing of its own either way and IS retired by a host logout:
-        # excluding it would let a KAS session keep serving turns on the previous
-        # account's credentials. In the Crew-owned spawn a recycle on kiro-cli
-        # logout is harmless -- the replacement re-probes the vault and comes back
-        # Crew-owned -- so the answer stays conservative rather than becoming
-        # spawn-dependent. Its messages name the Kiro sign-in alone: where kiro-cli
-        # cannot run a session, the spawn moves onto Crew's own engine
-        # (``acp/kas_route.py``), so Crew's sign-in is the remedy on every route.
+        # Crew's own engine (``acp/kas_route.py``) draws its access token from
+        # Crew (``ACP_BACKENDS_HOST_AUTH_CALLBACK``). It stores nothing of its own
+        # and IS retired by a host logout: a recycle is harmless, since the
+        # replacement re-reads the vault, so the answer stays conservative. Its
+        # messages name the Kiro sign-in alone.
         credential_leaves=(),
         home_override_env_vars=(),
         adapter_own_leaves=(),
@@ -1127,16 +1118,6 @@ def _with_kas_route(backend: str, text: str, *, quoted: bool, route: Any = _LAST
     else:
         # Only a KAS message names a KAS route.
         route = None
-    if route is not None and route.reason == "kiro_cli_launcher":  # REASON_KIRO_CLI_LAUNCHER
-        # A relay pinned to kiro-cli's launcher: only kiro-cli's own sign-in
-        # starts it, so that is the remedy. *quoted* is the message form; the
-        # panel renders the remedy as plain text.
-        command = f"`{KIRO_CLI_LOGIN_COMMAND}`" if quoted else KIRO_CLI_LOGIN_COMMAND
-        if route.crew_auth:
-            # Crew's vault answers the engine too: either sign-in can be the
-            # one that failed, so both remedies are named.
-            return f"{route.describe()}. Run {command} in your terminal, or: {text}"
-        return f"{route.describe()}. Run {command} in your terminal, then send your message again."
     if route is None:
         return text
     note = kas_key_waits_note(quoted=quoted) if getattr(route, "key_waits", False) else ""
@@ -1327,26 +1308,11 @@ def kas_sentence_route(text: str) -> Any:
     kas_route = sys.modules.get("kiro_crew.acp.kas_route")
     if kas_route is None:
         return NOT_A_KAS_SENTENCE
-    # Every route a spawn records (``KasHarness.resolve_spawn``). A reason added
-    # later and not listed reads as no KAS sentence, which keeps the English.
-    candidates = [
-        kas_route.RELAY,
-        kas_route.KasRoute(bundle=False, reason=kas_route.REASON_KIRO_CLI_LAUNCHER),
-        kas_route.KasRoute(bundle=False, reason=kas_route.REASON_KIRO_CLI_LAUNCHER, crew_auth=True),
-    ] + [
-        kas_route.KasRoute(bundle=True, reason=reason)
-        for reason in (
-            "",
-            kas_route.REASON_CONFIGURED,
-            kas_route.REASON_NO_KIRO_CLI,
-            kas_route.REASON_KIRO_CLI_SIGNED_OUT,
-            kas_route.REASON_SHARING_PREVIEW,
-            kas_route.REASON_BUILD_DEFAULT,
-        )
-    ]
-    for route in candidates:
-        if _leads_with(text, signed_out_message(ACP_BACKEND_KAS, route=route)):
-            return route
+    # The one route a spawn records (``KasHarness.resolve_spawn``). Any other
+    # lead reads as no KAS sentence, which keeps the English.
+    route = kas_route.OWN_ENGINE
+    if _leads_with(text, signed_out_message(ACP_BACKEND_KAS, route=route)):
+        return route
     return NOT_A_KAS_SENTENCE
 
 
@@ -1355,8 +1321,7 @@ def kas_signed_out_route(text: str) -> Optional[str]:
 
     ``""`` for the bare sentence (no spawn had chosen a route), the route's name
     (``"relay"`` or ``"bundle"``) for the sentence led by a route, and ``None`` for
-    anything else: the launcher form that names ``kiro-cli login``, or any other
-    wording. ``None`` keeps the English, so a translation never says something the
+    anything else. ``None`` keeps the English, so a translation never says something the
     sentence did not. The route is the sentence's own (:func:`kas_sentence_route`).
     The translated copy drops any tail after the sentence; the row's own text
     keeps it.
@@ -1364,7 +1329,7 @@ def kas_signed_out_route(text: str) -> Optional[str]:
     route = kas_sentence_route(text)
     if route is None:
         return ""
-    if route is NOT_A_KAS_SENTENCE or route.reason == "kiro_cli_launcher":
+    if route is NOT_A_KAS_SENTENCE:
         return None
     return route.name
 

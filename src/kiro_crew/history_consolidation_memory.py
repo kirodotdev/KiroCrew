@@ -103,7 +103,13 @@ def _semantic_snapshot_in_pages(
     so the walk does not copy every stored embedding just to drop it. With
     *vectors* each row is whole, stored embedding included: a pass that picks its
     block by relevance scores rows against their stored vectors.
+
+    A row edited by hand to hold a BLOB where text belongs is left out, as the
+    journal leaves it out (``memory_record_metadata.binary_columns``): the prompt is
+    JSON, which has no form for bytes, so one such row would fail the whole pass.
     """
+    from kiro_crew.memory_record_metadata import binary_columns
+
     rows: list[dict] = []
     # ``""`` rather than no cursor, so the FIRST page takes the key-index plan too
     # (``key > ?`` is what asks for it). A semantic key is never empty: every writer
@@ -113,9 +119,12 @@ def _semantic_snapshot_in_pages(
         batch = vector_store.get_all_semantic(
             limit=page, after_key=cursor, consolidation_columns=not vectors
         )
-        fresh = [r for r in batch if str(r.get("key", "")) > cursor]
-        rows.extend(fresh)
-        if len(batch) < page or not fresh:
+        keyed = [r for r in batch if not isinstance(r.get("key"), (bytes, bytearray, memoryview))]
+        fresh = [r for r in keyed if str(r.get("key", "")) > cursor]
+        rows.extend(r for r in fresh if not binary_columns(r))
+        # SQLite orders every BLOB after every text value, so a page that reaches a
+        # BLOB key has read every text key after the cursor; a BLOB is no cursor.
+        if len(batch) < page or not fresh or len(keyed) < len(batch):
             return rows
         cursor = str(fresh[-1].get("key", ""))
 
@@ -135,12 +144,12 @@ async def _semantic_snapshot(
     every page was read in the space the span's query is embedded in. Under
     ``relevance`` each page is whole rows, because the score reads each row's stored
     vector; under ``newest`` a page carries only the columns the pass reads. The
-    setting is one small config read on the loop; each page of the fetch serializes
-    on the store's lock, so the walk runs off it. On the private path the rows gain
+    setting is a config load and each page of the fetch serializes on the store's
+    lock, so both run off the loop. On the private path the rows gain
     their record metadata on *run_pool* (the background memory pool), and each entry
     carries its revision and metadata.
     """
-    selection = _consolidation_selection(logger)
+    selection = await asyncio.to_thread(_consolidation_selection, logger)
     fetched_in = vector_store.space_generation
     rows = await asyncio.to_thread(
         _semantic_snapshot_in_pages, vector_store, vectors=selection == "relevance"
@@ -693,15 +702,15 @@ def _reroute_lesson_semantic_keys(result: dict, logger: logging.Logger) -> dict:
 
 
 class _EmbedBudget:
-    """One consolidation pass's embed-time ceiling, and the latch it arms.
+    """One consolidation pass's embed-time ceiling, the latch it arms, and a stall check.
 
-    The ceiling is measured over the store WRITES, not over the embed calls
-    themselves: the consolidation layer has no seam onto an individual embed, and
-    write time is the quantity that actually has to be bounded. Inference is the
-    only unbounded part of a write — the rest is local SQLite work — so a slow
-    embedder is what normally spends this budget, though lock contention or a
-    stalled disk can spend it too. The remedy for either is the same, and it is
-    self-healing: the repair sweep embeds what this pass deferred.
+    :meth:`measured` charges each row's embeds (and an episodic row's write) to the
+    ceiling. A slow embedder is what normally spends it, on most passes at the default
+    bulk embedding pace, and the repair sweep embeds what the pass deferred, so that
+    trip is routine and logs at INFO. :meth:`storage` times each row's publication
+    hold and write (a V1 write embeds only when the retired value or the model changed)
+    and warns once when that time alone reaches the budget, because deferral cannot
+    fix a lock or disk stall. It arms no latch.
 
     Once tripped the latch stays tripped for the rest of the pass — that is the
     whole point. Without it, an embedder that is slow for the first row is slow for
@@ -710,17 +719,19 @@ class _EmbedBudget:
     stores a NULL vector for the repair sweep to fill).
     """
 
-    __slots__ = ("_budget", "_logger", "_spent", "tripped")
+    __slots__ = ("_budget", "_logger", "_spent", "_stored", "stalled", "tripped")
 
     def __init__(self, budget_secs: float, logger: logging.Logger) -> None:
         self._budget = budget_secs
         self._logger = logger
         self._spent = 0.0
+        self._stored = 0.0
+        self.stalled = False
         self.tripped = False
 
     @contextlib.contextmanager
     def measured(self):
-        """Time one store write and charge it to the pass, arming the latch once."""
+        """Time a row's embeds (and an episodic write), charging the pass; arm the latch once."""
         started = _time.monotonic()
         try:
             yield
@@ -730,10 +741,27 @@ class _EmbedBudget:
                 self.tripped = True
                 # Once per pass, not once per row: a degraded embedder would
                 # otherwise repeat this line for every remaining item.
-                self._logger.warning(
+                self._logger.info(
                     "Consolidation spent %.1fs on memory writes (budget %.1fs); "
                     "embedding is deferred to the repair sweep for the rest of this pass",
                     self._spent,
+                    self._budget,
+                )
+
+    @contextlib.contextmanager
+    def storage(self):
+        """Time one row's store write and warn once if storage alone spends the budget."""
+        started = _time.monotonic()
+        try:
+            yield
+        finally:
+            self._stored += _time.monotonic() - started
+            if not self.stalled and self._stored >= self._budget:
+                self.stalled = True
+                self._logger.warning(
+                    "Consolidation spent %.1fs in memory store writes alone "
+                    "(budget %.1fs); the store is stalling on a lock or the disk",
+                    self._stored,
                     self._budget,
                 )
 
@@ -821,9 +849,12 @@ _PLACEHOLDER_BODIES = frozenset(
 
 
 def _is_plausible_memory_file(content: str, header: str) -> bool:
-    """Refuse placeholder text before it overwrites a complete memory file."""
+    """Refuse placeholder text, or text the file cannot hold, before it overwrites a memory file."""
+    from kiro_crew.lesson_validation import utf8_encodable
+
     first_line, _, body = content.strip().partition("\n")
-    if first_line.strip() != header:
+    # The file is written as UTF-8, so a lone surrogate (JSON-legal) would raise in the write.
+    if first_line.strip() != header or not utf8_encodable(content):
         return False
     normalized = body.strip().lower().strip(" \t\"'`*_~.,!()[]")
     return normalized not in _PLACEHOLDER_BODIES
@@ -1414,7 +1445,10 @@ def _write_structured_memory(
                             item["key"], previous_value_json
                         )
                     )
-                with self._publication_hold_checked(key, commit_state) as publication:
+                with (
+                    budget.storage(),
+                    self._publication_hold_checked(key, commit_state) as publication,
+                ):
                     err = vector_store.set_semantic(
                         key=item["key"],
                         value=item["value"],
@@ -1505,11 +1539,26 @@ def _write_structured_memory(
     # Episodic entries
     episodic_items = result.get("episodic")
     if isinstance(episodic_items, list):
+        from kiro_crew.lesson_validation import utf8_encodable
+
         written = 0
         deferred = 0
         for item in episodic_items[:_MAX_EPISODIC_PER_CONSOLIDATION]:
             if not isinstance(item, dict) or not isinstance(item.get("text"), str):
                 continue
+            text = item["text"]
+            # An unpaired surrogate is JSON-legal but not UTF-8 encodable: the
+            # store binds the text, and the raise would fail the whole pass, so
+            # the item is skipped instead. One the injection screen matches still
+            # goes to the store, unembedded and as encodable text, so the store
+            # refuses it at that screen and keeps its audit event.
+            refuse_only = not utf8_encodable(text)
+            if refuse_only:
+                from kiro_crew.vector_memory import _contains_injection
+
+                text = text.encode("utf-8", "replace").decode("utf-8")
+                if not _contains_injection(text):
+                    continue
             tags = item.get("tags", [])
             if not isinstance(tags, list) or any(not isinstance(tag, str) for tag in tags):
                 continue
@@ -1534,13 +1583,16 @@ def _write_structured_memory(
             #
             # Read before the write, so the row that SPENDS the budget is the
             # last one to pay for an embed rather than the first to skip one.
-            defer = budget.tripped
+            defer = budget.tripped or refuse_only
             with budget.measured():
                 embedding_generation = vector_store.space_generation
-                embedding = None if defer else vector_store.embed_episodic(item["text"])
-                with self._publication_hold_checked(key, commit_state) as publication:
+                embedding = None if defer else vector_store.embed_episodic(text)
+                with (
+                    budget.storage(),
+                    self._publication_hold_checked(key, commit_state) as publication,
+                ):
                     ep_ok = vector_store.write_episodic(
-                        text=item["text"],
+                        text=text,
                         embedding=embedding,
                         embedding_resolved=True,
                         embedding_generation=embedding_generation,

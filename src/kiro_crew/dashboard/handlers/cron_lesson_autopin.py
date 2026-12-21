@@ -25,7 +25,6 @@ Asked only when every one of these holds:
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from typing import Any
 
@@ -67,15 +66,14 @@ def _read_by_turn(row: dict[str, Any]) -> bool:
 
 def _stored_tier(vectors: Any, key: str) -> str:
     """The tier of the stored lesson *key*; ``""`` when it cannot be read."""
+    from kiro_crew.lesson_value_decode import UNREADABLE, decode_lesson_value
     from kiro_crew.vector_memory_runtime.lessons import _lesson_applies
 
     row = vectors.get_semantic(key)
     if not row:
         return ""
-    try:
-        return _lesson_applies(json.loads(row.get("value_json") or "null"))
-    except ValueError:
-        return ""
+    decoded = decode_lesson_value(row.get("value_json") or "null")
+    return "" if decoded is UNREADABLE else _lesson_applies(decoded)
 
 
 async def maybe_pin(

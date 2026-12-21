@@ -263,6 +263,36 @@ def _withdraw_children_for_successor() -> None:
     os.environ.pop(REEXEC_CHILDREN_ENV, None)
 
 
+def _drop_workspace_fallback_for_successor() -> str | None:
+    """Unset the ``KIROCREW_WORKSPACE`` this image set for its fallback root.
+
+    ``workspace_root()`` exports the fallback so the processes it starts agree on
+    one root (``loader_locations._fall_back_from``). The exec successor must not
+    read that as a root the person chose: it resolves the saved root and the
+    default again, and waits for a saved root, like any start. A value the person
+    set is kept: with one set, this image never falls back. Read from
+    ``sys.modules`` so a process that never resolved a root imports nothing.
+    Returns the value it removed, for :func:`_restore_workspace_fallback`.
+    """
+    locations = sys.modules.get("kiro_crew.config.loader_locations")
+    fallback = getattr(locations, "_fallen_back", None)
+    if fallback is None:
+        return None
+    exported = os.path.realpath(fallback)
+    if os.environ.get("KIROCREW_WORKSPACE") != exported:
+        return None
+    del os.environ["KIROCREW_WORKSPACE"]
+    os.environ.pop("KIROCREW_WORKSPACE_IS_FALLBACK", None)
+    return exported
+
+
+def _restore_workspace_fallback(exported: str | None) -> None:
+    """Put the export back after an exec that failed: this image keeps running on it."""
+    if exported is not None:
+        os.environ["KIROCREW_WORKSPACE"] = exported
+        os.environ["KIROCREW_WORKSPACE_IS_FALLBACK"] = "1"
+
+
 def reexec_launcher(launcher: str, args: Sequence[str]) -> None:
     """Re-enter a validated stable launcher, preserving its dispatch pathname.
 
@@ -280,6 +310,7 @@ def reexec_launcher(launcher: str, args: Sequence[str]) -> None:
     cancel_wheel_applies_in_flight("exec")
     previous_alarm = _disarm_process_alarm_before_exec()
     _publish_children_for_successor()
+    dropped_workspace = _drop_workspace_fallback_for_successor()
     from kiro_crew.inherited_signal_ignores import kept_across_exec
 
     try:
@@ -287,6 +318,7 @@ def reexec_launcher(launcher: str, args: Sequence[str]) -> None:
             os.execv(launcher, argv)
     except OSError:
         _withdraw_children_for_successor()
+        _restore_workspace_fallback(dropped_workspace)
         _rearm_process_alarm_after_failed_exec(previous_alarm)
         raise
 
@@ -308,7 +340,7 @@ def reexec_python_module(module: str, args: Sequence[str], executable: str | Non
     :func:`_disarm_process_alarm_before_exec`).
     """
     # Publish UTF-8 before exec so in-app gateway restarts (Tailnet, update,
-    # stale-assets, explicit restart) cannot create a successor that inherits a
+    # explicit restart) cannot create a successor that inherits a
     # Windows ANSI stream or a hostile POSIX PYTHONIOENCODING and crashes on the
     # first emoji printed during boot.
     _ensure_utf8_process_environment()
@@ -324,6 +356,7 @@ def reexec_python_module(module: str, args: Sequence[str], executable: str | Non
     cancel_wheel_applies_in_flight("exec")
     previous_alarm = _disarm_process_alarm_before_exec()
     _publish_children_for_successor()
+    dropped_workspace = _drop_workspace_fallback_for_successor()
     from kiro_crew.inherited_signal_ignores import kept_across_exec
 
     try:
@@ -331,6 +364,7 @@ def reexec_python_module(module: str, args: Sequence[str], executable: str | Non
             os.execv(resolved, argv)
     except OSError:
         _withdraw_children_for_successor()
+        _restore_workspace_fallback(dropped_workspace)
         _rearm_process_alarm_after_failed_exec(previous_alarm)
         raise
 
@@ -590,6 +624,54 @@ def _soften_non_unicode_posix_streams() -> None:
             pass
 
 
+#: The Windows console mode flags a console needs to act on VT escape sequences.
+_ENABLE_PROCESSED_OUTPUT = 0x0001
+_ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
+_VT_OUTPUT_MODE = _ENABLE_PROCESSED_OUTPUT | _ENABLE_VIRTUAL_TERMINAL_PROCESSING
+_STD_OUTPUT_HANDLE = -11
+_STD_ERROR_HANDLE = -12
+
+
+def _enable_console_vt(std_handle: int) -> bool:
+    """Turn on VT processing for one Windows standard handle; True when it is on.
+
+    A new console window starts with it off, and CPython never sets it, so escape
+    sequences would print as characters. VT processing acts only together with
+    processed output, so both flags are required. Best effort: a handle that is not a
+    console (a pipe, a file, ``NUL``), or a console older than Windows 10 1511 that
+    refuses the flag, answers False and is left as it was.
+    """
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32.GetStdHandle.restype = ctypes.c_void_p
+        handle = ctypes.c_void_p(kernel32.GetStdHandle(std_handle))
+        mode = ctypes.c_uint32()
+        if not kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            return False
+        if mode.value & _VT_OUTPUT_MODE == _VT_OUTPUT_MODE:
+            return True
+        wanted = ctypes.c_uint32(mode.value | _VT_OUTPUT_MODE)
+        return bool(kernel32.SetConsoleMode(handle, wanted))
+    except (AttributeError, OSError, ValueError, ctypes.ArgumentError):
+        return False
+
+
+def stdout_renders_escapes() -> bool:
+    """True when terminal escape sequences written to ``sys.stdout`` are acted on.
+
+    A pipe or a file would keep them as literal bytes, and a Windows console shows
+    them as characters unless VT processing is on, which this turns on when it
+    can. Callers print plain text when this is False.
+    """
+    try:
+        if not sys.stdout.isatty():
+            return False
+    except (AttributeError, ValueError, OSError):
+        # A detached or closed stream cannot be interrogated.
+        return False
+    return not IS_WINDOWS or _enable_console_vt(_STD_OUTPUT_HANDLE)
+
+
 def ensure_utf8_console() -> None:
     """Keep Kiro Crew's process tree UTF-8 and repair current Windows streams.
 
@@ -607,7 +689,9 @@ def ensure_utf8_console() -> None:
     mode off) keeps its encoding but replaces un-encodable glyphs with ``?``.
     On Windows it also turns off the current-directory program lookup of this
     process, for ``shutil.which`` and for a bare program name alike, without
-    changing ``os.environ`` (see platform-compat.md, "Windows program lookup").
+    changing ``os.environ`` (see platform-compat.md, "Windows program lookup"),
+    and turns on VT processing for a stdout or stderr console, so the escape
+    sequences the CLI writes to a terminal draw instead of printing as characters.
     The CLI and MCP entry points call this first, which is why it lives here.
     Idempotent and safe to call once at startup.
     """
@@ -621,6 +705,8 @@ def ensure_utf8_console() -> None:
         del os.environ[_NO_CWD_LOOKUP]  # also unsets the real variable
     if _NO_CWD_LOOKUP not in os.environ:  # the user set none
         os.putenv(_NO_CWD_LOOKUP, _NO_CWD_LOOKUP_OURS)  # the real environment only
+    for std_handle in (_STD_OUTPUT_HANDLE, _STD_ERROR_HANDLE):
+        _enable_console_vt(std_handle)
     # Repair the current streams below, and separately make the invariant
     # inheritable by MCP/session children and any later re-exec.  Environment
     # variables affect the next interpreter at construction time; setting them

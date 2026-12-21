@@ -462,6 +462,20 @@ def test_an_xdg_home_that_is_a_file_is_logged_and_left_out(
     assert str(run_later_home / ".config" / "systemd") in targets
 
 
+@_POSIX_ONLY
+def test_an_unchanged_link_in_the_way_warns_once_across_plan_builds(
+    run_later_home: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Every chat, cron and subagent spawn builds a plan; the person reads one warning."""
+    outside = tmp_path / "elsewhere"
+    outside.write_text("not a folder", encoding="utf-8")
+    (run_later_home / ".config").symlink_to(outside)
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+        for _ in range(3):
+            sandbox_run_later.run_later_targets(str(run_later_home), namespace=True, env={})
+    assert caplog.text.count(f"{run_later_home / '.config'} links out of the home") == 1
+
+
 _CHILD = r"""
 import errno, json, os, sys
 
@@ -1038,3 +1052,20 @@ def test_a_sandboxed_child_cannot_plant_a_unit_under_an_xdg_dirs_entry(
     assert json.loads(line[len("REPORT ") :]) == ["EROFS"] * 5 + ["ok"]
     for path in paths[:-1]:
         assert not path.exists(), path
+
+
+@_POSIX_ONLY
+def test_a_repointed_link_in_the_way_warns_again(
+    run_later_home: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    first, second = tmp_path / "first", tmp_path / "second"
+    for target in (first, second):
+        target.write_text("not a folder", encoding="utf-8")
+    link = run_later_home / ".config"
+    link.symlink_to(first)
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
+        sandbox_run_later.run_later_targets(str(run_later_home), namespace=True, env={})
+        link.unlink()
+        link.symlink_to(second)
+        sandbox_run_later.run_later_targets(str(run_later_home), namespace=True, env={})
+    assert caplog.text.count(f"{link} links out of the home") == 2

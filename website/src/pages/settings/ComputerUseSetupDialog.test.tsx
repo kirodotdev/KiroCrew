@@ -977,7 +977,8 @@ describe('ComputerUseSetupDialog', () => {
       ['asked', 'macOS is asking now.', false],
       ['already_granted', 'Already allowed.', false],
       ['already_asked', 'Already asked. Turn it on in System Settings.', false],
-      ['not_owner', 'Kiro Crew was started outside the desktop app. Click Open System Settings.', true],
+      // The config's reading names the app macOS holds responsible.
+      ['not_owner', 'Click Open System Settings, then turn it on for Terminal.', true],
       ['no_click', 'Click Ask macOS for Accessibility again.', true],
       ['unsupported', 'The desktop app cannot ask macOS. Click Open System Settings.', true],
     ])('shows the answer %s through ErrorNotice only when the ask failed', async (answer, text, failed) => {
@@ -991,7 +992,8 @@ describe('ComputerUseSetupDialog', () => {
         // The dialog holds no draft, so the notice hands the failure to the agent.
         expect(line).not.toHaveAttribute('role')
         expect(within(line).getByRole('alert')).toHaveTextContent(text)
-        expect(within(line).getByRole('button', { name: /ask the agent/i })).toBeInTheDocument()
+        // In the neutral link colour, so the hand-off does not read as part of the error.
+        expect(within(line).getByRole('button', { name: /ask the agent/i }).parentElement).toHaveClass('text-minor-link')
       } else {
         expect(line).toHaveAttribute('role', 'status')
         expect(within(line).queryByRole('alert')).not.toBeInTheDocument()

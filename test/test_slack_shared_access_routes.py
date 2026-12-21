@@ -81,7 +81,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     sel = _Sel()
     monkeypatch.setattr(mod, "sel", lambda: sel)
     web_client = _Web()
-    monkeypatch.setattr(mod, "_web_client", lambda token: web_client)
+    monkeypatch.setattr(mod, "_web_client", lambda token, proxy=None: web_client)
 
     async def _identity() -> tuple[str, str]:
         return "xoxb-test", OWNER

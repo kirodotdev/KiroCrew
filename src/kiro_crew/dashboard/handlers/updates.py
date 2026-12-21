@@ -266,6 +266,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.platform.update_capability import MANAGED_BY_GIT  # noqa: F401
     from kiro_crew.platform.update_capability import MODE_NONE  # noqa: F401
     from kiro_crew.platform.update_capability import MODE_NOTIFY  # noqa: F401
+    from kiro_crew.platform.update_capability import UNAVAILABLE_COMMANDS_UNSUPPORTED  # noqa: F401
     from kiro_crew.platform.update_capability import AutoUpdateEffect  # noqa: F401
     from kiro_crew.platform.update_capability import UpdateCapability  # noqa: F401
     from kiro_crew.platform.update_capability import auto_update_effect  # noqa: F401
@@ -285,6 +286,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.platform.update_layout import wheel_update_command  # noqa: F401
     from kiro_crew.platform.update_layout import cdn_bases as _cdn_bases  # noqa: F401
     from kiro_crew.platform.update_layout import release_channel as _release_channel  # noqa: F401
+    from kiro_crew.platform.update_provider import ERR_REFUSED_ON_PLATFORM  # noqa: F401
     from kiro_crew.platform.update_provider import CommandProvider  # noqa: F401
     from kiro_crew.platform.update_provider import resolve_provider  # noqa: F401
     from kiro_crew.platform_compat import exit_after_failed_restart_exec  # noqa: F401
@@ -294,6 +296,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.pre_exec_stops import run_pre_exec_stops  # noqa: F401
     from kiro_crew.restart_admission import REASON_PAUSE_HELD  # noqa: F401
     from kiro_crew.restart_session_close import close_sessions_for_restart  # noqa: F401
+    from kiro_crew.restart_session_close import stop_subagents_for_restart  # noqa: F401
     from kiro_crew.safety_override import flush_breadcrumb_writes  # noqa: F401
     from kiro_crew.security import redact_credentials  # noqa: F401
     from kiro_crew.security import redact_exfiltration_urls  # noqa: F401

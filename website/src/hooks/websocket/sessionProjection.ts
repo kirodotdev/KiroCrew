@@ -65,11 +65,14 @@ export function applySessionProjection(
 ): SessionProjectionOutcome {
   const key = crewLogProjectionsKey(frame.slot)
   const query = queryClient.getQueryCache().find({ queryKey: key, exact: true })
-  const held = query?.state.data as HeldRead | undefined
-  if (!query || held === undefined) return 'ignored'
+  if (!query) return 'ignored'
   // A read on the wire resolves into this entry LATER and would replace a value
-  // written now with an older one. Let it land, then read once more.
+  // written now with an older one. Let it land, then read once more. Checked
+  // before the held read, because the panel's FIRST read holds no data yet and
+  // may have folded before this frame just the same.
   if (query.state.fetchStatus === 'fetching') return 'refetch'
+  const held = query.state.data as HeldRead | undefined
+  if (held === undefined) return 'ignored'
   // Another unit than the one the cached read folded: the slot moved to a new
   // ACP session, or this is a late frame from the old one. Neither may be merged
   // into this read; a fresh read decides.

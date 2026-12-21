@@ -17,6 +17,7 @@ const api = vi.hoisted(() => ({
 vi.mock('../api/client', () => ({ api }))
 
 import AppDetailBotGrants from './AppDetailBotGrants'
+import { MEMBERS_ROSTER_QUERY_KEY } from '../api/membersQuery'
 import { i18nT } from '../i18n/t'
 import { PREVIEW_BOT_CHAT_APP_TOOLS, setPreviewFlag } from '../utils/previewFlags'
 
@@ -133,5 +134,21 @@ describe('AppDetailBotGrants', () => {
     await screen.findByRole('checkbox', { name: 'writer' })
     expect(screen.queryByTestId('bots-scope-tools-preview-off')).toBeNull()
     setPreviewFlag(PREVIEW_BOT_CHAT_APP_TOOLS, false)
+  })
+  // A failed roster read with nothing cached re-reads every 30s, and the
+  // re-read clears `error` while it runs: the notice and its text hold through it.
+  it('keeps the read failure notice and its message up while the failed roster re-reads', async () => {
+    api.members.mockRejectedValue(new Error('Members request failed (HTTP 500)'))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<MemoryRouter><QueryClientProvider client={client}><AppDetailBotGrants appName="notes" declared={['read']} /></QueryClientProvider></MemoryRouter>)
+    expect(await screen.findByText('Members request failed (HTTP 500)', {}, { timeout: 5000 })).toBeInTheDocument()
+
+    api.members.mockImplementation(() => new Promise<never>(() => {}))
+    const calls = api.members.mock.calls.length
+    void client.refetchQueries({ queryKey: MEMBERS_ROSTER_QUERY_KEY })
+    await waitFor(() => expect(api.members.mock.calls.length).toBe(calls + 1))
+    expect(client.getQueryState(MEMBERS_ROSTER_QUERY_KEY)?.fetchStatus).toBe('fetching')
+    expect(screen.getByText('Members request failed (HTTP 500)')).toBeInTheDocument()
+    client.clear()
   })
 })

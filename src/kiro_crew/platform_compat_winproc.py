@@ -1071,7 +1071,8 @@ def open_kill_on_close_job(pid: int, *, max_procs: int, max_memory_bytes: int) -
 
 _TH32CS_SNAPTHREAD = 0x00000004
 _THREAD_SUSPEND_RESUME = 0x0002
-_INVALID_HANDLE_VALUE = -1
+# Unsigned, as a HANDLE restype returns it: a literal -1 never matches a failed call.
+_INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
 # ResumeThread returns the thread's PREVIOUS suspend count, or (DWORD)-1 on
 # failure. Compared as an unsigned 32-bit value because the restype is DWORD.
 _RESUME_THREAD_FAILED = 0xFFFFFFFF

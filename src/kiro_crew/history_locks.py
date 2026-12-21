@@ -23,12 +23,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import logging
 import os
+import sys
 import threading
 import time as _time
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
+from types import FrameType
 from typing import TYPE_CHECKING
 
 from kiro_crew import platform_compat
@@ -64,6 +67,16 @@ _FLOCK_POLL_INTERVAL_S = 0.05
 _SIDECAR_REOPEN_LIMIT = 3
 
 
+#: A hold longer than this is logged once, when it ends, naming its caller.
+_LONG_HOLD_LOG_S = 2.0
+
+#: Inside :func:`lock_no_wait` an acquire makes one attempt, in-process lock
+#: included, and raises :class:`HistoryLockBusy` instead of waiting.
+_NO_WAIT: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "history_lock_no_wait", default=False
+)
+
+
 class HistoryLockTimeout(TimeoutError):
     """Raised when the cross-process session lock cannot be acquired in time.
 
@@ -81,6 +94,60 @@ class HistoryLockTimeout(TimeoutError):
     persistence on this error. Call-sites that do neither will surface it as the
     mutation's failure — by design, fail rather than write unlocked.
     """
+
+
+class HistoryLockBusy(HistoryLockTimeout):
+    """Raised inside :func:`lock_no_wait` when the transcript lock is held right now.
+
+    Not a failure: the caller asked not to wait, and retries on its own cadence.
+    A subclass so every handler of :class:`HistoryLockTimeout` still skips it.
+    """
+
+
+@contextlib.contextmanager
+def lock_no_wait() -> Iterator[None]:
+    """Make every transcript lock taken in this block one attempt, never a wait.
+
+    For a caller that comes back anyway, such as the dashboard's periodic save:
+    a chat that another holder keeps busy is skipped for this pass instead of
+    stalling the pass, and every other chat behind it, for the acquire bound.
+    """
+    token = _NO_WAIT.set(True)
+    try:
+        yield
+    finally:
+        _NO_WAIT.reset(token)
+
+
+def _caller_label() -> str:
+    """The two nearest frames outside the lock plumbing, as ``file:line func``."""
+    frame: FrameType | None = sys._getframe(1)
+    picked: list[str] = []
+    while frame is not None and len(picked) < 2:
+        name = os.path.basename(frame.f_code.co_filename)
+        if name not in ("history_locks.py", "contextlib.py"):
+            picked.append(f"{name}:{frame.f_lineno} {frame.f_code.co_name}")
+        frame = frame.f_back
+    return " < ".join(picked) or "unknown"
+
+
+def _holder_note(fd: int) -> str:
+    """``; held by pid N (program)`` for whoever holds *fd*'s sidecar now, or ``""``.
+
+    Linux only, through :func:`platform_compat.flock_owner_pid` and
+    :func:`platform_compat.linux_process_name`. Nothing is written for it, so
+    the sidecar stays an empty file.
+    """
+    try:
+        pid = platform_compat.flock_owner_pid(os.fstat(fd))
+    except OSError:
+        return ""
+    if pid is None:
+        return ""
+    if pid == os.getpid():
+        return f"; held by pid {pid} (this process, another open of the sidecar)"
+    name = platform_compat.linux_process_name(pid) or "unknown"
+    return f"; held by pid {pid} ({''.join(ch if ch.isprintable() else '?' for ch in name)})"
 
 
 def _file_lock(self: ConversationLog, key: str) -> threading.RLock:
@@ -186,7 +253,8 @@ def _locked_stem(self: ConversationLog, key: str) -> Iterator[None]:
     # lock ON the event loop — the un-offloaded-call-site guard (see
     # OnLoopPersistError). No-op off the loop, which is the sanctioned path.
     _check_on_loop_persist_discipline(key)
-    with self._file_lock(key):
+    no_wait = _NO_WAIT.get()
+    with _hold_file_lock(self._file_lock(key), key, no_wait):
         lock_key = str(self._path(key))
         with type(self)._flock_guard:
             state = type(self)._flock_state.get(lock_key)
@@ -197,6 +265,7 @@ def _locked_stem(self: ConversationLog, key: str) -> Iterator[None]:
                 state = [fd, 0, 0]  # fd, depth, held
                 type(self)._flock_state[lock_key] = state
             state[1] += 1
+            outermost = state[1] == 1
             # ``held`` == 1 means the ``flock`` is already taken on
             # ``state[0]`` — either by an outer reentrant frame OR because a
             # depth→0 exit's off-loop release has not run yet. In BOTH cases
@@ -215,14 +284,25 @@ def _locked_stem(self: ConversationLog, key: str) -> Iterator[None]:
         # non-blocking attempt and fail fast (never sleep/poll — that would
         # block the sole event loop). Off-loop we poll patiently to a
         # bounded deadline.
+        on_loop = True
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            on_loop = False
         if need_acquire:
             try:
-                on_loop = True
-                try:
-                    asyncio.get_running_loop()
-                except RuntimeError:
-                    on_loop = False
-                if on_loop:
+                if no_wait:
+                    # A filesystem that cannot lock at all raises OSError here,
+                    # so it still reaches its caller's failure path; only a
+                    # lock held by someone else reads as busy.
+                    if not _try_acquire_named_sidecar(
+                        self._lock_path(key),
+                        state,
+                        type(self)._flock_guard,
+                        acquire=platform_compat.try_acquire_lock_or_raise,
+                    ):
+                        raise HistoryLockBusy(f"cross-process lock for {key!r} is held")
+                elif on_loop:
                     if not _try_acquire_named_sidecar(
                         self._lock_path(key), state, type(self)._flock_guard
                     ):
@@ -247,9 +327,10 @@ def _locked_stem(self: ConversationLog, key: str) -> Iterator[None]:
                                 "history: cross-process lock for %s not "
                                 "acquired within %.1fs; abandoning mutation "
                                 "to avoid an unlocked write that a "
-                                "concurrent rewrite could clobber",
+                                "concurrent rewrite could clobber%s",
                                 key,
                                 _FLOCK_ACQUIRE_TIMEOUT_S,
+                                _holder_note(state[0]),
                             )
                             raise HistoryLockTimeout(
                                 f"could not acquire cross-process lock for "
@@ -276,12 +357,25 @@ def _locked_stem(self: ConversationLog, key: str) -> Iterator[None]:
                     _fd = state[0]
                     self._run_fd_cleanup_off_loop(lambda: os.close(_fd))
                 raise
+        held_since = _time.monotonic()
+        caller = "unknown"
         try:
+            if outermost:
+                caller = _caller_label()
             yield
         finally:
             with type(self)._flock_guard:
                 state[1] -= 1
                 done = state[1] == 0
+            if outermost:
+                held = _time.monotonic() - held_since
+                if held > _LONG_HOLD_LOG_S:
+                    logger.warning(
+                        "history: held the transcript lock for %s for %.1fs at %s",
+                        key,
+                        held,
+                        caller,
+                    )
             if done:
                 # Depth hit 0. ``platform_compat.release_lock`` (flock
                 # LOCK_UN) and ``os.close`` are both ``blocking: true``
@@ -297,6 +391,17 @@ def _locked_stem(self: ConversationLog, key: str) -> Iterator[None]:
                 self._schedule_flock_release(key, lock_key, state[0])
 
 
+@contextlib.contextmanager
+def _hold_file_lock(lock: threading.RLock, key: str, no_wait: bool) -> Iterator[None]:
+    """Hold the in-process lock; inside :func:`lock_no_wait`, one attempt only."""
+    if not lock.acquire(blocking=not no_wait):
+        raise HistoryLockBusy(f"transcript lock for {key!r} is held in this process")
+    try:
+        yield
+    finally:
+        lock.release()
+
+
 def _sidecar_still_named(fd: int, lock_path: Path) -> bool:
     """Whether the sidecar NAME still reaches the inode *fd* holds open."""
     try:
@@ -308,7 +413,11 @@ def _sidecar_still_named(fd: int, lock_path: Path) -> bool:
 
 
 def _try_acquire_named_sidecar(
-    lock_path: Path, state: list[int], guard: threading.Lock | threading.RLock
+    lock_path: Path,
+    state: list[int],
+    guard: threading.Lock | threading.RLock,
+    *,
+    acquire: Callable[..., bool] | None = None,
 ) -> bool:
     """One non-blocking ``flock`` attempt on the sidecar *lock_path*, as the name now resolves.
 
@@ -332,7 +441,7 @@ def _try_acquire_named_sidecar(
     ``_flock_guard``) because :meth:`_flock_hold_witness` reads ``state[0]`` there.
     """
     for _ in range(_SIDECAR_REOPEN_LIMIT + 1):
-        if not platform_compat.try_acquire_lock(state[0], exclusive=True):
+        if not (acquire or platform_compat.try_acquire_lock)(state[0], exclusive=True):
             return False
         if not platform_compat.IS_POSIX or _sidecar_still_named(state[0], lock_path):
             return True

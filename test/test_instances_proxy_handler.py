@@ -208,6 +208,13 @@ class TestProxyHandlerPolicy:
         assert path == ""
         assert reason == _PROXY_PATH_DENIED_REASON
 
+    def test_a_segment_with_a_trailing_newline_is_refused(self):
+        from kiro_crew.dashboard.handlers_instances import _proxy_canonical_path
+
+        path, reason = _proxy_canonical_path("api/chat/abc%0a")
+        assert path == ""
+        assert reason == "illegal character in path segment"
+
     def test_bare_chat_prefix_itself_is_forwarded(self):
         """`POST /api/chat` is the primary send route the feature rides on —
         the prefix itself must pass, not only paths strictly beneath it."""

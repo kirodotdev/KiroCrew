@@ -182,6 +182,20 @@ export const EARLIER_ADMISSION_LEAD_PX = 600
 /** Selector for the control the rule above measures. */
 export const EARLIER_BAR_SELECTOR = '[data-testid="load-earlier-messages"]'
 
+/** Whether an input event is a press of the earlier-messages control.
+ *
+ *  A pointer press, or Enter or Space on the focused control, asks for the one
+ *  page its click loads. The automatic doors must not read it as a reader
+ *  climbing: that refills their per-input page budget, and on a chat whose pages
+ *  are short the control is still in view after the landing, so two more pages
+ *  follow the one pressed for. Any other key on the focused control (PageUp,
+ *  ArrowUp, Home) scrolls the transcript, so it still counts as climbing. */
+export function inputOnEarlierBar(e: Event): boolean {
+  const t = e.target
+  if (!(t instanceof Element) || t.closest(EARLIER_BAR_SELECTOR) === null) return false
+  return e.type !== 'keydown' || (e as KeyboardEvent).key === 'Enter' || (e as KeyboardEvent).key === ' '
+}
+
 /** Cadence of the level-triggered top-parked pagination poll. Slow on purpose:
  * it is the backstop that guarantees progress while the reader holds the top,
  * not the fast path (the sentinel/crossing triggers still fire first). */

@@ -439,6 +439,11 @@ interface SettingsSectionProps {
    * matches the header exactly.
    */
   badge?: React.ReactNode
+  /** A control at the header's right end that acts on the whole section, such
+   *  as a button that opens what the heading names. It overhangs the header's
+   *  margins instead of growing it, so the section below stays put when it
+   *  comes and goes. */
+  action?: React.ReactNode
   /**
    * An info tip beside the heading, for a section's introduction: what the
    * section is, said once for a reader who wants it. The same split as a row's
@@ -512,7 +517,7 @@ export function useSettingsDeepLinkTarget(): string | null {
   return React.useSyncExternalStore(subscribeDeepLinkTarget, readDeepLinkTarget, readDeepLinkOnServer)
 }
 
-export function SettingsSection({ title, badge, hint, description, collapsible, children }: SettingsSectionProps) {
+export function SettingsSection({ title, badge, action, hint, description, collapsible, children }: SettingsSectionProps) {
   const [open, setOpen] = React.useState(false)
   const bodyId = React.useId()
   const bodyRef = React.useRef<HTMLDivElement>(null)
@@ -609,6 +614,7 @@ export function SettingsSection({ title, badge, hint, description, collapsible, 
         )}
         {hint && <InfoTip text={hint} placement="top" />}
         {badge}
+        {action && <div className="-my-1 ml-auto flex shrink-0 items-center gap-2">{action}</div>}
       </div>
       {description && <div className={`-mt-1 mb-2 px-4 text-[12px] text-muted ${SETTINGS_CONTENT_MAX_W}`}>{description}</div>}
       {/* Unmounted rather than hidden when closed. A collapsed group exists to

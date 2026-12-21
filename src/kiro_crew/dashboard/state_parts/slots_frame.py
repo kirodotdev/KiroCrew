@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from aiohttp import web
 
+from kiro_crew.dashboard.nest_parent import witnessed_nest_parent
 from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers
 from kiro_crew.dashboard.slack_session_list import slack_row_stamper
 from kiro_crew.dashboard.slot_read_state import read_state_of
@@ -1648,11 +1649,12 @@ def _emit_member_slot_transitions(self: DashboardState) -> None:
 def _lineage_rows(self: DashboardState) -> list[dict[str, Any]]:
     """One row per live slot carrying exactly what the lineage join reads.
 
-    The key, plus the two mint-witness fields ``serialize_slot`` writes for the
-    full frame. A child dispatched and not yet run has no node in the fold, and
-    the join nests it from ``created_by`` only when ``lineage_minted`` vouches for
-    it, so a row with the key alone would answer ``parent: None`` for that child
-    and a patch would detach a session the full frame nests.
+    The key, plus the mint-witness fields ``serialize_slot`` writes for the full
+    frame. A child dispatched and not yet run has no node in the fold, and the
+    join nests it from ``created_by`` only when ``lineage_minted`` vouches for it,
+    and a tab the owner nested from its witnessed ``nest_parent``, so a row with
+    the key alone would answer ``parent: None`` for either and a patch would
+    detach a session the full frame nests.
     """
     under_construction = getattr(self, "_slots_under_construction", None) or ()
     ready = unlisted_ready_workers(self)
@@ -1665,6 +1667,7 @@ def _lineage_rows(self: DashboardState) -> list[dict[str, Any]]:
                 "key": k,
                 "created_by": getattr(slot, "_created_by", ""),
                 "lineage_minted": bool(getattr(slot, "_lineage_minted", False)),
+                "nest_parent": witnessed_nest_parent(slot),
             }
         )
     return rows

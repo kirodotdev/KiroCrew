@@ -83,13 +83,17 @@ from kiro_crew.config.loader import (  # noqa: F401
     update_config_locked,
 )
 from kiro_crew.config.sections import (  # noqa: F401
+    ALL_CHATS_CHOICES,
     DEFAULT_APPROVAL_MODES,
     LINK_PATTERN_PATTERN_MAX_LEN,
     LINK_PATTERN_URL_MAX_LEN,
     LINK_PATTERNS_MAX,
     PREFERRED_LANGUAGES,
+    all_chats_choice,
+    all_chats_stored,
     link_pattern_url_ok,
 )
+from kiro_crew.config.sections_dashboard import dashboard_replacing_non_object  # noqa: F401
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS  # noqa: F401
 from kiro_crew.dashboard import git_repo_touches as _git_repo_touches  # noqa: F401
 from kiro_crew.dashboard import part_stream, upload_destination  # noqa: F401
@@ -150,8 +154,10 @@ from kiro_crew.dashboard.file_api.desktop import (  # noqa: F401
     api_upload,
 )
 from kiro_crew.dashboard.file_api.editor import (  # noqa: F401
+    _decoded,
     _read_safe_end,
     _resolve_diff_path,
+    _too_large,
     api_file_diff,
     api_file_raw,
     api_file_read,
@@ -347,6 +353,14 @@ from kiro_crew.dashboard.file_api.workspaces import (  # noqa: F401
     api_workspaces_delete,
     api_workspaces_update,
 )
+from kiro_crew.dashboard.file_diff import (  # noqa: F401 - owner: editor
+    disposition as _diff_disposition,
+)
+from kiro_crew.dashboard.file_diff import pair_budget as _pair_budget
+from kiro_crew.dashboard.file_diff.pair_budget import (  # noqa: F401 - owner: editor
+    bytes_over_budget,
+    within_pair_budget,
+)
 from kiro_crew.dashboard.file_index import _SKIP_DIRS as _WALK_SKIP_DIRS  # noqa: F401
 from kiro_crew.dashboard.file_index import _dot_dir_walk_plan  # noqa: F401
 from kiro_crew.dashboard.git_repo_touches import _GIT_ROOT_WALK_LIMIT  # noqa: F401
@@ -392,6 +406,7 @@ from kiro_crew.doc_parser import extract_slides, extract_text, join_slides  # no
 from kiro_crew.git_config_hooks import (  # noqa: F401
     ConfigHookScanError,
     config_hook_disable_args_sandboxed,
+    run_sandboxed_git,
 )
 from kiro_crew.git_dubious_ownership import (  # noqa: F401 - owner: git_panel
     GIT_DUBIOUS_OWNERSHIP_CODE,
@@ -414,6 +429,7 @@ from kiro_crew.hooks import (  # noqa: F401
     safe_read_file_bytes,
     safe_read_prefix,
     unc_probe_allowed,
+    unc_root_refused,
 )
 from kiro_crew.image_refs import PATH_MARKS  # noqa: F401 - owner: uploads
 from kiro_crew.memory_stores import MEMORY_DB_FILE  # noqa: F401 - owner: pinned_io
@@ -435,8 +451,9 @@ from kiro_crew.platform.context import (  # noqa: F401
     redact_log_via_context,
     redact_owner_view_via_context,
 )
-from kiro_crew.platform.update_governance import (  # noqa: F401 - owner: editor
+from kiro_crew.platform.update_governance import (  # noqa: F401 - owner: editor, git_panel
     git_command_env,
+    nested_repo_config_keys,
     repo_exec_driver_reason,
 )
 from kiro_crew.sandbox import (  # noqa: F401
@@ -982,6 +999,53 @@ async def _owner_view_bypasses_credential_pass(request: web.Request) -> bool:
     return not switch.enabled
 
 
+async def _file_view_redactor(request: web.Request) -> Callable[[str], str] | None:
+    """The credential pass the file viewer runs for THIS request, or None for no pass.
+
+    None exactly when :func:`_owner_view_bypasses_credential_pass` holds: the
+    dashboard owner, with their switch OFF, reads their own files as written, and
+    no redaction pass of any kind runs over them, so a read of any size costs
+    what git and the disk cost. Every other requester gets ``redact``, the
+    unconditional pass, as before. ``api_file_read``, ``api_file_diff`` and the
+    ``/api/file-diff/*`` routes all take their verdict from here.
+    """
+    if await _owner_view_bypasses_credential_pass(request):
+        return _owner_view_redactor()
+    return redact
+
+
+def _owner_view_redactor() -> Callable[[str], str] | None:
+    """The owner-view pass with the switch OFF: ``redact_owner_view_via_context``, or None.
+
+    Inside ``owner_view()`` the core credential pass stands down, so with the
+    public edition's own credential policy the pass returns every text as it was
+    given; None says so without reading the text. A composed companion may add
+    its own patterns and exfiltration carve-outs, which still apply to the
+    owner's view, so its policy keeps the pass. A context that cannot be read
+    gets the full ``redact``.
+    """
+    from kiro_crew.platform.context import current_context  # lazy: import cycle
+    from kiro_crew.platform.defaults import DefaultCredentialPolicy  # lazy: import cycle
+
+    try:
+        policy = current_context().credentials
+    except Exception:  # noqa: BLE001 - no composed context: the unconditional pass
+        return redact
+    if type(policy) is DefaultCredentialPolicy:
+        return None
+    return _owner_view_pass
+
+
+def _owner_view_pass(text: str) -> str:
+    """``redact_owner_view_via_context``, marked so a cached diff keys apart from the full pass."""
+    return redact_owner_view_via_context(text)
+
+
+#: Read by ``file_diff.engine.redaction_mode``: text through this pass skipped the
+#: core credential plan, so it must never answer a request that needs the full pass.
+_owner_view_pass.redaction_mode = "owner_view"  # type: ignore[attr-defined]
+
+
 # Extensions previewable via kiro_crew.doc_parser (OOXML docx/pptx). Legacy
 # binary formats (.doc, .ppt), the OpenDocument family (.odt/.ods/.odp), and
 # spreadsheet formats (.xls/.xlsx) fall through to the download card because
@@ -1149,8 +1213,11 @@ _GREP_PPTX_SLIDE_RE = re.compile(r"^-{3}\s*Slide\s+(\d+)\s*-{3}$")
 _DocSegments = tuple[tuple[tuple[str, str], ...], bool]
 
 
-# Whole-text diff budget, independent of the file preview's smaller read cap.
-_FILE_DIFF_MAX_BYTES = 32 * 1024 * 1024
+#: The most bytes ``/api/file-diff`` reads of a pair: past it the pair is over the
+#: panel's own pair budget whatever it holds (``file_diff.pair_budget``), and the
+#: answer is ``reason: "too_large"`` with no body. The paged ``/api/file-diff/*``
+#: routes serve the diff when the panel asks.
+_FILE_DIFF_PAIR_MAX_BYTES = _pair_budget.bytes_bound()
 
 
 #: A Windows drive root -- ``C:``, ``C:\\`` or ``C:/`` -- with nothing after it.
@@ -1323,8 +1390,9 @@ _BRANCH_DIFF_MAX_BLOB_BYTES = 4 * 1024 * 1024
 # refuses under its own ``"unreadable"`` cause rather than borrowing this one.
 # Refusing both is correct, since neither can be proven safe, but telling the
 # reader a program ran is not, and neither is handing them both causes at once.
+# The name may be empty: git binds an empty ``filter=`` attribute to ``[filter ""]``.
 _GIT_FILTER_KEY_RE = re.compile(
-    r"^filter\..+\.(process|smudge|clean)$", re.IGNORECASE
+    r"^filter\..*\.(process|smudge|clean)$", re.IGNORECASE
 )
 
 
@@ -1381,6 +1449,11 @@ _PROJECT_TREE_SKIP_DIRS = frozenset(
 # The dot-named tool folders of the tree's set, also hidden by the Open/Browse
 # picker and the file browser.
 _HIDDEN_TOOL_DIRS = frozenset(d for d in _PROJECT_TREE_SKIP_DIRS if d.startswith("."))
+
+
+#: The internal mark of an ``api_file_diff`` worker result whose HEAD body is not
+#: UTF-8, popped before the answer is sent.
+_LOSSY = "_lossy"
 
 
 # Every function the owners define runs on this module's globals, so a patch of

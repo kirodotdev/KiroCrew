@@ -6,7 +6,8 @@ only, answering "no grant" for every shape that cannot hold one: a missing file,
 that does not parse, a document or ``agent`` section that is not an object, and a value
 of the wrong type. ``trust_grant_removal_blocked`` names the one case a write could not
 fix (an overlay pinning this app's grant) and an unreadable base file, and ignores an
-unreadable overlay, as the loader does.
+unreadable overlay, as the loader does, except a Windows read still refused after the
+sharing-window retry (the loader skips a held overlay only until the hold ends).
 
 Each test patches the config paths through ``kiro_crew.apps.manager``, the import path
 callers use, so it also exercises that a facade patch reaches the owner's code.
@@ -112,6 +113,68 @@ def test_an_overlay_pinning_this_grant_blocks_a_removal(config_files: tuple[Path
         f"apps_trusted is set in {local}, which overrides config.json"
     )
     assert manager.trust_grant_removal_blocked("other-app") is None
+
+
+def test_a_short_windows_hold_on_the_overlay_still_blocks_a_removal(
+    config_files: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read that loses one Windows sharing-violation window is retried, as the load's is.
+
+    Otherwise the uninstall goes ahead and the overlay's grant outlives the app.
+    """
+    from windows_sim import read_text_sharing_violation
+
+    from kiro_crew import atomic_write, platform_compat
+
+    _base, local = config_files
+    _write(local, {"agent": {"apps_trusted": ["my-app"]}})
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+
+    with read_text_sharing_violation(match=local.name) as reads:
+        blocked = manager.trust_grant_removal_blocked("my-app")
+    assert blocked == f"apps_trusted is set in {local}, which overrides config.json"
+    assert reads["n"] >= 2, "the injected sharing violation never fired"
+
+
+def test_a_windows_hold_that_outlasts_the_retry_blocks_a_removal(
+    config_files: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The loader skips a held overlay only until the hold ends, so "no overlay grant"
+    is not known: the removal is refused with a retry, not let through."""
+    from windows_sim import read_text_sharing_violation
+
+    from kiro_crew import atomic_write, platform_compat
+
+    _base, local = config_files
+    _write(local, {"agent": {"apps_trusted": ["my-app"]}})
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+
+    with read_text_sharing_violation(match=local.name, times=1000):
+        blocked = manager.trust_grant_removal_blocked("my-app")
+    assert blocked is not None, "a held overlay let the removal through"
+    assert blocked.startswith(f"{local} could not be read")
+    assert "try again" in blocked
+
+
+def test_a_windows_hold_that_outlasts_the_retry_still_drops_the_base_grant(
+    config_files: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Past the precondition the base grant still goes, so none is left armed."""
+    from windows_sim import read_text_sharing_violation
+
+    from kiro_crew import atomic_write, platform_compat
+
+    base, local = config_files
+    _write(base, {"agent": {"apps_trusted": ["my-app"]}})
+    _write(local, {"agent": {"bot_name": "Local"}})
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+
+    with read_text_sharing_violation(match=local.name, times=1000):
+        manager._drop_trust_grant("my-app")
+    assert json.loads(base.read_text(encoding="utf-8"))["agent"]["apps_trusted"] == []
 
 
 def test_an_unreadable_base_file_blocks_a_removal_and_the_drop(

@@ -18,11 +18,11 @@ caller makes it (``slack.permission_move.remove_lessons``).
 
 from __future__ import annotations
 
-import json
 import logging
 from typing import Any, NamedTuple
 
 from kiro_crew.lesson_events import LESSON_REMOVED, LESSON_SOURCE_USER, emit_lessons_changed
+from kiro_crew.lesson_value_decode import UNREADABLE, decode_lesson_value
 from kiro_crew.shared_crew.memory_changes import stamp_of
 
 logger = logging.getLogger(__name__)
@@ -102,9 +102,8 @@ def owner_lessons(state: Any) -> list[OwnerLesson] | None:
 
             found = []
             for row in vs.get_lessons():
-                try:
-                    decoded = json.loads(row["value_json"])
-                except (TypeError, ValueError):
+                decoded = decode_lesson_value(row["value_json"])
+                if decoded is UNREADABLE:
                     continue
                 text = _lesson_display_text(decoded)
                 if not text:

@@ -15,6 +15,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from denied_commands_security_helpers import _own_address_probe_stays_local  # noqa: F401
+from named_cases_helpers import named_cases
 
 from kiro_crew import platform_compat, security
 from kiro_crew.security import argv_floor as _argv_floor
@@ -131,19 +132,12 @@ def test_the_shell_title_of_a_listed_command_gets_the_same_verdict(home, audits,
     assert len(audits) == 1
 
 
-@pytest.mark.parametrize(
-    "command",
-    [
-        "Running: ssh -F none localhost",
-        "Running: ssh -F none -p 2222 localhost",
-        "Running: Running: ssh -F none -p 1053 localhost",
-        "running: ssh -F none -p 1053 localhost",
-    ],
-)
-def test_the_shell_title_reads_through_one_exact_prefix_only(home, audits, command):
-    _list_ports(home, [1053])
-    assert _rule_of(command) == _RULE
-    assert audits == []
+_TITLE_PREFIX_SHAPES = [
+    "Running: ssh -F none localhost",
+    "Running: ssh -F none -p 2222 localhost",
+    "Running: Running: ssh -F none -p 1053 localhost",
+    "running: ssh -F none -p 1053 localhost",
+]
 
 
 def test_the_refusal_note_offers_no_url_form():
@@ -201,21 +195,10 @@ _STILL_REFUSED = [
 ]
 
 
-@pytest.mark.parametrize(
-    "command", ["ssh -F none -p " + "9" * 5000 + " localhost", "ssh -F none -p 001053 localhost"]
-)
-def test_a_port_longer_than_five_digits_keeps_the_refusal(home, audits, command):
-    _list_ports(home, [1053])
-    assert fwd.exempt_ports(command, frozenset({1053})) is None
-    assert _rule_of(command) == _RULE
-    assert audits == []
-
-
-@pytest.mark.parametrize("command", _STILL_REFUSED)
-def test_other_shapes_stay_refused_with_a_port_listed(home, audits, command):
-    _list_ports(home, [1053])
-    assert _rule_of(command) == _RULE
-    assert audits == []
+_LONGER_THAN_FIVE_DIGITS = [
+    "ssh -F none -p " + "9" * 5000 + " localhost",
+    "ssh -F none -p 001053 localhost",
+]
 
 
 # The list stores ports only, and a local tunnel listens on localhost, 127.0.0.1 or ::1.
@@ -271,14 +254,6 @@ _OTHER_LOOPBACK_SPELLINGS = [
 ]
 
 
-@pytest.mark.parametrize("command", _OTHER_LOOPBACK_SPELLINGS)
-def test_a_listed_port_on_another_loopback_address_stays_refused(home, audits, command):
-    _list_ports(home, [1053])
-    assert fwd.loopback_ports(command) is None
-    assert _rule_of(command) == _RULE
-    assert audits == []
-
-
 # Any forwarding option: the floor's own reverse-forward-to-self check is not run when
 # the destination refusal is lifted, so the allowance never covers a forward.
 _FORWARDS = [
@@ -294,13 +269,6 @@ _FORWARDS = [
     "sftp -F none -P 1053 -o RemoteForward=2222:localhost:22 localhost",
     "rsync -a -e 'ssh -F none -p 1053 -R 2222:localhost:22' ./a localhost:/b",
 ]
-
-
-@pytest.mark.parametrize("command", _FORWARDS)
-def test_a_forwarding_option_keeps_the_refusal(home, audits, command):
-    _list_ports(home, [1053])
-    assert _rule_of(command) == _RULE
-    assert audits == []
 
 
 # A ssh://, scp://, sftp:// or rsync:// destination never gets the allowance, whatever
@@ -341,8 +309,26 @@ _UNPORTED_OPERAND = [
 ]
 
 
-@pytest.mark.parametrize("command", _UNPORTED_OPERAND)
-def test_a_connection_without_its_own_listed_port_is_refused(home, audits, command):
+@pytest.mark.parametrize(
+    "command",
+    [
+        *named_cases(
+            "test_the_shell_title_reads_through_one_exact_prefix_only",
+            "command",
+            _TITLE_PREFIX_SHAPES,
+        ),
+        *named_cases(
+            "test_other_shapes_stay_refused_with_a_port_listed", "command", _STILL_REFUSED
+        ),
+        *named_cases("test_a_forwarding_option_keeps_the_refusal", "command", _FORWARDS),
+        *named_cases(
+            "test_a_connection_without_its_own_listed_port_is_refused",
+            "command",
+            _UNPORTED_OPERAND,
+        ),
+    ],
+)
+def test_a_shape_the_allowance_does_not_cover_stays_refused(home, audits, command):
     _list_ports(home, [1053])
     assert _rule_of(command) == _RULE
     assert audits == []
@@ -460,8 +446,20 @@ _RSYNC_UNMODELED = [
 ]
 
 
-@pytest.mark.parametrize("command", _RSYNC_UNMODELED)
-def test_an_unmodeled_rsync_option_keeps_the_refusal(home, audits, command):
+@pytest.mark.parametrize(
+    "command",
+    [
+        *named_cases(
+            "test_a_listed_port_on_another_loopback_address_stays_refused",
+            "command",
+            _OTHER_LOOPBACK_SPELLINGS,
+        ),
+        *named_cases(
+            "test_an_unmodeled_rsync_option_keeps_the_refusal", "command", _RSYNC_UNMODELED
+        ),
+    ],
+)
+def test_a_connection_the_reader_cannot_place_on_loopback_stays_refused(home, audits, command):
     _list_ports(home, [1053])
     assert fwd.loopback_ports(command) is None
     assert _rule_of(command) == _RULE
@@ -506,8 +504,22 @@ _RSYNC_SHELL_SPLIT = [
 ]
 
 
-@pytest.mark.parametrize("command", _RSYNC_SHELL_SPLIT)
-def test_an_rsync_remote_shell_rsync_splits_differently_is_refused(home, audits, command):
+@pytest.mark.parametrize(
+    "command",
+    [
+        *named_cases(
+            "test_a_port_longer_than_five_digits_keeps_the_refusal",
+            "command",
+            _LONGER_THAN_FIVE_DIGITS,
+        ),
+        *named_cases(
+            "test_an_rsync_remote_shell_rsync_splits_differently_is_refused",
+            "command",
+            _RSYNC_SHELL_SPLIT,
+        ),
+    ],
+)
+def test_a_port_the_reader_cannot_read_exactly_stays_refused(home, audits, command):
     _list_ports(home, [1053])
     assert fwd.exempt_ports(command, frozenset({1053})) is None
     assert _rule_of(command) == _RULE

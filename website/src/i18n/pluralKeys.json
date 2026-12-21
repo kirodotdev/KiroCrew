@@ -133,6 +133,7 @@
   "pages.chat.subagentCompletionCard.chip_ok",
   "pages.chat.subagentCompletionCard.chip_failed",
   "pages.chat.subagentCompletionCard.chip_stopped",
+  "pages.chat.subagentCompletionCard.chip_no_final_reply",
   "pages.chat.subagentRunCard.agent",
   "pages.chat.subagentRunCard.agent_finished",
   "pages.chat.subagentRunCard.agent_never_started",
@@ -222,7 +223,6 @@
   "pages.membersPage.activity_routed_count",
   "pages.membersPage.held_limits_auto_schedules",
   "pages.membersPage.hidden_more_count",
-  "pages.membersPage.hidden_named_hint",
   "pages.membersPage.member_count",
   "pages.membersPage.member_count_filtered",
   "pages.membersPage.patrol_tasks_open",
@@ -425,6 +425,7 @@
   "pages.chat.gatewayNotice.turn_limit_hours",
   "pages.chat.gatewayNotice.background_turn_waited",
   "pages.chat.gatewayNotice.eager_spawn_stopped",
+  "pages.chat.gatewayNotice.tool_call_as_text_partial",
   "pages.schedulePage.batchActions.batch_failed",
   "pages.schedulePage.batchActions.batch_failed_reason",
   "pages.schedulePage.batchActions.changes_n_jobs",
@@ -520,5 +521,13 @@
   "pages.wrapped.solo_unit",
   "pages.wrapped.toast_saved_all",
   "pages.wrapped.toast_saved_zip",
-  "pages.wrapped.toast_site_saved"
+  "pages.wrapped.toast_site_saved",
+  "pages.chat.backgroundTasks.count_running",
+  "pages.chat.backgroundTasks.count_done",
+  "pages.chat.backgroundTasks.count_failed",
+  "pages.chat.backgroundTasks.count_stopped",
+  "pages.chat.mcpLoadingBar.connecting_count",
+  "pages.chat.mcpLoadingBar.connected_count",
+  "components.notifications.systemNote.trust_turned_off_in_chats_body",
+  "components.notifications.systemNote.reads_turned_off_in_chats_body"
 ]

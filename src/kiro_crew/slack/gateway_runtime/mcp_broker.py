@@ -14,6 +14,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Collection
 
 if TYPE_CHECKING:
+    import time
+
     from kiro_crew.slack.gateway import (
         L4_GATEWAYD,
         LADDER,
@@ -31,6 +33,7 @@ if TYPE_CHECKING:
         logger,
         maintenance_executor,
         pin_gateway_part,
+        platform_compat,
         resolve_prefetch,
         rewrite_agents,
         rewrite_kwargs,
@@ -154,54 +157,65 @@ async def _auto_share_mcp_servers(self: GatewayOrchestrator) -> None:
     start) are off the readiness path. The stubs, new and already configured, are
     applied through :func:`_apply_mcp_stub`, the same live path a Share press
     takes (a broker start, then the provider factory refresh), so new chats get
-    them with no gateway restart; chats that start before it lands run the
-    servers per chat. Best effort, like the pass itself
-    (``mcp_gateway.auto_share``): a failure keeps the configured stub set.
+    them with no gateway restart. Resumed and pre-started chats wait for that
+    apply (``live_manager.wait_for_boot_apply``, bounded); a chat a person
+    starts before it lands runs the servers per chat. Best effort, like the
+    pass itself (``mcp_gateway.auto_share``): a failure keeps the configured
+    stub set.
     """
     from kiro_crew.mcp_gateway.auto_share import (
         declaration_files_stat,
         declared_launches,
         mcp_sources_fingerprint,
     )
+    from kiro_crew.mcp_gateway.live_manager import release_boot_apply_hold
     from kiro_crew.mcp_gateway.overlay_prune import reclaim_set_aside_overlays
     from kiro_crew.mcp_gateway.rewriter import resolve_overlay_dir
 
-    # Last run's overlays, moved aside before the bind.
-    await asyncio.to_thread(
-        reclaim_set_aside_overlays, resolve_overlay_dir(self._cfg.mcp_gateway.overlay_dir)
-    )
-    # The watch's baseline is what the apply below reads, or older: an edit that
-    # lands while the broker starts is then seen by the watch's first poll.
-    baseline = (
-        await asyncio.to_thread(declaration_files_stat),
-        await asyncio.to_thread(declared_launches),
-        await asyncio.to_thread(mcp_sources_fingerprint),
-    )
-    pending = False
-    if self._cfg.mcp_gateway.enabled:
-        from kiro_crew.mcp_gateway.auto_share import share_declared_servers
+    try:
+        # Last run's overlays, moved aside before the bind.
+        await asyncio.to_thread(
+            reclaim_set_aside_overlays, resolve_overlay_dir(self._cfg.mcp_gateway.overlay_dir)
+        )
+        # The watch's baseline is what the apply below reads, or older: an edit that
+        # lands while the broker starts is then seen by the watch's first poll.
+        baseline = (
+            await asyncio.to_thread(declaration_files_stat),
+            await asyncio.to_thread(declared_launches),
+            await asyncio.to_thread(mcp_sources_fingerprint),
+        )
+        pending = False
+        if self._cfg.mcp_gateway.enabled:
+            from kiro_crew.mcp_gateway.auto_share import share_declared_servers
 
+            try:
+                await asyncio.to_thread(share_declared_servers)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 -- the watch's first poll runs it again
+                # The configured stubs still start below.
+                logger.warning("mcp auto-share: the share pass failed", exc_info=True)
+                pending = True
         try:
-            await asyncio.to_thread(share_declared_servers)
+            result = await self._apply_mcp_stub()
+            if not result.get("stub_servers"):
+                # No broker, so no approval persist: a note naming servers that left
+                # the share list is removed here instead.
+                self._schedule_paused_share_note()
+            # As in the watch: a start the broker is retrying has landed.
+            pending = pending or (not result.get("applied", True) and not self._mcp_gateway_pending)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 -- the watch's first poll runs it again
-            # The configured stubs still start below.
-            logger.warning("mcp auto-share: the share pass failed", exc_info=True)
+            logger.warning("mcp auto-share: could not apply the new stubs", exc_info=True)
             pending = True
-    try:
-        result = await self._apply_mcp_stub()
-        if not result.get("stub_servers"):
-            # No broker, so no approval persist: a note naming servers that left
-            # the share list is removed here instead.
-            self._schedule_paused_share_note()
-        # As in the watch: a start the broker is retrying has landed.
-        pending = pending or (not result.get("applied", True) and not self._mcp_gateway_pending)
-    except asyncio.CancelledError:
-        raise
-    except Exception:  # noqa: BLE001 -- the watch's first poll runs it again
-        logger.warning("mcp auto-share: could not apply the new stubs", exc_info=True)
-        pending = True
+    finally:
+        # An apply that lands has refreshed the session defaults (or had nothing
+        # to route), so a chat that starts now reads the stubs. Released on every
+        # exit: a failed apply, a broker
+        # start that is retrying or a cancel lets the held chats start at once,
+        # on their own servers.
+        release_boot_apply_hold()
     await self._watch_mcp_declarations(pending=pending, baseline=baseline)
 
 
@@ -224,7 +238,8 @@ async def _watch_mcp_declarations(
     so an edited command or args takes effect, as the next start would), which
     also resets the open chats so they pick the new stubs up. A routed server
     that only moved between declaring files (the same launch in one more agent
-    spec, or one fewer) has its overlays rewritten in place
+    spec, or one fewer), or whose per-tool grant in a spec's ``tools`` changed
+    (its stub's ``--granted-tools``), has its overlays rewritten in place
     (:func:`_refresh_mcp_overlays`) and restarts nothing, unless that refresh
     says a restart is needed. An unrelated spec
     edit leaves the broker alone. It runs for the gateway's lifetime: while
@@ -341,12 +356,37 @@ async def _watch_mcp_declarations(
                 why.append("an earlier apply did not land")
             if shared_now:
                 why.append(f"shared or dropped: {', '.join(shared_now)}")
+            replaced = False
             if edited := _routed_among(edited_launch_names(launches, current), routed):
-                why.append(f"launch changed: {', '.join(edited)}")
-            if not why and (
-                moved := _routed_among(changed_launch_names(launches, current), routed)
-            ):
-                # Only WHICH agents declare a routed server moved: the daemon
+                # Only the launch of routed servers moved: the running daemon
+                # swaps just their targets and drains just their backends, and
+                # only the chats that used them are reset. Anything it cannot
+                # swap in place (another change in the same pass, a refused
+                # launch, a daemon that cannot prove the sender) keeps the
+                # restart.
+                if not why and (await self._replace_mcp_targets(edited)).get("applied"):
+                    replaced = True
+                else:
+                    why.append(f"launch changed: {', '.join(edited)}")
+            moved = _routed_among(changed_launch_names(launches, current), routed)
+            if replaced:
+                # The swap's rewrite wrote every overlay, which can also add an
+                # edited server to another agent or carry servers that only moved
+                # between agent specs. Chats that apply an MCP change at their
+                # next turn take it then, as in the branch below; one whose
+                # projection did not change keeps it.
+                try:
+                    if self.sessions is not None:
+                        mark_sessions_for_mcp_change(self.sessions)
+                except Exception:  # noqa: BLE001 -- the overlays already landed
+                    logger.warning(
+                        "mcp auto-share: could not mark live sessions for the change",
+                        exc_info=True,
+                    )
+            # A swap already reset the chats that used the edited servers.
+            if not replaced and not why and moved:
+                # Only WHICH agents declare a routed server, or which of its
+                # tools their ``tools`` grant one by one, moved: the daemon
                 # already holds that launch, so the overlays are rewritten in
                 # place and no chat is reset. Another program that takes turns
                 # with the rebuild on a spec would otherwise restart the broker
@@ -358,7 +398,8 @@ async def _watch_mcp_declarations(
                     why.append(f"overlays not refreshed in place for: {', '.join(moved)}")
                 else:
                     logger.info(
-                        "mcp auto-share: %s moved between agent specs; no broker restart",
+                        "mcp auto-share: %s moved between agent specs or changed its "
+                        "per-tool grant; no broker restart",
                         ", ".join(moved),
                     )
                     # An open chat whose backend applies an MCP change at its
@@ -946,6 +987,7 @@ async def _stop_mcp_broker(self: GatewayOrchestrator) -> None:
             await stop_active_service()
         except Exception:
             logger.exception("mcp-gateway: resource subscription holders did not stop cleanly")
+    from kiro_crew.mcp_gateway import backend_record
     from kiro_crew.mcp_gateway.live_manager import set_live_manager
 
     managers = (self._mcp_gateway_pending, self._mcp_gateway_manager)
@@ -955,8 +997,38 @@ async def _stop_mcp_broker(self: GatewayOrchestrator) -> None:
     for mgr in managers:
         if mgr is None:
             continue
+        # Read before shutdown() clears it: the daemon this manager spawned (an
+        # adopted one has none).
+        daemon = getattr(mgr, "_process", None)
+        if daemon is not None and daemon.returncode is not None:
+            daemon = None
+        # The backends its record lists, for the line below. The read runs alongside
+        # the stop, so it never holds back the SIGTERM; a read that failed, or is
+        # still unfinished a second after the stop, leaves the count unknown.
+        listed: asyncio.Future[str] | None = None
+        if daemon is not None:
+            record = backend_record.record_path(mgr.socket_path)
+            listed = asyncio.get_running_loop().run_in_executor(None, record.read_text, "utf-8")
+        started = time.monotonic()
         try:
             await mgr.shutdown()
+            if daemon is not None and listed is not None:
+                took = time.monotonic() - started
+                count: int | str = "an unknown number of"
+                with contextlib.suppress(TimeoutError, OSError, ValueError):
+                    count = len(backend_record.parse(await asyncio.wait_for(listed, timeout=1.0)))
+                code = daemon.returncode
+                ended = {
+                    -platform_compat.SIGKILL: "SIGKILLed",
+                    None: "has no exit status yet",
+                }
+                logger.info(
+                    "mcp-gateway: broker pid=%s %s in %.1fs; %s backends on record at the stop",
+                    daemon.pid,
+                    ended.get(code, f"exited with code {code}"),
+                    took,
+                    count,
+                )
         except Exception:
             logger.exception("mcp-gateway: broker shutdown failed")
 
@@ -1242,6 +1314,163 @@ async def _refresh_mcp_overlays(
         )
         return {"applied": False, "restart_required": True}
     return {"applied": True, "restart_required": False, "serving_stub_servers": sorted(serving)}
+
+
+async def _replace_mcp_targets(self: GatewayOrchestrator, servers: Collection[str]) -> dict:
+    """Apply a launch change of routed *servers* to the running daemon, no restart.
+
+    The declaration watch calls it when only the launch of servers the broker
+    already routes moved. It runs the start's rewrite pass with the start's
+    policy (sharing records each launch it admits, ``LaunchApprovals.auto``)
+    into a throwaway directory first, and goes on only when that pass names the
+    same routed servers, leaves every other server's target as the daemon holds
+    it, and was built from the inputs and fixed-at-start settings the broker
+    started with. The approvals are saved before the daemon is told, so its
+    spawn check (which reads the store) admits the new launch; the daemon then
+    swaps those targets and drains only their backends (``replace-targets``);
+    the real overlays are written last. Any other answer is ``applied: False``,
+    and the caller restarts the broker as before, so no approval, filter or
+    spawn check is skipped by this path.
+
+    An open chat whose stub registered before the swap would re-attach under its
+    old pool key and keep the old launch, args and env, so the chats the daemon's
+    mount ledger names for those servers are reset, a busy one when its turn ends
+    (``target_replace.chats_to_reset``; a chat it cannot place is reset too).
+    Every other chat keeps its MCP servers. A server declared with different args
+    by two agents, or one with a connection-private backend, is left to the
+    restart.
+    """
+    from kiro_crew.mcp_gateway.backend_tmp import allocate_probe_tmp
+    from kiro_crew.mcp_gateway.folder_use import mate_vault_stems
+    from kiro_crew.mcp_gateway.overlay_refresh import rewrite_policy
+    from kiro_crew.mcp_gateway.rewriter import take_pass_inputs as rewriter_take_pass_inputs
+    from kiro_crew.mcp_gateway.target_replace import (
+        changed_entries,
+        chats_to_reset,
+        replace_targets,
+    )
+
+    def _pass(inputs: dict, overlay_dir: Path | None) -> tuple[LaunchApprovals, dict, Any]:
+        approvals = load_approvals()
+        approvals.auto = True
+        approvals.auto_withheld = mate_vault_stems()
+        kwargs = inputs if overlay_dir is None else {**inputs, "overlay_dir": overlay_dir}
+        _r, env = rewrite_agents(**kwargs, approvals=approvals)
+        env, _dropped = filter_target_env(env, approvals)
+        return approvals, env, rewrite_policy(kwargs["overlay_dir"])
+
+    def _probe(
+        inputs: dict, policy: dict | None, running: dict[str, str]
+    ) -> tuple[str, LaunchApprovals | None, dict[str, str]]:
+        cfg = live.load_last_valid(self._cfg)
+        if rewrite_kwargs(cfg, frozenset(inputs["stub_servers"])) != inputs:
+            return "a rewrite input changed since the broker started", None, {}
+        scratch = allocate_probe_tmp()
+        try:
+            approvals, env, probe_policy = _pass(inputs, scratch / "agents")
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+        if policy is None or probe_policy != policy:
+            return "a setting fixed at gateway start has changed", None, {}
+        if changed_entries(running, env, servers) is None:
+            return "the routed set or another server's target moved", None, {}
+        return "", approvals, env
+
+    def _rewrite(inputs: dict) -> dict[str, str]:
+        _approvals, env, _policy = _pass(inputs, None)
+        rewriter_take_pass_inputs(inputs["overlay_dir"])
+        return env
+
+    lock = getattr(self, "_mcp_overlay_refresh_lock", None)
+    if lock is None:
+        lock = asyncio.Lock()
+        self._mcp_overlay_refresh_lock = lock
+    async with lock:
+        manager = self._mcp_gateway_manager
+        inputs = getattr(self, "_mcp_rewrite_inputs", None)
+        serving = self._mcp_stub_servers_started
+        cfg = await asyncio.to_thread(live.load_last_valid, self._cfg)
+        configured = frozenset(cfg.mcp_gateway.stub_servers)
+        if manager is None or not serving or not inputs or configured != serving:
+            return {"applied": False}
+        loop = asyncio.get_running_loop()
+        try:
+            reason, approvals, new_env = await loop.run_in_executor(
+                maintenance_executor(),
+                _probe,
+                dict(inputs),
+                getattr(self, "_mcp_rewrite_policy", None),
+                dict(self._mcp_target_env),
+            )
+            if approvals is None:
+                logger.info("mcp-gateway: restarting the broker for a launch change: %s", reason)
+                return {"applied": False}
+            if not await self._save_launch_approvals(approvals):
+                return {"applied": False}
+            # A chat that opens from here until the overlays are rewritten may
+            # register after the daemon's ledger read; it is reset too.
+            open_before = set(self.sessions.session_keys()) if self.sessions is not None else set()
+            reply = await replace_targets(manager, servers, new_env)
+            if reply is None:
+                return {"applied": False}
+            written = await loop.run_in_executor(maintenance_executor(), _rewrite, dict(inputs))
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 -- the restart rebuilds everything from one pass
+            logger.warning("mcp-gateway: in-place launch replace failed", exc_info=True)
+            return {"applied": False}
+        if written != new_env:
+            # The daemon took the probe's map but the overlays now describe
+            # another: the restart rebuilds both from one pass.
+            logger.warning("mcp-gateway: the overlay rewrite disagreed with its probe")
+            return {"applied": False}
+        self._mcp_target_env = dict(new_env)
+        # The pre-resolve loop holds the map it started with.
+        task = self._mcp_resolve_prefetch
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        self._mcp_resolve_prefetch = asyncio.create_task(
+            self._mcp_resolve_prefetch_loop(dict(new_env))
+        )
+    # Only the chats that may hold a stub of a swapped server are reset (a busy
+    # one when its turn ends); every other chat keeps its MCP servers. The warm
+    # pool's processes read the old overlays, so the pool is refilled first.
+    reset: list[str] = []
+    if self.sessions is not None:
+        await self.sessions.refresh_defaults()
+        opened = set(self.sessions.session_keys()) - open_before
+        reset = sorted(set(chats_to_reset(self.sessions, reply)) | opened)
+        if reply.get("complete") is not True:
+            logger.warning(
+                "mcp-gateway: gatewayd's mount ledger may have lost a chat; "
+                "resetting every open chat for this launch change"
+            )
+        await self.sessions.reset_after_turns(reset)
+    # The row the start writes for its pass, plus which servers were swapped.
+    # Names only; a launch's args and env may carry tokens.
+    try:
+        sel().log_api_access(
+            caller="gateway",
+            operation="mcp_launch_approval",
+            outcome="denied" if approvals.refused else "recorded",
+            source="gateway",
+            resources=(
+                f"replaced={','.join(sorted(servers))} "
+                f"recorded={','.join(sorted(approvals.names.get(s, s) for s in approvals.captured))} "
+                f"refused={','.join(sorted(approvals.names.get(s, s) for s in approvals.refused))}"
+            ),
+        )
+    except Exception:
+        logger.debug("mcp launch approvals: SEL write failed", exc_info=True)
+    logger.info(
+        "mcp-gateway: replaced the launch of %s in the running broker; "
+        "%d chat(s) that used it reset, the rest keep their MCP servers",
+        ", ".join(sorted(servers)),
+        len(reset),
+    )
+    return {"applied": True, "sessions_reset": len(reset)}
 
 
 def _wire_mcp_gateway_dashboard(self: GatewayOrchestrator) -> None:

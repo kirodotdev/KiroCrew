@@ -34,6 +34,8 @@ from kiro_crew.validation import sanitize_string
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.hooks")
 
+_MAX_HOOK_TEST_CONTEXT_CHARS = 10000
+
 
 def _sel():
     """Late-binding _sel() for test monkeypatch compatibility."""
@@ -357,8 +359,8 @@ async def api_hook_test(request: web.Request) -> web.Response:
     assert body is not None  # (dict, None) on success
     raw_context = body.get("context", "test")
     context = sanitize_string(raw_context)
-    if len(context) > 10000:  # Max context length for hook test
-        context = context[:10000]
+    if len(context) > _MAX_HOOK_TEST_CONTEXT_CHARS:
+        context = context[:_MAX_HOOK_TEST_CONTEXT_CHARS]
     # Mirror ScriptHookStore.fire()'s per-event stdin payload so the FULL
     # context reaches the hook here exactly as it does on a live fire. The env
     # var KIROCREW_HOOK_CONTEXT is capped at 500 chars in run_script_hook for
@@ -503,8 +505,11 @@ async def api_kiro_hooks(request: web.Request) -> web.Response:
         bundled = {}
     # Compare against the shipped form and the form the spec build writes: on
     # Windows the bundled audit hook is rewritten for ``cmd /c``, and a spec not
-    # yet re-synced still holds the shipped POSIX one. Either is Crew's own hook.
-    bundled_forms = (bundled, platform_spec_hooks(bundled))
+    # yet re-synced still holds the shipped POSIX one, or the Windows form the
+    # previous version built. Each is Crew's own hook.
+    from kiro_crew.shell_audit_log import previous_platform_spec_hooks
+
+    bundled_forms = (bundled, platform_spec_hooks(bundled), previous_platform_spec_hooks(bundled))
 
     def _hook_row_key(event: str, entry: object) -> tuple[str, str, str] | None:
         """``(event, command, matcher)`` for one hook row, or ``None`` to skip it.

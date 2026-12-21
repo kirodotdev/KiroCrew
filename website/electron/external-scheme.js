@@ -57,7 +57,9 @@ const { HOSTNAME_RE } = require("./validation");
 //
 // MUST stay byte-identical to the panel's pane URLs (`PANE_URL` in
 // pages/settings/computerUseSetup.ts), the only sender. A drift here is a dead
-// button, not a security hole; this module's own test pins the pair.
+// button, not a security hole; this module's own test pins the pair. The
+// dashboard window's handler below and the desktop agent panel's
+// (runtime/desktop-agent/panel-window.js) both read this one list.
 const EXTERNAL_URLS = Object.freeze([
   "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
   "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",

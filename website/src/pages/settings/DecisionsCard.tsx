@@ -12,17 +12,21 @@ import { SettingsLink } from '../../components/SettingsLink'
 import { Suspense, lazy } from 'react'
 import { SettingsCard, SettingsToggle, SettingsInput } from '../../components/settings'
 import { useAvailableModelsQuery } from '../../hooks/useAvailableModels'
+import { SUB_AGENT_TASKS_SETTING_ID } from '../../components/commandPalette/settingsSearchCore'
 import {
   DECISIONS_BUCKET_PATH,
   DECISIONS_LANE_LLM,
+  DECISIONS_MODEL_POINT,
   DECISIONS_MODEL_ROUTE_PATH,
   DECISIONS_NUDGE_WAKE_MODEL_PATH,
   DECISIONS_NUDGE_WAKE_POINT,
   DECISIONS_NUDGE_WAKE_PROVIDER_PATH,
   POINT_ACTIVE,
   POINT_NEEDS_SCOPE,
+  POINT_TOO_SLOW,
   readDecisions,
   readModelRoute,
+  readModelRouteDerive,
   readNudgeWake,
   type DecisionPointRow,
 } from './decisionsPreview'
@@ -174,15 +178,17 @@ const DISCLOSED_SETTING_IDS = new Set([
 ])
 
 /**
- * The judge point's two controls, as links name them: by config key (Settings
- * search) or by search id (All settings). Both are drawn only in that point's
- * panel, so a link to either opens it.
+ * Controls drawn only in one point's panel, each to the point whose panel draws it,
+ * keyed as links name them: the judge point's two selects by config key (Settings
+ * search) and by search id (All settings), and the model-routing point's sub-agent
+ * task switch by search id. A link to any of them opens that point's panel.
  */
-const JUDGE_SETTING_TARGETS = new Set([
-  `key:${DECISIONS_NUDGE_WAKE_PROVIDER_PATH}`,
-  `key:${DECISIONS_NUDGE_WAKE_MODEL_PATH}`,
-  'developer.which-judge-answers',
-  'developer.model-for-the-small-model-judge',
+const SETTING_TARGET_POINT: ReadonlyMap<string, string> = new Map([
+  [`key:${DECISIONS_NUDGE_WAKE_PROVIDER_PATH}`, DECISIONS_NUDGE_WAKE_POINT],
+  [`key:${DECISIONS_NUDGE_WAKE_MODEL_PATH}`, DECISIONS_NUDGE_WAKE_POINT],
+  ['developer.which-judge-answers', DECISIONS_NUDGE_WAKE_POINT],
+  ['developer.model-for-the-small-model-judge', DECISIONS_NUDGE_WAKE_POINT],
+  [SUB_AGENT_TASKS_SETTING_ID, DECISIONS_MODEL_POINT],
 ])
 
 /** The one notice any failed write on this card renders into. */
@@ -238,10 +244,11 @@ export function DecisionsCard() {
   // the highlight to a guess. `null` resolves to the first row below, and the
   // derived value cannot outlive a row the gateway stopped shipping.
   const [highlighted, setHighlighted] = useState<string | null>(null)
-  const judgeTargeted = highlightTarget !== null && JUDGE_SETTING_TARGETS.has(highlightTarget)
+  const targetedPoint =
+    highlightTarget !== null ? SETTING_TARGET_POINT.get(highlightTarget) : undefined
   useEffect(() => {
-    if (judgeTargeted) setHighlighted(DECISIONS_NUDGE_WAKE_POINT)
-  }, [judgeTargeted])
+    if (targetedPoint) setHighlighted(targetedPoint)
+  }, [targetedPoint])
   const rows = view.points
   const ids = rows.map(r => r.id)
   const shown = highlighted !== null && ids.includes(highlighted) ? highlighted : (ids[0] ?? '')
@@ -249,6 +256,9 @@ export function DecisionsCard() {
 
   /* ── Reads that feed the panels ──────────────────────────────────────────── */
   const modelRoute = readModelRoute(configQ.data)
+  // Whether a sub-agent start is routed at all, which decides whether the switch that
+  // consents to sending its task is drawn.
+  const modelRouteDerive = readModelRouteDerive(configQ.data)
   // The judge point's own two values, read on the same terms as the tier map above.
   const nudgeWake = readNudgeWake(configQ.data)
   // INHERIT first, then every advertised id the judge pin's save takes: the backend
@@ -358,7 +368,6 @@ export function DecisionsCard() {
   // are maps rather than a lookup into a nested catalog object.
   const POINT_NAME: Record<string, string> = {
     'skills.select': i18nT('pages.developer.featurePreviewsTab.decisions_point_skills_select'),
-    'tool.risk': i18nT('pages.developer.featurePreviewsTab.decisions_point_tool_risk'),
     'message.steer': i18nT('pages.developer.featurePreviewsTab.decisions_point_message_steer'),
     'model.route': i18nT('pages.developer.featurePreviewsTab.decisions_point_model_route'),
     'compaction.keep': i18nT(
@@ -367,10 +376,10 @@ export function DecisionsCard() {
     'memory.recall': i18nT('pages.developer.featurePreviewsTab.decisions_point_memory_recall'),
     'nudge.wake': i18nT('pages.developer.featurePreviewsTab.decisions_point_nudge_wake'),
     'browser.step': i18nT('pages.developer.featurePreviewsTab.decisions_point_browser_step'),
+    'voice.addressed': i18nT('pages.developer.featurePreviewsTab.decisions_point_voice_addressed'),
   }
   const POINT_WHAT: Record<string, string> = {
     'skills.select': i18nT('pages.developer.featurePreviewsTab.decisions_what_skills_select'),
-    'tool.risk': i18nT('pages.developer.featurePreviewsTab.decisions_what_tool_risk'),
     'message.steer': i18nT('pages.developer.featurePreviewsTab.decisions_what_message_steer'),
     'model.route': i18nT('pages.developer.featurePreviewsTab.decisions_what_model_route'),
     'compaction.keep': i18nT(
@@ -381,10 +390,12 @@ export function DecisionsCard() {
     ),
     'nudge.wake': i18nT('pages.developer.featurePreviewsTab.decisions_what_nudge_wake'),
     'browser.step': i18nT('pages.developer.featurePreviewsTab.decisions_what_browser_step'),
+    'voice.addressed': i18nT('pages.developer.featurePreviewsTab.decisions_what_voice_addressed'),
   }
   const STATUS_WORD: Record<string, string> = {
     [POINT_ACTIVE]: i18nT('pages.developer.featurePreviewsTab.decisions_status_active'),
     [POINT_NEEDS_SCOPE]: i18nT('pages.developer.featurePreviewsTab.decisions_status_needs_scope'),
+    [POINT_TOO_SLOW]: i18nT('pages.developer.featurePreviewsTab.decisions_status_too_slow'),
   }
   const smallModelJudgeWord = i18nT(
     'pages.developer.featurePreviewsTab.decisions_status_judged_by_small_model',
@@ -396,6 +407,7 @@ export function DecisionsCard() {
     compaction: i18nT('pages.developer.featurePreviewsTab.decisions_compaction'),
     memory_text: i18nT('pages.developer.featurePreviewsTab.decisions_memory_text'),
     nudge_evidence: i18nT('pages.developer.featurePreviewsTab.decisions_nudge_evidence'),
+    desktop_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_text'),
     browser: i18nT('pages.developer.featurePreviewsTab.decisions_browser'),
   }
   const SCOPE_DESC: Record<string, string> = {
@@ -403,7 +415,11 @@ export function DecisionsCard() {
     compaction: i18nT('pages.developer.featurePreviewsTab.decisions_compaction_desc'),
     memory_text: i18nT('pages.developer.featurePreviewsTab.decisions_memory_text_desc'),
     nudge_evidence: i18nT('pages.developer.featurePreviewsTab.decisions_nudge_evidence_desc'),
+    desktop_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_text_desc'),
     browser: i18nT('pages.developer.featurePreviewsTab.decisions_browser_desc'),
+  }
+  const SCOPE_HINT: Record<string, string> = {
+    desktop_text: i18nT('pages.developer.featurePreviewsTab.decisions_desktop_text_hint'),
   }
   const TIER_LABEL: Record<string, string> = {
     simple: i18nT('pages.developer.featurePreviewsTab.decisions_tier_simple'),
@@ -431,10 +447,10 @@ export function DecisionsCard() {
   // fail-closed direction: a build whose gateway names a scope this dashboard does not
   // know must not draw it as granted.
   const SCOPE_GRANTED: Record<string, boolean> = {
-    tool_args: view.toolArgs,
     compaction: view.compaction,
     memory_text: view.memoryText,
     nudge_evidence: view.nudgeEvidence,
+    desktop_text: view.desktopText,
     browser: view.browser,
   }
 
@@ -900,7 +916,7 @@ export function DecisionsCard() {
                     className={`ml-auto shrink-0 rounded px-1 text-[10px] font-medium ${
                       row.status === POINT_ACTIVE
                         ? 'text-accent'
-                        : row.status === POINT_NEEDS_SCOPE
+                        : row.status === POINT_NEEDS_SCOPE || row.status === POINT_TOO_SLOW
                           ? 'text-warn'
                           : 'text-muted'
                     }`}
@@ -947,6 +963,7 @@ export function DecisionsCard() {
                     scopeDescription={
                       shownRow.needsScope ? SCOPE_DESC[shownRow.needsScope] : undefined
                     }
+                    scopeHint={shownRow.needsScope ? SCOPE_HINT[shownRow.needsScope] : undefined}
                     scopeGranted={
                       shownRow.needsScope ? SCOPE_GRANTED[shownRow.needsScope] === true : false
                     }
@@ -961,6 +978,11 @@ export function DecisionsCard() {
                     onBrowserImagesChange={v =>
                       scopeMut.mutate({ scope: 'browser_images', value: v })
                     }
+                    toolArgsLabel={SCOPE_LABEL.tool_args}
+                    toolArgsDescription={SCOPE_DESC.tool_args}
+                    toolArgs={view.toolArgs}
+                    onToolArgsChange={v => scopeMut.mutate({ scope: 'tool_args', value: v })}
+                    modelRouteDerive={modelRouteDerive}
                     modelRoute={modelRoute}
                     modelNames={modelsQ.data.map(m => m.name)}
                     tierLabel={TIER_LABEL}

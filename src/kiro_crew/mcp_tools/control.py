@@ -808,6 +808,7 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
         MAX_MONITOR_WAKE_INSTRUCTIONS_CHARS,
         MIN_MONITOR_CADENCE_SECS,
         PULL_REQUEST_SUPERSEDED_INCOMPLETE_IDENTITY,
+        agent_stop_admits_rearm,
         retained_outcome_blocks_rearm,
     )
     from kiro_crew.monitoring.registry import (  # noqa: F401

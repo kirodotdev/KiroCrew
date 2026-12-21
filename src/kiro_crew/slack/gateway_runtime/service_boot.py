@@ -96,9 +96,6 @@ if TYPE_CHECKING:
         warn_unreadable_tracked_channels,
     )
 
-    # The facade's KAS floor task (``process_entry._start_kas_cli_floor``); read only.
-    _KAS_CLI_FLOOR_TASK: asyncio.Task[None] | None
-
 
 async def _auto_open_dashboard(
     self: GatewayOrchestrator, dashboard_url: str, *, print_link: bool
@@ -287,7 +284,13 @@ async def _init_services(self: GatewayOrchestrator) -> None:
         from kiro_crew.slack.relay_inbound import install_relay_route
 
         install_relay_route(self)
-    self.slack = RealSlackClient(self._bot_token) if self._slack_enabled else None
+    from kiro_crew.slack.web_api import system_proxy_off_loop as _slack_system_proxy
+
+    self.slack = (
+        RealSlackClient(self._bot_token, proxy=await _slack_system_proxy())
+        if self._slack_enabled
+        else None
+    )
     # Slack agent sessions (status, title, native Stop): the driver is attached
     # at boot and reads slack.agent_sessions (and the install's capability) live.
     from kiro_crew.slack.agent_sessions.status import configure as _configure_agent_sessions
@@ -847,10 +850,6 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
 
         restart_admission.wire(self.dashboard_state, self)
     if self.dashboard_state and not self._test_mode:
-        # Told once, after the KAS floor answers: a Kiro CLI pick now runs on KAS.
-        from kiro_crew import kiro_on_kas_notice
-
-        kiro_on_kas_notice.schedule(self.dashboard_state, _KAS_CLI_FLOOR_TASK)
         # Told when Crew bots cannot follow the Settings harness and run on KAS.
         from kiro_crew import crewmate_harness_notice
 
@@ -1140,13 +1139,19 @@ async def run(self: GatewayOrchestrator) -> None:
 
     # The MCP gateway broker starts after the socket binds, from the auto-share
     # task below (no-new-work-on-gateway-boot-path): its rewrite and daemon start
-    # took about 4 s on a heavy home. A chat that starts before it lands runs
-    # its servers per chat until it is reset. Last run's overlays are moved aside
-    # first, in one rename (deleted after the bind): they name last run's stubs,
-    # so such a chat would start a server since removed.
+    # took about 4 s on a heavy home, and 2 min on a loaded host after a restart.
+    # A chat that starts before it lands runs its servers per chat until it is
+    # reset, so the hold taken here makes the chats the dashboard starts on its
+    # own (resumed after a restart, pre-started) wait for it, at most
+    # ``live_manager.BOOT_APPLY_WAIT_SECS`` from now; the auto-share task
+    # releases it. A turn a person sends does not wait. Last run's overlays are
+    # moved aside first, in one rename (deleted after the bind): they name last
+    # run's stubs, so such a chat would start a server since removed.
+    from kiro_crew.mcp_gateway.live_manager import hold_starts_until_boot_apply
     from kiro_crew.mcp_gateway.overlay_prune import set_aside_overlays
     from kiro_crew.mcp_gateway.rewriter import resolve_overlay_dir
 
+    hold_starts_until_boot_apply()
     await asyncio.to_thread(
         set_aside_overlays, resolve_overlay_dir(self._cfg.mcp_gateway.overlay_dir)
     )
@@ -1332,6 +1337,21 @@ async def run(self: GatewayOrchestrator) -> None:
         self._background_tasks.add(_owner_task)
         _owner_task.add_done_callback(self._background_tasks.discard)
 
+        # Store the Task Runner switch once (an upgraded install keeps its state, a
+        # new one starts off). Past KIROCREW_READY (no-new-work-on-gateway-boot-path),
+        # off-loop, fire-and-forget: a failure is logged and the next start retries.
+        from kiro_crew.taskrunner_switch import settle_task_runner_default
+
+        async def _settle_task_runner() -> None:
+            try:
+                await asyncio.to_thread(settle_task_runner_default)
+            except Exception:  # a migration must never break boot
+                logger.warning("Could not store the Task Runner switch", exc_info=True)
+
+        _settle_task = asyncio.create_task(_settle_task_runner())
+        self._background_tasks.add(_settle_task)
+        _settle_task.add_done_callback(self._background_tasks.discard)
+
         # A config file that does not parse is run on defaults: say so in the
         # terminal and the bell, naming the file, the line and the fix. Imported
         # here like the warnings above: this module's functions run on the
@@ -1347,6 +1367,13 @@ async def run(self: GatewayOrchestrator) -> None:
         _syntax_task = asyncio.create_task(_report_config_syntax_errors())
         self._background_tasks.add(_syntax_task)
         _syntax_task.add_done_callback(self._background_tasks.discard)
+
+    # A scheduled job whose MCP servers or sign-ins are missing, as after an
+    # update, is named in one bell note before its next run. It reads and writes
+    # only this data home, so it runs in test mode too.
+    from kiro_crew.notifications import cron_mcp_check_note
+
+    cron_mcp_check_note.schedule_at_start(self)
 
     # Disable and mark pending any app whose sessionApproval grant was never
     # consented to. Past KIROCREW_READY (no-new-work-on-gateway-boot-path):

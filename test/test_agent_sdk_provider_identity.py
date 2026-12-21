@@ -104,9 +104,10 @@ def test_module_is_dependency_free() -> None:
 def test_importing_this_module_does_not_load_the_acp_package() -> None:
     """Importing the predicate must not pull ``kiro_crew.acp`` into the process.
 
-    ``backend_install`` and ``drivers.acp`` load as expected; ``kiro_crew.acp`` stays
-    out only because ``drivers/acp.py`` defers it. The boundary gate exempts
-    ``agent_sdk/``, so it cannot catch this. Runs in a subprocess: ``sys.modules`` is shared.
+    Nor ``backend_install`` and ``drivers.acp``: the package's re-exports load on first
+    use. ``kiro_crew.acp`` stays out of every SDK consumer because ``drivers/acp.py``
+    defers it. The boundary gate exempts ``agent_sdk/``, so it cannot catch this. Runs
+    in a subprocess: ``sys.modules`` is shared.
     """
     probe = (
         "import sys\n"
@@ -134,10 +135,9 @@ def test_importing_this_module_does_not_load_the_acp_package() -> None:
         "drivers/acp.py must keep deferring its ACP imports into function bodies, "
         "or every SDK consumer pays the ACP package at import time"
     )
-    # Asserted, not merely tolerated: these DO load, and the module docstring
-    # says so. If a future change makes them lazy, update the docstring too.
-    assert loaded["backend_install"] is True
-    assert loaded["drivers_acp"] is True
+    # The module docstring says so; a change that loads them again updates it too.
+    assert loaded["backend_install"] is False
+    assert loaded["drivers_acp"] is False
 
 
 #: A converted file whose functions live in owner modules it composes: the

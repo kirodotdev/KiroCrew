@@ -23,7 +23,11 @@ from test_gateway_subagent_wiring import _Done, harness, make_info
 from kiro_crew.context_management import KEPT_ANSWER_CUT_NOTE
 from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
 from kiro_crew.dashboard.state import SUBAGENT_FINAL_COMPLETION_NOTE
+from kiro_crew.messaging.empty_turn_copy import EMPTY_TURN_NOTICE_AFTER_WORK
 from kiro_crew.slack import gateway as gw_mod
+
+#: What a run that called tools and then wrote no reply keeps as its result.
+_NO_REPLY_AFTER_WORK = f"_No response._\n\n{EMPTY_TURN_NOTICE_AFTER_WORK}"
 
 
 @pytest.fixture
@@ -376,6 +380,39 @@ async def test_a_wave_line_names_the_served_model_after_display_redaction(
     assert meta[gw_mod.SUBAGENT_COMPLETION_META_KEY] == gw_mod.wave_final_meta(
         chunk=1, chunks=1, ok=2, failed=0, stopped=0, total=2, credits=0.5
     )
+
+
+@pytest.mark.asyncio
+async def test_a_member_that_ended_partial_is_not_counted_as_succeeded(done: _Done) -> None:
+    slot = _busy_tab(done)
+    partial = make_info("w0", batch_id="w5", batch_total=2, result=_NO_REPLY_AFTER_WORK)
+    partial.partial = True
+
+    await done.done(partial)
+    await done.done(make_info("w1", batch_id="w5", batch_total=2))
+
+    ((text, _kind, meta),) = slot.queued
+    # The tally sentence the card regexes read keeps its shape; the next one names it.
+    assert (
+        "wave finished: 2 completed · 0 failed · 0 stopped of 2 agents. "
+        "1 of the completed runs ended without a final reply: their results may be "
+        "incomplete. All results delivered.\n"
+    ) in text
+    card = meta[gw_mod.SUBAGENT_COMPLETION_META_KEY]
+    assert (card["ok"], card.get("partial"), card["total"]) == (1, 1, 2)
+
+
+@pytest.mark.asyncio
+async def test_a_lone_run_that_ended_partial_says_so_in_its_card_facts(done: _Done) -> None:
+    slot = _busy_tab(done)
+    info = make_info(result=_NO_REPLY_AFTER_WORK)
+    info.partial = True
+
+    await done.done(info)
+
+    ((_text, _kind, meta),) = slot.queued
+    card = meta[gw_mod.SUBAGENT_COMPLETION_META_KEY]
+    assert (card["outcome"], card.get("partial")) == (gw_mod.OUTCOME_OK, True)
 
 
 @pytest.mark.asyncio

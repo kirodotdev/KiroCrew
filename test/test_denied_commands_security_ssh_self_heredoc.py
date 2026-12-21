@@ -490,6 +490,30 @@ def test_both_readings_walk_every_nested_payload(cmd, rule):
         # A payload whose later line, after a data body or a plain command, dials here.
         "bash -c 'cat <<EOF\nx\nEOF\nssh -p 22 localhost id'",
         "bash -c 'true\nssh -p 22 localhost id'",
+        # A double-quoted ``$( )``, then an ssh bash runs: on a later line of a body (after
+        # a CR here-document tag, a ``)`` in backticks or ``$[ ]``, a nested quote, a ``case``
+        # or an alias that makes one), after a ``#``, in a quoted script, after ``&&`` or in
+        # a ``trap`` word.
+        'echo "$(date)" "$(true\nssh -p 22 localhost id)"',
+        "echo \"$(cat <<'EOF'\r\nEOF\n)\nEOF\r\nssh -p 22 localhost id\n)\"",
+        "echo \"$(echo `)` '`'\nssh -p 22 localhost id)\"",
+        'echo "$(case x in x) echo hi >& esac;; y) true;; esac\nssh -p 22 localhost id\n)"',
+        'echo "$(false && echo $[ 1 ) ]\nssh -p 22 localhost id)"',
+        'echo "$(echo "$(: ")")"\nssh -p 22 localhost id)"',
+        'echo "$(date)" # x"y\nssh -p 22 localhost id',
+        'su -c "$(date)\nssh -p 22 localhost id"',
+        'su -c "$(date)""\nssh -p 22 localhost id"',
+        'shopt -s expand_aliases\nalias k=case\necho "$(k x in x)\nssh -p 22 localhost id;; esac)"',
+        'shopt -s expand_ali\'\'ases\na\\lias k=case\necho "$(k x in x) a" ; b" ; ssh -p 22 localhost id ;; esac)"\ntrue',
+        'echo "$(date)"; script -qc "true\nssh -p 22 localhost id"',
+        'echo "$(date)"; su -c "ssh -p 22 localhost id"\ntrue',
+        'echo "$(date)"&&sudo ssh -p 22 localhost id\ntrue',
+        'trap "$(true) ssh -p 22 localhost id" EXIT\ntrue',
+        # A body that prints the ssh program's path, and a script staged to a file and run.
+        '"$(which ssh)" -p 22 localhost id\ntrue',
+        'echo "$(date)"\necho ssh -p 22 localhost id > f\nsh f',
+        # A glob bash runs, after a plain case whose pattern reads as a letter.
+        'echo "$(date)"; case "$s" in *) break;; esac\n/usr/bin/s?h -p 22 localhost id',
     ],
     ids=[
         "bash-c-sq-heredoc",
@@ -499,6 +523,24 @@ def test_both_readings_walk_every_nested_payload(cmd, rule):
         "proc-subst-heredoc",
         "later-line-after-data-body",
         "later-line-after-command",
+        "dq-cmd-subst-later-line",
+        "dq-cmd-subst-cr-heredoc-tag",
+        "dq-cmd-subst-backtick-paren",
+        "dq-cmd-subst-redirect-esac",
+        "dq-cmd-subst-arith-bracket",
+        "dq-cmd-subst-nested-quoted",
+        "dq-cmd-subst-comment-quote",
+        "dq-cmd-subst-wrapper-payload",
+        "dq-cmd-subst-wrapper-quote-reopened",
+        "dq-cmd-subst-alias-case",
+        "dq-cmd-subst-alias-spelled",
+        "dq-cmd-subst-then-wrapper-later-line",
+        "dq-cmd-subst-then-wrapper-blank",
+        "dq-cmd-subst-then-and-list",
+        "dq-cmd-subst-word-goes-on",
+        "dq-cmd-subst-prints-ssh-path",
+        "dq-cmd-subst-staged-script",
+        "glob-run-after-plain-case",
     ],
 )
 def test_ssh_on_a_later_line_of_a_nested_payload_is_refused(cmd):
@@ -681,6 +723,9 @@ def test_flagged_cat_text_off_the_single_message_body_is_judged(cmd):
         "git commit -m \"$(cat -n <<'EOF'\nfix: ssh -p 22 %s id\nEOF\n)\"",
         "gh pr create --body \"`cat - <<'EOF'\n- ssh -p 22 %s id\nEOF\n`\"",
         'gh pr create --body "$(cat - <<\'EOF\'\nSee "a (b)": ssh -p 22 %s id\nEOF\n)"',
+        # So is it beside markdown backticks, or with a CR after the closing quote.
+        "git commit -m \"$(cat - <<'EOF'\nFix the `parse` helper: ssh -p 22 %s id works\nEOF\n)\"",
+        "git commit -m \"$(cat - <<'EOF'\nrun ssh -p 22 %s id here\nEOF\n)\"\r",
     ],
 )
 def test_flagged_cat_text_in_a_single_message_body_stays_allowed(cmd):

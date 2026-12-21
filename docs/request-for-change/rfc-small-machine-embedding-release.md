@@ -345,12 +345,19 @@ What the real machines add to the rows above:
    has a Linux-only helper that maps weight pages back in, but it runs after the
    120 s idle rest of a model that is still loaded, not after a load. Tracked in
    [#49717](https://github.com/kirodotdev/KiroCrew/issues/49717).
-7. A gateway that starts before the model file exists, as the first start after an
-   install does, ranks session-start memory by keyword although the download finishes
-   within seconds. The session-start reads do not bind the store's embed function. In
-   the signed-in run the first completed turn did, and the next conversation embedded
-   again. Until then the builds embed nothing (a memory part of 1 to 27 ms), yet
-   admission still loads the model. Tracked in
+7. Fixed by [#49999](https://github.com/kirodotdev/KiroCrew/pull/49999); the rows of
+   2.6 that cite this limit were measured before it. A gateway that started before the
+   model file existed, as the first start after an install does, ranked session-start
+   memory by keyword although the download finished within seconds. The session-start
+   reads do not bind the store's embed function, and nothing else was sure to. In the
+   signed-in run the conversation after the first completed turn embedded again: a
+   turn writes a row without a vector, and the repair loop binds a store that has such
+   a row. Until then the builds embedded nothing (a memory part of 1 to 27 ms), yet
+   admission still loaded the model. #49999 binds every open store when the model
+   arrives, at the end of the first-start download and from the dashboard's Enable
+   action. On the 8 GB Mac the first two conversations after the download had a memory
+   part of 21 and 33 ms without #49999, with nothing embedded, and of 0.74 to 4.4 s in
+   the two runs recorded on #49999, with the query embedded. Reported as
    [#49718](https://github.com/kirodotdev/KiroCrew/issues/49718).
 
 ## 5. Rollback

@@ -82,7 +82,7 @@ class TestKas:
         acts only on that backend's entries, so a deferred delete would never be sent."""
         monkeypatch.setattr(released_sessions, "_swept_backend", swept)
         runtime = _runtime(tmp_path, ACP_BACKEND_KAS)
-        send = AsyncMock(return_value={})
+        send = AsyncMock(return_value={"success": True})
         runtime._send_and_await = send  # type: ignore[method-assign]
 
         await _provider(runtime, _KAS_SID).cleanup_session(_KAS_SID)
@@ -108,7 +108,7 @@ class TestKas:
     async def test_a_sandboxed_process_sends_the_delete_itself(self, tmp_path, monkeypatch):
         monkeypatch.setattr(sandbox_launch_mark, "_launched_in_sandbox", True)
         runtime = _runtime(tmp_path, ACP_BACKEND_KAS)
-        send = AsyncMock(return_value={})
+        send = AsyncMock(return_value={"success": True})
         runtime._send_and_await = send  # type: ignore[method-assign]
 
         await _provider(runtime, _KAS_SID).cleanup_session(_KAS_SID)

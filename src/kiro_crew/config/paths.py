@@ -981,6 +981,11 @@ def ensure_data_home() -> Path:
     Best-effort: ``restrict_dir_to_owner`` is fail-loud by contract, and a home
     that could not be tightened must still be usable — a permission warning is
     the right outcome, an unbootable gateway is not.
+
+    On Windows the folder's lock reaches only what is created inside it from then
+    on, so once it holds, the trust-root files already there get their own pass
+    (``data_home_owner.repair_trust_root_acls``), which writes only what it repairs.
+    A home that could not be locked skips it: its one warning already says so.
     """
     home = config_dir()
     from kiro_crew.platform_compat import restrict_dir_to_owner
@@ -993,6 +998,11 @@ def ensure_data_home() -> Path:
             "Cannot restrict the data home %s to owner-only; it may be readable by other users",
             home,
         )
+    else:
+        if sys.platform == "win32":
+            from kiro_crew.data_home_owner import repair_trust_root_acls
+
+            repair_trust_root_acls(home)
     # UNCONDITIONAL, not in an `else`. The home failing to tighten is the case
     # where the crew log root's own mode matters MOST: it is the only remaining
     # boundary, and skipping it there leaves every lazily created crew log

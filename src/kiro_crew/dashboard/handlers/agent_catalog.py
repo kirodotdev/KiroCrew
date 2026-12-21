@@ -239,28 +239,32 @@ def _session_backend(config: KiroCrewConfig, session_key: str) -> str:
     Display-only: no spawn reads this. A crewmate's own harness pin outranks the
     member route, read as the harness it runs on (a stored ``kiro`` may run on
     KAS, and a pin to a harness Bots cannot run on lands where the gate's
-    pre-check sends it: KAS, else the floor). Known pins that cannot start are
+    pre-check sends it: ``crewmate_harness.bot_fallback_backend``). Known pins that cannot start are
     shown as stored; unknown text is replaced by a placeholder.
     """
     from kiro_crew.agent_sdk.backends import (
-        ACP_BACKEND_KAS,
-        governance_floor_backend,
+        fallback_backend,
+        requested_kiro_pick,
         selectable_backends,
     )
     from kiro_crew.crewmate_harness import (
         CrewmateHarnessUnavailable,
+        bot_fallback_backend,
         bots_cannot_run_on,
         crewmate_stored_pin,
     )
+
+    def _runs(backend: str) -> str:
+        # The removed Kiro CLI id, left in a pick or a field, runs on KAS.
+        return requested_kiro_pick(backend, ()) or backend
 
     # The gate's first tier, ahead of any pin. A pick since denied reads as the
     # floor the gate degrades it to, without the gate's warning: every catalog
     # fetch reads this.
     pick = session_backend_pick(session_key)
     if pick is not None:
-        return backend_to_stored(
-            pick if pick in selectable_backends() else governance_floor_backend()
-        )
+        pick = _runs(pick)
+        return backend_to_stored(pick if pick in selectable_backends() else fallback_backend())
     pin = crewmate_stored_pin(config, session_key)
     if pin is not None:
         try:
@@ -268,15 +272,17 @@ def _session_backend(config: KiroCrewConfig, session_key: str) -> str:
         except CrewmateHarnessUnavailable:
             return pin.display_stored
         if bots_cannot_run_on(runtime):
-            # Where ``CrewBackendPin.checked`` lands it, without its log and bell
-            # notice, which belong to a start, not to a catalog read.
-            selectable = selectable_backends()
-            runtime = (
-                ACP_BACKEND_KAS if ACP_BACKEND_KAS in selectable else governance_floor_backend()
-            )
+            # Where ``CrewBackendPin.checked`` lands it (``bot_fallback_backend``),
+            # without its log and bell notice, which belong to a start, not to a
+            # catalog read. No harness here carries a Bot: the pin refuses, so it
+            # is shown as stored.
+            landed = bot_fallback_backend()
+            if landed is None:
+                return pin.display_stored
+            runtime = landed
         return backend_to_stored(runtime)
     if is_member_session_key(session_key) or is_crewmate_worker_session(session_key):
-        return backend_to_stored(config.agent.member_acp_backend)
+        return backend_to_stored(_runs(config.agent.member_acp_backend))
     return backend_to_stored(config.agent.acp_backend)
 
 

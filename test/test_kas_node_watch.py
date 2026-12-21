@@ -256,6 +256,26 @@ def test_the_close_list_leaves_an_issue_a_person_filed_under_the_label_open(
     assert close.read_text(encoding="utf-8") == "1\n"
 
 
+def test_the_close_list_leaves_the_weekly_smoke_issue_under_the_label_open(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # harness-smoke-weekly.yml files under the same label, as the same bot login.
+    smoke = load_skill_script(
+        "harness_smoke_report_under_test",
+        _REPO_ROOT / ".github" / "scripts" / "harness_smoke_report.py",
+    )
+    assert smoke.SMOKE_MARK == _WATCH.SMOKE_MARK
+    issues = (
+        _issue(1, "claude: pinned 0.94.0, a newer release is out"),
+        _issue(2, smoke.title("claude", "0.117.1")),
+    )
+
+    code, out, err, body, close = _run(tmp_path, capsys, _CLAUDE, issues, "claude")
+
+    assert code == 0, err
+    assert close.read_text(encoding="utf-8") == "1\n"
+
+
 @pytest.mark.parametrize(
     ("pin", "listed", "newer"),
     [

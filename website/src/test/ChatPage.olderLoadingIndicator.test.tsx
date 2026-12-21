@@ -184,9 +184,13 @@ describe('ChatPage – older-messages loading indicator', () => {
     expect(screen.queryByTestId(INDICATOR)).toBeNull()
   })
 
-  it('shows a labelled status region while an older page is in flight', async () => {
+  it('shows one labelled spinner in the earlier-messages bar while an older page is in flight', async () => {
     const store = renderChatPage()
     await seed(store)
+    // A page has landed reporting more history: the bar is mounted, as it is
+    // whenever a further page can be read.
+    act(() => { store.dispatch(olderPageLanded) })
+    const bar = await screen.findByTestId(BAR)
 
     act(() => { store.dispatch(pending) })
 
@@ -200,25 +204,22 @@ describe('ChatPage – older-messages loading indicator', () => {
     expect(el.getAttribute('aria-label')).not.toBe(i18nT('pages.chatPage.loading'))
     // Not the browser's scroll anchor: it must not shift the list as it mounts.
     expect(el.style.overflowAnchor).toBe('none')
-    // Pinned, not parked at the list top: the only trigger fires from the pins
-    // panel, so an unpinned indicator renders off-screen in a long session.
-    // ABSOLUTE overlay with zero layout footprint: a sticky element still
-    // owned flow space, so each loadingOlder flip inserted/removed ~32px
-    // above the content -- a per-landing twitch for a reader parked at the
-    // top (measured on the momentum rig).
-    expect(el.className).toContain('absolute')
-    expect(el.className).not.toContain('sticky')
-    expect(el.className).toContain('top-16')
-    // The container is a transparent zero-footprint overlay; opacity lives
-    // on the BADGE child, or the messages scrolling beneath show through.
-    const badge = el.querySelector('span') as HTMLElement
-    expect(badge).not.toBeNull()
-    expect(badge.style.background).not.toBe('')
+    // With no pinned card it lives in the bar's own row, beside the button and
+    // no taller than it, so it never paints over a message row and its coming
+    // and going moves nothing.
+    expect(bar.parentElement!.contains(el)).toBe(true)
+    expect(el.className).toContain('h-5')
+    expect(el.className).not.toContain('absolute')
+    // One loading sign, and no text line beside it.
+    expect(screen.getAllByTestId(INDICATOR)).toHaveLength(1)
+    expect(screen.queryByText(i18nT('pages.chatPage.loading_earlier_messages'))).toBeNull()
   })
 
   it('clears when the older page fails, so it cannot spin forever', async () => {
     const store = renderChatPage()
     await seed(store)
+    act(() => { store.dispatch(olderPageLanded) })
+    await screen.findByTestId(BAR)
 
     act(() => { store.dispatch(pending) })
     await screen.findByTestId(INDICATOR)

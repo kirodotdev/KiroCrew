@@ -78,6 +78,7 @@ import {
 } from '../../components/remoteProvisionerRenderers'
 import type { ErrorReport } from '../../utils/errorReport'
 import { parseErrorCode, parseErrorField, reportForError } from '../../utils/errorReport'
+import { saveFailureText } from '../../api/apiError'
 import { RawTunnelError, tunnelErrorReport, tunnelErrorSummary } from './remoteCrewTunnelError'
 import { reportInstanceFailure } from '../../utils/instanceFailureReport'
 import { isInstancesDisabledError } from '../../utils/instancesDisabled'
@@ -993,7 +994,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   const enableMutation = useMutation({
     mutationFn: () => api.patchConfig('instances.enabled', true),
     onSuccess: () => { setRestartPending(true); reloadInstances() },
-    onError: e => setActionErr(errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error'))),
+    onError: e => setActionErr(saveFailureText(e, errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')))),
   })
 
   const busy = connectMutation.isPending

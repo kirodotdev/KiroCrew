@@ -33,7 +33,7 @@ class TestCliLearnAddReportsTheOutcome:
     whenever the vector store holds no lessons.
     """
 
-    def _run(self, tmp_path, negative=None, rule="prefer ruff over flake8", pre=None):
+    def _run(self, tmp_path, negative=None, rule="prefer ruff over flake8", pre=None, result=None):
         import argparse
 
         from kiro_crew import cli_commands
@@ -41,6 +41,8 @@ class TestCliLearnAddReportsTheOutcome:
         store = _store(tmp_path)
         if pre is not None:
             store.write_lesson(*pre)
+        if result is not None:
+            store.write_lesson = MagicMock(return_value=result)
         jsonl = MagicMock()
         args = argparse.Namespace(learn_action="add", rule=rule, category="tool", negative=negative)
         with (
@@ -82,6 +84,20 @@ class TestCliLearnAddReportsTheOutcome:
         jsonl.save_or_enrich.assert_not_called()
         assert exited is None
         assert "already covers this" in capsys.readouterr().out
+
+    def test_a_higher_authority_overlap_is_not_reported_as_covering_it(self, tmp_path, capsys):
+        """The keyword match kept the person's opposite rule; it does not cover this one."""
+        kept = LessonWriteResult(
+            LessonWriteOutcome.DEDUPED,
+            "higher_authority_overlap",
+            winner="Use dark mode in the dashboard.",
+        )
+        jsonl, exited = self._run(tmp_path, rule="Use light mode in the dashboard.", result=kept)
+        assert exited is None
+        out = capsys.readouterr().out
+        assert "Not saved" in out and "was kept" in out
+        assert "higher_authority_overlap" in out
+        assert "already covers" not in out
 
     def test_a_real_write_still_reports_saved(self, tmp_path, capsys):
         jsonl, exited = self._run(tmp_path)
@@ -811,13 +827,27 @@ class TestLearnAddToolReportsTheOutcome:
         assert "NOT the stored lesson" in text
         assert "learn_remove" in text
 
-    def test_semantic_dedup_reply_never_coaches_removing_the_protected_lesson(self):
-        """``semantic_similarity`` is only reachable when the stored row OUTRANKS
-        the write. Coaching the remove-and-re-add path there would walk an
-        automated caller through deleting the row the store just protected."""
-        text = self._call({"ok": False, "outcome": "deduped", "reason": "semantic_similarity"})
+    @pytest.mark.parametrize(
+        "reason, match, kept",
+        [
+            ("semantic_similarity", "near-identical", "covers it"),
+            # A keyword match can say the opposite of the submission.
+            ("higher_authority_overlap", "overlapping", "was kept"),
+        ],
+        ids=["semantic", "overlap"],
+    )
+    def test_authority_dedup_reply_never_coaches_removing_the_protected_lesson(
+        self, reason, match, kept
+    ):
+        """Both reasons are only reachable when the stored row OUTRANKS the write.
+        Coaching the remove-and-re-add path there would walk an automated caller
+        through deleting the row the store just protected."""
+        text = self._call(
+            {"ok": False, "outcome": "deduped", "reason": reason, "winner": "the user's rule"}
+        )
         assert "NOT saved" in text
-        assert "higher authority" in text
+        assert f"{match} lesson with higher authority" in text
+        assert f"The stored lesson that {kept}: the user's rule" in text
         assert "DROPPED" in text
         assert "NOT the stored lesson" in text
         assert "learn_remove" not in text
@@ -1295,3 +1325,285 @@ class TestASupersededRuleIsSanitizedBeforeItIsShown:
                     assert secret in result.superseded[0], "the result carries the text"
             finally:
                 store.close()
+
+
+class TestAnAgentReAddOfARemovedLessonNamesItsProposal:
+    """An agent-session re-add of a removed lesson files a review proposal.
+
+    Only the owner can bring a removed lesson back, so the write is refused and kept
+    as a ``memory_revisions`` conflict row. Every surface names that proposal and
+    who can restore the lesson, instead of a bare ``conflict_skip`` refusal.
+    """
+
+    RULE = "Repro placeholder: the demo room is on floor 3."
+    SESSION = "dashboard:chat-1"
+
+    def _removed(self, tmp_path):
+        store = _store(tmp_path)
+        assert store.write_lesson(self.RULE)
+        assert store.delete_lesson("Repro placeholder")
+        return store
+
+    @staticmethod
+    def _pending(store) -> list[int]:
+        rows = store.db.execute(
+            "SELECT id FROM memory_revisions WHERE status = 'conflict' ORDER BY id"
+        ).fetchall()
+        return [row[0] for row in rows]
+
+    def test_the_write_result_names_the_proposal_it_filed(self, tmp_path):
+        store = self._removed(tmp_path)
+        try:
+            result = store.write_lesson(self.RULE, source="agent_learn_add", applies="on_topic")
+            assert result.outcome is LessonWriteOutcome.REFUSED
+            assert result.reason == "conflict_skip"
+            assert self._pending(store) == [result.proposal_id]
+            assert result.proposal_restores is True
+            # The refusal holds: the lesson stays removed.
+            assert store.get_lessons() == []
+        finally:
+            store.close()
+
+    def test_the_cli_names_the_proposal_and_that_only_the_owner_can_restore(self, tmp_path, capsys):
+        import argparse
+
+        from kiro_crew import cli_commands
+
+        store = self._removed(tmp_path)
+        config = MagicMock()
+        config.memory.lesson_origin_gate = "enforce"
+        args = argparse.Namespace(
+            learn_action="add", rule=self.RULE, category="knowledge", negative=None
+        )
+        with (
+            closing(store),
+            patch.object(cli_commands, "VectorMemoryStore", return_value=store),
+            patch.object(cli_commands, "LessonStore", return_value=MagicMock()),
+            patch.object(cli_commands.KiroCrewConfig, "load", return_value=config),
+            patch("kiro_crew.cloud.aws._in_agent_session", return_value=True),
+        ):
+            with pytest.raises(SystemExit) as exited:
+                cli_commands._learn(args)
+        # ``_learn`` closes the store it opened, so read the same file afresh.
+        with closing(_store(tmp_path)) as reread:
+            (proposal,) = self._pending(reread)
+            assert reread.get_lessons() == []
+        assert exited.value.code == 1
+        err = capsys.readouterr().err
+        assert "this lesson was removed earlier" in err
+        assert f"review proposal {proposal}" in err
+        assert "only the owner can restore" in err
+
+    def test_the_cli_supersede_notice_in_an_agent_session_names_the_owner(self, tmp_path, capsys):
+        import argparse
+
+        from kiro_crew import cli_commands
+
+        store = _store(tmp_path)
+        config = MagicMock()
+        config.memory.lesson_origin_gate = "enforce"
+        args = argparse.Namespace(
+            learn_action="add", rule="a narrower rule", category="tool", negative=None
+        )
+        inserted = LessonWriteResult(
+            LessonWriteOutcome.INSERTED, None, ("never force push to a shared branch",)
+        )
+        with (
+            closing(store),
+            patch.object(store, "write_lesson", return_value=inserted),
+            patch.object(cli_commands, "VectorMemoryStore", return_value=store),
+            patch.object(cli_commands, "LessonStore", return_value=MagicMock()),
+            patch.object(cli_commands.KiroCrewConfig, "load", return_value=config),
+            patch("kiro_crew.cloud.aws._in_agent_session", return_value=True),
+        ):
+            cli_commands._learn(args)
+        out = capsys.readouterr().out
+        assert "never force push to a shared branch" in out
+        assert "only the owner can restore one" in out
+        assert "`learn remove` this rule first" not in out
+
+    async def _agent_post(self, vector_store):
+        from kiro_crew.dashboard.handlers import cron
+        from kiro_crew.shared_crew import memory_changes
+
+        relay = {
+            "role": "user",
+            "content": "[sent by session chat-2 via session_send]\n\nnote the room",
+            "meta": {"relay": {"senderKey": "chat-2", "via": "session_send"}},
+        }
+        state = MagicMock()
+        state.conversation_log = ConversationLog()
+        state._background_tasks = set()
+        state._slots = {self.SESSION: MagicMock(key=self.SESSION, messages=[relay])}
+        state._ws_clients = []
+        state.owner_id = ""
+        published = {"internal_auth": True}
+        request = MagicMock()
+        request.get.side_effect = lambda key, default=None: published.get(key, default)
+        request.app = {"state": state}
+        request.headers = {"X-Session-Key": self.SESSION}
+        attach_body(request, {"rule": self.RULE, "category": "knowledge"})
+        with (
+            patch("kiro_crew.memory_origin_gate.configured_mode", return_value="enforce"),
+            patch("kiro_crew.memory_origin_gate.record_origin_gate"),
+            patch.object(cron, "_get_memory", return_value=MagicMock(vector_store=vector_store)),
+            patch.object(cron, "_is_restricted_session", return_value=False),
+            patch.object(cron, "_recognize_session", new=AsyncMock(return_value=None)),
+            patch.object(
+                cron, "resolve_lesson_memory_store", new=AsyncMock(return_value=("", None))
+            ),
+            patch.object(cron, "_prepare_member_lesson_store", new=AsyncMock(return_value=None)),
+            patch.object(cron, "_sel"),
+            patch.object(cron, "_resolve_and_supersede", new=AsyncMock()),
+            patch.object(cron, "_surface_lesson_saved", new=AsyncMock()),
+            patch.object(memory_changes, "crew_is_shared", return_value=False),
+        ):
+            resp = await cron.api_lessons_create(request)
+        for task in list(state._background_tasks):
+            await await_until(task, what="the background task the lessons route scheduled")
+        import json as _json
+
+        assert resp.status == 200, resp.text
+        return _json.loads(resp.text)
+
+    @pytest.mark.asyncio
+    async def test_the_route_returns_the_proposal_id(self, tmp_path):
+        store = self._removed(tmp_path)
+        try:
+            body = await self._agent_post(store)
+            (proposal,) = self._pending(store)
+            assert store.get_lessons() == []
+        finally:
+            store.close()
+        assert body["ok"] is False
+        assert body["outcome"] == "refused"
+        assert body["reason"] == "conflict_skip"
+        assert body["proposal_id"] == proposal
+        assert body["proposal_restores"] is True
+
+    @pytest.mark.asyncio
+    async def test_the_route_says_a_superseded_rule_needs_the_owner(self):
+        vector_store = MagicMock()
+        vector_store.algorithm_version = "v1"
+        vector_store.embed_lesson.return_value = [0.1] * 4
+        vector_store.find_contradiction_candidates.return_value = []
+        vector_store.write_lesson.return_value = LessonWriteResult(
+            LessonWriteOutcome.INSERTED, None, ("never force push to a shared branch",)
+        )
+        body = await self._agent_post(vector_store)
+        assert body["superseded"] == ["never force push to a shared branch"]
+        assert body["restore_needs_owner"] is True
+
+    def _tool(self, response):
+        from kiro_crew.mcp_tools import learn
+
+        with (
+            patch.object(learn.mcp_core, "_post", return_value=response),
+            patch.object(learn.mcp_core, "_resolve_session_key", return_value="dashboard:ui"),
+            patch.object(learn.mcp_core, "_vet_memory_writes_governance", return_value=None),
+        ):
+            return learn.learn_add("learn_add", {"rule": self.RULE, "category": "knowledge"})
+
+    def test_the_tool_names_the_proposal_and_gives_no_reword_advice(self):
+        text = self._tool(
+            {
+                "ok": False,
+                "outcome": "refused",
+                "reason": "conflict_skip",
+                "superseded": [],
+                "proposal_id": 7,
+                "proposal_restores": True,
+            }
+        )
+        assert "NOT saved" in text
+        assert "removed earlier" in text
+        assert "review proposal 7" in text
+        assert "only the owner can restore" in text
+        assert "plainer wording" not in text
+        # The CLI writes the default store with no scope, which may not be the
+        # store or scope this lesson was removed from: the reply must not send
+        # the owner there.
+        assert "kirocrew learn add" not in text
+        assert "in a message they type" in text
+
+    def test_the_tool_supersede_notice_names_the_owner_when_the_route_says_so(self):
+        text = self._tool(
+            {
+                "ok": True,
+                "outcome": "inserted",
+                "reason": None,
+                "superseded": ["never force push to a shared branch"],
+                "restore_needs_owner": True,
+            }
+        )
+        assert "REMOVED 1 stored lesson" in text
+        assert "only the owner can restore one" in text
+        assert "removing this rule first" not in text
+        assert "kirocrew learn add" not in text
+
+    def test_every_supersede_restore_instruction_deletes_only_this_rules_row(
+        self, tmp_path, capsys
+    ):
+        """A substring remove of this rule also tombstones a longer lesson containing it.
+
+        Each restore instruction sends the reader to the Memory page's Delete, which
+        names this rule's one row, and never to a substring ``learn remove`` /
+        ``learn_remove`` of this rule.
+        """
+        import argparse
+
+        from kiro_crew import cli_commands
+
+        config = MagicMock()
+        config.memory.lesson_origin_gate = "enforce"
+        args = argparse.Namespace(
+            learn_action="add", rule="a narrower rule", category="tool", negative=None
+        )
+        inserted = LessonWriteResult(
+            LessonWriteOutcome.INSERTED, None, ("never force push to a shared branch",)
+        )
+        for in_agent_session in (True, False):
+            home = tmp_path / f"agent-{in_agent_session}"
+            home.mkdir()
+            store = _store(home)
+            with (
+                closing(store),
+                patch.object(store, "write_lesson", return_value=inserted),
+                patch.object(cli_commands, "VectorMemoryStore", return_value=store),
+                patch.object(cli_commands, "LessonStore", return_value=MagicMock()),
+                patch.object(cli_commands.KiroCrewConfig, "load", return_value=config),
+                patch("kiro_crew.cloud.aws._in_agent_session", return_value=in_agent_session),
+            ):
+                cli_commands._learn(args)
+            out = capsys.readouterr().out
+            assert "REMOVED 1 stored lesson" in out
+            assert "own row on the Memory page" in out, in_agent_session
+            assert "`learn remove` this rule" not in out, in_agent_session
+            assert "--repo-scope=" not in out, in_agent_session
+
+        from kiro_crew.mcp_tools import learn
+
+        for needs_owner in (True, False):
+            for scope, selector in (("src/pkg", '"src/pkg"'), ("", '""')):
+                response = {
+                    "ok": True,
+                    "outcome": "inserted",
+                    "reason": None,
+                    "superseded": ["never force push to a shared branch"],
+                    "restore_needs_owner": needs_owner,
+                }
+                call = {"rule": self.RULE, "category": "knowledge", "repo_scope": scope}
+                with (
+                    patch.object(learn.mcp_core, "_post", return_value=response),
+                    patch.object(
+                        learn.mcp_core, "_resolve_session_key", return_value="dashboard:ui"
+                    ),
+                    patch.object(
+                        learn.mcp_core, "_vet_memory_writes_governance", return_value=None
+                    ),
+                ):
+                    text = learn.learn_add("learn_add", call)
+                assert "REMOVED 1 stored lesson" in text
+                assert "own row on the Memory page" in text, (needs_owner, scope)
+                assert "learn_remove with this rule" not in text, (needs_owner, scope)
+                assert f"repo_scope={selector}" not in text, (needs_owner, scope)

@@ -71,6 +71,7 @@ from kiro_crew.permission_floor import (
     OUTCOME_REJECTED_TRANSPORT_FLOOR,
 )
 from kiro_crew.platform.context import redact_via_context
+from kiro_crew.platform_compat import stdout_renders_escapes
 from kiro_crew.providers.base import (
     EVENT_AGENT_SWITCHED,
     EVENT_COMPLETE,
@@ -111,9 +112,13 @@ REFUSAL_KEPT_NOTE = "↪ No other model answered; the text above is the reply."
 
 
 def _restream(result: ChatResult, text: str) -> QuotedDirectiveFilter:
-    """Set ``--json``'s collected text to *text*; the filter left as if it had streamed it."""
+    """Set ``--json``'s collected text to *text*; the filter left as if it had streamed it.
+
+    *text* ends at the turn's last tool call (a refusal hop's cut) or at its end (a
+    refusal terminal's put-back), so its last line is ended, as the call ended it.
+    """
     quoted = QuotedDirectiveFilter()
-    result.parts[:] = [quoted.feed(text)]
+    result.parts[:] = [quoted.feed(text) + quoted.flush()]
     return quoted
 
 
@@ -274,18 +279,14 @@ _PROMPT_TERMINAL_RESET = "\x18\x1b[0m\x1b[?25h"
 
 
 def _terminal_reset() -> str:
-    """The reset to emit before the permission prompt, or ``""`` when not a TTY.
+    """The reset to emit before the permission prompt, or ``""`` off a terminal.
 
     Escape sequences written to a pipe or a redirected file are literal bytes in
-    someone's log, so the reset is emitted only when stdout is a terminal that
-    can act on it.
+    someone's log, and a Windows console without VT processing shows them as
+    characters, so the reset is emitted only when stdout is a terminal that can
+    act on it.
     """
-    try:
-        return _PROMPT_TERMINAL_RESET if sys.stdout.isatty() else ""
-    except (ValueError, OSError):
-        # A detached or closed stream cannot be interrogated; treat it as not a
-        # terminal rather than letting the check itself break the prompt.
-        return ""
+    return _PROMPT_TERMINAL_RESET if stdout_renders_escapes() else ""
 
 
 def _for_consent(text: str, *, stream: object | None = None) -> str:
@@ -407,12 +408,6 @@ async def _chat(
     result: ChatResult | None = None,
 ) -> None:
     """Run a single message or interactive chat session; :class:`ChatRun` documents *run*."""
-    # A stored Kiro CLI pick runs on KAS where kiro-cli offers v3; this process
-    # never ran the gateway's KAS floor, so establish that evidence here, before
-    # the config load below reads the pick. Probe-once, off the event loop.
-    from kiro_crew.agent_sdk.backends import ensure_kiro_cli_kas_verdict
-
-    await asyncio.to_thread(ensure_kiro_cli_kas_verdict)
     cfg = KiroCrewConfig.load()
     # Chat records local metrics too, so it tells a terminal-only user once,
     # like `gateway` and `run`.
@@ -1318,8 +1313,10 @@ async def _answer_permission(
             spec_shell_allowlist=getattr(event, "spec_shell_allowlist", None),
             spec_write_allowlist=getattr(event, "spec_write_allowlist", None),
             spec_write_cwd=getattr(event, "spec_write_cwd", "") or "",
+            session_cwd=getattr(event, "session_cwd", "") or "",
             # Puts a claude NotebookEdit before that write allowlist.
             stated_file_write=is_claude_file_write(getattr(event, "harness_tool_id", "") or ""),
+            scratch_binding=getattr(event, "scratch_binding", "") or "",
             # Lifts the shell allowlist only for a read-only command, as above.
             spec_shell_readonly=getattr(event, "spec_shell_readonly", False) is True,
             # A Bot worker's denies nobody judges: a refusal too.
@@ -1657,8 +1654,13 @@ async def _send_and_print(
                 emit(quoted.feed(event.text))
             elif event.kind == EVENT_AGENT_SWITCHED and hooks is not None:
                 hooks = await switched(provider, hooks, event)
-            elif event.kind == EVENT_TOOL_CALL and hooks is not None:
-                await hooks.on_tool_call(event)
+            elif event.kind == EVENT_TOOL_CALL:
+                # The call ends the line the quoted-marker filter holds, as in the
+                # channel driver: a marker quoted just before it is dropped, not run
+                # into the text after the call, where it does not read as a marker.
+                emit(quoted.flush())
+                if hooks is not None:
+                    await hooks.on_tool_call(event)
             elif event.kind == EVENT_TOOL_RESULT and hooks is not None:
                 await hooks.on_tool_result(event)
             elif event.kind == EVENT_SUBAGENT_ACTIVITY and hooks is not None:

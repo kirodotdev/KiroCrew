@@ -1,13 +1,21 @@
-/** A plain click on the session list row of the chat already open shows or
- *  hides the side panel. It goes through the same window event the `side-panel`
- *  shortcut (⌘\ / Ctrl+\) dispatches (shell/shortcuts/shellKeyboard.ts), so the
- *  per-chat open/closed memory is the shortcut's own.
+/** A plain click on the session list row of the chat already open, or on the
+ *  Bots roster row of the Bot already open, shows or hides the side panel. It
+ *  goes through the same window event the `side-panel` shortcut (⌘\ / Ctrl+\)
+ *  dispatches (shell/shortcuts/shellKeyboard.ts), so the per-chat open/closed
+ *  memory is the shortcut's own.
  *
- *  Lives in lib, not in the sidebar's owners, because the chat page cancels it
- *  too, on a switch made any other way. In Split View the row never arms it
+ *  Lives in lib, not in the sidebar's owners, because the chat page and the
+ *  Bots page cancel it too, on a switch made any other way. Both rows' tooltip
+ *  lives here too. In Split View the row never arms it
  *  (`SessionRowView.reclickPanel`). */
 
+import { i18nT } from '../i18n/t'
 import { registerModuleStateReset } from './moduleStateReset'
+import { loadPanelToggleOverrides, resolvePanelToggleBinding } from './panelToggleShortcuts'
+// lib's copy of hooks/useKeyboardShortcuts' IS_MAC, which keeps this module
+// off that hook's store and router imports.
+import { IS_MAC } from './pushToTalk'
+import { chordReachable, formatChordKeys } from './quickSearchShortcut'
 
 /** How long the click waits before it toggles: the chip debounce in FollowUpBar,
  *  so a double-click on the title opens rename without also flipping the panel. */
@@ -59,4 +67,13 @@ export function reclickDoubleClick(): void {
   cancelReclickPanelToggle()
   if (reclickFired) window.dispatchEvent(new Event(TOGGLE_EVENT))
   reclickFired = false
+}
+
+/** The open row's tooltip (the session row's and the Bots roster row's): what a
+ *  click does, with the live shortcut. */
+export function reclickPanelTitle(): string {
+  const chord = resolvePanelToggleBinding('side-panel', loadPanelToggleOverrides())
+  return chord && chordReachable(chord)
+    ? i18nT('pages.chatSidebar.reclick_toggles_side_panel_shortcut', { shortcut: formatChordKeys(chord).join(IS_MAC ? '' : '+') })
+    : i18nT('pages.chatSidebar.reclick_toggles_side_panel')
 }

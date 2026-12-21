@@ -17,13 +17,23 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 const fx = vi.hoisted(() => ({
   startVoice: vi.fn(),
   stopVoice: vi.fn(),
+  cancelVoice: vi.fn(),
+  cutUtterance: vi.fn(),
   disarmForSend: vi.fn(),
   host: null as null | { setInput: (v: string) => void; onAutoSubmit: () => void },
-  speakText: vi.fn(),
+  /** Ends or starts the fake's capture from outside, as the transport would. */
+  setRecording: null as null | ((v: boolean) => void),
+  stopSpeaking: vi.fn(),
   sendTurn: vi.fn(),
   sttReady: true,
+  /** `stt.streaming`: only a stream can carry a hands-free session. */
+  streaming: true,
   sttReason: 'disabled' as 'disabled' | 'unavailable',
   voiceError: null as string | null,
+  /** How the fake's next start fails, as the engine can for a microphone that
+   *  opened with no audio track: it reports the error and records nothing, or
+   *  it rejects. */
+  startFails: null as null | 'error' | 'reject',
   approval: {} as Record<string, unknown>,
   handleApprovalAction: vi.fn(),
   setApprovalNotice: vi.fn(),
@@ -40,24 +50,61 @@ vi.mock('../utils/filePopout', async importOriginal => ({
 
 vi.mock('../chat-core/composer/useComposerVoice', async () => {
   const React = await import('react')
+  const { i18nT: t } = await import('../i18n/t')
+  type Host = { inputRef: { current: string }; setInput: (v: string) => void; onAutoSubmit: () => void }
   return {
-    useComposerVoice: (host: { setInput: (v: string) => void; onAutoSubmit: () => void }) => {
+    useComposerVoice: (host: Host) => {
       const [recording, setRecording] = React.useState(false)
       const [setupOpen, setSetupOpen] = React.useState(false)
-      fx.host = host
-      const startVoice = React.useCallback(async () => {
-        fx.startVoice()
+      /** Starts that failed with an error: the error comes with a state
+       *  change, as the engine's does, so the render that reads it commits. */
+      const [, setFailedStarts] = React.useState(0)
+      // The voice's run of writes, as the real hook records it: a test's
+      // `fx.host.setInput` is the voice writing the field, at its end, so the
+      // recognizer's words a write carries are what follows the run's start.
+      const run = React.useRef<{ value: string; from: string | null; words: string } | null>(null)
+      fx.host = {
+        ...host,
+        setInput: (value: string) => {
+          const before = host.inputRef.current
+          const last = run.current
+          const from = last === null ? before : last.value === before ? last.from : null
+          if (from !== null && !value.startsWith(from)) throw new Error(`the fake voice writes only at the field's end, not '${value}' over '${from}'`)
+          run.current = { value, from, words: from === null ? '' : value.slice(from.length).trim() }
+          host.setInput(value)
+        },
+      }
+      fx.setRecording = setRecording
+      const startVoice = React.useCallback(async (opts?: { duplex?: boolean }) => {
+        fx.startVoice(opts)
+        // A start clears the last error, as `useVoiceInput.start` does.
+        fx.voiceError = null
         if (!fx.sttReady) { setSetupOpen(true); return }
+        if (fx.startFails === 'error') {
+          fx.voiceError = t('hooks.mic.could_not_start_the_microphone')
+          setFailedStarts(n => n + 1)
+          return
+        }
+        if (fx.startFails === 'reject') throw new DOMException('MediaStream has no audio track', 'InvalidStateError')
+        run.current = null
         setRecording(true)
       }, [])
       const stopVoice = React.useCallback((intent?: string) => { fx.stopVoice(intent); setRecording(false) }, [])
+      const cancelVoice = React.useCallback(() => { fx.cancelVoice(); setRecording(false) }, [])
+      // A duplex capture is one stream: an utterance's end cuts it, and it records on.
+      const cutUtterance = React.useCallback(() => { fx.cutUtterance(); run.current = null; return true }, [])
+      const disarmForSend = React.useCallback(() => { fx.disarmForSend(); run.current = null }, [])
+      const lastWrite = React.useCallback(() => run.current, [])
       return {
         startVoice,
         stopVoice,
-        disarmForSend: fx.disarmForSend,
+        cancelVoice,
+        cutUtterance,
+        disarmForSend,
+        lastWrite,
         noteComposerValue: () => {},
         noteUserInput: () => {},
-        voice: { recording, error: fx.voiceError },
+        voice: { recording, transcribing: false, level: 0, partial: '', error: fx.voiceError, streamEnabled: fx.streaming },
         voiceOwned: true,
         sttReady: fx.sttReady,
         setup: { open: setupOpen, setOpen: setSetupOpen, reason: fx.sttReason },
@@ -100,7 +147,7 @@ vi.mock('../components/MarkdownRenderer', () => ({
   default: ({ content }: { content: string }) => <div>{content}</div>,
 }))
 vi.mock('../pages/chat/speakReply', () => ({
-  speakText: (...args: unknown[]) => fx.speakText(...args),
+  stopSpeaking: () => fx.stopSpeaking(),
 }))
 
 export { fx }
@@ -108,10 +155,10 @@ export { fx }
 import { api } from '../api/client'
 import type { DesktopAgentState } from '../api/client/browserAndComputerUse'
 import { createTestStore, renderWithProviders } from './helpers'
-import { selectSlotMessages } from '../store/chatSlice'
+import { appendSlotMessage, selectSlotMessages } from '../store/chatSlice'
 import { i18nT } from '../i18n/t'
 import DesktopAgentPage from '../pages/desktop-agent/DesktopAgentPage'
-import { INPUT_MODE_STORAGE_KEY } from '../pages/desktop-agent/useDesktopAgentPanel'
+import { INPUT_MODE_STORAGE_KEY, UNSENT_WORDS_STORAGE_KEY } from '../pages/desktop-agent/useDesktopAgentPanel'
 
 export const state = (run: DesktopAgentState['run']['state'], extra: Partial<DesktopAgentState> = {}): DesktopAgentState => ({
   available: true,
@@ -130,7 +177,9 @@ export type Bridge = {
 
 export let bridge: Bridge
 export let shortcut: () => void = () => {}
+export let summon: () => void = () => {}
 export let shellStop: () => void = () => {}
+export let panelHidden: () => void = () => {}
 export const calls: string[] = []
 /** The chat's answer to a send unless a test says otherwise: dispatched. */
 export const sendDispatched = async () => { calls.push('sendTurn'); return { status: 'dispatched', body: {} } }
@@ -142,12 +191,15 @@ export function installBridge(mic: DesktopAgentMicStatus = 'granted', answerRepo
   bridge = {
     getConfig: vi.fn(async () => ({ enabled: true, hotkey: 'Alt+Space', suggested: 'Alt+Space', offered: true })),
     setConfig: vi.fn(async () => ({ ok: true, error: '' })),
+    openAskApp: vi.fn(async () => true),
     onShortcut: vi.fn((cb: () => void) => { shortcut = cb; return () => {} }),
+    onSummon: vi.fn((cb: () => void) => { summon = cb; return () => {} }),
     reportState: vi.fn(answerReport),
     hidePanel: vi.fn(),
     getMicStatus: vi.fn(async () => mic),
     askMic: vi.fn(async () => ({ granted: true, error: '' })),
     onShellStop: vi.fn((cb: () => void) => { shellStop = cb; return () => {} }),
+    onPanelHidden: vi.fn((cb: () => void) => { panelHidden = cb; return () => {} }),
     onStopOtherVoice: vi.fn(() => () => {}),
     claimMic: vi.fn(() => { calls.push('claimMic') }),
     setPanelSize: vi.fn(),
@@ -155,9 +207,11 @@ export function installBridge(mic: DesktopAgentMicStatus = 'granted', answerRepo
   window.desktopAgentAPI = bridge as unknown as DesktopAgentAPI
 }
 
-export function mount(initial: DesktopAgentState, store = createTestStore()) {
+/** The panel page on `initial`; `queryDefaults` replaces the test client's
+ *  query defaults (the app's own, for a case that depends on staleness). */
+export function mount(initial: DesktopAgentState, store = createTestStore(), queryDefaults?: Record<string, unknown>) {
   vi.spyOn(api, 'getDesktopAgentState').mockResolvedValue(initial)
-  return renderWithProviders(<DesktopAgentPage />, { route: '/desktop-agent', store })
+  return renderWithProviders(<DesktopAgentPage />, { route: '/desktop-agent', store, queryDefaults })
 }
 
 export const SLOT = 'desktop-1'
@@ -186,6 +240,13 @@ export const tool = (id: string, extra: Record<string, unknown> = {}) => ({
 })
 export const reply = (content: string) => ({ role: 'assistant', content, cls: 'msg msg-a' })
 export const userRow = (store: ReturnType<typeof createTestStore>) => selectSlotMessages(store.getState(), SLOT).find(m => m.role === 'user')
+/** The gateway's echo of a steer the panel sent (*payload*, `sendTurn`'s
+ *  argument): its user row with the send's id, as `steer_push` draws it. */
+export function echoSteer(store: ReturnType<typeof createTestStore>, payload: { slot: string; message: string; meta?: { sendId?: string } }) {
+  act(() => {
+    store.dispatch(appendSlotMessage({ slot: payload.slot, message: { role: 'user', content: payload.message, cls: 'msg msg-u', meta: { steer: true, sendId: payload.meta?.sendId } } }))
+  })
+}
 /** A store whose desktop chat has a turn running. */
 export const runningStore = () => {
   const base = createTestStore().getState()
@@ -197,16 +258,20 @@ export const runningStore = () => {
 export function resetDesktopAgentPageCase() {
   calls.length = 0
   fx.sttReady = true
+  fx.streaming = true
   fx.sttReason = 'disabled'
   fx.voiceError = null
+  fx.startFails = null
   fx.approval = {}
   fx.handleApprovalAction.mockReset()
   fx.setApprovalNotice.mockReset()
   fx.forwardToMain.mockReset()
   fx.startVoice.mockReset().mockImplementation(() => { calls.push('startVoice') })
   fx.stopVoice.mockReset()
+  fx.cancelVoice.mockReset()
+  fx.cutUtterance.mockReset()
   fx.disarmForSend.mockReset()
-  fx.speakText.mockReset()
+  fx.stopSpeaking.mockReset()
   fx.sendTurn.mockReset().mockImplementation(sendDispatched)
   vi.spyOn(api, 'summonDesktopAgent').mockImplementation(async () => { calls.push('summon'); return { front_app: null } })
   vi.spyOn(api, 'askDesktopAgent').mockImplementation(async () => { calls.push('ask'); return { ok: true, slot: SLOT, session_key: 'session-1' } })
@@ -221,5 +286,6 @@ export function resetDesktopAgentPageCase() {
 export function endDesktopAgentPageCase() {
   delete window.desktopAgentAPI
   localStorage.removeItem(INPUT_MODE_STORAGE_KEY)
+  localStorage.removeItem(UNSENT_WORDS_STORAGE_KEY)
   vi.restoreAllMocks()
 }

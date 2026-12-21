@@ -54,6 +54,7 @@ export default function LaunchpadTile({
   pinned,
   pinnable = true,
   connected,
+  connecting = false,
   actionLoading,
   onTogglePin,
   onAction,
@@ -73,6 +74,8 @@ export default function LaunchpadTile({
   pinnable?: boolean
   /** The gateway connection flag: offline, every management verb is refused. */
   connected: boolean
+  /** With `connected` false: the page's first socket is still opening (`useGatewayConnecting()`). */
+  connecting?: boolean
   /** `${name}:${action}` while that action is in flight, else null. */
   actionLoading: string | null
   /** Flip this app's sidebar visibility (page persists via the appNavHidden module). */
@@ -217,7 +220,7 @@ export default function LaunchpadTile({
           // inert the same way, dimmed, with offlineProps saying why.
           <Btn
             type="button"
-            {...offlineProps(connected, offlineVerb, i18nT('components.appstore.installedAppCard.enable'))}
+            {...offlineProps(connected, offlineVerb, i18nT('components.appstore.installedAppCard.enable'), connecting)}
             aria-disabled={actionInFlight || !connected || undefined}
             onClick={() => { if (!actionInFlight) onAction(name, 'enable') }}
             className={`text-[11px] px-2 py-0.5 whitespace-nowrap border-border-strong ${connected ? 'aria-disabled:cursor-wait' : 'opacity-30 cursor-not-allowed'}`}
@@ -258,7 +261,7 @@ export default function LaunchpadTile({
             {app.updateAvailable && !disabled && (
               <DropdownMenuItem
                 disabled={actionInFlight}
-                {...offlineMenuRow(connected, offlineVerb, i18nT('components.appstore.installedAppCard.update'), () => onAction(name, 'update'))}
+                {...offlineMenuRow(connected, offlineVerb, i18nT('components.appstore.installedAppCard.update'), () => onAction(name, 'update'), connecting)}
               >
                 <ArrowUp size={12} aria-hidden /> {i18nT('components.appstore.installedAppCard.update')}
               </DropdownMenuItem>
@@ -267,7 +270,7 @@ export default function LaunchpadTile({
               <DropdownMenuItem
                 disabled={actionInFlight}
                 title={i18nT('pages.appDetailPage.sync_app_from_its_source_directory')}
-                {...offlineMenuRow(connected, offlineVerb, i18nT('pages.appDetailPage.sync'), () => onAction(name, 'update'))}
+                {...offlineMenuRow(connected, offlineVerb, i18nT('pages.appDetailPage.sync'), () => onAction(name, 'update'), connecting)}
               >
                 <RefreshCw size={12} aria-hidden /> {i18nT('pages.appDetailPage.sync')}
               </DropdownMenuItem>
@@ -277,14 +280,14 @@ export default function LaunchpadTile({
             {!app.enabled ? (
               <DropdownMenuItem
                 disabled={actionInFlight}
-                {...offlineMenuRow(connected, offlineVerb, i18nT('components.appstore.installedAppCard.enable'), () => onAction(name, 'enable'))}
+                {...offlineMenuRow(connected, offlineVerb, i18nT('components.appstore.installedAppCard.enable'), () => onAction(name, 'enable'), connecting)}
               >
                 <Power size={12} aria-hidden /> {i18nT('components.appstore.installedAppCard.enable')}
               </DropdownMenuItem>
             ) : (
               <DropdownMenuItem
                 disabled={actionInFlight}
-                {...offlineMenuRow(connected, offlineVerb, i18nT('components.appstore.installedAppCard.disable'), () => onAction(name, 'disable'))}
+                {...offlineMenuRow(connected, offlineVerb, i18nT('components.appstore.installedAppCard.disable'), () => onAction(name, 'disable'), connecting)}
                 {...uiLocation('apps.library.tile-disable')}
               >
                 <PowerOff size={12} aria-hidden /> {i18nT('components.appstore.installedAppCard.disable')}
@@ -294,7 +297,7 @@ export default function LaunchpadTile({
               <DropdownMenuItem
                 className="text-danger focus:text-danger"
                 disabled={actionInFlight}
-                {...offlineMenuRow(connected, offlineVerb, i18nT('components.appstore.installedAppCard.uninstall'), () => menuFocus.openLayer(() => onAction(name, 'uninstall', menuTriggerRef.current)))}
+                {...offlineMenuRow(connected, offlineVerb, i18nT('components.appstore.installedAppCard.uninstall'), () => menuFocus.openLayer(() => onAction(name, 'uninstall', menuTriggerRef.current)), connecting)}
                 {...uiLocation('apps.library.tile-uninstall')}
               >
                 <Trash2 size={12} aria-hidden /> {i18nT('components.appstore.installedAppCard.uninstall')}
@@ -304,7 +307,7 @@ export default function LaunchpadTile({
                 Uninstall under a mid-aim pointer. `w-0 min-w-full` wraps it
                 inside the width the items set, so the menu keeps its size and
                 stays under this tile's trigger. */}
-            {!connected && <OfflineReasonRow testId="app-tile-offline-reason" className="w-0 min-w-full px-2 py-1" />}
+            {!connected && <OfflineReasonRow testId="app-tile-offline-reason" className="w-0 min-w-full px-2 py-1" message={connecting ? i18nT('app.gateway_connecting') : undefined} />}
           </DropdownMenuContent>
         </DropdownMenu>
       </div>

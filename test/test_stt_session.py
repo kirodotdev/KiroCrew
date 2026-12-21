@@ -871,6 +871,27 @@ async def test_max_duration_finals_acknowledge_only_their_audio(fake, monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_only_a_final_the_length_ceiling_forced_is_marked_cut(fake, monkeypatch):
+    """The ceiling's final keeps its words and says the speaker may still be
+    talking; a final that silence ended does not."""
+    monkeypatch.setattr(
+        session_mod, "Endpointer", lambda **kw: vad.Endpointer(max_utterance_ms=2000, **kw)
+    )
+    session = await _started(silence_ms=400)
+    # The room tone already heard plus this reaches the two-second ceiling.
+    cut = await session.feed(_int16(1.7), allow_partial=False)
+    assert [(e.text, e.cut) for e in cut if e.kind == session_mod.KIND_FINAL] == [
+        ("spoken words", True)
+    ]
+    ended = await session.feed(
+        _room_tone() + _int16(0.6) + _silence_int16(0.5), allow_partial=False
+    )
+    assert [(e.text, e.cut) for e in ended if e.kind == session_mod.KIND_FINAL] == [
+        ("spoken words", False)
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_syllable_gap_keeps_phrase_context_until_a_sustained_pause(fake):
     session = await _started(silence_ms=900)
     await session.feed(_int16(1.2))

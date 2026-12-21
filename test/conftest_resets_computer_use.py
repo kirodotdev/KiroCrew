@@ -119,6 +119,27 @@ def _fresh_computer_use_gateway_facts():
 
 
 @per_test_guard
+def _fresh_accessibility_child_reading():
+    """Start and end every test with no child's Accessibility reading kept.
+
+    ``ax_trust_probe`` keeps the last child's answer process-wide, a ``granted`` one for
+    the life of the process, so an answer one test's fake child gave would otherwise
+    decide whether a later test's root element is made.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.computer_use.ax_trust_probe")
+        if module is not None:
+            module.reset()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _fresh_macos_keyboard_layout():
     """Start and end every test with no keyboard layout bound or remembered.
 

@@ -259,7 +259,7 @@ def _run_main(
     host.execve.side_effect, host._exit.side_effect = OSError(errno.ENOEXEC, "bad"), SystemExit
     _use(monkeypatch, host, "fork waitpid getpid getpgrp execve _exit")
     _fake(monkeypatch, "os", **_STATUS)
-    _fake(monkeypatch, "signal", signal=host.signal)
+    _fake(monkeypatch, "signal", signal=host.signal, SIGPIPE=13, SIGXFSZ=25)
     _fake(monkeypatch, "sys", argv=["supervisor", *argv], platform=platform or sys.platform)
     for name in _SEAMS.split():
         monkeypatch.setattr(supervisor, name, getattr(host, name))
@@ -355,7 +355,11 @@ def test_main_refuses_the_parent_death_signal_off_linux_before_it_forks(monkeypa
 
 def test_main_child_restores_sigterm_and_execs_the_command_or_exits_127(monkeypatch) -> None:
     host, _, _ = _run_main(monkeypatch, [_COMMAND, "-c", "pass"], fork=0)
-    assert host.signal.call_args_list[1] == mock.call(signal.SIGTERM, signal.SIG_DFL)
+    assert host.signal.call_args_list[1:4] == [
+        mock.call(signal.SIGTERM, signal.SIG_DFL),
+        mock.call(13, signal.SIG_DFL),
+        mock.call(25, signal.SIG_DFL),
+    ]
     host.execve.assert_called_once_with(_COMMAND, [_COMMAND, "-c", "pass"], os.environ)
     host._exit.assert_called_once_with(127)
     host.waitpid.assert_not_called()

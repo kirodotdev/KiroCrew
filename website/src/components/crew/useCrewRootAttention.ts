@@ -74,7 +74,7 @@ export function useCrewRootAttention(root: string, work: CrewWorkFacts | null | 
   // A waiting worker whose ledger item went quiet is counted once, as stalled:
   // the parts drawn never add up to more workers than the crew has.
   const stalledWorkers = new Set(stall.keys ? stall.keys.split(' ').map(p => p.slice(0, p.lastIndexOf('@'))).filter(Boolean) : [])
-  const stalledWaiting = (lastWorkers ?? []).filter(w => (w.group === 'waiting' || w.group === 'with_conductor') && stalledWorkers.has(w.key)).length
+  const stalledWaiting = (lastWorkers ?? []).filter(w => (w.group === 'waiting' || w.group === 'with_conductor' || w.group === 'interrupted') && stalledWorkers.has(w.key)).length
   const needsYou = crewNeedsYou(lastWorkers, stall.live ? stall.live.split(' ') : [], stall.person, work?.person_workers, stall.turns ? stall.turns.split(' ') : []) + rootOwes
   const member = longest ? lastWorkers?.find(w => w.key === longest.worker) : undefined
   return {

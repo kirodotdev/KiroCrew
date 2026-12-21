@@ -57,6 +57,7 @@ from kiro_crew.dashboard.handlers.work_ledger_refusals import (
     _refuse_400,
     _refuse_403,
     _refuse_404,
+    _refuse_409,
     _refuse_503,
     _refuse_store_error,
     _validation_code,
@@ -71,6 +72,7 @@ from kiro_crew.validation import (
     validate_tool_args,
 )
 from kiro_crew.work_ledger import WorkLedgerError
+from kiro_crew.work_vocab import merge_deliverables
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.work_ledger")
 
@@ -140,13 +142,76 @@ async def api_work_brief(request: web.Request) -> web.Response:
 
 #: A route refusal rather than a store code: the store never sees the report.
 _CODE_DONE_WITHOUT_EVIDENCE = "done_without_evidence"
+#: A ``done`` from a session whose background job still runs: the job is live work, and
+#: closing the item would close the session and stop it.
+_CODE_DONE_WITH_RUNNING_JOBS = "background_jobs_running"
+
+
+def _running_jobs(key: str) -> int:
+    """Running background jobs of the worker session *key*. On the loop; 0 when unreadable.
+
+    shortcut: counts every job of the session, also one started for an earlier item
+    the session was bound to; attributing jobs across a rebind is follow-up B1c.
+    """
+    try:
+        from kiro_crew.agent_sdk.background_tasks import STORE
+
+        return STORE.running_for_key(key)
+    except Exception:  # noqa: BLE001 - the record is a view; a report must still land
+        logger.debug("background job count unreadable for %s", key, exc_info=True)
+        return 0
+
+
+def _dropped(caller: str, item_id: str, why: str) -> web.Response:
+    """The answer to a report from a job's turn that no item should take.
+
+    *why* is the item's terminal state: the job's end started the turn after the
+    conductor finished with the item. Nobody reads such a report, so it is dropped and
+    logged, not refused, and the turn can end quietly.
+    """
+    logger.info("work report from a background-job turn on item %s dropped (%s)", item_id, why)
+    _audit(caller, "work_report", "dropped", resources=item_id, error=why)
+    message = (
+        f"Item {item_id} is already {why}; this report was not recorded. Nothing more is needed."
+    )
+    return web.json_response(
+        {"ok": True, "dropped": True, "item_id": item_id, "status": None, "message": message}
+    )
+
+
+def _closed_state(conductor_key: str, item_id: str) -> str:
+    """*item_id*'s terminal state, or ``""`` while it is open. BLOCKING."""
+    item = work_ledger.read_work_item(conductor_key, item_id)
+    return item.state if item is not None and item.is_terminal else ""
+
+
+def _in_job_wake_turn(state: Any, key: str) -> bool:
+    """Whether *key*'s slot runs a turn KAS started for a background job's end now.
+
+    A model turn runs (the ``turn`` activity), and it is a job's wake: the turn sets
+    ``_turn_kas_wake_sid`` (``chat_runner._note_kas_wake``) and the next turn clears
+    it. Read through the same slot spellings as the activity. Anything unreadable
+    answers False.
+    """
+    from kiro_crew.dashboard.session_activity import session_activity_for_key
+
+    try:
+        if "turn" not in session_activity_for_key(state, key):
+            return False
+        for candidate in (key, f"dashboard_{key}"):
+            slot = state.get_slot(candidate)
+            if slot is not None:
+                return bool(getattr(slot, "_turn_kas_wake_sid", ""))
+    except Exception:  # noqa: BLE001 - unknown: not a wake turn, so the report is refused
+        logger.debug("wake turn read failed for %s", key, exc_info=True)
+    return False
 
 
 async def api_work_report(request: web.Request) -> web.Response:
     """POST /api/work-ledger/report — this worker's status against its own item.
 
     ``status`` and ``summary`` are required; ``artifacts``, ``pr``, ``reason``,
-    ``wake_at`` and ``discussion`` are optional. There is no ``item_id``, no ``session``, no ``acceptance``, no
+    ``wake_at``, ``discussion`` and ``deliverables`` are optional. There is no ``item_id``, no ``session``, no ``acceptance``, no
     ``verdict`` and no ``state``, so no round trip through here can write a
     conductor-owned field.
 
@@ -219,6 +284,11 @@ async def _work_report(request: web.Request) -> web.Response:
     except WorkLedgerError as exc:
         _audit(key, "work_report", "denied", resources=item_id, error=exc.code)
         return _refuse_store_error(exc)
+    try:
+        new_deliverables = work_ledger._require_deliverables(cleaned.get("deliverables"))
+    except WorkLedgerError as exc:
+        _audit(key, "work_report", "denied", resources=item_id, error=exc.code)
+        return _refuse_store_error(exc)
     if cleaned.get("status") == "done" and not cleaned.get("artifacts") and not cleaned.get("pr"):
         # A ``done`` names what the conductor should check. One pointer is enough,
         # and a check that could not run is still a pointer when it says so.
@@ -262,6 +332,11 @@ async def _work_report(request: web.Request) -> web.Response:
         summary=cleaned.get("summary"),
         artifacts=cleaned.get("artifacts") or {},
         discussion=discussion,
+        # The list the commit would hold, at the widest stamp.
+        deliverables=merge_deliverables(
+            getattr(probe_item, "deliverables", None), new_deliverables, _WIDEST_STAMP
+        )
+        or None,
         pr=work_ledger.MAX_PR,
         last_report_at=_WIDEST_STAMP,
         event=_WIDEST_EVENT_TEXT,
@@ -310,9 +385,35 @@ async def _work_report(request: web.Request) -> web.Response:
         dirty = await _refuse_if_dirty(conductor_key, caller, "work_report")
         if dirty is not None:
             return dirty
+        # Under the lock, so a close that is still landing (or rolling back) has settled.
+        done = cleaned.get("status") == "done"
+        closed = ""
+        if done or _in_job_wake_turn(state, caller):
+            closed = await asyncio.to_thread(_closed_state, conductor_key, item_id)
+            if closed and _in_job_wake_turn(state, caller):
+                return _dropped(caller, item_id, closed)
         snapshot = await asyncio.to_thread(
             functools.partial(work_ledger.snapshot_for_write, conductor_key, item_id=item_id)
         )
+        # Counted after the last await before the store write, so a job that started or
+        # ended during the reads above is seen. A closed item's report goes on to the
+        # store, which refuses it ``item_closed``.
+        jobs = _running_jobs(caller) if done and not closed else 0
+        if jobs:
+            # A background job of this session still runs: ``done`` would be a claim over
+            # live work, and the conductor's close of this session would stop the job.
+            _audit(
+                key, "work_report", "denied", resources=item_id, error=_CODE_DONE_WITH_RUNNING_JOBS
+            )
+            return _refuse_409(
+                _CODE_DONE_WITH_RUNNING_JOBS,
+                f"{jobs} background job(s) you started still run, so this item is not done. "
+                "Report 'progress' and end your turn; when a job ends, a new turn usually "
+                "starts that tells you how it ended, and you report then (past the hourly "
+                "cap none starts, the item goes stale and your conductor checks). Or stop "
+                "the job first.",
+                field="status",
+            )
 
         async def _commit_and_record() -> web.Response:
             try:
@@ -327,8 +428,11 @@ async def _work_report(request: web.Request) -> web.Response:
                     cleaned.get("reason"),
                     cleaned.get("wake_at"),
                     discussion,
+                    new_deliverables,
                 )
             except WorkLedgerError as exc:
+                if exc.code == work_ledger.CODE_ITEM_CLOSED and _in_job_wake_turn(state, caller):
+                    return _dropped(caller, item_id, "closed")
                 _audit(caller, "work_report", "denied", resources=item_id, error=exc.code)
                 return _refuse_store_error(exc)
             except OSError:
@@ -361,6 +465,7 @@ async def _work_report(request: web.Request) -> web.Response:
                 summary=item.summary,
                 artifacts=item.artifacts,
                 discussion=item.discussion,
+                deliverables=item.deliverables or None,
                 pr=item.pr,
                 last_report_at=item.last_report_at,
                 event=getattr(result.get("event"), "text", None),
@@ -489,6 +594,7 @@ _WORKER_REPORT_FIELDS: tuple[str, ...] = (
     "summary",
     "artifacts",
     "discussion",
+    "deliverables",
     "pr",
     "round",
     "last_report_at",
@@ -505,6 +611,7 @@ def _report(
     reason: Any = None,
     wake_at: Any = None,
     discussion: Any = None,
+    deliverables: Any = None,
 ) -> dict[str, Any]:
     return work_ledger.apply_worker_report(
         conductor_key,
@@ -516,6 +623,7 @@ def _report(
         reason=reason,
         wake_at=wake_at,
         discussion=discussion,
+        deliverables=deliverables,
     )
 
 

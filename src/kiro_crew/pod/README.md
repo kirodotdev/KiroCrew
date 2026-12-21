@@ -42,7 +42,7 @@ kirocrew pod prune [--older-than 3d] [--all] [--dry-run] [--json]  # bulk-reclai
 kirocrew pod status <wt> [--json] # up/down + health; --json also names its unit, home, pin, build state and backend_present
 kirocrew pod token  <wt> [--ttl]  # (re)mint a dashboard token for a running pod
 kirocrew pod url    <wt> [--json] # print its base_url (--json: {name, port, base_url})
-kirocrew pod logs   <wt> [-n N] [--json]  # tail its log (the user journal on Linux, log files on macOS and Windows)
+kirocrew pod logs   <wt> [-n N] [--json]  # tail its log (the user journal on Linux, log files on macOS and Windows); the text form exits 1 when journalctl fails
 kirocrew pod down   <wt> [--expect-checkout PATH [--expect-missing]] [--json]  # evict → delete its HOME, verified (zero residue); refuse unless pinned to PATH (and PATH is gone)
 ```
 
@@ -79,10 +79,11 @@ finally `uv python find '>=3.12'`, which never downloads.
 
 Each candidate is PROBED rather than trusted because it exists: a venv without pip
 is created in a temp dir and that venv's own interpreter must start and import
-`ensurepip`. That rejects a version-manager shim with no install behind it (mise,
-pyenv, asdf), a relocatable interpreter that only starts through a launcher that
-passes its library path (the Builder Toolbox build: a venv made from it cannot find
-`libpython`), and a bundled interpreter stripped of `ensurepip` (the desktop app).
+`ensurepip`, `ctypes`, `ssl` and `sqlite3`. That rejects a version-manager shim with
+no install behind it (mise, pyenv, asdf), a relocatable interpreter that only starts
+through a launcher that passes its library path (the Builder Toolbox build: a venv
+made from it cannot find `libpython`, or `libffi` when `_ctypes` loads), and a
+bundled interpreter stripped of `ensurepip` (the desktop app).
 Every rejection is printed with its reason; when none passes, provisioning says so
 and suggests `uv python install 3.12`.
 
@@ -535,6 +536,13 @@ file under it. A lock that cannot be probed counts as in use. A `systemctl stop`
 that fails on a unit systemd was not running (it answers `Unit … not loaded` when
 there is no template to load the instance from) then just means there is nothing
 to stop. A HOME still in use is not listed, and `pod down` refuses and names why.
+The text `pod ls` also asks the unit state of each listed HOME named like a pod (a
+directory with another name has no unit and stays listed as an orphan): one whose
+unit is not `inactive` or `failed` (`activating` in its `Restart=` backoff) is
+printed apart, as a unit systemd still holds, with no reclaim line; one whose state
+cannot be read is printed in a section of its own, also with no reclaim line. The
+`--json` documents do not ask the unit state, so `--orphans` still lists such a
+HOME with `unused` `true`.
 Windows has no `/proc`, so there the `gateway.lock` probe alone decides: once the
 pod's own processes are gone, a HOME whose lock is still held is not listed, and
 `pod down` refuses to delete it.
@@ -693,6 +701,7 @@ worktree build, and pinning a colliding pod's own `PORT=` remains the manual way
 | `KIROCREW_POD_HEALTH_SECS` | `90` | `pod up` readiness budget: the pod must be serving AND have published a fresh internal-API credential within it. Once ready, a pod `up` or `restart` started also waits, in the same budget, for the mint's ownership proof, which reads the gateway's pid record (under `--no-token` too: the agent pod surface runs both and mints right after); when the budget is spent first, the pod still comes up and the mint says why ownership is unproven. A pod still serving with no credential when it runs out fails with the same advice to raise the budget as a slow boot. `--wait-secs` wins and the result is clamped to 5–3600 seconds |
 | `KIROCREW_POD_BIN` | (auto) | binary baked into the Linux template unit; `pod up` replaces it with the worktree binary through a per-instance drop-in |
 | `KIROCREW_POD_KIRO_BIN` | (unset) | agent backend pinned into the service definition as `KIROCREW_KIRO_BIN` |
+| `KIROCREW_POD_KAS_ENGINE_DIR` | (unset) | KAS engine root pinned into the service definition as `KIROCREW_BUNDLED_KAS_DIR`; the offline seam for KAS chats (`kiro_crew.testing.fake_kas_engine`) |
 
 The `KIROCREW_POD_ENV_DIR` folder is made owner-only
 (`PodConfig.make_owner_only_pods_dir`, `restrict_dir_to_owner`) before the env
@@ -717,15 +726,24 @@ unit gets an `Environment=` line, the launchd plist an `EnvironmentVariables`
 entry, from the one `environment_vars` selection. Unset, nothing is emitted and a
 pod resolves the host's real `kiro-cli` exactly as before.
 
-`KIROCREW_POD_KIRO_BIN` covers every pod on the plane and is fixed at
-`pod install`. For ONE pod, use `kirocrew pod up <wt> --env
-KIROCREW_KIRO_BIN=/abs/path/fake-kiro-cli` (or the `pod_up` tool's `env` field).
+`KIROCREW_POD_KAS_ENGINE_DIR` covers every pod on the plane and is fixed at
+`pod install`. For ONE pod, write a fake engine root with `python -m
+kiro_crew.testing.fake_kas_engine DIR` and use `kirocrew pod up <wt> --env
+KIROCREW_BUNDLED_KAS_DIR=<the printed path>` (or the `pod_up` tool's `env` field).
 Only the keys in `env_overrides.ALLOWED_KEYS` are accepted, and each names a test
-seam, never a secret. The value lands in the pod's env file and is applied after
-the env scrub at boot. Each `pod up` replaces the overrides, so an `up` without
-`--env` clears them; `pod restart` keeps them. A pod booted this way skips the
-child-viability refusal: a fake that fails to start is the state under test, so
-the boot prints its error and serves anyway.
+seam, never a secret. A root the pod's gateway would not run is refused: the
+pod checkout's own interpreter is asked which engine its resolver picks with the
+pod's home and that root set, so a root with no complete engine for the
+checkout's pin, or one shadowed by an engine already in the package or the pod
+home, fails `up` before anything changes (asked with the service's engine pins,
+not the caller shell's). A recorded root that stops resolving later refuses the
+boot instead of starting the real engine; clear it with a `pod up` without that
+`--env`.
+`KIROCREW_KIRO_BIN` is refused with that migration: no chat runs kiro-cli, so a
+fake launcher would never start. The value lands in the pod's env file and is
+applied after the env scrub at boot. Each `pod up` replaces the overrides, so an
+`up` without `--env` clears them, a retired `KIROCREW_KIRO_BIN` line included;
+`pod restart` keeps them, and a boot names a retired line it ignores.
 
 ## Safety
 
@@ -768,10 +786,12 @@ service-manager mechanics differ.
 
 Every backend keeps earlier starts' output: launchd and the Windows wrapper
 append each boot to the same `pod.out.log` / `pod.err.log`, and the user journal
-keeps the unit's past runs. So a failed `pod up` marks where this start begins
-(the files' sizes, or the time for `journalctl --since`) before it starts the
-pod, and shows only what this start wrote. An earlier start's `FATAL` stays in
-`pod logs`, not in this start's failure report.
+keeps the unit's past runs. Windows reads those byte logs as UTF-8 with
+replacement, independent of the process locale, matching the pod's Python
+output. So a failed `pod up` marks where this start begins (the files' sizes, or
+the time for `journalctl --since`) before it starts the pod, and shows only what
+this start wrote. An earlier start's `FATAL` stays in `pod logs`, not in this
+start's failure report.
 
 On a host with none of the three — a Linux box with no systemd on PATH, or any
 other platform — the verbs that touch a service manager **refuse with a single
@@ -802,6 +822,16 @@ launchd's `gui/<uid>`. So the Windows backend is Task Scheduler, and
   two backends serialise, then re-enters `kirocrew pod _run <name>`. Boot logic
   stays in Python; the wrapper is data. A pod-plane path containing a double
   quote or a newline is refused at `pod up`, because cmd.exe cannot express it.
+  The task runs in the user's logon session, so a task that ran the `.cmd`
+  itself would show a console window for as long as the pod runs, and closing
+  that window would end the gateway. The action is therefore `pythonw.exe`
+  beside the interpreter that ran `pod up`, which has no console and starts the
+  wrapper through the system `cmd.exe` with `CREATE_NO_WINDOW`. The boot and
+  the gateway inherit that hidden console, and the wrapper's redirections still
+  fill the pod's log files. With no `pythonw.exe` there, or a `%` in its path
+  or in `cmd.exe`'s (Task Scheduler expands `%NAME%` in an action and has no
+  escape for it), the action is the wrapper, as before, and `pod up` logs a
+  warning that the pod shows a window.
   The task is registered from a definition (`schtasks /Create /XML`), because
   only a definition can set its priority: 5, normal. Task Scheduler's default,
   7, is below normal with low I/O and memory priority, and every pod process
@@ -992,11 +1022,9 @@ or unreadable proves nothing, so those keep the refusals above. The check can
 miss a restart: when the new session has already run longer than the old
 session had at the claim, the uptime is higher, and `pod down` still refuses. A
 `finished` receipt is that statement: the boot spawned no gateway and ended on
-its orderly refusal path, so its HOME is reclaimed. It does not cover a
-descendant of a process the boot started before any lifetime Job existed (the
-`kiro-cli` child-viability probe, which on Windows is killed but whose own
-children are not), the same residual the ready path's Job proof accepts for
-outside launch brokers. Deleting only `.winrun` is neither
+its orderly refusal path, so its HOME is reclaimed. The boot starts no agent
+child before the lifetime Job exists, so the only residual is the one the ready
+path's Job proof accepts for outside launch brokers. Deleting only `.winrun` is neither
 safe retirement nor sufficient to clear the other evidence. By contrast, a
 persisted `cancelled` start has never attempted `/Run`: fix the reported cleanup
 error and repeat `pod up` to finish its generation-checked cleanup and retry.

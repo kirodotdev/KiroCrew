@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import json
+import math
 import threading
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -438,6 +439,67 @@ def test_the_oracle_is_never_offered_a_skill_the_turn_cannot_use(bg_loop, enable
     assert picked == []
     _point, _state, questions = spy.await_args.args
     assert questions[0].options == ["matcher", sel.NONE_OPTION]
+
+
+def _answers_at(value, p):
+    return {"pick": Answer(id="pick", value=value, p=p, confidence=None)}
+
+
+@pytest.mark.parametrize(
+    "p, expected",
+    [
+        (0.05, None),
+        (0.57, None),
+        ("just-below-floor", None),
+        ("floor", ["review"]),
+        (0.85, ["review"]),
+    ],
+)
+def test_a_pick_over_an_empty_baseline_needs_the_floor(bg_loop, enabled, monkeypatch, p, expected):
+    """Word overlap matched nothing, so a pick adds a skill the message never asked
+    for: below the floor it is dropped and the turn keeps the empty match."""
+    if p == "floor":
+        p = sel.EMPTY_BASELINE_MIN_P
+    elif p == "just-below-floor":
+        p = math.nextafter(sel.EMPTY_BASELINE_MIN_P, 0.0)
+    monkeypatch.setattr(core, "decide", AsyncMock(return_value=_answers_at("review", p)))
+    loader = _loader(("review", {"triggers": "code review"}))
+    baseline = []
+    sel.candidates_from_loader(loader, "take over all three PRs", baseline_out=baseline)
+    assert baseline == []
+    picked = sel.selected_skills(
+        loader, "take over all three PRs", None, session_key="s", loop=bg_loop
+    )
+    assert picked == expected
+
+
+def test_a_low_pick_over_a_matched_baseline_is_still_used(bg_loop, enabled, monkeypatch):
+    monkeypatch.setattr(core, "decide", AsyncMock(return_value=_answers_at("build", 0.05)))
+    loader = _loader(("review", {"triggers": "code review"}), ("build", {"triggers": "compile"}))
+    picked = sel.selected_skills(loader, "review this code", None, session_key="s", loop=bg_loop)
+    assert picked == ["build"]
+
+
+def test_a_held_pick_writes_its_own_row_and_publishes_nothing(
+    bg_loop, enabled, log_home, monkeypatch
+):
+    import sys
+    import types
+
+    seen = []
+    module = types.ModuleType(sel.OUTCOMES_MODULE)
+    module.publish = lambda session_key, outcome: seen.append(outcome)
+    monkeypatch.setitem(sys.modules, sel.OUTCOMES_MODULE, module)
+    monkeypatch.setattr(core, "decide", AsyncMock(return_value=_answers_at("review", 0.57)))
+    loader = _loader(("review", {"triggers": "code review"}))
+    picked = sel.selected_skills(
+        loader, "take over all three PRs", None, session_key="s", loop=bg_loop
+    )
+    assert picked is None
+    rows = _rows_in(log_home)
+    assert [(r["error"], r["p"]) for r in rows] == [(sel.ERROR_BELOW_FLOOR, 0.57)]
+    assert rows[0]["turn_id"] and "baseline" not in rows[0]
+    assert seen == []
 
 
 def test_a_refusal_to_pick_is_a_real_empty_selection(bg_loop, enabled, monkeypatch):

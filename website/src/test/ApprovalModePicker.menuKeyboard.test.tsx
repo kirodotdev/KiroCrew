@@ -69,8 +69,9 @@ describe('ApprovalModePicker policy-refusal hand-off', () => {
     await waitFor(() => expect(api.chatMode).toHaveBeenCalledTimes(2))
     await screen.findByRole('alert')
 
-    const yolo = screen.getByRole('menuitem', { name: /YOLO/i })
-    act(() => { yolo.focus() })
+    // The last mode row: the hand-off sits below it.
+    const trust = screen.getByRole('menuitem', { name: /^Trust/i })
+    act(() => { trust.focus() })
     await user.keyboard('{ArrowDown}')
     const handoff = screen.getByRole('menuitem', { name: /^Ask the agent$/i })
     expect(handoff).toHaveFocus()

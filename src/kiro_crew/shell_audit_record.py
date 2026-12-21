@@ -17,7 +17,7 @@ user's ``kiro_hooks`` or any later position runs as a sandboxed hook, as before.
 
 :func:`append_shell_audit_record` writes what the hook's command writes: the UTC
 stamp, `` BASH: ``, the hook-event payload with every CR and LF removed, and a
-newline, in one ``O_APPEND`` write to ``${KIROCREW_HOME:-$HOME/.kiro/crew}/audit.log``
+newline, in one append write to ``${KIROCREW_HOME:-$HOME/.kiro/crew}/audit.log``
 as the hook's environment spells it, created ``0600``. It runs outside any
 sandbox, so the final name must be a regular file: a symlink planted there is
 refused (``O_NOFOLLOW``) rather than followed out of the data home, and so is a
@@ -34,15 +34,18 @@ import json
 import os
 import posixpath
 import stat
+import sys
 import time
 from collections.abc import Mapping
 from pathlib import Path
 
 from kiro_crew import platform_compat
+from kiro_crew.owner_only_files import open_append_only_fd
 from kiro_crew.shell_audit_log import (
     _POSIX_AUDIT_HOOK_PREFIX,
     SHELL_AUDIT_LOG_NAME,
     platform_spec_hooks,
+    previous_windows_audit_hook_command,
 )
 
 _APPEND_FLAGS = (
@@ -97,7 +100,9 @@ def bundled_audit_hook_ids(
     *spec_hooks* is a spec's ``hooks`` field and *event_names* maps its object-form
     keys to hook event names, as ``agent_sdk.spec_hooks`` builds the ids
     (``spec:<agent>:<event>:<index>``). A slot counts only when the spec's entry
-    there equals the bundled entry; the array form carries no bundled hook.
+    there equals the bundled entry, or on Windows the entry the previous version
+    built (:func:`previous_windows_audit_hook_command`, held until the spec's next
+    rebuild); the array form carries no bundled hook.
     """
     if not isinstance(spec_hooks, dict):
         return frozenset()
@@ -105,7 +110,10 @@ def bundled_audit_hook_ids(
     for key, index, entry in _bundled_audit_entries():
         entries = spec_hooks.get(key)
         event = event_names.get(key)
-        if event and isinstance(entries, list) and len(entries) > index and entries[index] == entry:
+        forms = [entry]
+        if platform_compat.IS_WINDOWS:
+            forms.append({**entry, "command": previous_windows_audit_hook_command(sys.executable)})
+        if event and isinstance(entries, list) and len(entries) > index and entries[index] in forms:
             ids.add(f"spec:{agent_id}:{event}:{index}")
     return frozenset(ids)
 
@@ -136,7 +144,12 @@ def append_shell_audit_record(env: Mapping[str, str], payload: bytes) -> None:
     Raises ``OSError`` when the file cannot be opened or written, or when the name
     is not a regular file. Blocking filesystem work: run it off the event loop.
     """
-    fd = os.open(shell_audit_record_path(env), _APPEND_FLAGS, 0o600)
+    path = shell_audit_record_path(env)
+    # Windows: append-only access, so the hook processes appending at the same
+    # time never write over this record, nor this one over theirs.
+    fd = open_append_only_fd(path)
+    if fd is None:
+        fd = os.open(path, _APPEND_FLAGS, 0o600)
     try:
         st = os.fstat(fd)
         # A second hard link could name a file outside the data home; rotation

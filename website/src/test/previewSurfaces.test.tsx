@@ -55,10 +55,7 @@ import {
   PREVIEW_CREW_REPLY_STATUS,
   PREVIEW_CREW_API_DATA,
   PREVIEW_WEBHOOKS,
-  PREVIEW_DASHBOARD_STALE_FIELDS,
-  PREVIEW_DASHBOARD_STALE_WAKE,
   PREVIEW_BRIDGE_APPROVALS,
-  PREVIEW_WORKER_GRILL,
   PREVIEW_APP_BROWSER_SDK,
   PREVIEW_WIDGETS,
   readPreviewFlag,
@@ -358,6 +355,8 @@ describe('Settings > Developer > Feature Previews', () => {
     vi.spyOn(api, 'kirocrewConfig').mockResolvedValue({ managed_env_available: true } as never)
     // The Shared Crew card draws only for the owner; a 404 leaves it out of the census.
     vi.spyOn(api, 'sharedCrewPreview').mockResolvedValue(null)
+    // The Slack v2 row reads the gateway status the same way (its restart baseline).
+    vi.spyOn(api, 'status').mockResolvedValue({} as never)
     vi.spyOn(api, 'getDecisionsConsent').mockResolvedValue({
       enabled: false, endpoint: '', configured_endpoint: 'https://api.typesafe.ai/v1/systemone', permits: false,
     })
@@ -422,7 +421,7 @@ describe('Settings > Developer > Feature Previews', () => {
     })
 
   /** Declared rows the stubbed state does not draw, because their gate is closed. */
-  const ROWS_GATED_OFF_IN_STUB = new Set(['Remote dispatch', 'Shared Crew', 'Wake bots to update out-of-date fields'])
+  const ROWS_GATED_OFF_IN_STUB = new Set(['Remote dispatch', 'Shared Crew'])
 
   it('gives every drawn row the InfoTip its declaration asks for', async () => {
     // A `hint` the row was given but does not show leaves an unfinished feature
@@ -660,19 +659,11 @@ describe('Settings > Developer > Feature Previews', () => {
     }
   })
 
-  it('shows the stale-wake switch only while out-of-date fields are marked', async () => {
-    // Waking a Bot for its out-of-date fields needs the mark: with it off the
-    // switch is not drawn, and turning the mark on brings it, off by default.
+  it('draws no out-of-date fields switch: the mark and the wake are always on', async () => {
     renderTab()
-    const wake = () => screen.queryByRole('switch', { name: /^wake bots to update out-of-date fields$/i })
-    expect(wake()).toBeNull()
-    await act(async () => {
-      screen.getByRole('switch', { name: /^mark out-of-date dashboard fields$/i }).click()
-    })
-    expect(wake()?.getAttribute('aria-checked')).toBe('false')
-    await act(async () => { wake()?.click() })
-    expect(localStorage.getItem(PREVIEW_DASHBOARD_STALE_WAKE)).toBe('1')
-    expect(localStorage.getItem(PREVIEW_DASHBOARD_STALE_FIELDS)).toBe('1')
+    // A neighbouring switch first, so the list is drawn when the absence is read.
+    await screen.findByRole('switch', { name: /^send pending approvals to chat apps$/i })
+    expect(screen.queryByRole('switch', { name: /out-of-date (dashboard )?fields/i })).toBeNull()
   })
 
   it('offers the pending-approvals switch, off by default', async () => {
@@ -684,12 +675,10 @@ describe('Settings > Developer > Feature Previews', () => {
     expect(localStorage.getItem(PREVIEW_BRIDGE_APPROVALS)).toBe('1')
   })
 
-  it('offers the worker grill switch, off by default', async () => {
+  it('offers no switch for the worker grill or worker guidance, which are always on', () => {
     renderTab()
-    const grill = screen.getByRole('switch', { name: /^quick worker check before a hard choice$/i })
-    expect(grill.getAttribute('aria-checked')).toBe('false')
-    await act(async () => { grill.click() })
-    expect(localStorage.getItem(PREVIEW_WORKER_GRILL)).toBe('1')
+    expect(screen.queryByRole('switch', { name: /^quick worker check before a hard choice$/i })).toBeNull()
+    expect(screen.queryByRole('switch', { name: /^worker guidance for conductor chats$/i })).toBeNull()
   })
 
   it('offers the app browser access switch, off by default', async () => {
@@ -732,10 +721,10 @@ describe('Settings > Developer > Feature Previews', () => {
     expect(written).toEqual([PREVIEW_CREW_REPLY_STATUS])
   })
 
-  it('has a Pages read through the Crew API switch that starts off and writes only its own key', async () => {
+  it('has an Artifacts via Crew API switch that starts off and writes only its own key', async () => {
     expect(readPreviewFlag(PREVIEW_CREW_API_DATA)).toBe(false)
     renderTab()
-    const toggle = () => screen.getByRole('switch', { name: /^pages read through the crew api$/i })
+    const toggle = () => screen.getByRole('switch', { name: /^artifacts via crew api$/i })
     expect(toggle().getAttribute('aria-checked')).toBe('false')
     await act(async () => { toggle().click() })
     expect(toggle().getAttribute('aria-checked')).toBe('true')

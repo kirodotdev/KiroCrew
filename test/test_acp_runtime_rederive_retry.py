@@ -16,7 +16,9 @@ the state a failed start leaves on the handle directly.
 from __future__ import annotations
 
 import asyncio
+import re
 import sys
+import time
 
 import pytest
 
@@ -30,6 +32,9 @@ from kiro_crew.testing import fake_acp_backend
 posix_only = pytest.mark.skipif(
     not platform_compat.IS_POSIX, reason="the fake backend is launched as a POSIX child here"
 )
+
+_FAILED_CHECK_SECS = 0.3
+_RUNTIME_LOGGER = "kiro_crew.acp.runtime"
 
 
 def _runtime(tmp_path, monkeypatch) -> AcpRuntime:
@@ -49,17 +54,36 @@ def _runtime(tmp_path, monkeypatch) -> AcpRuntime:
     return rt
 
 
-def _stale_on(monkeypatch, failing_calls: set[int]) -> list[int]:
-    """Make the post-handshake check refuse on the given 1-based call numbers."""
+def _stale_on(monkeypatch, failing_calls: set[int], *, hold_secs: float = 0.0) -> list[int]:
+    """Make the post-handshake check refuse on the given 1-based call numbers.
+
+    A refusing call first spends *hold_secs* (it runs on a worker thread).
+    """
     calls: list[int] = []
 
     def _check(_snapshot) -> None:
         calls.append(len(calls) + 1)
         if calls[-1] in failing_calls:
+            time.sleep(hold_secs)
             raise agent_mod.DerivedSpecStale(f"default spec changed during load {calls[-1]}")
 
     monkeypatch.setattr(agent_mod, "require_unchanged_derived_spec", _check)
     return calls
+
+
+def _ready_spawn_steps(caplog) -> dict[str, int]:
+    """The ``steps=`` entries of the one ready ``stage=spawn`` line."""
+    lines = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == _RUNTIME_LOGGER
+        and r.getMessage().startswith("acp_cold_start stage=spawn outcome=ready")
+    ]
+    assert len(lines) == 1, lines
+    field = re.search(r" steps=(\S*)", lines[0])
+    assert field, lines[0]
+    entries = field.group(1).split(",")
+    return {name: int(ms) for name, ms in (entry.split(":") for entry in entries)}
 
 
 async def _teardown(rt: AcpRuntime) -> None:
@@ -69,17 +93,22 @@ async def _teardown(rt: AcpRuntime) -> None:
 
 @posix_only
 @pytest.mark.asyncio
-async def test_a_benign_write_during_load_still_starts_the_runtime(tmp_path, monkeypatch):
+async def test_a_benign_write_during_load_still_starts_the_runtime(tmp_path, monkeypatch, caplog):
     rt = _runtime(tmp_path, monkeypatch)
-    calls = _stale_on(monkeypatch, {1})
+    calls = _stale_on(monkeypatch, {1}, hold_secs=_FAILED_CHECK_SECS)
     try:
-        await rt.spawn()
+        with caplog.at_level("INFO", logger=_RUNTIME_LOGGER):
+            await rt.spawn()
         assert calls == [1, 2], "the retry never reached its own post-handshake check"
         assert rt.is_alive()
         assert rt._initialized is True
         # The first child's death is not left on the handle that is now serving.
         assert rt.death_summary() is None
         assert runtime_death.death_of(rt) is None
+        steps = _ready_spawn_steps(caplog)
+        assert (
+            steps["post_init"] >= _FAILED_CHECK_SECS * 1000
+        ), "the failed attempt's check time is missing from post_init"
     finally:
         await _teardown(rt)
 

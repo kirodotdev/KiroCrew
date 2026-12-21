@@ -19,6 +19,7 @@ from collections import defaultdict
 from datetime import datetime
 from typing import TYPE_CHECKING
 
+from kiro_crew import _sqlite_compat
 from kiro_crew.knowledge.store_parts.item_ownership import (
     _DOC_STATE_KEY_COL,
     _DOC_STATE_TABLES,
@@ -95,7 +96,7 @@ def reclaim_orphans(self: KnowledgeStore) -> None:
             self.db.execute(f"DELETE FROM sources WHERE id IN ({still_orphan})", chunk)
             self.db.execute("COMMIT")
         except Exception:
-            self.db.execute("ROLLBACK")
+            _sqlite_compat.rollback_if_open(self.db)
             raise
     self.db.execute("BEGIN IMMEDIATE")
     try:
@@ -105,7 +106,7 @@ def reclaim_orphans(self: KnowledgeStore) -> None:
         self._prune_orphan_entities()
         self.db.execute("COMMIT")
     except Exception:
-        self.db.execute("ROLLBACK")
+        _sqlite_compat.rollback_if_open(self.db)
         raise
     # A graph somebody already materialised may hold the entities just
     # dropped; drop it so its next reader rebuilds from the pruned tables.
@@ -236,7 +237,7 @@ def _adopt_agent_sole_copy_residue(self: KnowledgeStore, source_id: str) -> set[
             adopted_total += len(group)
         self.db.execute("COMMIT")
     except Exception:
-        self.db.execute("ROLLBACK")
+        _sqlite_compat.rollback_if_open(self.db)
         raise
     if adopted_total:
         logger.info(
@@ -500,7 +501,7 @@ def reclaim_agent_source_residue(self: KnowledgeStore) -> int:
                 acted_hashes.update(present_now[i][0] for i in still_residue)
             self.db.execute("COMMIT")
         except Exception:
-            self.db.execute("ROLLBACK")
+            _sqlite_compat.rollback_if_open(self.db)
             raise
     # Retire markers ONCE, after every chunk, and ONLY for a hash that has no
     # unowned ATTEMPT-CREATED active item left under this source. A document's
@@ -544,7 +545,7 @@ def reclaim_agent_source_residue(self: KnowledgeStore) -> int:
                     )
             self.db.execute("COMMIT")
         except Exception:
-            self.db.execute("ROLLBACK")
+            _sqlite_compat.rollback_if_open(self.db)
             raise
     if removed:
         self.reload_graph()

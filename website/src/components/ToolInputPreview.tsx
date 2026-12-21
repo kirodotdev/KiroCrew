@@ -16,12 +16,12 @@ export default function ToolInputPreview({ toolInput, threshold = _DEFAULT_THRES
     <div className="mt-1.5">
       {needsExpand && !expanded ? (
         <>
-          <pre id={regionId} className={`${preClass} max-h-[4.5em]`}><ToolInputText text={toolInput.slice(0, threshold)} />…</pre>
+          <pre id={regionId} className={`${preClass} max-h-[4.5em]`}><ToolInputText text={toolInput.slice(0, threshold)} escapeHidden />…</pre>
           <button className={toggleClass} aria-expanded={false} aria-controls={regionId} onClick={() => setExpanded(true)}>{i18nT('components.toolInputPreview.show_full_command')}</button>
         </>
       ) : (
         <>
-          <pre id={regionId} className={`${preClass} max-h-[40vh]`}><ToolInputText text={toolInput} /></pre>
+          <pre id={regionId} className={`${preClass} max-h-[40vh]`}><ToolInputText text={toolInput} escapeHidden /></pre>
           {needsExpand && <button className={toggleClass} aria-expanded={true} aria-controls={regionId} onClick={() => setExpanded(false)}>{i18nT('components.toolInputPreview.collapse')}</button>}
         </>
       )}

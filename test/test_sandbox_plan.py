@@ -275,8 +275,10 @@ def test_seatbelt_cc_profile_denies_aws_except_config() -> None:
     assert read_rule in profile.splitlines()
     assert f'(deny file-link (subpath "{aws}"))' in profile.splitlines()
     assert f'(deny file-read* (subpath "{aws}"))' not in profile
-    # The only exception under ~/.aws is config itself.
-    assert profile.count("require-not") == 1
+    # The only exception under ~/.aws is config itself. ``_host`` exempts no tier entry from
+    # the unlink deny, whose rule repeats the read rule's predicate, so count read rules.
+    exceptions = [line for line in profile.splitlines() if "require-not" in line]
+    assert [line for line in exceptions if "(deny file-read*" in line] == [read_rule]
     # A literal exception: nothing beneath a ``config`` directory or link name opens.
     assert f'(require-not (subpath "{aws}/config"))' not in profile
     for leaf in ("credentials", "sso/cache/abc123.json", "cli/cache/x.json", "config.bak"):
@@ -720,15 +722,18 @@ def test_an_unknown_backend_is_a_key_error() -> None:
         _plan("strict", "windows-job-object")
 
 
-# The Seatbelt renderer: one golden.
+# The Seatbelt renderer: one golden. ``_host`` exempts no tier entry from the unlink deny
+# (``PlanHost.unlink_exempt_dirs``), so ``.aws`` takes one here; the live host exempts it.
 
 
 _SEATBELT_GOLDEN = """\
 (version 1)
 (allow default)
 (deny file-read* (subpath "/srv/u/.aws"))
+(deny file-write-unlink (subpath "/srv/u/.aws"))
 (deny file-link (subpath "/srv/u/.aws"))
 (deny file-read* (subpath "/srv/u/.gnupg"))
+(deny file-write-unlink (subpath "/srv/u/.gnupg"))
 (deny file-link (subpath "/srv/u/.gnupg"))
 (deny file-write* (subpath "/srv/u/.kiro/crew/policy_cache"))
 (deny file-link (subpath "/srv/u/.kiro/crew/policy_cache"))
@@ -759,8 +764,10 @@ _SEATBELT_GOLDEN = """\
 (deny file-write* (subpath "/srv/u/.kiro/agents"))
 (deny file-link (subpath "/srv/u/.kiro/agents"))
 (deny file-read* (literal "/srv/u/.netrc"))
+(deny file-write-unlink (literal "/srv/u/.netrc"))
 (deny file-link (literal "/srv/u/.netrc"))
 (deny file-read* (literal "/srv/u/.kiro/crew/.env"))
+(deny file-write-unlink (literal "/srv/u/.kiro/crew/.env"))
 (deny file-link (literal "/srv/u/.kiro/crew/.env"))
 (deny file-read* (require-all (subpath "/srv/u/.kiro/crew/apps") (require-not (subpath "/srv/u/.kiro/crew/apps/a/data"))))
 (deny file-write* (require-all (subpath "/srv/u/.kiro/crew/apps") (require-not (subpath "/srv/u/.kiro/crew/apps/a/data"))))

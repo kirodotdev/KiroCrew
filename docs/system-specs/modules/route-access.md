@@ -54,9 +54,10 @@ on the gateway boot path, where a label must add no work.
 - Shape: `<area>.<verb>`, lower case, parts joined by dots: `widgets.read`,
   `widgets.reset`. `ACTION_NAME_RE` is the exact form.
 - `<area>` is the feature a user knows, not the file the handler lives in. The
-  desktop agent panel's seven routes live under `/api/computer-use/desktop-agent` and
-  are `desktop_agent.read`, `.summon`, `.ask`, `.stop`, `.pause`, `.resume` and
-  `.panel_input`: the person knows the panel, not the URL prefix.
+  desktop agent's nine routes live under `/api/computer-use/desktop-agent` and
+  are `desktop_agent.read`, `.summon`, `.ask`, `.stop`, `.pause`, `.resume`,
+  `.panel_input`, `.settings_window` and `.addressed`: the person knows the panel,
+  not the URL prefix.
 - The verb says what the handler does. A handler that writes a file, starts a job
   or changes state is not a `.read`, whatever its HTTP method.
 - When the handler already passes an operation name to the audit log, reuse its
@@ -108,7 +109,7 @@ not the callers the lists name. A change that opens a served route to apps chang
 `x-crew-available-to` in the same change.
 
 An available operation whose spec describes more than the gateway serves also carries
-`x-crew-not-served-yet`. Today twenty-eight operations carry it: `POST /v1/responses`, which the
+`x-crew-not-served-yet`. Today forty operations carry it: `POST /v1/responses`, which the
 test below checks in full, and `GET /v1/models`, for its response headers, which the
 same test file checks; `GET /v1/responses/{response_id}` and its `input_items`, for
 their response headers, which `test/test_crew_api_response_reads.py` checks;
@@ -126,10 +127,20 @@ their headers, which `test/test_crew_api_bot_goals.py` checks; and
 `POST /v1/crew/knowledge/search`, for its headers (also for `Idempotency-Key`, which it
 does not act on), which `test/test_crew_api_knowledge.py` checks; and
 `POST /v1/crew/notifications`, for its response headers, which
-`test/test_crew_api_notifications.py` checks. Each check
+`test/test_crew_api_notifications.py` checks; `POST /v1/files` and
+`DELETE /v1/files/{file_id}`, for their response headers, which
+`test/test_crew_api_files.py` checks; the four workflow run operations
+(the list, the start, the read and the cancel), for their response headers (the cancel
+also for `Idempotency-Key`, which it does not act on), which
+`test/test_crew_api_workflows.py` checks; `POST /v1/crew/memory/recall`, for
+its headers (also for `Idempotency-Key`, which it does not act on), which
+`test/test_crew_api_memory.py` checks;
+and the five schedule operations
+(`GET` and `POST /v1/crew/schedules`, `PATCH` and `DELETE` of one schedule and its
+`/run`), for their response headers, which `test/test_crew_api_schedules.py` checks. Each check
 sends the request as the owner; none sends one with an app credential. Ten more
-carry the mark for their response headers and no test checks it: `POST /v1/crew/bots/{bot_id}/wake`
-(also for `Idempotency-Key`, which it does not act on), `GET /v1/crew/chats`,
+carry the mark for their response headers and no test checks it: `POST /v1/crew/bots/{bot_id}/wake`,
+`GET /v1/crew/chats`,
 the three artifact operations (`POST /v1/crew/artifacts`, `GET /v1/crew/artifacts` and
 `GET /v1/crew/artifacts/{artifact_id}`), `PATCH` and `DELETE` of one artifact and its
 `/versions`, and `GET` and `POST` of its `/comments`. No test

@@ -21,6 +21,7 @@ from __future__ import annotations
 import logging
 import os
 import stat
+from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -87,16 +88,48 @@ def project_mcp_targets(folder: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(out))
 
 
-def _sealable(path: str) -> bool:
-    """Whether *path* is a regular file or a missing one: the two the seal can hold."""
+def policy_file_targets() -> tuple[str, ...]:
+    """The policy files the governance variables name, each spelling the sandbox seals.
+
+    Each is the ceiling its loader reads in place of the home leaf and may sit in the
+    person's own folder, so it is sealed like a project MCP file: as the loader spells
+    it (read as a ``Path``, which keeps ``..``; a relative name joined to the cwd) and
+    resolved, only while the loader's own spelling is an existing regular file: a missing
+    one or a folder is left out, so no folder is held against rename for a file that is
+    not there, nor for another file a non-strict ``realpath`` folds a ``..`` onto.
+    """
+    # Call-time import, as in :func:`project_mcp_write`.
+    from kiro_crew.security.paths_lists import _POLICY_FILE_ENVS
+
+    policy_files: list[str] = []
+    for _leaf, env in _POLICY_FILE_ENVS:
+        named = os.environ.get(env, "").strip()
+        if not named:
+            continue
+        named = os.fspath(Path(named))
+        if not os.path.isabs(named):
+            try:
+                named = os.path.join(os.getcwd(), named)
+            except OSError:  # no working directory, so the loader cannot open it either
+                continue
+        if os.path.isfile(named):  # then ``realpath`` names the file the kernel opens
+            policy_files += dict.fromkeys((named, os.path.realpath(named)))
+    return tuple(policy_files)
+
+
+def _sealable(path: str, *, seal: str = "project MCP seal") -> bool:
+    """Whether *path* is a regular file or a missing one: the two the seal can hold.
+
+    A skipped *path* is logged under *seal*, the name of the seal that asked.
+    """
     try:
         info = os.stat(path)
     except FileNotFoundError:
         return True
     except OSError as exc:
-        logger.info("project MCP seal: skipping %s (%s)", path, exc.strerror or exc)
+        logger.info("%s: skipping %s (%s)", seal, path, exc.strerror or exc)
         return False
     if stat.S_ISREG(info.st_mode):
         return True
-    logger.info("project MCP seal: skipping %s (not a regular file)", path)
+    logger.info("%s: skipping %s (not a regular file)", seal, path)
     return False

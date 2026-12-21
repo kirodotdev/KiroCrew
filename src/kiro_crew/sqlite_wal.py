@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
-import sqlite3 as _stdlib_sqlite3
+import sys
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -42,9 +42,25 @@ from typing import Any, Callable
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.sqlite_uri import read_only_uri
 
-#: Both libraries a connection here may come from: the stores use the compat
-#: module (pysqlite3 where installed), some app stores the stdlib one.
-_OPERATIONAL_ERRORS = (sqlite3.OperationalError, _stdlib_sqlite3.OperationalError)
+
+def _stdlib_sqlite3() -> Any:
+    """The standard library's driver when this process imported it, else ``None``.
+
+    The stores use the compat module (pysqlite3 where installed), some app stores
+    the stdlib one. A connection or error from the stdlib driver exists only once
+    something imported it, so a process on pysqlite3 never loads a second SQLite
+    library here just to name its error types.
+    """
+    return sys.modules.get("sqlite3")
+
+
+def _errors(name: str) -> tuple[type[BaseException], ...]:
+    """The *name* error class of both libraries a connection here may come from."""
+    std = _stdlib_sqlite3()
+    own = getattr(sqlite3, name)
+    other = getattr(std, name, None) if std is not None else None
+    return (own,) if other is None or other is own else (own, other)
+
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +113,7 @@ def _switch(
     while True:
         try:
             row = conn.execute(f"PRAGMA journal_mode={wanted.upper()}").fetchone()
-        except _OPERATIONAL_ERRORS as exc:
+        except _errors("OperationalError") as exc:
             # SQLITE_BUSY reads "database is locked"; SQLITE_LOCKED reads
             # "database table is locked" or "database schema is locked".
             remaining = deadline - clock()
@@ -150,7 +166,7 @@ def _leave_wal(
     """
     try:
         mode = _switch(conn, "delete", timeout_secs=timeout_secs, clock=clock, sleep=sleep)
-    except _OPERATIONAL_ERRORS:
+    except _errors("OperationalError"):
         logger.warning(
             "%s is on a network filesystem, where WAL can crash the process, and another "
             "connection holds it in WAL; it opens once that connection closes. Move "
@@ -191,12 +207,12 @@ def keep_wal_on_close(conn: Any) -> bool:
     close such a connection with :func:`close_keeping_wal` instead.
     """
     setconfig = getattr(conn, "setconfig", None)
-    option = getattr(_stdlib_sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE", None)
+    option = getattr(_stdlib_sqlite3() or sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE", None)
     if setconfig is None or option is None:
         return False
     try:
         setconfig(option, True)
-    except (*_OPERATIONAL_ERRORS, sqlite3.ProgrammingError, _stdlib_sqlite3.ProgrammingError):
+    except (*_errors("OperationalError"), *_errors("ProgrammingError")):
         return False
     return True
 
@@ -280,7 +296,8 @@ def close_keeping_wal(conn: Any) -> None:
     read-only connection cannot be opened, *conn* still closes, with SQLite's
     default behaviour. *conn* is always closed; an error from its close is raised.
     """
-    driver = _stdlib_sqlite3 if isinstance(conn, _stdlib_sqlite3.Connection) else sqlite3
+    std = _stdlib_sqlite3()
+    driver = std if std is not None and isinstance(conn, std.Connection) else sqlite3
     holder = None
     try:
         row = conn.execute("PRAGMA database_list").fetchone()

@@ -374,7 +374,11 @@ class TestForwardFromStub:
             assert parsed is not None
             assert parsed.session_key == "reviewer"
         assert "forged.signature" not in json.dumps(meta)
-        assert meta["progressToken"] == "visible-progress"
+        # A pooled request goes upstream with a token of its own; a caller
+        # block still names the stub's own call id.
+        assert meta["progressToken"] != "visible-progress"
+        if parsed is not None:
+            assert parsed.tool_call_id == "visible-progress"
         assert "forged.signature" in json.dumps(msg)
 
     @pytest.mark.asyncio

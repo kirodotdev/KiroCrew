@@ -135,7 +135,7 @@ def _installed_at(app: str) -> str:
     except Exception:  # noqa: BLE001 - an unreadable record reads as no stamp
         logger.debug("install record of %r unreadable", app, exc_info=True)
         return ""
-    stamp = getattr(meta, "installedAt", "") if meta is not None else ""
+    stamp = getattr(meta, "installedAt", "")
     if not isinstance(stamp, str) or len(stamp) > INSTALLED_AT_MAX_CHARS:
         return ""
     return stamp

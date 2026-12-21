@@ -15,10 +15,10 @@ MAX_RECOVERIES = 2  # process crash recovery budget per task
 MAX_REPLAN = 2  # plan revision attempts after task exhausts retries
 MAX_TOTAL_TASKS = 50  # hard cap on total tasks (including replans)
 SESSION_PREFIX = "taskrunner"
-TEST_TIMEOUT = 5400  # 90 min for test command
+TEST_TIMEOUT = 90 * 60
 PROGRESS_FILE = "TASK_PROGRESS.md"
-STALL_TIMEOUT = 3600  # 60 min with no task progress → notify
-STALL_CANCEL_TIMEOUT = 7200  # 2 hours → watchdog resets stuck session
+STALL_TIMEOUT = 60 * 60  # no task progress → notify
+STALL_CANCEL_TIMEOUT = 2 * 60 * 60  # watchdog resets stuck session
 #: Task.resume_hint's text: a step whose prompt may already have run resumes
 #: from current state instead of restating its work.
 RESUME_HINT = (

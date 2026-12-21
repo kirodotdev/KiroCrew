@@ -95,10 +95,9 @@ Current status:
   Kiro Crew logo and ghost family in the native NSIS sidebar, and intermediate
   pages retain a compact branded header. Buttons, progress, install-mode copy,
   keyboard behavior, and localization remain the standard Windows experience.
-  On a fresh install, the Finish page also says that the default Kiro agent
-  needs Kiro CLI, names `kiro-cli login`, and links to the official external
-  setup guide before offering to launch Kiro Crew. The installer performs
-  neither prerequisite step. Auto-updates still skip this page.
+  On a fresh install, the Finish page offers to launch Kiro Crew; the default
+  Kiro agent runs the KAS engine the app carries, so it names no Kiro CLI
+  prerequisite. Auto-updates still skip this page.
   Native page boundaries use a short Win32 alpha-blended cross-fade and honor
   Windows' client-area animation setting. The fade contains no timer-driven
   bitmap swap or UI-thread sleep, so extraction keeps the native progress path;
@@ -273,6 +272,15 @@ Set-ExecutionPolicy -Scope CurrentUser RemoteSigned   # persistent, no admin nee
 powershell -ExecutionPolicy Bypass -File .\make.ps1 build   # or: one run only
 ```
 
+If the script is still refused after either command, run
+`Get-ExecutionPolicy -List` in the PowerShell that refused it. The one-run
+command starts Windows PowerShell even from PowerShell 7. Check it with
+`powershell -NoProfile -Command "Get-ExecutionPolicy -List"`. A `MachinePolicy`
+or `UserPolicy` value other than `Undefined` means Group Policy sets the
+execution policy, and neither command above can change it. Ask your
+administrator, or use the [desktop installer](#desktop-installer) instead of
+building from a clone.
+
 `make.ps1` is the Windows counterpart of the Makefile — same target names, same
 artifacts (`build`, `frontend`, `backend`, `test`, `wheel`, `backend-bin`,
 `desktop`, `clean`). It exists as a separate driver because `make` is not part of
@@ -312,19 +320,16 @@ kirocrew gateway
 ```
 
 `kirocrew kas install` downloads the KAS engine this release pins into the data
-home, so the built-in engine route (`agent.kas_bundle`, off by default) can be
-turned on with no further download. A source build does not run it for you; the
+home, so the first KAS chat starts with no further download. KAS always runs
+this engine; `agent.kas_bundle` is ignored. A source build does not run it for you; the
 desktop installer already carries the engine inside the app. `install.ps1` is
 the cloud path's thin client and runs no gateway on this machine: the instance
 it launches installs with `install.sh`, which downloads the engine by default.
 
 Open the dashboard URL printed by the gateway. On first launch, Kiro Crew checks
-the **Windows gateway host** for a runnable and authenticated Kiro CLI. If it is
-missing, follow the link to the official Kiro CLI setup guide and install it
-yourself; if it is signed out, run `kiro-cli login` (or the organization SSO
-command shown by the setup page) yourself. Kiro Crew does not download a remote
-installer or start a login process. The dashboard opens automatically after its
-read-only `kiro-cli whoami` probe succeeds. Run the prerequisite steps on the
+that its own KAS engine can start on the **Windows gateway host** and that Kiro
+is signed in. Sign in on the setup page, or run `kirocrew kas login` on the
+gateway host; no `kiro-cli` is needed. Run the prerequisite steps on the
 gateway machine, which may be different from the computer running the browser.
 
 The per-user Kiro CLI install under `%LOCALAPPDATA%\Kiro-Cli` is discovered
@@ -344,29 +349,24 @@ spawned.
 
 ## Kiro sandbox delegation and the unsandboxed-exec opt-in
 
-Windows has no Kiro Crew OS sandbox backend. The official Kiro CLI does have its
-own sandbox, so Kiro Crew delegates the Kiro CLI chat backend, model list, account
-identity and usage reads to it automatically.
+Windows has no Kiro Crew OS sandbox backend. When Kiro Crew still runs a
+`kiro-cli` command (an agent listing or a usage read on a host that has kiro-cli),
+it leaves that one command's isolation to kiro-cli's own sandbox, which Kiro Crew
+does not check on Windows. No chat runs on kiro-cli.
 
-**The default chat harness, KAS, runs UNCONFINED on Windows.** KAS has no OS
-sandbox of its own on this platform, and Kiro CLI's sandbox does not cover it
-here: started through `kiro-cli acp --agent-engine v3` or from Kiro Crew's bundled
-engine, the KAS process runs unconfined, so it takes the same no-backend path as
-the other harnesses below. It can read your home directory, including `.aws` and
-`.ssh`. A fresh desktop
-install still needs no config edit before the first chat. With the opt-out below
-declared, a KAS chat is refused with a message naming
-`sandbox_allow_unsandboxed_exec`.
-
-**Picking Kiro CLI keeps chat in Kiro CLI's sandbox only while your kiro-cli
-runs its v2 engine.** Settings → Agent Harness → **Kiro CLI** (stored as
-`"acp_backend": "kiro"`) runs on Kiro Crew's KAS path once the installed kiro-cli
-offers its v3 engine
-([decision](../decisions/2026-10-28-a-kiro-cli-choice-runs-on-kas.md)). On
-Windows that chat is then unconfined like any KAS chat, or refused under the
-opt-out. To keep agent chat from running unconfined on Windows, declare the
-opt-out below, which refuses chat instead of confining it, or run Kiro Crew in a
-Linux VM, where its own Linux sandbox confines it.
+**Every KAS chat runs UNCONFINED on Windows.** KAS, the default harness, always
+runs Kiro Crew's own bundled engine, and Kiro Crew has no OS sandbox to put it in
+on this platform, so it takes the same no-backend path as the other harnesses
+below. It can read your home directory, including `.aws` and `.ssh`. A saved
+`"acp_backend": "kiro"` runs on that same engine, so it now runs unconfined on
+KAS too: no kiro-cli sandbox applies to a chat, and the one-time removal notice
+says so. Refusing these chats is tracked in
+[#55680](https://github.com/kirodotdev/KiroCrew/issues/55680). A fresh desktop install still needs no config
+edit before the first chat. With the opt-out below declared, a KAS chat is refused
+with a message naming `sandbox_allow_unsandboxed_exec`. To keep agent chat from
+running unconfined on Windows, declare that opt-out, which refuses chat instead of
+confining it, or run Kiro Crew in a Linux VM, where its own Linux sandbox confines
+it.
 
 Everything else — scripts, hooks, third-party ACP backends, app backends, MCP
 probes and the `gh`/`glab` provider CLIs — has no proven internal sandbox to
@@ -389,7 +389,7 @@ at `%USERPROFILE%\.kiro\crew\config.json`:
 
 A declared value always wins over the platform default, in either direction, and
 a `sandbox.min_level` governance floor overrides both fleet-wide. The floor does
-not stop the Kiro CLI delegation above: those spawns are left to kiro-cli's own
+not stop the `kiro-cli` delegation above: those commands are left to kiro-cli's own
 sandbox, which Kiro Crew does not check on Windows. Each one's audit record names
 the floor, and so does the gateway log's delegation warning when the floor is
 already set at the first delegation.
@@ -401,16 +401,28 @@ tells your own programs from an agent's
 ([dashboard token auth](../system-specs/modules/dashboard-token-auth.md)). An
 unconfined agent, a KAS chat's shell included, can read that secret. The same
 process can read the data folder's other secrets directly, so the sign-in route
-is not the only way to an owner credential. These opt-ins narrow it; none is on
-by default:
+is not the only way to an owner credential. Those secrets include the browser
+daemon's IPC token and Kiro's browser profile. They also include
+`token_signing.key`, the key the gateway signs dashboard tokens with (a holder
+can sign a token the gateway accepts), and `refresh_chains.json`, the state of
+the dashboard's sign-in refresh chains. The file tools refuse both of these
+files, but the tool gate does not match the paths a shell command names, so in
+an unconfined dashboard chat in Normal mode, the default for a new chat, a
+read-only shell command such as `type` or `Get-Content` reads either file with
+no approval card. Normal mode runs read-only shell commands without asking,
+except one that runs git or reads an unfamiliar network share
+([`dashboard.default_approval_mode`](../../src/kiro_crew/docs/configuration.md#dashboard)).
+These opt-ins narrow the agent's reach to an owner credential; none is on by
+default:
 
 - Turn on the built-in rule `credential-exfil-kirocrew-token` in **Settings →
   Security**. It is a command check on what the agent's shell runs, not a fence
-  around the files.
-- Use Codex, OpenCode or Copilot CLI, behind the
-  [harness mask](#codex-opencode-and-copilot-cli-the-harness-mask), which keeps
-  the data folder's secrets unreadable. One gap remains open while a script cron
-  runs.
+  around the files, so it does not stop a read of either file.
+- Use Codex, OpenCode, Copilot CLI or Strands, behind the
+  [harness mask](#codex-opencode-copilot-cli-and-strands-the-harness-mask), which keeps
+  the data folder's secrets unreadable. The copy of the local secret that a
+  script cron run puts in `%TEMP%` is unreadable to it too, unless its folder
+  cannot be labelled; the gateway log then warns.
 - Declare the opt-out above. It refuses KAS chat and the spawns listed above;
   it does not confine them.
 - Run Kiro Crew in a Linux VM, or in WSL 2 with
@@ -449,11 +461,11 @@ while the other 503s. Concretely:
   an explicit `"off"` logs a one-time `SECURITY` warning where no OS-level
   isolation ends up active.
 
-### Codex, OpenCode and Copilot CLI: the harness mask
+### Codex, OpenCode, Copilot CLI and Strands: the harness mask
 
-These three harnesses approve some of their own file reads, so Kiro Crew starts
+These four harnesses approve some of their own file reads, so Kiro Crew starts
 them only where it can keep them away from your credential files. Windows still
-has no Kiro Crew sandbox backend. For these three, Kiro Crew uses a narrower
+has no Kiro Crew sandbox backend. For these four, Kiro Crew uses a narrower
 mechanism, the Windows harness mask:
 
 - The harness, and everything it starts, runs as a standard user at **Low
@@ -464,7 +476,7 @@ mechanism, the Windows harness mask:
   own programs run at Medium or higher and read them as before. No access list
   on a credential file is edited.
 - The harness can write only its project folder, its own state folder
-  (`%USERPROFILE%\.codex`, `.copilot`, OpenCode's four folders), its session
+  (`%USERPROFILE%\.codex`, `.copilot`, OpenCode's four folders, `.strands`), its session
   scratch and its temp folder. Those folders get a Low label.
 
 What to know before you rely on it:
@@ -488,7 +500,7 @@ What to know before you rely on it:
   keep the linked file inside a masked folder.
 - Once two of these harnesses have run, each can read the other's state folder,
   sign-in file included: one integrity level cannot keep them apart.
-- `agent.sandbox` must not be `"off"`. With `"off"` the three harnesses are
+- `agent.sandbox` must not be `"off"`. With `"off"` the four harnesses are
   refused, and the message names the setting.
 - A session whose project folder is your user folder, the Kiro Crew data folder, a
   folder that contains either, or a drive root is refused. Start it in a folder
@@ -514,6 +526,18 @@ What to know before you rely on it:
 - To take a label off by hand, as yourself:
   `icacls "<path>" /setintegritylevel M /T` returns a folder and everything below
   it to the default; leave out `/T` for a single file.
+- If Codex, OpenCode or Copilot CLI ran on this machine before Strands joined the
+  mask, they labelled Kiro Crew's `pi-gate` folder, and a Strands chat then
+  reports that its gate did not load. Take that label off once, in PowerShell:
+  `icacls "$env:USERPROFILE\.kiro\crew\pi-gate" /setintegritylevel M /T` (use
+  your data folder's path if you moved it). Kiro Crew no longer labels this folder.
+- A Strands chat cannot be given provider keys on Windows yet, from Kiro Crew's
+  vault or a provider preset: another masked session could read the file that
+  carries them. Use a provider that needs no key, such as a local model. For the
+  same reason a Strands chat on Windows starts without its remote (URL) MCP
+  servers and those whose headers or environment carry values, which can include Kiro Crew's own; its MCP
+  report names each one. A private handoff for both is tracked in
+  [#56055](https://github.com/kirodotdev/KiroCrew/issues/56055).
 - The sign-in of GitHub Copilot CLI lives in Windows Credential Manager, which a
   Low-integrity process of your account can read. The mask does not cover it.
 - A program that reads the Windows certificate store, such as a credential
@@ -563,11 +587,12 @@ on native Windows.
 
 | Feature | Status on Windows |
 |---------|-------------------|
-| OpenAI Codex, OpenCode and GitHub Copilot CLI harnesses | work behind the Windows harness mask: Low integrity, credential files unreadable, writes limited to the project, state, scratch and temp folders (see [above](#codex-opencode-and-copilot-cli-the-harness-mask)). Refused with `agent.sandbox` `"off"`. Kiro Crew tools that call the gateway are refused inside these sessions. Every other enforced harness is refused on native Windows |
-| Core gateway / chat / dashboard | works without `sandbox_allow_unsandboxed_exec`. The default KAS harness runs unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse it); the Kiro CLI harness delegates to Kiro CLI's built-in sandbox only while the installed kiro-cli runs its v2 engine, and once kiro-cli offers v3 a Kiro CLI pick runs on KAS, unconfined or refused like any KAS chat (see [above](#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)). An unconfined agent can also obtain an owner dashboard credential; the same section lists the opt-ins that narrow it. The parent scrubs sensitive environment variables either way. A source install with a built `website/dist` is linked into `src/kiro_crew/static/dist` at gateway start via a **directory junction** (`platform_compat.symlink_or_junction`), which needs no privilege; a symlink there would need `SeCreateSymbolicLinkPrivilege` and would leave a non-elevated install serving the "not built" page |
+| OpenAI Codex, OpenCode, GitHub Copilot CLI and Strands harnesses | work behind the Windows harness mask: Low integrity, credential files unreadable, writes limited to the project, state, scratch and temp folders (see [above](#codex-opencode-copilot-cli-and-strands-the-harness-mask)). Refused with `agent.sandbox` `"off"`. Kiro Crew tools that call the gateway are refused inside these sessions. Every other enforced harness is refused on native Windows |
+| Core gateway / chat / dashboard | works without `sandbox_allow_unsandboxed_exec`. The default KAS harness runs unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse it); a saved Kiro CLI pick runs on KAS too, unconfined or refused like any KAS chat, and no chat is confined by Kiro CLI's sandbox (see [above](#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)). An unconfined agent can also obtain an owner dashboard credential; the same section lists the opt-ins that narrow it. The parent scrubs sensitive environment variables either way. A source install with a built `website/dist` is linked into `src/kiro_crew/static/dist` at gateway start via a **directory junction** (`platform_compat.symlink_or_junction`), which needs no privilege; a symlink there would need `SeCreateSymbolicLinkPrivilege` and would leave a non-elevated install serving the "not built" page |
 | Project skills (`<project>/.kiro/skills`) | not yet — Python on Windows does not expose handle-relative directory traversal that can reject every reparse point before resolving it. Catalog, consent and loading fail closed before canonicalizing the project path, preventing a raced junction to a UNC share from initiating SMB authentication. Global and installed skills continue to work. |
 | Theme-pack install, detail, assets, overlays, topbars, and removal | works — opened pack files are contained with `GetFinalPathNameByHandleW`; descriptor resolution fails closed instead of trusting a pathname-only check |
 | LLM cron jobs (the `message` kind) | works |
+| Reading a network share (`\\host\share`) | asks first in Normal and Reads, because opening a share signs in to its host; reads under your project folder, your home folder, a mapped drive's share, a WSL distro or the gateway's own folders run as before, and a cron job that reads another share waits on its approval. A command an agent's `allowedCommands` grants asks the same way when its `<` or `>` redirect names such a share. An approved read still opens the share. To keep every program from signing in to an unknown host, block outbound TCP 445 or set the *Network security: Restrict NTLM: Outgoing NTLM traffic to remote servers* policy with an exception list |
 | Script cron jobs | run unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse them) — they run through `wrap_argv`, which permits them on Windows because no backend is installable. With that opt-out declared the job fails with a message naming the setting |
 | Command cron jobs (`sh -c "…"`) | not supported on Windows — the stored command is vetted under POSIX-sh semantics, and Windows ships no shell whose language matches: cmd.exe is not POSIX at all, and Git-for-Windows's `sh.exe` is bash. Routing a string vetted for one language through a shell that widens it is the hazard, so the resolver refuses rather than picking a shell. (Brace expansion is refused separately, at storage time and on every fire; the refusal here rests on the shell language being wider than the one the vet was written against.) Creating one (`cron_add`, `kirocrew cron add --command`, an app's manifest or cron SDK) is refused up front with that explanation and stores nothing; a command cron that arrives by import is kept paused, `kirocrew restore` lists it apart from the jobs you can resume, and it fails closed with the same explanation if it is resumed and fires. Use a **script cron** or an LLM `message` cron on this platform |
 | Script hooks (Customize → Hooks) | run unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse them) (like script crons — the hook command routes through `wrap_argv`, which permits them on Windows because no backend is installable; with that opt-out declared the hook returns that message as its `error`). They run in **cmd.exe** language: a hook `command` runs as `%ComSpec% /c "<command>"`, so write an env var as `%KIROCREW_HOOK_EVENT%` (not `$VAR`), and group arguments with double quotes only (cmd.exe gives `'…'` no meaning). The line reaches cmd.exe verbatim, so a quoted interpreter path with a space works. Read the event's text (a prompt, a reply, a tool call) from the hook-event JSON on stdin, in a Python or PowerShell script the command starts, and keep `%KIROCREW_HOOK_CONTEXT%` out of the command and out of any `.bat` or `.cmd` file: cmd.exe puts a variable's value into the line before it parses the line, so a `&` or a `"` in that text would be read as part of the command. A hook authored on macOS/Linux is not portable and must be rewritten |
@@ -577,7 +602,7 @@ on native Windows.
 | Code Review Sage | installs from its own repository, not from the package. It reviews on KAS, the default harness: each review is one of the gateway's own unattended agent turns, so it runs as the KAS harness does here (see the core gateway row), and it reviews on no other harness on any platform yet. Its `gh` calls go through the gateway's `gh` runner, under the same provider-CLI trust check as Issue Radar's |
 | Dashboard terminal tab title | not on Windows — the tab keeps its default title. The live label (the running command, else the cwd basename) reads the foreground process group with POSIX `tcgetpgrp` and the shell's cwd from `/proc` (or `lsof`), and ConPTY offers neither, so `_session_title` and `_session_cwd` in `dashboard/handlers/terminal.py` return nothing here. The same cwd probe also feeds path completion, which has no cwd here, and the path on terminal output handed to chat, which falls back to the directory the terminal started in rather than the one you `cd` to. Command completion does not run here either: its probe in `dashboard/terminal_commands.py` is POSIX-only. The terminal session itself is unaffected |
 | Browser automation (`browser` tool) | works (Settings → Browser installs the engine; your own Chrome or Edge via `chrome://inspect/#remote-debugging`, or Kiro's headless Chromium) |
-| `kirocrew pod` (isolated worktree test gateways) | works, through **Task Scheduler**, unelevated. A pod is a per-user disposable gateway, so `sc.exe` is the wrong tool twice over (it needs `SeCreateServiceNamePrivilege` and installs a machine-wide LocalSystem service); `schtasks.exe` creates a task in your own namespace with no elevation, matching `systemd --user` and launchd's `gui/<uid>`. A task carries no environment block, so the action is a generated `.cmd` wrapper under `KIROCREW_POD_ENV_DIR` that pins the pod plane and re-enters `kirocrew pod _run <name>` — a plane path containing a double quote or a newline is refused at `pod up`, since cmd.exe cannot quote it. The memory and fork-bomb ceiling IS enforced here, by a Job object attached to the gateway while it is still suspended (the same `resource_limits` config and the same seam the agent-subprocess path uses), but it is not parity with the Linux cgroup: the process bound counts processes where `TasksMax` counts threads, and there is no CPU cap. Two limits remain, neither of them silent: **no restart on crash** (Task Scheduler retries a failed *start*, not a non-zero exit, so a crashed pod stays down; the wrapper records the boot's exit code and `pod ls` / `pod up` read it as the crash signal), and **`pod api` refuses** because its authenticated request travels over the pod's private AF_UNIX dashboard socket with no TCP fallback and CPython here has no `AF_UNIX` — use `pod token` plus your own client against the loopback port. `pod up/down/ls/status/token/url/logs/prune/provision/scenarios` all work. Two Windows-specific mechanics worth knowing: `schtasks` output is **localized**, so the backend never parses it (liveness, the pid and the last result come from files the supervised process itself writes, and `schtasks` is used only where its exit code is the answer), and Windows has no `exec`, so the gateway is supervised as the wrapper's child with its pid plus creation-time identity recorded — that is what keeps `port_owner`'s ownership proof honest here. If `pod up` reports that your user cannot create a scheduled task, that is Group Policy, a disabled `Schedule` service, or a principal without `TASK_CREATE`; there is no non-admin workaround |
+| `kirocrew pod` (isolated worktree test gateways) | works, through **Task Scheduler**, unelevated. A pod is a per-user disposable gateway, so `sc.exe` is the wrong tool twice over (it needs `SeCreateServiceNamePrivilege` and installs a machine-wide LocalSystem service); `schtasks.exe` creates a task in your own namespace with no elevation, matching `systemd --user` and launchd's `gui/<uid>`. A task carries no environment block, so the action is a generated `.cmd` wrapper under `KIROCREW_POD_ENV_DIR` that pins the pod plane and re-enters `kirocrew pod _run <name>` — a plane path containing a double quote or a newline is refused at `pod up`, since cmd.exe cannot quote it. The task starts that wrapper through `pythonw.exe`, which has no console, so a pod shows no console window and none can be closed by mistake (with no `pythonw.exe` beside the interpreter, or a `%` in its path, which Task Scheduler would expand, `pod up` warns that the pod will show one). The memory and fork-bomb ceiling IS enforced here, by a Job object attached to the gateway while it is still suspended (the same `resource_limits` config and the same seam the agent-subprocess path uses), but it is not parity with the Linux cgroup: the process bound counts processes where `TasksMax` counts threads, and there is no CPU cap. Two limits remain, neither of them silent: **no restart on crash** (Task Scheduler retries a failed *start*, not a non-zero exit, so a crashed pod stays down; the wrapper records the boot's exit code and `pod ls` / `pod up` read it as the crash signal), and **`pod api` refuses** because its authenticated request travels over the pod's private AF_UNIX dashboard socket with no TCP fallback and CPython here has no `AF_UNIX` — use `pod token` plus your own client against the loopback port. `pod up/down/ls/status/token/url/logs/prune/provision/scenarios` all work. Two Windows-specific mechanics worth knowing: `schtasks` output is **localized**, so the backend never parses it (liveness, the pid and the last result come from files the supervised process itself writes, and `schtasks` is used only where its exit code is the answer), and Windows has no `exec`, so the gateway is supervised as the wrapper's child with its pid plus creation-time identity recorded — that is what keeps `port_owner`'s ownership proof honest here. If `pod up` reports that your user cannot create a scheduled task, that is Group Policy, a disabled `Schedule` service, or a principal without `TASK_CREATE`; there is no non-admin workaround |
 | Vector memory / embeddings | works on an x64 PC — embeddings run **in-process** through the vendored llama-cpp-python (`_vendor/llama_cpp_libs/win_amd64`), which loads the Qwen3-Embedding-0.6B GGUF from `~/.kiro/crew/models`. With the default `memory.embedding_provider` (`llama_cpp`) no remote endpoint, no Docker and no Ollama server is involved on any platform; an Ollama server is used only when you set it to `ollama_http`. No vendored library is built for Windows ARM64, so with a native ARM64 Python the default provider has none to load |
 | STT (whisper / optional cloud transcription) | works on an x64 PC. The prebuilt whisper wheel and the pinned decoder are not built for Windows ARM64, so a native ARM64 Python has neither |
 | Voice reply | works out of the box on the default `system` provider: it drives `System.Speech` through Windows PowerShell 5.1, needs no install, and deliberately does NOT route through `wrap_argv`, so the missing sandbox backend does not block it. `polly` DOES route through `wrap_argv` and therefore runs unconfined under this platform's default; declare `sandbox_allow_unsandboxed_exec=false` and synthesis returns no audio, with the log naming that setting |
@@ -628,9 +653,9 @@ they are.
    then set up your profile there with `aws configure sso` or `aws configure`.
    Ubuntu has its own `~/.aws` and does not read the Windows one.
 4. Install Kiro Crew inside Ubuntu with the
-   [one-line installer](install.md#a-one-line-install-fastest), install Kiro CLI
-   as [First run](install.md#first-run) describes, then run `kirocrew setup` and
-   `kirocrew gateway`.
+   [one-line installer](install.md#a-one-line-install-fastest), then run
+   `kirocrew setup` and `kirocrew gateway`, and sign in to Kiro as
+   [First run](install.md#first-run) describes.
 5. Open the dashboard URL the gateway prints in your Windows browser. WSL 2
    forwards `localhost` to Windows by default. Then open **Settings → Remote Crew
    → Add Crew → Set up a new Crew**.
@@ -681,7 +706,9 @@ Which files get it is a rule, not a list: every file passed to
 includes the token signing key, refresh-token state, per-app secrets, snapshot
 tarballs, `.env` (chat-channel tokens), and the vault's key `.vault\.vault_key`
 and store `.vault\secrets.enc`. The cron internal-secret temp file gets it
-too, in `%TEMP%` (`kirocrew_secret_*`, there only while a script cron runs).
+too. It sits in a folder of its own in `%TEMP%` (`kirocrew_secret_*`, there
+only while a script cron runs), whose integrity label refuses reads from below
+Medium integrity, as the harness mask's labels do.
 The remote-workspace relay token file (`<name>.relay`, in the session's scratch
 directory) gets the same two grants, applied directly rather than through those
 helpers.
@@ -723,6 +750,20 @@ what is created from then on: a file that already existed inside keeps its own
 DACL and — because Windows grants *Bypass Traverse Checking* to Everyone by
 default — stays reachable through the tightened parent, so repairing an
 existing install needs a per-file pass, not a parent tighten.
+
+Startup runs that pass for the trust-root files right after it locks the data
+home: the files the agent sandbox keeps read-only (`security_policy.json`,
+`admission_policy.json`, `denied_commands.json`, `computer_use.json`,
+`config.json`, the consent records, ...) and `profiles\` with the files in it.
+An entry your account owns whose DACL grants anyone but Owner Rights and you
+gets the owner-only DACL above. One whose only entries are those two grants,
+inherited from the locked folder, is already right and is not written, so a
+start with nothing to repair writes nothing. An entry another account owns is
+left as it is: on a relocated `KIROCREW_HOME` on a local volume, the gateway log
+and `kirocrew doctor` name it and say to move your data to a new folder your own
+account created, copying only files you trust. An entry owned by SYSTEM, the
+local Administrators group (an elevated run) or TrustedInstaller is left as it
+is, without a warning. Create a relocated home empty, or let Kiro Crew create it.
 
 ### The memory store: why a per-file pass, not just the directory
 

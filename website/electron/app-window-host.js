@@ -106,6 +106,10 @@ const USER_INPUT_TYPES = new Set(["mouseDown", "rawKeyDown"]);
 /** How long a resolved remote target is reused before core is asked again. */
 const TARGET_REUSE_MS = 60_000;
 const MAX_PATH_LEN = 4096;
+// On every Space and over full-screen apps. Without skipTransformProcessType, Electron
+// makes a macOS app an accessory here: its Dock tile goes and an active app gives up
+// activation. A `type: "panel"` window (windowOptions) alone stays over full screen.
+const ON_EVERY_SPACE = Object.freeze({ visibleOnFullScreen: true, skipTransformProcessType: true });
 
 const CHANNELS = Object.freeze({
   ready: "app-window:ready",
@@ -698,7 +702,7 @@ function createAppWindowHost(deps) {
       // Not in the user's screenshots, recordings or screen shares, unless the
       // user turned that off: some macOS display setups do not draw such a window.
       win.setContentProtection(overlayContentProtection);
-      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      win.setVisibleOnAllWorkspaces(true, ON_EVERY_SPACE);
       // Above a full-screen app and ordinary always-on-top windows on macOS, where
       // the default "floating" level sits beneath them.
       if (platform === "darwin") win.setAlwaysOnTop(true, "screen-saver");
@@ -706,7 +710,7 @@ function createAppWindowHost(deps) {
       win.setAlwaysOnTop(true, "floating");
       // A panel opened beside a box belongs to it, and the box (an avatar on an
       // overlay) is on every workspace.
-      if (placement) win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      if (placement) win.setVisibleOnAllWorkspaces(true, ON_EVERY_SPACE);
     } else {
       win.setContentProtection(true);
     }
@@ -817,31 +821,19 @@ function createAppWindowHost(deps) {
     spans.closeAll();
   }
 
-  /** macOS demotes an app showing a window shaped like an overlay to a Dock-less accessory. */
-  function keepHostInDock() {
-    if (platform !== "darwin" || !electron.app) return;
-    try {
-      electron.app.setActivationPolicy?.("regular");
-      electron.app.dock?.show?.();
-    } catch {
-      /* already regular */
-    }
-  }
-
   /** A user asked for a panel that is already open: bring it forward, beside its anchor. */
   function bringForward(rec, anchor) {
     if (rec.decl.kind !== "panel") return;
     if (anchor) {
       const placed = anchoredPanel(rec.decl, anchor);
       rec.win.setBounds(placed.bounds);
-      if (!rec.placement) rec.win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      if (!rec.placement) rec.win.setVisibleOnAllWorkspaces(true, ON_EVERY_SPACE);
       rec.placement = { side: placed.side };
     }
     rec.focus = true;
     if (!rec.ready) return;
     rec.win.show();
     rec.win.focus();
-    keepHostInDock();
     if (anchor) sendTo(rec, CHANNELS.placed, rec.placement);
     announceOpen(rec.app, rec.id, true);
   }
@@ -849,7 +841,6 @@ function createAppWindowHost(deps) {
   function reveal(rec) {
     if (rec.decl.kind === "overlay") {
       if (!rec.win.isVisible()) rec.win.showInactive();
-      keepHostInDock();
     } else if (rec.decl.kind === "panel") {
       if (rec.focus) {
         rec.win.show();
@@ -857,7 +848,6 @@ function createAppWindowHost(deps) {
       } else {
         rec.win.showInactive();
       }
-      keepHostInDock();
       if (rec.placement) sendTo(rec, CHANNELS.placed, rec.placement);
     }
     // Which of the app's other windows are open, for a page that just loaded.

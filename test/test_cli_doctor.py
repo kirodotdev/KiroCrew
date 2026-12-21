@@ -928,9 +928,9 @@ class TestBackendAbilityCardRows:
 
     def test_a_harness_in_use_that_loses_nothing_still_gets_its_row(self, capsys):
         """Silence is wrong for the harness in USE, however good its answer is."""
-        cli_doctor._doctor_backend_ability_cards(self._cfg(""))
+        cli_doctor._doctor_backend_ability_cards(self._cfg("kas"))
         out = capsys.readouterr().out
-        assert "(in use): projection: 'native'" in out
+        assert "kas (in use): projection:" in out
 
     def test_the_row_never_moves_doctors_exit_code(self):
         """It takes no ``issues`` list, so it structurally cannot append one."""
@@ -1550,6 +1550,11 @@ class TestRuntimeTmpfs:
         # reads the four fields below.
         fake = SimpleNamespace(f_blocks=1000, f_bavail=50, f_files=2000, f_favail=200)
         monkeypatch.setattr(cli_doctor.os, "statvfs", lambda root: fake, raising=False)
+        monkeypatch.setattr(
+            cli_doctor.resource_status.platform_compat,
+            "macos_volume_available_bytes",
+            lambda root: None,
+        )
         free_space_pct, free_inode_pct, free_inodes, tmp_entries = cli_doctor._tmpfs_usage(
             str(tmp_path)
         )
@@ -1564,6 +1569,11 @@ class TestRuntimeTmpfs:
         # trip the absolute floor.
         fake = SimpleNamespace(f_blocks=1000, f_bavail=900, f_files=0, f_favail=0)
         monkeypatch.setattr(cli_doctor.os, "statvfs", lambda root: fake, raising=False)
+        monkeypatch.setattr(
+            cli_doctor.resource_status.platform_compat,
+            "macos_volume_available_bytes",
+            lambda root: None,
+        )
         usage = cli_doctor._tmpfs_usage(str(tmp_path))
         assert usage is not None
         _, free_inode_pct, free_inodes, _ = usage

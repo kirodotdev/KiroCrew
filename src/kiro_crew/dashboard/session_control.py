@@ -275,6 +275,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _CHANNEL_PICK_LANDINGS,
         _JEV_ROUTE_SPELLINGS,
         _LANDING_LEASES,
+        _UNSERVED_LISTED_IDS,
         PendingModelPick,
         _another_alias_is_mid_turn,
         _caller_tab_id,
@@ -284,6 +285,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _pick_fields,
         _picker_in_flight,
         _target_busy_error,
+        _unserved_model_reason,
         apply_deferred_model_switch,
         apply_pending_model_pick,
         arm_model_switch_reset,
@@ -321,6 +323,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         say_create_line,
     )
     from kiro_crew.dashboard.session_control_parts.session_create_pins import (  # noqa: F401
+        _child_model_pin,
         _inherited_pin_foreign_to_child,
         _model_pin_refusal,
     )
@@ -342,6 +345,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _TIMEOUT_NOT_HANDED_OVER,
         _TIMEOUT_RETAINED,
         _TIMEOUT_UNKNOWN,
+        _TURN_WRITTEN_VIAS,
         BROADCAST_MODES,
         BROADCAST_OUT_OF_TIME_CODE,
         BROADCAST_TIMEOUT_CODE,

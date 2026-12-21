@@ -159,11 +159,6 @@ relay:
     secretName: ""
     secretKey: credential
 
-# KIROCREW_KIRO_BIN: the kiro-cli binary KAS is spawned through. The product's
-# lookup does not accept /usr/local/bin on Linux, where the image installs it,
-# so the chart names the binary. Empty uses the product's lookup.
-kiroCliBin: /usr/local/bin/kiro-cli-chat
-
 # agent.model for the seed config; empty keeps the product default (auto).
 agentModel: ""
 

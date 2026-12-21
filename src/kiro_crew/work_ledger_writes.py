@@ -57,6 +57,7 @@ from kiro_crew.work_ledger_rules import (
     _require_artifacts,
     _require_choice,
     _require_count,
+    _require_deliverables,
     _require_discussion,
     _require_pr,
     _require_text,
@@ -97,6 +98,7 @@ from kiro_crew.work_vocab import (
     WORK_ASK_WHAT_CHARS,
     WORK_ASK_WHY_CHARS,
     WORK_REASON_STATUSES,
+    merge_deliverables,
     verdict_after_report,
     worker_statuses,
 )
@@ -835,10 +837,14 @@ def apply_worker_report(
     reason: Any = None,
     wake_at: Any = None,
     discussion: Any = None,
+    deliverables: Any = None,
 ) -> dict[str, Any]:
     """Write the fields the WORKER owns: ``status``, ``reason``, ``wake_at``,
-    ``summary``, ``artifacts``, ``pr``, ``discussion`` and ``last_report_at``.
-    Nothing else is reachable from here.
+    ``summary``, ``artifacts``, ``pr``, ``discussion``, ``deliverables`` and
+    ``last_report_at``. Nothing else is reachable from here.
+
+    ``deliverables`` ADDS rows to the item's list (:func:`merge_deliverables`), stamped
+    with this report's ``last_report_at``; a report without it keeps the list.
 
     ``reason`` rides only on ``blocked`` / ``question``, and ``wake_at`` (when the
     worker will resume) only on ``progress``. Every report replaces those two and
@@ -876,6 +882,7 @@ def apply_worker_report(
             )
     checked_wake_at = _require_wake_at(wake_at, checked_status)
     checked_discussion = _require_discussion(discussion)
+    checked_deliverables = _require_deliverables(deliverables)
     checked_id = _require_item_id(item_id)
 
     with item_lock(slot_key, checked_id, create=False):
@@ -896,6 +903,9 @@ def apply_worker_report(
         if checked_pr is not None:
             item.pr = checked_pr
         item.last_report_at = _now_iso()
+        item.deliverables = merge_deliverables(
+            item.deliverables, checked_deliverables, item.last_report_at
+        )
         # Set only by a remote filing; a local report replaces it, as the fold does.
         item.received_at = None
         event = _commit_item_locked(

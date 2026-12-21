@@ -36,11 +36,11 @@ _LOADERS = {
     "kas": "pass its `tool_id` unchanged",
     "claude": '`query: "select:mcp__<server>__<tool>"`',
     "mimocode": "`mcp_tool_search`",
+    "codex": "you have `tool_search`, call it with words from the tool's name",
     "direct": "no loading step is needed",
 }
 
 _DIRECT = (
-    PROVIDER_LABEL_CODEX,
     PROVIDER_LABEL_OPENCODE,
     PROVIDER_LABEL_PI,
     PROVIDER_LABEL_GOOSE,
@@ -54,6 +54,7 @@ _EXPECTED = {
     PROVIDER_LABEL_KAS: "kas",
     PROVIDER_LABEL_CLAUDE: "claude",
     PROVIDER_LABEL_MIMOCODE: "mimocode",
+    PROVIDER_LABEL_CODEX: "codex",
     **{label: "direct" for label in _DIRECT},
 }
 
@@ -95,12 +96,21 @@ def test_the_block_names_this_harness_loader_and_no_other(label):
             assert text not in block, (label, other)
 
 
-def test_only_kiro_cli_names_tool_search():
-    """``tool_search`` exists only on kiro-cli; no other block may send a model there."""
+def test_only_kiro_cli_and_codex_name_tool_search():
+    """``tool_search`` is kiro-cli's loader and Codex's own search for the MCP tools it
+    defers; no other block may send a model there."""
     for label in _EXPECTED:
         block = tool_names_block(label)
         named = "`tool_search`" in block or "tool_search(" in block
-        assert named is (label == PROVIDER_LABEL_DEFAULT), label
+        assert named is (label in (PROVIDER_LABEL_DEFAULT, PROVIDER_LABEL_CODEX)), label
+
+
+def test_the_codex_block_searches_before_it_calls_a_tool_unmounted():
+    """With a model that supports tool search, Codex lists no MCP tool until searched."""
+    block = tool_names_block(PROVIDER_LABEL_CODEX)
+    assert "no loading step is needed" not in block
+    search = block.index("you have `tool_search`, call it with words from the tool's name")
+    assert search < block.index("the tool is not mounted for this session")
 
 
 def test_the_kiro_cli_block_reads_its_refusal_as_deferral():

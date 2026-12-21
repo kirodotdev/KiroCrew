@@ -25,18 +25,20 @@ def _register_browser_harness_lifecycle(app: web.Application, state: DashboardSt
 
     The supervisor (``browser_harness.supervisor``) owns three children -- Kiro's
     Chromium, the Harness daemon and the helper worker -- plus the relay's sockets.
-    A graceful shutdown closes the agent's tabs and stops all of them through the
-    ``on_cleanup`` hook. An in-place restart's exec skips every ``on_cleanup`` hook
-    while keeping the pid, and a graceful shutdown that runs out of time never
-    reaches or finishes the hook, so the same stop is registered with
-    :mod:`kiro_crew.pre_exec_stops` too, which both the restart and the gateway's
-    exit path run. The cleanup hook unregisters it once its own stop has returned.
+    A graceful shutdown cancels the engine install job
+    (``stop_browser_harness_install``), whose pip, venv or download child would
+    outlive the gateway, then closes the agent's tabs and stops all of them
+    through the ``on_cleanup`` hook. An in-place restart's exec skips every
+    ``on_cleanup`` hook while keeping the pid, and a graceful shutdown that runs
+    out of time never reaches or finishes the hook, so both stops are registered
+    with :mod:`kiro_crew.pre_exec_stops` too, each under its own name, which both
+    the restart and the gateway's exit path run. The cleanup hook unregisters them
+    once its own stops have returned.
 
-    Startup runs the same stop once, in the background: a previous life of this
-    gateway that died without reaching cleanup left a daemon answering on the IPC
-    socket, and a fresh daemon seeing it would exit as "already running" while the
-    stale one keeps pointing at a dead relay. The engine install
-    job (``stop_browser_harness_install``) is stopped alongside.
+    Startup runs the supervisor stop once, in the background: a previous life of
+    this gateway that died without reaching cleanup left a daemon answering on the
+    IPC socket, and a fresh daemon seeing it would exit as "already running" while
+    the stale one keeps pointing at a dead relay.
 
     After that stop, the same background task runs the startup auto-install
     (``auto_setup_browser_harness``): one attempt per gateway, the Settings install
@@ -71,6 +73,9 @@ def _register_browser_harness_lifecycle(app: web.Application, state: DashboardSt
         state._browser_harness_unregister = register_pre_exec_stop(
             "Browser Harness", _stop_supervisor
         )
+        state._browser_harness_install_unregister = register_pre_exec_stop(
+            "Browser Harness install", lambda: handlers.stop_browser_harness_install(state)
+        )
         task = asyncio.create_task(_reclaim_then_auto_setup())
         state._background_tasks.add(task)
         task.add_done_callback(state._background_tasks.discard)
@@ -81,13 +86,14 @@ def _register_browser_harness_lifecycle(app: web.Application, state: DashboardSt
         except Exception:  # noqa: BLE001 - shutdown must not raise
             logger.debug("browser harness install stop failed during shutdown", exc_info=True)
         await _stop_supervisor()
-        # Only once the stop has returned: a graceful shutdown that runs out of
+        # Only once the stops have returned: a graceful shutdown that runs out of
         # time cancels this hook mid-stop, and the gateway's exit path then runs
-        # the stop again through the pre-exec seam, which it can do only while
-        # the stop is still registered there.
-        unregister = getattr(state, "_browser_harness_unregister", None)
-        if unregister is not None:
-            unregister()
+        # the stops again through the pre-exec seam, which it can do only while
+        # they are still registered there.
+        for name in ("_browser_harness_install_unregister", "_browser_harness_unregister"):
+            unregister = getattr(state, name, None)
+            if unregister is not None:
+                unregister()
 
     app.on_startup.append(_harness_startup)
     app.on_cleanup.append(_harness_shutdown)

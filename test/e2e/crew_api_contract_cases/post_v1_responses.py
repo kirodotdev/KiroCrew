@@ -32,8 +32,26 @@ def _in_a_conversation(body: Any) -> None:
     assert body["conversation"]["id"].startswith("conv_"), body
 
 
+def _with_file(file_id: str) -> list[dict[str, Any]]:
+    return [{"role": "user", "content": [{"type": "input_file", "file_id": file_id}]}]
+
+
 CASES = [
     Case("the owner runs a turn", OWNER, 200, json=_ask(), check=_completed),
+    Case(
+        "the owner's turn reads a text file the owner uploaded",
+        OWNER,
+        200,
+        json=lambda gateway: {"model": gateway.model, "input": _with_file(gateway.owner_file())},
+        check=_completed,
+    ),
+    Case(
+        "a turn naming a file nobody uploaded is refused",
+        OWNER,
+        404,
+        "not_found",
+        json=_ask(input=_with_file("file_" + "f" * 24)),
+    ),
     Case(
         "a turn the engine fails is a failed response",
         OWNER,

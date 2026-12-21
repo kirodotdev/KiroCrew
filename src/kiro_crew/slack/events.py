@@ -178,7 +178,7 @@ from kiro_crew.slack.socket_mode_proxy import ProxySelectingSocketModeClient as 
 from kiro_crew.slack.stream_window import note_thread_message
 from kiro_crew.slack.thread_opener import leave_unanswered
 from kiro_crew.slack.transport_dispatch import flat_dm_session_key, handle_message_transport
-from kiro_crew.slack.web_api import async_web_client
+from kiro_crew.slack.web_api import async_web_client, system_proxy_off_loop
 from kiro_crew.start_priority import person_priority
 from kiro_crew.stats import Stats
 from kiro_crew.transcribe import audio_exceeds_secs, batch_duration_cap_secs
@@ -217,7 +217,7 @@ async def init_socket_mode(
     if not await prepare_slack(orch, declared_yolo=declared_yolo):
         return
 
-    web_client = async_web_client(orch._bot_token)
+    web_client = async_web_client(orch._bot_token, proxy=await system_proxy_off_loop())
     # slack.shared_access checks each listed id with this client (users.info).
     install_shared_access(web_client)
     orch._socket_client = WSSocketModeClient(
@@ -280,9 +280,10 @@ async def prepare_slack(
         # grant_declared_yolo walks the profiles dir — blocking, so off-loop.
         await asyncio.to_thread(set_yolo_mode, True)
     set_orch_cfg(orch._cfg)
-    from kiro_crew.slack.shared_channel_agent import retire_stale_marks_on_reload
+    from kiro_crew.slack import reconnect, shared_channel_agent
 
-    await retire_stale_marks_on_reload()
+    if not reconnect.reconnect_in_progress(orch):  # the reconnect runs it outside its config lock
+        await shared_channel_agent.retire_stale_marks_on_reload()
     if orch.dashboard_state:
         set_dashboard_state(orch.dashboard_state)
     # Slack Code channels: registers the channel-status turn hooks and loads the

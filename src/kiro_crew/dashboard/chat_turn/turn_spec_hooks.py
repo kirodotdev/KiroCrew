@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_files import is_kirocrew_default_agent, is_owned_agent_name
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS
+from kiro_crew.agent_sdk.hook_file_conversion import unread_hook_file_matchers
 from kiro_crew.agent_sdk.kas_engine import (
     discards_mcp_oauth,
     oauth_version_features,
@@ -46,6 +47,8 @@ from kiro_crew.dashboard.agent_welcome import AGENT_WELCOME_KIND
 from kiro_crew.dashboard.chat_utils import (
     SPEC_HOOKS_NOTICE_KIND,
     RecoveryPayload,
+    RecoveryProvenance,
+    has_recovery_provenance,
     is_synthetic_recovery_item,
     mint_options_token,
     remember_slack_options,
@@ -57,7 +60,11 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
 )
 from kiro_crew.dashboard.engine_fallback import hook_session_model
 from kiro_crew.dashboard.project_hooks_last_shown import click_lands_on
-from kiro_crew.dashboard.session_notice_marks import _session_notice_is_new, notice_row_shown
+from kiro_crew.dashboard.session_notice_marks import (
+    _session_notice_is_new,
+    notice_row_shown,
+    session_notice_mark,
+)
 from kiro_crew.dashboard.slack_reconnect_wait import slack_reply_client, wait_for_slack_reconnect
 from kiro_crew.dashboard.state import (
     DENY_CAUSE_POLICY,
@@ -75,11 +82,14 @@ from kiro_crew.hooks import (
     HOOK_EVENT_PRE_TOOL_USE,
     HOOK_EVENT_STOP,
     HOOK_EVENT_USER_PROMPT_SUBMIT,
+    _unevaluated_tool_regexes,
     pre_tool_match_names,
 )
 from kiro_crew.mcp_oauth_projection import oauth_servers_in
 from kiro_crew.messaging.driver import strip_steering_markers
+from kiro_crew.platform import redact_via_context
 from kiro_crew.slack.outbound import PostedOptions
+from kiro_crew.validation import _PATTERN_MAX_LEN
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
@@ -116,6 +126,7 @@ if TYPE_CHECKING:
         cross_surface_withheld,
         slack_publication_withheld,
     )
+    from kiro_crew.dashboard.chat_turn.session_events import _hold_notice_row
     from kiro_crew.dashboard.chat_turn.tool_approval import (
         _SPEC_HOOKS_UNREADABLE_BLOCK,
         _owed_refusal_reasons,
@@ -131,6 +142,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
         _turn_full_reply_text,
         _turn_reply_segments,
+        _turn_transcript_entries,
     )
     from kiro_crew.security.redaction_switch import always_scan
 
@@ -339,6 +351,8 @@ async def _prepare_spec_hooks(
     # unchanged on a harness without ``crew_merges_user_hook_files`` (goose and
     # opencode do not read a user's standalone files).
     is_kas = capabilities_of(client).backend == ACP_BACKEND_KAS  # harness-ok: KAS-only notices
+    unread: list[tuple[str, str, str]] = []
+    unread_token = unread_hook_file_matchers.set(unread)
     try:
         # The checkout's own .kiro/hooks files too, once the folder's hooks are on.
         hooks = await asyncio.to_thread(
@@ -348,9 +362,19 @@ async def _prepare_spec_hooks(
         return await _hook_files_blocked(state, slot, client, agent, work_dir, exc, is_new=is_new)
     except Exception:  # noqa: BLE001 - a hook-file read must never fail a turn
         logger.debug("user hook files could not be merged; none added", exc_info=True)
+    finally:
+        unread_hook_file_matchers.reset(unread_token)
+    if unread:
+        # Every turn, so the turn after Turn on or an edit names them too; once per chat.
+        try:
+            text = _redact_display_text(_unread_hook_file_matchers_notice(unread))
+            if _session_notice_is_new(slot, text):
+                append_and_surface(state, slot, "notice", text, "msg msg-info")
+        except Exception:  # noqa: BLE001 - an informational row must never fail a turn
+            logger.debug("the unread hook-file matcher notice could not be shown", exc_info=True)
     if is_new and lost:
         text = _redact_display_text(_spec_keys_notice(agent, lost))
-        if _session_notice_is_new(slot, text):
+        if text and _session_notice_is_new(slot, text):
             append_and_surface(
                 state,
                 slot,
@@ -828,6 +852,53 @@ def _overlong_hook_commands_notice(agent: str, hooks: list[OverlongHookCommand])
     )
 
 
+def _unread_hook_file_matchers_notice(unread: list[tuple[str, str, str]]) -> str:
+    """The notice for hook-file hooks dropped because their matcher cannot be read."""
+    # Redact each whole value before the cut, as the too-long-command notice does.
+    text = "; ".join(
+        f"{_redact_display_text(name)[:64]} "
+        f"({trigger}, matcher {_redact_display_text(matcher)[:64]})"
+        for name, trigger, matcher in unread[:_OVERLONG_NOTICE_ENTRIES]
+    )
+    more = len(unread) - _OVERLONG_NOTICE_ENTRIES
+    if more > 0:
+        text += f"; and {more} more"
+    noun = "hook in your hook files does" if len(unread) == 1 else "hooks in your hook files do"
+    return (
+        f"ℹ {len(unread)} {noun} not run because Kiro Crew cannot read the matcher ({text}). "
+        "A matcher is read as a tool name, a glob, or, on PreToolUse and PostToolUse, a "
+        f"one-line regular expression of at most {_PATTERN_MAX_LEN} characters in Python's "
+        "syntax: a JavaScript-only form such as a named group (?<name>...) is not."
+    )
+
+
+def _notice_unevaluated_regex_hooks(turn: _ChatTurn, event: str, patterns: list[str]) -> None:
+    """One row for each hook-file *event* hook whose regex tool matcher could not be
+    evaluated for this call, so the hook did not run for it; once per hook per chat.
+
+    Never raises: :func:`_fire` re-raises on PreToolUse, so a failing row would
+    refuse the tool call."""
+    try:
+        for hook in turn._spec_hooks:
+            if hook.event != event or hook.matcher_mode != "regex" or hook.matcher not in patterns:
+                continue
+            # Redact the whole matcher before the cut, as the too-long-command notice does.
+            matcher = _redact_display_text(hook.matcher)[:64]
+            text = _redact_display_text(
+                f"ℹ Hook {hook.name} did not run for a tool call: Kiro Crew could not evaluate "
+                f"its matcher {matcher} in time. It runs on "
+                "the calls its matcher can be evaluated for."
+            )
+            marks = getattr(turn.slot, "_session_notice_marks", None)
+            if isinstance(marks, list) and session_notice_mark(text) in marks:
+                continue
+            # Marked shown only once held, so a row the full held rows refuse is tried again.
+            if _hold_notice_row(turn, text):
+                _session_notice_is_new(turn.slot, text)
+    except Exception:  # noqa: BLE001 - an informational row must never fail a turn
+        logger.debug("the unevaluated-matcher rows could not be shown", exc_info=True)
+
+
 async def _surface_overlong_hook_commands(
     state: "DashboardState",
     slot: "_ChatSlot",
@@ -939,7 +1010,7 @@ async def _notice_tools_settings_applied_nowhere(
         return
     if unapplied:
         text = _redact_display_text(_spec_keys_notice(agent, unapplied))
-        if _session_notice_is_new(slot, text):
+        if text and _session_notice_is_new(slot, text):
             append_and_surface(
                 state,
                 slot,
@@ -1035,7 +1106,6 @@ def _notice_steer_upgrade(state: "DashboardState", slot: "_ChatSlot", client: An
         "withheld_credentials_notice",
         "telemetry_unconfirmed_notice",
         "kiro_cli_model_notice",
-        "engine_fallback_notice",
         "mode_pinned_notice",
         "zero_tool_ban_notice",
     ):
@@ -1136,6 +1206,7 @@ async def _fire(
     mcp_server: str = "",
     replay: bool = False,
     extra_hooks_tool_response: dict | None = None,
+    turn_transcript: list[dict] | None = None,
 ) -> list[str]:
     """Fire script hooks. Returns stdout texts from exit-0 hooks (for context injection).
 
@@ -1148,6 +1219,7 @@ async def _fire(
     canonical name and trusted MCP server, and join both, as on the subagent
     gate (``hooks.pre_tool_match_names``). ``extra_hooks_tool_response`` is the
     uncut ``PostToolUse`` payload the spec's hooks get (``ScriptHookStore.fire``).
+    ``turn_transcript`` is a Stop's list of the turn's text and calls, already redacted.
     """
     session_key = turn.session_key
     slot = turn.slot
@@ -1182,28 +1254,36 @@ async def _fire(
             turn.client,
             in_prompt=event not in (HOOK_EVENT_AGENT_SPAWN, HOOK_EVENT_USER_PROMPT_SUBMIT),
         )
-        results = await state._hook_store.fire(
-            event,
-            context,
-            tool_name=tool_name,
-            tool_input=tool_input,
-            tool_response=tool_response,
-            # This session's OWN key, for per-session attribution and the
-            # governance scope. Not ``parent_session_key``: that names the
-            # session that spawned a subagent, and a hook reading it as
-            # such would take every dashboard turn for a subagent's.
-            session_key=session_key,
-            hook_continuation_count=hook_continuation_count,
-            extra_hooks=turn._spec_hooks,
-            extra_hooks_cwd=turn._spec_hooks_cwd,
-            extra_hooks_tool_names=_spec_tool_names,
-            extra_hooks_tool_id=tool_id or None,
-            tool_match_names=_match_names,
-            acp_session_id=_acp_sid if isinstance(_acp_sid, str) and _acp_sid else None,
-            session_model=_model,
-            replay=replay,
-            extra_hooks_tool_response=extra_hooks_tool_response,
-        )
+        unevaluated: list[str] = []
+        unevaluated_token = _unevaluated_tool_regexes.set(unevaluated)
+        try:
+            results = await state._hook_store.fire(
+                event,
+                context,
+                tool_name=tool_name,
+                tool_input=tool_input,
+                tool_response=tool_response,
+                # This session's OWN key, for per-session attribution and the
+                # governance scope. Not ``parent_session_key``: that names the
+                # session that spawned a subagent, and a hook reading it as
+                # such would take every dashboard turn for a subagent's.
+                session_key=session_key,
+                hook_continuation_count=hook_continuation_count,
+                extra_hooks=turn._spec_hooks,
+                extra_hooks_cwd=turn._spec_hooks_cwd,
+                extra_hooks_tool_names=_spec_tool_names,
+                extra_hooks_tool_id=tool_id or None,
+                tool_match_names=_match_names,
+                acp_session_id=_acp_sid if isinstance(_acp_sid, str) and _acp_sid else None,
+                session_model=_model,
+                replay=replay,
+                extra_hooks_tool_response=extra_hooks_tool_response,
+                turn_transcript=turn_transcript,
+            )
+        finally:
+            _unevaluated_tool_regexes.reset(unevaluated_token)
+        if unevaluated:
+            _notice_unevaluated_regex_hooks(turn, event, unevaluated)
         for r in results:
             # Anchoring rule for the bounded hook excerpts below: text the
             # hook AUTHORED for a reader (its stdout, the exit-2 deny reason
@@ -1332,6 +1412,119 @@ async def _fire(
     return injected
 
 
+#: The most finished calls a dashboard turn's ``turn_transcript`` lists. A call past
+#: it is only counted, and the list ends its calls with how many it left out.
+_TRANSCRIPT_MAX_CALLS = 100
+#: The most characters the strings of a ``turn_transcript`` call's ``tool_input`` keep
+#: together, spent in order; each is also cut to ``HOOK_OUTPUT_CHAR_CAP``.
+_TRANSCRIPT_INPUT_CHAR_CAP = 8000
+#: The deepest a ``turn_transcript`` call's ``tool_input`` is walked; a list or
+#: object nested deeper is kept empty.
+_TRANSCRIPT_INPUT_MAX_DEPTH = 32
+
+
+def _bounded_input(value: Any, cap: int, budget: list[int], depth: int = 0) -> tuple[Any, bool]:
+    """*value* redacted and bounded, and whether anything in it was cut.
+
+    Each string, keys included, is redacted in full through the loaded credential
+    policy, then cut to *cap* and to what is left of *budget*, one count of
+    characters the walk spends in order, so the first keys (a path, a command) are
+    kept whole. A field whose key is cut or matches a key already kept is left out
+    and costs one. Every item, a list or object included, costs at least one, and a
+    list or object stops where the budget runs out; one nested deeper than
+    ``_TRANSCRIPT_INPUT_MAX_DEPTH`` is kept empty. Call it inside ``always_scan()``.
+    """
+    if isinstance(value, str):
+        text = redact_via_context(value)
+        keep = max(0, min(cap, budget[0]))
+        budget[0] -= max(1, min(len(text), keep))
+        return text[:keep], len(text) > keep
+    if isinstance(value, (dict, list)):
+        budget[0] -= 1
+        if budget[0] < 0 or depth >= _TRANSCRIPT_INPUT_MAX_DEPTH:
+            return type(value)(), True
+    if isinstance(value, dict):
+        out: dict[Any, Any] = {}
+        cut = False
+        for key, item in value.items():
+            if budget[0] <= 0:
+                return out, True
+            left = budget[0]
+            kept_key, key_cut = _bounded_input(key, cap, budget, depth + 1)
+            if key_cut or kept_key in out:
+                budget[0], cut = left - 1, True
+                continue
+            out[kept_key], item_cut = _bounded_input(item, cap, budget, depth + 1)
+            cut = cut or item_cut
+        return out, cut
+    if isinstance(value, list):
+        items: list[Any] = []
+        cut = False
+        for item in value:
+            if budget[0] <= 0:
+                return items, True
+            kept_item, item_cut = _bounded_input(item, cap, budget, depth + 1)
+            items.append(kept_item)
+            cut = cut or item_cut
+        return items, cut
+    budget[0] -= 1
+    return value, False
+
+
+def _record_stop_hook_call(
+    turn: _ChatTurn, tool_name: str, tool_input: dict | None, output: str
+) -> None:
+    """Keep one finished call for the turn's ``Stop`` ``turn_transcript``, bounded as it is kept.
+
+    A turn a linked channel thread started keeps none: its ``Stop`` gets no list.
+    Past ``_TRANSCRIPT_MAX_CALLS`` calls the turn only counts the rest. A kept call
+    sits after the last reply row saved when it finished. Its title, output and
+    input (masked as its ``PreToolUse`` got it) are redacted in full through the
+    loaded credential policy, whatever the redaction setting; then the output is cut
+    as its ``PostToolUse`` hook's is, the title to the same 2,000 characters, and the
+    input by :func:`_bounded_input`. ``tool_name_truncated`` and
+    ``tool_input_truncated`` say when either was cut.
+    """
+    from kiro_crew.hook_output import HOOK_OUTPUT_CHAR_CAP, bounded_hook_output
+
+    if turn._directive_channel_origin:
+        return
+    if len(turn._stop_hook_calls) >= _TRANSCRIPT_MAX_CALLS:
+        turn._stop_hook_calls_left_out += 1
+        return
+    entry: dict[str, Any] = {"type": "tool"}
+    with always_scan():
+        title = redact_via_context(tool_name)
+        response = bounded_hook_output(redact_via_context(output))
+        if tool_input is not None:
+            entry["tool_input"], input_cut = _bounded_input(
+                tool_input, HOOK_OUTPUT_CHAR_CAP, [_TRANSCRIPT_INPUT_CHAR_CAP]
+            )
+    if title:
+        entry["tool_name"] = title[:HOOK_OUTPUT_CHAR_CAP]
+        if len(title) > HOOK_OUTPUT_CHAR_CAP:
+            entry["tool_name_truncated"] = True
+    if tool_input is not None and input_cut:
+        entry["tool_input_truncated"] = True
+    entry["tool_response"] = response
+    mids = getattr(turn.slot, "_turn_reply_mids", None)
+    turn._stop_hook_calls.append((mids[-1] if mids else None, entry))
+
+
+def _redacted_turn_transcript(entries: list[dict]) -> list[dict]:
+    """*entries* (:func:`_turn_transcript_entries`) as a Stop hook reads them.
+
+    Each text entry is redacted in full through the loaded credential policy, with
+    the owner's redaction off too, as a call entry was when it was kept
+    (:func:`_record_stop_hook_call`).
+    """
+    with always_scan():
+        for entry in entries:
+            if entry["type"] == "text":
+                entry["text"] = redact_via_context(entry["text"])
+    return entries
+
+
 async def _turn_stop_hook(turn: _ChatTurn) -> None:
     """The Stop hook, the continuations it and a tool refusal queue, the reply's Slack and cross-surface legs."""
     _answer_text = turn._answer_text
@@ -1358,6 +1551,13 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
     # inside the turn's chat seam with the owner's redaction off too.
     with always_scan():
         _final = redact_credentials(redact_exfiltration_urls(turn.assistant_text)[0])[0]
+    # The whole turn for the hook (``turn_transcript``), its text redacted in full
+    # off the loop. A turn a linked channel thread started gets none.
+    _transcript = (
+        None
+        if turn._directive_channel_origin
+        else await asyncio.to_thread(_redacted_turn_transcript, _turn_transcript_entries(turn))
+    )
     # Report how deep this hook-continuation run is so a gate hook can
     # diagnose or apply a stricter limit than the configurable backstop.
     _stop_hook_out = await _fire(
@@ -1365,6 +1565,7 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
         HOOK_EVENT_STOP,
         _final,
         hook_continuation_count=slot._hook_continuation_depth,
+        turn_transcript=_transcript,
     )
 
     # ── Stop-hook continuation ─────────────────────────────────────────
@@ -1415,12 +1616,19 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
             if not _nudge_cap
             else max(0, _nudge_cap - slot._hook_continuation_depth - _pending)
         )
-        # queue_insert(0, …) prepends, so insert in reverse to keep several
-        # hooks' instructions in firing order.
+        # A provider-budget recovery may already be queued at the head. It
+        # finishes the interrupted answer before Stop-hook instructions.
+        _hook_insert_index = 0
+        for _index, _item in enumerate(slot._queue):
+            if has_recovery_provenance(_item, RecoveryProvenance.PROVIDER_BUDGET_ARTIFACT):
+                _hook_insert_index = _index + 1
+                break
+        # queue_insert at one fixed position prepends, so insert in reverse to
+        # keep several hooks' instructions in firing order.
         for _reason in reversed(_hook_reasons[:_room]):
             _queue_recovery(
                 turn,
-                0,
+                _hook_insert_index,
                 f"{HOOK_CONTINUATION_RECOVERY_PREFIX}\n{_reason}",
                 kind=SYNTHETIC_RECOVERY_KIND,
             )

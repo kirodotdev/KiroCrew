@@ -110,7 +110,7 @@ const SLOTS = [
   { key: 'chat-3', title: 'Third', messages: 1, running: false, mode: '', created: '', last_ts: '' },
 ]
 
-async function renderChatPage(props: { embedded?: boolean; embedMode?: 'chat' | 'sessions'; connected?: boolean } = {}) {
+async function renderChatPage(props: { embedded?: boolean; embedMode?: 'chat' | 'sessions'; connected?: boolean; lastOwnTabOpen?: { slot: string; requestId: string } } = {}) {
   apiMocks.chatSlots = vi.fn().mockResolvedValue(SLOTS)
   const store = createTestStore({
     dashboard: {
@@ -128,6 +128,8 @@ async function renderChatPage(props: { embedded?: boolean; embedMode?: 'chat' | 
       lastChunkSeq: undefined, history: [], historyHasMore: false, historyOffset: 0,
       pendingInput: null, slotContextPct: {}, voicePlaying: false, voiceAudio: null,
       subagents: {}, toolLog: [], activityOpen: false, activityTab: 'tools', slotActivity: {}, slotHistory: [],
+      slotMessages: {}, slotLoading: false,
+      ...(props.lastOwnTabOpen ? { lastOwnTabOpen: props.lastOwnTabOpen } : {}),
     } as never,
   })
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -382,6 +384,40 @@ describe('ChatPage – "Open Sessions in Their Own Tab"', () => {
     const { store } = await renderChatPage()
     newChat(store, 'chat-new', 'create-1')
     expect(tabOrder()).toEqual(['chat-new', 'chat-2'])
+  })
+
+  // The Command Bar's session rows ask for their own tab (`opensTab`); the
+  // switch's pending reducer records it as it moves `activeSlot`.
+  function commandBarOpen(store: ReturnType<typeof createTestStore>, key: string, requestId: string) {
+    act(() => {
+      store.dispatch({ type: 'chat/switchSlot/pending', meta: { requestId, requestStatus: 'pending', arg: { key, announceOnMissing: true, gesture: true, opensTab: true } } })
+    })
+  }
+
+  it('on, a Command Bar open gives the session its own tab, as a sidebar click does', async () => {
+    chatConfigState.value = { sidebarClickOpensTab: true }
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
+    const { store } = await renderChatPage()
+    commandBarOpen(store, 'chat-3', 'open-1')
+    expect(store.getState().chat.activeSlot).toBe('chat-3')
+    expect(tabOrder()).toEqual(['chat-1', 'chat-3', 'chat-2'])
+  })
+
+  it('on, an open that asked for its own tab before the page mounted takes over the active tab', async () => {
+    chatConfigState.value = { sidebarClickOpensTab: true }
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
+    const { store } = await renderChatPage({ lastOwnTabOpen: { slot: 'chat-3', requestId: 'resume-1' } })
+    act(() => {
+      store.dispatch({ type: 'chat/switchSlot/pending', meta: { requestId: 'land-1', requestStatus: 'pending', arg: { key: 'chat-3' } } })
+    })
+    expect(tabOrder()).toEqual(['chat-3', 'chat-2'])
+  })
+
+  it('off (the default), a Command Bar open still replaces the active tab\'s session', async () => {
+    localStorage.setItem('mc-session-tabs-chat', JSON.stringify(['chat-1', 'chat-2']))
+    const { store } = await renderChatPage()
+    commandBarOpen(store, 'chat-3', 'open-1')
+    expect(tabOrder()).toEqual(['chat-3', 'chat-2'])
   })
 
   it('on, a background create opens no tab and leaves the user where they are', async () => {

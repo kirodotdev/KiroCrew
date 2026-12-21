@@ -527,6 +527,14 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "harness gains. A wrong membership is a defect: a member's card keeps a generic "
         "title, or a non-member's better title is replaced by a bare tool name"
     ),
+    "ACP_BACKENDS_SETTLED_TOOL_CALL": (
+        "which frame ends a call -- a tool_call that already carries a terminal "
+        "status, for this set, as well as a tool_call_update; the update alone "
+        "elsewhere. A call's row ends the same on every harness, so the membership "
+        "selects a reader rather than a feature someone choosing a harness gains. A "
+        "wrong membership is a defect: a member's call stays open and holds its "
+        "steers, or a non-member's call gets a second result"
+    ),
     "ACP_BACKENDS_COMPACTION_SUMMARY": (
         "which frames carry a harness's compaction summary to the chat's compaction card "
         "-- a native compaction_update's summary and its compaction_summary_chunk "

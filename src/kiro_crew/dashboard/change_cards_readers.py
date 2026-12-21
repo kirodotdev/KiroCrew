@@ -95,6 +95,9 @@ def _cron_job_revision(job: Any) -> str:
     for key in ("channel_type", "target_id"):
         if getattr(job, key, None):
             fields[key] = getattr(job, key)
+    # Default-valued jobs keep revisions recorded before this switch existed.
+    if getattr(job, "wait_for_host_sign_in", True) is False:
+        fields["wait_for_host_sign_in"] = False
     return _revision_digest(fields)
 
 
@@ -139,20 +142,47 @@ def one_shot_context(at: str, timezone: str) -> dict[str, Any]:
     record carries so the dashboard can say "Runs once" with the local time.
     """
     from datetime import datetime
+    from datetime import timezone as dt_timezone
+    from datetime import tzinfo
     from zoneinfo import ZoneInfo
 
     from kiro_crew.cron_service.schedule import (
         _wall_clock_resolution_error,
         get_local_tz,
+        is_local_timezone,
         is_valid_timezone,
         resolve_timezone_name,
     )
 
+    def _zone_data_available() -> bool:
+        # UTC loads wherever any zone data exists.
+        try:
+            ZoneInfo("UTC")
+        except Exception:
+            return False
+        return True
+
+    follows_default = not timezone or timezone == "UTC" or is_local_timezone(timezone)
     tz = timezone or get_local_tz()[0]
-    if not is_valid_timezone(tz):
+    zone: tzinfo | None = None
+    if is_valid_timezone(tz):
+        tz = resolve_timezone_name(tz) or "UTC"
+        try:
+            zone = ZoneInfo(tz)
+        except Exception:
+            zone = None
+    if zone is None and _zone_data_available():
         raise catalog.CardCatalogError("invalid_timezone", f"unknown timezone '{tz[:64]}'")
-    tz = resolve_timezone_name(tz) or "UTC"
-    zone = ZoneInfo(tz)
+    if zone is None and follows_default:
+        # No zone data on this host (no system tree, no ``tzdata``): no zone
+        # loads, UTC included. The default and the host's zone are read in fixed
+        # UTC, as ``get_local_tz`` reads them; a named zone cannot be read.
+        tz, zone = "UTC", dt_timezone.utc
+    if zone is None:
+        raise catalog.CardCatalogError(
+            "invalid_timezone",
+            f"cannot read timezone '{tz[:64]}': this host has no time-zone data for it",
+        )
     local = datetime.fromisoformat(at).replace(tzinfo=zone)
     skipped = _wall_clock_resolution_error(local, zone, tz)
     if skipped is not None:
@@ -160,13 +190,18 @@ def one_shot_context(at: str, timezone: str) -> dict[str, Any]:
     at_ts = local.timestamp()
     if at_ts <= time.time():
         raise catalog.CardCatalogError("at_in_past", "that time has already passed")
-    return {
+    ctx = {
         "next_run_at": at_ts,
         "timezone": tz,
         "once": True,
         "run_at_local": at,
         "at_ts": at_ts,
     }
+    if zone is dt_timezone.utc:
+        # ``POST /api/crons`` refuses the name "UTC" on such a host, so the plan
+        # sends no zone: the route then stores the default, which is UTC here.
+        ctx["fixed_utc"] = True
+    return ctx
 
 
 def _mcp_global_entry(name: str) -> tuple[bool, dict[str, Any] | None]:
@@ -423,6 +458,16 @@ def comparable_state(kind: str, state: Any) -> Any:
     their readings: a fresh reading between preview, apply and Undo is not a
     conflict, but new ids or changed goal links are.
     """
+    if kind == catalog.KIND_CONNECTION_CONNECT and isinstance(state, dict):
+        # ``needs_auth`` lives in gateway memory, so a restart or an upgrade reads
+        # it False under a waiting Reconnect card; ``grant`` already tells a new
+        # sign-in from the one the preview saw. A card saved by an earlier build has
+        # no ``crew_grant``, which reads the same as no Crew-held grant (``None``).
+        return {
+            k: v
+            for k, v in state.items()
+            if k != "needs_auth" and not (k == "crew_grant" and v is None)
+        }
     if kind == catalog.KIND_HOOK_CREATE:
         # The offered bot's label is what the preview showed: a rename since is no
         # conflict, and a bot deleted since is refused by the create route itself.
@@ -776,7 +821,11 @@ def _sync_read_state(
             raw_disabled = entry.get("disabledTools")
             disabled = raw_disabled if isinstance(raw_disabled, list) else []
             return {"exists": exists, "enabled": p["tool"] not in disabled}
-        return {"exists": exists, "enabled": not bool(entry.get("disabled"))}
+        from kiro_crew.dashboard.handlers import mcp as mcp_handlers
+        from kiro_crew.mcp_cleanup import mcp_entry_is_muted
+
+        store_off = mcp_handlers._kirocrew_entry_is_muted(server)
+        return {"exists": exists, "enabled": not (mcp_entry_is_muted(entry) or store_off)}
     if kind == catalog.KIND_SECRET_SAVE:
         from kiro_crew.config.loader import config_dir
         from kiro_crew.secrets import SecretVault
@@ -1059,16 +1108,23 @@ async def read_state(
         }
     if kind == catalog.KIND_CONNECTION_CONNECT:
         from kiro_crew.connections.status import collect_connection_statuses
+        from kiro_crew.dashboard.connect_card_raise import grant_needs_auth, grant_revision
 
         statuses = await collect_connection_statuses()
         row = next((s for s in statuses if s.get("slug") == params["slug"]), None)
+        granted = bool(row and row.get("grantPresent"))
         return {
             "known": row is not None,
-            "granted": bool(row and row.get("grantPresent")),
+            "granted": granted,
+            # A present grant the Connection proxy found dead: the card reconnects.
+            "needs_auth": granted and await asyncio.to_thread(grant_needs_auth, params["slug"]),
             # Presence says "a grant", the stat fingerprint says "THIS grant": a
             # re-authorization rewrites the token artifact, so an Undo recorded
             # against the earlier grant refuses instead of revoking the new one.
             "grant": await asyncio.to_thread(_connection_grant_fingerprint, params["slug"]),
+            # The same for a grant Kiro Crew holds itself: a sign-in made in
+            # Settings after the card was shown makes Apply refuse the stale card.
+            "crew_grant": await asyncio.to_thread(grant_revision, params["slug"]),
         }
     if kind == catalog.KIND_CREWMATE_CAPABILITIES:
         return await asyncio.to_thread(_capability_state, app, params)

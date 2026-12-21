@@ -1075,6 +1075,21 @@ def _agents_slice_cgroup_dir() -> Path | None:
     return None
 
 
+def _agents_slice_expected_cgroup_dir() -> Path | None:
+    """Where systemd places the agents slice: under ``kirocrew.slice`` in the user manager.
+
+    The path holds whether or not the slice is active, so a reader that must know
+    which cgroups the next wrapped spawn lands under can place it before the first
+    scope brings the directory up (:func:`_agents_slice_cgroup_dir` is None then).
+    None off Linux.
+    """
+    uid = platform_compat.effective_uid()
+    if sys.platform != "linux" or uid is None:
+        return None
+    base = Path(_USER_MANAGER_CGROUP_BASE.format(uid=uid))
+    return base / "kirocrew.slice" / _CGROUP_AGENTS_SLICE
+
+
 def _read_cgroup_counters(path: Path) -> dict[str, int]:
     """Parse a ``memory.events``-style key/value cgroup file into a dict."""
     counters: dict[str, int] = {}

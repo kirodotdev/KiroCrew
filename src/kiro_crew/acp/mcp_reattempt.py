@@ -219,9 +219,8 @@ def retried_over_loopback(
             return await start(self, *args, **kwargs)
         except SandboxRuleRefusal:
             if platform_compat.IS_WINDOWS:
-                # shortcut: only kiro-cli's engine refuses today, and on Windows the
-                # engine below kiro-cli is not looked for (``loopback_peer.engine_pid``),
-                # so the site would refuse it. The refusal stands there until it is.
+                # shortcut: only kiro-cli's engine refuses today, and this retry has
+                # not been run on Windows. The refusal stands there until it has.
                 raise
             from kiro_crew.dashboard import registry_loopback_site  # noqa: PLC0415
 

@@ -17,6 +17,7 @@ import os
 import time
 from pathlib import Path
 
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, replace_with_retry
 from kiro_crew.cron_service.store import _CRONS_FILE, CronStoreBusy, cron_store_lock
 
@@ -66,11 +67,11 @@ def _move_legacy_store(store_dir: Path) -> None:
             return
         # Nothing to move: record the layout without the store lock, so a first write
         # on a fresh home is not held up by a lock another process holds.
-        target.parent.mkdir(mode=0o700, exist_ok=True)
+        platform_compat.make_owner_only_dir(target.parent, parents=False)
         atomic_write(marker, "1\n")
         return
     with cron_store_lock(store_dir):
-        target.parent.mkdir(mode=0o700, exist_ok=True)
+        platform_compat.make_owner_only_dir(target.parent, parents=False)
         has_legacy = os.path.lexists(legacy)
         marked = marker.exists()
         if (

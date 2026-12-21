@@ -430,14 +430,19 @@ class ApprovalIndex:
             del records[key]
         return records
 
-    def settle(self, approval_id: str, state: str, principal: str) -> dict[str, Any]:
-        """Record the route's answer before yielding the event loop."""
+    def settle(
+        self, approval_id: str, state: str, principal: str, via: str = "api"
+    ) -> dict[str, Any]:
+        """Record the route's answer before yielding the event loop.
+
+        *via* is the route that carried it: ``api`` for the Owner route, ``embed``
+        for the embed page's (``crew_api_embed_decision``)."""
         record = self._records[approval_id]
         _end(
             record,
             state=state,
             decided_at=int(self._clock()),
-            decided_by={"kind": "owner", "principal": principal, "via": "api"},
+            decided_by={"kind": "owner", "principal": principal, "via": via},
         )
         return record
 
@@ -801,16 +806,44 @@ async def decide_approval(request: web.Request) -> web.Response:
         return _error(400, "invalid_request", 'the body must be {"decision": ...}')
     if body["decision"] not in ("allow", "deny"):
         return _error(400, "invalid_request", "decision must be allow or deny")
-    allow = body["decision"] == "allow"
+    # Token auth set this subject; _host_owner_refusal proved it is the host owner's.
+    refusal, record = await answer(
+        request,
+        request.match_info["approval_id"],
+        body["decision"] == "allow",
+        principal=str(request["user"]),
+        operation="crew_api.approvals.decide",
+    )
+    return _error(*refusal) if refusal else web.json_response(_approval(record))
+
+
+async def answer(
+    request: web.Request,
+    approval_id: str,
+    allow: bool,
+    *,
+    principal: str,
+    operation: str,
+    via: str = "api",
+    still_allowed: Callable[[], bool] | None = None,
+) -> tuple[tuple[int, str, str] | None, dict[str, Any]]:
+    """Answer the approval *approval_id* for the owner *principal*; the first answer wins.
+
+    Returns the refusal as ``(status, code, message)``, or ``None`` with the settled
+    record. The caller has already proved who *principal* is. *via* and *operation*
+    name the route in the record's ``decided_by`` and in the audit row.
+    *still_allowed*, when given, is called with no await between it and the answer:
+    ``False`` refuses with 401 ``token_revoked``. The embed route passes its grant's
+    in-memory stop, so a pause or revoke that lands while the record is read is seen.
+    """
     state = request.app["state"]
-    approval_id = request.match_info["approval_id"]
     if not await _file_step(gateway_approval_index(state).load, "read"):
-        return _error(*_UNAVAILABLE)
+        return _UNAVAILABLE, {}
     index, records = _records(state)
     record = records.get(approval_id)
     if record is None:
-        return _error(404, "not_found", "no such approval")
-    refusal = None
+        return (404, "not_found", "no such approval"), {}
+    refusal: tuple[int, str, str] | None = None
     if record["state"] != "pending":
         # Answered, expired, or replaced under its caller id: an instance never waits
         # twice, so whatever waits under that caller id now is another request's.
@@ -833,14 +866,13 @@ async def decide_approval(request: web.Request) -> web.Response:
                 "approval_requires_dashboard",
                 "a security-rule override is allowed from the dashboard only; deny works here",
             )
+    if refusal is None and still_allowed is not None and not still_allowed():
+        refusal = (401, "token_revoked", "the app's grant no longer works.")
     if refusal is None and not _answer(state, request, record, allow):
         refusal = (409, "approval_already_resolved", "this approval is not pending")
-    # Token auth set this subject; _host_owner_refusal proved it is the host owner's.
-    principal = str(request["user"])
     outcome = "allowed" if allow and refusal is None else "denied"
     if refusal is None:
-        record = index.settle(approval_id, outcome, principal)
-    response = _error(*refusal) if refusal else web.json_response(_approval(record))
+        record = index.settle(approval_id, outcome, principal, via)
     # The answer already reached the request, so a failed write changes no response.
     await _file_step(index.store, f"write for {record['id']}")
 
@@ -850,7 +882,7 @@ async def decide_approval(request: web.Request) -> web.Response:
         # The resolver writes the decision's own audit row; this one names the route.
         sel().log_api_access(
             caller=principal,
-            operation="crew_api.approvals.decide",
+            operation=operation,
             outcome=outcome,
             source="crew-api",
             resources=f"approval={approval_id}",
@@ -861,4 +893,4 @@ async def decide_approval(request: web.Request) -> web.Response:
         await asyncio.to_thread(audit)
     except Exception:
         logger.warning("Owner approval API audit failed")
-    return response
+    return refusal, record

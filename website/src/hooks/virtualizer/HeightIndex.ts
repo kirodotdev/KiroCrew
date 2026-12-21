@@ -90,6 +90,54 @@ type RowKeyResolver = (index: number) => string | null
  */
 const ANNOUNCE_EPSILON_PX = 1
 
+/**
+ * Per-row content features and the coefficients that price them before any
+ * row is measured. `features(i)` returns the same-length vector for every row
+ * it can describe (null for one it cannot), and `prior` is the starting
+ * weight per feature, in px per unit. See HeightIndex.fitModel.
+ */
+export interface RowHeightModel {
+  features: (index: number) => readonly number[] | null
+  prior: readonly number[]
+}
+
+/** How many typical rows the prior is worth, per coefficient. Small: the
+ *  prior only has to carry the first screens, before real rows outvote it. */
+const MODEL_PRIOR_WEIGHT = 4
+/** Bounds on a modelled estimate. A row is never priced below one short
+ *  line, and one odd feature vector cannot price a row taller than this. */
+const MODEL_MIN_PX = 24
+const MODEL_MAX_PX = 4000
+
+/** Solve A x = b in place (Gaussian elimination, partial pivoting). Returns
+ *  null on a singular or non-finite system. A is k x k row-major. */
+function solve(A: number[], b: number[], k: number): number[] | null {
+  for (let c = 0; c < k; c++) {
+    let p = c
+    for (let r = c + 1; r < k; r++) if (Math.abs(A[r * k + c]) > Math.abs(A[p * k + c])) p = r
+    const piv = A[p * k + c]
+    if (!Number.isFinite(piv) || Math.abs(piv) < 1e-9) return null
+    if (p !== c) {
+      for (let j = 0; j < k; j++) { const t = A[c * k + j]; A[c * k + j] = A[p * k + j]; A[p * k + j] = t }
+      const t = b[c]; b[c] = b[p]; b[p] = t
+    }
+    for (let r = c + 1; r < k; r++) {
+      const f = A[r * k + c] / piv
+      if (f === 0) continue
+      for (let j = c; j < k; j++) A[r * k + j] -= f * A[c * k + j]
+      b[r] -= f * b[c]
+    }
+  }
+  const x = new Array<number>(k).fill(0)
+  for (let r = k - 1; r >= 0; r--) {
+    let s = b[r]
+    for (let j = r + 1; j < k; j++) s -= A[r * k + j] * x[j]
+    x[r] = s / A[r * k + r]
+    if (!Number.isFinite(x[r])) return null
+  }
+  return x
+}
+
 export class HeightIndex {
   readonly sessionId: string
   private readonly cache: HeightCache
@@ -103,6 +151,11 @@ export class HeightIndex {
   // yet") so the first real total always announces, including a total of 0.
   private lastAnnouncedTotal = -1
   private readonly listeners = new Set<() => void>()
+  private readonly model: RowHeightModel | undefined
+  // Fitted coefficients for `model`, or null to price by the mean. Refitted
+  // only when the measured set or the row count moved (`fitSig`).
+  private weights: number[] | null = null
+  private fitSig = ''
 
   constructor(
     sessionId: string,
@@ -110,6 +163,9 @@ export class HeightIndex {
       rowCount?: number
       keyAt: RowKeyResolver
       estimate: number
+      // Content-based pricing for unmeasured rows. Without it every
+      // unmeasured row is priced at the running mean.
+      model?: RowHeightModel
       // Forwarded to the owned HeightCache: fired the first time this scope's
       // blob is persisted (absent -> present). The per-width family bound keys
       // off it -- a brand-new width has no blob when this owner is constructed
@@ -120,6 +176,8 @@ export class HeightIndex {
     this.sessionId = sessionId
     this.keyAt = options.keyAt
     this.estimate = options.estimate
+    this.model = options.model
+    if (this.model) this.weights = [...this.model.prior]
     this.cache = new HeightCache(sessionId, {
       rowCount: options.rowCount,
       onFirstPersist: options.onFirstPersist,
@@ -150,13 +208,72 @@ export class HeightIndex {
     if (key === null) return this.estimate
     const cached = this.cache.peek(key)
     if (cached !== undefined) return Math.max(cached, 1)
-    // A content-aware per-row estimate beats the running mean where content is
-    // bimodal: a code-fenced row is often 5-30x the mean, and mounting it near
-    // the top used to land a huge height correction that read as a scroll jump
-    // (which the top-parked pagination poll then amplified into runaway page
-    // loads). The resolver answers only for rows it can price (code fences at
-    // known per-line metrics); everything else keeps the measured mean.
+    // A content-aware estimate beats the running mean where rows differ: a
+    // row with a code block or a table is several times the mean, and the
+    // gap between estimate and real height lands as a jump when the row
+    // mounts under a fast fling. Rows the model cannot describe keep the mean.
+    const w = this.weights
+    if (w) {
+      const f = this.model!.features(index)
+      if (f && f.length === w.length) {
+        let h = 0
+        for (let j = 0; j < w.length; j++) h += w[j] * f[j]
+        if (Number.isFinite(h)) return Math.min(MODEL_MAX_PX, Math.max(MODEL_MIN_PX, h))
+      }
+    }
     return this.cache.averageHeight(this.estimate)
+  }
+
+  /**
+   * Refit the model's coefficients to the measured rows: ridge least squares
+   * pulled toward `prior`, so the first few samples (all from the tail the
+   * reader opened on) cannot swing the fit, while a few dozen rows outvote a
+   * prior that is wrong for this width or content. Runs only when the measured
+   * set or the row count moved; one O(N k^2) pass over the live rows.
+   *
+   * It runs before the tree walk, for the reason reviveLiveRows does: every
+   * row in one walk must be priced by one set of coefficients.
+   */
+  private fitModel(itemCount: number): void {
+    const model = this.model
+    if (!model) return
+    // Keyed on how many rows exist and how many are measured, not on their
+    // heights: a streaming row re-measures on every tick, and refitting then
+    // would reprice every unmeasured row above the reader on every tick.
+    const sig = `${itemCount}|${this.cache.size()}`
+    if (sig === this.fitSig) return
+    this.fitSig = sig
+    const k = model.prior.length
+    const A = new Array<number>(k * k).fill(0)
+    const b = new Array<number>(k).fill(0)
+    // Mean square of each feature over ALL live rows: the prior is weighed in
+    // units of "a typical row", so a feature counted in tens (lines) and one
+    // counted in ones (blocks) are held equally hard.
+    const sq = new Array<number>(k).fill(0)
+    let rows = 0
+    for (let i = 0; i < itemCount; i++) {
+      const f = model.features(i)
+      if (!f || f.length !== k) continue
+      rows++
+      for (let j = 0; j < k; j++) sq[j] += f[j] * f[j]
+      const key = this.keyAt(i)
+      if (key === null) continue
+      const h = this.cache.peek(key)
+      if (h === undefined) continue
+      for (let r = 0; r < k; r++) {
+        const fr = f[r]
+        if (fr === 0) continue
+        b[r] += fr * h
+        for (let c = 0; c < k; c++) A[r * k + c] += fr * f[c]
+      }
+    }
+    for (let j = 0; j < k; j++) {
+      // A feature no row has gets a unit weight so the system stays solvable.
+      const lam = MODEL_PRIOR_WEIGHT * (rows > 0 && sq[j] > 0 ? sq[j] / rows : 1)
+      A[j * k + j] += lam
+      b[j] += lam * model.prior[j]
+    }
+    this.weights = solve(A, b, k) ?? [...model.prior]
   }
 
   /** The measurement for `index`, or `undefined` if never measured. Non-promoting. */
@@ -243,6 +360,7 @@ export class HeightIndex {
   /** Reconcile the prefix-sum tree with the current row count and heights. */
   sync(itemCount: number): void {
     this.reviveLiveRows(itemCount)
+    this.fitModel(itemCount)
     this.tree.sync(itemCount, this.getHeight)
   }
 
@@ -267,6 +385,7 @@ export class HeightIndex {
    */
   syncAndAnnounce(itemCount: number, beforeNotify?: () => void): void {
     this.reviveLiveRows(itemCount)
+    this.fitModel(itemCount)
     this.tree.sync(itemCount, this.getHeight)
     const total = this.tree.totalHeight()
     if (Math.abs(total - this.lastAnnouncedTotal) <= ANNOUNCE_EPSILON_PX) return

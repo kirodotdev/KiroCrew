@@ -37,6 +37,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shlex
 import sys
 import traceback
 from pathlib import Path
@@ -52,6 +53,7 @@ HOME = Path(os.environ["HOME"])
 WORK = ROOT / "work"
 LOGS = ROOT / "logs"
 PROBE = HERE / "probe_mcp.py"
+CLAUDE_MODE = ROOT / "claude-mode"
 PY = sys.executable
 PLACEHOLDER = "probe-real-7f3a"
 SPEC_PROBES = ("p-literal", "p-dollar", "p-envprefix")
@@ -394,12 +396,102 @@ def stand_in_for_the_sandbox() -> bool:
     return True
 
 
+#: ``PROBE_CLAUDE_CLI``: the ``claude`` Crew names in ``CLAUDE_CODE_EXECUTABLE``, a
+#: wrapper over the agent SDK's own native Claude Code that records each start's
+#: argv in ``<root>/claude-argv.jsonl``. ``record`` passes every start through;
+#: ``adds-settings`` adds ``--settings {}`` first, as a launcher of a user's own does;
+#: ``old-cli`` refuses a start that asks for settings over stdin the way a
+#: Claude Code older than 2.1.328 does; ``resume-adds-settings`` runs one turn as
+#: ``record``, then resumes that session as ``adds-settings`` (``drive_claude_resume``).
+#: The wrapper reads its mode from ``<root>/claude-mode`` at each start.
+_CLAUDE_WRAPPER = """\
+import json, os, sys
+args = sys.argv[1:]
+with open({log!r}, "a", encoding="utf-8") as out:
+    out.write(json.dumps(args) + "\\n")
+mode = open({mode_file!r}, encoding="utf-8").read().strip()
+fields = [a.split("=", 1)[1] for a in args if a.startswith("--initialize-fields=")]
+fields += [args[i + 1] for i, a in enumerate(args[:-1]) if a == "--initialize-fields"]
+if mode == "old-cli" and any("settings" in f.split(",") for f in fields):
+    sys.stderr.write("error: unknown option '--initialize-fields=settings'\\n")
+    sys.exit(1)
+extra = ["--settings", "{{}}"] if mode == "adds-settings" else []
+os.execv({real!r}, [{real!r}, *extra, *args])
+"""
+
+
+def wrap_claude_code(mode: str) -> None:
+    """Name a recording wrapper of the agent SDK's native Claude Code as the ``claude``."""
+    adapter = Path(os.environ["CLAUDE_AGENT_ACP_BIN"]).resolve()
+    modules = next((p for p in adapter.parents if p.name == "node_modules"), None)
+    real = (
+        next((modules / "@anthropic-ai").glob("claude-agent-sdk-*/claude"), None)
+        if modules
+        else None
+    )
+    if real is None:
+        raise SystemExit(
+            f"PROBE_CLAUDE_CLI needs CLAUDE_AGENT_ACP_BIN inside an npm install of the "
+            f"adapter, beside the agent SDK's native Claude Code; {adapter} is not"
+        )
+    script = ROOT / "claude-wrapper.py"
+    script.write_text(
+        _CLAUDE_WRAPPER.format(
+            log=str(ROOT / "claude-argv.jsonl"), mode_file=str(CLAUDE_MODE), real=str(real)
+        ),
+        encoding="utf-8",
+    )
+    CLAUDE_MODE.write_text(mode, encoding="utf-8")
+    launcher = ROOT / "claude"
+    command = f"{shlex.quote(PY)} {shlex.quote(str(script))}"
+    launcher.write_text(f'#!/bin/sh\nexec {command} "$@"\n', encoding="utf-8")
+    launcher.chmod(0o755)
+    os.environ["CLAUDE_CODE_EXECUTABLE"] = str(launcher)  # flake-ok: driver process
+
+
+async def drive_claude_resume(turn_s: float = 120.0) -> dict:
+    """One turn behind a plain ``claude``, then a resume of that session behind a
+    launcher that adds ``--settings``: what the resumed client came up as."""
+    from kiro_crew.acp.client import AcpClient
+
+    CLAUDE_MODE.write_text("record", encoding="utf-8")
+    first = AcpClient(work_dir=WORK, acp_backend=BACKEND, session_key=SESSION_KEY)
+    try:
+        await asyncio.wait_for(first.ensure_ready(), timeout=240)
+        await asyncio.wait_for(first.send_message("Say hi.", timeout=turn_s), timeout=150)
+        sid = first._session_id
+    finally:
+        await asyncio.wait_for(first.shutdown(), timeout=60)
+    starts = [argv for argv in claude_starts() if "auth" not in argv]
+    rec: dict = {"first_session": sid, "first_starts": len(starts)}
+    CLAUDE_MODE.write_text("adds-settings", encoding="utf-8")
+    second = AcpClient(work_dir=WORK, acp_backend=BACKEND, session_key=SESSION_KEY)
+    second.set_resume_session_id(sid)
+    try:
+        await asyncio.wait_for(second.ensure_ready(), timeout=240)
+        rec.update(resumed=second._resumed, resumed_session=second._session_id)
+        await asyncio.wait_for(second.send_message("Say hi.", timeout=turn_s), timeout=150)
+    finally:
+        await asyncio.wait_for(second.shutdown(), timeout=60)
+    return rec
+
+
+def claude_starts() -> list[list[str]]:
+    """Each Claude Code start's argv the wrapper recorded, in order."""
+    log = ROOT / "claude-argv.jsonl"
+    if not log.exists():
+        return []
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line]
+
+
 def main() -> None:
     WORK.mkdir(parents=True, exist_ok=True)
     LOGS.mkdir(parents=True, exist_ok=True)
     write_spec()
     seed_decoys()
     seed_providers(stub_model.start())
+    if os.environ.get("PROBE_CLAUDE_CLI"):
+        wrap_claude_code(os.environ["PROBE_CLAUDE_CLI"])
     # opencode / MiMo Code hold a cloned folder's own project config until the owner
     # turns the folder on; the probe measures a folder the owner WANTS its project
     # config from, so turn WORK on for those backends (records the decoy's bytes).
@@ -413,6 +505,8 @@ def main() -> None:
     out: dict = {"backend": BACKEND, "sandbox_stand_in": stand_in_for_the_sandbox()}
     try:
         drive = drive_runtime if BACKEND in ACP_BACKENDS_ACP_RUNTIME else drive_client
+        if os.environ.get("PROBE_CLAUDE_CLI") == "resume-adds-settings":
+            drive = drive_claude_resume
         out.update(asyncio.run(drive()))
         out["ok"] = True
     except BaseException as exc:  # noqa: BLE001 - the test reports it
@@ -437,6 +531,7 @@ def main() -> None:
             "crew_tool_bytes": sum(size for name, size in tools.items() if "kirocrew" in name),
             "crew_tools": sorted(name for name in tools if "kirocrew" in name),
         }
+    out["claude_starts"] = claude_starts()
     (ROOT / "out.json").write_text(json.dumps(out, indent=1, default=str), encoding="utf-8")
 
 

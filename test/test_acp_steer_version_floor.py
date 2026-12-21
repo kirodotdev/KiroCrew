@@ -19,6 +19,7 @@ import pytest
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.acp.client_claude_session import (
     CLAUDE_ACP_STEERING_MIN_VERSION,
+    CLAUDE_ACP_TESTED_INSTALL,
     _adapter_version_at_least,
 )
 from kiro_crew.acp.client_turn_control import GOOSE_STEER_MIN_VERSION, steer_version_issue
@@ -35,9 +36,9 @@ FRAMES = Path(__file__).resolve().parent / "fixtures" / "acp_frames"
 @pytest.mark.parametrize(
     ("backend", "version", "minimum", "fix"),
     [
-        (CLAUDE, "0.64.9", "0.65.0", "npm i -g @agentclientprotocol/claude-agent-acp"),
-        (CLAUDE, "0.61.0", "0.65.0", "npm i -g @agentclientprotocol/claude-agent-acp"),
-        (GOOSE, "1.37.0", "1.38.0", "download_cli.sh | bash"),
+        (CLAUDE, "0.64.9", "0.65.0", CLAUDE_ACP_TESTED_INSTALL),
+        (CLAUDE, "0.61.0", "0.65.0", CLAUDE_ACP_TESTED_INSTALL),
+        (GOOSE, "1.37.0", "1.38.0", sdk_backends.ACP_BACKEND_LAUNCH[GOOSE].install_command),
     ],
 )
 def test_below_the_floor_names_installed_minimum_and_fix(backend, version, minimum, fix):

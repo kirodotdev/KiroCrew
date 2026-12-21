@@ -20,6 +20,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from kas_stub_engine_helpers import run_stub_as_kas_engine
 from session_handle_helpers import bare_session_handle
 
 from kiro_crew.acp import session_handle_dispatch
@@ -137,14 +138,11 @@ def kas_sign_in_stub(tmp_path, monkeypatch):
     """The KAS relay argv, served by the stub agent on this interpreter."""
     script = tmp_path / "kas_stub.py"
     script.write_text(_STUB_AGENT)
-    launcher = tmp_path / "kiro-cli-stub"
+    launcher = tmp_path / "kas-engine-stub"
     launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
     launcher.chmod(0o755)
 
-    async def fake_bin(*, environ=None, home=None) -> str:
-        return str(launcher)
-
-    monkeypatch.setattr("kiro_crew.acp.client._resolve_kiro_bin_for_spawn", fake_bin)
+    run_stub_as_kas_engine(monkeypatch, launcher, tmp_path / "kas-engine")
     monkeypatch.setenv("KIRO_HOME", str(tmp_path / "kiro-home"))
     capture = tmp_path / "capture.json"
     monkeypatch.setenv("KIROCREW_TEST_SIGN_IN_CAPTURE", str(capture))
@@ -313,6 +311,44 @@ async def test_the_url_goes_to_the_session_that_started_the_sign_in(monkeypatch)
     frame = runtime._session_queues["s2"].get_nowait()
     assert frame.method == METHOD_MCP_OAUTH_REQUEST
     assert frame.params == {"sessionId": "s2", "serverName": "remote", "oauthUrl": _LIVE_URL}
+
+
+@pytest.mark.asyncio
+async def test_a_url_the_banner_gate_refuses_still_reaches_the_chat_and_ends_the_attempt(
+    monkeypatch,
+):
+    """The chat draws the rejected banner; the engine is told nobody opened the link.
+
+    The error ends the engine's attempt at once, so a retry in the same chat after the
+    user trusts the endpoint can start a fresh sign-in.
+    """
+    from kiro_crew import mcp_oauth_discovery
+
+    approvals: list[tuple[str, str]] = []
+
+    async def approve(server_name, oauth_url):
+        approvals.append((server_name, oauth_url))
+        return False
+
+    monkeypatch.setattr(mcp_oauth_discovery, "approve_discovered_oauth_endpoint", approve)
+    url = (
+        "https://idp.kc-repro.example/oauth2/authorize?response_type=code"
+        "&client_id=3f9c2a7b1e4d4c8a9b0e6f5d2c1a7b3e"
+        "&redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth%2Fcallback"
+        "&code_challenge=Qm9rR2xZcVd4TjNmVjhjS3pUeUFwR2hMdUVvSWJNc0Q"
+        "&code_challenge_method=S256&state=Zk3pQ8vLm2Xc9RtYw4NbHs7JdG1aE6uKfTq0VyCo5iB&scope=openid"
+    )
+    runtime = _runtime()
+    replies = _capture_answers(runtime, monkeypatch)
+    runtime._mcp_sign_in = ("s2", "remote")
+
+    await runtime._answer_open_external_url(8, {"url": url})
+
+    assert replies == [("error", 8, -32000)]
+    assert approvals == [("remote", url)]
+    frame = runtime._session_queues["s2"].get_nowait()
+    assert frame.method == METHOD_MCP_OAUTH_REQUEST
+    assert frame.params == {"sessionId": "s2", "serverName": "remote", "oauthUrl": url}
 
 
 @pytest.mark.asyncio
@@ -1278,7 +1314,7 @@ def _sent_prompt_texts(handle: AcpSessionHandle) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_the_turn_that_starts_a_sign_in_points_the_model_at_its_card():
+async def test_the_turn_that_starts_a_sign_in_names_its_card_or_its_notice():
     begun: list = []
     handle, _queue = _turn_handle(begun)
     handle._mcp_sign_in_needed = {"remote"}
@@ -1287,7 +1323,7 @@ async def test_the_turn_that_starts_a_sign_in_points_the_model_at_its_card():
     first, *rest = _sent_prompt_texts(handle)
     assert first.startswith(MCP_SIGN_IN_HEADER)
     assert "\nremote\n" in first
-    assert "open that card in the dashboard chat when it shows" in first
+    assert "if a sign-in card appears in the dashboard chat they finish the sign-in there" in first
     assert rest == ["hi"]
     # The next turn starts nothing, so it is told nothing.
     await _user_turn(handle, "what's next?")
@@ -1302,6 +1338,38 @@ async def test_a_refused_sign_in_start_tells_the_model_nothing():
     await _user_turn(handle, "please sign in to remote")
     assert begun == [("s1", "remote")]
     assert _sent_prompt_texts(handle) == ["hi"]
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_whose_link_is_refused_never_promises_a_card(monkeypatch):
+    """The prompt is written before the link arrives, so its block names both outcomes."""
+    from kiro_crew.acp import runtime_host_requests
+
+    async def refuse(server_name, url):
+        return True
+
+    monkeypatch.setattr(runtime_host_requests, "_banner_gate_refuses", refuse)
+    handle, _queue = _turn_handle([])
+    runtime = handle._runtime
+    del runtime.begin_mcp_sign_in
+    monkeypatch.setattr(runtime, "send_response", AsyncMock())
+    refused = AsyncMock()
+    monkeypatch.setattr(runtime, "send_error", refused)
+
+    async def send_and_await(method, params, timeout=0):
+        await runtime._answer_open_external_url(8, {"url": _LIVE_URL})
+        return {"success": False}
+
+    monkeypatch.setattr(runtime, "_send_and_await", send_and_await)
+    handle._mcp_sign_in_needed = {"remote"}
+    await _user_turn(handle, "please sign in to remote")
+    await asyncio.gather(*runtime._answer_tasks)
+    assert refused.await_count == 1
+    first = _sent_prompt_texts(handle)[0]
+    assert first.startswith(MCP_SIGN_IN_HEADER)
+    assert "if a notice says it could not start they follow that notice" in first
+    assert "Never say a card or a notice will appear" in first
+    assert "when it shows" not in first
 
 
 def test_the_sign_in_block_screens_and_fences_the_server_name():

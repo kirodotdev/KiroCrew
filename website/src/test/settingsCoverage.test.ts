@@ -82,7 +82,6 @@ const UNMAPPED_PANELS: Record<string, string> = {
   'ChannelsPanel.tsx': 'list-detail shell routing to per-channel panels; carries no controls of its own',
   'CrewVersionStatus.tsx': "a connected Remote Crew row's version badge and its Update action; it reports and acts on one crew, and holds no setting",
   'DecisionsProviderPicker.tsx': 'the Decisions card\'s provider choice writes a preset id, or a SageMaker endpoint\'s name, region and profile, through the owner-only PUT /api/decisions/provider, not a config path, so there is no configKey to index; it is reached through the card the developer.decisions entry deep-links to',
-  'ImportPanel.tsx': 'single action button launching the import wizard; no persistent settings',
   'InstanceFormFields.tsx': 'per-instance CRUD form fields (add/edit crew), not global settings',
   'McpManagement.tsx': 'rendered on the MCP Servers page (`/mcp`), not on a Settings tab — a settings deep link would be dead; its per-server switches are table rows keyed by server, not Settings* primitives',
   'McpManagementAssessment.tsx': "McpManagement.tsx's read-only Sharing assessment view, rendered on the MCP Servers page (`/mcp`), zero settings",
@@ -312,10 +311,10 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
       'indexed for search yet',
   },
   'KiroCrewCfgTab.tsx': {
-    counts: { Input: 1, SimpleSelect: 1, input: 4 },
+    counts: { Input: 1, SimpleSelect: 1, input: 3 },
     reason:
-      'Settings > Agent\'s Subagent Settings and Pre-started Sessions cards: the max-turns and ' +
-      'max-concurrent fields and the CfgNumber and CfgSelect rows (manual: agent.max-turns-per-subagent, ' +
+      'Settings > Agent\'s Subagent Settings and Pre-started Sessions cards: the ' +
+      'max-concurrent field and the CfgNumber and CfgSelect rows (manual: ' +
       'agent.max-concurrent-subagents, agent.kept-ready, agent.uses-bot, agent.retire-after; the same ' +
       'two row components also draw Developer > Config\'s rows, which are not indexed for search yet); the ' +
       'auto-size ceiling field, drawn only while concurrency is 0 (auto) and not indexed for search ' +
@@ -373,12 +372,16 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
     reason: "the YOLO confirmation's Don't show again checkbox -- a one-off acknowledgement of the confirmation, not a persistent setting; the card's duration radiogroup carries the data-setting-label anchor",
   },
   'SecurityPanelDeniedCommands.tsx': {
-    counts: { Toggle: 4, Checkbox: 1, Input: 5 },
+    counts: { Toggle: 3, Checkbox: 1, Input: 5 },
     reason:
-      'disable-all + per-rule + custom-rule Toggles are data-driven table rows ' +
+      'per-rule + custom-rule Toggles are data-driven table rows ' +
       '(manual: security.denied-commands); the Checkbox is a confirm-modal ack; ' +
       'Inputs are the rule search filter, the add-custom-deny form, and the ' +
       'edit-custom-deny dialog\'s pattern + note fields (manual: security.your-custom-denies)',
+  },
+  'SecurityPanelDenyScope.tsx': {
+    counts: { Checkbox: 1 },
+    reason: "a confirm-modal ack (setting a deny rule's stop to Off); the stop itself is a per-rule table row (manual: security.denied-commands)",
   },
   'SecurityPanelSoftConfirm.tsx': {
     counts: { Toggle: 1, Input: 1 },
@@ -544,12 +547,13 @@ const EXPECTED_DYNAMIC_SKIPS: Record<string, { count: number; reason: string }> 
       'mounting wrapper); the static-label primitives in the same file fan out per channel',
   },
   'DecisionsPointPanel.tsx': {
-    count: 2,
+    count: 3,
     reason:
-      "the per-point scope switch and model.route's tier pickers take their label " +
-      'from a Record keyed by the SERVER id (the scope name, the tier), which is what ' +
-      'lets a gateway ship another point or scope with no edit here — the same ' +
-      'arrangement AgentBackendTab uses for capability labels. Both are one level ' +
+      "the per-point scope switch, the sub-agent task switch on model.route's panel and " +
+      "model.route's tier pickers take their label from the card's Record keyed by the " +
+      'SERVER id (the scope name, the tier), which is what lets a gateway ship another ' +
+      'point or scope with no edit here — the same arrangement AgentBackendTab uses for ' +
+      'capability labels. All are one level ' +
       'inside the card the developer.decisions entry deep-links to, and a manual ' +
       'entry would advertise a row the capabilities.decisions ceiling can withdraw',
   },

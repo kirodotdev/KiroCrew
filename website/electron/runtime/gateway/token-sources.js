@@ -102,7 +102,7 @@ function createTokenSources({
       execFile(
         sshBin,
         sshArgs,
-        { timeout: timeoutMs },
+        { timeout: timeoutMs, windowsHide: true },
         (error, stdout, stderr) => {
           if (error) {
             console.error("SSH token fetch failed:", error.message);

@@ -1180,11 +1180,12 @@ class TestLocalSettingsSeed:
         assert "model" not in data
         assert folded in data["availableModels"]
 
-    def test_no_permission_mode_leaves_the_adapter_default(self, tmp_path):
+    def test_no_permission_mode_seeds_the_asking_mode(self, tmp_path):
+        """claude-agent-acp 0.101.0 and later start in ``auto`` when no file names a mode."""
         client = self._client(tmp_path)
         client._write_claude_local_settings()
         data = json.loads((tmp_path / ".claude" / "settings.local.json").read_text())
-        assert "defaultMode" not in data["permissions"]
+        assert data["permissions"]["defaultMode"] == "default"
 
     def test_permission_mode_is_written_when_requested(self, tmp_path):
         client = self._client(tmp_path, permission_mode="default")

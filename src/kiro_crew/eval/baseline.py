@@ -21,15 +21,15 @@ failure, because a score alone cannot tell a known failure from a new one.
 
 from __future__ import annotations
 
-import json
 import os
 import stat
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from kiro_crew.terminal_safe import safe_terminal_line
+from kiro_crew.user_json import loads_user_json
 
 # Float noise from a division must not turn an exact allowed drop into a regression.
 _EPSILON = 1e-9
@@ -53,6 +53,8 @@ class BaselineGate:
 
     scores: dict[str, float]
     max_drop: float
+    #: Scenarios the saved run holds but did not evaluate (``not_evaluated``), so no score.
+    unscored: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -69,6 +71,7 @@ class Comparison:
     reasons: dict[str, str]
     not_in_baseline: list[str]
     not_in_run: list[str]
+    not_evaluated_in_baseline: list[str] = field(default_factory=list)
 
 
 def _warn(text: str) -> None:
@@ -131,18 +134,52 @@ def is_not_evaluated(entry: object) -> bool:
     return isinstance(entry, dict) and entry.get("not_evaluated") is True
 
 
-def load_baseline(path: str) -> tuple[dict[str, float] | None, str]:
-    """Read a saved run through the sensitive-path gate: ``(scores, "")`` or ``(None, reason)``."""
+def _not_evaluated_names(doc: object) -> frozenset[str]:
+    """The names of a run summary's rows that checked nothing (``not_evaluated``)."""
+    rows = doc.get("scenarios") if isinstance(doc, dict) else None
+    if not isinstance(rows, list):
+        return frozenset()
+    return frozenset(
+        r["name"] for r in rows if is_not_evaluated(r) and isinstance(r.get("name"), str)
+    )
+
+
+def _read_baseline(path: str) -> tuple[dict[str, float] | None, frozenset[str], str]:
+    """``load_baseline``, plus the names the saved run holds but did not evaluate."""
     from kiro_crew.hooks import safe_read_file
 
     try:
         text = safe_read_file(path)
     except (OSError, UnicodeDecodeError) as exc:
-        return None, _read_failure_class(exc)
+        return None, frozenset(), _read_failure_class(exc)
+    # A saved run re-saved "UTF-8 with BOM" (Windows PowerShell 5.1, Notepad) starts
+    # with U+FEFF, which plain json.loads refuses; loads_user_json drops that one mark.
     try:
-        return scores_by_name(json.loads(text)), ""
+        doc = loads_user_json(text)
     except (ValueError, RecursionError):
-        return None, "it is not an eval result file"
+        return None, frozenset(), "it is not an eval result file"
+    unscored = _not_evaluated_names(doc)
+    try:
+        return scores_by_name(doc), unscored, ""
+    except ValueError:
+        # A run of only judge-only scenarios without --judge is a result file with no score;
+        # a row that is neither scored nor a named unevaluated scenario makes it unreadable.
+        rows = doc.get("scenarios") if isinstance(doc, dict) else None
+        only_unscored = bool(unscored) and all(
+            is_not_evaluated(r) and isinstance(r.get("name"), str) for r in rows or ()
+        )
+        why = (
+            "none of its scenarios was evaluated"
+            if only_unscored
+            else "it is not an eval result file"
+        )
+        return None, frozenset(), why
+
+
+def load_baseline(path: str) -> tuple[dict[str, float] | None, str]:
+    """Read a saved run through the sensitive-path gate: ``(scores, "")`` or ``(None, reason)``."""
+    scores, _, why = _read_baseline(path)
+    return scores, why
 
 
 def parse_max_drop(text: str) -> float | None:
@@ -167,11 +204,11 @@ def gate_from_args(args: Any) -> BaselineGate | None:
     if drop is None:
         _warn(f"--baseline {name} ignored: --max-drop must be a number from 0 to 1.")
         return None
-    scores, why = load_baseline(path)
+    scores, unscored, why = _read_baseline(path)
     if scores is None:
         _warn(f"--baseline {name} ignored: {why}.")
         return None
-    return BaselineGate(scores, drop)
+    return BaselineGate(scores, drop, unscored)
 
 
 def compare(gate: BaselineGate, scenarios: list[dict[str, Any]]) -> Comparison:
@@ -192,13 +229,14 @@ def compare(gate: BaselineGate, scenarios: list[dict[str, Any]]) -> Comparison:
         regressions=regressions,
         not_evaluated=unscored,
         reasons=failures,
-        not_in_baseline=[n for n in ran if n not in gate.scores],
+        not_in_baseline=[n for n in ran if n not in gate.scores and n not in gate.unscored],
         not_in_run=[n for n in gate.scores if n not in ran],
+        not_evaluated_in_baseline=[n for n in ran if n not in gate.scores and n in gate.unscored],
     )
 
 
 def print_comparison(result: Comparison, max_drop: float) -> None:
-    """One line per regression, then the scenarios only one of the two runs has."""
+    """One line per regression, then the scenarios that could not be compared."""
     for name, was, now in result.regressions:
         print(
             safe_terminal_line(
@@ -211,6 +249,8 @@ def print_comparison(result: Comparison, max_drop: float) -> None:
         print(safe_terminal_line(f"Not compared: {name} (not in the baseline)"))
     for name in result.not_in_run:
         print(safe_terminal_line(f"Not compared: {name} (not in this run)"))
+    for name in result.not_evaluated_in_baseline:
+        print(safe_terminal_line(f"Not compared: {name} (not evaluated in the baseline)"))
 
 
 def _xml_char(c: str) -> bool:

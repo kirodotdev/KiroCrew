@@ -30,7 +30,7 @@ function handlerSource(): string {
 }
 
 /** Install the real handler against a fake window; return what it did. */
-async function harness(opts: { safe: boolean; speculativeRegistry?: boolean; speculativePublishPanel?: boolean; guideEngine?: boolean; katex?: boolean }) {
+async function harness(opts: { safe: boolean; speculativeRegistry?: boolean; speculativePublishPanel?: boolean; speculativeNotificationSheet?: boolean; unprompted?: boolean; guideEngine?: boolean; katex?: boolean }) {
   const { code } = await transformWithOxc(handlerSource(), 'main-preload-handler.ts', { lang: 'ts' })
   const log: string[] = []
   const bootHref = `http://localhost:5476/?token=abc${opts.safe ? '&safe=1' : ''}`
@@ -56,8 +56,8 @@ async function harness(opts: { safe: boolean; speculativeRegistry?: boolean; spe
     setItem: (k: string, v: string) => { store.set(k, v) },
   }
   new Function(
-    'window', 'sessionStorage', 'isCatalogChunkError', 'isSpeculativeTerminalChunkError', 'isSpeculativeAppRegistryChunkError', 'isSpeculativePublishPanelChunkError', 'isGuideEngineChunkError', 'isKatexChunkError', 'reloadKeepingSafe', 'runningEntryScript', 'failedChunkUrl', 'takeReload', 'preloadPageId', code,
-  )(win, sessionStorage, () => false, () => false, () => !!opts.speculativeRegistry, () => !!opts.speculativePublishPanel, () => !!opts.guideEngine, () => !!opts.katex, () => reloadKeepingSafe(win as unknown as Window), () => null, failedChunkUrl, takeReload, 'page-1')
+    'window', 'sessionStorage', 'isCatalogChunkError', 'isSpeculativeTerminalChunkError', 'isSpeculativeAppRegistryChunkError', 'isSpeculativePublishPanelChunkError', 'isSpeculativeNotificationSheetChunkError', 'isUnpromptedChunkError', 'isGuideEngineChunkError', 'isKatexChunkError', 'reloadKeepingSafe', 'runningEntryScript', 'failedChunkUrl', 'takeReload', 'preloadPageId', code,
+  )(win, sessionStorage, () => false, () => false, () => !!opts.speculativeRegistry, () => !!opts.speculativePublishPanel, () => !!opts.speculativeNotificationSheet, () => !!opts.unprompted, () => !!opts.guideEngine, () => !!opts.katex, () => reloadKeepingSafe(win as unknown as Window), () => null, failedChunkUrl, takeReload, 'page-1')
   expect(listener).not.toBeNull()
   const preventDefault = vi.fn()
   listener!({ payload: new Error('Failed to fetch dynamically imported module'), preventDefault })
@@ -89,6 +89,20 @@ describe('stale-chunk recovery reload (main.tsx vite:preloadError)', () => {
   it('cancels a failed idle warm-up of the publish panel without reloading', async () => {
     // An unsent comment on the artifact page would not survive the reload.
     const h = await harness({ safe: false, speculativePublishPanel: true })
+    expect(h.preventDefault).toHaveBeenCalledTimes(1)
+    expect(h.log).toEqual([])
+  })
+
+  it('cancels a failed idle warm-up of the notification sheet without reloading', async () => {
+    // The sheet was never opened; a draft on the page would not survive the reload.
+    const h = await harness({ safe: false, speculativeNotificationSheet: true })
+    expect(h.preventDefault).toHaveBeenCalledTimes(1)
+    expect(h.log).toEqual([])
+  })
+
+  it('cancels a failed load of a part mounted unasked (computer-use view, composer app boxes) without reloading', async () => {
+    // An agent's frame or a startup app mounted it while the person may be typing.
+    const h = await harness({ safe: false, unprompted: true })
     expect(h.preventDefault).toHaveBeenCalledTimes(1)
     expect(h.log).toEqual([])
   })

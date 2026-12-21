@@ -1,8 +1,9 @@
 """The file layers of a member's system prompt: its rules, its Soul and its briefing.
 
-The user-owned permanent rules under ``member-records/`` (path, read, the human write path) and
-the member-owned briefing in its own directory (path, the race-free bounded read, the
-injection cap with its visible marker).
+The user-owned permanent rules under ``member-records/`` (path, read, the human write path), the
+owner-written Soul beside them (path, the total read, the human write path) and the
+member-owned briefing in its own directory (path, the race-free bounded read, the injection
+cap with its visible marker).
 
 :mod:`kiro_crew.members` stays the import path and the patch surface; see
 :mod:`kiro_crew.members_parts`.
@@ -46,7 +47,7 @@ def member_rules_path(slug: str) -> Path:
     member, symlink containment re-checked behind ``validate_slug``. JSON
     rather than bare text because the payload records the EXACT member name
     (slugification is lossy, and a safety-rules file shared between two
-    colliding crew names must be attributable — the same reason ``dm.json``
+    colliding crew names must be attributable — the same reason the DM binding
     records the name). Does NOT create the directory;
     :func:`write_member_rules` does on demand.
     """

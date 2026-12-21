@@ -445,22 +445,50 @@ def _build_response_preferences_section(
     )
 
 
-def reply_language_refresh(cfg: "KiroCrewConfig", auto_language: str = "") -> str:
-    """The follow-up turn's short ``## Reply language`` reminder, or ``""``.
+#: The follow-up turn's one-line reminder per ``dashboard.verbosity`` level. The
+#: full rules ride session start, resume and post-compaction; a later turn (a
+#: Slack message, a worker report, a wake) carries only this, so the level the
+#: user chose still reaches it. ``default`` has no rules, so no reminder.
+_REPLY_STYLE_REMINDERS = {
+    "concise": (
+        "## Reply style: Concise (still on)\n\n"
+        "Lead with the answer. Short sentences, no filler, no play-by-play."
+    ),
+    "answer_only": (
+        "## Reply style: Answer Only (still on)\n\n"
+        "Say only the answer, in small words and short sentences. No preamble, "
+        "no recap of what you did, no offers. Turn this mode off for any reply "
+        "where the user asks for depth."
+    ),
+}
+
+
+def reply_language_refresh(
+    cfg: "KiroCrewConfig", auto_language: str = "", *, soul_voice: bool = False
+) -> str:
+    """The follow-up turn's short reply-style and ``## Reply language`` reminder, or ``""``.
 
     The full frame rides only session start, resume and post-compaction. A long
-    session's later turns -- auto-nudge and monitor cycles, work-ledger wakes,
-    worker reports, crons -- carry English nudge text and tool output, and the
-    model drifts to English without this line. Only the language half repeats:
-    the style rules are long and their loss is not the reported failure. Under
-    Auto the chat's stored *auto_language* names it instead.
+    session's later turns -- Slack messages, auto-nudge and monitor cycles,
+    work-ledger wakes, worker reports, crons -- carry English nudge text and tool
+    output, and the model drifts to English and to long replies without this
+    block. It repeats the language rule whole and the style level as one line
+    (:data:`_REPLY_STYLE_REMINDERS`), not the long rules. A *soul_voice* Bot gets
+    no style line, as its session frame gets none. Under Auto the chat's stored
+    *auto_language* names the language instead.
     """
-    rule = _reply_language_rule(
-        getattr(getattr(cfg, "dashboard", None), "preferred_language", "")
+    from kiro_crew.config.sections import normalize_verbosity
+
+    dashboard = getattr(cfg, "dashboard", None)
+    level = "default" if soul_voice else normalize_verbosity(getattr(dashboard, "verbosity", ""))
+    style = _REPLY_STYLE_REMINDERS.get(level, "") if isinstance(level, str) else ""
+    language = _reply_language_rule(
+        getattr(dashboard, "preferred_language", "")
     ) or _auto_language_rule(auto_language)
-    if not rule:
+    rules = "\n\n".join(part for part in (style, language) if part)
+    if not rules:
         return ""
-    return f"{_RESPONSE_PREFERENCES_HEADER}\n{rule}\n{_RESPONSE_PREFERENCES_FOOTER}\n\n"
+    return f"{_RESPONSE_PREFERENCES_HEADER}\n{rules}\n{_RESPONSE_PREFERENCES_FOOTER}\n\n"
 
 
 def runtime_identity_block(agent_label: str, runtime: str) -> str:
@@ -813,3 +841,103 @@ def subagent_section(prompt: str, *, conductor: bool, own_thread: bool = True) -
         return _CONDUCTOR_DELEGATION if own_thread else _CONDUCTOR_ELSEWHERE_DELEGATION
 
     return _SUBAGENTS_SPAN.sub(_resolve, prompt)
+
+
+# The two places in ``config/prompt.md`` that are wrong for a KAS chat whose session
+# start stated background jobs on (``background_tasks.contract_jobs_on``): there a
+# long call moves to a job that keeps the chat from being recycled and starts a turn
+# when it ends, and a ``wait`` would hold the turn that end needs. Every other chat
+# keeps both word for word. KAS's own job tools carry their own usage text.
+RUNTIME_PROCESS_RULE = (
+    "- **A process you start ends with your runtime.** Anything you launch from the shell, "
+    "`nohup`, `&`, `setsid` and `disown` included, stops without notice when your runtime "
+    "is recycled, which can happen between turns while nobody is watching. So never tell "
+    'the user a job "runs by itself in the background". For work that must outlive the '
+    "turn: if it fits a one-shot `cron_add` `command` job's `timeout` (at most 3600 s; set "
+    "`timeout_secs` above it), that job runs from the gateway instead; otherwise give the "
+    "user the command to start outside Kiro Crew."
+)
+JOBS_RUNTIME_PROCESS_RULE = (
+    "- **A process you start yourself ends with your runtime; a background job does "
+    "not.** Anything you launch from the shell with `nohup`, `&`, `setsid` or `disown` "
+    "stops without notice when your runtime is recycled, which can happen between turns "
+    "while nobody is watching, so never tell the user such a process runs by itself in "
+    "the background. Run a long command as a plain foreground command instead: when the "
+    "turn stops waiting for it, the call moves to a background job, and its result says "
+    "so. While that job runs, this chat is kept busy and is not recycled; when it ends, "
+    "a new turn starts that tells you how it ended. So you may tell the user it runs in "
+    "the background and that you will report its result then. A gateway restart still "
+    "ends it: the job is then `outcome_unknown`, so check its work before you call it "
+    "done. Work that must survive a gateway restart belongs outside Kiro Crew: give the "
+    "user the command to start there."
+)
+# The same rule on native Windows, which refuses a ``command`` cron at create
+# (``mcp_cron_vet._command_cron_platform_refusal``): it names a ``script`` job instead.
+WINDOWS_RUNTIME_PROCESS_RULE = RUNTIME_PROCESS_RULE.replace(
+    "a one-shot `cron_add` `command` job's `timeout`",
+    "a one-shot `cron_add` `script` job's `timeout` (native Windows refuses `command` jobs)",
+)
+WAIT_UNTIL_PID_SENTENCE = (
+    "For a build or test you started in the background (`cmd > log 2>&1 & echo $!`), "
+    "pass its pid as `until_pid` so the wait returns when it exits, then read its log."
+)
+JOBS_WAIT_SENTENCE = (
+    "Do not `wait` on a build or test of your own: `wait` holds this turn, and a "
+    "background job's end can start its turn only after this one ends. Run it as a "
+    "plain command, let it move to a background job, and end your turn; the turn its "
+    "end starts brings you the result."
+)
+
+
+def background_jobs_section(prompt: str) -> str:
+    """*prompt* with its process-lifetime rule and ``until_pid`` sentence for jobs.
+
+    Each is replaced once where it appears word for word; a prompt without them
+    (a custom agent, an edited ``prompt.md``) is returned unchanged.
+    """
+    prompt = prompt.replace(RUNTIME_PROCESS_RULE, JOBS_RUNTIME_PROCESS_RULE, 1)
+    return prompt.replace(WAIT_UNTIL_PID_SENTENCE, JOBS_WAIT_SENTENCE, 1)
+
+
+# What a dispatched worker and a conductor are told when their session start stated
+# background jobs on: how a job meets the work ledger. Appended to their own contract,
+# so every other chat, and these two with jobs off, keep theirs byte for byte.
+JOBS_WORKER_RULE = (
+    "**A background job you started is live work on your item.** While it runs you may "
+    "end your turn with a `work_report` `progress`: your item is not flagged stale "
+    "while the job runs. When the job ends, a new turn usually starts that tells you "
+    "how it ended; go on from there and send your next report in that turn. If too "
+    "many such turns ran this hour, none starts: your item then goes stale and your "
+    "conductor checks on you. Never report `done` while a job you started still runs: "
+    "that report is refused, and closing your session would stop the job."
+)
+JOBS_CONDUCTOR_RULE = (
+    "**A worker's background job is live work.** A worker whose job runs may end its "
+    "turn with `progress`; its item is not stale while the job runs, and the turn the "
+    "job's end usually starts sends its next report. Past the hourly cap on such turns "
+    "none starts, and the item goes stale: then ask the worker for the job's result. "
+    "Do not close or redispatch a worker while its job runs: closing its session stops "
+    "the job. A job you start yourself works the same way: end your turn, and the turn "
+    "its end starts brings you the result, or ask for it if none comes."
+)
+
+
+def background_jobs_role_rule(kind: str) -> str:
+    """The job rule for a chat of *kind* (``background_tasks.chat_kind``), or ``""``."""
+    from kiro_crew.agent_sdk.background_tasks import CHAT_CONDUCTOR, CHAT_WORKER
+
+    return {CHAT_WORKER: JOBS_WORKER_RULE, CHAT_CONDUCTOR: JOBS_CONDUCTOR_RULE}.get(kind, "")
+
+
+def names_background_jobs_rules(prompt: str) -> bool:
+    """Whether *prompt* holds either text :func:`background_jobs_section` replaces."""
+    return RUNTIME_PROCESS_RULE in prompt or WAIT_UNTIL_PID_SENTENCE in prompt
+
+
+def windows_cron_section(prompt: str) -> str:
+    """*prompt* with its process-lifetime rule naming a ``script`` job, for native Windows.
+
+    Replaced once where it appears word for word; a prompt without it (a custom agent,
+    an edited ``prompt.md``, a chat that took the background-jobs rule) is unchanged.
+    """
+    return prompt.replace(RUNTIME_PROCESS_RULE, WINDOWS_RUNTIME_PROCESS_RULE, 1)

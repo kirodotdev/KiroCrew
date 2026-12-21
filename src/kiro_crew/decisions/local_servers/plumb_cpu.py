@@ -325,6 +325,10 @@ class AttestedHandler(Handler):  # type: ignore[misc,valid-type]
 
 
 class LoopbackServer(ThreadingHTTPServer):
+    # http.server sets SO_REUSEADDR. On POSIX that only waives TIME_WAIT; on
+    # Windows it also lets another socket bind this port while the server is live.
+    allow_reuse_address = not sys.platform.startswith("win")
+
     def server_bind(self) -> None:
         # http.server resolves socket.getfqdn(host) on bind, a system-resolver
         # lookup that can stall for a long time on some macOS hosts while the

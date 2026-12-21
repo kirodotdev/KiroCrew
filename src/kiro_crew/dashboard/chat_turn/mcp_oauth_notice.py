@@ -58,6 +58,6 @@ async def _notice_dropped_mcp_oauth(
     if not lost:
         return
     text = _redact_display_text(_spec_keys_notice(agent, lost))
-    if _session_notice_is_new(slot, text):
+    if text and _session_notice_is_new(slot, text):
         meta = {"kind": MCP_SIGN_IN_UNSUPPORTED_NOTICE_KIND}
         append_and_surface(state, slot, "notice", text, "msg msg-info", meta=meta)

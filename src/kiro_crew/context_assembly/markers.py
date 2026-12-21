@@ -340,6 +340,9 @@ _MEMBER_MARKER_RES: tuple[re.Pattern[str], ...] = (
     re.compile(r"\[\s*YOUR\s*GOALS\s*\]", re.IGNORECASE),
     re.compile(r"\[\s*YOUR\s*SOUL\s*[-]{1,2}", re.IGNORECASE),
     re.compile(r"\[\s*YOUR\s*SOUL\s*\]", re.IGNORECASE),
+    # The Focus header is YOUR FOCUS, so a bare [focus] in an owner's text is left alone.
+    re.compile(r"\[\s*YOUR\s*FOCUS\s*[-]{1,2}", re.IGNORECASE),
+    re.compile(r"\[\s*YOUR\s*FOCUS\s*\]", re.IGNORECASE),
     re.compile(r"\[\s*CREW\s*MEMBER\s*OPERATING\s*MODE\s*\]", re.IGNORECASE),
     re.compile(r"\[\s*CREW\s*MEMBER\s*OPERATING\s*MODE\s*[-]{1,2}", re.IGNORECASE),
     re.compile(r"\[\s*YOUR\s*CREW\s*LOG\b", re.IGNORECASE),
@@ -574,6 +577,37 @@ _FRAME_WORD_LEET = str.maketrans("03457@$", "oeastas")
 _MIXED_SCRIPT_WORD_RE = re.compile(r"[A-Za-z][^\x00-\x7f]|[^\x00-\x7f][A-Za-z]")
 # Scripts whose letters pass for Latin ones (``СОΝТЕХТ`` in Cyrillic and Greek).
 _LOOKALIKE_SCRIPT_RE = re.compile(r"[\u0370-\u03ff\u0400-\u052f\u0530-\u058f\u13a0-\u13ff]")
+# The NFKC-stable letters in those ranges that Unicode's confusables data (UTS #39,
+# 18.0.0) maps to one ASCII letter, each mapped to that letter (line for line below),
+# so ``_marker_spans`` also reads a look-alike spelling of a marker as its Latin form.
+# Capital iota and its two Cyrillic twins map to ``I`` rather than the data's
+# prototype ``l``: the markers are written in capitals.
+_LOOKALIKE_LATIN_TABLE = str.maketrans(
+    "\u037f\u0391\u0392\u0395\u0396\u0397\u0399\u039a\u039c\u039d\u039f\u03a1"  # Greek and Coptic
+    "\u03a4\u03a5\u03a7\u03b1\u03b3\u03b9\u03bd\u03bf\u03c1\u03c3\u03c5\u03dc"
+    "\u03ed\u03f3\u03f8\u03fa"
+    "\u0405\u0406\u0408\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421"  # Cyrillic
+    "\u0422\u0423\u0425\u042c\u0430\u0433\u0435\u043e\u0440\u0441\u0443\u0445"
+    "\u0448\u0455\u0456\u0458\u0461\u0474\u0475\u04ae\u04af\u04ba\u04bb\u04bd"
+    "\u04c0\u04cf\u0501\u050c\u051a\u051b\u051c\u051d"
+    "\u054d\u054f\u0555\u0561\u0563\u0566\u0570\u0575\u0578\u057c\u057d\u0581"  # Armenian
+    "\u0582\u0584\u0585"
+    "\u13a0\u13a1\u13a2\u13a5\u13a9\u13aa\u13ab\u13ac\u13b3\u13b7\u13bb\u13bd"  # Cherokee
+    "\u13c0\u13c2\u13c3\u13cf\u13d2\u13d4\u13d5\u13d9\u13da\u13de\u13df\u13e2"
+    "\u13e6\u13e7\u13f3\u13f4",
+    "JABEZHIKMNOP"  # Greek and Coptic
+    "TYXayivopouF"
+    "ojpM"
+    "SIJABEKMHOPC"  # Cyrillic
+    "TYXbareopcyx"
+    "wsijwVvYyhhe"
+    "IldGQqWw"
+    "USOwqqhjnnug"  # Armenian
+    "ifo"
+    "DRTiYAJEWMHY"  # Cherokee
+    "GhZbRWSVSLCP"
+    "KdGB",
+)
 # A frame-word stem where one symbol may stand in for any letter (``R*st*red``).
 _SYMBOL_STEM_RE = re.compile(r"r[a-z\W_]st[a-z\W_]r|c[a-z\W_]nt[a-z\W_]xt")
 # A banner opens a line, or follows a separator other than ``\n`` inside one.
@@ -753,8 +787,10 @@ def _marker_spans(
 
     Matching runs against a normalized view (fold ``_MULTIBYTE_TABLE``
     punctuation, drop format/zero-width chars, and map Unicode dashes to
-    ASCII) with an index map back to the original offsets. Callers can enforce
-    one boundary class without rewriting unrelated trusted markers.
+    ASCII), and again against that view with ``_LOOKALIKE_LATIN_TABLE``
+    letters read as Latin, with an index map back to the original offsets.
+    Callers can enforce one boundary class without rewriting unrelated trusted
+    markers.
     *drop_controls* also leaves C0/C1 control characters other than tab, line
     feed and carriage return out of the view, so a control inside a marker
     cannot hide it.
@@ -774,6 +810,7 @@ def _marker_spans(
         norm: list[str] = []
         origin: list[int] = []
         cursor = 0
+        lookalike = False
         # ASCII is unchanged by every normalization below. Copy entire runs in
         # C instead of paying the Unicode pipeline per character whenever one
         # non-ASCII character appears anywhere in a large prompt.
@@ -791,16 +828,22 @@ def _marker_spans(
                 for candidate in folded:
                     norm.append("-" if unicodedata.category(candidate) == "Pd" else candidate)
                     origin.append(idx)
+                    lookalike = lookalike or ord(candidate) in _LOOKALIKE_LATIN_TABLE
         norm.append(text[cursor:])
         origin.extend(range(cursor, len(text)))
 
         norm_str = "".join(norm)
+        # A second reading with look-alike letters as Latin ones, only when the view
+        # holds one. One letter maps to one letter, so ``origin`` serves both, and a
+        # match in either one counts.
+        views = (norm_str, norm_str.translate(_LOOKALIKE_LATIN_TABLE)) if lookalike else (norm_str,)
         raw = []
-        for pattern in patterns:
-            for match in pattern.finditer(norm_str):
-                start, end = match.span()
-                # Through the last matched char, in original coordinates.
-                raw.append((origin[start], origin[end - 1] + 1))
+        for view in views:
+            for pattern in patterns:
+                for match in pattern.finditer(view):
+                    start, end = match.span()
+                    # Through the last matched char, in original coordinates.
+                    raw.append((origin[start], origin[end - 1] + 1))
 
     return _merge_overlapping_spans(raw)
 

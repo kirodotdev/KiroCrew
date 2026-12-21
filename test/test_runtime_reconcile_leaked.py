@@ -19,10 +19,11 @@ from aiohttp.test_utils import make_mocked_request
 
 from kiro_crew import runtime_reconcile as rr
 from kiro_crew.dashboard import handlers_system
+from kiro_crew.testing.ids import unallocatable_pids
 
-LEAK = 4242
-CHILD = 4243
-LIVE_ROOT = 5000
+#: No OS can allocate these, so none is the test process's own pid, which the
+#: reclaim's live-owner check refuses.
+LEAK, CHILD, LIVE_ROOT = unallocatable_pids(3)
 HOME = "/home/u/.kiro/crew"
 
 
@@ -209,6 +210,7 @@ def _request(
 @pytest.mark.asyncio
 async def test_the_read_route_reports_count_and_rss(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rr, "RECLAIM_PLATFORM", True)
+    monkeypatch.setattr(handlers_system, "_leaked_runtime_running", lambda pid: True)
     reconciler = _reconciler()
     reconciler.run_once()
     resp = await handlers_system.api_leaked_runtimes(
@@ -221,6 +223,86 @@ async def test_the_read_route_reports_count_and_rss(monkeypatch: pytest.MonkeyPa
         "rss_bytes": 400 << 20,
         "runtimes": [{"pid": LEAK, "rss_bytes": 400 << 20}],
     }
+
+
+def _two_leaks() -> rr.RuntimeReconciler:
+    """LEAK (with CHILD, 400 MB) and LIVE_ROOT (200 MB) leaked; a reclaim confirms only LEAK."""
+    return _reconciler(
+        reported={LEAK, LIVE_ROOT},
+        confirmed={LEAK},
+        table={LEAK: (1, 300 << 20), CHILD: (LEAK, 100 << 20), LIVE_ROOT: (1, 200 << 20)},
+        instances={LEAK: "inst-a", CHILD: "inst-a", LIVE_ROOT: "inst-b"},
+        homes={LEAK: HOME, LIVE_ROOT: HOME},
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_read_route_leaves_out_a_runtime_a_reclaim_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reading stays the tick's, but a read after the reclaim omits what it ended."""
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(rr, "RECLAIM_PLATFORM", True)
+    reconciler = _two_leaks()
+    reconciler.run_once()
+    resp = await handlers_system.api_leaked_runtimes_reclaim(
+        _request("POST", "/api/system/leaked-runtimes/reclaim", reconciler, {"confirm": True})
+    )
+    ended = set(json.loads(resp.body)["killed"])
+    assert ended == {LEAK}
+    monkeypatch.setattr(
+        platform_compat,
+        "pid_liveness",
+        lambda pid: platform_compat.PID_DEAD if pid in ended else platform_compat.PID_ALIVE,
+    )
+    monkeypatch.setattr(platform_compat, "pid_is_zombie", lambda pid: False)
+    resp = await handlers_system.api_leaked_runtimes(
+        _request("GET", "/api/system/leaked-runtimes", reconciler)
+    )
+    assert json.loads(resp.body) == {
+        "supported": True,
+        "count": 1,
+        "rss_bytes": 200 << 20,
+        "runtimes": [{"pid": LIVE_ROOT, "rss_bytes": 200 << 20}],
+    }
+    assert reconciler.last_reading is not None and reconciler.last_reading.leaked_untracked == 2
+
+
+@pytest.mark.parametrize(
+    ("liveness", "zombie", "listed"),
+    [
+        ("dead", None, False),
+        ("alive", True, False),
+        ("alive", False, True),
+        ("alive", None, True),
+        ("unsignalable", None, True),
+    ],
+    ids=["exited", "zombie", "running", "state-unreadable", "unsignalable"],
+)
+@pytest.mark.asyncio
+async def test_the_read_route_drops_only_a_runtime_known_gone(
+    monkeypatch: pytest.MonkeyPatch, liveness: str, zombie: bool | None, listed: bool
+) -> None:
+    from kiro_crew import platform_compat
+
+    answers = {
+        "dead": platform_compat.PID_DEAD,
+        "alive": platform_compat.PID_ALIVE,
+        "unsignalable": platform_compat.PID_UNSIGNALABLE,
+    }
+    monkeypatch.setattr(rr, "RECLAIM_PLATFORM", True)
+    monkeypatch.setattr(platform_compat, "pid_liveness", lambda pid: answers[liveness])
+    monkeypatch.setattr(platform_compat, "pid_is_zombie", lambda pid: zombie)
+    reconciler = _reconciler()
+    reconciler.run_once()
+    resp = await handlers_system.api_leaked_runtimes(
+        _request("GET", "/api/system/leaked-runtimes", reconciler)
+    )
+    data = json.loads(resp.body)
+    assert data["count"] == (1 if listed else 0)
+    assert data["rss_bytes"] == (400 << 20 if listed else 0)
+    assert [r["pid"] for r in data["runtimes"]] == ([LEAK] if listed else [])
 
 
 @pytest.mark.asyncio

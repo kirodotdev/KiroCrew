@@ -44,6 +44,8 @@ if TYPE_CHECKING:
 #: The provider's own logger: this code logged under that name before the split.
 logger = logging.getLogger("kiro_crew.providers.acp")
 
+_COMPACT_PROMPT_CONTEXT_MAX_CHARS = 4000
+
 
 def _to_llm_event(e: Any) -> LLMEvent:
     return LLMEvent(
@@ -60,6 +62,7 @@ def _to_llm_event(e: Any) -> LLMEvent:
         stop_reason=e.stop_reason,
         refusal=e.refusal,
         synthetic_completion=e.synthetic_completion,
+        tool_interrupted=getattr(e, "tool_interrupted", False),
         # Set only by the stale-turn watchdog. Dropping it here hides the stalled-turn
         # warning from every consumer that reads the stream through the provider.
         stale_idle_secs=e.stale_idle_secs,
@@ -132,6 +135,9 @@ def _to_llm_event(e: Any) -> LLMEvent:
         # spec-write-allowlist row reads this.
         spec_write_allowlist=e.spec_write_allowlist,
         spec_write_cwd=e.spec_write_cwd,
+        session_cwd=e.session_cwd,
+        # The self-kill floor's real ``$KIROCREW_SCRATCH``; dropping it only refuses.
+        scratch_binding=e.scratch_binding,
         # Same row as spec_granted_builtins, with the denies it is checked against.
         spec_denied_grant=e.spec_denied_grant,
         # Dropping this would let a Bot worker run a command its spec's unjudged
@@ -436,8 +442,7 @@ async def compact(self: AcpProvider, context: str = "") -> None:
     await self._ready_confirmed_session()
     self.essential_delivery.invalidate()
     if context:
-        # Truncate to avoid overwhelming the compact prompt
-        prompt = context[:4000] if len(context) > 4000 else context
+        prompt = context[:_COMPACT_PROMPT_CONTEXT_MAX_CHARS]
         message = f"/compact Preserve this session context in the summary:\n{prompt}"
     else:
         message = "/compact"

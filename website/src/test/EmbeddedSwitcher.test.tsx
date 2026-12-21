@@ -421,6 +421,47 @@ describe('EmbeddedHostBridge (option B relay)', () => {
     expect(document.documentElement.classList.contains('embedded-mac-inset')).toBe(true)
   })
 
+  it('opens a plain click on a link to another origin like a target=_blank link while mounted', () => {
+    vi.spyOn(window.parent, 'postMessage').mockImplementation(() => {})
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const { unmount } = renderWithProviders(<EmbeddedHostBridge />, { store: createTestStore() })
+    const link = document.createElement('a')
+    link.setAttribute('href', 'https://example.com/x')
+    document.body.append(link)
+    // Once unmounted, this keeps the test document from following the link.
+    const stay = (e: Event) => e.preventDefault()
+    try {
+      link.click()
+      expect(open).toHaveBeenCalledWith('https://example.com/x', '_blank', 'noopener,noreferrer')
+      unmount()
+      document.addEventListener('click', stay)
+      link.click()
+      expect(open).toHaveBeenCalledTimes(1)
+    } finally {
+      document.removeEventListener('click', stay)
+      link.remove()
+    }
+  })
+
+  it('leaves a link to another origin alone in the top-level dashboard', () => {
+    vi.mocked(isEmbeddedPane).mockReturnValue(false)
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    renderWithProviders(<EmbeddedHostBridge />, { store: createTestStore() })
+    const link = document.createElement('a')
+    link.setAttribute('href', 'https://example.com/x')
+    document.body.append(link)
+    // Keeps the test document from following the link.
+    const stay = (e: Event) => e.preventDefault()
+    document.addEventListener('click', stay)
+    try {
+      link.click()
+      expect(open).not.toHaveBeenCalled()
+    } finally {
+      document.removeEventListener('click', stay)
+      link.remove()
+    }
+  })
+
   it('reads the desktop-app flag from the stored host model while mounted', async () => {
     vi.spyOn(window.parent, 'postMessage').mockImplementation(() => {})
     const store = createTestStore()

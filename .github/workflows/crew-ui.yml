@@ -1,0 +1,51 @@
+name: Crew UI
+
+# The UI kit @aws/kiro-crew-ui in packages/crew-ui: React hooks for apps that
+# use a Kiro Crew through the Crew API client @aws/kiro-crew. This run
+# type-checks the kit, runs its offline tests and builds it. Path-scoped: a
+# change that touches neither the package nor this file cannot change its
+# result. Nothing here publishes the package.
+
+on:
+  pull_request:
+    paths:
+      - "packages/crew-ui/**"
+      - ".github/workflows/crew-ui.yml"
+  push:
+    branches: [main]
+    paths:
+      - "packages/crew-ui/**"
+      - ".github/workflows/crew-ui.yml"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crew-ui-${{ github.event.pull_request.number || github.ref }}
+  # A pull request's superseded revision is cancelled; a push to main is not.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  typescript:
+    name: crew-ui (TypeScript)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: packages/crew-ui/typescript
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+      - name: Install
+        run: npm ci --no-audit --no-fund --ignore-scripts
+      - name: Type-check
+        run: npm run typecheck
+      - name: Offline tests
+        run: npm test
+      - name: Build
+        run: npm run build

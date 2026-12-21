@@ -141,9 +141,8 @@ def acp_backend_stored_runs_kas() -> bool:
 
     Reads the documents (overlay winning) like :func:`acp_backend_stored_as_kiro`.
     Absent and ``""`` are no choice and take the product default; a stored JSON
-    ``null`` or any other value is not KAS. Read by ``ensure_kiro_cli_kas_verdict``,
-    so a process outside the gateway reads the data home's record of a kiro-cli
-    that refused its v3 engine before a config load that would run KAS.
+    ``null`` or any other value is not KAS. Nothing in
+    the selection reads it any more; kept for its callers.
     """
     from kiro_crew.acp_backends import ACP_BACKEND_KAS, DEFAULT_ACP_BACKEND
 
@@ -153,35 +152,17 @@ def acp_backend_stored_runs_kas() -> bool:
     return value == ACP_BACKEND_KAS
 
 
-def acp_backend_bundle_route() -> bool:
-    """Whether a SAVED ``agent.kas_bundle`` is ``true`` (the bundled KAS engine route).
-
-    Reads the documents (overlay winning) like :func:`acp_backend_stored_as_kiro`.
-    On the bundle route a Kiro CLI pick stays on kiro-cli: KAS there spawns Crew's
-    own bundled engine, which kiro-cli's own v3 support says nothing about, so the
-    gateway floor and the per-process probe both decline to promote the pick.
-    An absent key is ``False``, as the loader reads it: the build only
-    PREFERS the engine for an unset key (``acp.kas_build_default``), which leaves
-    a Kiro CLI pick where it was. A stored value that is not a bool reads ``False``
-    too, as the loader's ``_safe_bool`` does, so the two readers agree.
-    """
-    stored = _stored_agent_value("kas_bundle")
-    return stored if isinstance(stored, bool) else False
-
-
-def kas_bundle_declared() -> bool:
-    """Whether ``config.json`` or the overlay names ``agent.kas_bundle`` at all.
-
-    A saved value always wins over the build's preference
-    (``acp.kas_build_default``), so the route asks this before applying it.
-    """
-    return _agent_key_declared("kas_bundle")
-
-
-#: The ``agent`` keys whose absent value is resolved from the host or the build,
-#: not from the field default, so ``save()`` must leave them off disk while the
-#: operator has not declared them (see :func:`strip_undeclared_resolved_defaults`).
-_RESOLVED_DEFAULT_AGENT_KEYS = ("sandbox_allow_unsandboxed_exec", "kas_bundle")
+#: The ``agent`` keys ``save()`` must leave off disk while the operator has not
+#: declared them (see :func:`strip_undeclared_resolved_defaults`):
+#: ``sandbox_allow_unsandboxed_exec`` resolves from the host, the ignored
+#: ``agent.kas_bundle`` is never written by Kiro Crew, and an unset
+#: ``kas_api_key_sign_in`` is on by default (``auth.bridge.api_key_sign_in_setting``),
+#: which a written ``false`` would end.
+_RESOLVED_DEFAULT_AGENT_KEYS = (
+    "sandbox_allow_unsandboxed_exec",
+    "kas_bundle",
+    "kas_api_key_sign_in",
+)
 
 
 def strip_undeclared_resolved_defaults(document: dict) -> None:
@@ -259,6 +240,22 @@ def _stored_agent_value(key: str, section: str = "agent") -> object:
         if node is not None and key in node:
             return node[key]
     return _ABSENT_AGENT_KEY
+
+
+def merged_raw_agent_section() -> dict:
+    """The raw ``agent`` section as the load merges it, before any field is canonicalized.
+
+    ``config.json``'s section with the ``config.local.json`` overlay deep-merged over it
+    by the load pipeline's own merge (``resolution._deep_merge``), so a partial overlay
+    keeps the base's nested keys exactly as the loaded config does. Values are as
+    written: a stored ``"kiro"`` is not yet mapped to KAS. An unreadable document
+    contributes nothing.
+    """
+    from kiro_crew.config.resolution import _deep_merge
+
+    base = _raw_agent_section(config_path()) or {}
+    overlay = _raw_agent_section(config_local_path()) or {}
+    return _deep_merge(base, overlay)
 
 
 def _agent_key_declared(key: str) -> bool:
@@ -421,7 +418,7 @@ def _refuse_unpublishable(data: dict, path: Path) -> None:
         guidance=_sections.STRANDS_ENV_LITERAL_GUIDANCE,
     )
     _refuse_agent_env_entries(data, path)
-    # A plaintext key under ``agent.strands_providers[].key``: the rule of the env
+    # A plaintext key or header value under ``agent.strands_providers[]``: the rule of the env
     # maps above, on the list. Refused when this write introduces it or changes the
     # list while it stands; a list left exactly as found is named on the log only.
     # Inline: a new module-level name here would join the loader's frozen mirror.
@@ -435,16 +432,16 @@ def _refuse_unpublishable(data: dict, path: Path) -> None:
     names = ", ".join(repr(entry_id) for entry_id in ids)
     if _agent_key_on_disk(path, "strands_providers") == entries:
         logger.warning(
-            "config.json already holds a plain-text key in agent.strands_providers "
+            "config.json already holds a plain-text key or header value in agent.strands_providers "
             "entry %s; this write left the list as it found it, and a Strands session "
             "on that entry is refused while it stands.",
             names,
         )
         return
     raise ConfigWriteRefused(
-        f"agent.strands_providers entry {names} holds its key in plain text, so the "
-        "config write was refused. Save the key under Settings > Secrets, then set the "
-        "entry's key to 'secret://<vault name>'."
+        f"agent.strands_providers entry {names} holds its key or a header value in plain "
+        "text, so the config write was refused. Save the value under Settings > Secrets, "
+        "then set it to 'secret://<vault name>'."
     )
 
 
@@ -1291,9 +1288,11 @@ def refresh_config_meta_stamp() -> bool:
     ``connections_ui`` launch strip is (``migration.connections_ui_strip_due``),
     whose proof is the same stamp. Nor while an
     auto-adopting superseded default is still due (``auto_adoptable``), for the
-    same reason: ``memory.index.mode``'s row reads the old stamp. A rewrite
-    logs one INFO line naming the version it replaced and the running one,
-    because the file keeps no record of the build it replaced.
+    same reason: ``memory.index.mode``'s row reads the old stamp. Nor while the
+    plain-session template carry is (``migration.star_default_template_due_on``),
+    which reads it too. A rewrite logs one INFO line naming the version it
+    replaced and the running one, because the file keeps no record of the build
+    it replaced.
 
     The read-modify-write goes through :func:`update_config_locked` — the
     required path for new ``config.json`` mutations — so the refresh holds
@@ -1350,6 +1349,10 @@ def refresh_config_meta_stamp() -> bool:
         # unreadable ledger counts as empty here, so the proof is kept.
         if auto_adoptable(data, adopted=adopted_superseded_if_readable() or {}):
             return None
+        # The same hold for the plain-session template carry, whose proof is the
+        # same stamp.
+        if _migration.star_default_template_due_on(data) is not None:
+            return None
         wrote, replaced = True, stored
         return data  # update_config_locked stamps the meta block itself
 
@@ -1384,6 +1387,7 @@ def _config_fingerprint() -> tuple:
     on a coarse-timestamp filesystem an Incognito→Temporary replacement can
     otherwise keep the same mtime and size, making another process's cache look
     current. A missing file contributes a sentinel so create/delete also busts.
+    A dangling symlink contributes its own identity so it differs from a missing file.
     """
     sig: list = []
     for p in (config_path(), config_local_path()):
@@ -1401,7 +1405,14 @@ def _config_fingerprint() -> tuple:
                 )
             )
         except OSError:
-            sig.append((str(p), None))
+            try:
+                lst = p.lstat()
+            except OSError:
+                sig.append((str(p), None))
+            else:
+                sig.append(
+                    (str(p), "link", lst.st_dev, lst.st_ino, lst.st_ctime_ns, lst.st_mtime_ns)
+                )
     return tuple(sig)
 
 

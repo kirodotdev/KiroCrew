@@ -857,6 +857,8 @@ _CLIENT_OWNERS: tuple[str, ...] = (
     "kiro_crew.acp.client_copilot",
     "kiro_crew.acp.client_claude_file_asks",
     "kiro_crew.acp.client_claude_session",
+    "kiro_crew.acp.client_claude_starting_mode",
+    "kiro_crew.acp.client_claude_session_reissue",
     "kiro_crew.acp.client_claude_seed",
     "kiro_crew.acp.client_seed_ownership",
     "kiro_crew.acp.client_claude_turn",

@@ -398,6 +398,105 @@ def test_empty_control_parts_share_the_text_bound(monkeypatch, control, text) ->
     assert record.result == "incomplete"
 
 
+def _watched(state: _State) -> stream._Turn:
+    stream.watch(state, state.slot.key)
+    record = _open(state)
+    assert record.watched
+    return record
+
+
+def _call(state: _State, call: str) -> None:
+    stream.note_tool_call(state, state.slot.key, {"tool_call_id": call, "tool_name": "fs_read"})
+
+
+def test_a_watched_records_reason_is_the_first_bound_it_passed(monkeypatch) -> None:
+    monkeypatch.setattr(stream, "MAX_PARTS", 1)
+    monkeypatch.setattr(stream, "MAX_TEXT_CHARS", 30)
+    state = _State()
+    record = _watched(state)
+    _call(state, "call-1")
+    _call(state, "call-2")
+    assert (record.bounded, record.omitted) == ("tool_call_limit", 1)
+    stream.note_text(state, record.key, "x" * 40)
+    # Past the text bound too: it takes no more text, and keeps its first reason.
+    assert record.full and record.bounded == "tool_call_limit"
+    assert record.result is None and [kind for kind, _ in record.parts] == ["call"]
+
+
+def test_a_watched_record_at_its_mark_bound_keeps_every_message_it_holds(monkeypatch) -> None:
+    monkeypatch.setattr(stream, "MAX_PARTS", 2)
+    state = _State()
+    record = _watched(state)
+    for text in ("one", "two", "three"):
+        stream.note_text(state, record.key, text)
+        stream.cut(state, record.key)
+    # The third cut closes "three"; then the record takes no more text and no more
+    # marks, so the drop of the segment the engine opened after it withdraws nothing.
+    stream.note_text(state, record.key, "four")
+    stream.cut(state, record.key)
+    stream.drop(state, record.key)
+    assert [kind for kind, _ in record.parts] == [
+        "text", "cut", "text", "cut", "text", "cut"
+    ]  # fmt: skip
+    assert (record.full, record.closed, record.bounded) == (True, True, "tool_call_limit")
+    # Tool parts still fit under the part bound.
+    _call(state, "call-1")
+    assert record.parts[-1][0] == "call" and record.result is None
+    stream.close_turn(state, record.key, 1, "completed")
+    output = _events(record)[-1]["response"]["output"]
+    assert [i["content"][0]["text"] for i in output if i["type"] == "message"] == [
+        "one",
+        "two",
+        "three",
+    ]
+
+
+def test_a_call_whose_id_passes_the_label_bound_is_counted_once(monkeypatch) -> None:
+    state = _State()
+    record = _watched(state)
+    long = "c" * (stream.LABEL_MAX + 1)
+    for _ in range(3):
+        _call(state, long)
+    stream.note_tool_result(state, record.key, {"tool_call_id": long, "final": True})
+    assert (record.parts, record.omitted, record.bounded) == ([], 1, "tool_call_limit")
+
+
+def test_a_record_keeps_at_most_its_part_bound_of_left_out_ids(monkeypatch) -> None:
+    monkeypatch.setattr(stream, "MAX_PARTS", 2)
+    state = _State()
+    record = _watched(state)
+    for call in ("call-1", "call-2", "call-3", "call-4", "call-5"):
+        _call(state, call)
+    # Two kept, three left out: each counted, and only two of their ids held.
+    assert [kind for kind, _ in record.parts] == ["call", "call"]
+    assert (record.omitted, len(record.left_out)) == (3, 2)
+
+
+def test_a_record_marks_a_cut_title_only_on_a_call_it_holds(monkeypatch) -> None:
+    monkeypatch.setattr(stream, "MAX_PARTS", 2)
+    state = _State()
+    record = _watched(state)
+    long = "t" * (stream.LABEL_MAX + 1)
+    for call in ("call-1", "call-2", "call-3", "call-4"):
+        stream.note_tool_call(state, record.key, {"tool_call_id": call, "tool": long})
+    # Two kept, two refused past the part bound: only the kept ones are marked.
+    assert [kind for kind, _ in record.parts] == ["call", "call"]
+    assert record.cut_titles == {"call-1", "call-2"}
+    assert [payload["title_cut"] for _, payload in record.parts] == [True, True]
+
+
+def test_the_watched_records_of_one_slot_share_their_bounds(monkeypatch) -> None:
+    monkeypatch.setattr(stream, "MAX_PARTS", 1)
+    state = _State()
+    first = _watched(state)
+    _call(state, "call-1")
+    stream.close_turn(state, first.key, 1, "completed")
+    second = _open(state, 2)
+    _call(state, "call-2")
+    assert [kind for kind, _ in second.parts] == []
+    assert (second.bounded, second.omitted) == ("tool_call_limit", 1)
+
+
 def test_a_state_with_no_weak_reference_keeps_no_record() -> None:
     plain = SimpleNamespace(slot=SimpleNamespace(key="k"))
     stream.open_turn(plain, plain.slot, 1)
@@ -422,7 +521,331 @@ def test_a_seam_never_raises_into_the_turn(monkeypatch, caplog) -> None:
     assert "not fed" in caplog.text and "not opened" in caplog.text
 
 
-# ── the seams, through the real _run_chat ────────────────────────────────────
+# ── tool calls and approvals ─────────────────────────────────────────────────
+
+_APR = "apr_" + "c" * 32
+
+
+def _call_frame(call: str = "tc-1", **fields: Any) -> dict[str, Any]:
+    return {"slot": "chat-1", "tool_call_id": call, "tool": "Reading a.txt", **fields}
+
+
+def _result_frame(call: str = "tc-1", output: str = "ok", final: bool = True) -> dict[str, Any]:
+    return {"slot": "chat-1", "tool_call_id": call, "output": output, "final": final}
+
+
+class _AskSlot(SimpleNamespace):
+    """A slot whose native card registered one request, with its permission row."""
+
+    def approval_instance(self, request_id: str) -> str | None:
+        return "m-perm" if request_id == "r1" else None
+
+
+def _ask_slot(**meta: str) -> _AskSlot:
+    row = {"role": "permission", "cls": json.dumps(meta), "meta": {"mid": "m-perm"}}
+    return _AskSlot(key="chat-1", agent="kirocrew", messages=[row])
+
+
+def _lookup(*records: dict[str, Any]) -> Any:
+    calls: list[int] = []
+
+    async def read() -> list[tuple[dict[str, Any], Any]]:
+        calls.append(1)
+        return [(record, None) for record in records]
+
+    read.calls = calls  # type: ignore[attr-defined]
+    return read
+
+
+def _taken(record: stream._Turn) -> list[dict[str, Any]]:
+    """Every event one reader of *record* gets, as the route takes them."""
+    builder = stream._Builder(record, CHAT)
+    events = builder.start()
+    taken, used = builder.take(record.parts)
+    events += taken
+    if record.result is not None and used == len(record.parts):
+        events += builder.end(record.result)
+    return events
+
+
+def _done(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [e["item"] for e in events if e["type"] == "response.output_item.done"]
+
+
+@pytest.fixture
+def row_mid(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.state.row_mid", lambda row: (row.get("meta") or {}).get("mid")
+    )
+
+
+@pytest.mark.asyncio
+async def test_text_a_call_text_and_an_approval_are_items_in_turn_order(row_mid) -> None:
+    state = _State()
+    slot = _ask_slot(tool_name="fs_write", mcp_server="files", tool_input='{"path": "b"}')
+    state._slots["chat-1"] = state.slot = slot
+    record = _open(state)
+    stream.note_text(state, record.key, "Let me look.")
+    stream.note_tool_call(state, record.key, _call_frame(tool_name="fs_read"))
+    # A refining frame names the real input; what it leaves out stays.
+    stream.note_tool_call(
+        state, record.key, _call_frame(tool="Reading", input_preview='{"path": "a"}')
+    )
+    stream.note_tool_result(state, record.key, _result_frame(output="file text"))
+    stream.note_text(state, record.key, "Found it.")
+    read = _lookup({"request_id": "r1", "id": _APR})
+    stream.note_approval(state, slot, "r1", read, now=True)
+    ask = record.parts[-1][1]
+    await ask.task
+    stream.close_turn(state, record.key, 1, "completed")
+    events = _taken(record)
+    for event in events:
+        _valid(event)
+    added = [e for e in events if e["type"] == "response.output_item.added"]
+    assert [(e["output_index"], e["item"]["type"]) for e in added] == [
+        (0, "message"),
+        (1, "mcp_call"),
+        (2, "message"),
+        (3, "mcp_approval_request"),
+    ]
+    assert added[1]["item"]["status"] == "in_progress" and added[1]["item"]["output"] is None
+    call = {
+        "type": "mcp_call",
+        "id": f"mcp_{record.response_id[5:]}_1",
+        "status": "completed",
+        "server_label": "builtin",
+        "name": "fs_read",
+        "arguments": '{"path": "a"}',
+        "output": "file text",
+        "error": None,
+    }
+    approval = {
+        "type": "mcp_approval_request",
+        "id": _APR,
+        "server_label": "files",
+        "name": "fs_write",
+        "arguments": '{"path": "b"}',
+    }
+    done = _done(events)
+    assert done[1] == call and done[3] == approval
+    # The text item the call closed ended before the call opened.
+    kinds = [(e["type"], e.get("output_index")) for e in events]
+    assert kinds.index(("response.output_item.done", 0)) < kinds.index(
+        ("response.output_item.added", 1)
+    )
+    assert [i["type"] for i in events[-1]["response"]["output"]] == [
+        "message",
+        "mcp_call",
+        "message",
+        "mcp_approval_request",
+    ]
+    assert events[-1]["response"]["output"][1] == call
+    assert read.calls == [1]
+
+
+def test_a_call_still_open_at_the_turns_end_ends_incomplete() -> None:
+    state = _State()
+    record = _open(state)
+    stream.note_tool_call(state, record.key, _call_frame(mcp_server="srv", tool_name="t"))
+    stream.note_tool_result(state, record.key, _result_frame(output="part", final=False))
+    stream.close_turn(state, record.key, 1, "cancelled")
+    events = _taken(record)
+    (item,) = _done(events)
+    assert (item["status"], item["output"], item["server_label"]) == ("incomplete", None, "srv")
+    assert events[-1]["type"] == "response.incomplete"
+    assert events[-1]["response"]["output"] == [item]
+
+
+def test_one_call_is_one_item_however_often_its_frames_repeat() -> None:
+    state = _State()
+    record = _open(state)
+    for _ in range(2):
+        stream.note_tool_call(state, record.key, _call_frame())
+    stream.note_tool_result(state, record.key, _result_frame())
+    stream.note_tool_result(state, record.key, _result_frame(output="again"))
+    # A refinement after the result, and a result of a call never opened.
+    stream.note_tool_call(state, record.key, _call_frame(input_preview="late"))
+    stream.note_tool_result(state, record.key, _result_frame(call="tc-9"))
+    assert [kind for kind, _ in record.parts] == [stream._CALL, stream._RESULT]
+
+
+def test_readers_resuming_after_a_tool_event_get_the_rest_numbered_alike() -> None:
+    state = _State()
+    record = _open(state)
+    stream.note_text(state, record.key, "Hi")
+    stream.cut(state, record.key)
+    stream.note_tool_call(state, record.key, _call_frame())
+    stream.note_tool_call(state, record.key, _call_frame(call="tc-2"))
+    stream.note_tool_result(state, record.key, _result_frame(call="tc-2"))
+    stream.note_given_back(state, record.key, " there")
+    stream.note_text(state, record.key, "Bye")
+    stream.note_tool_result(state, record.key, _result_frame())
+    stream.close_turn(state, record.key, 1, "completed")
+    whole = _taken(record)
+    assert _taken(record) == whole
+    assert [e["sequence_number"] for e in whole] == list(range(len(whole)))
+    added = [e["output_index"] for e in whole if e["type"] == "response.output_item.added"]
+    assert added == list(range(len(added))) == [0, 1, 2, 3]
+    for after in range(-1, len(whole)):
+        assert [e for e in _taken(record) if e["sequence_number"] > after] == whole[after + 1 :]
+    assert [i["type"] for i in whole[-1]["response"]["output"]] == [
+        "message",
+        "mcp_call",
+        "mcp_call",
+        "message",
+    ]
+    assert _deltas(whole) == "Hi thereBye"
+
+
+def test_tool_texts_count_against_the_text_bound(monkeypatch) -> None:
+    monkeypatch.setattr(stream, "MAX_TEXT_CHARS", 34)
+    state = _State()
+    record = _open(state)
+    stream.note_text(state, record.key, "short")
+    stream.note_tool_call(state, record.key, _call_frame(input_preview="x" * 10))
+    assert stream.running(state, record.key) is record
+    stream.note_tool_result(state, record.key, _result_frame(output="y" * 20))
+    assert stream.running(state, record.key) is None
+    assert record.result == "incomplete"
+    _message, call = _done(_taken(record))
+    assert call["status"] == "incomplete"
+
+
+def test_ids_count_against_the_text_bound(monkeypatch, row_mid) -> None:
+    monkeypatch.setattr(stream, "MAX_TEXT_CHARS", 100)
+    state = _State()
+    slot = _ask_slot(tool_name="t")
+    state._slots["chat-1"] = state.slot = slot
+    record = _open(state)
+    stream.note_approval(state, slot, "r1", _lookup())
+    assert record.size == len("r1") + len("builtin") + len("t")
+    long_id = "i" * 45
+    stream.note_tool_call(state, record.key, _call_frame(call=long_id, tool="t"))
+    assert record.size == 10 + 46
+    # The result names the call again: its id is kept a second time.
+    stream.note_tool_result(state, record.key, _result_frame(call=long_id, output="o"))
+    assert stream.running(state, record.key) is None
+    assert record.result == "incomplete"
+
+
+def test_a_final_result_with_no_output_keeps_the_output_an_earlier_frame_sent() -> None:
+    state = _State()
+    record = _open(state)
+    for call in ("tc-1", "tc-2", "tc-3"):
+        stream.note_tool_call(state, record.key, _call_frame(call=call))
+    stream.note_tool_result(state, record.key, _result_frame("tc-1", "line 1", final=False))
+    stream.note_tool_result(state, record.key, _result_frame("tc-1", "line 1\n2", final=False))
+    # A later mid-stream frame with no output does not empty it either.
+    stream.note_tool_result(state, record.key, _result_frame("tc-1", "", final=False))
+    stream.note_tool_result(state, record.key, _result_frame("tc-1", "", final=True))
+    stream.note_tool_result(state, record.key, _result_frame("tc-2", "partial", final=False))
+    stream.note_tool_result(state, record.key, _result_frame("tc-2", "whole", final=True))
+    stream.note_tool_result(state, record.key, _result_frame("tc-3", "", final=True))
+    stream.close_turn(state, record.key, 1, "completed")
+    outputs = [(i["status"], i["output"]) for i in _done(_taken(record))]
+    assert outputs == [("completed", "line 1\n2"), ("completed", "whole"), ("completed", "")]
+    assert record.outputs == {}
+
+
+def test_only_the_latest_mid_stream_output_counts_against_the_text_bound(monkeypatch) -> None:
+    monkeypatch.setattr(stream, "MAX_TEXT_CHARS", 200)
+    state = _State()
+    record = _open(state)
+    stream.note_tool_call(state, record.key, _call_frame())
+    for n in range(50):
+        stream.note_tool_result(state, record.key, _result_frame(output=f"{n:010d}", final=False))
+    assert stream.running(state, record.key) is record
+    called = len("tc-1") + len("Reading a.txt")
+    assert record.size == called + len("tc-1") + 10
+    stream.note_tool_result(state, record.key, _result_frame(output="", final=True))
+    assert record.size == called + len("tc-1") + 10
+    stream.close_turn(state, record.key, 1, "completed")
+    assert _done(_taken(record))[0]["output"] == f"{49:010d}"
+
+
+def test_a_drop_withdraws_the_segments_text_a_call_closed() -> None:
+    state = _State()
+    record = _open(state)
+    stream.note_text(state, record.key, "Kept.")
+    stream.cut(state, record.key)
+    # A call inside the next segment defers its cut; the segment is then withdrawn.
+    stream.note_text(state, record.key, "I can't")
+    stream.note_tool_call(state, record.key, _call_frame())
+    stream.note_text(state, record.key, " help")
+    stream.drop(state, record.key)
+    stream.note_text(state, record.key, "Answer.")
+    stream.note_tool_result(state, record.key, _result_frame())
+    stream.close_turn(state, record.key, 1, "completed")
+    events = _taken(record)
+    for event in events:
+        _valid(event)
+    output = events[-1]["response"]["output"]
+    assert [(i["type"], i.get("content", [{}])[0].get("text")) for i in output] == [
+        ("message", "Kept."),
+        ("mcp_call", None),
+        ("message", "Answer."),
+    ]
+    added = [e["output_index"] for e in events if e["type"] == "response.output_item.added"]
+    assert added == [0, 1, 2, 3, 4]
+
+
+def test_a_drop_keeps_the_ended_segments_text_a_call_closed() -> None:
+    state = _State()
+    record = _open(state)
+    stream.note_text(state, record.key, "First.")
+    stream.cut(state, record.key)
+    stream.note_tool_call(state, record.key, _call_frame())
+    stream.drop(state, record.key)
+    stream.note_tool_result(state, record.key, _result_frame())
+    stream.close_turn(state, record.key, 1, "completed")
+    output = _taken(record)[-1]["response"]["output"]
+    assert [i["type"] for i in output] == ["message", "mcp_call"]
+    assert output[0]["content"][0]["text"] == "First."
+
+
+@pytest.mark.asyncio
+async def test_readers_wait_at_an_approval_until_its_id_is_read(row_mid) -> None:
+    state = _State()
+    slot = _ask_slot(tool_title="Writing b")
+    state._slots["chat-1"] = state.slot = slot
+    record = _open(state)
+    read = _lookup({"request_id": "r1", "id": _APR})
+    stream.note_approval(state, slot, "r1", read)
+    stream.note_text(state, record.key, "after")
+    # Nothing is read before a reader reaches it.
+    assert read.calls == []
+    builder = stream._Builder(record, CHAT)
+    taken, used = builder.take(record.parts)
+    assert (taken, used) == ([], 0)
+    ask = record.parts[0][1]
+    changed = record.changed
+    await ask.task
+    assert changed.is_set() and read.calls == [1]
+    rest, used = builder.take(record.parts)
+    assert used == 2
+    assert [e["item"]["type"] for e in rest if e["type"] == "response.output_item.done"] == [
+        "mcp_approval_request"
+    ]
+    assert _done(rest)[0]["name"] == "Writing b" and _done(rest)[0]["server_label"] == "builtin"
+
+
+@pytest.mark.asyncio
+async def test_an_approval_with_no_record_or_unread_at_the_end_has_no_item(row_mid) -> None:
+    state = _State()
+    slot = _ask_slot(tool_name="t")
+    state._slots["chat-1"] = state.slot = slot
+    record = _open(state)
+    stream.note_approval(state, slot, "r1", _lookup({"request_id": "other", "id": _APR}), now=True)
+    await record.parts[0][1].task
+    stream.note_approval(state, slot, "r1", _lookup({"request_id": "r1", "id": _APR}))
+    # A request whose card drew no row is not taken.
+    stream.note_approval(state, slot, "r2", _lookup())
+    stream.close_turn(state, record.key, 1, "completed")
+    assert len(record.parts) == 2 and all(ask.settled for _, ask in record.parts)
+    events = _taken(record)
+    assert not _done(events)
+    assert events[-1]["response"]["output"] == []
+
 
 _DONE = AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
 
@@ -449,8 +872,8 @@ async def _run(events: list[Any]) -> tuple[TurnRecord, list[stream._Turn]]:
     opened: list[stream._Turn] = []
     real = stream.open_turn
 
-    def _spy(state: Any, slot: Any, turn: int) -> None:
-        real(state, slot, turn)
+    def _spy(state: Any, slot: Any, turn: int, start_mid: str = "") -> None:
+        real(state, slot, turn, start_mid)
         found = stream.running(state, slot.key)
         if found is not None:
             opened.append(found)
@@ -691,6 +1114,123 @@ async def test_restoring_refused_text_keeps_the_raw_copy_its_saved_row_needs() -
     assert output == rows
 
 
+@pytest.fixture
+def framed(monkeypatch) -> None:
+    """The harness's ``broadcast_ws`` hands each frame to ``on_frame``, as the real
+    one does (``slots_push.broadcast_ws``)."""
+    import turn_harness
+
+    from kiro_crew.dashboard import crew_api_chat_events
+
+    real = turn_harness._state_for
+
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        state = real(*args, **kwargs)
+        send = state.broadcast_ws
+
+        def both(kind: str, payload: Any = None) -> int:
+            sent = send(kind, payload)
+            crew_api_chat_events.on_frame(state, kind, payload)
+            return sent
+
+        state.broadcast_ws = both
+        return state
+
+    monkeypatch.setattr(turn_harness, "_state_for", wrapped)
+
+
+def _gated_call() -> list[Any]:
+    """A tool call that waits on an approval, its result, then a reply."""
+    from kiro_crew.acp.types import EVENT_PERMISSION_REQUEST, EVENT_TOOL_RESULT
+
+    return [
+        AcpEvent(
+            kind=EVENT_TOOL_CALL,
+            tool_call_id="tc-1",
+            title="fs_write",
+            tool_kind="edit",
+            tool_input='{"path": "notes.txt"}',
+        ),
+        AcpEvent(
+            kind=EVENT_PERMISSION_REQUEST,
+            request_id="req-1",
+            tool_call_id="tc-1",
+            title="fs_write",
+            tool_kind="edit",
+            tool_input='{"path": "notes.txt"}',
+        ),
+        AcpEvent(
+            kind=EVENT_TOOL_RESULT,
+            tool_call_id="tc-1",
+            tool_output="written",
+            tool_final=True,
+            tool_status="completed",
+        ),
+        AcpEvent(kind=EVENT_TEXT_CHUNK, text="Done."),
+        _DONE,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_frames_and_the_card_feed_one_call_and_one_approval(framed) -> None:
+    record, opened = await _run(_gated_call())
+    (turn,) = opened
+    tools = [(kind, payload) for kind, payload in turn.parts if kind not in (stream._TEXT,)]
+    kinds = [kind for kind, _ in tools if kind in (stream._CALL, stream._ASK, stream._RESULT)]
+    assert kinds == [stream._CALL, stream._ASK, stream._RESULT], turn.parts
+    call = next(p for k, p in tools if k == stream._CALL)
+    ask = next(p for k, p in tools if k == stream._ASK)
+    result = next(p for k, p in tools if k == stream._RESULT)
+    assert (call["call"], call["title"], call["arguments"]) == (
+        "tc-1",
+        "fs_write",
+        '{"path": "notes.txt"}',
+    )
+    assert (ask.request_id, ask.server_label, ask.arguments) == (
+        "req-1",
+        "builtin",
+        '{"path": "notes.txt"}',
+    )
+    assert result == {"call": "tc-1", "output": "written"}
+    # No reader and no chat stream: the approval record was never read.
+    assert ask.task is None and ask.settled and ask.approval_id is None
+    events = _taken(turn)
+    assert [i["type"] for i in events[-1]["response"]["output"]] == ["mcp_call", "message"]
+    assert _done(events)[0]["status"] == "completed"
+    assert record.rows("assistant")
+
+
+@pytest.mark.asyncio
+async def test_a_raising_record_never_changes_a_turn_with_a_tool_call(framed, monkeypatch) -> None:
+    calm, _ = await _run(_gated_call())
+
+    def boom(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(stream._Turn, "add", boom)
+    loud, _ = await _run(_gated_call())
+    monkeypatch.setattr(stream, "note_tool_call", boom)
+    monkeypatch.setattr(stream, "note_tool_result", boom)
+    monkeypatch.setattr(stream, "note_approval", boom)
+    louder, _ = await _run(_gated_call())
+    assert _seen(loud) == _seen(calm) == _seen(louder)
+    assert [(r["role"], r["content"]) for r in louder.window] == [
+        (r["role"], r["content"]) for r in calm.window
+    ]
+
+
+@pytest.mark.asyncio
+async def test_with_no_record_a_turn_with_a_tool_call_does_what_it_did(framed, monkeypatch) -> None:
+    with_record, _ = await _run(_gated_call())
+    monkeypatch.setattr(stream, "open_turn", lambda *_a, **_k: None)
+    without, opened = await _run(_gated_call())
+    assert opened == []
+    assert _seen(without) == _seen(with_record)
+    assert [(r["role"], r["content"]) for r in without.window if r["role"] != "chunk"] == [
+        (r["role"], r["content"]) for r in with_record.window if r["role"] != "chunk"
+    ]
+
+
 @pytest.mark.asyncio
 async def test_a_record_that_raises_never_changes_the_turn(monkeypatch) -> None:
     calm, _ = await _turn("Hello", "Done.")
@@ -791,6 +1331,152 @@ async def test_a_reader_mid_turn_gets_it_all_and_one_resuming_gets_the_rest(serv
     assert _deltas(head + tail) == "Hello worldBye."
     assert tail[-1]["type"] == "response.completed"
     assert stream.book(state).readers == 0
+
+
+@pytest.mark.asyncio
+async def test_a_chat_turn_past_its_part_bound_keeps_its_reply_and_ends_incomplete(
+    served, monkeypatch
+) -> None:
+    monkeypatch.setattr(stream, "MAX_PARTS", 1)
+    state = served.state
+    record = _open(state)
+    stream.note_text(state, record.key, "Let me look. ")
+    _call(state, "call-1")
+    async with TestClient(TestServer(_app(state))) as client:
+        resp = await client.get(f"/v1/crew/chats/{CHAT}/stream")
+        await _first(resp, 2)
+        # The second call passes the bound: it alone is left out, and counted.
+        _call(state, "call-2")
+        stream.note_tool_result(state, record.key, {"tool_call_id": "call-2", "final": True})
+        assert stream.running(state, record.key) is record
+        # The reply goes on, and so does the result of the call the record holds.
+        stream.note_tool_result(
+            state, record.key, {"tool_call_id": "call-1", "final": True, "output": "the notes"}
+        )
+        stream.note_text(state, record.key, "Found it.")
+        stream.close_turn(state, record.key, 1, "completed")
+        events = await _read(resp)
+    assert (record.omitted, record.bounded) == (1, "tool_call_limit")
+    assert _deltas(events) == "Let me look. Found it."
+    last = events[-1]
+    assert last["type"] == "response.incomplete"
+    assert (last["response"]["status"], last["response"]["incomplete_details"]) == (
+        "incomplete",
+        {"reason": "tool_call_limit"},
+    )
+    output = last["response"]["output"]
+    assert [i["type"] for i in output] == ["message", "mcp_call", "message"]
+    assert (output[1]["status"], output[1]["output"]) == ("completed", "the notes")
+    for event in events:
+        _valid(event)
+
+
+def test_a_record_nobody_watches_keeps_its_text_bound_past_its_part_bound(monkeypatch) -> None:
+    monkeypatch.setattr(stream, "MAX_PARTS", 1)
+    monkeypatch.setattr(stream, "MAX_TEXT_CHARS", 30)
+    state = _State()
+    record = _open(state)
+    _call(state, "call-1")
+    _call(state, "call-2")
+    assert record.result is None and record.bounded == "tool_call_limit"
+    # Past its part bound its reply and results are still charged to its text bound,
+    # and past that it ends as before, with the first bound it passed as its reason.
+    stream.note_text(state, record.key, "x" * 40)
+    assert stream.running(state, record.key) is None
+    assert record.result == "incomplete"
+    last = _events(record)[-1]
+    assert last["response"]["incomplete_details"] == {"reason": "tool_call_limit"}
+
+
+def test_a_call_past_the_part_bound_never_ends_a_record_nobody_watches(monkeypatch) -> None:
+    monkeypatch.setattr(stream, "MAX_PARTS", 1)
+    monkeypatch.setattr(stream, "MAX_TEXT_CHARS", 60)
+    state = _State()
+    record = _open(state)
+    _call(state, "call-1")
+    # The excess call is larger than the text left: it is refused for the count alone,
+    # and the record keeps going.
+    stream.note_tool_call(state, record.key, {"tool_call_id": "call-2", "tool_name": "x" * 80})
+    assert stream.running(state, record.key) is record
+    assert (record.full, record.bounded, record.omitted) == (False, "tool_call_limit", 1)
+    stream.note_tool_result(state, record.key, _result_frame("call-1"))
+    stream.note_text(state, record.key, "after")
+    stream.close_turn(state, record.key, 1, "completed")
+    assert [kind for kind, _ in record.parts] == ["call", "result", "text"]
+    output = _events(record)[-1]["response"]["output"]
+    assert [i["type"] for i in output] == ["mcp_call", "message"]
+    assert output[0]["output"] == "ok" and output[1]["content"][0]["text"] == "after"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("excess", ["call", "approval"])
+async def test_a_part_past_the_part_bound_leaves_a_watched_records_tool_budget(
+    monkeypatch, row_mid, excess
+) -> None:
+    monkeypatch.setattr(stream, "MAX_PARTS", 1)
+    monkeypatch.setattr(stream, "MAX_TOOL_CHARS", 100)
+    state = _State()
+    slot = _ask_slot(tool_name="t", tool_input="a" * 200)
+    state._slots["chat-1"] = state.slot = slot
+    record = _watched(state)
+    _call(state, "call-1")
+    if excess == "call":
+        stream.note_tool_call(
+            state, record.key, {"tool_call_id": "call-2", "input_preview": "a" * 200}
+        )
+    else:
+        stream.note_approval(state, slot, "r1", _lookup({"request_id": "r1", "id": _APR}))
+    # The excess part is refused for the count alone: the tool budget is not full.
+    assert (record.tools_full, record.bounded, record.omitted) == (False, "tool_call_limit", 1)
+    stream.note_tool_result(state, record.key, _result_frame("call-1", "o" * 50))
+    assert record.parts[-1] == ("result", {"call": "call-1", "output": "o" * 50})
+
+
+@pytest.mark.asyncio
+async def test_a_chat_stream_keeps_a_long_title_and_call_id_whole(served) -> None:
+    state = served.state
+    record = _open(state)
+    call, title = "c" * 300, "t" * 300
+    stream.note_tool_call(state, record.key, {"tool_call_id": call, "tool": title})
+    stream.note_tool_result(state, record.key, {"tool_call_id": call, "final": True})
+    stream.note_text(state, record.key, "Done.")
+    async with TestClient(TestServer(_app(state))) as client:
+        resp = await client.get(f"/v1/crew/chats/{CHAT}/stream")
+        await _first(resp, 2)
+        stream.close_turn(state, record.key, 1, "completed")
+        events = await _read(resp)
+    # A record nobody watches keeps its labels and ids as they came.
+    assert events[-1]["type"] == "response.completed"
+    (item,) = [i for i in events[-1]["response"]["output"] if i["type"] == "mcp_call"]
+    assert item["name"] == title
+    assert record.bounded is None and record.omitted == 0
+
+
+@pytest.mark.asyncio
+async def test_a_live_reader_gets_the_call_and_the_approval_it_reads(served, row_mid) -> None:
+    state = served.state
+    record = _open(state)
+    stream.note_tool_call(state, record.key, _call_frame(tool_name="fs_write"))
+    read = _lookup({"request_id": "r1", "id": _APR})
+    stream.note_approval(state, _ask_slot(tool_name="fs_write"), "r1", read)
+    async with TestClient(TestServer(_app(state))) as client:
+        live = await client.get(f"/v1/crew/chats/{CHAT}/stream")
+        # created, in_progress, the call added, the approval added and done
+        head = await _first(live, 5)
+        assert [e["item"]["type"] for e in head[2:]] == ["mcp_call"] + ["mcp_approval_request"] * 2
+        assert head[4]["item"]["id"] == _APR
+        stream.note_tool_result(state, record.key, _result_frame(output="written"))
+        stream.close_turn(state, record.key, 1, "completed")
+        tail = await _read(live)
+    assert read.calls == [1]
+    assert [e["sequence_number"] for e in head + tail] == list(range(len(head + tail)))
+    assert [(e["type"], e["item"]["status"]) for e in tail[:1]] == [
+        ("response.output_item.done", "completed")
+    ]
+    assert [i["type"] for i in tail[-1]["response"]["output"]] == [
+        "mcp_call",
+        "mcp_approval_request",
+    ]
 
 
 @pytest.mark.asyncio
@@ -1154,6 +1840,11 @@ TURN_STARTS = {
     ("dashboard/chat_turn/slash_commands.py", "_turn_slash_gate"): "a command's turn: opens",
     ("dashboard/crew_api_bot_wake.py", "_run_turn"): "Bot wake: opens",
     ("dashboard/crew_api_responses.py", "_run"): "a /v1/responses turn's chat: not listed",
+    (
+        "dashboard/crew_api_responses.py",
+        "_start_nudge",
+    ): "a json_schema retry in that chat: not listed",
+    ("dashboard/crew_api_schedule_runs.py", "_turn"): "a schedule run's chat: not listed",
     ("dashboard/handlers/taskrunner.py", "api_taskrunner_to_chat"): "task run: opens",
     ("dashboard/mate_welcome.py", "dispatch_hidden_turn"): "welcome turn: opens",
     (
@@ -1169,16 +1860,60 @@ TURN_STARTS = {
 }
 
 
+@pytest.mark.asyncio
+async def test_a_turn_keeps_the_row_it_opened_at_until_it_ends() -> None:
+    from kiro_crew.dashboard.state import row_mid
+
+    seen: list[tuple[Any, ...]] = []
+    real = stream.open_turn
+
+    def _spy(state: Any, slot: Any, turn: int, start_mid: str = "") -> None:
+        real(state, slot, turn, start_mid)
+        last = row_mid(slot.messages[-1]) if slot.messages else ""
+        seen.append((stream.turn_start(state, slot.key), turn, last, state, slot.key))
+
+    stream.open_turn = _spy  # type: ignore[assignment]
+    try:
+        await run_turn(TurnScript(events=[AcpEvent(kind=EVENT_TEXT_CHUNK, text="hello"), _DONE]))
+    finally:
+        stream.open_turn = real  # type: ignore[assignment]
+    ((start, turn, last, state, key),) = seen
+    assert start == (turn, last) and last
+    # Closed with the turn.
+    assert stream.turn_start(state, key) is None
+
+
+def test_a_record_past_its_text_bound_keeps_its_opening_row(monkeypatch) -> None:
+    monkeypatch.setattr(stream, "MAX_TEXT_CHARS", 3)
+    state = _State()
+    stream.open_turn(state, state.slot, 4, "m-9")
+    stream.note_text(state, "chat-1", "longer than three")
+    assert stream.running(state, "chat-1") is None
+    assert stream.turn_start(state, "chat-1") == (4, "m-9")
+    stream.close_turn(state, "chat-1", 3, "completed")
+    assert stream.turn_start(state, "chat-1") == (4, "m-9")
+    stream.close_turn(state, "chat-1", 4, "completed")
+    assert stream.turn_start(state, "chat-1") is None
+
+
 def test_every_turn_start_is_in_the_table() -> None:
     assert _calls("_run_chat") == set(TURN_STARTS)
 
 
-def test_a_record_opens_where_the_crew_log_turn_opens_and_nowhere_else() -> None:
+#: The scheduler's run of a cron-born tab, which opens, feeds and closes the tab's
+#: record itself: the run's own turn opens nowhere in the slot.
+CRON_RUN = ("slack/gateway_runtime/cron_turn.py", "_cron_run_single")
+CRON_FEED = "slack/gateway_runtime/cron_dispatch.py"
+
+
+def test_a_record_opens_where_the_crew_log_turn_opens_or_a_cron_run_starts() -> None:
     gate = {("dashboard/chat_turn/turn_dispatch_gates.py", "_turn_dispatch_gates")}
     assert _calls("on_turn_started") == gate
     assert _calls("open_turn", "crew_api_chat_stream") == gate
+    assert _calls("open_run", "crew_api_chat_stream") == {CRON_RUN}
     assert _calls("close_turn", "crew_api_chat_stream") == {
-        ("dashboard/chat_turn/queue_cycle.py", "_end_turn_tail")
+        ("dashboard/chat_turn/queue_cycle.py", "_end_turn_tail"),
+        CRON_RUN,
     }
 
 
@@ -1202,8 +1937,18 @@ def test_every_text_site_is_in_the_table() -> None:
         ("dashboard/chat_turn/session_events.py", "_restore_refused_text"),
         ("dashboard/chat_turn/turn_reply_seams.py", "_drop_wire_tail"),
     }
-    assert _calls("note_text", owner) | _calls("note_given_back", owner) == fed | restored
-    assert _calls("cut", owner) == {("dashboard/chat_turn/segment_flush.py", "_flush_segment")}
+    # A cron run's text, where a run held at a cut opens the item after it.
+    cron = {(CRON_FEED, "_live")}
+    assert _calls("note_text", owner) | _calls("note_given_back", owner) == fed | restored | cron
+    # Only the dashboard gives a held run back to the item before the cut.
+    assert _calls("note_given_back", owner) == {
+        ("dashboard/chat_turn/segment_flush.py", "_give_back_run")
+    }
+    # A cron run's tool call and continue after a transient error.
+    assert _calls("cut", owner) == {
+        ("dashboard/chat_turn/segment_flush.py", "_flush_segment"),
+        (CRON_FEED, "_live_cut"),
+    }
 
 
 #: Every place a turn drops the live tail (``_drop_wire_tail``), and whether the
@@ -1231,10 +1976,5 @@ WITHDRAW_SITES = {
 def test_every_withdrawal_is_in_the_table() -> None:
     assert _calls("_drop_wire_tail") == set(WITHDRAW_SITES)
     dropped = {site for site, verdict in WITHDRAW_SITES.items() if verdict.startswith("drop")}
-    assert _calls("drop", "_live_stream") == dropped
-
-
-# A cron-born tab: the scheduler runs its turns on the tab's ``cron:<id>`` session,
-# outside the slot, so no record opens and the stream is 404 turn_not_running while
-# the list may say running. A known limit, tracked as a follow-up; not asserted here
-# as intended behaviour.
+    # And a cron run's refusal hop, which withdraws the segment its delivered text cuts.
+    assert _calls("drop", "_live_stream") == dropped | {(CRON_FEED, "_on_event")}

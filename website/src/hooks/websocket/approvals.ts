@@ -28,6 +28,7 @@ import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { attendArrival, crewWorkerRoot, isSlotOnScreen } from './attention'
 import { recordInBoundedLog, resolvedSince } from './retiredIds'
 import { spawnHoldReason, spawnPromptLabel } from '../../utils/spawnApprovalText'
+import { showInvisible } from '../../utils/invisibleText'
 import type { FrameData } from './frames'
 
 type AuthorityApproval = Awaited<ReturnType<typeof api.approvals>>[number]
@@ -44,9 +45,10 @@ function crewApprovalTarget(slot: string): { slot: string; crew_member: string; 
 }
 
 /** What a note's title names: the prompt, without a spawn approval's reason
- *  (`spawnPromptLabel`), which the note's body carries. */
+ *  (`spawnPromptLabel`), which the note's body carries, with hidden characters
+ *  as their code (`showInvisible`), as in the body. */
 function promptLabel(id: unknown, tool: unknown): string {
-  return typeof tool === 'string' ? spawnPromptLabel(id, tool) : ''
+  return typeof tool === 'string' ? showInvisible(spawnPromptLabel(id, tool)) : ''
 }
 
 /** A spawn approval's reason for its note, when it carries one (`spawnHoldReason`). */

@@ -64,7 +64,7 @@ const LoadedSidePanel = lazyRetry(loadSidePanel, {
  * Once the panel has loaded, or while it is hidden, the frame draws no box
  * (`display: contents`) and the panel sizes itself in the same place.
  */
-function SidePanelFrame({ sized, slot, slotOwner, persistSlot, widthKey, defaultWidth = 460, extraReserveW = 0, canDockBottom = true, expanded, fillWidth, children }: SidePanelProps & { sized: boolean, children: ReactNode }) {
+function SidePanelFrame({ sized, slot, slotOwner, persistSlot, widthKey, defaultWidth, extraReserveW = 0, canDockBottom = true, expanded, fillWidth, children }: SidePanelProps & { sized: boolean, children: ReactNode }) {
   const { rootRef, isBottom, effectiveWidth, effectiveHeight, dimTransition } = useSidePanelSize({
     slot, slotOwner, persistSlot, widthKey, defaultWidth, extraReserveW, canDockBottom, expanded, fillWidth,
   })

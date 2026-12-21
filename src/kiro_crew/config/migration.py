@@ -21,6 +21,7 @@ from dataclasses import MISSING, asdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from kiro_crew import edition
 from kiro_crew.config import windows_exec_adoption
 from kiro_crew.config.sections import DEFAULT_KIRO_TEMPLATE, KiroCrewAgentConfig, WorkspaceConfig
 from kiro_crew.config.superseded_defaults import (
@@ -66,6 +67,12 @@ MIGRATE_SUPERSEDED_DEFAULTS = "superseded_defaults"
 #: full ``to_dict()`` rewrite carries only schema fields and would drop it.
 CONNECTIONS_UI_MIGRATION_MARKER = "connections_ui_migrated.json"
 
+#: The field this build adds to that marker when it writes it, so on a home no earlier
+#: build used. A marker without it is an earlier build's: the gateway's start reads
+#: that as an upgrade and keeps Task Runner as it was
+#: (``taskrunner_switch.settle_task_runner_default``).
+NEW_HOME_MARKER_FIELD = "taskrunner_new_home"
+
 #: Remove a ``skills.lazy_load: false`` that a 0.6.x-or-earlier build materialized.
 #: Those builds wrote every default into ``config.json``, and their default was
 #: ``false`` -- the full skills listing. Since 0.7.0 ``false`` selects the short skill
@@ -86,9 +93,12 @@ LAZY_LOAD_KEY = LEGACY_LAZY_LOAD_ADOPTION[0]
 #: without this seed every agent-less session switches template on the first
 #: load of such a document. Only the template is carried: the row's folder,
 #: store and model pin stay the crewmate's own.
-#: One-shot by state: the field is UNSET in both shapes and stays set after --
-#: the star writes it directly, the stock template included, so any stored
-#: value, even ``kirocrew``, is a choice already made and the predicate is false.
+#: Once per document, decided by its writer stamp: a ``config.json`` that a build
+#: with the rule wrote (``_TEMPLATE_RULE_LINE``) holds no such pick, because
+#: plain sessions there already ran ``agent.default_agent``. A later change to
+#: the roster default's row (a private copy a capabilities save or a fork binds,
+#: another template, another roster default) is that crewmate's own and is never
+#: carried. Any stored value, even ``kirocrew``, is also a choice already made.
 MIGRATE_STAR_DEFAULT_TEMPLATE = "star_default_template"
 
 #: Write ``slack.shared_access.verify_with_slack: true`` into a config that already
@@ -107,6 +117,15 @@ MIGRATE_SHARED_ACCESS_VERIFY = "shared_access_verify"
 #: build has ever loaded the document -- and therefore that nobody chose ``false``
 #: under its current meaning.
 _LEGACY_LAZY_LOAD_LINE = (0, 6)
+
+#: The first release line whose plain sessions run ``agent.default_agent`` instead
+#: of the roster default's row. Its pre-releases count as written with the rule.
+#: Every gateway start of such a build restamps ``config.json`` (the refresh holds
+#: the old stamp while ``config.json`` alone makes the carry due), so the stamp
+#: tells a pre-rule document from one whose roster default changed after the
+#: upgrade. The LTS edition numbers its own releases from 0.1.0 and every one of
+#: them has the rule, so an LTS build reads any readable stamp as written with it.
+_TEMPLATE_RULE_LINE = (0, 10)
 
 # ``major.minor.patch`` plus at most a short suffix (``-insider.3``, ``.10``, ``rc1``).
 # Anything else is a stamp this cannot read, which is never proof.
@@ -187,13 +206,18 @@ def legacy_lazy_load_rewrite_due(base_data: dict, *, connections_marker: Path) -
 
 
 def star_default_template_due(
-    stored_template: object, default_alias: object, rows: object
+    stored_template: object, default_alias: object, rows: object, *, writer_stamp: object
 ) -> str | None:
     """The template plain sessions ran before they were template sessions, when a
     document still carries it only on the roster's default alias; ``None`` when
     there is nothing to carry.
 
-    All must hold, on the document as given: ``agent.default_agent`` is unset
+    All must hold, on the document as given: *writer_stamp* (``config.json``'s
+    ``meta.lastTouchedVersion``) does not name a build of ``_TEMPLATE_RULE_LINE``
+    or later (on an LTS build, any readable stamp), whose roster default row is a
+    crewmate's template and not a pick for plain sessions; an absent or unreadable
+    stamp proves no such writer, so it does not stop the carry.
+    ``agent.default_agent`` is unset
     (any stored value, the stock template included, is a choice already made in
     the field: resetting the star to ``kirocrew`` stores that name, and a later
     load must not put the alias's template back); the top-level
@@ -202,9 +226,22 @@ def star_default_template_due(
     row is called and whatever folder, store or model it also binds, so only
     the template is carried and the rest stays the crewmate's own (RFC §5).
 
-    Pure over plain values, so the in-memory half (the merged config) and the
-    on-disk half (the base document inside the lock) apply one rule.
+    Pure over plain values and the build's edition, so the in-memory half (the
+    merged config) and the on-disk half (the base document inside the lock)
+    apply one rule. Known
+    limit: a writer that restamps the file before the carry lands (a settings
+    save after a first load that could not write) ends it, and plain sessions
+    then run ``kirocrew``; a template only ``config.local.json`` puts on the
+    roster default's row is carried in memory only, so the first gateway
+    start's restamp, which reads ``config.json`` alone, ends it in that run;
+    a pre-rule document an LTS build opens first is not carried.
     """
+    if isinstance(writer_stamp, str):
+        match = _VERSION_STAMP.fullmatch(writer_stamp)
+        if match is not None and (
+            edition.is_lts() or (int(match[1]), int(match[2])) >= _TEMPLATE_RULE_LINE
+        ):
+            return None
     if isinstance(stored_template, str) and stored_template:
         return None
     if not isinstance(default_alias, str) or not default_alias:
@@ -216,6 +253,18 @@ def star_default_template_due(
     if not isinstance(kiro, str) or not kiro or kiro == DEFAULT_KIRO_TEMPLATE:
         return None
     return kiro
+
+
+def star_default_template_due_on(document: dict) -> str | None:
+    """:func:`star_default_template_due` read off one ``config.json`` document."""
+    section = document.get("agent")
+    meta = document.get("meta")
+    return star_default_template_due(
+        section.get("default_agent") if isinstance(section, dict) else None,
+        document.get("default_agent"),
+        document.get("agents"),
+        writer_stamp=meta.get("lastTouchedVersion") if isinstance(meta, dict) else None,
+    )
 
 
 def shared_access_verify_due(data: dict, overlay: dict | None = None) -> dict | None:
@@ -364,19 +413,13 @@ def apply_document_migrations(
             changed = data["default_agent"] != stored_default or changed
 
     # Carry a pre-rule star pick into ``agent.default_agent``. Re-detected on
-    # *data*: a document another writer already seeded, or whose star row was
-    # edited since this load's read, answers None here and is left alone. The
-    # stored value is the row's ``kiro_agent`` resolved to the name kiro-cli
-    # declares (*dispatch*), the same mapping the crewmate path applies at
-    # dispatch time, since the template path reads this field verbatim.
+    # *data*: a document another writer already seeded, or wrote with its own
+    # stamp since this load's read (a rebind of the star row), answers None here
+    # and is left alone. The stored value is the row's ``kiro_agent`` resolved to
+    # the name kiro-cli declares (*dispatch*), the same mapping the crewmate path
+    # applies at dispatch time, since the template path reads this field verbatim.
     if MIGRATE_STAR_DEFAULT_TEMPLATE in pending:
-        stored_section = data.get("agent")
-        stored_template = (
-            stored_section.get("default_agent") if isinstance(stored_section, dict) else None
-        )
-        carried = star_default_template_due(
-            stored_template, data.get("default_agent"), data.get("agents")
-        )
+        carried = star_default_template_due_on(data)
         if carried is not None:
             section = data.get("agent")
             if not isinstance(section, dict):

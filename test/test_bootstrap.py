@@ -103,7 +103,12 @@ def test_heal_failure_exits_with_guidance(monkeypatch, capsys):
     with pytest.raises(SystemExit) as exc_info:
         _bootstrap.main()
     assert exc_info.value.code == 1
-    assert "pip install -e" in capsys.readouterr().err
+    # A heal that ran printed dep-sync's own step, which this line defers to; the
+    # reinstall it names otherwise comes after stopping the gateway.
+    assert capsys.readouterr().err.endswith(
+        "Fix with the step a dep-sync line above names; with none named, stop the "
+        "gateway and run: pip install -e <path to your Kiro Crew checkout>\n"
+    )
 
 
 def test_still_missing_after_heal_exits_without_looping(monkeypatch, capsys):

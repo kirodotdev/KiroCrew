@@ -90,9 +90,7 @@ class SpawnContext:
     """Capture native member context sources for session delivery deduplication."""
 
     harness_pin: str = field(default="", kw_only=True)
-    """The session's own Bot pin as stored (``agents.<name>.acp_backend``), ``""`` for none.
-
-    Read by KAS's route rule 2 (:func:`kiro_crew.acp.kas_route.automatic_switch_allowed`)."""
+    """The session's own Bot pin as stored (``agents.<name>.acp_backend``), ``""`` for none."""
 
     sandbox_mode: str = "auto"
     """The sandbox tier this spawn will use, as configured.
@@ -203,6 +201,7 @@ class ProcessSession(Protocol):
     _unasked_shell_tripwire: bool
     _copilot_mcp_config_path: str
     _launch_mcp_servers: list[Any] | None
+    _mcp_launch_left_out: tuple[Any, ...]
     _mcp_relaunch_pending: bool
 
     @property
@@ -300,12 +299,19 @@ class SpawnPlan:
     running process reads, not the current configuration.
     """
 
+    sandbox_mode: str | None = field(default=None, kw_only=True)
+    """The tier this plan's process is wrapped at, when the harness sets one.
+
+    ``None``, the default, is the session's own ``sandbox_mode``. KAS never sets it:
+    its engine runs at the session's tier, ``"off"`` included.
+    """
+
     kiro_cli_internal_sandbox: bool = field(default=False, kw_only=True)
     """kiro-cli's internal sandbox confines this spawn.
 
     Stated by the harness that built the argv: the argv runs kiro-cli's ACP relay
-    AND that sandbox confines it on this host (for KAS, macOS with kiro-cli's switch
-    on; see ``harness.kas._kiro_cli_sandbox_owns_relay``). A relay Crew still wraps
+    AND that sandbox confines it on this host. KAS runs no kiro-cli, so its plans
+    leave it False. A relay Crew still wraps
     leaves it False, so no delegated-only guard refuses a workspace Crew's own layer
     would have sealed. It moves the sandbox only for
     a harness in ``ACP_BACKENDS_RELAY_INTERNAL_SANDBOX``
@@ -843,9 +849,9 @@ class HarnessAdapter(LaunchAdapter):
         shadow the keyed one. Empty extras is the normal answer for a host that
         took its agent at spawn time.
 
-        ``worker_stub_names`` is handed in only for a KAS crewmate worker: the
-        names of the stubs ``session/new`` injects for that session, from the
-        caller's one overlay lookup. A host that projects nothing ignores it.
+        ``worker_stub_names`` is handed in for a KAS session: the names of the
+        stubs ``session/new`` injects for that session, from the caller's one
+        overlay lookup. A host that projects nothing ignores it.
 
         ``ssh_auth_sock_forwarded`` is the verdict the launch tail applied to the
         running engine's own environment, for a host that starts the session's

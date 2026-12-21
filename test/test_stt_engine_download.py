@@ -336,7 +336,9 @@ def test_the_sweep_keeps_the_model_bytes_and_only_leaves_non_regular_planted_nam
         trap.mkdir()
     else:  # a second name for the weights, which removing it leaves in place
         os.link(target, trap)
-    monkeypatch.setattr(models, "_STALE_STAGING_SECS", -3600, raising=False)  # flake-ok: age is off
+    monkeypatch.setattr(
+        models.asset_downloader, "_STALE_STAGING_SECS", -3600
+    )  # flake-ok: age is off
     answer_with(monkeypatch, _stub_urlopen(b"tampered"))
     with caplog.at_level(logging.WARNING, logger=models.logger.name):
         with pytest.raises(models.ModelDownloadError):
@@ -382,7 +384,9 @@ def test_a_running_transfer_keeps_its_file_through_another_downloads_sweep(monke
     """
     payload = b"weights" * 100
     model = _catalog_pin(monkeypatch, tmp_path, payload)
-    monkeypatch.setattr(models, "_STALE_STAGING_SECS", -3600)  # flake-ok: age rule off
+    monkeypatch.setattr(
+        models.asset_downloader, "_STALE_STAGING_SECS", -3600
+    )  # flake-ok: age rule off
     answer_with(monkeypatch, _stub_urlopen(payload))
     target, meanwhile = tmp_path / model.filename, []
 

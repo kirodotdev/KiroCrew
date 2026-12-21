@@ -28,14 +28,8 @@
 #     backend's own reader are the whole hand-off; electron-builder moving or
 #     altering the staged tree would otherwise be seen only by an opted-in user
 #     starting a session.
-#   * Only for a build made with BUNDLE_KIRO_CLI=1 (off by default; the shipped
-#     app detects the user's own kiro-cli): the staged kiro-cli-chat is in the
-#     installed tree and reports the pinned release from
-#     packaging/kiro-cli-version, the Electron supervisor's hand-off
-#     (gateway-env.js: stat, run `--version`, then export
-#     KIROCREW_BUNDLED_KIRO_DIR + KIRO_NO_AUTO_UPDATE) reached the gateway
-#     child, the launch log carries no probe fall-through line, and the
-#     installed `kirocrew doctor` resolves that copy on its kiro-cli row.
+#   * that the installed tree carries NO kiro-cli: every chat runs the KAS
+#     engine above.
 #
 # WHAT IS DELIBERATELY NOT ASSERTED: code signature and notarization. This job
 # runs on the UNSIGNED build (the sign job is a later, release-only stage), so
@@ -43,8 +37,6 @@
 # Gatekeeper.
 #
 # Usage: smoke-macos-install.sh <dist-dir>
-#   BUNDLE_KIRO_CLI=1 turns the bundled-kiro-cli assertions on, for a DMG built
-#   with the same opt-in. The default matches the build's default: off.
 #   BUNDLE_KAS=0 skips the bundled-KAS-engine assertions (the build's
 #   `BUNDLE_KAS=0` opt-out ships no root for the shell to export).
 set -euo pipefail
@@ -207,24 +199,13 @@ else
   esac
 fi
 
-# --- 3. The bundled kiro-cli, in the INSTALLED tree (BUNDLE_KIRO_CLI=1 only). --
-BUNDLED_DIR="$RESOURCES/backend-dist/kiro-cli"
-BUNDLED="$BUNDLED_DIR/kiro-cli-chat"
-if [ "${BUNDLE_KIRO_CLI:-0}" != "1" ]; then
-  echo "▶ Bundled kiro-cli: not part of this build (BUNDLE_KIRO_CLI=1 asserts one)"
-  test -e "$BUNDLED_DIR" && { echo "ERROR: installed tree carries a bundled kiro-cli at $BUNDLED_DIR but the build was not asked for one" >&2; exit 1; }
-else
-  PIN="$(tr -d '[:space:]' < "$REPO_ROOT/packaging/kiro-cli-version")"
-  test -x "$BUNDLED" || { echo "ERROR: installed tree carries no bundled kiro-cli at $BUNDLED (pin $PIN)" >&2; exit 1; }
-  # Explicit, credential-free environment, the same shape the build's probes use.
-  kiro_version="$(bounded "$MAX_CLI_SECONDS" "bundled kiro-cli --version" \
-    env -i HOME="$HOME_DIR" PATH=/usr/bin:/bin KIRO_NO_AUTO_UPDATE=1 "$BUNDLED" --version | tail -1)"
-  echo "▶ Installed bundled kiro-cli reports: $kiro_version"
-  case "$kiro_version" in
-    *"$PIN"*) ;;
-    *) echo "ERROR: bundled kiro-cli reported '$kiro_version' but packaging/kiro-cli-version pins $PIN" >&2; exit 1 ;;
-  esac
+# --- 3. No kiro-cli in the INSTALLED tree. ----------------------------------
+STAGED_KIRO_DIR="$RESOURCES/backend-dist/kiro-cli"
+if test -e "$STAGED_KIRO_DIR"; then
+  echo "ERROR: installed tree carries a kiro-cli at $STAGED_KIRO_DIR; the app ships none" >&2
+  exit 1
 fi
+echo "▶ Installed tree carries no kiro-cli"
 
 # --- 4. Launch the REAL app; its supervisor boots the packaged gateway. -------
 PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
@@ -339,38 +320,6 @@ done)"
 test -n "$gateway_pid" || { echo "ERROR: no gateway child with KIROCREW_HOME=$HOME_DIR found" >&2; ps -axo pid=,command= | grep -i kiro | head -20 >&2; exit 1; }
 child_env="$(ps eww -p "$gateway_pid")"
 
-if [ "${BUNDLE_KIRO_CLI:-0}" = "1" ]; then
-  case "$child_env" in
-    *"KIROCREW_BUNDLED_KIRO_DIR=$BUNDLED_DIR"*) echo "▶ Gateway child (pid $gateway_pid) carries KIROCREW_BUNDLED_KIRO_DIR=$BUNDLED_DIR" ;;
-    *) echo "ERROR: gateway child (pid $gateway_pid) was not handed the bundled kiro-cli directory" >&2
-       [ -n "$LAUNCH_LOG" ] && { echo "gateway-launch.log tail:"; tail -n 40 "$LAUNCH_LOG"; }
-       exit 1 ;;
-  esac
-  case "$child_env" in
-    *"KIRO_NO_AUTO_UPDATE=1"*) echo "▶ Gateway child carries KIRO_NO_AUTO_UPDATE=1" ;;
-    *) echo "ERROR: gateway child lacks KIRO_NO_AUTO_UPDATE=1" >&2; exit 1 ;;
-  esac
-  if [ -n "$LAUNCH_LOG" ] && grep -q "does not run here" "$LAUNCH_LOG"; then
-    echo "ERROR: the shell's runnability probe rejected the bundled kiro-cli:" >&2
-    grep "does not run here" "$LAUNCH_LOG" >&2
-    exit 1
-  fi
-
-  # The installed doctor resolves the same copy on its kiro-cli row. Text is
-  # asserted, not the exit code: doctor also reports runner facts it fails on.
-  doctor_out="$LOG_DIR/doctor.out"
-  KIROCREW_HOME="$HOME_DIR" KIROCREW_BUNDLED_KIRO_DIR="$BUNDLED_DIR" KIRO_NO_AUTO_UPDATE=1 \
-    KIROCREW_SKIP_MODEL_DOWNLOAD=1 bounded "$MAX_HEALTH_SECONDS" "installed kirocrew doctor" \
-    "$LAUNCHER" doctor >"$doctor_out" 2>&1 || true
-  kiro_row="$(grep -E '^\s*kiro-cli:' "$doctor_out" | head -1 || true)"
-  echo "▶ Installed doctor kiro-cli row: $kiro_row"
-  case "$kiro_row" in
-    *"$BUNDLED"*) ;;
-    *) echo "ERROR: installed kirocrew doctor did not resolve the bundled kiro-cli at $BUNDLED" >&2
-       tail -n 40 "$doctor_out" >&2; exit 1 ;;
-  esac
-fi
-
 kas_status_row=""
 if [ "${BUNDLE_KAS:-1}" != "0" ]; then
   # (a) The shell exported the staged root to the gateway child: the exact root
@@ -419,7 +368,6 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "| --- | --- |"
     echo "| DMG mount + copy | $APP_NAME |"
     echo "| Installed launcher | $launcher_version |"
-    echo "| Bundled kiro-cli | ${kiro_version:-none (the app detects the user's own kiro-cli)} |"
     echo "| Bundled KAS engine | ${kas_status_row:-skipped (BUNDLE_KAS=0)} |"
     echo "| App launch -> /api/health | $(( $(date +%s) - started ))s (ceiling ${MAX_HEALTH_SECONDS}s) |"
   } >> "$GITHUB_STEP_SUMMARY"

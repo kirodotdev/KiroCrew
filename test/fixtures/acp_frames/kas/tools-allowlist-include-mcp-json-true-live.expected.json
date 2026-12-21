@@ -13,8 +13,7 @@
           "codeReview": false,
           "codeReviewDecisions": true,
           "executionTargets": [
-            "local",
-            "cloud-sandbox"
+            "local"
           ],
           "extensionMethods": [
             "_kiro/knowledge",
@@ -29,6 +28,8 @@
             "_kiro/memory/getImportPrompt",
             "_kiro/memory/getSyncStatus",
             "_kiro/memory/sync",
+            "_kiro/codeReview/list",
+            "_kiro/codeReview/get",
             "_kiro/codeIntelligence",
             "_kiro/environment/start_ssh_session",
             "_kiro/environment/get_network_configuration",
@@ -66,47 +67,38 @@
             "_kiro/workflow/resumeAll",
             "_kiro/workflow/retry",
             "_kiro/workflow/update",
-            "_kiro/workflow/resume",
-            "_kiro/sourceProviders/list",
-            "_kiro/sourceProviders/listResources",
-            "_kiro/environment/create_sandbox",
-            "_kiro/environment/resume_sandbox",
-            "_kiro/environment/stop_sandbox",
-            "_kiro/environment/delete_sandbox",
-            "_kiro/environment/update_sandbox"
+            "_kiro/workflow/resume"
           ],
           "logging": {
             "channels": [
               {
-                "filePath": "<kiro-home>/logs/20261215T220401857-337667/kiro.log",
+                "filePath": "<kiro-home>/logs/20261217T123829627-3684399/kiro.log",
                 "name": "kiro"
               },
               {
-                "filePath": "<kiro-home>/logs/20261215T220401857-337667/mcp.log",
+                "filePath": "<kiro-home>/logs/20261217T123829627-3684399/mcp.log",
                 "name": "mcp"
               },
               {
-                "filePath": "<kiro-home>/logs/20261215T220401857-337667/powers.log",
+                "filePath": "<kiro-home>/logs/20261217T123829627-3684399/powers.log",
                 "name": "powers"
               }
             ],
-            "logDir": "<kiro-home>/logs/20261215T220401857-337667"
+            "logDir": "<kiro-home>/logs/20261217T123829627-3684399"
           },
           "modelFallbackReporting": true,
           "policyNotifications": true,
           "replayMarking": true,
           "sessionList": true,
           "sessionListScopes": [
-            "workspace",
-            "user"
+            "workspace"
           ],
           "sessionSandbox": true,
           "sessionSources": [
-            "local",
-            "remote"
+            "local"
           ],
           "sharedModelPicker": true,
-          "sourceProviders": true,
+          "sourceProviders": false,
           "strictSessionLoad": true
         }
       },
@@ -168,10 +160,10 @@
           "_meta": {
             "kiro": {
               "resource": {
-                "krn": "krn:workspace:26e5b8a8c8605ff5:mcp-server/.kiro/settings/mcp.json#mcpServers/lab-ws",
+                "krn": "krn:workspace:612dca8fada93ede:mcp-server/.kiro/settings/mcp.json#mcpServers/lab-ws",
                 "layer": "workspace",
                 "readFrom": {
-                  "krn": "krn:workspace:26e5b8a8c8605ff5:file/.kiro/settings/mcp.json",
+                  "krn": "krn:workspace:612dca8fada93ede:file/.kiro/settings/mcp.json",
                   "uri": "file:///work/.kiro/settings/mcp.json"
                 },
                 "resourceType": "mcpServer",
@@ -253,10 +245,10 @@
           "_meta": {
             "kiro": {
               "resource": {
-                "krn": "krn:workspace:26e5b8a8c8605ff5:mcp-server/.kiro/settings/mcp.json#mcpServers/lab-ws",
+                "krn": "krn:workspace:612dca8fada93ede:mcp-server/.kiro/settings/mcp.json#mcpServers/lab-ws",
                 "layer": "workspace",
                 "readFrom": {
-                  "krn": "krn:workspace:26e5b8a8c8605ff5:file/.kiro/settings/mcp.json",
+                  "krn": "krn:workspace:612dca8fada93ede:file/.kiro/settings/mcp.json",
                   "uri": "file:///work/.kiro/settings/mcp.json"
                 },
                 "resourceType": "mcpServer",

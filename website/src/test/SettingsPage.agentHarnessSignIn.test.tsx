@@ -390,7 +390,7 @@ describe('Settings > Kiro account sign-in deep link, through the real tab', () =
     choices.value = ['kiro', 'claude']
     harness.value = 'claude'
     renderAt('/settings/agent')
-    await screen.findByRole('radio', { name: 'Kiro CLI' }, LAZY_TAB)
+    await screen.findByRole('radio', { name: 'Claude Code' }, LAZY_TAB)
     expect(screen.queryByText('Kiro account')).toBeNull()
   })
 

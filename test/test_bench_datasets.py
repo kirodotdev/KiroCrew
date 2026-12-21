@@ -18,6 +18,8 @@ because dropping it breaks nothing on the first run.
 from __future__ import annotations
 
 import hashlib
+import os
+import time
 import urllib.error
 from pathlib import Path
 
@@ -174,6 +176,22 @@ def test_verification_runs_on_a_cache_hit_not_only_after_download(cache: Path) -
 
 
 # ── Pinned-on-first-fetch tier: the sidecar ──────────────────────────────────
+
+
+def test_ensure_removes_what_an_ended_fetch_staged_on_a_cache_hit_too(cache: Path) -> None:
+    """A fetch soon after a cut-off one keeps its young file; a later ``ensure`` removes it."""
+    spec = _spec()
+    spec = _spec(sha256=_write(cache / spec.filename))
+    left, young = (cache / f"{spec.filename}.{pid}.part" for pid in (11207, 11208))
+    kept = [young, cache / "other.json.11207.part", cache / f"{spec.filename}.x7.part"]
+    for path, hours in ((left, 6.02), (young, 5.98), (kept[1], 7), (kept[2], 7)):
+        path.write_bytes(b"partial corpus")
+        stamp = time.time() - hours * 3600
+        os.utime(path, (stamp, stamp))
+
+    assert ensure(spec, allow_download=False) == cache / spec.filename
+
+    assert sorted(cache.iterdir()) == sorted([cache / spec.filename, *kept])
 
 
 def test_sha256_none_writes_a_sidecar_on_first_ensure(cache: Path) -> None:

@@ -780,7 +780,11 @@ async def manifest_status(cfg: Any, bot_token: str, *, refresh: bool = False) ->
     else:
         from slack_sdk.web.async_client import AsyncWebClient
 
-        client = AsyncWebClient(token=bot_token, timeout=10)
+        from kiro_crew.slack.web_api import proxy_kwargs
+
+        # Reading the OS proxy settings blocks, so it runs off the loop.
+        proxy = await asyncio.to_thread(proxy_kwargs)
+        client = AsyncWebClient(token=bot_token, timeout=10, **proxy)
         if refresh:
             # Check again re-probes like a reconnect: a workspace an admin has
             # since enabled must read as such, so a runtime "feature_disabled"

@@ -305,11 +305,11 @@ def _register_config_watch(
         if change.touched(*sandbox_posture_keys):
             state.push_refresh("config")
 
-    def _push_channels_switch(change: ConfigChange) -> None:
-        # Channels' sidebar row, its Search Everywhere result and its Settings row
-        # read the shared config query, so a switch set from the CLI, $EDITOR or
-        # another dashboard reaches every open one only through a refresh frame.
-        if change.touched("dashboard.channels_enabled"):
+    def _push_sidebar_switches(change: ConfigChange) -> None:
+        # The Channels, Schedule and Bots sidebar rows and search results (and Channels'
+        # Settings row) read the shared config query, so a switch set from the CLI,
+        # $EDITOR or another dashboard reaches every open one only through a refresh frame.
+        if change.touched(*sidebar_switch_keys):
             state.push_refresh("config")
 
     def _push_dashboard_language(change: ConfigChange) -> None:
@@ -337,6 +337,12 @@ def _register_config_watch(
 
     sandbox_posture_keys = ("agent.sandbox", "agent.sandbox_allow_unsandboxed_exec")
 
+    sidebar_switch_keys = (
+        "dashboard.channels_enabled",
+        "dashboard.schedule_enabled",
+        "dashboard.bots_enabled",
+    )
+
     sidebar_view_keys = (
         "dashboard.folder_sort",
         "dashboard.session_sort",
@@ -362,16 +368,6 @@ def _register_config_watch(
 
         await stop_ended_grant_turns(state)
 
-    async def _sync_stale_wake(change: ConfigChange) -> None:
-        # The `dashboard_stale_wake` preview's one cron job exists only while the
-        # preview is on, from whichever writer flipped it (dashboard, CLI, $EDITOR).
-        if not change.touched("dashboard.feature_previews"):
-            return
-        from kiro_crew.dashboard import stale_wake
-
-        # A failure propagates so the watcher retries the apply.
-        await stale_wake.sync_job(getattr(state, "crons", None))
-
     def _count_chat_runtime_sharing_toggle(change: ConfigChange) -> None:
         # Adoption telemetry: one count per on/off flip of the preview, from
         # whichever writer flipped it. A synthesized change has no old document.
@@ -389,6 +385,12 @@ def _register_config_watch(
         # ``kirocrewConfig`` query, which only a refresh frame invalidates.
         if change.touched("apps"):
             state.push_refresh("config")
+
+    def _push_workspaces(change: ConfigChange) -> None:
+        # Every Bot's Workspace list and Settings' Workspaces card read queries that
+        # never go stale on their own, so a workspace made in another dashboard or
+        # window, or by the CLI, is offered there only after a refresh frame.
+        state.push_refresh("config")
 
     def _push_catalog_config(change: ConfigChange) -> None:
         # The agent catalog lists the crewmates and reads these keys, and no writer
@@ -478,6 +480,11 @@ def _register_config_watch(
         from kiro_crew.slack.handler import apply_voice_reply_change
 
         await apply_voice_reply_change(change)
+        # A tab reads auto-speak, its after-dictation switch and the speech rate
+        # once, when its socket opens; a change from the CLI, a hand edit or
+        # another tab reaches an open one only through this frame. Not sent when
+        # the apply deferred (it raised): nothing is in force yet.
+        state.push_refresh("voice")
 
     def _install_memory_index(change: ConfigChange) -> None:
         # Turning the index on, from any writer, installs usearch in the background.
@@ -527,11 +534,6 @@ def _register_config_watch(
         ),
         live.subscribe(
             "dashboard.feature_previews",
-            callback=_sync_stale_wake,
-            name="dashboard.stale_wake",
-        ),
-        live.subscribe(
-            "dashboard.feature_previews",
             callback=_count_chat_runtime_sharing_toggle,
             name="dashboard.chat_runtime_sharing_toggle",
         ),
@@ -549,6 +551,9 @@ def _register_config_watch(
             name="agent.bot_chat_execution_trust",
         ),
         live.subscribe("apps", callback=_push_app_settings, name="apps"),
+        live.subscribe(
+            "workspaces", "default_workspace", callback=_push_workspaces, name="workspaces"
+        ),
         live.subscribe(
             "agents",
             "agent.acp_backend",
@@ -571,9 +576,9 @@ def _register_config_watch(
             name="dashboard.command_bar_enabled",
         ),
         live.subscribe(
-            "dashboard.channels_enabled",
-            callback=_push_channels_switch,
-            name="dashboard.channels_enabled",
+            *sidebar_switch_keys,
+            callback=_push_sidebar_switches,
+            name="dashboard.sidebar_switches",
         ),
         live.subscribe(
             "dashboard.language", callback=_push_dashboard_language, name="dashboard.language"

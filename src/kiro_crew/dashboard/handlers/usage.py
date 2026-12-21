@@ -244,6 +244,8 @@ def _build_token_record(
     acp_session_id: str = "",
     tool_calls: int | None = None,
     reasoning_effort: str = "",
+    task_kind: str = "",
+    routed_tier: str = "",
 ) -> dict[str, Any]:
     """Build the JSONL token-usage record dict (no I/O).
 
@@ -302,6 +304,14 @@ def _build_token_record(
     under the name the chat slot and the sub-agent run record keep it: what was
     picked, which a model that offers no such level does not run. A caller
     that does not know it passes ``""``, which leaves the key off the row.
+
+    ``task_kind`` is the kind of work a sub-agent's spawn named (``spawn_run``
+    ``task_kind``). Only a name on the closed list of kinds is kept; anything else,
+    like ``""``, leaves the key off the row.
+
+    ``routed_tier`` is the difficulty tier ``model.route`` put a sub-agent's start
+    in. Only one of that point's tiers is kept; a start that was not routed passes
+    ``""``, which leaves the key off the row.
     """
     # Usage lives on event.usage (TurnUsage). Fall back to the event itself when
     # it isn't a real TurnUsage (legacy / non-AcpEvent producers, test doubles).
@@ -363,6 +373,16 @@ def _build_token_record(
         record["tool_calls"] = tool_calls
     if isinstance(reasoning_effort, str) and reasoning_effort:
         record["reasoning_effort"] = reasoning_effort
+    if task_kind:
+        from kiro_crew.config.sections import TASK_KINDS
+
+        if task_kind in TASK_KINDS:
+            record["task_kind"] = task_kind
+    if routed_tier:
+        from kiro_crew.decisions.points.model_route import TIERS
+
+        if routed_tier in TIERS:
+            record["routed_tier"] = routed_tier
     return record
 
 
@@ -581,6 +601,8 @@ async def persist_token_record_async(
     delivered: bool | None = None,
     transcript: str = "",
     reasoning_effort: str = "",
+    task_kind: str = "",
+    routed_tier: str = "",
 ) -> None:
     """Async variant: builds the record on-loop, offloads the file write.
 
@@ -656,6 +678,8 @@ async def persist_token_record_async(
             acp_session_id=session_id_of(model_source),
             tool_calls=read_tool_calls(model_source),
             reasoning_effort=reasoning_effort,
+            task_kind=task_kind,
+            routed_tier=routed_tier,
         )
         # Before the offloaded write: a file-write failure must not cost the
         # latency sample, which needs nothing from disk.

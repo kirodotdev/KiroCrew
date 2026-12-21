@@ -28,7 +28,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -137,6 +137,9 @@ class SttEvent:
     #: Internal final acknowledgement: cumulative input samples covered by this
     #: result, excluding decode padding and any coalesced next-utterance tail.
     audio_end_sample: int = field(default=0, compare=False)
+    #: Internal: this final ends at the detector's length ceiling, not at silence
+    #: (``vad.Endpointer.capped``), so the speaker may still be talking.
+    cut: bool = field(default=False, compare=False)
 
 
 KIND_STATUS = "status"
@@ -449,6 +452,8 @@ class LocalSession:
         the result.
         """
         event = await self._decode_utterance()
+        if event.kind == KIND_FINAL and self._endpointer.capped:
+            event = replace(event, cut=True)
         self._finalized_samples += self._buffers.total_samples
         self._buffers = _Buffers()
         self._committed = ""

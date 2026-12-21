@@ -47,6 +47,7 @@ import urllib.parse
 from pathlib import Path
 
 from kiro_crew import platform_compat
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.config.paths import config_dir
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
@@ -488,7 +489,7 @@ def _swap_in(partial: Path, target: Path) -> None:
     Only an unfinished leftover or an install made from another lock can be at
     *target* (a current one returned earlier), and ``activate`` loads neither, so
     moving it touches nothing the gateway runs. If the new tree cannot take the
-    place, the old one is moved back.
+    place, the old one is moved back. Each move retries Windows' sharing window.
     """
     replaced = target.with_name(f".{target.name}.replaced")
     shutil.rmtree(replaced, ignore_errors=True)
@@ -497,13 +498,13 @@ def _swap_in(partial: Path, target: Path) -> None:
     had_old = target.exists()
     if had_old:
         try:
-            target.rename(replaced)
+            rename_with_retry(target, replaced)
         except OSError as exc:
             raise InstallError(f"could not move the old install at {target}: {exc}") from exc
     try:
-        partial.rename(target)
+        rename_with_retry(partial, target)
     except OSError:
         if had_old:
-            replaced.rename(target)
+            rename_with_retry(replaced, target)
         raise
     shutil.rmtree(replaced, ignore_errors=True)

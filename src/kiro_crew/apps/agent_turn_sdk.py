@@ -607,7 +607,7 @@ class AgentTurnSDK:
             stale = await asyncio.to_thread(_claim_refusal, self._app, live, launch)
             if stale:
                 await sessions.reset(key)
-        bind_session_app_agent(key, self._app, agent)
+        bind_session_app_agent(key, self._app, agent, unattended=unattended)
         return launch
 
     def _manager(self) -> Any:

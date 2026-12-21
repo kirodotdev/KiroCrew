@@ -354,6 +354,11 @@ class Artifact:
     #: open by another program: reads serve ``current.html`` and the next save
     #: or read retries the mirror. ``""`` when nothing is pending, and omitted.
     source_mirror_pending: str = ""
+    #: True beside a ``source_mirror_pending`` stamp when ``current.html`` holds the save as
+    #: given. A save held by a store that did not yet write text as given has no mark, and
+    #: until that hold ends every write keeps its form, each ``\n`` as ``os.linesep``. Kept
+    #: in meta.json only beside a stamp.
+    source_mirror_pending_as_given: bool = False
     #: Folder membership; ``""`` means unfiled (library root). An opaque folder id
     #: (see :class:`ArtifactFolderStore`), never a path, so renaming a folder never
     #: rewrites artifact records. Set by :meth:`ArtifactStore.set_folder`, which
@@ -471,6 +476,9 @@ class Artifact:
             d.pop("created_by_app", None)
         if not d.get("source_mirror_pending"):
             d.pop("source_mirror_pending", None)
+        # The as-given mark qualifies a held save for the store's own reads only.
+        if not (persist and d.get("source_mirror_pending") and self.source_mirror_pending_as_given):
+            d.pop("source_mirror_pending_as_given", None)
         if persist:
             # GET-time fields: a stored value goes stale as soon as the live state
             # changes through a path the store did not see (a stale

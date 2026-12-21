@@ -100,6 +100,24 @@ describe('transcript polish — the switch is the consent', () => {
   })
 })
 
+describe('transcript polish: never on a hands-free capture', () => {
+  it('sends nothing for a duplex capture, and resumes for the next ordinary one', async () => {
+    const { view, inputRef, deliver } = mount(true)
+
+    await act(async () => { await view.result.current.startVoice({ duplex: true }) })
+    await act(async () => { deliver('did you see the game', 'slot-a', 'batch') })
+    expect(inputRef.current).toBe('did you see the game')
+    // Words a hands-free session hears go to no model before its addressee check.
+    expect(sttPolish).not.toHaveBeenCalled()
+
+    sttPolish.mockResolvedValue({ ok: true, changed: false, text: 'hello', original: 'hello' })
+    inputRef.current = ''
+    await act(async () => { await view.result.current.startVoice() })
+    await act(async () => { deliver('hello', 'slot-a', 'batch') })
+    expect(sttPolish).toHaveBeenCalledWith('hello')
+  })
+})
+
 describe('transcript polish — replacement', () => {
   it('replaces the transcript it wrote, after the transcript is already usable', async () => {
     sttPolish.mockResolvedValue({ ok: true, changed: true, text: 'Hello there.', original: 'hello there' })

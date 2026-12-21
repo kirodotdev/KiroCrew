@@ -4,7 +4,8 @@ The run marker's writer and self-clear, the signal handlers, the bounded cleanup
 every service, and the final exit.
 
 Orchestrator fields read: ``_adaptive_controller``, ``_app_update_task``, ``_auto_migrate_task``,
-``_channel_handles``, ``_channel_restart_tasks``, ``_console_script_repair_task``,
+``_background_tasks``, ``_channel_handles``, ``_channel_restart_tasks``,
+``_console_script_repair_task``,
 ``_dashboard_port``, ``_dashboard_runner``, ``_feature_video_task``, ``_force_exit_claimed``,
 ``_handler_tasks``,
 ``_inbound_replay_task``, ``_marker_clear_pending``, ``_marker_write_task``,
@@ -187,6 +188,23 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
         if hb is not None:
             hb.cancel()
 
+    # A background job dies with the gateway's engines: its chat says so, saved below.
+    if self.dashboard_state:
+        from kiro_crew.agent_sdk.background_tasks import STORE as background_tasks
+        from kiro_crew.dashboard.background_tasks import gateway_stopping, save_interrupted
+
+        gateway_stopping(self.dashboard_state)
+        # Read on the loop, written off it: the next start's job list still shows them.
+        # Not before this start has read the last stop's file: that would erase it.
+        # shortcut: jobs interrupted in that short window are not saved; merge them
+        # into the old file if a stop that early ever matters.
+        if not getattr(self.dashboard_state, "_interrupted_restore_pending", False):
+            interrupted = background_tasks.interrupted_snapshot()
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(
+                    asyncio.to_thread(save_interrupted, interrupted), timeout=2.0
+                )
+
     # Save all active chat slots to history before shutdown
     if self.dashboard_state:
         from kiro_crew.dashboard.chat import save_all_slots_to_history
@@ -344,12 +362,13 @@ async def _stop_services_and_sessions(
 ) -> None:
     """The teardown ``_shutdown`` runs once AutoNudge has drained.
 
-    Cancelled handlers first, then cron and heartbeat, the MCP broker, the
-    session, channel and dashboard closes, one bounded wait for Owner approval
-    records still being written, then the subagent store and memory
-    startup those closes release and the unwinding dashboard turns. Only then is
-    the closed AutoNudge service withdrawn from its process-wide singleton, and
-    last comes one prune of this home's unused skill views. ``eager_spawns`` are the
+    Cancelled handlers first, then cron and heartbeat, then the session, channel
+    and dashboard closes with the MCP broker stop started beside them, one bounded
+    wait for Owner approval records still being written, then the subagent store
+    and memory startup those closes release and the unwinding dashboard turns. Only
+    then is the closed AutoNudge service withdrawn from its process-wide singleton,
+    then comes one prune of this home's unused skill views, and last the wait for
+    the broker stop. ``eager_spawns`` are the
     speculative session starts ``_shutdown`` stopped before its first await;
     they are awaited here with the session closes.
     """
@@ -388,13 +407,27 @@ async def _stop_services_and_sessions(
         self.heartbeat_svc.stop()
         await self.heartbeat_svc.wait_closed()
 
+    # Channel MCP servers run in their own process groups: stop them here, or a
+    # server would keep reading its chat app after the gateway is gone.
+    from kiro_crew.channel_host.boot import stop_channel_host
+
+    await stop_channel_host(self)
+    from kiro_crew.channel_host.auto_boot import stop_auto_events
+
+    await stop_auto_events(self)
+
     # Stop the pooled MCP gateway broker + its backends. gatewayd is
-    # spawned with start_new_session (and no PR_SET_PDEATHSIG), so on a
-    # clean Kiro Crew exit it and its pooled MCP subprocesses would
-    # otherwise leak orphaned until the next start's flock adoption. The
-    # post-bind auto-share task goes first: a broker start it is inside would
-    # otherwise land after this stop.
-    await self._stop_mcp_broker_for_exit()
+    # spawned with start_new_session (and no PR_SET_PDEATHSIG), so it and its
+    # pooled MCP subprocesses would otherwise outlive a clean Kiro Crew exit.
+    # The stop has a bound of its own, longer than the whole graceful budget, so
+    # it runs beside the closes below and is awaited last, instead of spending
+    # their share first. Its first step cancels the post-bind auto-share task: a
+    # broker start that task is inside would otherwise land after this stop.
+    broker_stop = asyncio.create_task(
+        self._stop_mcp_broker_for_exit(), name="gateway-exit-mcp-broker-stop"
+    )
+    self._background_tasks.add(broker_stop)
+    broker_stop.add_done_callback(self._background_tasks.discard)
 
     # Kill all ACP processes and close connections
     cleanup_tasks: list = []
@@ -483,16 +516,19 @@ async def _stop_services_and_sessions(
     # both withdraw the singleton only after the same teardown boundary.
     if self.autonudge_svc:
         self.autonudge_svc._unpublish()
-    # Last, as it is best-effort: a runtime whose kill completed released its
-    # skill views, but each release prunes on a daemon thread that the hard exit
-    # can cut, and a data home stopped and then deleted has no next boot to drain
-    # them. One more prune, awaited and bounded by the projection's own lock
-    # ceiling. Skipped in test mode like the boot drain, so the offline E2E gate
-    # never touches the real agents directory.
+    # Last before the broker wait, as it is best-effort: a runtime whose kill
+    # completed released its skill views, but each release prunes on a daemon
+    # thread that the hard exit can cut, and a data home stopped and then deleted
+    # has no next boot to drain them. One more prune, awaited and bounded by the
+    # projection's own lock ceiling. Skipped in test mode like the boot drain, so
+    # the offline E2E gate never touches the real agents directory.
     if not getattr(self, "_test_mode", False):
         from kiro_crew.agent_sdk.drivers import acp as acp_driver
 
         await asyncio.to_thread(acp_driver.prune_skill_view_aliases_at_stop)
+    # Shielded: a deadline cut ends this teardown, not the broker stop, which goes
+    # on through the exit's own tail.
+    await asyncio.shield(broker_stop)
 
 
 def _write_marker_worker(self: GatewayOrchestrator, run_marker: Any, port: int) -> None:
@@ -584,17 +620,15 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
             cleanup_orphaned_sessions(narrow_with_leaders=False)
         except Exception:
             pass  # force exit must never be blocked by bookkeeping
-        # os._exit skips atexit, so the member event log's own drain hook never
-        # runs. Bounded inside the module: a wedged disk delays this exit,
-        # never holds it.
-        try:
-            from kiro_crew import eventlog_hooks
+        # os._exit skips atexit, so the writes still queued in memory -- the
+        # session's log, trace spans, the member event log -- would die with the
+        # process: drained as the graceful exit drains them, each bounded so a
+        # wedged disk delays this exit, never holds it. Never raises.
+        from kiro_crew.pre_exec_stops import drain_queued_writes_blocking
 
-            eventlog_hooks.drain_for_shutdown()
-        except Exception:
-            pass  # force exit must never be blocked by bookkeeping
-        # Again, for whatever the gateway audited while the sweep and the
-        # event-log drain ran (the graceful teardown is still going on the
+        drain_queued_writes_blocking()
+        # Again, for whatever the gateway audited while the sweep and those
+        # drains ran (the graceful teardown is still going on the
         # loop). A no-op when nothing is queued. SEL BEFORE the gateway.log
         # tail, the order the graceful exit uses: draining gateway.log stops
         # its listener, and a SEL write failure would then log its "dropped N
@@ -757,15 +791,15 @@ async def _shutdown_and_exit(
 
     # Exit status for the os._exit below. 0 for an operator stop (SIGTERM,
     # `systemctl stop`, Ctrl-C) so a restart-on-failure supervisor leaves
-    # the gateway down as asked. Non-zero when the stale-asset watchdog is
-    # what set the event: that shutdown exists ONLY to be restarted, and
-    # a supervisor with `Restart=on-failure` semantics never relaunches an
-    # exit 0, and an older unit file may lack `Restart=always`, leaving
-    # the gateway down. The watchdog has already
-    # returned (True on the vanish path) by the time it sets the event, so
-    # its task result is the signal; see shutdown_exit_code.
+    # the gateway down as asked. Non-zero when one of the self-initiated
+    # shutdowns below set the event: that shutdown exists ONLY to be
+    # restarted, and a supervisor with `Restart=on-failure` semantics never
+    # relaunches an exit 0, and an older unit file may lack `Restart=always`,
+    # leaving the gateway down.
+    # The first term, the stale-asset watchdog's, is 0 in every state: that
+    # watchdog never sets the event (see shutdown_exit_code).
     #
-    # The listener guard is the other self-initiated shutdown: it set the
+    # The listener guard is one self-initiated shutdown: it set the
     # event because the TCP listener died and could not be rebound, so the
     # process was alive but unreachable. That state must never be an
     # exit 0 either -- the supervisor has to relaunch it.
@@ -776,13 +810,13 @@ async def _shutdown_and_exit(
     # and reading only the primary would turn that escalation into an exit 0
     # the supervisor does not relaunch.
     #
-    # The persistence watchdog is a third self-initiated shutdown: it set
+    # The persistence watchdog is a second self-initiated shutdown: it set
     # the event because the data home stopped persisting after a healthy
     # boot (a seccomp filter inherited from a torn-down sandbox turning
     # file opens into ENOSYS). That cannot be cured in-process, so it must
     # exit non-zero too for the supervisor to relaunch a fresh process.
     #
-    # A refused bind address is a fourth: the policy refuses the address
+    # A refused bind address is a third: the policy refuses the address
     # the gateway listens on and the in-app restart could not run, so a relaunch is
     # what binds the address the policy permits.
     exit_code = (
@@ -995,9 +1029,10 @@ _MARKER_WRITE_WAIT_SECS = 5.0
 # The second-signal force exit's backstop: the process ends this long after the
 # second signal whatever the ``kc-force-exit`` thread is doing. Past the sum of
 # that thread's own bounds -- two SEL flushes (``_HARD_EXIT_FLUSH_TIMEOUT_SECS``,
-# 3 s each), the member event-log drain (``SHUTDOWN_DRAIN_SECONDS``, 5 s) and the
-# gateway.log drain (2 s) -- with room for the orphan sweep, which has no bound
-# of its own, so it only ever cuts a step that has overrun.
-_FORCE_EXIT_DEADLINE_SECS = 20.0
+# 3 s each), the session log's drain (about 7 s), the trace span flush
+# (``EXIT_FLUSH_SECS``, 5 s), the member event-log drain (``SHUTDOWN_DRAIN_SECONDS``,
+# 5 s) and the gateway.log drain (2 s) -- with room for the orphan sweep, which has
+# no bound of its own, so it only ever cuts a step that has overrun.
+_FORCE_EXIT_DEADLINE_SECS = 30.0
 #: How long the first Ctrl+C waits for its user-stop mark before the stop starts.
 _CTRL_C_MARK_WAIT_SECS = 5.0

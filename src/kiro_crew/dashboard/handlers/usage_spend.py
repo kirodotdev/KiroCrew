@@ -43,7 +43,7 @@ def spend_key_for_slot(slot: str) -> str:
     owner, and a second owner of an identity rule is exactly how the spend join
     and the session list drifted apart before.
     """
-    return f"dashboard:{slot}" if _BARE_CHAT_SLOT_RE.match(slot) else slot
+    return f"dashboard:{slot}" if _BARE_CHAT_SLOT_RE.fullmatch(slot) else slot
 
 
 _SLOT_SPEND_CACHE: dict[str, dict[str, float]] = {}

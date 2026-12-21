@@ -314,6 +314,10 @@ export interface WindowOperations {
   /** Mount the overscan above the reader over the next frames instead of in
    *  this task (see LANDING_LEADING_STEPS). */
   stageLeadingOverscan: () => void
+  /** True while a session that opened at the bottom fills its overscan (see
+   *  entryFillSettled); `entryFillAtRef` is when that fill began. */
+  entryFillRef: Ref<boolean>
+  entryFillAtRef: Ref<number>
   mountIndex: (index: number, opts?: { unionOnly?: boolean }) => boolean
   estimateRowTop: (index: number) => number | null
 }
@@ -361,6 +365,9 @@ export function useWindowOperations<T>(ctx: {
   const lastRecomputeAtRef = useRef<number>(Number.NEGATIVE_INFINITY)
   const leadingCapRef = useRef<number | null>(null)
   const stageRafRef = useRef<number | null>(null)
+  // The window's start when the current overscan stage began (null until the
+  // stage's first recompute reads it). See the staged entry at the tail.
+  const stageFromRef = useRef<number | null>(null)
   // True from a staged entry at the bottom until the fill settles (see
   // entryFillSettled), ENTRY_FILL_MAX_MS passes, or a recompute runs away
   // from the bottom. Later resizes and width changes then mount at once.
@@ -422,7 +429,20 @@ export function useWindowOperations<T>(ctx: {
           // one task before any of their rows render and measure.
           const committed = entryFillRef.current ? windowRangeRef.current : null
           setWindowRange((prev) => {
-            const start = Math.min(cappedStart, Math.max(fullStart, prev.start))
+            let start = Math.min(cappedStart, Math.max(fullStart, prev.start))
+            // The window can already hold `cap` rows above the first visible
+            // one (the tail window it opened with, when the visible rows are
+            // tall). Then this step would mount nothing and leave the rest of
+            // the overscan to the last step, two frames per step later. Let it
+            // mount up to `cap` more rows toward the full overscan instead.
+            // Counted from where the window stood when this stage began:
+            // several recomputes run in the task that lands the page, and
+            // each stepping `cap` rows from the last one mounted a row per
+            // recompute in the frame right after the first paint.
+            if (start >= prev.start && prev.start > fullStart) {
+              stageFromRef.current ??= prev.start
+              start = Math.max(fullStart, Math.min(prev.start, stageFromRef.current - cap))
+            }
             return mergeWindowRange(prev, { start: committed ? unmeasuredStepStart(idx, start, committed) : start, end: count }, grow)
           })
           return
@@ -521,6 +541,7 @@ export function useWindowOperations<T>(ctx: {
     if (stageRafRef.current !== null) cancelAnimationFrame(stageRafRef.current)
     let step = 0
     leadingCapRef.current = LANDING_LEADING_STEPS[0]
+    stageFromRef.current = null
     entryFillRef.current = stickRef.current
     entryFillAtRef.current = performance.now()
     const nextFrame = (fn: () => void) => {
@@ -531,6 +552,7 @@ export function useWindowOperations<T>(ctx: {
     const advance = () => {
       step++
       leadingCapRef.current = step < LANDING_LEADING_STEPS.length ? LANDING_LEADING_STEPS[step] : null
+      stageFromRef.current = null
       recomputeRef.current(true)
       if (leadingCapRef.current !== null) nextFrame(advance)
     }
@@ -597,7 +619,7 @@ export function useWindowOperations<T>(ctx: {
     [getH, leadingOffset, scrollerRef, itemsRef, heightIndexRef],
   )
 
-  return { recomputeWindow, lastRecomputeAtRef, leadingCapRef, stageLeadingOverscan, mountIndex, estimateRowTop }
+  return { recomputeWindow, lastRecomputeAtRef, leadingCapRef, stageLeadingOverscan, entryFillRef, entryFillAtRef, mountIndex, estimateRowTop }
 }
 
 export function useCoverageWatchdog<T>(ctx: {

@@ -67,6 +67,13 @@ function storeWithWarmCd1() {
   })
 }
 
+// The sign-in-front probe's one request. Every other fetch goes to the real one.
+function answerHealth(answer: () => Response) {
+  const real = globalThis.fetch
+  return vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) =>
+    String(input) === '/api/health' ? Promise.resolve(answer()) : real(input, init))
+}
+
 const origLocation = window.location
 
 beforeEach(() => {
@@ -100,6 +107,43 @@ describe('InstancesViewport pane relay consumer', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it.each([
+    ['signs in every request', () => new Response('Access Required', { status: 403 }), true],
+    ['lets the probe through', () => new Response(JSON.stringify({ ok: true }), { status: 200 }), false],
+  ])('when the front %s, the watchdog says so or keeps a conditional hint', async (_label, answer, signin) => {
+    setHostname(TUNNEL_HOST)
+    vi.mocked(api.listInstances).mockResolvedValue(LIST_WITH_RELAY(true))
+    const health = answerHealth(answer)
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      renderWithProviders(<InstancesViewport />, { store: storeWithWarmCd1() })
+      await waitFor(() => expect(document.querySelector('iframe[src^="/instance-pane/"]')).not.toBeNull(), MINT_WAIT)
+      await waitFor(() => expect(health).toHaveBeenCalledWith('/api/health', expect.objectContaining({ credentials: 'omit' })), MINT_WAIT)
+      await act(async () => { vi.advanceTimersByTime(15_000) })
+      const notice = screen.getByTestId('instances-viewport-timeout-error')
+      const generic = i18nT('components.instancesViewport.the_tunnel_looks_connected_but_the_remote_dashbo')
+      if (signin) {
+        expect(notice).toHaveTextContent(i18nT('components.instancesViewport.pane_relay_signin_front_how'))
+        expect(notice).not.toHaveTextContent(generic)
+      } else {
+        // The hub cannot tell a refused pane from a restarting remote: both stay.
+        expect(notice).toHaveTextContent(generic)
+        expect(notice).toHaveTextContent(i18nT('components.instancesViewport.relay_pane_signin_hint'))
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('names the localhost route instead of the relay steps behind a front that signs in every request', async () => {
+    setHostname(TUNNEL_HOST)
+    vi.mocked(api.listInstances).mockResolvedValue(LIST_WITH_RELAY(false))
+    answerHealth(() => new Response(null, { status: 401 }))
+    renderWithProviders(<InstancesViewport />, { store: storeWithWarmCd1() })
+    expect(await screen.findByText(i18nT('components.instancesViewport.pane_relay_signin_front_how'), {}, MINT_WAIT)).toBeInTheDocument()
+    expect(screen.queryByText('kirocrew config set instances.pane_relay true')).toBeNull()
   })
 
   it('loads the pane through the relay path on a non-loopback origin with the relay on', async () => {
@@ -303,6 +347,7 @@ describe('InstancesViewport pane relay consumer', () => {
 
   it('keeps the loopback pane byte-identical on a loopback origin', async () => {
     setHostname('localhost', 'http:')
+    const health = answerHealth(() => new Response(null, { status: 403 }))
     vi.mocked(api.listInstances).mockResolvedValue(LIST_WITH_RELAY(true))
     renderWithProviders(<InstancesViewport />, { store: storeWithWarmCd1() })
 
@@ -315,6 +360,8 @@ describe('InstancesViewport pane relay consumer', () => {
     expect(frame.hasAttribute('sandbox')).toBe(false)
     // On loopback the relay is never used, so no capability is minted.
     expect(api.mintPaneRelayCapability).not.toHaveBeenCalled()
+    // Nor is the front probed: the relay is never offered here.
+    expect(health).not.toHaveBeenCalledWith('/api/health', expect.anything())
   })
 
   it('does not mint or mount when the relay is off on a non-loopback origin', async () => {

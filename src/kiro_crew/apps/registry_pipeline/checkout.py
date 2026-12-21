@@ -41,6 +41,7 @@ from kiro_crew.apps.registry_pipeline.git_targets import (
     _GIT_NO_REDIRECTS_PAIR,
     _git_network_failure_hint,
     _git_output_is_auth_shaped,
+    _git_output_is_no_read_access,
     _git_output_is_redirect,
     _git_output_is_ssh_name_unresolved,
     _git_target_is_unsupported,
@@ -619,8 +620,8 @@ async def _local_checkout(
     The transfer ran ``clone --no-checkout`` so the working tree is empty; this
     materialises it and runs the Git LFS smudge and any filter driver, which
     resolve from the operator's config because this step keeps *clone_env* rather
-    than the isolated transfer env. The LFS endpoint pin keeps a smudge on
-    *git_url*'s own host. Returns ``(exit_code, loggable_output)``.
+    than the isolated transfer env. The LFS endpoint pin keeps the smudge's API
+    request on *git_url*'s host. Returns ``(exit_code, loggable_output)``.
     """
     checkout_cmd = [
         git_bin,
@@ -1842,13 +1843,12 @@ async def _git_clone_or_pull(
                         )
                         + ".",
                     }
+            if _git_output_is_no_read_access(clone_output):
                 return {
                     "ok": False,
                     "name": dest.name,
                     "code": "git_clone_failed",
-                    "error": _with_redirect_hint(
-                        _with_network_hint("git clone failed", clone_output), clone_output
-                    ),
+                    "error": "Git clone failed: this account has no read access to the repository.",
                 }
             return {
                 "ok": False,
