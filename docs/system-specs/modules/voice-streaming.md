@@ -395,6 +395,15 @@ ignores any such event that carries no `autoSpeak`, so a speed change never
 stops the reading. Read again replays through the same synthesis path, so the
 replayed sentences use the rate saved at that moment.
 
+An open tab holds auto-speak, its after-dictation switch and the speech rate
+from its last read (socket open, or the `voice-config-changed` event of its own
+Settings). When the config watcher adopts a `voice_reply` change from any other
+writer (the CLI, a hand edit, another tab), the gateway pushes a `refresh`
+frame of kind `voice` after the live state is in force. Every tab re-reads
+`voiceConfig`, and one whose auto-speak is now off stops a reply it is reading,
+as turning the switch off in that tab does. A change the watcher defers (an
+unparseable config.json) sends no frame.
+
 The gateway applies the rate when it synthesizes, so pitch stays natural for
 every provider that accepts a speaking rate, and reads the saved value on each
 request. Polly's neural engine is the exception: it cannot accept the prosody

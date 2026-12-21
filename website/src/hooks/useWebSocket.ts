@@ -618,6 +618,7 @@ export function useWebSocket() {
             })
             if (!othersNow) dispatch(triggerLiveRefresh())
             if (kinds.includes('history')) dispatch(fetchHistory(false))
+            if (kinds.includes('voice')) voice.followVoiceConfig()
             break
           }
           case 'slot_clear': {

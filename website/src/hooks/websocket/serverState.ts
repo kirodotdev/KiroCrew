@@ -185,6 +185,9 @@ const NARROW_KINDS: Readonly<Record<string, readonly RefreshTarget[]>> = {
   cron_history: CRON_TARGETS,
   mcp_servers: [MCP_SERVERS_TARGET],
   artifact_folders: ARTIFACT_TARGETS,
+  // Pushed when the gateway adopts a `voice_reply` change: the voice hook
+  // re-reads the preference itself, so no query cache is stale.
+  voice: [],
 }
 
 /** Invalidate one cache a frame made stale. The crew registry (and the roster under
@@ -274,7 +277,7 @@ function scheduleTurnEndCronRefresh(qc: QueryClient, onCronsStale?: () => void):
  *  frame when it starts and when it ends. */
 const REGISTRY_NEUTRAL_KINDS: readonly string[] = [
   'crons', 'cron_history', 'lessons', 'taskrunner', 'update_available', 'update_failed', 'updating',
-  'mcp_servers',
+  'mcp_servers', 'voice',
 ]
 
 /** Whether a `refresh` frame can have changed an agent, a template or a crewmate.

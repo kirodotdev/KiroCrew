@@ -64,6 +64,7 @@ describe('auto-speak only after dictated messages', () => {
     vi.clearAllMocks()
     WS_INSTANCES.length = 0
     voiceConfig.autoSpeakAfterDictation = true
+    voiceConfig.autoSpeak = true
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     vi.stubGlobal('WebSocket', MockWebSocket)
     store.dispatch(setActiveSlot('slot-1'))
@@ -121,6 +122,25 @@ describe('auto-speak only after dictated messages', () => {
     await turn(ws, 'send-dictated', 1)
     await turn(ws, 'send-typed', 2)
     expect(api.voiceSynthesize).toHaveBeenCalledTimes(2)
+
+    hook.unmount()
+  })
+
+  it('follows an auto-speak change made elsewhere when the gateway pushes it', async () => {
+    voiceConfig.autoSpeakAfterDictation = false
+    const { hook, ws } = await mount()
+    voiceConfig.autoSpeak = false
+    act(() => { ws.simulateMessage({ type: 'refresh', data: { kinds: ['voice'] } }) })
+    await act(async () => {})
+
+    await turn(ws, 'send-typed', 1)
+    expect(api.voiceSynthesize).not.toHaveBeenCalled()
+
+    voiceConfig.autoSpeak = true
+    act(() => { ws.simulateMessage({ type: 'refresh', data: { kinds: ['voice'] } }) })
+    await act(async () => {})
+    await turn(ws, 'send-typed-2', 2)
+    expect(api.voiceSynthesize).toHaveBeenCalledTimes(1)
 
     hook.unmount()
   })

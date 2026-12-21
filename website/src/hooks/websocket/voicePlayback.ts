@@ -95,6 +95,10 @@ export interface VoicePlayback {
   releaseVoiceOnSocketLoss(): void
   /** Re-read the auto-speak preference from the server. */
   refreshAutoSpeak(): void
+  /** The gateway adopted a `voice_reply` change made elsewhere: re-read it,
+   *  and stop a reply being read when auto-speak is now off, as turning the
+   *  switch off in this tab does. */
+  followVoiceConfig(): void
   /** After a chunk flush landed text in the on-screen slot (`storeFocusedSlot`):
    *  speak the sentences it completed. */
   speakStreamedDelta(slot: string): void
@@ -469,17 +473,19 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
     const autoSpeaks = (slot: string) => speaksRepliesOf(slot) || (autoSpeakRef.current
       && (!afterDictationRef.current || turnWasDictated(selectSlotMessages(store.getState(), slot))))
 
-    const refreshAutoSpeak = () => {
+    const refreshAutoSpeak = (stopWhenOff = false) => {
       api.voiceConfig().then(c => {
         autoSpeakRef.current = !!c.autoSpeak
         afterDictationRef.current = !!c.autoSpeakAfterDictation
         speechRateRef.current = c.rate
+        if (stopWhenOff && !autoSpeakRef.current) stopVoice()
       }).catch(() => {})
     }
 
     return {
       releaseVoiceOnSocketLoss,
-      refreshAutoSpeak,
+      refreshAutoSpeak: () => refreshAutoSpeak(),
+      followVoiceConfig: () => refreshAutoSpeak(true),
       speakStreamedDelta(slot) {
         // Auto-speak the on-screen slot's newly-streamed sentences once per
         // flush, after the batched content has landed in the store, so the scan

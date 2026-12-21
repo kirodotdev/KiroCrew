@@ -3926,6 +3926,7 @@ no config save invalidates),
 `voice_reply` (→ `slack/handler_runtime/voice.py::apply_voice_reply_change`, which reads
 config.json once, strictly, off the loop and applies it with config.local.json merged over it
 through `_adopt_voice_reply`, the step `load_voice_reply_config` also ends in;
+once it is in force the watcher pushes a `voice` refresh frame so open dashboard tabs re-read auto-speak;
 a config.json that does not parse leaves the Slack voice state as it was and the applier
 raises `ConfigDeferred` for its paths, while an unparseable overlay contributes nothing, as
 the loader treats it; the watcher diffs the base view, so an edit to config.local.json alone
