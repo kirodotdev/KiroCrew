@@ -366,7 +366,7 @@ describe('KiroSignInCard: the Kiro CLI harness', () => {
     const notice = await screen.findByTestId('kiro-sign-in-sources')
     expect(notice).toHaveAttribute('data-notice', 'kiro_cli_harness_signed_out')
     expect(notice).toHaveTextContent("Kiro CLI isn't signed in")
-    expect(notice).toHaveTextContent('Choose Kiro Agent to run on a sign-in made here, or sign Kiro CLI in by running kiro-cli login in a terminal.')
+    expect(notice).toHaveTextContent('Choose Kiro Agent to use a sign-in made here, or run kiro-cli login in a terminal.')
     expect(within(notice).getByTestId('kiro-sign-in-open-agent-harness')).toBeInTheDocument()
     await expectStoredSignInSecondary()
   })

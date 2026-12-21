@@ -287,7 +287,7 @@ describe('KnowledgeSettingsTab', () => {
       vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 500 })) as unknown as typeof fetch)
       wrap()
       expect(await screen.findByTestId('knowledge-backend-list-error')).toHaveTextContent(
-        "Couldn't load the harness list, so it may be incomplete or out of date.",
+        'The harness list did not load and may be incomplete or out of date.',
       )
       // With no schema to name it, Default stays bare and the description names
       // no harness rather than guessing one.

@@ -135,7 +135,7 @@ describe('Decisions preview card', () => {
     stubGateway(new Error('offline'))
     renderSection()
     await waitFor(() => {
-      expect(screen.getByText(/could not read the settings/i)).toBeInTheDocument()
+      expect(screen.getByText(/The settings did not load/i)).toBeInTheDocument()
     })
     expect(screen.queryByText(/older than this feature/i)).toBeNull()
     expect(decisionsSwitch().getAttribute('aria-disabled')).toBe('true')
@@ -247,7 +247,7 @@ describe('Decisions preview card', () => {
     })
     decisionsSwitch().click()
     await waitFor(() => {
-      expect(screen.getByText(/could not save this change/i)).toBeInTheDocument()
+      expect(screen.getByText(/The saved setting is unchanged\. Make the change again/i)).toBeInTheDocument()
     })
     // The same notice serves the tier pickers, the history number box and the key
     // field, none of which is a switch, so its words name no control.
@@ -1736,7 +1736,7 @@ describe('Decisions preview card', () => {
       expect(notice).toHaveAttribute('role', 'status')
       expect(notice.textContent).toContain('Decisions')
       expect(notice.textContent).toContain(
-        "Your administrator's policy turns off decision models for this dashboard, so their settings are not shown here.",
+        "Your administrator's policy turns off decision models for this dashboard. Their settings are hidden here.",
       )
       // About this dashboard only: a policy can still permit Slack or another channel.
       expect(notice.textContent).not.toMatch(/Nothing is sent|none runs|built-in rules/)
@@ -1776,7 +1776,7 @@ describe('Decisions preview card', () => {
       await act(async () => {
         await client.invalidateQueries({ queryKey: ['dashboardConfig'] })
       })
-      await waitFor(() => expect(screen.getByText(/could not read the settings/i)).toBeInTheDocument(), HOSTED_KEY_DRAWS)
+      await waitFor(() => expect(screen.getByText(/The settings did not load/i)).toBeInTheDocument(), HOSTED_KEY_DRAWS)
       expect(screen.queryByTestId('decisions-admin-disabled')).toBeNull()
       // And it offers no write against a ceiling it could not read.
       expect(decisionsSwitch().getAttribute('aria-disabled')).toBe('true')
@@ -1803,7 +1803,7 @@ describe('Decisions preview card', () => {
       vi.spyOn(api, 'dashboardConfig').mockRejectedValue(new Error('offline'))
       renderSection()
       await waitFor(() => {
-        expect(screen.getByText(/could not read the settings/i)).toBeInTheDocument()
+        expect(screen.getByText(/The settings did not load/i)).toBeInTheDocument()
       })
       // The card is PRESENT — that is the whole point — and offers no write against a
       // ceiling it could not read.
@@ -1823,7 +1823,7 @@ describe('Decisions preview card', () => {
         expect(screen.getByRole('switch', { name: /Webhooks/i })).toBeInTheDocument()
       })
       expect(screen.queryByRole('switch', { name: 'Decisions' })).toBeNull()
-      expect(screen.queryByText(/could not read the settings/i)).toBeNull()
+      expect(screen.queryByText(/The settings did not load/i)).toBeNull()
     })
 
     it('draws the card when the ceiling permits it', async () => {

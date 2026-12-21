@@ -1496,7 +1496,7 @@ describe('CrewEditorNextDialog — Behavior / Approvals', () => {
     expect(within(dialog).queryByTestId('next-model-pin-unserved')).toBeNull()
     // It says why the pick is not the model in use: which harness lacks it.
     expect(readout).toHaveTextContent(
-      `${acpBackendName({ id: 'codex' })} doesn't offer claude-fable-5, so this bot runs on openai.gpt-5.6-terra.`,
+      `${acpBackendName({ id: 'codex' })} does not offer claude-fable-5. This bot runs on openai.gpt-5.6-terra.`,
     )
     expect(within(dialog).queryByTestId('next-model-uses-line')).toBeNull()
   })
@@ -1516,7 +1516,7 @@ describe('CrewEditorNextDialog — Behavior / Approvals', () => {
     })
     const dialog = await openNew()
     const line = await within(dialog).findByTestId('next-model-auto-instead')
-    expect(line).toHaveTextContent("Codex doesn't offer claude-fable-5, so a model is picked automatically.")
+    expect(line).toHaveTextContent("Codex does not offer claude-fable-5. A model is picked automatically.")
     expect(within(dialog).queryByTestId('next-model-uses-line')).toBeNull()
     expect(within(dialog).queryByTestId('next-model-runs-instead')).toBeNull()
   })

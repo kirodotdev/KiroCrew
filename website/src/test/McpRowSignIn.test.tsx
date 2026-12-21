@@ -192,7 +192,7 @@ describe('McpRowSignIn', () => {
     await tickPolls(1)
 
     expect(screen.getByRole('alert')).toHaveTextContent(
-      'The approval address from idp.example/oauth2/authorize looked like it carried a credential',
+      'The approval address from idp.example/oauth2/authorize looked like it held a credential',
     )
     expect(screen.getByText(/add it to oauth_endpoints\.json/)).toHaveTextContent('idp.example/oauth2/authorize')
     expect(screen.getByRole('link', { name: /Documentation/ })).toHaveAttribute(
@@ -211,7 +211,7 @@ describe('McpRowSignIn', () => {
     fireEvent.click(screen.getByRole('button', { name: /Sign in/ }))
     await tickPolls(1)
 
-    expect(screen.getByRole('alert')).toHaveTextContent(/containing credential-like data/)
+    expect(screen.getByRole('alert')).toHaveTextContent(/held credential-like data/)
     expect(screen.queryByRole('link', { name: /Documentation/ })).not.toBeInTheDocument()
   })
 

@@ -247,47 +247,47 @@ describe('connecting a new provider', () => {
     {
       reason: 'mint_timeouterror',
       state: 'failed',
-      expected: 'Action failed: Authorization setup timed out before an approval address was ready. Try connecting again.',
+      expected: 'Couldn\'t finish this action. Authorization setup timed out before an approval address was ready. Try connecting again.',
     },
     {
       reason: 'mint_process_gone',
       state: 'expired',
-      expected: 'Action failed: The authorization process stopped before approval finished. Try connecting again.',
+      expected: 'Couldn\'t finish this action. The authorization process stopped before approval finished. Try connecting again.',
     },
     {
       reason: 'mint_server_absent',
       state: 'failed',
-      expected: 'Action failed: The MCP server entry disappeared before authorization could start. Try connecting again.',
+      expected: 'Couldn\'t finish this action. The MCP server entry disappeared before authorization could start. Try connecting again.',
     },
     {
       reason: 'mint_kiro_cli_missing',
       state: 'failed',
-      expected: 'Action failed: Kiro Crew cannot sign in to Notion on this machine yet.',
+      expected: 'Couldn\'t finish this action. Kiro Crew cannot sign in to Notion on this machine yet.',
     },
     {
       reason: 'mint_saved_sign_in_off',
       state: 'failed',
-      expected: 'Action failed: Turn on Remember MCP sign-ins across sessions in Settings, then press Connect again.',
+      expected: 'Couldn\'t finish this action. Turn on Remember MCP sign-ins across sessions in Settings, then press Connect again.',
     },
     {
       reason: 'mint_saved_sign_in_off_local',
       state: 'failed',
-      expected: 'Action failed: Set agent.kas_persist_mcp_sign_in to true in config.local.json, then press Connect again.',
+      expected: 'Couldn\'t finish this action. Set agent.kas_persist_mcp_sign_in to true in config.local.json, then press Connect again.',
     },
     {
       reason: 'mint_kiro_cli_signed_out',
       state: 'failed',
-      expected: 'Action failed: Connect needs kiro-cli installed and signed in on this machine. Install kiro-cli, run kiro-cli login, then try connecting again.',
+      expected: 'Couldn\'t finish this action. Connect needs kiro-cli installed and signed in on this machine. Install kiro-cli, run kiro-cli login, then try connecting again.',
     },
     {
       reason: 'mint_url_rejected',
       state: 'failed',
-      expected: 'Action failed: The provider returned an approval address containing credential-like data, so it was not displayed.',
+      expected: "Couldn't finish this action. The provider's approval address held credential-like data and was not shown.",
     },
     {
       reason: 'mint_future_reason',
       state: 'failed',
-      expected: 'Action failed: Authorization setup failed before an approval address was ready. Try connecting again.',
+      expected: 'Couldn\'t finish this action. Authorization setup failed before an approval address was ready. Try connecting again.',
     },
   ])('explains $state mint reason $reason', async ({ reason, state, expected }) => {
     connectionsMintState.mockResolvedValue({ slug: 'notion', state, reason, token: 'tok1' })
@@ -315,7 +315,7 @@ describe('connecting a new provider', () => {
 
     await waitFor(() => {
       expect(within(card('notion')).getByRole('alert')).toHaveTextContent(
-        'Action failed: Turn on MCP sign-in by Kiro Crew, then press Connect again.',
+        'Couldn\'t finish this action. Turn on MCP sign-in by Kiro Crew, then press Connect again.',
       )
     })
     expect(card('notion')).not.toHaveTextContent('kiro-cli')
@@ -338,7 +338,7 @@ describe('connecting a new provider', () => {
 
     await waitFor(() => {
       expect(within(card('notion')).getByRole('alert')).toHaveTextContent(
-        'Action failed: Notion did not ask for a sign-in, so nothing was connected. Turn on MCP sign-in by Kiro Crew to connect it.',
+        "Couldn't finish this action. Turn on MCP sign-in by Kiro Crew, then connect Notion again.",
       )
     })
     const link = within(card('notion')).getByRole('link', { name: 'Open Kiro Crew sign-in setting' })
@@ -363,7 +363,7 @@ describe('connecting a new provider', () => {
 
     await waitFor(() => {
       expect(within(card('notion')).getByRole('alert')).toHaveTextContent(
-        "Action failed: Notion did not ask for a sign-in, so nothing was connected. Connecting again won't change that here.",
+        "Couldn't finish this action. Notion did not ask for a sign-in. Connecting again here ends the same way.",
       )
     })
     expect(within(card('notion')).queryByRole('link', { name: 'Open Kiro Crew sign-in setting' })).toBeNull()
@@ -380,7 +380,7 @@ describe('connecting a new provider', () => {
 
     await waitFor(() => {
       expect(within(card('notion')).getByRole('alert'))
-        .toHaveTextContent('Action failed: Sign-in timed out. Connect again.')
+        .toHaveTextContent('Couldn\'t finish this action. Sign-in timed out. Connect again.')
     })
   })
 
@@ -408,7 +408,7 @@ describe('connecting a new provider', () => {
 
     await waitFor(() => {
       expect(within(card('notion')).getByRole('alert')).toHaveTextContent(
-        'Action failed: The saved sign-in could not be confirmed. Try connecting again.',
+        'Couldn\'t finish this action. The saved sign-in could not be confirmed. Try connecting again.',
       )
       expect(card('notion')).toHaveAttribute('data-state', 'not-verified')
     })
@@ -455,7 +455,7 @@ describe('connecting a new provider', () => {
 
     await waitFor(() => {
       expect(within(card('notion')).getByRole('alert'))
-        .toHaveTextContent('Action failed: The provider did not accept the sign-in. Connect again.')
+        .toHaveTextContent('Couldn\'t finish this action. The provider did not accept the sign-in. Connect again.')
       expect(card('notion')).toHaveAttribute('data-state', 'not-verified')
     })
   })
@@ -646,7 +646,7 @@ describe('connecting a new provider', () => {
 
     connectionsMintState.mockResolvedValue({ slug: 'gmail', state: 'failed', reason: 'mint_no_sign_in_request', token: 'tok1' })
     await waitFor(() => {
-      expect(row().textContent).toContain('Action failed:')
+      expect(row().textContent).toContain("Couldn't finish this action.")
     }, { timeout: 8000 }).catch(e => {
       throw new Error(`${e}\nROW: ${row().getAttribute('data-state')} ${row().textContent}`)
     })
@@ -843,7 +843,7 @@ describe('relaying the loopback return address', () => {
     fireEvent.change(input, { target: { value: 'http://127.0.0.1:4321/?code=one-time' } })
     fireEvent.click(within(card('notion')).getByRole('button', { name: 'Complete' }))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Action failed: relay refused')
+    expect(await screen.findByRole('alert')).toHaveTextContent('Couldn\'t finish this action. relay refused')
     expect(relayInput()).toHaveValue('http://127.0.0.1:4321/?code=one-time')
   })
 
@@ -861,7 +861,7 @@ describe('relaying the loopback return address', () => {
 
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('This approval is no longer active. Cancel, then connect again to start a new one.')
-    expect(alert).not.toHaveTextContent('Action failed')
+    expect(alert).not.toHaveTextContent("Couldn't finish this action")
     expect(alert).not.toHaveTextContent(message)
     // The Cancel the message names is on the card, and the spent address is gone.
     expect(within(card('notion')).getByRole('button', { name: 'Cancel' })).toBeEnabled()
@@ -922,7 +922,7 @@ describe('relaying the loopback return address', () => {
 
     await waitFor(
       () => expect(within(card('notion')).getByRole('alert'))
-        .toHaveTextContent('Action failed: The provider did not accept the sign-in. Connect again.'),
+        .toHaveTextContent('Couldn\'t finish this action. The provider did not accept the sign-in. Connect again.'),
       { timeout: 8000 },
     )
     expect(screen.queryByText('Return address delivered. Checking the connection…')).toBeNull()

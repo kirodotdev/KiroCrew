@@ -556,7 +556,7 @@ describe('DecisionsProviderPicker', () => {
       </QueryClientProvider>,
     )
     expect(
-      await screen.findByText("Could not read this machine's memory, so no model is marked as recommended."),
+      await screen.findByText("This machine's memory could not be read."),
     ).toBeTruthy()
     expect(screen.getByRole('button', { name: /Ask the agent/i })).toBeTruthy()
     expect(screen.getByRole('radio', { name: 'Plumb-4B' })).toBeTruthy()

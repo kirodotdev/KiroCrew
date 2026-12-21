@@ -314,7 +314,7 @@ describe('AgentBackendTab detail card', () => {
     expect(row?.textContent).not.toContain('Not available.')
     // And the reason, because "not measured" alone is not something a reader can act
     // on: the cell is waiting for a live run.
-    expect(row?.textContent).toContain('Nobody has tried this on a real session yet')
+    expect(row?.textContent).toContain('nobody has tried it on a real session')
     // A third GLYPH, asserted by DISTINCTNESS rather than by the icon's name: either
     // of the other two marks would put this cell back in the state it is being lifted
     // out of, while which icon carries the third meaning is a design choice a test
