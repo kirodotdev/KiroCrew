@@ -152,7 +152,7 @@ def _resolve_trusted(name: str) -> str | None:
             ):
                 continue  # symlink escaped the trusted set
             info = resolved.stat()
-        except OSError:
+        except (OSError, RuntimeError):  # RuntimeError: a symlink loop before 3.13
             continue
         if info.st_uid != 0:
             continue  # not root-owned

@@ -127,6 +127,14 @@ class TestAppArmorGate:
             assert "run the same command again" in outcome.message
             assert "`kirocrew" not in outcome.message
 
+    def test_parser_symlink_loop_reads_as_not_installed(self, monkeypatch, tmp_path):
+        """Python 3.12 raises RuntimeError for a loop; it must not crash status."""
+        from kiro_crew.service import apparmor as aa
+
+        (tmp_path / "apparmor_parser").symlink_to(tmp_path / "apparmor_parser")
+        monkeypatch.setattr(aa, "_TRUSTED_BIN_DIRS", (str(tmp_path),))
+        assert aa._resolve_trusted("apparmor_parser") is None
+
     def test_unrestricted_host_stays_not_needed(self, monkeypatch):
         aa = self._gate(monkeypatch, sysctl="0", parser=None)
         outcome = aa.install_launcher(None, None, None, 1000, 1000, "/opt/kiro/App.AppImage")
