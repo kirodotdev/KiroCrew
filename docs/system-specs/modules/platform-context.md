@@ -785,7 +785,7 @@ Then a person does the rest:
    - `must_be_zero`: an `OFF-BEHAVIOUR` or `UNKNOWN` id failed, so switch off differs from main: fix the code, never re-class the id;
    - `not_run`: the file ran no test. Fix a collection error (its id is under `new` too). Where main's copy skips every test on this host by design, add a `GUARD3_ALL_SKIP` row that says why;
    - `skip_runs`: the file of a `GUARD3_ALL_SKIP` row ran a test, so drop the row;
-   - `incomplete`: the run did not finish, wrote no junit report, or exited 1 with no failing id in it. Run Guard 3 again on the same files.
+   - `incomplete`: the run did not finish, wrote no junit report, exited 1 with no failing id in it, or got pytest arguments after `--`. Run Guard 3 again on the same files with no argument after `--`.
 4. Run the `test_runtime_fabric_*` tests. A static pin whose value main moved fails there with the value to pin.
 
 The re-pin goes in a commit of its own.
