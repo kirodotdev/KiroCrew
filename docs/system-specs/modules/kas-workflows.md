@@ -203,7 +203,11 @@ nobody watches.
   list Kiro Agent filters its tools with, so an entry matches exactly as Kiro
   Agent's `matchesPattern`, in Kiro Agent's tool filter, has it: an id (`execute_bash`
   also matches `execute_pwsh`, and the reverse), a tag (`shell`, `write`,
-  `@builtin`), or a `*` or `?` pattern over ids and tags. The write tools are the
+  `@builtin`), or a `*` or `?` pattern over ids and tags. The shell counted is the
+  one Kiro Agent mounts on this platform, `execute_bash` on Linux and macOS and
+  `execute_pwsh` on Windows; an exact id of either shell matches it, while a `*` or
+  `?` pattern meets only the mounted one, so on Linux `execute_p*` plus a write
+  tool gets no workflows and an exclusion of `execute_p*` takes none away. The write tools are the
   file writers Kiro Agent tags `write`: `fs_write`, `str_replace`, `fs_append` and
   `delete_file`. Kiro Agent tags `code` `write` too, but mounts it only while code
   intelligence is on, so `code` is not counted: an agent whose only write tool is

@@ -14,6 +14,7 @@ import pytest
 from aiohttp.test_utils import make_mocked_request
 from kas_workflow_helpers import ChatProvider, FakeRuntime
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import kas_cli_settings
 from kiro_crew.acp.harness import SessionExtras
 from kiro_crew.acp.kas_engine_features import KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION
@@ -377,6 +378,47 @@ def test_excluding_every_file_writer_but_code_gives_no_workflows(
 
     # When / Then: code does not count as a write tool, so it does not allow a run's steps
     assert chat.agent_allows_workflows([agent], "mine") is False
+
+
+@pytest.mark.parametrize(
+    ("windows", "tools"),
+    [(False, ["execute_p*", "fs_write"]), (True, ["execute_b*", "fs_write"])],
+)
+def test_a_glob_of_only_the_other_platforms_shell_gives_no_workflows(monkeypatch, windows, tools):
+    # Given: a platform, and an agent whose list has a file write tool and a pattern
+    # that matches only the shell id Kiro Agent mounts on the other platform
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+
+    # When / Then: its chat mounts no shell, so it does not allow a run's steps
+    assert chat.agent_allows_workflows([{"id": "mine", "tools": tools}], "mine") is False
+
+
+@pytest.mark.parametrize(
+    ("windows", "excluded"),
+    [(False, ["execute_p*"]), (True, ["execute_b*"])],
+)
+def test_excluding_only_the_other_platforms_shell_keeps_workflows(monkeypatch, windows, excluded):
+    # Given: a platform, and an agent granting every tool but a pattern that matches
+    # only the shell id Kiro Agent mounts on the other platform
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+    agent = {"id": "mine", "tools": "*", "excludedTools": excluded}
+
+    # When / Then: it keeps this platform's shell, so it allows a run's steps
+    assert chat.agent_allows_workflows([agent], "mine") is True
+
+
+@pytest.mark.parametrize(
+    ("windows", "entry"),
+    [(False, "execute_pwsh"), (True, "execute_bash")],
+)
+def test_an_exact_entry_of_either_shell_id_counts_on_every_platform(monkeypatch, windows, entry):
+    # Given: a platform, and an agent listing a file write tool and the other
+    # platform's shell id exactly, which Kiro Agent pairs with the mounted shell
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+    tools = [entry, "fs_write"]
+
+    # When / Then: the entry grants the mounted shell, so it allows a run's steps
+    assert chat.agent_allows_workflows([{"id": "mine", "tools": tools}], "mine") is True
 
 
 @pytest.mark.asyncio

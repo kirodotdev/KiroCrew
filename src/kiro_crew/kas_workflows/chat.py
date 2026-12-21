@@ -25,6 +25,7 @@ import logging
 import weakref
 from typing import Any, NamedTuple
 
+from kiro_crew import platform_compat
 from kiro_crew.agent_sdk.tool_search import _kas_pattern_matches
 
 logger = logging.getLogger(__name__)
@@ -295,16 +296,15 @@ class _StepTool(NamedTuple):
     tags: tuple[str, ...]
 
 
-#: The tools a run's steps use whatever the chat agent's list says: Kiro Agent's
-#: step agents carry the shell and file writes. A chat agent whose list grants
-#: neither cannot start work it could not do itself. The ids and tags are Kiro
-#: Agent's: the shell (``tools/default/execute-bash.ts``), and the file writers
-#: tagged ``write`` (``fs_write``, ``str_replace``, ``fs_append``, the ones its
+#: The file writers a run's steps use whatever the chat agent's list says: Kiro
+#: Agent's step agents carry the shell (:func:`_step_shell`) and file writes. A
+#: chat agent whose list grants neither cannot start work it could not do itself.
+#: The ids and tags are Kiro Agent's: the file writers tagged ``write``
+#: (``fs_write``, ``str_replace``, ``fs_append``, the ones its
 #: ``workflow/agent-write-access.ts`` ``FILE_WRITER_PROBE_TOOLS`` counts, plus
 #: ``delete_file``). ``code`` is tagged ``write`` too but is not counted: Kiro
 #: Agent mounts it only with code intelligence on, so an agent whose only write
 #: tool is ``code`` gets no workflows.
-_STEP_SHELL = tuple(_StepTool(i, ("shell", "@builtin")) for i in ("execute_bash", "execute_pwsh"))
 _STEP_WRITES = tuple(
     _StepTool(i, ("write", "@builtin"))
     for i in ("fs_write", "str_replace", "fs_append", "delete_file")
@@ -314,6 +314,17 @@ _RUN_TOOL = (_StepTool("run_workflow", ("@builtin",)),)
 #: The shell's two ids, which Kiro Agent's matcher pairs for an exact entry
 #: (``tools/tool-filter.ts`` ``PLATFORM_TOOL_ALIASES``).
 _PLATFORM_ALIASES = {"execute_bash": "execute_pwsh", "execute_pwsh": "execute_bash"}
+
+
+def _step_shell() -> tuple[_StepTool, ...]:
+    """The shell Kiro Agent mounts on this platform (``tools/default/execute-bash.ts``).
+
+    ``execute_pwsh`` on Windows, ``execute_bash`` elsewhere, read on every call as
+    ``acp.kas_agents`` reads it for a job's shell. A pattern meets only this id and
+    its tags; an exact entry of the other id still meets it (:data:`_PLATFORM_ALIASES`).
+    """
+    shell = "execute_pwsh" if platform_compat.IS_WINDOWS else "execute_bash"
+    return (_StepTool(shell, ("shell", "@builtin")),)
 
 
 def _matches(tool: _StepTool, pattern: str) -> bool:
@@ -334,7 +345,8 @@ def agent_allows_workflows(agents: list[dict[str, Any]] | None, active_agent: st
     """Whether *active_agent*'s projected definition in *agents* allows what a run's steps do.
 
     True for a ``"*"`` list, a list matching ``run_workflow``, or one matching both
-    the shell and a write tool, when no ``excludedTools`` entry matches the shell or
+    the shell Kiro Agent mounts on this platform (:func:`_step_shell`) and a write
+    tool, when no ``excludedTools`` entry matches that shell or
     ``run_workflow`` and at least one write tool is left after them (Kiro Agent's
     filter removes only the tools an exclusion matches); each entry read as Kiro
     Agent's matcher reads it (:func:`_matches`). False for any other list, for a
@@ -345,12 +357,13 @@ def agent_allows_workflows(agents: list[dict[str, Any]] | None, active_agent: st
         if not isinstance(definition, dict) or definition.get("id") != active_agent:
             continue
         excluded = _entries(definition.get("excludedTools"))
+        shell = _step_shell()
 
         def dropped(tool: _StepTool) -> bool:
             return any(_matches(tool, e) for e in excluded)
 
         writes = tuple(t for t in _STEP_WRITES if not dropped(t))
-        if not writes or any(dropped(t) for t in (*_STEP_SHELL, *_RUN_TOOL)):
+        if not writes or any(dropped(t) for t in (*shell, *_RUN_TOOL)):
             return False
         tools = definition.get("tools")
         if tools == "*":
@@ -360,7 +373,7 @@ def agent_allows_workflows(agents: list[dict[str, Any]] | None, active_agent: st
         def granted(group: tuple[_StepTool, ...]) -> bool:
             return any(_matches(t, e) for e in entries for t in group)
 
-        return granted(_RUN_TOOL) or (granted(_STEP_SHELL) and granted(writes))
+        return granted(_RUN_TOOL) or (granted(shell) and granted(writes))
     return False
 
 
