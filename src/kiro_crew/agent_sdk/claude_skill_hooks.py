@@ -133,11 +133,11 @@ def rows(files: tuple[tuple[str, str], ...]) -> tuple[tuple[tuple[str, str], ...
     return tuple(out), whole
 
 
-def _fence_spans(text: str, strict: bool) -> tuple[int, int] | None:
+def _fence_spans(text: str, strict: bool) -> tuple[int, int | None] | None:
     """``(start, end)`` offsets of the text between the front-matter fences of
     *text*, split into lines on LF / CR only (*strict*, as YAML 1.2 and Claude Code
     do) or on every Unicode line break, each fence line read loosely; None when this
-    reading finds no closed front matter."""
+    reading finds no opening fence; ``(start, None)`` when it opens and never closes."""
     pieces = re.split(r"(\r\n|\r|\n)", text) if strict else text.splitlines(keepends=True)
     lines: list[tuple[int, str]] = []
     offset = 0
@@ -158,7 +158,7 @@ def _fence_spans(text: str, strict: bool) -> tuple[int, int] | None:
     for start, line in lines[first + 1 :]:
         if line.strip() in (_FENCE, "..."):
             return body, start
-    return None
+    return body, None
 
 
 def frontmatter(raw: bytes) -> str | None:
@@ -170,10 +170,13 @@ def frontmatter(raw: bytes) -> str | None:
     front matter ends can leave a line of it unscanned.
     """
     text = raw[:_MAX_READ].decode("utf-8", errors="replace").lstrip("\ufeff")
-    spans = [s for s in (_fence_spans(text, True), _fence_spans(text, False)) if s]
-    if not spans:
-        return _UNCLOSED if len(raw) > _MAX_READ else None
-    return text[min(s[0] for s in spans) : max(s[1] for s in spans)].rstrip("\r\n")
+    opened = [s for s in (_fence_spans(text, True), _fence_spans(text, False)) if s]
+    closed = [(a, b) for a, b in opened if b is not None]
+    if not closed:
+        # Only a front matter that opens can run past the read; a file that does not
+        # open one (a long reference doc) has none.
+        return _UNCLOSED if opened and len(raw) > _MAX_READ else None
+    return text[min(a for a, _b in closed) : max(b for _a, b in closed)].rstrip("\r\n")
 
 
 #: A YAML or JSON escape that could spell a letter of ``hooks`` in a quoted key.

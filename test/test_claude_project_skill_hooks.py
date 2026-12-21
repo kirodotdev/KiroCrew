@@ -743,3 +743,12 @@ def test_unlistable_folders_count_toward_the_scan_bound(tmp_path, monkeypatch):
     finally:
         for d in locked:
             d.chmod(0o755)
+
+
+def test_a_large_doc_with_no_front_matter_holds_nothing(tmp_path):
+    repo = _repo(tmp_path)
+    path = repo / ".claude" / "commands" / "docs" / "big.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("# Reference\n\n" + "Plain text line.\n" * 80_000, encoding="utf-8")
+
+    assert folder_hold(repo).files == ()
