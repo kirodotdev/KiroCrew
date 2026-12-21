@@ -97,11 +97,13 @@ class _Store(ScriptHookStore):
     def __init__(self) -> None:
         super().__init__(load=False)
         self.fired: list[tuple[str, str | None, bool]] = []
+        self.prompts: list[str] = []
 
     async def fire(self, event, context="", **kw):  # type: ignore[override]
         spec = [h.event for h in kw.get("extra_hooks") or ()]
         self.fired.append((event, kw.get("session_key"), event in spec))
         if event == HOOK_EVENT_USER_PROMPT_SUBMIT:
+            self.prompts.append(context)
             return [
                 ScriptHookResult(
                     hook_id="h", hook_name="h", event=event, exit_code=0, stdout="CTX-1"
@@ -172,9 +174,9 @@ def test_stop_fires_only_for_a_turn_that_landed(store):
     async def _run() -> None:
         hooks, _prompt = await StepTurnHooks.open(_Session(), "wf:wf1:0", "p", is_new=False)
         store.fired.clear()
-        await hooks.stop("cancelled", "cut off")
+        await hooks.stop(False, "cut off")
         assert store.fired == []
-        await hooks.stop("end_turn", "DONE")
+        await hooks.stop(True, "DONE")
 
     asyncio.run(_run())
     assert store.fired == [(HOOK_EVENT_STOP, "wf:wf1:0", True)]
@@ -197,3 +199,75 @@ def test_a_warm_worker_fires_agent_spawn_on_its_first_step_only(store, monkeypat
     spawned = [row for row in store.fired if row[0] == HOOK_EVENT_AGENT_SPAWN]
     assert spawned == [(HOOK_EVENT_AGENT_SPAWN, "wf-pool:wf1:0", True)]
     assert [row[0] for row in store.fired].count(HOOK_EVENT_STOP) == 2
+
+
+class _CappedSession(_Session):
+    """A step session whose agent keeps calling tools past the step's call cap."""
+
+    async def stream(self, message, **_kw):
+        self.prompts.append(str(message))
+        for n in range(3):
+            yield AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id=f"c{n}", tool_name="shell")
+            yield AcpEvent(
+                kind=EVENT_TOOL_RESULT,
+                tool_call_id=f"c{n}",
+                tool_output="hi",
+                tool_status="completed",
+                tool_final=True,
+            )
+        yield AcpEvent(kind=EVENT_TEXT_CHUNK, text="DONE")
+        yield AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
+
+
+def test_a_pooled_step_past_the_call_cap_fires_no_stop(store, monkeypatch):
+    import kiro_crew.workflows.agent_exec as agent_exec
+    import kiro_crew.workflows.agent_pool as agent_pool
+
+    monkeypatch.setattr(agent_exec, "_MAX_TURNS_PER_STEP", 1)
+    monkeypatch.setattr(agent_pool, "_MAX_TURNS_PER_STEP", 1)
+    stop = agent_exec.StepStopWatch()
+    asyncio.run(_run_step(_CappedSession(), "do work", key="wf-pool:wf1:0", stop=stop))
+    assert HOOK_EVENT_STOP not in [row[0] for row in store.fired]
+    with pytest.raises(RuntimeError, match="max_turn_requests"):
+        stop.raise_if_interrupted()
+
+
+class _Scope:
+    """A memory scope that builds context in front of each step's prompt."""
+
+    def worker_key(self, key: str) -> str:
+        return key
+
+    async def prepare(self, context_builder, key) -> None:
+        return None
+
+    async def prompt(self, context_builder, key, prompt, **_kw) -> str:
+        return f"[MEMORY] {prompt}"
+
+    async def validate(self) -> None:
+        return None
+
+
+def test_a_warm_step_submits_its_own_prompt_not_the_built_one(store, monkeypatch):
+    import kiro_crew.workflows.agent_pool as agent_pool
+
+    monkeypatch.setattr(agent_pool, "wait_for_declared_mcp", AsyncMock())
+    worker = agent_pool._WorkflowSessionWorker(
+        MagicMock(), key="wf-pool:wf1:0", agent="a1", model=None, cwd=None, memory_scope=_Scope()
+    )
+    session = _Session()
+    worker._provider = session
+    assert asyncio.run(worker.send_message("do work")) == "DONE"
+    assert store.prompts == ["do work"]
+    assert "CTX-1" in session.prompts[0] and session.prompts[0].endswith("[MEMORY] do work")
+
+
+def test_an_own_session_step_submits_its_own_prompt_not_the_built_one(store):
+    session = _Session()
+    sessions = MagicMock()
+    sessions.get_or_create = AsyncMock(return_value=(session, False, False))
+    sessions.destroy = AsyncMock()
+    fn = build_agent_fn(sessions, run_id="wf1", default_agent="a1", memory_scope=_Scope())
+    assert asyncio.run(fn("do work", {})) == "DONE"
+    assert store.prompts == ["do work"]
+    assert "CTX-1" in session.prompts[0] and session.prompts[0].endswith("[MEMORY] do work")

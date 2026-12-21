@@ -5,14 +5,15 @@ both executors (``agent_exec`` and ``agent_pool._run_step``). :class:`StepTurnHo
 is the ``spec_hooks`` that turn is handed, and fires, for the Hooks page's hooks and
 the step agent's own spec hooks alike, under the step's session key:
 
-* ``AgentSpawn`` on a new session, then ``UserPromptSubmit`` with the step's prompt,
-  into the prompt's ``[Hook context]`` block (:meth:`StepTurnHooks.open`);
+* ``AgentSpawn`` on a new session, then ``UserPromptSubmit`` with the step's own
+  prompt (before its memory scope built context into it), into the prompt's
+  ``[Hook context]`` block (:meth:`StepTurnHooks.open`);
 * the spec's ``PreToolUse`` on each permission request, through
   :class:`~kiro_crew.channel_spec_hooks.SessionSpecGate`, unchanged; the Hooks
   page's informational ``PreToolUse`` stays ``stream_and_collect``'s own fire;
 * ``PostToolUse`` on each call's terminal result
   (:class:`~kiro_crew.messaging.tool_hooks.ChannelTurnHooks`);
-* ``Stop`` with the step's reply once the turn landed.
+* ``Stop`` with the step's reply once the turn landed (``StepStopWatch.landed``).
 
 On a backend whose harness runs the spec's hooks itself, the spec read is empty and
 only the Hooks page's hooks fire here.
@@ -26,7 +27,6 @@ from kiro_crew.agent_sdk import CONTEXT_EVENT_AGENT_CHANGED
 from kiro_crew.channel_spec_hooks import SessionSpecGate, turn_spec
 from kiro_crew.messaging.script_hooks import ScriptHookTurn, with_hook_context
 from kiro_crew.messaging.tool_hooks import ChannelTurnHooks
-from kiro_crew.messaging.turn_bracket import stop_reason_landed
 from kiro_crew.providers.base import (
     EVENT_PERMISSION_REQUEST,
     EVENT_SUBAGENT_ACTIVITY,
@@ -46,14 +46,22 @@ class StepTurnHooks:
 
     @classmethod
     async def open(
-        cls, provider: Any, key: str, prompt: Any, *, is_new: bool
+        cls,
+        provider: Any,
+        key: str,
+        prompt: Any,
+        *,
+        is_new: bool,
+        request: Any = None,
     ) -> tuple[StepTurnHooks, Any]:
         """The hooks of a step turn on *provider* under *key*, and the prompt to send.
 
-        Fires ``AgentSpawn`` when *is_new*, then ``UserPromptSubmit``; their output
-        goes in front of *prompt*.
+        Fires ``AgentSpawn`` when *is_new*, then ``UserPromptSubmit`` with *request*,
+        the step's own prompt before any context was built into *prompt* (it
+        defaults to *prompt*); their output goes in front of *prompt*.
         """
-        hooks = cls(provider, key, await cls._read(provider, key, prompt))
+        text = prompt if request is None else request
+        hooks = cls(provider, key, await cls._read(provider, key, text))
         injected = await hooks._hooks.prompt_context(is_new=is_new)
         return hooks, await with_hook_context(prompt, injected)
 
@@ -82,7 +90,11 @@ class StepTurnHooks:
             turn = self._hooks.turn
             self._hooks = await self._read(self._provider, turn.session_key, turn.prompt)
 
-    async def stop(self, stop_reason: str, reply: str) -> None:
-        """Fire ``Stop`` with *reply* (already redacted) when the turn landed."""
-        if stop_reason_landed(stop_reason):
+    async def stop(self, landed: bool, reply: str) -> None:
+        """Fire ``Stop`` with *reply* (already redacted) when the turn *landed*.
+
+        *landed* is ``StepStopWatch.landed()``: the rule that lets the step's text
+        be its result.
+        """
+        if landed:
             await self._hooks.stop(reply)

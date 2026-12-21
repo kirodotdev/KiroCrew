@@ -112,6 +112,7 @@ async def _run_step(
     app: str = "",
     agent: str = "",
     is_new: bool = False,
+    request: Optional[str] = None,
 ) -> str:
     """Stream one workflow agent step through ``provider`` and redact its output.
 
@@ -134,12 +135,14 @@ async def _run_step(
     app started belongs to, whose profile the gate judges the step's calls under. *agent*
     is the step's agent (``agent_exec.step_gate_agent``), whose own profile judges them
     when no app's does. *is_new* is a turn on a session that just started, which
-    fires ``AgentSpawn`` (``step_hooks.StepTurnHooks``).
+    fires ``AgentSpawn`` (``step_hooks.StepTurnHooks``). *request* is the step's own
+    prompt before any context was built into *prompt*, which ``UserPromptSubmit``
+    gets; it defaults to *prompt*.
     """
     watch = stop if stop is not None else StepStopWatch()
     refusals: list[str] = []
     opts = _STEP_OPTS.get() or {}
-    hooks, prompt = await StepTurnHooks.open(provider, key, prompt, is_new=is_new)
+    hooks, prompt = await StepTurnHooks.open(provider, key, prompt, is_new=is_new, request=request)
     coro = stream_and_collect(
         provider,
         prompt,
@@ -156,7 +159,7 @@ async def _run_step(
     if stop is None:
         watch.raise_if_interrupted()
     text = redact(step_text(refusals, text, opts))
-    await hooks.stop(watch.stop_reason, text)
+    await hooks.stop(watch.landed(), text)
     return text
 
 
@@ -264,6 +267,7 @@ class _WorkflowSessionWorker:
             await wait_for_declared_mcp(self._provider, UNATTENDED_MCP_WAIT_SECS)
         # Honor the pool's per-task timeout: a wedged turn is terminated here
         # instead of holding a _task_sema permit until the run-level ceiling.
+        request = prompt
         if self._memory_scope is not None:
             prompt = await self._memory_scope.prompt(
                 self._context_builder,
@@ -300,6 +304,7 @@ class _WorkflowSessionWorker:
                 app=self._app,
                 agent=step_gate_agent(self._sessions, self._key, self._agent),
                 is_new=self._is_new,
+                request=request,
             )
         stop.raise_if_interrupted()
         if self._memory_scope is not None:
@@ -604,6 +609,7 @@ def build_pooled_agent_fn(
             await publish_turn_identity(sessions, key)
             if is_new:
                 await wait_for_declared_mcp(provider, UNATTENDED_MCP_WAIT_SECS)
+            request = prompt
             if memory_scope is not None:
                 prompt = await memory_scope.prompt(
                     context_builder,
@@ -637,6 +643,7 @@ def build_pooled_agent_fn(
                     app=app,
                     agent=step_gate_agent(sessions, key, opts.get("agent") or default_agent),
                     is_new=is_new,
+                    request=request,
                 )
             stop.raise_if_interrupted()
             if memory_scope is not None:

@@ -126,7 +126,14 @@ class StepStopWatch:
 
         return _observe
 
+    def landed(self) -> bool:
+        """Whether the turn ended normally: :meth:`raise_if_interrupted` would pass."""
+        capped = self._calls_since_complete > _MAX_TURNS_PER_STEP
+        return not capped and classify_stop_reason(self.stop_reason).is_success
+
     def raise_if_interrupted(self) -> None:
+        if self.landed():
+            return
         if self._calls_since_complete > _MAX_TURNS_PER_STEP:
             self.stop_reason = STOP_REASON_MAX_TURN_REQUESTS
         if self.stop_reason in _INTERRUPTED_STOP_REASONS:
@@ -671,6 +678,7 @@ def build_agent_fn(
             from kiro_crew.messaging.identity import publish_turn_identity
 
             await publish_turn_identity(sessions, key)
+            request = prompt
             if memory_scope is not None:
                 prompt = await memory_scope.prompt(
                     context_builder,
@@ -687,7 +695,9 @@ def build_agent_fn(
             # stream, so a person-only directive it calls is refused out loud.
             stop = StepStopWatch()
             refusals: list[str] = []
-            hooks, prompt = await StepTurnHooks.open(provider, key, prompt, is_new=is_new)
+            hooks, prompt = await StepTurnHooks.open(
+                provider, key, prompt, is_new=is_new, request=request
+            )
             # ── Per-turn usage row: attribute workflow spend. ──
             # One shared writer for both executors (see step_usage_row).
             # Written before the stop check: a turn cut off from outside still
@@ -717,7 +727,7 @@ def build_agent_fn(
             # exfiltration-URL leakage into workflow results stored in history
             # or injected into parent chat.
             text = redact(text)
-            await hooks.stop(stop.stop_reason, text)
+            await hooks.stop(stop.landed(), text)
             if memory_scope is not None:
                 await memory_scope.validate()
             return text
