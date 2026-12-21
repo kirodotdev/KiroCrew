@@ -38,7 +38,6 @@ from typing import Any, Callable, Optional
 
 from kiro_crew.acp.worker_pool import WorkerPool
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
-from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.llm_helpers import ToolApprovalPolicy, stream_and_collect
 from kiro_crew.messaging.identity import publish_turn_identity
@@ -75,6 +74,7 @@ from kiro_crew.workflows.agent_exec import (
     vet_step_spawn,
 )
 from kiro_crew.workflows.shared_nodes import acquire_step_session
+from kiro_crew.workflows.step_hooks import StepTurnHooks
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +111,7 @@ async def _run_step(
     stop: Optional[StepStopWatch] = None,
     app: str = "",
     agent: str = "",
+    is_new: bool = False,
 ) -> str:
     """Stream one workflow agent step through ``provider`` and redact its output.
 
@@ -132,11 +133,13 @@ async def _run_step(
     is still billed; without one, a cut-off turn raises here. *app* is the app a run an
     app started belongs to, whose profile the gate judges the step's calls under. *agent*
     is the step's agent (``agent_exec.step_gate_agent``), whose own profile judges them
-    when no app's does.
+    when no app's does. *is_new* is a turn on a session that just started, which
+    fires ``AgentSpawn`` (``step_hooks.StepTurnHooks``).
     """
     watch = stop if stop is not None else StepStopWatch()
     refusals: list[str] = []
     opts = _STEP_OPTS.get() or {}
+    hooks, prompt = await StepTurnHooks.open(provider, key, prompt, is_new=is_new)
     coro = stream_and_collect(
         provider,
         prompt,
@@ -144,7 +147,7 @@ async def _run_step(
         max_turns=_MAX_TURNS_PER_STEP,
         on_complete=watch.on_complete,
         on_event=watch.observe(step_on_event(key, refusals, opts, provider)),
-        spec_hooks=SessionSpecGate(provider, key),
+        spec_hooks=hooks,
         agent=agent,
         **step_gate_app_kwargs(app),
         **(await unattended_kwargs()),
@@ -152,7 +155,9 @@ async def _run_step(
     text = await (asyncio.wait_for(coro, timeout) if timeout is not None else coro)
     if stop is None:
         watch.raise_if_interrupted()
-    return redact(step_text(refusals, text, opts))
+    text = redact(step_text(refusals, text, opts))
+    await hooks.stop(watch.stop_reason, text)
+    return text
 
 
 class _WorkflowSessionWorker:
@@ -294,6 +299,7 @@ class _WorkflowSessionWorker:
                 stop=stop,
                 app=self._app,
                 agent=step_gate_agent(self._sessions, self._key, self._agent),
+                is_new=self._is_new,
             )
         stop.raise_if_interrupted()
         if self._memory_scope is not None:
@@ -630,6 +636,7 @@ def build_pooled_agent_fn(
                     stop=stop,
                     app=app,
                     agent=step_gate_agent(sessions, key, opts.get("agent") or default_agent),
+                    is_new=is_new,
                 )
             stop.raise_if_interrupted()
             if memory_scope is not None:

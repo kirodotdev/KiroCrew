@@ -205,7 +205,10 @@ tool call before it runs, or block it outright.
 
 A spawned sub-agent fires `AgentSpawn` (on a new session) and `UserPromptSubmit`
 (with the task its parent wrote) before its prompt is sent, and their exit-0
-stdout is added to that prompt the same way.
+stdout is added to that prompt the same way. A workflow step's agent turn
+(`ctx.agent(...)`) does the same with the step's prompt, then fires
+`PostToolUse` for each call and `Stop` when the turn ends, under the step's own
+session key.
 
 kiro-cli runs the spec's hooks itself and sends the `AgentSpawn` stdout with
 every request. Where Crew fires the hooks instead (KAS, claude, codex, goose,

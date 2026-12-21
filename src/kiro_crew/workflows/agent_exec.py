@@ -51,7 +51,6 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     classify_stop_reason,
 )
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
-from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.effort import EFFORT_LEVELS, is_valid_effort
 from kiro_crew.llm_helpers import (
     ToolApprovalPolicy,
@@ -68,6 +67,7 @@ from kiro_crew.session_directive import strip_quoted_markers
 from kiro_crew.unattended_fail_closed import unattended_kwargs
 from kiro_crew.workflows import WorkflowStepInterrupted, shared_nodes
 from kiro_crew.workflows.shared_nodes import acquire_step_session
+from kiro_crew.workflows.step_hooks import StepTurnHooks
 
 logger = logging.getLogger(__name__)
 
@@ -687,6 +687,7 @@ def build_agent_fn(
             # stream, so a person-only directive it calls is refused out loud.
             stop = StepStopWatch()
             refusals: list[str] = []
+            hooks, prompt = await StepTurnHooks.open(provider, key, prompt, is_new=is_new)
             # ── Per-turn usage row: attribute workflow spend. ──
             # One shared writer for both executors (see step_usage_row).
             # Written before the stop check: a turn cut off from outside still
@@ -705,7 +706,7 @@ def build_agent_fn(
                     max_turns=_MAX_TURNS_PER_STEP,
                     on_complete=stop.on_complete,
                     on_event=stop.observe(step_on_event(key, refusals, opts, provider)),
-                    spec_hooks=SessionSpecGate(provider, key),
+                    spec_hooks=hooks,
                     agent=step_gate_agent(sessions, key, opts.get("agent") or default_agent),
                     **step_gate_app_kwargs(app),
                     **(await unattended_kwargs()),
@@ -716,6 +717,7 @@ def build_agent_fn(
             # exfiltration-URL leakage into workflow results stored in history
             # or injected into parent chat.
             text = redact(text)
+            await hooks.stop(stop.stop_reason, text)
             if memory_scope is not None:
                 await memory_scope.validate()
             return text

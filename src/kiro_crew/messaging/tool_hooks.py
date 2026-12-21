@@ -174,17 +174,22 @@ class ChannelTurnHooks:
         elif not keep:
             self._named.pop(call_id, None)
 
+    def note_tool_call(self, event: Any) -> str:
+        """Note the names and input *event*'s call fires its ``PostToolUse`` with; its id."""
+        call_id = str(getattr(event, "tool_call_id", "") or "")
+        if call_id:
+            self._titles[call_id] = _title(event)
+            self._name(event, is_shell=bool(getattr(event, "is_shell", False)), keep=False)
+            keep_post_tool_input(self._inputs, event)
+        return call_id
+
     async def on_tool_call(self, event: Any) -> None:
         """Note the call's names, and on an ungated turn fire the informational PreToolUse.
 
         That one is the Hooks page's, and cannot refuse the call, so it runs only
         where the turn runs that page's hooks.
         """
-        call_id = str(getattr(event, "tool_call_id", "") or "")
-        if call_id:
-            self._titles[call_id] = _title(event)
-            self._name(event, is_shell=bool(getattr(event, "is_shell", False)), keep=False)
-            keep_post_tool_input(self._inputs, event)
+        call_id = self.note_tool_call(event)
         if not self.spec.gated and self.turn.store_hooks:
             await fire_tool_hooks(
                 get_global_hook_store(),

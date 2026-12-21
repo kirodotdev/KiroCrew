@@ -1,0 +1,167 @@
+"""A workflow agent step fires every chat lifecycle hook event, as a sub-agent does.
+
+A ``ctx.agent()`` step runs through ``stream_and_collect`` with nobody watching. Its
+turn fires ``AgentSpawn`` (on a new session), ``UserPromptSubmit``, ``PreToolUse``,
+``PostToolUse`` and ``Stop`` for the Hooks page's hooks and the agent spec's own,
+under the step's session key, on both executors (``agent_exec`` and the pool's
+``_run_step``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+import kiro_crew.dashboard.handlers.usage as usage_mod
+import kiro_crew.hooks as hooks_mod
+import kiro_crew.llm_helpers as llm_helpers_mod
+import kiro_crew.messaging.script_hooks as script_hooks_mod
+import kiro_crew.messaging.tool_hooks as tool_hooks_mod
+from kiro_crew.acp.types import AcpEvent
+from kiro_crew.agent_sdk import spec_hooks
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+from kiro_crew.agent_sdk.capabilities import capabilities_for
+from kiro_crew.hooks import (
+    HOOK_EVENT_AGENT_SPAWN,
+    HOOK_EVENT_POST_TOOL_USE,
+    HOOK_EVENT_PRE_TOOL_USE,
+    HOOK_EVENT_STOP,
+    HOOK_EVENT_USER_PROMPT_SUBMIT,
+    ScriptHook,
+    ScriptHookResult,
+    ScriptHookStore,
+)
+from kiro_crew.providers.base import (
+    EVENT_COMPLETE,
+    EVENT_PERMISSION_REQUEST,
+    EVENT_TEXT_CHUNK,
+    EVENT_TOOL_CALL,
+    EVENT_TOOL_RESULT,
+)
+from kiro_crew.workflows.agent_exec import build_agent_fn
+from kiro_crew.workflows.agent_pool import _run_step
+
+_OBSERVED = (
+    HOOK_EVENT_AGENT_SPAWN,
+    HOOK_EVENT_USER_PROMPT_SUBMIT,
+    HOOK_EVENT_POST_TOOL_USE,
+    HOOK_EVENT_STOP,
+)
+
+
+class _Session:
+    """A KAS step session whose agent runs one shell command, then answers DONE."""
+
+    def __init__(self) -> None:
+        self.capabilities = capabilities_for(ACP_BACKEND_KAS)
+        self._agent = "a1"
+        self.session_id = "acp-1"
+        self.cwd = "/w"
+        self.prompts: list[str] = []
+
+    async def stream(self, message, **_kw):
+        self.prompts.append(str(message))
+        yield AcpEvent(
+            kind=EVENT_TOOL_CALL, tool_call_id="c1", title="Running: echo hi", tool_name="shell"
+        )
+        yield AcpEvent(
+            kind=EVENT_PERMISSION_REQUEST,
+            request_id="rq1",
+            tool_call_id="c1",
+            title="Running: echo hi",
+            tool_name="shell",
+        )
+        yield AcpEvent(
+            kind=EVENT_TOOL_RESULT,
+            tool_call_id="c1",
+            tool_output="hi",
+            tool_status="completed",
+            tool_final=True,
+        )
+        yield AcpEvent(kind=EVENT_TEXT_CHUNK, text="DONE")
+        yield AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
+
+    async def approve_tool(self, request_id, **_kw):
+        return True
+
+    async def reject_tool(self, request_id):
+        raise AssertionError("no hook here refuses the call")
+
+
+class _Store(ScriptHookStore):
+    """The Hooks page's store: records each fire, and its UserPromptSubmit prints."""
+
+    def __init__(self) -> None:
+        super().__init__(load=False)
+        self.fired: list[tuple[str, str | None, bool]] = []
+
+    async def fire(self, event, context="", **kw):  # type: ignore[override]
+        spec = [h.event for h in kw.get("extra_hooks") or ()]
+        self.fired.append((event, kw.get("session_key"), event in spec))
+        if event == HOOK_EVENT_USER_PROMPT_SUBMIT:
+            return [
+                ScriptHookResult(
+                    hook_id="h", hook_name="h", event=event, exit_code=0, stdout="CTX-1"
+                )
+            ]
+        return []
+
+
+@pytest.fixture
+def store(monkeypatch) -> _Store:
+    """One Hooks-page store everywhere, and agent ``a1``'s spec with one hook per event."""
+    store = _Store()
+    for mod in (hooks_mod, llm_helpers_mod, script_hooks_mod, tool_hooks_mod):
+        monkeypatch.setattr(mod, "get_global_hook_store", lambda: store)
+
+    async def fake_turn_spec_hooks(provider, agent, **_kw):
+        hooks = [
+            ScriptHook(
+                id=f"spec:a1:{event}",
+                name=f"{event}.sh",
+                event=event,
+                matcher="",
+                command=f"{event}.sh",
+                spec_origin="user",
+            )
+            for event in _OBSERVED
+        ]
+        return spec_hooks.TurnSpecHooks(hooks, "/w", False, True)
+
+    monkeypatch.setattr(spec_hooks, "turn_spec_hooks", fake_turn_spec_hooks)
+    # A step writes its usage row; keep it off disk.
+    monkeypatch.setattr(usage_mod, "_write_token_record", lambda record, now: None)
+    return store
+
+
+def _expected(key: str, *, spawned: bool) -> list[tuple[str, str | None, bool]]:
+    rows = [(HOOK_EVENT_AGENT_SPAWN, key, True)] if spawned else []
+    return rows + [
+        (HOOK_EVENT_USER_PROMPT_SUBMIT, key, True),
+        # ``stream_and_collect``'s own informational fire, which a step leaves as it was;
+        # the spec's PreToolUse is the permission gate (test_workflow_step_spec_gate.py).
+        (HOOK_EVENT_PRE_TOOL_USE, None, False),
+        (HOOK_EVENT_POST_TOOL_USE, key, True),
+        (HOOK_EVENT_STOP, key, True),
+    ]
+
+
+def test_an_own_session_step_fires_every_hook_event(store):
+    session = _Session()
+    sessions = MagicMock()
+    sessions.get_or_create = AsyncMock(return_value=(session, False, False))
+    fn = build_agent_fn(sessions, run_id="wf1", default_agent="a1")
+    assert asyncio.run(fn("do work", {})) == "DONE"
+    assert store.fired == _expected("wf:wf1:0", spawned=False)
+    assert "CTX-1" in session.prompts[0] and session.prompts[0].endswith("do work")
+
+
+@pytest.mark.parametrize("is_new", [True, False], ids=["new-session", "warm-session"])
+def test_a_pooled_step_fires_every_hook_event(store, is_new):
+    session = _Session()
+    text = asyncio.run(_run_step(session, "do work", key="wf-pool:wf1:0", is_new=is_new))
+    assert text == "DONE"
+    assert store.fired == _expected("wf-pool:wf1:0", spawned=is_new)
+    assert "CTX-1" in session.prompts[0] and session.prompts[0].endswith("do work")

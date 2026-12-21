@@ -341,7 +341,8 @@ async def stream_and_collect(
             from it is logged and swallowed, so observation cannot fail the
             turn.
         spec_hooks: The turn's agent spec hooks on a backend that never runs
-            them (KAS; ``cron_service.turn_hooks.CronTurnHooks``). Every event
+            them (KAS; ``cron_service.turn_hooks.CronTurnHooks``,
+            ``workflows.step_hooks.StepTurnHooks``). Every event
             is shown to it first. On a gated turn its PreToolUse hooks are asked
             first on each permission request and refuse it on a block. The
             Hooks page's informational tool-call fire is unchanged. The caller

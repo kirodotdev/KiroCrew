@@ -3,7 +3,8 @@
 On a backend where Kiro Crew, not the harness, fires the agent spec's ``hooks`` (KAS),
 a workflow ``ctx.agent()`` step runs its agent with nobody watching, through
 ``stream_and_collect`` under ``AUTO_APPROVE``. Both executors (``agent_exec`` and the
-pool's ``_run_step``) hand it ``channel_spec_hooks.SessionSpecGate``, so for a step that
+pool's ``_run_step``) hand it ``step_hooks.StepTurnHooks``, whose permission gate is
+``channel_spec_hooks.SessionSpecGate``, so for a step that
 runs on a session of its own, a guard that exits 2 stops the call before the step's
 automatic approval.
 """
@@ -151,5 +152,6 @@ def test_a_workflow_step_asks_its_agents_spec_guard(
     # run as before; kiro-cli runs the spec's hooks itself, so Crew never asks them.
     assert (session.rejected, session.approved) == ((["rq1"], []) if refused else ([], ["rq1"]))
     assert guard["runs"] == [("guard.sh", key)] * runs
-    assert guard["agents"] == ["a1"] * runs
+    # One read for the step's other hook events (``step_hooks``), one per request gated.
+    assert guard["agents"] == ["a1"] * (1 + runs)
     assert spec_hook_denials() == [("denied", "rq1")] * refused

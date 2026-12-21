@@ -1748,10 +1748,17 @@ never spawns `kiro-cli` in tests. Two production adapters:
   call reuses the named session, which persists so a stateful chain keeps its
   history. Each step runs through `llm_helpers.stream_and_collect` with
   `AUTO_APPROVE` and `max_turns=_MAX_TURNS_PER_STEP`. Both executors hand it the
-  step session's `channel_spec_hooks.SessionSpecGate`, which asks the step agent's
+  step's `step_hooks.StepTurnHooks`. Its permission gate is the step session's
+  `channel_spec_hooks.SessionSpecGate`, which asks the step agent's
   own spec `preToolUse` hooks first on each permission request of a session that
   reports Crew firing them, so their exit 2 refuses the call before the automatic
-  approval. With `hooks.fail_closed_unattended` on (off by default), both also pass
+  approval. It also fires the step's other hook events, for the Hooks page's
+  hooks and the agent spec's own, under the step's session key, as a sub-agent's
+  turn does (`messaging.tool_hooks.ChannelTurnHooks`): `AgentSpawn` on a new
+  session and `UserPromptSubmit` before the prompt, their output in its
+  `[Hook context]` block; `PostToolUse` on each call's terminal result; `Stop`
+  with the redacted reply once the turn landed. The Hooks page's informational
+  `PreToolUse` stays `stream_and_collect`'s own fire. With `hooks.fail_closed_unattended` on (off by default), both also pass
   `unattended=True` (`unattended_fail_closed.unattended_kwargs`, read on each step),
   so a governance evaluation that raises refuses the step's call, as on a cron turn
   ([governance](governance.md), "Unattended turns at the PreToolUse gate"). A turn
