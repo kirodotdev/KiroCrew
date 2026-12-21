@@ -178,7 +178,7 @@ async def test_a_refresh_without_a_new_refresh_token_keeps_the_old_one(tmp_path,
     store = TokenStore(SecretVault(tmp_path))
     store.replace(slug, Tokens("a1", "r1", time.time() - 10, "", "acct-1", "cid"))
     try:
-        assert await crew_oauth.access_token(slug, store=store) == "a2"
+        assert (await crew_oauth.access_grant(slug, store=store))[0] == "a2"
     finally:
         await server.close()
     assert seen[0][1]["grant_type"] == "refresh_token" and seen[0][1]["refresh_token"] == "r1"
@@ -199,7 +199,7 @@ async def test_a_400_invalid_grant_asks_the_user_to_reconnect(tmp_path, monkeypa
     store.replace(slug, Tokens("a1", "r1", time.time() - 10, ""))
     try:
         with pytest.raises(CrewOAuthError) as err:
-            await crew_oauth.access_token(slug, store=store)
+            await crew_oauth.access_grant(slug, store=store)
     finally:
         await server.close()
     assert err.value.code == "needs_auth"

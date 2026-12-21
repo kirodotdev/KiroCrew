@@ -367,6 +367,7 @@ function ScopeBadge({
 function mcpStatusLabel(status: string, auth: McpAuthState): string {
   switch (status) {
     case 'ok':
+      if (auth === 'sign_in_required') return i18nT('pages.overview.mcpTab.sign_in_required')
       return i18nT('pages.overview.mcpTab.online')
     case 'error':
       return i18nT('pages.overview.mcpTab.error')
@@ -418,8 +419,12 @@ function tempRefusalNote(r: McpTempRefusal): string {
 }
 
 function mcpAuthState(s: McpServer): McpAuthState {
+  // A server that answers an anonymous handshake can still ask for OAuth on tool
+  // calls, and refuse the grant Crew holds there.
+  if (s.status === 'ok' && s.authCrewHeld && s.authGrantRefused) return 'sign_in_required'
   if (s.status !== 'needs_auth' || !s.authChallenge) return 'unknown'
-  if (s.authGrantPresent === true) return 'signed_in'
+  // A grant Crew holds that the provider refused is stored but signs nothing in.
+  if (s.authGrantPresent === true) return s.authCrewHeld && s.authGrantRefused ? 'sign_in_required' : 'signed_in'
   if (s.authGrantPresent === false) return 'sign_in_required'
   return 'unknown'
 }
@@ -477,7 +482,7 @@ function KasSignInUnsupported({ vendor }: { vendor?: string }) {
  * needs you.
  */
 function mcpStatusVariant(status: string, auth: McpAuthState): 'ok' | 'err' | 'warn' | 'muted' {
-  if (status === 'ok') return 'ok'
+  if (status === 'ok') return auth === 'sign_in_required' ? 'warn' : 'ok'
   if (status === 'error') return 'err'
   // Muted, not amber: no local action changes a registry row, and on a governed
   // host every governed server would otherwise sit in the "act now" colour.
@@ -519,7 +524,12 @@ function mcpStatusHint(
   // session, and the reverse). The badge cannot carry that caveat in two words,
   // so it carries it here rather than leaving the reader to assume the stronger
   // claim.
-  if (status === 'ok') return i18nT('pages.overview.mcpTab.online_help')
+  if (status === 'ok') {
+    // A row that answers anonymously reads Online, not Signed in, once the grant works.
+    return auth === 'sign_in_required'
+      ? i18nT('pages.overview.mcpTab.sign_in_again_next_online')
+      : i18nT('pages.overview.mcpTab.online_help')
+  }
   // "Outdated" usually means the last result aged past the probe TTL
   // (`_PROBE_TTL_SECS` in mcp_discovery.py -- the "30 minutes" in this copy is
   // a second copy of that constant), and the refresh button re-probes it. A
@@ -1036,6 +1046,7 @@ function McpTabBody({ onManagedProviderClick, linkedServer }: McpTabProps & { li
             const vendorPending = s.clientId ? undefined : vendorPendingProviderForServer(s)?.name
             const signInUnsupported = kasCannotSignIn(s, managedProvider, onKas, vendorPending)
             const signInTarget = signInUnsupported ? undefined : signInTargetFor(s, managedProvider, connectionsUi)
+            const errorSignIn = (!!s.authCrewHeld && !!s.authGrantRefused) || (!!s.authChallenge && !s.headers)
             // A configured card whose Crew sign-in is off: its setup line stands in
             // for the sign-in controls only, never for the probe error or the tools.
             const crewSignInProvider = s.connectionNeedsCrewSignIn === true ? providerOwningRow(s) : undefined
@@ -1432,17 +1443,20 @@ function McpTabBody({ onManagedProviderClick, linkedServer }: McpTabProps & { li
                       )}
                       {/* A server that advertised OAuth and failed may be holding a grant
                           that stopped working (expired, revoked, or minted for other
-                          scopes). Signing in again is the remedy the row can offer. */}
-                      {!!s.authChallenge && !s.headers && signInUnsupported && (
+                          scopes). Signing in again is the remedy the row can offer. So is
+                          a Crew-held grant the provider refused, on a server whose
+                          anonymous initialize passed and whose tools/list did not. */}
+                      {errorSignIn && signInUnsupported && (
                         <span className="block mt-0.5"><KasSignInUnsupported vendor={vendorPending} /></span>
                       )}
-                      {!!s.authChallenge && !s.headers && !signInUnsupported && signInNotice && (
+                      {errorSignIn && !signInUnsupported && signInNotice && (
                         <span className="block mt-1">{signInNotice}</span>
                       )}
-                      {!!s.authChallenge && !s.headers && signInTarget && (
+                      {errorSignIn && signInTarget && (
                         <span className="flex flex-col items-start gap-1 mt-1">
                           <McpRowSignIn target={signInTarget} serverName={s.name} again kasChatNote={s.kasChatSignIn} harnessNote={s.harnessSignInUnused} />
-                          <span className="text-muted text-[12px]">{i18nT('pages.overview.mcpTab.sign_in_again_hint')}</span>
+                          {/* A Crew-held sign-in is never checked first: it always asks for consent. */}
+                          {!s.authCrewHeld && <span className="text-muted text-[12px]">{i18nT('pages.overview.mcpTab.sign_in_again_hint')}</span>}
                         </span>
                       )}
                     </span>
@@ -1464,7 +1478,7 @@ function McpTabBody({ onManagedProviderClick, linkedServer }: McpTabProps & { li
                     signInUnsupported ? (
                       <KasSignInUnsupported vendor={vendorPending} />
                     ) : signInTarget ? (
-                      <McpRowSignIn target={signInTarget} serverName={s.name} kasChatNote={s.kasChatSignIn} harnessNote={s.harnessSignInUnused} />
+                      <McpRowSignIn target={signInTarget} serverName={s.name} again={s.authGrantRefused === true} kasChatNote={s.kasChatSignIn} harnessNote={s.harnessSignInUnused} />
                     ) : signInNotice ? (
                       signInNotice
                     ) : s.connectionNeedsApp === true && providerOwningRow(s) ? (
