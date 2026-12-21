@@ -253,7 +253,8 @@ class TestApiTerminalWs:
         assert registry == {"old": old, "busy": busy}
         assert req.app["state"]._terminal_close_requested == set()
         deletes = [
-            c for c in sel.return_value.log_api_access.call_args_list
+            c
+            for c in sel.return_value.log_api_access.call_args_list
             if c.kwargs["operation"] == "terminal.session.delete"
         ]
         assert len(deletes) == 1
@@ -989,7 +990,8 @@ class TestApiTerminalWs:
         assert registry == {}
         assert req.app["state"]._terminal_close_requested == set()
         deletes = [
-            c for c in mock_sel.return_value.log_api_access.call_args_list
+            c
+            for c in mock_sel.return_value.log_api_access.call_args_list
             if c.kwargs["operation"] == "terminal.session.delete"
         ]
         assert len(deletes) == 1
@@ -1041,7 +1043,8 @@ class TestApiTerminalWs:
         assert registry == {}
         assert req.app["state"]._terminal_close_requested == set()
         deletes = [
-            c for c in mock_sel.return_value.log_api_access.call_args_list
+            c
+            for c in mock_sel.return_value.log_api_access.call_args_list
             if c.kwargs["operation"] == "terminal.session.delete"
         ]
         assert len(deletes) == 1
