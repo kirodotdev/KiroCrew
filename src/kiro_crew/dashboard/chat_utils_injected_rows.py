@@ -483,8 +483,8 @@ WORKFLOW_FOLLOWUP_KIND = "workflow_followup"
 HEARTBEAT_PROMPT_KIND = "heartbeat_prompt"
 
 #: A running sub-agent's health notice to its parent's chat
-#: (``subagent_manager/health_notice``): the run stalled or has run long, and the
-#: parent decides whether to wait, steer or stop it. The gateway's words, so it
+#: (``subagent_manager/health_notice``): the run stalled outside any tool call, and
+#: the parent decides whether to wait, steer or stop it. The gateway's words, so it
 #: drains as an ``inject`` row (``injectKind: subagent_health``), never the
 #: person's bubble. Not kept across a restart: the run it describes is gone.
 SUBAGENT_HEALTH_PROMPT_KIND = "subagent_health_prompt"
