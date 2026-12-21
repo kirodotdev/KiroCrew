@@ -17,12 +17,9 @@ import pytest
 from kiro_crew.config import loader as L
 from kiro_crew.config.loader import KiroCrewConfig
 
-#: One non-default value for each of the fabric's 6 settings.
+#: One non-default value for each of the fabric's 5 settings.
 _STORED = {
-    "agent": {
-        "chat_runtime_sharing_isolate_people": True,
-        "workflow_default_width": 4,
-    },
+    "agent": {"workflow_default_width": 4},
     "dashboard": {"session_create_rate": 5},
     "resource_limits": {"background_cpu_weight": 50},
     "work_ledger": {"auto_resume": False, "auto_resume_tries": 2},
@@ -70,7 +67,7 @@ def test_off_the_config_get_shows_no_stored_fabric_setting(fabric, home, monkeyp
     else:
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
     _store(home)
-    # MAIN_BASE value: GET /api/config/kirocrew on this home holds none of the 6
+    # MAIN_BASE value: GET /api/config/kirocrew on this home holds none of the 5
     assert _shown(_get_body()) == {}
     assert _shown(json.loads(home.read_text(encoding="utf-8"))) == _shown(_STORED)
 
@@ -84,7 +81,6 @@ def test_off_diagnose_lists_the_stored_fabric_settings_main_listed(fabric, home,
     _store(home)
     # MAIN_BASE value: main's loader dropped resource_limits.background_cpu_weight
     assert _diagnosed() == [
-        "agent.chat_runtime_sharing_isolate_people",
         "agent.workflow_default_width",
         "dashboard.session_create_rate",
         "work_ledger.auto_resume",
@@ -94,7 +90,7 @@ def test_off_diagnose_lists_the_stored_fabric_settings_main_listed(fabric, home,
 
 def test_off_a_home_that_never_stored_one_shows_none(home, monkeypatch):
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    # MAIN_BASE value: neither reader names any of the 6
+    # MAIN_BASE value: neither reader names any of the 5
     assert _shown(_get_body()) == {}
     assert _diagnosed() == []
 
@@ -111,7 +107,7 @@ def test_off_a_save_keeps_every_stored_fabric_setting(home, monkeypatch):
 def test_on_both_readers_show_every_stored_fabric_setting(home, monkeypatch):
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
     _store(home)
-    # The on value, switch "1": the GET holds the 6 and diagnose lists the 6
+    # The on value, switch "1": the GET holds the 5 and diagnose lists the 5
     assert _shown(_get_body()) == _shown(_STORED)
     assert _diagnosed() == sorted(_KEYS)
 

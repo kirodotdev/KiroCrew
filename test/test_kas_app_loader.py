@@ -59,8 +59,6 @@ def test_what_keeps_its_own_process_still_does(agents):
         assert crs.agent_pins_tool_surface(None, name, ON) is True, name
 
 
-def test_isolating_people_keeps_an_app_turn_apart(monkeypatch):
-    monkeypatch.setattr(crs_fabric, "isolates_people", lambda: True)
+def test_an_app_turn_is_an_origin_that_shares():
     origin = crs.telemetry_channel_of(f"meetings-{APP_AGENT}-abc")
-    assert origin not in crs_fabric.SHAREABLE_ORIGINS
-    assert origin in crs_fabric.SHAREABLE_ORIGINS_POOLED
+    assert origin in crs_fabric.SHAREABLE_ORIGINS

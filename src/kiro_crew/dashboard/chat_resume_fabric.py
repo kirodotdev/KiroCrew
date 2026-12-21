@@ -3,23 +3,14 @@
 lives outside ``chat_api``: that package's owners run on the chat handlers' globals
 and main's composition tests read every module in it.
 
-With the switch on, the creator reopening a chat stamps it live again, and the
-resume's off-loop hop also drops a work grant no open item of the chat holds. With
-the switch off main's resume does neither.
+With the switch on, the resume's off-loop hop also drops a work grant no open item
+of the chat holds. With the switch off main's resume does not.
 """
 
 from __future__ import annotations
 
 import asyncio
 from typing import Any
-
-
-def restamp(slot: Any, request: Any) -> None:
-    """Its creator reopening it, by the auth middleware's actor, shares its process again."""
-    from kiro_crew.shared_crew.attribution import restamp_live_creator
-    from kiro_crew.shared_crew.identity import actor_of
-
-    restamp_live_creator(slot, actor_of(request))
 
 
 async def restore_hop(meta: dict, name: str, history_key: Any) -> tuple[Any, Any, Any]:

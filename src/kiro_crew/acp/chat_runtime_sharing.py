@@ -1098,25 +1098,15 @@ def last_kas_ready(pin: str = "") -> bool | None:
     return None
 
 
-def share_principal_of(session_key: str, owning_app: str = "") -> str:
-    """The person *session_key*'s process is shared for; off, the key itself (a scope of one)."""
+def share_principal_of(session_key: str) -> str:
+    """The pool *session_key*'s process is shared in; off, the key itself (a scope of one)."""
     if runtime_fabric_on():
         from kiro_crew.acp.chat_runtime_sharing_fabric import (  # noqa: PLC0415 -- on only
             share_principal_of as on,
         )
 
-        return on(session_key, owning_app)
+        return on(session_key)
     return session_key
-
-
-def set_share_principal_reader(reader: Callable[[str], Any] | None) -> None:
-    """Install the gateway's session-key -> creator-principal reader; off, nothing reads it."""
-    if runtime_fabric_on():
-        from kiro_crew.acp.chat_runtime_sharing_fabric import (  # noqa: PLC0415 -- on only
-            set_share_principal_reader as on,
-        )
-
-        on(reader)
 
 
 __all__ = [
@@ -1144,7 +1134,6 @@ __all__ = [
     "kas_chat_sharing_ready",
     "last_kas_ready",
     "member_scope_of",
-    "set_share_principal_reader",
     "share_principal_of",
     "share_tree_root_of",
     "spec_grants_native_subagents",

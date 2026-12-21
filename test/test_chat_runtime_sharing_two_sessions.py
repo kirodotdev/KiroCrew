@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from sharing_isolated import _people_isolated  # noqa: F401
 from test_chat_runtime_sharing import FakeRuntime, a_key, spawner
 
 import kiro_crew.runtime_ownership as ro

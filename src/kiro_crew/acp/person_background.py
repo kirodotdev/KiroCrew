@@ -1,4 +1,4 @@
-"""Background work done FOR one person, run on that person's own KAS process.
+"""Background work done for one chat, run on the KAS process that chat is on.
 
 A title, a summary, a memory consolidation of one chat's transcript is work on
 that chat's behalf. Instead of the gateway-wide ``_bg`` runtime it runs on the
@@ -6,13 +6,12 @@ shared KAS process the chat itself is on: one fresh session per task, created
 tool-free (the background agent, an empty MCP array), destroyed with its record
 when the task ends, so no task shares context with another or with the chat.
 
-Who the process belongs to is not judged here. :func:`share_principal_of` is the
-one judgement (``shared_crew.attribution.individual_principal_id``), and this
-asks it about the owning chat: the task joins only when the owner is a known
-person and the process's key was placed for that same person. Anything else (no
-owner, an unknown or system owner, a process of its own, a closed or dead one, a
-non-KAS harness or background backend, a failed start) answers None, and the
-caller keeps the ``_bg`` path it always had.
+Which process is shareable is not judged here. :func:`share_principal_of` is the
+one judgement, and this asks it about the owning chat: the task joins only a
+process whose key was placed in that same sharing pool. Anything else (no owner,
+a process of its own, a closed or dead one, a non-KAS harness or background
+backend, a failed start) answers None, and the caller keeps the ``_bg`` path it
+always had.
 """
 
 from __future__ import annotations
@@ -124,8 +123,7 @@ async def open_person_background(
     if not owner_session_key:
         return None
     principal = share_principal_of(owner_session_key)
-    if not principal or principal == owner_session_key:
-        # Not one known person: shared for nobody, so this is not a person's task.
+    if not principal:
         return None
     if background_backend == ACP_BACKEND_KAS:
         return await _open_on_owner_process(

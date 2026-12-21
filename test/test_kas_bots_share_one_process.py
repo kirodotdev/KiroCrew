@@ -1,6 +1,6 @@
-"""One person's Bots on ONE KAS process stay apart per session.
+"""The Bots on ONE KAS process stay apart per session.
 
-A KAS key does not split a person's Bots (``trust_scope_for``), so what
+A KAS key does not split the pool's Bots (``trust_scope_for``), so what
 keeps Bot A out of Bot B's memory, tools and approvals is per session:
 
 * each session's stub array carries its own token, published for its own session
@@ -17,23 +17,25 @@ import pytest
 from acp_runtime_helpers import _feed, _make_runtime, _next, _register, _start_reader, _stop_reader
 
 from kiro_crew.acp import runtime as acp_runtime
-from kiro_crew.acp.chat_runtime_sharing_fabric import trust_scope_for
+from kiro_crew.acp.chat_runtime_sharing_fabric import POOL_PRINCIPAL, trust_scope_for
 from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS
 
 BOT_A = "dashboard:member:alpha:chat-1-1790000000"
 BOT_B = "dashboard:member:beta:chat-2-1790000000"
+#: The principal of a session placed on a process of its own (its spec generation).
+ALONE = "gen-alone-1"
 
 
-def test_one_person_s_bots_share_a_kas_scope_and_never_another_person_s():
-    assert trust_scope_for(ACP_BACKEND_KAS, "p_alice", ("alpha", "a")) == trust_scope_for(
-        ACP_BACKEND_KAS, "p_alice", ("beta", "b")
+def test_the_pools_bots_share_a_kas_scope_and_never_a_process_placed_alone():
+    assert trust_scope_for(ACP_BACKEND_KAS, POOL_PRINCIPAL, ("alpha", "a")) == trust_scope_for(
+        ACP_BACKEND_KAS, POOL_PRINCIPAL, ("beta", "b")
     )
-    assert trust_scope_for(ACP_BACKEND_KAS, "p_alice", ("alpha", "a")) != trust_scope_for(
-        ACP_BACKEND_KAS, "p_bob", ("alpha", "a")
+    assert trust_scope_for(ACP_BACKEND_KAS, POOL_PRINCIPAL, ("alpha", "a")) != trust_scope_for(
+        ACP_BACKEND_KAS, ALONE, ("alpha", "a")
     )
     # A harness that confirms member projections per process keeps them apart.
-    assert trust_scope_for(ACP_BACKEND_CLAUDE, "p_alice", ("alpha", "a")) != trust_scope_for(
-        ACP_BACKEND_CLAUDE, "p_alice", ("beta", "b")
+    assert trust_scope_for(ACP_BACKEND_CLAUDE, POOL_PRINCIPAL, ("alpha", "a")) != trust_scope_for(
+        ACP_BACKEND_CLAUDE, POOL_PRINCIPAL, ("beta", "b")
     )
 
 

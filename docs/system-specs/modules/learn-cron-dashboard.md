@@ -3859,10 +3859,7 @@ The owners, lowest layer first:
   `DashboardState` one method per line.
 - `state_parts/dashboard_state.py` — the `DashboardState` class: its defaults,
   constructor, properties and member bindings, the default port and SSE interval, and
-  the build info the constructor reads (`set_build_info` rebinds it there). The two
-  per-session readers it wires into chat runtime sharing, the slot creator's principal and
-  the session tree's root with whether it is verified (which the scratch resume checks),
-  live in `dashboard/chat_share_readers.py`. It is split the same
+  the build info the constructor reads (`set_build_info` rebinds it there). It is split the same
   way as `_ChatSlot`: each method is a one-line binding to its collaborator's
   function. Two methods stay in the class body: `note_crew_log_class`, because the
   module-level function of the same name is what callers outside the class use, and

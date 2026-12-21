@@ -914,11 +914,6 @@ def _agent_section_fields(agent_data: dict, document: object = None) -> AgentCon
         chat_runtime_sharing_max_sessions=section.read(
             "chat_runtime_sharing_max_sessions", _safe_int, *((0, 512) if fabric else (1, 64))
         ),
-        chat_runtime_sharing_isolate_people=(
-            isolate
-            if isinstance(isolate := section.get("chat_runtime_sharing_isolate_people"), bool)
-            else None
-        ),
         chat_runtime_sharing_harnesses=_chat_runtime_sharing_harnesses(
             section.get("chat_runtime_sharing_harnesses")
         ),

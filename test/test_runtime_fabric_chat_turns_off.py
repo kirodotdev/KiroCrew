@@ -138,22 +138,6 @@ def test_off_stamp_creator_writes_only_the_attribution(monkeypatch):
     assert kept.availability.value == "recorded"
 
 
-def test_off_the_live_creator_stamps_do_nothing(monkeypatch):
-    """New names (main has neither): off they return at once and write nothing."""
-    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    from kiro_crew.shared_crew import attribution
-
-    parent = SimpleNamespace(key="chat-p")
-    attribution.stamp_creator(parent, _actor(), now=1.0)
-    parent._live_attribution = parent._attribution  # a live parent, as the fabric stamps it
-    child = SimpleNamespace(key="chat-c")
-    assert attribution.inherit_live_creator(child, parent) is None
-    assert vars(child) == {"key": "chat-c"}
-    before = dict(vars(parent))
-    assert attribution.restamp_live_creator(parent, _actor()) is False
-    assert vars(parent) == before
-
-
 # ── create rate (``dashboard/create_rate_limit.py``) ───────────────────────────
 
 

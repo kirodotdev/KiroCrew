@@ -460,12 +460,6 @@ async def api_chat_slot_resume(request: web.Request) -> web.Response:
     if outcome.refusal is not None:
         return _resume_refusal_response(outcome.refusal)
     assert outcome.slot is not None
-    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
-
-    if runtime_fabric_on():
-        from kiro_crew.dashboard.chat_resume_fabric import restamp  # noqa: PLC0415
-
-        restamp(outcome.slot, request)
     if outcome.already_live:
         return web.json_response(await _live_slot_resume_payload(state, outcome.slot))
     slot, total = outcome.slot, outcome.total

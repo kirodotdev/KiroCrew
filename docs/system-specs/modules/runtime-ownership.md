@@ -181,41 +181,21 @@ environment, no working directory of its own (`session_mounts.confined`: a Crew 
 conversation run in its own folder is refused `session_workspace`, with the fabric on as
 off, because a shared process was spawned in another folder), persistent memory mode, an
 origin in `SHAREABLE_ORIGINS` (a dashboard
-chat, a Bot's chat, a conductor and its workers, or a cron run, whose person is its
-job's owner tab and whose forced end kills only what the kill gate grants), and for a Bot (crew
-member) session a member record that can be read.
+chat, a Bot's chat, a conductor and its workers, a cron run, whose forced end kills only
+what the kill gate grants, an app's agent turn, a consolidation lane, or a workflow
+step), and for a Bot (crew member) session a member record that can be read.
 `ChatRuntimeKey` is the compatibility key they share ON. It carries the session's
-trust scope, `(person, Bot, memory store)`: the person is the slot's creator as
-THIS gateway process stamped it from a request's server-derived actor
-(`shared_crew.attribution.live_slot_creator`, the slot's memory-only
-`_live_attribution`; `share_principal_of`, read once at the start; a cron run's job
-owner). A creator restored from the session's metadata line is never read: that
-line is agent-editable, so a restored slot (an idle close, a restart), or one
-whose attribution is not the stamped object, shares with nobody until a request
-the gateway authenticated as that same recorded person reopens it or sends to it
-(`shared_crew.attribution.restamp_live_creator`, called by the resume and send
-handlers). A queued or steered send does not restamp: it joins a turn whose process
-is already chosen. A worker an agent creates from its own session (`session_create`) takes
-the live creator of that caller (`inherit_live_creator`), so a conductor's workers
-share their person's process; a caller with no live creator passes on nobody. And only
-when the one judgement `shared_crew.attribution.individual_principal_id` says it
-is one known person: a `human` principal the server established as the local
-operator, a tailnet login, an SSM invite or a person the Kiro relay named. That
-list is positive; every other class (Unknown, a system component such as one app
-token or the internal secret, automation, a tagged machine, a record with no
-provenance) shares with nobody. With Shared
-Crew admission on, the principal admission bound to the session (the containment
-slice its process spawns in) is added beside it: it only splits a scope, never
-joins one, because it is a budget key every unattributed caller (`p_unknown`) or
-unattended run (`automation`) shares, and it names the sender, not the owner. A
-creator that cannot be read shares with nobody whatever admission says. The Bot and store
-come from the session's execution record (`member_scope_of`), read for every session: a
-chat that is no Bot's still names its store, so one person's chats on two stores never
-share, and an unreadable record is a store no other session names. Every session on one
-process can read the process's environment and scratch, so co-tenants can present
-one another's stub tokens; the scope keeps that inside one person. On KAS
+trust scope, `(pool, Bot, memory store)`: the pool is the gateway's one sharing pool
+(`share_principal_of` answers `POOL_PRINCIPAL` for every session, read once at the
+start), the same for the owner and for every teammate Shared Crew admits, so a
+teammate's chats share engines the way one person's chats do. A process-level spawn
+input that differs still splits the pool (every other field of the key). The Bot and
+store come from the session's execution record (`member_scope_of`), read for every
+session: a chat that is no Bot's still names its store, and an unreadable record is a
+store no other session names. Every session on one process can read the process's
+environment and scratch, so co-tenants can present one another's stub tokens. On KAS
 (`BOT_SHARING_BACKENDS`, `trust_scope_for`) the Bot and store slots are left empty, so
-one person's Bots and stores share a process: each `session/new` carries that
+Bots and stores share a process: each `session/new` carries that
 session's own agent, MCP array and stub token (its memory stub, App tools and member
 dispatch resolve as that session), its own member projection, and its permission
 requests route back by `sessionId`; the sandbox was never a boundary between one
@@ -223,13 +203,12 @@ operator's Bots (`memory_stores` is a readable leaf, `sandbox_leaves.py`). A
 process-level input that differs between Bots (Tool Search, a bound profile's env, a
 harness pin) is still keyed and splits the process. Every other harness keeps the Bot
 and store in the key, because a mirrored host confirms a member projection against the
-process's own member flag. Two people never share, and a session whose person cannot
-be read shares with nobody. Background work done for one chat (a one-liner or
+process's own member flag. Background work done for one chat (a one-liner or
 `background_turn` naming it as `crew_log_session_key`: a title, a summary, its memory
 consolidation and the skill candidates that turn extracts) runs on that chat's own
 process (`acp.person_background`): `RuntimeOwnership.join_holder_runtime` leases the
-runtime the chat holds a lease on, only when `share_principal_of` names the chat's
-owner as a known person and the runtime's trust scope is that person's, and only on
+runtime the chat holds a lease on, only when the runtime's trust scope is in the pool
+`share_principal_of` names for the chat, and only on
 KAS. The task gets one fresh background-agent session with an empty MCP array, which
 is destroyed with its record when the task ends, and the lease goes back (the last
 holder's release ends the process). A `background_turn` there first runs the `_bg`
@@ -239,7 +218,7 @@ not confirmed. Any other case, and any failed start or check, takes the
 gateway-wide `_bg` runtime as before; work for no one chat (tips, skill dedupe) stays
 there. The fabric table's `FabricRuntimeOwnership.lease_keys_on_runtime` names the
 key of each live entry that holds a lease on one runtime object; a mid-session MCP
-sign-in reads it to tell an engine every lease of which is one person's
+sign-in reads it to tell an engine every lease of which is in one pool
 (`acp.kas_mcp_lazy_sign_in_fabric`, see acp-client.md). On KAS it leaves out the agent, its
 spec generation, the model and the effort, which KAS takes per session. Off macOS a KAS
 key also leaves out the work directory: each session sends its own folder as
@@ -252,7 +231,7 @@ folder (a sub-agent sharing its parent's process, `agent.session_sharing`) takes
 sub-agent targets, skills, spec gates and the scheduled batch's stale check
 (`person_turn_reprojects`) from the runtime's folder, and `_work_dir` is the runtime's;
 its `cwd`, and the folder its hooks fire from (`kas_hook_checkout`), stay its own. The
-OS sandbox hides the same credential paths whatever the folder, so one person's
+OS sandbox hides the same credential paths whatever the folder, so the pool's
 sessions in different folders share one process; the one per-folder OS rule, the
 read-only seal on the folder's existing project MCP files, is made once at spawn, so the
 key carries those files as `project_seal` and a folder holding one shares only with
@@ -283,8 +262,8 @@ on main without its preview re-sends one. The `spawn_run` sub-agents of those ch
 on the same process (`limits_off.PARENT_PLACES` lifts main's bound of 8 a parent) and die
 with it. A person's start and a background start take engines of separate classes
 ("People and background on their own engines", above), so a worker engine's death does
-not reach a person's chat. A person's own engine still holds up to 64 of that person's chats
-(isolated, one person a process; otherwise the gateway's one pool), so its death
+not reach a person's chat. A person's own engine still holds up to 64 chats of the
+gateway's one pool, the owner's and every teammate's alike, so its death
 interrupts each of them that has a turn in flight, and each recovers as above. Those
 chats also share the engine's one connection to each remote MCP server, and with it the
 OAuth client that connection registered: when the server has forgotten that client, a
@@ -294,21 +273,12 @@ acp-client.md's mid-session sign-in). With the fabric off a new chat starts an e
 its own, which registers again; a chat whose own engine outlived the server's memory
 meets the same refusal there (read, not run).
 
-Who shares is `isolates_people`. `agent.chat_runtime_sharing_isolate_people` wins
-when the operator wrote `true` or `false`; unset (the default) it follows Shared Crew,
-read positively from its release gate (`shared_crew.preview.preview_enabled`), and a
-gate that cannot be read isolates, with one warning. Not isolated (a gateway one
-person drives): every caller takes one pool (`share_principal_of` answers
-`POOL_PRINCIPAL`), and app turns, consolidation lanes and workflow steps are
-shareable origins too (`SHAREABLE_ORIGINS_POOLED`). Isolated (Shared Crew on): the
-one-person rule described above: one confirmed person per process, a conductor's
-workers in their conductor's person's process, an app turn, a system caller, an
-unknown caller or a workflow step alone, and only `dashboard` and `cron` origins.
-A workflow step has no person the gateway can read, so on a Shared Crew each step
-takes its own engine. An app's sessions pool per app either way: the session's
-trusted `AcpProvider.owning_app` (written only by session allocation from its
-caller's app) adds `#app:<app>` to the principal (`chat_share.resolve_chat_share`),
-which only splits a scope and leaves a scope of one alone.
+Who shares: every caller of the gateway takes the one pool (`share_principal_of`
+answers `POOL_PRINCIPAL`), with Shared Crew on or off, and app turns, consolidation
+lanes and workflow steps are shareable origins as chats are (`SHAREABLE_ORIGINS`).
+Nothing splits the pool by person or by app. A stored
+`agent.chat_runtime_sharing_isolate_people` is an unknown key: it loads without an
+error, is kept on save as main keeps any unknown key, and nothing reads it.
 
 `limits_off` names the memory and concurrency limits: some of `session_cap` (no per-process session cap), `start_gates` (no width
 on the `session/new` gates, the cold-start permits or the spawn admission),

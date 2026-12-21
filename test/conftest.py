@@ -448,7 +448,6 @@ from conftest_resets_browser_windows import (  # noqa: E402,F401 -- bound for py
 from conftest_resets_channel_host import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_channel_host_start,
 )
-from conftest_resets_chat_sharing import _fresh_isolated_people_warning  # noqa: E402,F401
 from conftest_resets_chat_slot_crew_log import _fresh_chat_slot_crew_log_budgets  # noqa: E402,F401
 from conftest_resets_cold_start import _reset_unshared_cold_start_permits  # noqa: E402,F401
 from conftest_resets_command_line_unread import (  # noqa: E402,F401 -- bound for pytest

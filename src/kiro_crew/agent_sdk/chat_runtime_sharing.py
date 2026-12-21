@@ -41,7 +41,7 @@ if TYPE_CHECKING:
         share_principal_of as share_principal_of,
     )
     from kiro_crew.acp.chat_runtime_sharing_fabric import (  # noqa: F401 - served by __getattr__
-        SHAREABLE_ORIGINS_POOLED as SHAREABLE_ORIGINS_POOLED,
+        SHAREABLE_ORIGINS as SHAREABLE_ORIGINS,
     )
 
 #: Each name read on each import, and the dotted name of the module it is read from.
@@ -53,7 +53,7 @@ _OWNED = dict.fromkeys(
         "chat_sharing_ineligible_reason",
         "KAS_PER_SESSION_FIELDS",
         "share_principal_of",
-        "SHAREABLE_ORIGINS_POOLED",
+        "SHAREABLE_ORIGINS",
     ),
     "kiro_crew.acp.chat_runtime_sharing",
 )
@@ -71,13 +71,6 @@ def engine_shares_chats(version: str | None) -> bool:
     from kiro_crew.acp.chat_runtime_sharing import engine_shares_chats as shares
 
     return shares(version)
-
-
-def set_share_principal_reader(reader: Callable[[str], Any] | None) -> None:
-    """Install the gateway's session-key -> creator-principal reader (``None`` removes it)."""
-    from kiro_crew.acp.chat_runtime_sharing import set_share_principal_reader as install
-
-    install(reader)
 
 
 def set_share_tree_placement_reader(reader: Callable[[str], tuple[str, bool]] | None) -> None:
@@ -103,7 +96,7 @@ _MAIN_ALL = (
 )
 
 #: What ``__all__`` adds with the runtime fabric on.
-_FABRIC_ALL = ("set_share_principal_reader", *_OWNED)
+_FABRIC_ALL = tuple(_OWNED)
 
 
 def __getattr__(name: str) -> Any:

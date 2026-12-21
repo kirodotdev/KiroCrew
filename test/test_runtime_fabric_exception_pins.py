@@ -1,6 +1,6 @@
 """Pins for the written switch-off exceptions of the runtime fabric.
 
-Each test goes red when its exception widens: S2 (the six stored fabric setting
+Each test goes red when its exception widens: S2 (the five stored fabric setting
 keys), S5 (the one environment variable an off gateway hands its children), S6 (the
 private names that moved out of their old modules) and the in-flight report a server
 declares only together with offloaded calls, and S12 (the names the agent_sdk sharing
@@ -35,12 +35,11 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 REPO = Path(__file__).resolve().parent.parent
 
-# ── S2: the six stored fabric setting keys ──
+# ── S2: the five stored fabric setting keys ──
 
-#: The six fabric-only stored keys.
+#: The five fabric-only stored keys.
 FABRIC_KEYS = frozenset(
     {
-        "agent.chat_runtime_sharing_isolate_people",
         "agent.workflow_default_width",
         "dashboard.session_create_rate",
         "resource_limits.background_cpu_weight",
@@ -49,12 +48,9 @@ FABRIC_KEYS = frozenset(
     }
 )
 
-#: An ordinary stored value for each of the six, none equal to its default.
+#: An ordinary stored value for each of the five, none equal to its default.
 STORED = {
-    "agent": {
-        "chat_runtime_sharing_isolate_people": True,
-        "workflow_default_width": 3,
-    },
+    "agent": {"workflow_default_width": 3},
     "dashboard": {"session_create_rate": 7},
     "resource_limits": {"background_cpu_weight": 40},
     "work_ledger": {"auto_resume": False, "auto_resume_tries": 2},
@@ -86,7 +82,7 @@ def _paths(document: dict) -> set[str]:
     return {f"{s}.{k}" for s, block in document.items() if isinstance(block, dict) for k in block}
 
 
-def test_s2_the_fabric_keys_are_exactly_the_ruled_six(monkeypatch):
+def test_s2_the_fabric_keys_are_exactly_the_ruled_five(monkeypatch):
     _off(monkeypatch)
     from kiro_crew.config import resolution
     from kiro_crew.config.schema import SCHEMA_REGISTRY, served
@@ -97,8 +93,8 @@ def test_s2_the_fabric_keys_are_exactly_the_ruled_six(monkeypatch):
     assert hidden == FABRIC_KEYS
 
 
-def test_s2_off_a_main_document_saves_without_the_six(monkeypatch, tmp_path):
-    """Main never wrote the six, so an off save of a main document holds none."""
+def test_s2_off_a_main_document_saves_without_the_five(monkeypatch, tmp_path):
+    """Main never wrote the five, so an off save of a main document holds none."""
     _off(monkeypatch)
     saved = _save_off(monkeypatch, tmp_path, "main", MAIN_DOCUMENT)
     assert not _paths(saved) & FABRIC_KEYS
@@ -107,9 +103,9 @@ def test_s2_off_a_main_document_saves_without_the_six(monkeypatch, tmp_path):
     assert json.dumps(again, sort_keys=True) == json.dumps(saved, sort_keys=True)
 
 
-def test_s2_off_the_stored_six_are_kept_and_change_nothing_else(monkeypatch, tmp_path):
-    """The off save of a document holding the six is the main document's save plus
-    exactly those six keys at their stored values, byte for byte otherwise."""
+def test_s2_off_the_stored_five_are_kept_and_change_nothing_else(monkeypatch, tmp_path):
+    """The off save of a document holding the five is the main document's save plus
+    exactly those five keys at their stored values, byte for byte otherwise."""
     _off(monkeypatch)
     plain = _save_off(monkeypatch, tmp_path, "plain", MAIN_DOCUMENT)
     document = json.loads(json.dumps(MAIN_DOCUMENT))
@@ -386,7 +382,7 @@ def test_s12_the_agent_sdk_sharing_module_answers_exactly_the_ruled_seven():
         "chat_sharing_ineligible_reason",
         "KAS_PER_SESSION_FIELDS",
         "share_principal_of",
-        "SHAREABLE_ORIGINS_POOLED",
+        "SHAREABLE_ORIGINS",
     }
 
 

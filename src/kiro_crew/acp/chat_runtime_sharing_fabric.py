@@ -4,11 +4,12 @@ Loaded only with the ``runtime_fabric`` preview on (every importer reads the swi
 first). With it off, :mod:`kiro_crew.acp.chat_runtime_sharing` runs main's preview
 (``chat_runtime_sharing``) exactly; its seams hand the calls named here to this
 module when the fabric is on. What differs here: sharing is on by default, the KAS
-floor is 0.66.117, a process is shared within one trust scope (person, then Bot and
-store; :class:`ChatRuntimeKey`), cron runs share as chats do, a KAS key leaves the
-folder per session off macOS, and a KAS start records its readiness for the agent
-budget's lean claim (:func:`last_kas_ready`). Everything else is main's, imported
-from that module.
+floor is 0.66.117, every caller of the gateway shares one pool of processes (the
+owner and every admitted teammate alike; a Bot and store split it only off KAS,
+:class:`ChatRuntimeKey`), cron runs, app turns and workflow steps share as chats do, a
+KAS key leaves the folder per session off macOS, and a KAS start records its readiness
+for the agent budget's lean claim (:func:`last_kas_ready`). Everything else is main's,
+imported from that module.
 """
 
 from __future__ import annotations
@@ -16,11 +17,11 @@ from __future__ import annotations
 import logging
 import os
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Final
 
 from kiro_crew.acp.chat_runtime_sharing import (
     _SHAREABLE_MEMORY_MODES,
@@ -91,75 +92,28 @@ KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE: Final[tuple[int, int, int]] = (0, 66, 11
 #:   (``cron_service.service.run_kill``) kills only a process the runtime kill gate
 #:   grants, so a co-tenant's lease withholds the signal, and a process that
 #:   survives the reset only because another tenant holds it is not a kill
-#:   failure. Its person is the job's owner tab (``person_owner_key``).
+#:   failure.
+#: * ``other``: an app's agent turn (``<app>-<agent>-...``), a Bot's
+#:   ``memory-consolidation:<store>:<call>`` session and an unpooled workflow step
+#:   (``wf-unpooled:``).
+#: * ``consolidation``: a consolidation lane.
+#: * ``workflow_pool`` and ``workflow``: a warm pool worker (``wf-pool:<run>:<n>``)
+#:   and a cold stage (``wf:<run>:<n>``).
 #:
-#: A channel thread, a task-runner step, a workflow stage (unless people are not
-#: isolated, :data:`SHAREABLE_ORIGINS_POOLED`) and a sub-agent keep
-#: their own process here: each kills or recycles by its own path, and a sub-agent
-#: already shares its parent's (``ACP_BACKENDS_SESSION_SHARING``). Background
-#: sessions (``_bg``, ``_consolidate``) are already multiplexed on one runtime of
-#: their own, and serve every person, so they never join a person's process.
-SHAREABLE_ORIGINS: Final[frozenset[str]] = frozenset({"dashboard", "cron"})
-
-
-#: The origins that also share while people are not isolated
-#: (:func:`isolates_people` off): an app's agent turn (``<app>-<agent>-...``, read as
-#: ``other``, as is a Bot's ``memory-consolidation:<store>:<call>`` session), a
-#: consolidation lane (``consolidation``), and a workflow step: a warm pool worker
-#: (``wf-pool:<run>:<n>``, ``workflow_pool``), a cold stage (``wf:<run>:<n>``,
-#: ``workflow``) and an unpooled step (``wf-unpooled:``, read as ``other``). Each is
-#: ended by the provider's shared shutdown like a chat: a pool worker's
-#: ``destroy`` and hard reset, and a cold stage's ``destroy``, all go through
+#: The last four are ended by the provider's shared shutdown like a chat: a pool
+#: worker's ``destroy`` and hard reset, and a cold stage's ``destroy``, all go through
 #: ``AcpSessionProvider.shutdown``, which leaves a shared process to its last holder.
-SHAREABLE_ORIGINS_POOLED: Final[frozenset[str]] = SHAREABLE_ORIGINS | {
-    "other",
-    "consolidation",
-    "workflow_pool",
-    "workflow",
-}
+#: A channel thread, a task-runner step and a sub-agent keep their own process here:
+#: each kills or recycles by its own path, and a sub-agent already shares its
+#: parent's (``ACP_BACKENDS_SESSION_SHARING``). Background sessions (``_bg``,
+#: ``_consolidate``) are already multiplexed on one runtime of their own.
+SHAREABLE_ORIGINS: Final[frozenset[str]] = frozenset(
+    {"dashboard", "cron", "other", "consolidation", "workflow_pool", "workflow"}
+)
 
 
-#: The share principal every session takes while people are not isolated: one pool.
+#: The share principal every session takes: one pool for every caller of the gateway.
 POOL_PRINCIPAL: Final = "pool"
-
-
-def isolates_people() -> bool:
-    """Whether :func:`share_principal_of` keeps one confirmed person per process.
-
-    ``agent.chat_runtime_sharing_isolate_people`` when the operator wrote a bool,
-    in either direction. Unset, it follows Shared Crew
-    (``shared_crew.preview.preview_enabled``, the gate that lets anyone but the
-    owner in): off on a gateway one person drives, so every caller shares one pool;
-    on while Shared Crew is on, so two people never share a process. A gate that
-    cannot be read isolates: other people may be in.
-    """
-    try:
-        from kiro_crew.config import live
-
-        cfg = live.snapshot()
-        stored = getattr(getattr(cfg, "agent", None), "chat_runtime_sharing_isolate_people", None)
-    except Exception:  # noqa: BLE001 - an unreadable config is unset
-        stored = None
-    if isinstance(stored, bool):
-        return stored
-    try:
-        from kiro_crew.shared_crew.preview import preview_enabled
-
-        return preview_enabled()
-    except Exception:  # noqa: BLE001 - unknown Shared Crew state isolates
-        global _isolate_warned
-        if not _isolate_warned:
-            _isolate_warned = True
-            logger.warning(
-                "chat-runtime-sharing: people are isolated because the Shared Crew "
-                "switch could not be read",
-                exc_info=True,
-            )
-        return True
-
-
-#: Whether :func:`isolates_people` has logged an unreadable Shared Crew switch once.
-_isolate_warned = False
 
 
 def _chat_floor() -> tuple[int, int, int]:
@@ -341,8 +295,7 @@ def chat_sharing_ineligible_reason(
         return "session_workspace"
     if memory_mode not in _SHAREABLE_MEMORY_MODES:
         return "memory_mode_not_shareable"
-    origins = SHAREABLE_ORIGINS if isolates_people() else SHAREABLE_ORIGINS_POOLED
-    if telemetry_channel_of(session_key) not in origins:
+    if telemetry_channel_of(session_key) not in SHAREABLE_ORIGINS:
         return "origin_not_dashboard"
     if member_context and not member_scope_known:
         return "member_session"
@@ -388,10 +341,10 @@ def eligible_for_chat_sharing(
     unsupported backend have equal keys, so they would share with each other,
     which is the broken case rather than a safe one.
 
-    A Bot (crew-member) session shares only within its own person (``trust_scope_for``).
-    On a harness in :data:`BOT_SHARING_BACKENDS` the key leaves the Bot and store out,
-    so one person's Bots share a process; on any other harness the key carries the
-    member and its store, so two Bots' keys never match. A member whose record cannot
+    On a harness in :data:`BOT_SHARING_BACKENDS` a Bot (crew-member) session's key
+    leaves the Bot and store out (``trust_scope_for``), so Bots share a process; on
+    any other harness the key carries the member and its store, so two Bots' keys
+    never match. A member whose record cannot
     be read (``member_scope_known`` False) is refused. What a member session
     needs per session (the member resource projection, the DM dashboard mount,
     the memory stub's token) is carried by ``create_session`` for that session.
@@ -409,73 +362,15 @@ def eligible_for_chat_sharing(
     )
 
 
-#: Reads the principal a dashboard session key's work runs for: the slot's creator,
-#: as this gateway stamped it (``shared_crew.attribution.live_slot_creator``). Wired by the gateway
-#: (``DashboardState``); unset in a process with no chat slots.
-_principal_reader: Callable[[str], Any] | None = None
+def share_principal_of(session_key: str) -> str:
+    """The pool *session_key*'s process is shared in: :data:`POOL_PRINCIPAL`, ``""`` for no key.
 
-
-def set_share_principal_reader(reader: Callable[[str], Any] | None) -> None:
-    """Install the gateway's session-key -> creator-principal reader (``None`` removes it)."""
-    global _principal_reader
-    _principal_reader = reader
-
-
-def share_principal_of(session_key: str, owning_app: str = "") -> str:
-    """The person *session_key*'s process is shared for, read once at its start.
-
-    *owning_app* is the session's trusted app (``AcpProvider.owning_app``, set by
-    session allocation). An app's sessions pool per app: the answer gains
-    ``#app:<app>``, which only splits a scope, and a scope of one stays one.
-
-    With :func:`isolates_people` off every session answers
-    :data:`POOL_PRINCIPAL`: one pool for every caller. The rest of this docstring is
-    the rule it turns on.
-
-    The slot's creator, from the gateway's reader (a cron run's job owner there),
-    when the one judgement (``shared_crew.attribution.individual_principal_id``) says
-    it is one known person. Anything else (no reader, a failing reader, Unknown, a
-    system component such as an app token or the internal secret, a tagged machine)
-    is a scope of its own: it shares with nobody, which is the safe direction.
-
-    With Shared Crew admission on, the person admission bound to the session
-    (``scope_principal_for_session``, whose slice the process spawns in) only SPLITS
-    the scope further, never joins it: that value is an admission budget key, so
-    every unattributed caller and every unattended run share one bucket of it, and
-    it names who sent the message, not whose session this is.
-
-    Why the person is in the key at all: every session on one process can read
-    the process's environment and scratch, so a co-tenant can present a sibling's
-    stub token (``dashboard/token_auth_callers.py``). One process is one trust
-    domain, and two people never share one.
+    One pool for every caller of the gateway, the owner and every admitted teammate
+    alike, so a teammate's chats share engines the way one person's chats do. A
+    process-level spawn input that differs still splits the pool (every other field
+    of :class:`ChatRuntimeKey`).
     """
-    principal = _person_scope(session_key)
-    if owning_app and principal and principal != session_key:
-        return f"{principal}#app:{owning_app}"
-    return principal
-
-
-def _person_scope(session_key: str) -> str:
-    """:func:`share_principal_of` before the app split."""
-    if not session_key:
-        return session_key
-    if not isolates_people():
-        return POOL_PRINCIPAL
-    try:
-        from kiro_crew.shared_crew.admission_gate import scope_principal_for_session
-        from kiro_crew.shared_crew.attribution import individual_principal_id
-
-        reader = _principal_reader
-        principal = individual_principal_id(reader(session_key) if reader is not None else None)
-        if not principal:
-            return session_key
-        admitted = scope_principal_for_session(session_key)
-    except Exception:  # noqa: BLE001 - an unreadable person is a scope of one
-        logger.debug(
-            "chat-runtime-sharing: principal unreadable for %s", session_key, exc_info=True
-        )
-        return session_key
-    return f"{principal}|{admitted}" if isinstance(admitted, str) and admitted else principal
+    return POOL_PRINCIPAL if session_key else session_key
 
 
 def member_scope_of(session_key: str) -> tuple[str, str]:
@@ -484,8 +379,8 @@ def member_scope_of(session_key: str) -> tuple[str, str]:
     Read from the session's execution record, the same trusted record session
     allocation reads ``member_context`` from. A session with no record is on the
     default store, ``("", "")``. A chat that is no Bot's still names its store, so
-    one person's chats on two stores never share a process (a co-tenant could
-    present the other store's memory stub token). An unreadable record answers a
+    off KAS (:func:`trust_scope_for`) chats on two stores never share a process (a
+    co-tenant could present the other store's memory stub token). An unreadable record answers a
     store no other session names, so the session shares with nobody, and a Bot's
     member stays ``""``, which refuses it. Blocking (reads disk); call it off the
     event loop.
@@ -502,7 +397,7 @@ def member_scope_of(session_key: str) -> tuple[str, str]:
     return member, str(execution.store.store_id)
 
 
-#: Harnesses whose processes one person's Bots share: everything a Bot is reaches
+#: Harnesses whose processes Bots share: everything a Bot is reaches
 #: the process per session. On KAS each ``session/new`` carries the session's own
 #: agent (``customAgents``), MCP array and stub token (so its memory stub, App
 #: tools and member dispatch are its own), its own ``member_context`` projection,
@@ -515,11 +410,11 @@ BOT_SHARING_BACKENDS: Final[frozenset[str]] = frozenset({ACP_BACKEND_KAS})
 def trust_scope_for(
     backend: str, principal: str, member_scope: tuple[str, str]
 ) -> tuple[str, str, str]:
-    """The key's ``(person, Bot, memory store)``: Bot and store empty where Bots share.
+    """The key's ``(pool, Bot, memory store)``: Bot and store empty where Bots share.
 
     Not a second sharing judgement: *principal* is :func:`share_principal_of`'s
-    answer, the one place that decides who a session is shared for. This only
-    says whether, for one person, the Bot and store split the process further.
+    answer, the one place that names the pool a session is shared in. This only
+    says whether the Bot and store split the process further.
     """
     if backend in BOT_SHARING_BACKENDS:
         return principal, "", ""
@@ -650,19 +545,17 @@ class ChatRuntimeKey:
         in ``initialize``, from the founder's folder, so a session whose folder says
         otherwise founds its own process. Always True for other backends.
     ``trust_scope``
-        ``(person, Bot, memory store)``: the person the session's work runs for
-        (:func:`share_principal_of`), then the Bot (crew member) and memory store
-        of the session (:func:`member_scope_of`, ``""`` for a session that is no
-        member). Not a spawn input: it is the sharing SCOPE. Every session on one
-        process can read the process's environment and scratch, so co-tenants
-        can act as one another; the scope keeps that inside one person. Two
-        people never share. On KAS (:data:`BOT_SHARING_BACKENDS`) the Bot and
-        store slots are empty, so one person's Bots share a process: each
-        session's tools, memory stub and approvals are its own, and the sandbox
-        never was a boundary between one operator's Bots (``memory_stores`` is
-        readable to the operator's own agents, ``sandbox_leaves``). Elsewhere two
-        Bots never share. A person whose sessions spawn in a containment
-        slice of their own (Shared Crew admission) keys that slice too.
+        ``(pool, Bot, memory store)``: the pool the session is shared in
+        (:func:`share_principal_of`: one for every caller of the gateway, the owner
+        and every admitted teammate alike), then the Bot (crew member) and memory
+        store of the session (:func:`member_scope_of`, ``""`` for a session that is
+        no member). Not a spawn input: it is the sharing SCOPE. On KAS
+        (:data:`BOT_SHARING_BACKENDS`) the Bot and store slots are empty, so Bots
+        share a process: each session's tools, memory stub and approvals are its
+        own. Elsewhere a mirrored host confirms a member projection against the
+        process's own member flag, so two Bots never share. A start that gives up
+        on sharing takes a pool of its own that no other key names
+        (``providers.chat_share_fabric.ChatSharePlacement._place_alone``).
     ``tool_surface_pinned``
         Whether the session's agent decides the process's MCP Tool Search alone
         (:func:`agent_pins_tool_surface`: Tool Search on, spec grants no loader).
@@ -844,21 +737,18 @@ __all__ = [
     "PER_SESSION_FIELDS_BY_BACKEND",
     "POOL_PRINCIPAL",
     "SHAREABLE_ORIGINS",
-    "SHAREABLE_ORIGINS_POOLED",
     "SHARING_ON_BY_DEFAULT",
     "ChatRuntimeKey",
     "chat_runtime_cap",
     "chat_sharing_ineligible_reason",
     "eligible_for_chat_sharing",
     "engine_shares_chats",
-    "isolates_people",
     "kas_chat_sharing_ready",
     "last_kas_ready",
     "member_scope_of",
     "note_kas_ready",
     "per_session_fields",
     "project_seal_of",
-    "set_share_principal_reader",
     "share_principal_of",
     "trust_scope_for",
 ]

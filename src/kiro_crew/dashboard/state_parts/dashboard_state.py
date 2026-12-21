@@ -1117,11 +1117,7 @@ class DashboardState:
         # Chat runtime sharing places a chat only inside its own session tree.
         from kiro_crew.agent_sdk.chat_runtime_sharing import set_share_tree_placement_reader
 
-        if runtime_fabric_on():  # and only with the same person's sessions
-            from kiro_crew.agent_sdk.chat_runtime_sharing import set_share_principal_reader
-            from kiro_crew.dashboard.chat_share_readers import _share_principal
-
-            set_share_principal_reader(_while_alive(self, _share_principal, lambda _key: None))
+        if runtime_fabric_on():
             # Focused slots, and slots bound to a work item (``quiet_workers``).
             self._person_opened_slots: set[str] = set()
             self._work_bound_slots: set[str] = set()
