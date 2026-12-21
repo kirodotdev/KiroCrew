@@ -1036,33 +1036,46 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             _give_back_unsent(is_new, resumed)
             await turn.clear_working_indicators()
             return False
-        if capabilities_of(client).crew_fires_spec_observer_hooks:
-            # The agent spec's own hooks, as a channel bot's turn fires them: agentSpawn
-            # on a new session, then userPromptSubmit once per message (a replay
-            # carries the first attempt's turn). A turn that runs the Hooks page's
-            # hooks (the owner's DM) hands it the sender's own text, as those hooks
-            # and the transport path get; any other turn, the prompt the backend gets.
-            _spec_hooks = channel_spec_hooks.observer_hooks(
-                client,
-                await spec_turn(client, _context_agent or ""),
-                session_key,
-                _user_text if _hook_turn is not None else full_message,
-                turn=_compaction_replay.spec_hook_turn if _compaction_replay is not None else None,
-            )
-            if _hook_turn is not None:
-                # One userPromptSubmit fire for the Hooks page's hooks and the spec's,
-                # as the transport path's shared turn does: a script that is both runs
-                # once. A replay's turn returns the context its first attempt recorded.
-                _hook_turn.prompt = _user_text
-            full_message = await channel_spec_hooks.open_prompt(
-                _spec_hooks, full_message, is_new=is_new, saved=_hook_turn
-            )
-        elif _hook_turn is not None:
-            # The sender's own text, without the cancelled-turn preamble.
-            full_message = await slack_script_hooks.prompt_with_hooks(
-                _hook_turn, _user_text, full_message
-            )
+        try:
+            if capabilities_of(client).crew_fires_spec_observer_hooks:
+                # The agent spec's own hooks, as a channel bot's turn fires them: agentSpawn
+                # on a new session, then userPromptSubmit once per message (a replay
+                # carries the first attempt's turn). A turn that runs the Hooks page's
+                # hooks (the owner's DM) hands it the sender's own text, as those hooks
+                # and the transport path get; any other turn, the prompt the backend gets.
+                _spec_hooks = channel_spec_hooks.observer_hooks(
+                    client,
+                    await spec_turn(client, _context_agent or ""),
+                    session_key,
+                    _user_text if _hook_turn is not None else full_message,
+                    turn=(
+                        _compaction_replay.spec_hook_turn
+                        if _compaction_replay is not None
+                        else None
+                    ),
+                )
+                if _hook_turn is not None:
+                    # One userPromptSubmit fire for the Hooks page's hooks and the spec's,
+                    # as the transport path's shared turn does: a script that is both runs
+                    # once. A replay's turn returns the context its first attempt recorded.
+                    _hook_turn.prompt = _user_text
+                full_message = await channel_spec_hooks.open_prompt(
+                    _spec_hooks, full_message, is_new=is_new, saved=_hook_turn
+                )
+            elif _hook_turn is not None:
+                # The sender's own text, without the cancelled-turn preamble.
+                full_message = await slack_script_hooks.prompt_with_hooks(
+                    _hook_turn, _user_text, full_message
+                )
+        except asyncio.CancelledError:
+            # A ``!stop`` cancels the handler task while a prompt hook runs: the prompt
+            # never went out, so the claim is handed back as the Stop check below does.
+            _give_back_unsent(is_new, resumed)
+            raise
         # A Stop while either set of prompt hooks ran has no provider turn to cancel yet.
+        # The hand-back re-arms the first turn, so the next message fires agentSpawn
+        # again on the same session. That is intended: the first fire's output rode
+        # on a prompt that never reached the model.
         if (_spec_hooks is not None or _hook_turn is not None) and (
             session_stop_generation(sessions, session_key) != _stop_gen_at_entry
             or sessions.is_cancelled(session_key, msg_ts)

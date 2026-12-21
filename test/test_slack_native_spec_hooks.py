@@ -434,6 +434,47 @@ def test_a_stop_during_the_specs_prompt_hooks_never_opens_the_stream(tmp_path, r
     assert len(sessions.rearmed) == 1
 
 
+def test_a_stop_that_cancels_the_task_during_the_prompt_hooks_hands_the_claim_back(
+    tmp_path, runs, monkeypatch
+):
+    """``!stop`` cancels the handler task while the spec's prompt hook runs: the
+    prompt never went out, so the new session's first turn is handed back and the
+    next message fires agentSpawn. Fails without the CancelledError hand-back."""
+    monkeypatch.setattr(handler, "is_allowed_user", lambda user: user == "U_OWNER")
+    _write_observer_spec()
+    provider = _KasProvider(str(tmp_path))
+
+    class _Sessions(FakeSessionManager):
+        rearmed: list[str] = []
+
+        def rearm_first_turn(self, key, provider, *, resumed):
+            self.rearmed.append(key)
+
+    sessions = _Sessions(provider)
+    sessions.rearmed = []
+    hook_run = hooks_mod.run_script_hook
+
+    async def run(hook, context="", hook_event=None, **kwargs):
+        result = await hook_run(hook, context, hook_event, **kwargs)
+        if hook.command == "prompt":
+            asyncio.current_task().cancel()  # the person sends !stop while it runs
+            await asyncio.sleep(0)
+        return result
+
+    monkeypatch.setattr(hooks_mod, "run_script_hook", run)
+
+    async def turn() -> None:
+        await handler.handle_message(
+            MockSlackClient(), sessions, "C1", "run echo hi", None, "m1", "U_OWNER"
+        )
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(turn())
+    assert runs == ["spawn", "prompt"]
+    assert provider.prompts == []
+    assert len(sessions.rearmed) == 1
+
+
 def test_an_owner_dm_with_context_building_hands_the_spec_hook_the_senders_text(
     tmp_path, runs, monkeypatch
 ):
