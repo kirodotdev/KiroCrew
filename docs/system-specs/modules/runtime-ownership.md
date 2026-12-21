@@ -93,7 +93,11 @@ where the watchdog then resets one idle co-tenant per tick); it is past its
 `max_age_secs` (`RuntimeOwnership._drained_for_age`, checked at placement, cheap
 and without I/O); or a co-tenant's `session/close` went unconfirmed
 (`session_provider_shared.close_after_unconfirmed_close`), because that session may
-still be resident and its returned lease frees no real room. The subagent arm reads
+still be resident and its returned lease frees no real room. With the runtime fabric
+on there is a sixth: a mid-session MCP sign-in the engine opened ended without success
+(`kas_mcp_lazy_sign_in_fabric.close_after_failed_sign_in`, see acp-client.md), because
+that engine keeps the client the authorization server may have forgotten and only a
+new engine registers again. The subagent arm reads
 the same fact: a host with a close that ENDED unanswered takes no new shared
 subagent (`_should_use_session_sharing_impl` reads
 `runtime_session_registry.settled_unconfirmed_teardowns`). A close still on the wire
