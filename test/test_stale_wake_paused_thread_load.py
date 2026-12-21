@@ -1,6 +1,6 @@
 """A paused Bot's closed thread is not loaded again by the stale-fields wake.
 
-The wake (preview ``dashboard_stale_wake``) starts no turn for a Bot a crew pause
+The wake (preview ``dashboard_stale_fields``) starts no turn for a Bot a crew pause
 holds. A paused Bot writes nothing, so its fields stay due on every ten-minute
 tick for the whole pause. The thread load (``goal_reminder._load_thread``, which
 reopens a closed Bot thread from its transcript) must therefore not run for a

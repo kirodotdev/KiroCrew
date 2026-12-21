@@ -3058,10 +3058,11 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
-    "id": "developer.mark-out-of-date-dashboard-fields",
-    "label": "Mark out-of-date Dashboard fields",
+    "id": "developer.mark-out-of-date-dashboard-fields-and-wake-bots-to-update-them",
+    "label": "Mark out-of-date Dashboard fields and wake bots to update them",
     "labelKey": "pages.developer.featurePreviewsTab.dashboard_stale_fields",
-    "hint": "Marks a field a bot has not updated for a day, or for the field's own limit, and reminds the bot to write it again.",
+    "description": "Uses model credits: up to one short turn per bot every 30 minutes.",
+    "hint": "A field is out of date when a bot has not updated it for a day, or for the field's own limit.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3249,19 +3250,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Visual refresh",
     "labelKey": "pages.developer.featurePreviewsTab.visual_refresh",
     "hint": "An in-progress new look for the dashboard. Nothing is restyled yet.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
-    "id": "developer.wake-bots-to-update-out-of-date-fields",
-    "label": "Wake bots to update out-of-date fields",
-    "labelKey": "pages.developer.featurePreviewsTab.dashboard_stale_wake",
-    "description": "Uses model credits.",
-    "hint": "Starts a short turn in the bot's chat to update an out-of-date field, even with check-ins off. Each turn uses credits. This happens at most once per bot every 30 minutes.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,

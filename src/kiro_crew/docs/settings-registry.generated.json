@@ -2055,11 +2055,12 @@
       "guidable": true
     },
     {
-      "id": "developer.mark-out-of-date-dashboard-fields",
-      "label": "Mark out-of-date Dashboard fields",
+      "id": "developer.mark-out-of-date-dashboard-fields-and-wake-bots-to-update-them",
+      "label": "Mark out-of-date Dashboard fields and wake bots to update them",
       "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.mark-out-of-date-dashboard-fields",
-      "hint": "Marks a field a bot has not updated for a day, or for the field's own limit, and reminds the bot to write it again.",
+      "route": "/settings/developer/feature-previews?highlight=developer.mark-out-of-date-dashboard-fields-and-wake-bots-to-update-them",
+      "description": "Uses model credits: up to one short turn per bot every 30 minutes.",
+      "hint": "A field is out of date when a bot has not updated it for a day, or for the field's own limit.",
       "guidable": true
     },
     {
@@ -2186,15 +2187,6 @@
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.visual-refresh",
       "hint": "An in-progress new look for the dashboard. Nothing is restyled yet.",
-      "guidable": true
-    },
-    {
-      "id": "developer.wake-bots-to-update-out-of-date-fields",
-      "label": "Wake bots to update out-of-date fields",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.wake-bots-to-update-out-of-date-fields",
-      "description": "Uses model credits.",
-      "hint": "Starts a short turn in the bot's chat to update an out-of-date field, even with check-ins off. Each turn uses credits. This happens at most once per bot every 30 minutes.",
       "guidable": true
     },
     {
