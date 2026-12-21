@@ -86,3 +86,9 @@ def test_an_indented_fence_carries_across_a_block_cut():
     first = "- Run:\n    ```bash\n    echo **a**\n"
     _, second = _converted(first, "    echo **b**\n    ```\n**c**")
     assert second == "    echo **b**\n    ```\n*c*"
+
+
+def test_a_link_destination_holding_a_code_span_with_a_pipe_stays_as_typed():
+    text = "[reference](https://example.com/`one|two`)"
+    assert to_slack_mrkdwn(text) == text
+    assert to_slack_mrkdwn("[ok](https://example.com/`one`)") == "<https://example.com/`one`|ok>"
