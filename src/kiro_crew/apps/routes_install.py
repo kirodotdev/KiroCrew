@@ -727,6 +727,13 @@ async def handle_register_external(request: web.Request) -> web.Response:
             await asyncio.get_running_loop().run_in_executor(
                 subprocess_executor(), refresh_app_config_keys
             )
+            # An approved frame origin must be in the published CSP before the
+            # dashboard reloads the app; the same kind of scan, in the same executor.
+            from kiro_crew.apps.frame_sources import refresh_frame_sources
+
+            await asyncio.get_running_loop().run_in_executor(
+                subprocess_executor(), refresh_frame_sources
+            )
             # The scripts the dashboard runs for this app are the ones in its folder
             # now, at the owner's registration (``protected_app_ui``). Imported here
             # so the routes facade, which serves this module's names, gains none.

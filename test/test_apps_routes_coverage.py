@@ -1199,6 +1199,35 @@ class TestRegisterExternal:
             validation.replace_extension_config_keys("apps", ())
 
     @pytest.mark.asyncio
+    async def test_registration_publishes_frame_origins_off_the_loop(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A re-registration can approve frame origins; the route publishes them
+        before it answers, and the scan runs off the loop."""
+        from kiro_crew.apps import frame_sources
+
+        _setup_env(tmp_path, monkeypatch)
+        refresh_threads: list[int] = []
+        monkeypatch.setattr(
+            frame_sources,
+            "refresh_frame_sources",
+            lambda: refresh_threads.append(threading.get_ident()) or "",
+        )
+        async with TestClient(TestServer(_make_app(dashboard_user="owner"))) as client:
+            response = await client.post(
+                "/api/apps/register",
+                json={
+                    "name": "ext-app",
+                    "version": "1.0.0",
+                    "displayName": "External App",
+                    "manifest": {"name": "ext-app", "version": "1.0.0"},
+                },
+            )
+        assert response.status == 201, await response.text()
+        assert len(refresh_threads) == 1
+        assert refresh_threads[0] != threading.get_ident()
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("repository_bound", [False, True])
     async def test_registry_owned_refresh_preserves_server_provenance(
         self,

@@ -357,18 +357,34 @@ async def test_a_self_managed_update_asks_activation_off_the_loop(monkeypatch, t
 
     monkeypatch.setattr(manager, "_app_activation_denied", _activation_denied)
     registered: list[dict] = []
+    steps: list[str] = []
 
     def _register_external(**kwargs):
         registered.append(kwargs)
+        steps.append("register")
         return MagicMock(ok=True, notice="")
 
     monkeypatch.setattr(manager, "register_external_app", _register_external)
+    from kiro_crew.apps import frame_sources
+
+    def _refresh_frame_sources() -> str:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            steps.append("frame origins off the loop")
+        else:
+            steps.append("frame origins on the loop")
+        return ""
+
+    monkeypatch.setattr(frame_sources, "refresh_frame_sources", _refresh_frame_sources)
 
     result = await registry.install_from_registry("demoapp")
 
     assert result["ok"] is True, result
     assert asked_on_loop == [False]
     assert [kwargs["activation_permitted"] for kwargs in registered] == [denial is None]
+    # The frame origins the registration approved are published after it, in a worker.
+    assert steps == ["register", "frame origins off the loop"]
 
 
 @pytest.mark.asyncio

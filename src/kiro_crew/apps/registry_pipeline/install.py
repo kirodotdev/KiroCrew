@@ -1617,6 +1617,11 @@ async def install_from_registry(
             # republish the snapshot config validation reads, as install_app
             # does. A directory scan, so off the loop.
             await asyncio.to_thread(refresh_app_config_keys)
+            # An approved frame origin must be in the published CSP before the
+            # caller announces app_reload. Also a directory scan, so off the loop.
+            from kiro_crew.apps.frame_sources import refresh_frame_sources
+
+            await asyncio.to_thread(refresh_frame_sources)
 
             log_lines.append("Pre-registered from cloned manifest (self-managed)")
             log_lines.append("App will update its own registration on next launch")

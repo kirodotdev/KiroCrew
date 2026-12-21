@@ -626,7 +626,9 @@ def test_a_first_registration_whose_record_write_fails_is_refused(monkeypatch):
     assert get_app(APP) is None
 
 
-def test_a_re_registration_publishes_frame_origins_before_it_returns(monkeypatch):
+def test_a_registration_leaves_the_frame_origin_scan_to_its_caller(monkeypatch):
+    """The registry installer calls ``register_external_app`` on the loop, so the
+    directory scan that publishes frame origins must not run inside it."""
     from kiro_crew.apps import frame_sources
 
     calls = []
@@ -634,4 +636,4 @@ def test_a_re_registration_publishes_frame_origins_before_it_returns(monkeypatch
     manifest = {"name": APP, "version": "1.0.0", "permissions": {"events": []}}
     assert register_external_app(APP, "1.0.0", "Test App", manifest_data=manifest).ok
 
-    assert calls
+    assert calls == []

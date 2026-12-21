@@ -577,12 +577,9 @@ def register_external_app(
             outcome="auto_on_update",
             resources=f"name={name!r} {update_approved}",
         )
-    if manifest_data:
-        # Before the caller announces app_reload: an approved frame origin must be in
-        # the published CSP the reloaded dashboard is served (``frame_sources``).
-        from kiro_crew.apps.frame_sources import refresh_frame_sources  # noqa: PLC0415
-
-        refresh_frame_sources()
+    # The frame origins this registration approved are published by each caller,
+    # off the loop, before it announces app_reload (``refresh_frame_sources`` is a
+    # directory scan, and the registry installer calls this on the loop).
     # Ensure data directory exists
     app_data_dir(name)
 
