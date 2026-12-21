@@ -878,6 +878,10 @@ def _anchored_home_targets(
             root = adapter_roots.get(env)
             if root:
                 targets.add(os.path.join(root, *_leaf_segments(under_root)))
+    # A named policy file is masked wherever its home leaf is, while its loader opens a file.
+    for (leaf, env), path in zip(_POLICY_FILE_ENVS, resolved.policy_files):
+        if path and leaf in kept and os.path.isfile(Path(os.environ.get(env, "").strip())):
+            targets.add(path)
     # kiro-cli's own rows follow ``KIRO_HOME``, as in the write gate's target set
     # (``_home_dir_targets_uncached``); none of them is on the read+write floor.
     if resolved.kiro_home:
@@ -1014,6 +1018,7 @@ from .paths_lists import (  # noqa: E402
     _KIRO_CLI_WRITE_TIER_LEAVES,
     _KIRO_PERMISSION_RULE_LEAVES,
     _MCP_REGISTRY_ROWS,
+    _POLICY_FILE_ENVS,
     _SENSITIVE_HOME_DIRS,
     _WRITE_PROTECTED_HOME_PATHS,
     MCP_REGISTRY_REMEDY,
@@ -1100,6 +1105,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         StallCause,
         StallStage,
         _absolutized,
+        _child_batch,
         _child_blocked_in_filesystem,
         _child_budget,
         _child_fallback_warned,
@@ -1107,6 +1113,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _child_fault_warned,
         _child_request,
         _climbs_past_drive,
+        _expanded_env_root,
         _expanded_spellings,
         _extend_cooldown,
         _fold_loopback_admin_share,
@@ -1115,6 +1122,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _inline_bounded,
         _is_unc_path,
         _judgment_budget,
+        _lexical_root,
         _load_arm_budget_spent,
         _mark_stalled,
         _outside_bounded_call,
@@ -1123,8 +1131,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _pool_down_to_last_child,
         _realpath_inline,
         _realpath_or_none,
+        _realpaths_of_files_in_folders,
         _realpaths_or_none,
         _resolve_on_calling_thread,
+        _resolved_env_root,
         _resolved_forms_bounded,
         _resolved_spellings,
         _resolved_spellings_inline,
@@ -1165,14 +1175,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _caller_canonical,
         _declarations_generation,
         _env_float,
-        _expanded_env_root,
         _home_dir_targets_uncached,
         _home_targets_cache,
         _home_targets_inline_lock,
         _home_targets_pin_state,
         _home_targets_tier,
         _home_targets_ttl,
-        _lexical_root,
         _list_app_credential_mask_rows,
         _list_app_readonly_dir_rows,
         _list_for_home,
@@ -1181,7 +1189,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _on_event_loop,
         _rebuild_targets_bounded,
         _report_expiry_pin,
-        _resolved_env_root,
         _resolved_root_key,
         _spelling_forms,
         caller_canonicalised,
@@ -1212,6 +1219,7 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
         MEMORY_STORES_DIR_NAME,
     )
     from kiro_crew.subprocess_pool import (  # noqa: F401
+        OP_REALPATH_FILE_IN_FOLDER,
         OP_REALPATH_MANY,
         OP_REALPATH_SPELLINGS,
         SubprocessPoolTimeout,

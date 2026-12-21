@@ -918,6 +918,14 @@ _SENSITIVE_HOME_DIRS += [
     f"{prefix}/{leaf}" for prefix in _CREW_HOME_PREFIXES for leaf in _CREW_SECRET_LEAVES
 ]
 
+#: The variables that name a policy file in place of its home leaf, each paired with
+#: that leaf. The value IS the file, read as its loader reads it (stripped, no ``~``),
+#: and the target builder and the sandbox mask fence it wherever they fence the leaf.
+_POLICY_FILE_ENVS: tuple[tuple[str, str], ...] = (
+    (".kiro/crew/security_policy.json", "KIROCREW_SECURITY_POLICY"),
+    (".kiro/crew/admission_policy.json", "KIROCREW_ADMISSION_POLICY"),
+)
+
 # ── Publish artifacts of a keystone leaf ──
 # Every leaf above is published through ``atomic_write``, which writes a
 # ``tempfile.mkstemp(dir=path.parent, suffix=".tmp")`` sibling and renames it over the
