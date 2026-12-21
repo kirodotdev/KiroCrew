@@ -1086,7 +1086,9 @@ open-ended. Stopping the daemon from outside the sandbox (`gradle --stop`,
 server,
 `tmux -S /tmp/kirocrew-<uid>/tmux-<uid>/<socket-name> display -p '#{pid}'`
 prints a tmux server's pid (the socket names are the files in that directory;
-where the gateway could not make the directory, it is tmux's own choice,
+where `/tmp/kirocrew-<uid>` could not be made private again, the gateway's warning
+names the `/tmp/kirocrew-<uid>-<random>/` directory it used instead; only where no
+private directory could be made is it tmux's own choice,
 `$TMUX_TMPDIR/tmux-<uid>/` when the command was handed one and
 `/tmp/tmux-<uid>/` otherwise, and `-L <socket-name>` reaches it) and
 `screen -ls` lists screen's sessions. On Linux with systemd,
