@@ -1300,9 +1300,12 @@ async def run(self: GatewayOrchestrator) -> None:
         # App usage events (kirocrew.app.event / .amount): past KIROCREW_READY
         # (no-new-work-on-gateway-boot-path), so a launch pays neither the import
         # nor the task before it serves. The first drain waits 30 s, then once a minute.
-        from kiro_crew.metrics import app_events
+        try:
+            from kiro_crew.metrics import app_events
 
-        app_events.start()
+            app_events.start()
+        except Exception:
+            logger.debug("App telemetry drain not started", exc_info=True)
 
     # The HTTP socket is bound, and the optional machine-readable marker
     # has been emitted. Background approval-state writes may start now.

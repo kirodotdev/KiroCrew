@@ -303,7 +303,7 @@ def _load_ledger(tdir: Path) -> list[str]:
         raise _KeepClaim() from exc
     try:
         data = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         return []  # torn: replaced on the next write (lines it held are at most re-counted once)
     ids = data.get("ids") if isinstance(data, dict) else None
     return [i for i in ids if isinstance(i, str)] if isinstance(ids, list) else []
@@ -412,7 +412,9 @@ def _pinned(tdir: Path) -> Iterator[None]:
     ``platform_compat.pin_directory`` refuses a link, or on Windows any reparse point
     (a junction), at either name. On Windows the held handle also stops either
     folder, or one above it, from being renamed or deleted until the pass ends, so
-    neither can be swapped for a junction meanwhile. POSIX has no such lock, and
+    neither can be swapped for a junction meanwhile (an uninstall that removes the app
+    folder in that window gets a sharing violation; a pass lasts well under a second).
+    POSIX has no such lock, and
     :func:`_still` re-checks the folder before each write or delete.
     """
     from kiro_crew import platform_compat
@@ -448,11 +450,16 @@ def _telemetry_dir(data_dir: Path, app_root: Path | None, create: bool) -> Path 
     return tdir
 
 
-def _consent_said_on(tdir: Path) -> bool:
-    """Whether the consent file says ``true``; a missing, torn or odd one says no."""
+def _consent_said_on(tdir: Path) -> bool | None:
+    """Whether the consent file says ``true``: a missing, torn or odd one says no, and
+    ``None`` when it could not be read just now (decide on a later pass)."""
     try:
         data = json.loads(_read_no_follow(tdir / CONSENT, 256))
-    except (OSError, ValueError, RecursionError):
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    except (ValueError, RecursionError):
         return False
     return isinstance(data, dict) and data.get("recording") is True
 
@@ -580,7 +587,10 @@ def _drain_pinned(app: str, tdir: Path, spec: Any, now: float | None) -> int:
         _write_consent_quietly(tdir, False)
         _discard(tdir, ident)  # after the write, so a writer that missed it is caught next pass
         return 0
-    if key in _OFF or not _consent_said_on(tdir):
+    said_on = _consent_said_on(tdir)
+    if said_on is None and key not in _OFF:
+        return 0  # unreadable just now: neither counted nor deleted, the next pass decides
+    if key in _OFF or not said_on:
         # Recording just came back on: what waits was written while the app was told false
         # (or told nothing), so it is deleted unread before the app is told true.
         _discard(tdir, ident)

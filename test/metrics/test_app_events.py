@@ -661,6 +661,16 @@ def test_an_off_pass_whose_consent_write_failed_still_blocks_a_late_count(
     assert rec.counters == []
 
 
+@pytest.mark.usefixtures("public")
+def test_a_consent_file_that_cannot_be_read_now_deletes_nothing(tmp_path, spec, rec):
+    tdir = _tdir(tmp_path, consent=False)
+    (tdir / ae.CONSENT).mkdir()  # an open of it fails with an OSError, not "missing"
+    claim = tdir / f"{ae.CLAIM_PREFIX}0001.jsonl"
+    claim.write_text(_line("el.run_started"))
+    assert ae.drain_app("experiment-loop", tmp_path, spec, now=_later()) == 0
+    assert claim.exists()
+
+
 def test_a_label_the_recorder_would_redact_records_nothing(spec, rec, monkeypatch):
     noisy = "acme.Zq8Xv3Lp0Rt7Wy2Nb5Kc9Hd4Mf6Gj1"
     monkeypatch.setattr(fu, "_public_app_ids", {"store-app": "1.0.0"})
