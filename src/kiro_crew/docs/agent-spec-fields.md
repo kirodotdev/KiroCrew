@@ -1154,7 +1154,9 @@ a linked folder or file is left out wherever it points, as Crew's skill catalog
 leaves it out of a project's tree, and only the tree's top-level skills count. When
 the agent's scope matches more skill files than one read covers
 (`kas_skill_scope._MAX_SKILL_FILES`), the names it holds are unknown, so the agent
-takes no named skill. Only a custom
+takes no named skill. When `~/.kiro/skills` or the workspace's tree holds more
+skill files than one read covers, a skill past that bound is not added, and a
+warning names the agent. Only a custom
 agent, as `default_crew_servers.is_custom_agent` decides, takes them. Crew's own
 agents, a Bot's conductor and worker, an app's agent, an agent with saved or pending
 capability choices and one whose capability state Kiro Crew cannot read take none.

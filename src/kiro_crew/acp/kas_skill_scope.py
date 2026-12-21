@@ -642,9 +642,19 @@ def _allowed_default_tree_skills(spec: dict[str, Any], work_dir: str | Path | No
     KAS loads the default trees for every session. The deny rule would refuse a
     skill there that the agent's author allowed by name, and the author's allow is
     the narrower statement of intent, so such a skill stays in scope. Each path is
-    escaped, because :func:`skill_names` reads the list as globs.
+    escaped, because :func:`skill_names` reads the list as globs. When the trees
+    hold more skill files than one walk reads, the files found before that bound
+    still count. A warning then says that an allowed skill past the bound stays
+    denied.
     """
-    return [glob.escape(path) for _name, path in _allowed_default_tree_files(spec, work_dir)]
+    pairs, complete = _allowed_default_tree_files(spec, work_dir)
+    if not complete:
+        logger.warning(
+            "KAS skill scope: the default skill trees hold more than %d skill files; "
+            "a skill the agent allows by name past them stays denied",
+            _MAX_SKILL_FILES,
+        )
+    return [glob.escape(path) for _name, path in pairs]
 
 
 def _allowed_default_tree_files(
@@ -653,8 +663,9 @@ def _allowed_default_tree_files(
     *,
     skip: Collection[str] = (),
     replica: bool = True,
-) -> list[tuple[str, str]]:
-    """The files of :func:`_allowed_default_tree_skills` as ``(name, path)`` pairs.
+) -> tuple[list[tuple[str, str]], bool]:
+    """The files of :func:`_allowed_default_tree_skills` as ``(name, path)`` pairs,
+    and whether the walk read every file of the trees.
 
     The name is the one :func:`_skill_name` reads, which a plain allow rule of
     *spec* lists (:func:`_authored_skill_allows`). The pairs come in tree order.
@@ -664,9 +675,10 @@ def _allowed_default_tree_files(
     """
     allowed = _authored_skill_allows(spec)
     if not allowed:
-        return []
-    names, _complete = _skill_files(_default_tree_globs(work_dir, replica=replica), skip=skip)
-    return [(name, path) for path, name in names.items() if name is not None and name in allowed]
+        return [], True
+    names, complete = _skill_files(_default_tree_globs(work_dir, replica=replica), skip=skip)
+    pairs = [(name, path) for path, name in names.items() if name is not None and name in allowed]
+    return pairs, complete
 
 
 def _inherits_default_trees(

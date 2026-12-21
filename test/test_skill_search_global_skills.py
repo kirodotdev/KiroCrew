@@ -1063,7 +1063,9 @@ def test_a_scope_that_holds_every_name_its_agent_allows_reads_no_default_tree(
     calls: list[str] = []
     real = kas_skill_scope._allowed_default_tree_files
 
-    def counted(spec: dict[str, Any], work_dir: Any, **kwargs: Any) -> list[tuple[str, str]]:
+    def counted(
+        spec: dict[str, Any], work_dir: Any, **kwargs: Any
+    ) -> tuple[list[tuple[str, str]], bool]:
         calls.append(spec["name"])
         return real(spec, work_dir, **kwargs)
 
@@ -1102,12 +1104,15 @@ def test_a_scope_past_the_file_bound_adds_no_global_copy_of_a_mapped_skill(
     assert len(listed) == 2
 
 
-def _bound_warnings(caplog: pytest.LogCaptureFixture) -> list[tuple[str, str]]:
-    """The logger name and text of each captured warning about the skill file bound."""
+def _bound_warnings(
+    caplog: pytest.LogCaptureFixture, text: str = "skill files matched"
+) -> list[tuple[str, str]]:
+    """The logger name and text of each captured warning that holds *text*. The
+    default text marks a warning about the file bound of the scope's own globs."""
     return [
         (record.name, record.getMessage())
         for record in caplog.records
-        if "skill files matched" in record.getMessage()
+        if text in record.getMessage()
     ]
 
 
@@ -1125,6 +1130,62 @@ def test_a_scope_past_the_file_bound_warns_that_it_adds_no_named_global_skill(
             "kiro_crew.agent_sdk.named_skill_allows",
             "Skill scope of agent 'named': more than 1 skill files matched; "
             "no default-tree skill it allows by name is added",
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "past",
+    [
+        "home",
+        pytest.param("workspace", marks=_NO_PROJECT_WALK),
+        pytest.param("both", marks=_NO_PROJECT_WALK),
+    ],
+)
+def test_a_default_tree_past_the_file_bound_adds_the_skills_before_it_and_warns_once(
+    rig: _Rig, past: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    allows = ["gh-stack"]
+    expected = [_mapped_glob(rig), _global_glob(rig, "gh-stack")]
+    if past in ("home", "both"):
+        _skill(rig.kiro / "skills", "zz-late", "A home skill past the bound.", "Late body.")
+        allows.append("zz-late")
+    if past in ("workspace", "both"):
+        tree = rig.checkout / ".kiro" / "skills"
+        for folder in ("ws-a", "ws-b", "ws-c"):
+            _skill(tree, folder, "A workspace skill.", "Workspace body.")
+        skill_trust.grant_project_trust(rig.checkout)
+        allows += ["ws-a", "ws-c"]
+        expected.append(_workspace_glob(rig, "ws-a"))
+    _agent("named", _spec(rig, allows=tuple(allows)))
+    monkeypatch.setattr(kas_skill_scope, "_MAX_SKILL_FILES", 2)
+    with caplog.at_level(logging.WARNING, logger="kiro_crew"):
+        assert _scope(rig, "named", PROVIDER_ACP) == expected
+    assert _bound_warnings(caplog, "default skill tree") == [
+        (
+            "kiro_crew.agent_sdk.named_skill_allows",
+            "Skill scope of agent 'named': a default skill tree holds more than 2 skill "
+            "files; a skill it allows by name past them is not added",
+        )
+    ]
+
+
+def test_the_kas_scope_past_the_default_tree_bound_keeps_the_skills_before_it_and_warns(
+    rig: _Rig, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _skill(rig.kiro / "skills", "zz-late", "A home skill past the bound.", "Late body.")
+    allow = {"capability": "skill", "effect": "allow", "match": ["gh-stack", "zz-late"]}
+    monkeypatch.setattr(kas_skill_scope, "_MAX_SKILL_FILES", 2)
+    with caplog.at_level(logging.WARNING, logger="kiro_crew"):
+        kept = kas_skill_scope._allowed_default_tree_skills(
+            {"permissions": {"rules": [allow]}}, None
+        )
+    assert kept == [_global_glob(rig, "gh-stack")]
+    assert _bound_warnings(caplog, "default skill tree") == [
+        (
+            kas_skill_scope.logger.name,
+            "KAS skill scope: the default skill trees hold more than 2 skill files; "
+            "a skill the agent allows by name past them stays denied",
         )
     ]
 
@@ -1252,7 +1313,7 @@ def test_a_skill_file_two_default_trees_share_is_counted_once(
     monkeypatch.setattr(kas_skill_scope, "_MAX_SKILL_FILES", 3)
     allow = {"capability": "skill", "effect": "allow", "match": ["beta"]}
     found = kas_skill_scope._allowed_default_tree_files({"permissions": {"rules": [allow]}}, None)
-    assert found == [("beta", str(extra / "beta" / "SKILL.md"))]
+    assert found == ([("beta", str(extra / "beta" / "SKILL.md"))], True)
 
 
 def test_a_named_global_skill_in_a_bracketed_kiro_home_is_found(

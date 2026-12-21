@@ -9178,7 +9178,9 @@ the spec's own `permissions` allow by literal name in a plain
 trees anyway, and a deny would override the author's allow (a managed agent whose
 file lists absolute `skill://` paths and allows a `~/.kiro/skills` skill by name
 keeps that skill). A pattern entry, or a rule with any other key, names no
-particular skill and adds nothing. It never re-resolves the agent
+particular skill and adds nothing. When the default trees hold more skill files
+than one read covers (`kas_skill_scope._MAX_SKILL_FILES`), only the named skills
+found before that bound stay in scope, and a warning says so. It never re-resolves the agent
 by name (a checkout spec shadowing a user-level name would set the scope of the
 user-level agent KAS runs) and never reads the session key's skill-scope pin
 (`skill_scope_pin.py`), which the gateway sets per turn after the session is
@@ -9405,7 +9407,9 @@ rules leave out every skill whose
 companion folder or file is a link, because the confined walk lists neither. When
 the scope matches more skill files than one
 read covers (`kas_skill_scope._MAX_SKILL_FILES`), the names it holds are unknown,
-and no named skill is added. An
+and no named skill is added. When `~/.kiro/skills` or the workspace's tree holds
+more skill files than one read covers, a skill past that bound is not added, and
+one warning names the agent. An
 unsigned caller searches the global installed catalog, without borrowing a session.
 Search combines metadata and body term matches: query coverage first, then inverse
 term frequency, metadata coverage, usage and stable full key. This prevents common

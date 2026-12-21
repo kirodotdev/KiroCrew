@@ -55,8 +55,11 @@ def with_named_skill_allows(
     file through its own folder's real path. When *globs* match more files than
     one walk reads (``kas_skill_scope._MAX_SKILL_FILES``), the names they reach
     are not all known, so *globs* come back unchanged and a warning names the
-    agent. When two files in the trees share a name, the first in tree order
-    that no check keeps out counts. Each added path is escaped.
+    agent. When ``~/.kiro/skills`` or the workspace's tree holds more skill files
+    than one walk reads, the skills found before that bound can still join. One
+    warning then names the agent. When two files in the trees share a name, the
+    first in tree order that no check keeps out counts. Each added path is
+    escaped.
 
     The literal prefix of a glob is the path before its first wildcard. The
     catalog's walk of a mapping does not descend a folder that
@@ -131,17 +134,21 @@ def with_named_skill_allows(
     taken = {name for name in read.values() if name}
     if allowed <= taken:
         return globs
-    candidates = [
-        (name, path)
-        for name, path in _allowed_default_tree_files(spec, None, skip=read.keys(), replica=False)
-        if name not in taken
-    ]
-    workspace = _trusted_workspace_files(project_dir)
+    home, home_complete = _allowed_default_tree_files(spec, None, skip=read.keys(), replica=False)
+    candidates = [(name, path) for name, path in home if name not in taken]
+    workspace, workspace_complete = _trusted_workspace_files(project_dir)
     candidates += [
         (other, path)
         for path, other in workspace.items()
         if other and other in allowed and other not in taken
     ]
+    if not (home_complete and workspace_complete):
+        logger.warning(
+            "Skill scope of agent %r: a default skill tree holds more than %d skill "
+            "files; a skill it allows by name past them is not added",
+            agent,
+            _MAX_SKILL_FILES,
+        )
 
     def leaf(path: str) -> str:
         return Path(path).parent.name.casefold()
@@ -285,30 +292,35 @@ def _may_exist(path: str) -> bool:
     return True
 
 
-def _trusted_workspace_files(project_dir: str | Path | None) -> dict[str, str | None]:
+def _trusted_workspace_files(
+    project_dir: str | Path | None,
+) -> tuple[dict[str, str | None], bool]:
     """Each ``<folder>/SKILL.md`` file of a trusted workspace's ``.kiro/skills``,
-    mapped to the name ``kas_skill_scope._skill_name`` reads.
+    mapped to the name ``kas_skill_scope._skill_name`` reads, and whether the map
+    holds every such file.
 
     A ``SKILL.md`` file at the tree's root, or below a nested folder, does not
     count, because KAS reads only ``<entry>/SKILL.md`` in that tree
     (``kas_skill_scope._workspace_skill_files``). The tree counts only when
     ``skills_discovery.project_skill_tree_present`` admits it. Each path is
     spelled under the tree's canonical trust key (``skill_trust.canonical_key``).
-    It reads at most ``kas_skill_scope._MAX_SKILL_FILES`` names.
+    It reads at most ``kas_skill_scope._MAX_SKILL_FILES`` names, the first ones in
+    the walk's sorted order.
     """
     if not project_dir:
-        return {}
+        return {}, True
     from kiro_crew import skill_trust
     from kiro_crew import skills as sk
     from kiro_crew.acp.kas_skill_scope import _MAX_SKILL_FILES, _skill_name
 
     key = skill_trust.canonical_key(project_dir)
     if key is None or not sk.project_skill_tree_present(project_dir):
-        return {}
+        return {}, True
     tree = Path(key) / ".kiro" / "skills"
     found = [
         str(path)
         for folder, path in sk._iter_skill_files(tree, confine_to=(key,))
         if folder != "." and "/" not in folder
     ]
-    return {path: _skill_name(Path(path)) for path in found[:_MAX_SKILL_FILES]}
+    names = {path: _skill_name(Path(path)) for path in found[:_MAX_SKILL_FILES]}
+    return names, len(found) <= _MAX_SKILL_FILES
