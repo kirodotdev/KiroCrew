@@ -603,7 +603,7 @@ def test_top_level_keys(text, keys):
 def test_an_off_at_the_record_cap_is_never_refused_and_keeps_every_off(
     store, monkeypatch, tmp_path
 ):
-    """Review 70 (b): a Turn off is never refused at capacity, as #56144's harness off;
+    """A Turn off is never refused at capacity, as the opencode and MiMo off list;
     a deleted folder's mark makes room and no live mark is dropped."""
     monkeypatch.setattr(consent, "_MAX_FOLDERS", 2)
     folders = []
