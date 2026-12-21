@@ -609,6 +609,9 @@ from conftest_resets_memory_total import (  # noqa: E402,F401 -- bound for pytes
     _agent_memory_total_unreadable,
 )
 from conftest_resets_memory_undecodable import _forget_memory_utf8_verdicts  # noqa: E402,F401
+from conftest_resets_owner_grants import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_owner_grants_withheld_turns,
+)
 from conftest_resets_path_resolver import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_own_share_hosts,
     _no_pool_idle_stop_in_session,
