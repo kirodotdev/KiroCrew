@@ -14,8 +14,9 @@ import { useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, LoaderCircle } from 'lucide-react'
 import { Btn } from '../components/ui'
 import ErrorNotice from '../components/ErrorNotice'
+import { fmtNextRunIn } from '../components/NextRunIn'
 import { i18nT } from '../i18n/t'
-import { fmtRelative, fmtUnit, toDate, type FormatUnit } from '../i18n/format'
+import { fmtUnit, toDate, type FormatUnit } from '../i18n/format'
 import { cardsApi, CARD_FINISHED_STATUSES, HOOKS_QUERY_KEY, WORKFLOW_DEFINITIONS_QUERY_KEY, type Card, type CardChange } from '../api/cards'
 import { CardChanges, reachNames } from './CardChanges'
 import { cardChanges, cardTitle, FALLBACK_ICON, scopeRepeatsTitle, specFor } from './cardRegistry'
@@ -146,14 +147,16 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
   // row decides the line, the link and whether Try again can lead anywhere.
   const noSignInSlug = card.status === 'failed' && card.error?.code === 'mint_no_sign_in_request' && typeof card.params.slug === 'string' ? card.params.slug : null
   const noSignInRead = useCrewSignInRead(noSignInSlug)
-  const retryUseless = noSignInSlug !== null && !noSignInOutcome(noSignInRead).retry
+  // A sign-in not saved is the owner's setting: no press saves it, so Try again is not offered.
+  const retryUseless = (card.status === 'failed' && card.error?.code === 'mint_sign_in_not_saved')
+    || (noSignInSlug !== null && !noSignInOutcome(noSignInRead).retry)
   // A Connect whose provider has no OAuth app yet: the card shows the app's form,
   // and the press waits for the app, since the sign-in is refused without one.
   const appNeed = useConnectionAppNeed(card)
   // A form on the card that holds unsaved input also holds the press: the
   // finished card shows no body, so the input would be dropped.
   const [appDrafted, setAppDrafted] = useState(false)
-  // When the time passes, or the status row takes Try again away, under the
+  // When the time passes, or Try again stops leading anywhere, under the
   // person's focus on the button, focus moves to the control that is still
   // there instead of falling to the page.
   const footerRef = useRef<HTMLDivElement>(null)
@@ -394,7 +397,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
               </div>
               {runAt !== null && !timePassed && !expired && card.status === 'pending' ? (
                 <span className="min-w-0 break-words @min-[480px]:ml-auto @min-[480px]:text-right" data-testid="change-card-due">
-                  {i18nT('components.changeCards.due', { when: fmtRelative(runAt, { now, style: 'long' }) })}
+                  {i18nT('components.changeCards.due', { when: fmtNextRunIn(runAt / 1000, now, 'long') })}
                 </span>
               ) : expiresAt && !expired && !timePassed && card.status === 'pending' && (
                 <span className="min-w-0 break-words @min-[480px]:ml-auto @min-[480px]:text-right" data-testid="change-card-expires">

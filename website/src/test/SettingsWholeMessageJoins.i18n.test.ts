@@ -66,12 +66,19 @@ describe('settings whole-message joins', () => {
     for (const lng of LANGS) expect(t(lng, R + 'sign_in_unconfirmed_restart')).not.toBe(R + 'sign_in_unconfirmed_restart')
   })
 
+  it('words the About panel update line with no version to name as one message (#31490)', () => {
+    expect(t('en', A + 'a_new_version_is_available')).toBe('A new version is available.')
+    for (const lng of ['ja', 'zh-CN']) expect(t(lng, A + 'a_new_version_is_available')).not.toContain(' ')
+    for (const lng of LANGS) expect(t(lng, A + 'a_new_version_is_available')).not.toBe(A + 'a_new_version_is_available')
+  })
+
   it.each([
     ['pages/settings/AboutPanel.tsx', "aboutPanel.couldn_t_check_for_updates')}: "],
     ['pages/settings/AboutPanel.tsx', "aboutPanel.download_failed')}: "],
     ['pages/settings/AboutPanel.tsx', "aboutPanel.install_failed')}: "],
     ['pages/settings/AboutPanel.tsx', "aboutPanel.download_failed')}: ${updateErrorText"],
     ['pages/settings/RemoteCrewPanelLaunch.tsx', "sign_in_unconfirmed')} ${i18nT("],
+    ['pages/settings/AboutPanelGatewayUpdate.tsx', "aboutPanel.a_new_version')} {i18nT("],
   ])('%s no longer glues translated parts (%s)', (file, literal) => {
     expect(fs.readFileSync(path.join(SRC, file), 'utf8')).not.toContain(literal)
   })

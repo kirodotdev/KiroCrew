@@ -51,6 +51,7 @@ from kiro_crew.acp._dispatch import (
     DRAIN_YIELD_AFTER_S,
     MAX_ACTIVE_TOOL_CALLS,
     _loggable_request_id,
+    add_credits,
     error_is_refusal_terminal,
     parse_message_id,
 )
@@ -876,7 +877,8 @@ async def send_message_stream(
     self._reset_native_child_turn()
     self._engine_fallback.begin_prompt(self)
     # Credits held between turns (see ``_track_metadata``): billed here, once.
-    self.last_prompt_stats.credits += getattr(self, "_between_turn_credits", 0.0)
+    stats = self.last_prompt_stats
+    stats.credits = add_credits(stats.credits, getattr(self, "_between_turn_credits", 0.0))
     self._between_turn_credits = 0.0
 
     # aclosing(): _prompt_loop holds _turn_lock and releases it in its
@@ -1134,7 +1136,8 @@ async def _dispatch_events(
     _draws_background = raw_sdk_tasks.begin_draw(self)
     self._engine_fallback.begin_prompt(self)
     # Credits held between turns (see ``_track_metadata``): billed here, once.
-    self.last_prompt_stats.credits += getattr(self, "_between_turn_credits", 0.0)
+    stats = self.last_prompt_stats
+    stats.credits = add_credits(stats.credits, getattr(self, "_between_turn_credits", 0.0))
     self._between_turn_credits = 0.0
     self._tool_call_inputs.clear()
     self._tool_call_input_redacted.clear()
@@ -1846,7 +1849,8 @@ async def _read_prompt_response(self: AcpClient, req_id: int, timeout: float) ->
     self._reset_native_child_turn()
     self._engine_fallback.begin_prompt(self)
     # Credits held between turns (see ``_track_metadata``): billed here, once.
-    self.last_prompt_stats.credits += getattr(self, "_between_turn_credits", 0.0)
+    stats = self.last_prompt_stats
+    stats.credits = add_credits(stats.credits, getattr(self, "_between_turn_credits", 0.0))
     self._between_turn_credits = 0.0
 
     _pi_model_error: str | None = None  # as in _dispatch_events

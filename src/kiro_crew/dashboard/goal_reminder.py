@@ -699,11 +699,19 @@ HEARTBEAT_STALE_COUNTS = (
 
 def stale_line_for(slug: str, member: str) -> str:
     """The out-of-date fields line for crewmate *member*'s check-in wake, or ``""``
-    (``dashboard_agentic.member_stale_line``, preview ``dashboard_stale_fields``).
+    (``dashboard_agentic.member_stale_line``; never in an LTS build).
     Blocking IO. TOTAL."""
     from kiro_crew import dashboard_agentic
 
     return dashboard_agentic.member_stale_line(slug, member)
+
+
+def needs_you_for(slot_key: str) -> str:
+    """The ``[needs you]`` list, with titles, for the ledger *slot_key*'s thread
+    conducts, or ``""`` (``ledger_attention.block_for_thread``). Blocking IO. TOTAL."""
+    from kiro_crew import ledger_attention
+
+    return ledger_attention.block_for_thread(slot_key, titles=True)
 
 
 def _heartbeat_handoff(ledger: bool = False) -> str:
@@ -731,6 +739,7 @@ def heartbeat_prompt(
     milestones_waiting: bool = False,
     ledger: bool = False,
     stale: str = "",
+    needs_you: str = "",
 ) -> str:
     """The hidden turn of one heartbeat wake, built from the current goal record.
 
@@ -745,6 +754,8 @@ def heartbeat_prompt(
     hand-off as a work-ledger item. *stale* is :func:`stale_line_for`: when it names
     out-of-date Dashboard fields it goes above the nothing_to_do rule as work this
     wake can move, so a quiet heartbeat does not end with the page still out of date.
+    *needs_you* is :func:`needs_you_for`, the open work items that wait on this
+    conductor; it goes in the same place for the same reason.
     """
     every = member_goals.interval_label(heartbeat_interval(rec["schedules"]))
     new_milestones = "" if milestones_waiting else _HEARTBEAT_NEW_MILESTONES
@@ -754,6 +765,7 @@ def heartbeat_prompt(
         + _PREAMBLE
         + f"{member_goals.progress_block(rec)}\n\n"
         + (f"{stale} {HEARTBEAT_STALE_COUNTS}\n\n" if stale else "")
+        + (f"{needs_you}\n\n" if needs_you else "")
         + (_HEARTBEAT_QUIET_END_LEDGER if ledger and has_session_tools else _HEARTBEAT_QUIET_END)
         + f"This is your heartbeat, a wake every {every}{active_hours_line(rec)} that lets you keep your "
         "work moving while the user is away. Look at your goals and milestones "
@@ -942,7 +954,7 @@ async def fire(state: Any, job: Any) -> str:
         dashboard = await asyncio.to_thread(
             lambda: dashboard_line(slug, rec, has_mate_tools=member_has_mate_tools(member))
         )
-        # The out-of-date fields (preview `dashboard_stale_fields`), said in the
+        # The out-of-date fields (`dashboard_agentic.stale_line`), said in the
         # review it asks for rather than left to the turn block alone.
         stale = await asyncio.to_thread(stale_line_for, slug, member)
         dashboard = "\n\n".join(part for part in (dashboard, stale) if part)
@@ -985,6 +997,7 @@ async def fire(state: Any, job: Any) -> str:
 
         ledger = await asyncio.to_thread(member_has_ledger_tools, member)
         stale = await asyncio.to_thread(stale_line_for, slug, member)
+        needs_you = await asyncio.to_thread(needs_you_for, slot_key) if ledger else ""
         waiting = await milestones_card_waiting(state, slot_key)
         # The cron timer stops firing once the gateway stops; this one check
         # covers a stop that began during the reads above, as does the thread's.
@@ -1003,6 +1016,7 @@ async def fire(state: Any, job: Any) -> str:
             milestones_waiting=waiting,
             ledger=ledger,
             stale=stale,
+            needs_you=needs_you,
         )
     else:
         prompt = reminder_prompt(

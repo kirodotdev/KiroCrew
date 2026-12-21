@@ -12,7 +12,7 @@
  */
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { CircleSlash, KeyRound, Loader2, RefreshCw, Trash2 } from 'lucide-react'
+import { CircleSlash, ExternalLink, KeyRound, Loader2, RefreshCw, Trash2 } from 'lucide-react'
 import { api, type KasBundleStatus } from '../../api/client'
 import { clearCachedModels } from '../../providers/adapters/acp'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -23,6 +23,9 @@ import { i18nT } from '../../i18n/t'
 const STATUS_QUERY_KEY = ['kas-login'] as const
 const SOURCES_QUERY_KEY = ['kas-login-sources'] as const
 const ENGINE_QUERY_KEY = ['kas-bundle'] as const
+
+/** Where a Kiro user creates an API key. */
+export const KIRO_API_KEYS_URL = 'https://app.kiro.dev/settings/api-keys'
 
 /** Re-read everything a change of sign-in changes: the sign-in, the engine's
  *  status, the model list and the credits. */
@@ -92,6 +95,16 @@ export function ApiKeyForm({ keySource, canTakePriority, onDone }: { keySource: 
     >
       {!launchKey ? (
         <>
+          <a
+            href={KIRO_API_KEYS_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="mb-4 inline-flex w-fit items-center gap-1 self-center text-[12px] text-accent hover:underline"
+            data-testid="kiro-api-key-get"
+          >
+            {i18nT('pages.developer.kiroApiKey.get_api_key')}
+            <ExternalLink size={12} aria-hidden="true" />
+          </a>
           <label htmlFor="kiro-api-key-input" className="text-[12px] font-medium text-text">
             {i18nT('pages.developer.kiroApiKey.key_label')}
           </label>

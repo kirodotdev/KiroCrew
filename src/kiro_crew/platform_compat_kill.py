@@ -46,11 +46,21 @@ from kiro_crew.platform_compat_native import (
 )
 from kiro_crew.platform_compat_proctable import darwin_pgroup_members
 from kiro_crew.platform_compat_trust import trusted_system_bin
-from kiro_crew.platform_compat_winproc import open_process_termination_handle
+from kiro_crew.platform_compat_winproc import (
+    _open_process_termination_handle,
+    close_process_handle,
+    open_process_termination_handle,
+)
 from kiro_crew.platform_compat_wintree import (
     _PENDING_WINDOWS_TREE_CLEANUPS,
     _PENDING_WINDOWS_TREE_CLEANUPS_LOCK,
+    _WINDOWS_TREE_REAP_POLL_SECS,
+    _WINDOWS_TREE_REAP_TIMEOUT_SECS,
+    WindowsTreeDrainPending,
     _advance_owned_windows_tree,
+    _drain_windows_process_tree,
+    _PendingWindowsTreeCleanup,
+    process_handle_active,
     release_windows_tree_reservation,
     reserve_windows_tree_cleanup,
 )
@@ -228,7 +238,15 @@ def kill_process_tree(pid: int, sig: int = SIGTERM, *, timeout: float = 5) -> bo
     uniformly and callers' fallback / escalation branches execute on a
     genuine Windows failure (protected descendant, transient
     access-denied) instead of the shim silently returning False.
-    Returns True on success on both platforms.
+    Returns True on success on both platforms. On Windows the root's handle is
+    opened and its identity read before taskkill; when both succeed, then after
+    taskkill (exit 0, and also no such process: a root that already exited) the
+    exact-handle drain ends the descendants taskkill's one snapshot missed, or
+    raises ``OSError`` saying what it could not confirm (a ``TimeoutError``
+    while the root itself still runs). An exited root opens
+    only while another handle still holds its process object. A process whose
+    parent below the root exited before the call names no member as its parent,
+    so only a tree Job (``assign_windows_tree_job``) reaches it.
 
     POSIX broadcast guard: ``killpg(1, sig)`` is ``kill(-1, sig)`` in
     libc — a signal to EVERY process this uid owns (systemd --user
@@ -256,23 +274,96 @@ def kill_process_tree(pid: int, sig: int = SIGTERM, *, timeout: float = 5) -> bo
     taskkill_bin = trusted_system_bin("taskkill")
     if taskkill_bin is None:
         raise OSError("taskkill not found in the trusted system directories")
+    # Held across taskkill, so the pid names the same process for the walk after it.
+    root = _open_process_termination_handle(pid)
     try:
-        r = subprocess.run(
-            [taskkill_bin, "/T", "/F", "/PID", str(pid)],
-            check=False,
-            capture_output=True,
-            timeout=timeout,
-            creationflags=_SUBPROCESS_NO_WINDOW,
-        )
-    except subprocess.TimeoutExpired as exc:
-        # An OSError still, so every ``except OSError`` caller is unchanged; a
-        # caller that can say "still stopping" catches it first.
-        raise TimeoutError(f"taskkill /T did not finish within {timeout:g}s") from exc
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise OSError(f"taskkill /T invocation failed: {exc}") from exc
-    if r.returncode != 0:
-        _raise_taskkill_error(pid, r.returncode, r.stderr or r.stdout)
+        identity = None if root is None else _windows_process_handle_identity(root)
+        try:
+            r = subprocess.run(
+                [taskkill_bin, "/T", "/F", "/PID", str(pid)],
+                check=False,
+                capture_output=True,
+                timeout=timeout,
+                creationflags=_SUBPROCESS_NO_WINDOW,
+            )
+        except subprocess.TimeoutExpired as exc:
+            # An OSError still, so every ``except OSError`` caller is unchanged; a
+            # caller that can say "still stopping" catches it first.
+            raise TimeoutError(f"taskkill /T did not finish within {timeout:g}s") from exc
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise OSError(f"taskkill /T invocation failed: {exc}") from exc
+        if r.returncode != 0:
+            try:
+                _raise_taskkill_error(pid, r.returncode, r.stderr or r.stdout)
+            except ProcessLookupError:
+                # Also what a root that had already exited answers; its children may run.
+                _end_windows_tree_survivors(pid, root, identity)
+                raise
+        _end_windows_tree_survivors(pid, root, identity)
+    finally:
+        if root is not None:
+            close_process_handle(root)
     return True
+
+
+def _end_windows_tree_survivors(
+    pid: int, root: int | None, identity: tuple[int, int, int | None] | None
+) -> None:
+    """End what ``taskkill /T`` left of the tree whose root *root* holds open.
+
+    taskkill follows parent links in one snapshot, so a child the root starts
+    after it, and every child of a root that had already exited, outlive it. The
+    exact-handle drain walks again from each member it holds until every member
+    has exited, checking each edge against creation and exit times, so a reused
+    pid is never followed. *identity* is the root's, read before taskkill ended
+    it. Nothing is kept for a later sweep: a tree that does not drain within the
+    drain's bound raises ``OSError`` giving the count of members the drain had
+    not confirmed gone (with the error of the last walk that failed before it,
+    if one did) or the error of a walk that failed past the bound, then the
+    members still running; ``TimeoutError`` while the root itself still runs.
+    """
+    if root is None or identity is None or identity[0] != pid:
+        return
+    state = _PendingWindowsTreeCleanup(root, identity)
+    deadline = time.monotonic() + _WINDOWS_TREE_REAP_TIMEOUT_SECS
+    walk_error: OSError | ValueError | None = None
+    try:
+        while True:
+            try:
+                # Every attempt shares the one deadline, so retries do not extend it.
+                _drain_windows_process_tree(state, deadline=deadline)
+                return
+            except (OSError, ValueError) as exc:
+                # Members taskkill just ended are still leaving the process table,
+                # so a walk can fail on one; a later walk reads a settled table. The
+                # drain checks the deadline before it walks each member it has not
+                # confirmed, so a retry that starts past it walks none and ends at once.
+                if isinstance(exc, WindowsTreeDrainPending) or time.monotonic() >= deadline:
+                    running = sorted(
+                        member
+                        for member, handle in state.handles.items()
+                        if process_handle_active(handle)
+                    )
+                    if not isinstance(exc, WindowsTreeDrainPending):
+                        why = f"the walk failed: {exc}"
+                    elif walk_error is None:
+                        why = f"{exc.pending} not confirmed gone"
+                    else:
+                        # A walk that kept failing can reach the deadline on the retry
+                        # after its sleep, so its error is the reason to keep.
+                        why = f"{exc.pending} not confirmed gone after a walk failed: {walk_error}"
+                    detail = f"{why}; {len(running)} still running {running[:3]}"
+                    # A root still running is a stop still under way, not a refusal.
+                    error = TimeoutError if pid in running else OSError
+                    raise error(
+                        f"taskkill /T left the tree of pid {pid} unconfirmed: {detail}"
+                    ) from exc
+                walk_error = exc
+            time.sleep(_WINDOWS_TREE_REAP_POLL_SECS)
+    finally:
+        for member, handle in state.handles.items():
+            if member != pid:
+                close_process_handle(handle)
 
 
 def kill_process_tree_pinned(

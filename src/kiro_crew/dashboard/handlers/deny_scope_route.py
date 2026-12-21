@@ -115,13 +115,16 @@ def _add_set_all_preview(
 
     Set all rules writes each rule's own stop, but a row shows the strictest stop of
     every rule with its pattern, so the dialog counts what this reads back, not the
-    pick raised to the row's own minimum.
+    pick raised to the row's own minimum. ``scope_after_held`` says, for each stop,
+    whether a policy minimum sets that shown stop, so the dialog names the policy
+    only where it holds the row.
     """
     from kiro_crew.hooks import _coerce_bool
 
     by_id = _rows_by_id(builtins, user_added)
     shown = [*(("builtin", r) for r in builtins), *(("user", r) for r in user_added)]
     after: list[dict[str, str]] = [{} for _row in shown]
+    held: list[dict[str, bool]] = [{} for _row in shown]
     for stop in deny_scope.STOPS:
         # The PATCH's own selection, from the same table; ``_apply_stop`` then moves
         # every row of the chosen kind with a chosen id, so a row moves exactly then.
@@ -138,8 +141,25 @@ def _add_set_all_preview(
                 target = targets.get(row["id"]) == kind
                 enabled = stop != deny_scope.STOP_OFF if target else row["enabled"]
             after[i][stop] = _shown_stop(row, enabled, moved, edition)
-    for (_kind, row), stops in zip(shown, after):
+            held[i][stop] = _held_by_policy(row, after[i][stop], moved, edition)
+    for (_kind, row), stops, holds in zip(shown, after, held):
         row["scope_after"] = stops
+        row["scope_after_held"] = holds
+
+
+def _held_by_policy(row: dict, stop: str, state: dict, edition: Any) -> bool:
+    """Whether a policy minimum sets *stop*, the stop *row* shows in *state*.
+
+    It does when the highest minimum of the rules the gate reads for the row's pattern
+    is *stop*; no rule's own stop or default counts. Off, Normal and a row with no
+    stop are never held.
+    """
+    if row["scope_fixed"] or stop in (deny_scope.STOP_OFF, deny_scope.STOP_NORMAL):
+        return False
+    minimum = deny_scope.STOP_NORMAL
+    for rule_id in deny_scope.rule_ids_in_state(state, row["pattern"], edition):
+        minimum = deny_scope.higher(minimum, deny_scope.policy_min_stop(rule_id))
+    return minimum == stop
 
 
 def _user_entries(state: dict) -> list[dict]:

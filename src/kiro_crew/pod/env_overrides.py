@@ -231,31 +231,80 @@ def engine_root_refusal(
 
 
 #: The engine-pin variables a caller's shell can export. A booted pod gets none of
-#: them from that shell (the service manager's environment starts it), so admission
+#: them from that shell (the service manager's environment starts it), so a caller
 #: drops them and takes only what the plane pins (:func:`pod.config.environment_vars`).
 _ENGINE_PIN_ENV: tuple[str, ...] = ("KIROCREW_KAS_VERSION", KAS_ENGINE_DIR_KEY)
 
 
-def service_engine_env(
-    caller_env: Mapping[str, str], plane_env: Mapping[str, str]
-) -> dict[str, str]:
-    """*caller_env* with the engine pins the booted service would hold instead.
+def share_host_kas_engines(env: dict[str, str]) -> None:
+    """Let the pod run a KAS engine the host already installed, instead of fetching it.
 
-    Each name in :data:`_ENGINE_PIN_ENV` is removed, then *plane_env* (the values the
-    service definition pins) is laid over, so ``pod up`` asks the resolver what the
-    pod's gateway will ask.
+    The pod's data home starts with no ``engines/kas``, so its first KAS chat would
+    download the pinned engine again (hundreds of MB). ``KIROCREW_BUNDLED_KAS_DIR``
+    is the root ``acp.kas_bundle.installed_bundle`` asks after the pod's own, so
+    pointing it at the host's ``engines/kas`` lets a pod whose pin the host has
+    installed run that copy; any other pin is fetched into the pod's home as before.
+    A root the environment already names (the desktop app's staged engine) is kept.
+
+    This saves a download and is not a boundary: the pod's gateway runs the
+    worktree's code as the operator outside the agent sandbox, so it can write
+    that directory like any other. Only the sandboxed agents inside the pod see
+    the root read-only (``sandbox_tiers``).
     """
-    env = {k: v for k, v in caller_env.items() if k not in _ENGINE_PIN_ENV}
-    env.update(plane_env)
-    return env
+    if (env.get(KAS_ENGINE_DIR_KEY) or "").strip():
+        return
+    from kiro_crew.agent_sdk.kas_bundle import kas_engines_root
+
+    root = kas_engines_root()
+    if root.is_dir():
+        env[KAS_ENGINE_DIR_KEY] = str(root)
 
 
-def pod_engine_env(cfg: PodConfig, caller_env: Mapping[str, str]) -> dict[str, str]:
-    """:func:`service_engine_env` with *cfg*'s plane pins: the engine environment a
-    command against the pod gets, from ``pod up`` and from ``pod exec`` alike."""
+def _data_home_engine_pins(home: Path) -> dict[str, str]:
+    """The engine pins the pod data home's ``.env`` names, read as the gateway reads it.
+
+    Only :data:`_ENGINE_PIN_ENV` is taken, so no credential in that file leaves this
+    function. An absent, unreadable or undecodable file names none, as at boot. The
+    gateway's own per-key reader, so a key matches as boot matches it: by exact
+    name on POSIX, case-insensitively on Windows, first non-empty spelling winning.
+    """
+    from kiro_crew.config.loader_credentials import read_env_file_credential
+
+    pins = {key: read_env_file_credential(key, home / ".env") for key in _ENGINE_PIN_ENV}
+    return {key: value for key, value in pins.items() if value}
+
+
+def service_engine_env(
+    env: Mapping[str, str], home: Path, plane_env: Mapping[str, str] | None = None
+) -> dict[str, str]:
+    """*env* with the engine pins the pod gateway at *home* resolves with.
+
+    The one source for that environment, used by ``pod up`` admission, ``boot`` and
+    ``pod exec``. With *plane_env* (the values the service definition pins), *env*
+    is a caller's: each name in :data:`_ENGINE_PIN_ENV` is removed, *plane_env* is
+    laid over and the host engine share is applied again, as ``build_pod_env``
+    gives the service. Without it, *env* is already the service's own environment
+    (``boot``). Last, the data home's ``.env`` pins are added where the environment
+    holds no such name, which is the precedence the gateway's credential load
+    gives them (``KiroCrewConfig.load_credentials`` uses ``setdefault``).
+    """
+    if plane_env is None:
+        out = dict(env)
+    else:
+        out = {k: v for k, v in env.items() if k not in _ENGINE_PIN_ENV}
+        out.update(plane_env)
+        share_host_kas_engines(out)
+    for key, value in _data_home_engine_pins(home).items():
+        out.setdefault(key, value)
+    return out
+
+
+def pod_engine_env(cfg: PodConfig, name: str, caller_env: Mapping[str, str]) -> dict[str, str]:
+    """:func:`service_engine_env` for pod *name* of *cfg* from a caller's environment:
+    the engine environment ``pod up`` and ``pod exec`` ask and run with."""
     from kiro_crew.pod.config import environment_vars
 
-    return service_engine_env(caller_env, environment_vars(cfg))
+    return service_engine_env(caller_env, cfg.home_dir(name), environment_vars(cfg))
 
 
 def engine_root_unhonoured(env_data: Mapping[str, str], applied: Mapping[str, str]) -> bool:

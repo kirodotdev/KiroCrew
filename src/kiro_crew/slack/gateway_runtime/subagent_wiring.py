@@ -724,14 +724,13 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
     async def _health_notify(info: Any, text: str, *, reason: str = "") -> bool:
         """Wake the parent's dashboard chat with a run's health notice.
 
-        With no run limit the parent model decides what a stalled or long-running
-        child needs. Only a dashboard chat is woken: a cron, a channel thread or a
+        With no run limit the parent model decides what a stalled child needs. Only a dashboard chat is woken: a cron, a channel thread or a
         sub-agent parent is not one, with or without a tab that shows it, and the
         run's completion still reaches it as before. The answer is whether the notice
         started the chat's turn: a chat that is running, paused, closing, stopped by
         its person or holding queued messages does not take it, nor does any chat
         once the fact *reason* names has passed (the run ended, or a stalled run
-        streamed again).
+        streamed again or is inside a tool call: ``notice_fact_holds``).
         """
         state = self.dashboard_state
         parent = getattr(info, "parent_session_key", "") or ""

@@ -458,6 +458,9 @@ from conftest_resets_computer_use import (  # noqa: E402,F401 -- bound for pytes
 from conftest_resets_config_timezone import (  # noqa: E402,F401 -- bound for pytest and importers
     _unset_published_config_timezone,
 )
+from conftest_resets_connect_card import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_connect_card_raise_records,
+)
 from conftest_resets_connected_computers import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_connected_computers_state,
 )
@@ -598,12 +601,14 @@ from conftest_resets_memory_graph import (  # noqa: E402,F401 -- bound for pytes
 from conftest_resets_memory_guard_hold import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_guard_inputs_published,
     _no_stall_signal_carried,
+    _no_unscoped_agent_carried,
 )
 from conftest_resets_memory_index import _fresh_memory_index_install  # noqa: E402,F401
 from conftest_resets_memory_send import _reset_memory_send_notices  # noqa: E402,F401
 from conftest_resets_memory_total import (  # noqa: E402,F401 -- bound for pytest and importers
     _agent_memory_total_unreadable,
 )
+from conftest_resets_memory_undecodable import _forget_memory_utf8_verdicts  # noqa: E402,F401
 from conftest_resets_path_resolver import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_pool_idle_stop_in_session,
     _path_resolver_pool_keeps_its_import_size,
@@ -877,6 +882,18 @@ def _fresh_mcp_oauth_provenance(_floor_monkeypatch):
     from kiro_crew.dashboard import mcp_oauth_provenance
 
     _floor_monkeypatch.setattr(mcp_oauth_provenance, "_emitted", OrderedDict())
+
+
+@per_test_guard
+def _no_running_cron_tool_calls(_floor_monkeypatch):
+    """Give every test an empty record of what the cron tool workers run.
+
+    A call one test left running must not be named in the next test's stuck-call
+    line. Patched only when the module is already imported.
+    """
+    module = sys.modules.get("kiro_crew.dashboard.cron_tools_pool")
+    if module is not None:
+        _floor_monkeypatch.setattr(module, "_running", {})
 
 
 @per_test_guard

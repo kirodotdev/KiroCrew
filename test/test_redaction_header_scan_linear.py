@@ -102,6 +102,9 @@ _WHOLE_SHAPES: dict[str, Callable[[int], str]] = {
     "curl_user_eq": _fill("--user=", lead="curl "),
     "curl_u_colon": _fill("-u=a:", lead="curl "),
     "curl_u_quote": _fill('-u "', lead="curl "),
+    # Every flag's value ends at one far quote after a long backslash run: whether the
+    # last backslash escapes that quote (and stays) is counted once for that end.
+    "curl_u_colon_escape_run": lambda n: "curl " + "-u=a:" * (n // 10) + "\\" * (n // 2 + 1) + '"',
 }
 
 

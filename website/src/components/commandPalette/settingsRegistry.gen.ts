@@ -1297,6 +1297,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.click-active-session-to-open-and-close-side-panel",
+    "label": "Click Active Session to Open and Close Side Panel",
+    "labelKey": "pages.settings.chatPanel.side_panel_reclick",
+    "hint": "On a desktop, a click on the session that is already open in the session list opens and closes the side panel. Turn this off to stop it; the panel button and keyboard shortcut still work.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sidepanel"
+    }
+  },
+  {
     "id": "chat.color-the-thread-header",
     "label": "Color the thread header",
     "labelKey": "pages.settings.displayPanel.color_thread_header",
@@ -1770,6 +1782,20 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "transcript"
     }
+  },
+  {
+    "id": "chat.move-long-commands-to-the-background-automatically",
+    "label": "Move long commands to the background automatically",
+    "labelKey": "pages.developer.featurePreviewsTab.kas_auto_background",
+    "description": "Each job that ends starts a turn, which uses credits.",
+    "hint": "Off: each long command stays in its turn until you move it. Applies to chats started or resumed after you change it.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "advanced"
+    },
+    "configKey": "agent.kas_auto_background"
   },
   {
     "id": "chat.new-session-folders",
@@ -2970,19 +2996,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "description": "Kept in this dashboard's secret store on the machine that runs Kiro Crew, never in config.json, and never shown again once you save it."
   },
   {
-    "id": "developer.kiro-agent-background-jobs",
-    "label": "Kiro Agent background jobs",
-    "labelKey": "pages.developer.featurePreviewsTab.kas_background_jobs",
-    "description": "Each job that ends starts a turn, which uses credits.",
-    "hint": "In your own Kiro Agent chats, a long command moves to the background and the chat goes on. When it ends, the agent reads the result and replies.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
     "id": "developer.kiro-agent-sub-agents",
     "label": "Kiro Agent sub-agents",
     "labelKey": "pages.developer.featurePreviewsTab.kas_subagents",
@@ -3046,18 +3059,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
-    "id": "developer.mark-out-of-date-dashboard-fields",
-    "label": "Mark out-of-date Dashboard fields",
-    "labelKey": "pages.developer.featurePreviewsTab.dashboard_stale_fields",
-    "hint": "Marks a field a bot has not updated for a day, or for the field's own limit, and reminds the bot to write it again.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
     "id": "developer.mcp-events",
     "label": "MCP events",
     "labelKey": "pages.developer.featurePreviewsTab.mcp_events",
@@ -3074,7 +3075,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.mcp-sign-in-by-kiro-crew",
     "label": "MCP sign-in by Kiro Crew",
     "labelKey": "pages.developer.featurePreviewsTab.crew_oauth",
-    "hint": "Chats on a supported harness, such as Kiro Agent, Claude or Codex, can use MCP servers that Kiro Crew signs in to. Kiro CLI chats sign in on their own. Connect or disconnect servers in Settings → Connections.",
+    "hint": "Chats on a supported harness, such as Kiro Agent, Claude or Codex, can use MCP servers that Kiro Crew signs in to.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3096,19 +3097,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "decisions.nudge_wake.llm_model"
   },
   {
-    "id": "developer.move-long-commands-to-the-background-automatically",
-    "label": "Move long commands to the background automatically",
-    "labelKey": "pages.developer.featurePreviewsTab.kas_auto_background",
-    "hint": "Off: each long command stays in its turn until you move it. Applies to chats started or resumed after you change it.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    },
-    "configKey": "agent.kas_auto_background"
-  },
-  {
     "id": "developer.pause-agent-work-until-your-usage-limit-resets",
     "label": "Pause agent work until your usage limit resets",
     "labelKey": "pages.developer.featurePreviewsTab.usage_limit_pause",
@@ -3125,18 +3113,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Phone widgets",
     "labelKey": "pages.developer.featurePreviewsTab.widgets",
     "hint": "Bots can save home-screen widgets with their Dashboard. The Kiro Mobile app can't show them yet.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
-    "id": "developer.quick-worker-check-before-a-hard-choice",
-    "label": "Quick worker check before a hard choice",
-    "labelKey": "pages.developer.featurePreviewsTab.worker_grill",
-    "hint": "Before a hard-to-undo choice, a conductor can have two or three workers check the facts and hand you a short brief.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3257,19 +3233,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
-    "id": "developer.wake-bots-to-update-out-of-date-fields",
-    "label": "Wake bots to update out-of-date fields",
-    "labelKey": "pages.developer.featurePreviewsTab.dashboard_stale_wake",
-    "description": "Uses model credits.",
-    "hint": "Starts a short turn in the bot's chat to update an out-of-date field, even with check-ins off. Each turn uses credits. This happens at most once per bot every 30 minutes.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
     "id": "developer.webhooks",
     "label": "Webhooks",
     "labelKey": "pages.developer.featurePreviewsTab.webhooks",
@@ -3292,17 +3255,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "feature-previews"
     },
     "configKey": "decisions.nudge_wake.provider"
-  },
-  {
-    "id": "developer.worker-guidance-for-conductor-chats",
-    "label": "Worker guidance for conductor chats",
-    "labelKey": "pages.developer.featurePreviewsTab.conductor_worker_guidance",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
   },
   {
     "id": "developer.worker-status-under-the-reply",
@@ -3499,18 +3451,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "occurrence": 1,
     "params": {
       "sub": "terminal"
-    }
-  },
-  {
-    "id": "display.keep-the-roster-open-on-the-bots-page",
-    "label": "Keep the roster open on the Bots page",
-    "labelKey": "pages.settings.displayPanel.keep_bots_roster_open",
-    "hint": "Opens the Bots page with the roster beside the chat, in every tab and window of this browser. Closing the roster hides it until you open the Bots page again. This setting does not apply on a phone.",
-    "tab": "display",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "dock"
     }
   },
   {

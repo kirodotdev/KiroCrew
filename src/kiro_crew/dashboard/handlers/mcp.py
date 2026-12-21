@@ -886,11 +886,11 @@ async def api_mcp_toggle_all(request: web.Request) -> web.Response:
             return _mcp_config_corrupt()
 
         servers = data.get("mcpServers", {})
-        toggled: dict[str, bool] = {}  # name -> enabled before this write
+        was_enabled: dict[str, bool] = {}
         for name, spec in servers.items():
             if not isinstance(spec, dict) or skip(name):
                 continue
-            toggled[name] = not mcp_entry_is_muted(spec)
+            was_enabled[name] = not mcp_entry_is_muted(spec)
             if enabled:
                 spec.pop("disabled", None)
             else:
@@ -900,7 +900,7 @@ async def api_mcp_toggle_all(request: web.Request) -> web.Response:
             await _offload_config_write(_write_mcp_json, data)
         except Exception:
             return _mcp_write_failed("mcp toggle-all")
-        for name, was_on in toggled.items():
+        for name, was_on in was_enabled.items():
             _audit_flag_write("mcp_toggle_all", name, _global_mcp_json(), was_on, enabled)
 
         # Batch sync: single read-modify-write of kirocrew.json
@@ -908,11 +908,11 @@ async def api_mcp_toggle_all(request: web.Request) -> web.Response:
 
         async with _get_config_lock():
             try:
-                await asyncio.to_thread(_sync_mcp_to_agent_batch, list(toggled), enabled)
+                await asyncio.to_thread(_sync_mcp_to_agent_batch, list(was_enabled), enabled)
             except SharedAgentHomeRefused:
                 # Ownership flipped after the preflight, so the registry
                 # change above landed with no spec change to match it.
-                return _agent_home_not_owned_response(", ".join(toggled) or "servers")
+                return _agent_home_not_owned_response(", ".join(was_enabled) or "servers")
             except PermissionError:
                 return _mcp_config_busy("mcp toggle-all")
             except OSError:

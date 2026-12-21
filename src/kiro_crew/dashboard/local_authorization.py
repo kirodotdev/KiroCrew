@@ -49,6 +49,7 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 import re
 import secrets
 import threading
@@ -69,6 +70,7 @@ from kiro_crew.dashboard import (
     crew_api_knowledge_terms,
     crew_api_memory_terms,
 )
+from kiro_crew.dashboard import local_authorization_roots as roots_terms
 from kiro_crew.dashboard.crew_api_instance_events import (
     GRANT_REVOKED,
     InstanceLog,
@@ -288,6 +290,14 @@ class InstalledGrantField(Exception):
     follow the App's own page."""
 
 
+class RootsNotRequested(Exception):
+    """The owner gave work folders the app did not ask for, or one twice."""
+
+
+class RootsNotHeld(Exception):
+    """An update names a work folder the grant does not hold."""
+
+
 class PausedByAppOff(Exception):
     """The owner resumed an installed App's grant that is paused because the App is off."""
 
@@ -413,6 +423,16 @@ def _live(grant: Any) -> TypeGuard[dict[str, Any]]:
     return isinstance(grant, dict) and grant.get("status") in (ACTIVE, PAUSED)
 
 
+def _kept_apart() -> tuple[str, str]:
+    """The folders no local grant's work folder may be, hold or sit in: the Kiro Crew
+    data home, and the folder of the installed Apps' own work folders under the
+    workspace root the gateway works in now (its fallback included). Blocking."""
+    from kiro_crew.config.loader_locations import workspace_root
+    from kiro_crew.config.paths import config_dir
+
+    return str(config_dir()), os.path.join(str(workspace_root()), "apps")
+
+
 def _works_now(grant: Any, now: float) -> TypeGuard[dict[str, Any]]:
     """Whether *grant* is live (:func:`_live`) and neither it nor its refresh has run out."""
     return _live(grant) and min(grant["refresh_expires_at"], grant["expires_at"]) > now
@@ -496,6 +516,8 @@ def _request_view(request_id: str, rec: Mapping[str, Any]) -> dict[str, Any]:
         "requested_bots": list(rec.get("bots", ())),
         # A request recorded without the key asked for no entitlement.
         "requested_entitlements": _entitlements(rec.get("entitlements")),
+        # A request recorded without the key asked for no work folder.
+        "requested_workspace_roots": list(rec.get("workspace_roots", ())),
         "namespace": rec["namespace"],
         "created_at": int(rec["created_at"]),
         "expires_at": int(rec["expires_at"]),
@@ -538,6 +560,8 @@ def _request_for_owner(request_id: str, rec: Mapping[str, Any]) -> dict[str, Any
         view["granted_chat_titles"] = rec.get("granted_chat_titles")
         # Whether the owner turned on the Global memory switch; never on by default.
         view["granted_memory_global"] = rec.get("granted_memory_global") is True
+        # The work folders the owner gave; never one by default.
+        view["granted_workspace_roots"] = roots_terms.paths(rec.get("granted_workspace_roots"))
     return view
 
 
@@ -572,6 +596,9 @@ def _grant_view(grant_id: str, grant: Mapping[str, Any]) -> dict[str, Any]:
         "chat_titles": _chat_titles(grant),
         # The Global memory switch; a grant recorded without the key has it off.
         "memory_global": grant.get("memory_global") is True,
+        # The work folders the owner gave a local grant, as given; an installed App's
+        # work folder is its own (``crew_api_conversations.workspace_roots``).
+        "workspace_roots": [] if installed else roots_terms.paths(grant.get("workspace_roots")),
         "status": grant["status"],
         "pause": _pause_view(grant),
         # ``None`` until the owner lowers it.
@@ -757,7 +784,12 @@ class LocalAuthorization:
 
     # ── the app: ask ──────────────────────────────────────────────────
 
-    def authorize(self, query: Mapping[str, str], bots: list[str] | None = None) -> tuple[str, Any]:
+    def authorize(
+        self,
+        query: Mapping[str, str],
+        bots: list[str] | None = None,
+        workspace_roots: list[str] | None = None,
+    ) -> tuple[str, Any]:
         """Record a request or ask again about one.
 
         Returns ``("created", view)`` when this call recorded a new request,
@@ -791,6 +823,11 @@ class LocalAuthorization:
         # Space separated, as ``scope`` is. A scope that needs an entitlement may be
         # asked only together with it; an entitlement this store gives no app is refused.
         entitlements = query.get("entitlements", "").split()
+        roots = roots_terms.requested(list(workspace_roots or ()))
+        if roots is None:
+            return "redirect", _with_query(
+                redirect_uri, {"error": "invalid_request", "state": state_param}
+            )
         if (
             not scopes
             or len(set(scopes)) != len(scopes)
@@ -808,6 +845,7 @@ class LocalAuthorization:
             "scopes": scopes,
             "bots": bots,
             "entitlements": entitlements,
+            "workspace_roots": roots,
             "state": state_param,
             "code_challenge": challenge,
         }
@@ -849,7 +887,7 @@ class LocalAuthorization:
             raise AuthError("invalid_request", "the request is unknown or has expired")
         # A request recorded without ``bots`` or ``entitlements`` asked for none.
         same = all(
-            rec.get(k, []) == v if k in ("bots", "entitlements") else rec[k] == v
+            rec.get(k, []) == v if k in ("bots", "entitlements", "workspace_roots") else rec[k] == v
             for k, v in asked.items()
             if k != "code_challenge"
         )
@@ -1079,6 +1117,7 @@ class LocalAuthorization:
         chat_titles: bool | None = None,
         entitlements: list[str] | None = None,
         memory_global: bool = False,
+        workspace_roots: list[str] | None = None,
         caller: str,
     ) -> dict[str, Any]:
         """The owner's answer, audited under *caller*, the subject token auth gave whoever
@@ -1097,8 +1136,11 @@ class LocalAuthorization:
         :class:`UnknownRequest`, :class:`RequestAlreadyAnswered`,
         :class:`ScopesNotRequested`, :class:`EntitlementsNotRequested`,
         :class:`ScopeNeedsEntitlement`, :class:`MemoryGlobalNotGiven`,
-        :class:`BotsNotRequested` or :class:`MemorySettingUnknown`; anything else means
-        the record could not be used."""
+        :class:`BotsNotRequested` or :class:`MemorySettingUnknown`. *workspace_roots* left
+        out gives no work folder; each given one must have been asked for
+        (:class:`RootsNotRequested`) and be a real directory outside the data home now
+        (:class:`local_authorization_roots.RootRefused`), and is kept with its identity.
+        Anything else means the record could not be used."""
         _require_subject(caller)
         if memory is not None and memory not in MEMORY_SETTINGS:
             raise MemorySettingUnknown("memory must be read, read_write or none")
@@ -1145,7 +1187,14 @@ class LocalAuthorization:
                 len(set(given)) != len(given) or not set(given) <= set(rec.get("bots", ()))
             ):
                 raise BotsNotRequested("bots must be a subset of those requested")
+            given_roots = list(workspace_roots or ()) if approve else []
+            if len(set(given_roots)) != len(given_roots) or not set(given_roots) <= set(
+                rec.get("workspace_roots", ())
+            ):
+                raise RootsNotRequested("workspace_roots must be a subset of those requested")
+            pinned_roots = roots_terms.pin(given_roots, _kept_apart()) if given_roots else []
             rec["status"] = "approved" if approve else "denied"
+            rec["granted_workspace_roots"] = pinned_roots
             rec["granted_scopes"] = granted if approve else []
             rec["granted_bots"] = given if approve else []
             rec["granted_entitlements"] = given_ent if approve else []
@@ -1217,6 +1266,7 @@ class LocalAuthorization:
         caller: str,
         entitlements: list[str] | None = None,
         rate_limit: int | None = None,
+        workspace_roots: list[str] | None = None,
     ) -> tuple[dict[str, Any], bool] | None:
         """The owner tightens one grant, audited under *caller*: *pause* pauses it,
         *bots*, when given, is its new Bot list, which may only drop Bots, and
@@ -1241,6 +1291,7 @@ class LocalAuthorization:
             caller=caller,
             entitlements=entitlements,
             rate_limit=rate_limit,
+            workspace_roots=workspace_roots,
         )
         if changed is None:
             return None
@@ -1257,6 +1308,7 @@ class LocalAuthorization:
         caller: str,
         entitlements: list[str] | None,
         rate_limit: int | None,
+        workspace_roots: list[str] | None = None,
     ) -> tuple[dict[str, Any], bool] | None:
         """:meth:`update`'s write under the lock: the grant's record and whether this call paused it."""
         _require_subject(caller)
@@ -1267,7 +1319,7 @@ class LocalAuthorization:
             if not _works_now(grant, now):
                 return None
             if grant.get("kind") == KIND_INSTALLED and (
-                bots is not None or entitlements is not None
+                bots is not None or entitlements is not None or workspace_roots is not None
             ):
                 raise InstalledGrantField("an installed App's Bots follow the App's own page")
             held = list(grant.get("bots", {}).get("ids", ()))
@@ -1282,8 +1334,20 @@ class LocalAuthorization:
             )
             rate_held = _rate_limit(grant)
             rate_kept = rate_held if rate_limit is None else rate_limit
+            roots_held = roots_terms.paths(grant.get("workspace_roots"))
+            roots_kept = roots_held
+            if workspace_roots is not None:
+                narrowed = roots_terms.kept(grant.get("workspace_roots") or [], workspace_roots)
+                if narrowed is None:
+                    raise RootsNotHeld("workspace_roots may only drop folders the grant holds")
+                roots_kept = roots_terms.paths(narrowed)
             newly_paused = pause and grant["status"] == ACTIVE
-            if not newly_paused and (kept, ent_kept, rate_kept) == (held, ent_held, rate_held):
+            if not newly_paused and (kept, ent_kept, rate_kept, roots_kept) == (
+                held,
+                ent_held,
+                rate_held,
+                roots_held,
+            ):
                 return grant, False
             if newly_paused:
                 grant["status"] = PAUSED
@@ -1297,12 +1361,16 @@ class LocalAuthorization:
                 grant["entitlements"] = ent_kept
             if rate_kept != rate_held:
                 grant[RATE_LIMIT] = rate_kept
+            if roots_kept != roots_held:
+                grant["workspace_roots"] = narrowed
             if newly_paused:
                 operation = "local_auth.pause"
             elif kept != held:
                 operation = "local_auth.update_bots"
             elif ent_kept != ent_held:
                 operation = "local_auth.update_entitlements"
+            elif roots_kept != roots_held:
+                operation = "local_auth.update_workspace_roots"
             else:
                 operation = "local_auth.update_rate_limit"
             serialized = self._encode(state, now)
@@ -1316,6 +1384,17 @@ class LocalAuthorization:
             )
             self._write(serialized)
             return grant, newly_paused
+
+    def workspace_roots(self, grant_id: str) -> tuple[str, ...]:
+        """The work folders a local grant that works now gives, each still the real
+        directory the owner gave; ``()`` for any other grant. Blocking."""
+        now = self._clock()
+        with _LOCK:
+            grant = self._load()["grants"].get(grant_id)
+            if not _works_now(grant, now) or grant.get("kind") == KIND_INSTALLED:
+                return ()
+            entries = [dict(e) for e in grant.get("workspace_roots") or () if isinstance(e, dict)]
+        return roots_terms.live(entries, _kept_apart())
 
     def resume(self, grant_id: str, *, caller: str) -> dict[str, Any] | None:
         """The owner resumes one paused grant, audited under *caller*.
@@ -1419,6 +1498,7 @@ class LocalAuthorization:
                 "chats_list_terms": rec.get("chats_list_terms"),
                 # Off unless the owner turned it on in the decision.
                 "memory_global": rec.get("granted_memory_global") is True,
+                "workspace_roots": [dict(r) for r in rec.get("granted_workspace_roots", ())],
                 "status": ACTIVE,
                 "created_at": now,
                 "expires_at": now + REFRESH_MAX_SECS,

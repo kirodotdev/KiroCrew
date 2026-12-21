@@ -2,7 +2,7 @@
 
 A worker grill settles one costly choice fast. Two or three sub-agents talk it through in short turns, a moderator worker runs them, and the owner only steers the direction. It ends in a brief, never in questions: facts are settled by evidence, agreed points stand, and the moderator picks each taste choice by its recommendation and says so.
 
-It runs only while the `worker_grill` feature preview is on, which is when your turn carries the "Worker grill preview is on" paragraph. Then it replaces the skill's unasked debate offer; the formal debate in `worker-debate.md` stays for when the owner names one.
+It runs when your turn carries the "Worker grill" paragraph, which a conductor's dashboard turn carries outside the LTS edition. Then it replaces the skill's unasked debate offer; the formal debate in `worker-debate.md` stays for when the owner names one.
 
 ## The conductor's part
 

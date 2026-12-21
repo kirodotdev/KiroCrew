@@ -982,6 +982,21 @@ def _resolve_own_host_names() -> "tuple[frozenset[str], bool]":
     except Exception:  # pragma: no cover - fqdn lookup is best-effort
         complete = False
     for name in sorted(names):
+        # An address literal is not looked up: getaddrinfo would only parse it
+        # and hand it back, and on macOS that call on one of this machine's
+        # link-local addresses counts as local-network access, so the app that
+        # started the gateway shows the Local Network prompt before any command
+        # runs.  ``inet_ntop`` of the parsed address is the spelling getaddrinfo
+        # returns (zone id dropped, IPv4-mapped tail dotted, lower case), so the
+        # set holds the same entries.  A literal that does not format is looked
+        # up as any name is.
+        try:
+            literal = ipaddress.ip_address(name)
+            family = socket.AF_INET if literal.version == 4 else socket.AF_INET6
+            names.add(socket.inet_ntop(family, literal.packed).lower())
+            continue
+        except (ValueError, OSError):
+            pass
         try:
             for info in socket.getaddrinfo(name, None):
                 # Drop an IPv6 zone id: ``getaddrinfo`` can return a

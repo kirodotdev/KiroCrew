@@ -18,6 +18,8 @@ const REFUSALS: Record<string, () => string> = {
   card_busy: () => i18nT('components.changeCards.refusal_card_busy'),
   step_out_of_order: () => i18nT('components.changeCards.refusal_step_out_of_order'),
   undo_unavailable: () => i18nT('components.changeCards.refusal_undo_unavailable'),
+  // A Connect card's sign-in with "Remember MCP sign-ins across sessions" off.
+  mint_sign_in_not_saved: () => i18nT('pages.connectionsPage.mint_granted_not_saved'),
 }
 
 export interface CardProblem {

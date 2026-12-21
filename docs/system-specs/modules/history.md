@@ -573,9 +573,12 @@ placement:
   freeze a thread's marker for good. No marker (a first visit), a marker whose row is
   gone (a reset or truncated thread, with no older history left to hold it: a boundary is
   never guessed), or a marker that IS the newest row (caught up) all answer "no run",
-  and the default bottom placement stands. Otherwise the run is the message after the
-  marker and the count of messages after it, over the rows with a server identity only:
-  the reader's own queued or optimistic send is theirs, not unseen. The run is a fact about the ENTRY: a
+  and the default bottom placement stands. Otherwise the run starts after the marker or
+  the reader's last confirmed own send, whichever is later, and counts only drawn rows
+  with a server identity. If a held sender could change the run, the entry waits for
+  attribution for up to `OWNER_WAIT_MS` (3 seconds) against the same snapshot of rows.
+  At the deadline, held rows do not move the boundary: a teammate's message stays
+  unseen, though the divider may appear above the reader's own held send. The run is a fact about the ENTRY: a
   message that arrives while the reader is present is live, not unseen -- it never
   opens a run, grows the count, moves the divider or lands the reader, whatever they
   were doing at the time.
@@ -951,7 +954,7 @@ order, and pins that no owner imports the facade:
 | `chrome.tsx` | the sidebar's shared drawing atoms, used by the row and the render owners: the open-in-tab click predicate, the open chat row's side-panel re-click (`reclickTogglesPanel` and `reclickDoubleClick`) and its tooltip (`reclickPanelTitle`, naming the live side-panel shortcut), all three re-exported from `lib/reclickPanelToggle.ts`, `DisclosureChevron` (the sidebar's one disclosure grammar), the folder and divider chrome (the pinned-section divider, the folder body geometry and the text-control classes), and `dateSegment`, the date-segment label the flat lane and the Older Sessions pane head their groups with |
 | `CrewGroups.tsx` | the per-machine group chrome: the `Local` header, each crew group's header, badge, offline note and tunnel-error notice, and the collapsed-crew set |
 | `rows.ts` | the row model: the one declaration of every filter dimension and what each consumer derives from it (`filteredSlots`, `listNarrowed`, the reveal registry), the status-chip predicates and badge counts, the one lane order, the drag freeze, the split of the filtered rows between the `Local` lanes and the crew groups (each crew group's rows, the folder hide applied), the flat lane, the tree's ungrouped rows and per-folder rows, the board's pool (local rows the folder filter does not conceal), the dormant split's gates, and each rendered row's `SessionRowView` and window |
-| `rowStatus.ts` | the row-status store: the open session, the crew window, the crew-parent mark, Split View, a failed open and the unread keys, which each row selects its own answers from (`useRowStatus`: active, reclick, crew parent, unread, and whether the row below is active, for its divider), and the narrow reads the body takes of it (`useRowStatusSelect`, `useActiveRowAmong`) |
+| `rowStatus.ts` | the row-status store: the open session, the crew window, the crew-parent mark, Split View, a failed open, Settings › Chat › Side panel › **Click Active Session to Open and Close Side Panel** turned off (chat config `sidePanelReclick`, read once by `ChatSidebar`) and the unread keys, which each row selects its own answers from (`useRowStatus`: active, reclick, reclick held (that setting off: a plain click on the open row does nothing rather than re-fetching its transcript), crew parent, unread, and whether the row below is active, for its divider), and the narrow reads the body takes of it (`useRowStatusSelect`, `useActiveRowAmong`) |
 | `search.ts` | the debounced backend session search, and the folder-name matches the search box adds |
 | `rowIdentity.ts` | origin-qualified identity for live and history rows, and the peer test on local folder state for the owners that hold their own lists |
 | `persistence.ts` | the browser-stored view preferences (lane, width, filters, fold sets, collapsed crews, pane height): every key except the four status-chip keys, which ride on `SESSION_FILTERS` in `filters.tsx`, and two keys declared beside their own logic (`mc-pinned-session-order` in `utils/pinnedSessionOrder.ts`, `kc-board-folder-collapsed:*` in `utils/boardFolderCollapse.ts`); the session sort is not among them, being gateway config (`dashboard.session_sort`, see `sessionSort.ts`); and the readers, defaults, validation and migrations of every key except the width and the pre-board width (`resize.ts`), the pane height (`history.ts`), and the status chips, the folders-shelved flag, the folders-unread-first flag (`mc-sidebar-folders-unread-first`) and the group-by-kind flag (`filters.tsx`); and the model filter's one key (`mc-session-model-filter`, its selection and direction) |

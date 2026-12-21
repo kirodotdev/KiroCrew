@@ -35,9 +35,6 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-#: The Feature Preview (Settings > Developer > Feature Previews) that turns KAS jobs on.
-PREVIEW_NAME = "kas_background_jobs"
-
 #: KAS's job client methods (JOBS.md).
 METHOD_JOB_CANCEL = "_kiro/job/cancel"
 METHOD_JOB_OUTPUT = "_kiro/job/output"
@@ -156,13 +153,6 @@ WAKE_GRACE_SECS = 30.0
 WAKE_HOLD_SECS = 3600.0
 #: The key prefix of a native Slack thread's own session (``constants.SLACK_NAMESPACE``).
 _NATIVE_SLACK_PREFIX = "slack:"
-
-
-def preview_on(cfg: Any = None) -> bool:
-    """Whether the ``kas_background_jobs`` Feature Preview is on (stored ``true`` only)."""
-    from kiro_crew.edition_locks import preview_on as _preview_on
-
-    return _preview_on(PREVIEW_NAME, cfg)
 
 
 def _now_iso() -> str:
@@ -1158,13 +1148,29 @@ class BackgroundTaskStore:
 STORE = BackgroundTaskStore()
 
 
+def _session_client(provider: Any) -> Any:
+    """The session provider that holds *provider*'s session handle, or None.
+
+    A chat's ``AcpProvider`` keeps it on ``_client``; a ``spawn_run`` sub-agent on its
+    parent's shared runtime runs on a bare ``AcpSessionProvider``
+    (``subagent_manager.run_start``), which is that session provider itself.
+    """
+    from kiro_crew.acp.session_provider import AcpSessionProvider
+
+    if isinstance(provider, AcpSessionProvider):
+        return provider
+    return getattr(provider, "_client", None)
+
+
 def provider_session(provider: Any) -> tuple[str, str]:
-    """``(ACP session id, backend id)`` of a chat's provider; ``("", "")`` for any other."""
+    """``(ACP session id, backend id)`` of a chat's or a shared sub-agent session's
+    provider; ``("", "")`` for any other."""
+    from kiro_crew.acp.session_provider import AcpSessionProvider
     from kiro_crew.providers.acp import AcpProvider
 
-    if not isinstance(provider, AcpProvider):
+    if not isinstance(provider, (AcpProvider, AcpSessionProvider)):
         return "", ""
-    client = getattr(provider, "_client", None)
+    client = _session_client(provider)
     try:
         session_id = provider.session_id
     except Exception:  # noqa: BLE001 -- no client yet
@@ -1236,12 +1242,12 @@ def provider_jobs_on(provider: Any) -> bool:
     """Whether *provider*'s session started with background jobs on.
 
     Decided once, at the session's start or load (``kas_background_jobs.kas_jobs_on``),
-    and read from the queue that start gave it, so switching the preview off later
-    does not take a running job's wake turn out of its safeguards.
+    and read from the queue that start gave it, so a later config change does not
+    take a running job's wake turn out of its safeguards.
     """
     from kiro_crew.acp.session_handle_agent_turns import KasJobsFrameQueue
 
-    handle = getattr(getattr(provider, "_client", None), "_handle", None)
+    handle = getattr(_session_client(provider), "_handle", None)
     return isinstance(getattr(handle, "_queue", None), KasJobsFrameQueue)
 
 
@@ -1251,7 +1257,7 @@ def provider_job_wake_seq(provider: Any) -> tuple[int, int]:
     The pending wake is the one handed off now (its start frame ``_agent_turn_start``);
     with none pending, the newest started.
     """
-    handle = getattr(getattr(provider, "_client", None), "_handle", None)
+    handle = getattr(_session_client(provider), "_handle", None)
     started = getattr(handle, "job_wake_seq", 0)
     ended = getattr(handle, "job_wake_ended_seq", 0)
     if not (isinstance(started, int) and isinstance(ended, int)):
@@ -1272,7 +1278,7 @@ def provider_wake_request(provider: Any, request_id: Any, session_key: str) -> b
     """
     if not (session_key or "").startswith(_NATIVE_SLACK_PREFIX):
         return False
-    handle = getattr(getattr(provider, "_client", None), "_handle", None)
+    handle = getattr(_session_client(provider), "_handle", None)
     return request_id in getattr(handle, "wake_request_ids", ())
 
 
@@ -1280,7 +1286,7 @@ def provider_engine_has_jobs(provider: Any) -> bool | None:
     """Whether *provider*'s engine lists the job client methods; None when unknown."""
     from kiro_crew.acp.kas_background_jobs import engine_has_jobs
 
-    client = getattr(provider, "_client", None)
+    client = _session_client(provider)
     runtime = getattr(client, "_runtime", None)
     caps = getattr(runtime, "_agent_capabilities", None)
     if not isinstance(caps, dict) or not caps:
@@ -1450,15 +1456,13 @@ def jobs_need_cold_start(session_key: str, agent: str | None) -> bool:
     """Whether a new KAS session for *session_key* must skip the warm pool.
 
     A pooled KAS session started for no session key, so it stated jobs off and its
-    queue reads no wake; a chat that gets jobs cold-starts instead. False while the
-    preview is off, so the pool is used as on main. Blocking (config reads).
+    queue reads no wake; a chat that gets jobs cold-starts instead. Blocking (config
+    reads).
     """
     from kiro_crew.acp.kas_background_jobs import run_reads_jobs, started_turns_on
 
-    return (
-        preview_on()
-        and started_turns_on()
-        and (chat_gets_jobs(session_key, agent or "") or run_reads_jobs(session_key))
+    return started_turns_on() and (
+        chat_gets_jobs(session_key, agent or "") or run_reads_jobs(session_key)
     )
 
 
@@ -1498,8 +1502,8 @@ def restore_session_jobs(session_key: str, value: bool | None) -> None:
 def contract_jobs_on(provider_label: str | None, session_key: str) -> bool:
     """Whether a session's operating contract says how background jobs behave.
 
-    Only a KAS chat whose session start stated jobs on, the whole gate included (the
-    preview, ``agent.agent_started_turns``, a kind of chat jobs are for, the engine floor
+    Only a KAS chat whose session start stated jobs on, the whole gate included
+    (``agent.agent_started_turns``, a kind of chat jobs are for, the engine floor
     and its ``initialize`` answer). A session not started yet, or started with jobs off,
     keeps today's contract.
     """
@@ -1518,8 +1522,6 @@ __all__ = [
     "METHOD_JOB_CANCEL",
     "METHOD_JOB_MOVE",
     "METHOD_JOB_OUTPUT",
-    "PREVIEW_NAME",
-    "preview_on",
     "provider_job_call",
     "provider_engine_has_jobs",
     "provider_jobs_on",

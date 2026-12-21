@@ -16,7 +16,8 @@ The hooks here are called by the App lifecycle, never by a request:
 * :func:`after_uninstall` from the uninstall.
 
 All of it sits behind the ``installed_app_crew_api`` feature preview
-(:data:`PREVIEW_NAME`, off by default). While it is off nothing is made, resumed or
+(:data:`PREVIEW_NAME`, on by default; the owner can turn it off). While it is off
+nothing is made, resumed or
 widened: :func:`after_enable` does nothing, a pause or a
 revoke still happens, the token exchange reads no body and answers the App Kit token
 as it did before this preview existed, and

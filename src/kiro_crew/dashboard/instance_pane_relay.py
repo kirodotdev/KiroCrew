@@ -26,7 +26,7 @@ import hashlib
 import logging
 import secrets
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from aiohttp import web
 
@@ -36,6 +36,7 @@ from kiro_crew.dashboard.handlers_instances_gate import (
     _guard,
     _manager_unavailable_response,
 )
+from kiro_crew.dashboard.instance_pane_bounds import CapabilityBounds
 from kiro_crew.dashboard.instance_pane_doc_capability import DocCapabilityStore
 from kiro_crew.dashboard.instance_pane_store_slot import PANE_STORE_SLOT_KEY
 from kiro_crew.dashboard.origin import is_entry_request
@@ -87,6 +88,9 @@ class PaneCapability:
     minted_at: float
     expires_at: float
     hard_expires_at: float
+    #: The request rate and open-socket count this capability may spend, kept for
+    #: its whole life: a renewal extends the entry in place and keeps them.
+    bounds: CapabilityBounds = field(default_factory=CapabilityBounds)
 
     def is_live(self, now: float) -> bool:
         """Whether the capability has neither lapsed nor hit its hard cap."""
@@ -199,6 +203,14 @@ class PaneCapabilityStore:
             self._by_hash.pop(digest, None)
             return None
         return entry
+
+    def bounds_for_digest(self, digest: str) -> CapabilityBounds | None:
+        """The bounds of the pane capability with this hash, or ``None`` when no
+        entry has it. A doc capability spends from its pane capability's bounds.
+        No clock is read: liveness is the caller's check (:meth:`is_live_digest`),
+        and this only finds the bucket to spend from."""
+        entry = self._by_hash.get(digest)
+        return entry.bounds if entry is not None else None
 
     def __len__(self) -> int:
         return len(self._by_hash)

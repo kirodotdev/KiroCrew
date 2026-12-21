@@ -12,7 +12,7 @@ import ast
 import asyncio
 import inspect
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 
 import pytest
 from update_check_install_aware_helpers import (  # noqa: F401 -- the autouse fixture registers by import
@@ -44,7 +44,7 @@ class TestRecurringAutoUpdateCoordinator:
 
         asyncio.run(_drive())
         assert orch._check_for_updates.await_count == 2
-        sleep.assert_awaited_once_with(updates._UPDATE_CHECK_INTERVAL, handled=None)
+        sleep.assert_awaited_once_with(updates._UPDATE_CHECK_INTERVAL, handled=None, since=ANY)
 
     def test_busy_deferral_retries_soon(self):
         from kiro_crew.slack import gateway
@@ -76,7 +76,7 @@ class TestRecurringAutoUpdateCoordinator:
 
         asyncio.run(_drive())
         sleep.assert_awaited_once_with(
-            gateway.GatewayOrchestrator._UPDATE_BUSY_RETRY_SECS, handled=None
+            gateway.GatewayOrchestrator._UPDATE_BUSY_RETRY_SECS, handled=None, since=ANY
         )
 
 

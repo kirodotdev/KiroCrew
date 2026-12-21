@@ -958,10 +958,12 @@ def build_preview(
     elif kind == KIND_CONNECTION_CONNECT:
         if not snapshot.get("known"):
             raise _fail("not_found", f"no connection provider '{p['slug']}'")
-        if snapshot.get("granted"):
+        reconnect = bool(snapshot.get("granted") and snapshot.get("needs_auth"))
+        if snapshot.get("granted") and not reconnect:
             raise _fail("no_change", f"'{p['slug']}' is already connected")
-        out["title"] = f"Connect {p['slug']}"
-        out["changes"] = [{"label": "Account", "before": "not connected", "after": "connected"}]
+        out["title"] = f"{'Reconnect' if reconnect else 'Connect'} {p['slug']}"
+        before = "sign-in no longer works" if reconnect else "not connected"
+        out["changes"] = [{"label": "Account", "before": before, "after": "connected"}]
         out["apply"] = [
             step("POST", "/api/connections/mint", {"slug": p["slug"]}),
             step(

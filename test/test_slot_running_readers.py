@@ -158,7 +158,10 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A chat's items look up the running turn's opening row while a
                 # send holds the reservation, so the turn's own rows are left out.
                 ("crew_api_chat_items.py", "_turn_start"),
-                ("chat_folders.py", "api_chat_slot_mode"),
+                # A cron run opens no stream record in a tab running a turn of its
+                # own, reserved included.
+                ("crew_api_chat_stream.py", "open_run"),
+                ("chat_folders.py", "_switch_slot_mode"),
                 ("chat_api/slot_guards.py", "_switch_target_busy"),
                 ("chat_turn/session_reset.py", "_arm_pending_reset_retry"),
                 # The deferred discard's own consume: it re-reads the
@@ -355,6 +358,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("card_send.py", "_thread_is_idle"),
                 ("channel_slots.py", "_window_refresh_is_safe"),
                 ("chat_slack.py", "drain_slack_backfill"),
+                # The gateway's Connect card is raised for the refused tool call of
+                # the turn executing now, the same admission as the guide caller's.
+                ("connect_card_raise.py", "dashboard_user_turn_slot"),
                 # The synthesis outage re-check fires only on an idle slot: a
                 # running TURN, not a reservation, is what it must not overlap.
                 ("chat_turn/queue_cycle.py", "_arm_synthesis_recheck"),

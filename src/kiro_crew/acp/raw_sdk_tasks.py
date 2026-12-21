@@ -297,8 +297,6 @@ def _publish(session_id: str, state: RawSdkState, message: dict[str, Any]) -> No
     in the background (not housekeeping, not an agent's) is ``launched`` from its
     start or the patch that moved it, and ends with its ``task_notification``. Claude
     Code offers a client no cancel, move or output call, so the record offers none.
-    No new task is recorded while the ``kas_background_jobs`` preview is off; one
-    already recorded still gets its end, so it never stays ``launched``.
     """
     task_id = _task_id(message)
     record = state.tasks.get(task_id) if task_id else None
@@ -309,8 +307,6 @@ def _publish(session_id: str, state: RawSdkState, message: dict[str, Any]) -> No
         or not record.backgrounded
         or record.housekeeping
     ):
-        return
-    if not record.published and not background_tasks.preview_on():
         return
     fields: dict[str, Any] = {
         "kind": background_tasks.KIND_SHELL,

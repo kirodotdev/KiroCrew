@@ -90,7 +90,7 @@ describe("Ask app source", () => {
     );
   });
 
-  it("wires every answer of handoff.h: the fallback, the hand-back, the exit watch and the check", () => {
+  it("wires every answer of handoff.h: the fallback, the hand-back, the exit watch, the check and the Quit", () => {
     const source = fs.readFileSync(path.join(ASK_APP_DIR, "main.m"), "utf8");
     for (const wiring of [
       // An activation hides the app and gives activation back.
@@ -113,10 +113,21 @@ describe("Ask app source", () => {
       "NSWorkspaceDidActivateApplicationNotification",
       "NSWorkspaceDidDeactivateApplicationNotification",
       "[self apply:AskFrontAtLaunch(&_state, self.frontBeforeCheckIn,",
+      // The person's Quit tells a running containing app first and waits for
+      // the open, or the fallback, which runs in the modal mode a waiting quit
+      // runs the main run loop in.
+      "- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {\n"
+        + "  AskActions actions = AskQuitAsked(&_state, [self runningContainer].processIdentifier);",
+      "return actions.openQuit ? NSTerminateLater : NSTerminateNow;",
+      "if (actions.openQuit) [self openQuitLink];",
+      "afterDelay:kQuitLinkWaitSeconds\n                inModes:@[ NSRunLoopCommonModes ]];",
+      "[self apply:AskQuitTold(&_state)];",
+      "[NSApp replyToApplicationShouldTerminate:YES];",
     ]) {
       assert.ok(source.includes(wiring), `main.m must keep: ${wiring}`);
     }
     assert.ok(source.includes("static const NSTimeInterval kHandOffFallbackSeconds = 0.5;"));
+    assert.ok(source.includes("static const NSTimeInterval kQuitLinkWaitSeconds = 1.0;"));
   });
 
   it("reads the app in front before NSApplication checks it in with LaunchServices", () => {
@@ -135,11 +146,19 @@ describe("Ask app source", () => {
     assert.ok(body.indexOf("delegate.frontBeforeCheckIn = frontBeforeCheckIn;") < body.indexOf("[app run];"));
   });
 
-  it("opens only the Ask link", () => {
+  it("opens only the Ask link and its Quit's link, each at its containing app without activating it", () => {
     const source = fs.readFileSync(path.join(ASK_APP_DIR, "main.m"), "utf8");
     const links = source.split('"').filter((part) => part.startsWith("kirocrew://"));
-    // A contract: the one link deep-link.js accepts from the Ask app, no other.
-    assert.deepEqual([...new Set(links)], ["kirocrew://ask"]);
+    // A contract: the two links deep-link.js accepts from the Ask app, no other.
+    assert.deepEqual([...new Set(links)], ["kirocrew://ask", "kirocrew://ask/quit"]);
+    for (const [opener, link] of [["- (void)openAskLink {", "kAskLink"], ["- (void)openQuitLink {", "kQuitLink"]]) {
+      const start = source.indexOf(opener);
+      assert.ok(start > 0, opener);
+      const body = source.slice(start, source.indexOf("\n}\n", start));
+      assert.ok(body.includes("configuration.activates = NO;"), `${opener} activates nothing`);
+      assert.ok(body.includes(`openURLs:@[ [NSURL URLWithString:${link}] ]`), `${opener} opens ${link}`);
+      assert.ok(body.includes("withApplicationAtURL:_container"), `${opener} opens it at the containing app`);
+    }
   });
 
   it("reads nothing outside its own bundle to find the app it sits in", () => {

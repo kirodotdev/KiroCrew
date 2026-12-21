@@ -23,8 +23,13 @@ execs the real command with those values added to its environment.
 The leaf is sandbox-READONLY (the KAS child reads it, a sandboxed write is
 refused) and on the agent file tools' read+write floor
 (``security.paths_lists``), the treatment ``pi-gate`` gets. A sandboxed shell can
-still read it; the same values are in the user's own agent file, which that shell
-could already read, so no new reader gains them.
+still read it. A literal there is also in the file the entry came from, the
+user's agent file or a settings ``mcp.json`` whose ``${env:NAME}`` KAS does not
+expand (:mod:`kiro_crew.acp.kas_settings_mcp_env` hands such a server here), and
+that shell could already read either. A resolved ``${NAME}`` or ``${env:NAME}``
+is the gateway's own value, from its filtered view (credential names dropped),
+which that shell's environment need not hold, so it is at rest here and in no
+file: the residual of resolving a reference on this machine instead of on the wire.
 
 A stdio launch and a header bridge are SHARED: KAS runs one MCP pool per
 process and restarts a server whose declaration changed, so the reference names

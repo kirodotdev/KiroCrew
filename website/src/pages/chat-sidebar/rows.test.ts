@@ -83,7 +83,7 @@ const SHELL: RowShell = {
 
 /** The row-status store's values (./rowStatus), for the answers rows read from it. */
 function status(over: Partial<RowStatus> = {}): RowStatus {
-  return { activeSlot: null, crewWindow: null, crewParent: null, splitMode: false, openFailed: false, unread: new Set(), forking: new Set(), ...over }
+  return { activeSlot: null, crewWindow: null, crewParent: null, splitMode: false, openFailed: false, reclickOff: false, unread: new Set(), forking: new Set(), ...over }
 }
 
 function scene(over: Partial<Omit<RowScene, 'local'>> & { local?: Partial<RowScene['local']> } = {}): RowScene {
@@ -136,7 +136,7 @@ describe('a peer row never carries local state', () => {
     })
     expect(full.windowOf(thePeer).keepMounted).toBe(false)
     expect(rowStatusOf(status({ activeSlot: 'k', unread: new Set(['k']), crewParent: 'k', forking: new Set(['k']) }), thePeer)).toEqual({
-      isActive: false, isSidebarActiveSlot: false, reclickPanel: false, isCrewParent: false, isUnread: false, nextIsActive: false,
+      isActive: false, isSidebarActiveSlot: false, reclickPanel: false, reclickHeld: false, isCrewParent: false, isUnread: false, nextIsActive: false,
       isForking: false,
     })
   })
@@ -152,7 +152,7 @@ describe('a peer row never carries local state', () => {
     })
     expect(views.windowOf(theLocal).keepMounted).toBe(true)
     expect(rowStatusOf(status({ activeSlot: 'k', unread: new Set(['k']), forking: new Set(['k']) }), theLocal)).toEqual({
-      isActive: true, isSidebarActiveSlot: true, reclickPanel: true, isCrewParent: false, isUnread: true, nextIsActive: false,
+      isActive: true, isSidebarActiveSlot: true, reclickPanel: true, reclickHeld: false, isCrewParent: false, isUnread: true, nextIsActive: false,
       isForking: true,
     })
   })

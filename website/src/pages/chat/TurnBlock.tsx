@@ -30,7 +30,6 @@ import { useDismissedSpecHooksNotice } from './SpecHooksNotice'
 import { isToolCallRow } from '../../lib/toolRowContract'
 import { isHiddenInvisibleAssistantRow } from '../../utils/invisibleText'
 import { isProjectHooksNotice } from './projectHooksNoticeMatch'
-import { useBackgroundTasksPreview } from './backgroundTasks/preview'
 import WakeTurnDivider from './backgroundTasks/WakeTurnDivider'
 
 /**
@@ -593,9 +592,6 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
   // turn shows one collapsed "Thought process" instead of a per-burst wall.
   const items = useMemo(() => mergeTurnThinking(turn.items), [turn.items])
   const pinnedRows = useMemo(() => findPinnedRows(items), [items])
-  // A turn the agent started for a background task: its divider stands where
-  // a prompt would, above every row and outside any fold (preview only).
-  const bgPreview = useBackgroundTasksPreview()
   const browserLive = useMemo(() => (browserLiveSessionKey ? browserLivePlacement(items) : null), [items, browserLiveSessionKey])
   // One React key per row of `items`, by message identity (see the block
   // comment above); `rowKey(i)` indexes THIS list.
@@ -757,7 +753,7 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
   // a moved one: moving a keyed sibling makes React re-insert the rows it
   // passes, and a re-inserted iframe reloads too.
   const out: ReactNode[] = []
-  if (turn.wake && bgPreview) {
+  if (turn.wake) {
     out.push(
       <div key="wake-divider" data-content-column="" className="px-4 mx-auto w-full" style={{ maxWidth: 'var(--mc-content-width, 900px)' }}>
         <WakeTurnDivider origin={turn.wake} />

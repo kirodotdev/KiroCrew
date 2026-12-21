@@ -52,6 +52,7 @@ from kiro_crew.acp import (
     mcp_block_refresh,
 )
 from kiro_crew.acp._dispatch import (
+    add_credits,
     classify_notification,
     is_unattributed_error_candidate,
     parse_metadata,
@@ -1085,7 +1086,8 @@ async def _run_turn(
     self._engine_fallback.begin_prompt(self)
     # Credits reported between turns belong to no turn's window; this turn
     # bills them (see ``_track_metadata``).
-    self.last_prompt_stats.credits += getattr(self, "_between_turn_credits", 0.0)
+    stats = self.last_prompt_stats
+    stats.credits = add_credits(stats.credits, getattr(self, "_between_turn_credits", 0.0))
     self._between_turn_credits = 0.0
 
     # send_request must be inside the turn-state guard: _turn_done was just
@@ -1493,7 +1495,8 @@ async def _close_abandoned_turn(self: AcpSessionHandle, *, bill: bool = False) -
         params = msg.params if isinstance(msg.params, dict) else {}
         action = self._classify(msg)
         if action == "metadata":
-            self.last_prompt_stats.credits += parse_metadata(params)[1]
+            stats = self.last_prompt_stats
+            stats.credits = add_credits(stats.credits, parse_metadata(params)[1])
         elif action == "update" and self._runtime.acp_backend == ACP_BACKEND_KAS:
             update = params.get("update")
             if not isinstance(update, dict) or update.get("sessionUpdate") != UPDATE_SESSION_INFO:

@@ -100,6 +100,15 @@ SAFE_SITES: dict[str, str] = {
     f"{_PREPARE_PR}diff_signals.py::main::names:diff": (
         "printed as git prints it; the signals read -z records and changed_paths unquotes each name"
     ),
+    f"{_PREPARE_PR}diff_signals.py::adopted_wheel_copy_check::names:diff": (
+        "the line form PR Hygiene feeds adopted_wheel_copy_check.py, which reads it as such"
+    ),
+    f"{_PREPARE_PR}diff_signals.py::_pins_bytes::names:ls-tree": (
+        "existence only; ls-tree takes its paths literally"
+    ),
+    f"{_PREPARE_PR}diff_signals.py::adopted_wheel_copy_check::names:ls-tree": (
+        "existence only; ls-tree takes its paths literally"
+    ),
     # Read in line form, each name unquoted.
     "scripts/ci_test_map.py::git_name_status::names:diff": "parse_name_status unquotes each name",
     "src/kiro_crew/dashboard/file_api/git_panel.py::api_project_git_status._run::names:status": (
@@ -133,7 +142,13 @@ SAFE_SITES: dict[str, str] = {
         f"src/kiro_crew/dashboard/file_diff/sides.py::{owner}::pathspec:ls-files": (
             "the path carries :(top,literal), written as an f-string"
         )
-        for owner in ("_unmerged", "_git_mode", "path_is_ignored")
+        for owner in (
+            "_unmerged",
+            "_git_mode",
+            "path_is_ignored",
+            "_git_reads_text",
+            "_index_holds_base",
+        )
     },
     "src/kiro_crew/code_fingerprint.py::_git_fingerprint::pathspec:diff": (
         "the pathspec is the work tree itself; the text is only digested"
@@ -176,22 +191,7 @@ SAFE_SITES: dict[str, str] = {
 #: Sites whose fix waits on an open pull request that changes the same file. A row
 #: that matches no site any more fails like a stale SAFE_SITES row: the pull request
 #: that removes the site removes its row too.
-PENDING_SITES: dict[str, str] = {
-    **{
-        key: "waits on #44189, which changes this file"
-        for key in (
-            "scripts/ratchet_scope.py::added_lines::patch-header",
-            "scripts/ratchet_scope.py::added_lines_at::pathspec:diff",
-            "scripts/check_skill_split.py::_base_skill_files::names:ls-tree",
-            "src/kiro_crew/builtin_skills/security-conductor/scripts/check_fix_contract.py"
-            "::changed_paths::names:diff",
-            "src/kiro_crew/builtin_skills/security-conductor/scripts/check_fix_contract.py"
-            "::untracked_paths::names:ls-files",
-            "src/kiro_crew/builtin_skills/security-conductor/scripts/check_fix_contract.py"
-            "::tracked_paths::names:ls-tree",
-        )
-    },
-}
+PENDING_SITES: dict[str, str] = {}
 
 
 class Site(NamedTuple):

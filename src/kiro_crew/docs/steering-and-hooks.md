@@ -395,6 +395,25 @@ chat, a channel thread); `subagent_id` and `parent_session_key` appear only on
 an event a spawned subagent fired. To tell a person's turn from a subagent's,
 check for `subagent_id`, not `parent_session_key`.
 
+On `Stop` in a dashboard chat, `turn_transcript` is the whole turn, in order: a
+`{"type": "text", "text": ...}` entry for the text the agent showed before,
+between or after its tool calls, and a `{"type": "tool", ...}` entry for each of
+the turn's own calls that finished, in the order they finished, with the
+`tool_name`, `tool_input` and `tool_response` its Hooks-page `PostToolUse` hook
+gets, so `tool_response.output` holds at most the first 2,000 characters. A call
+a native sub-agent of the turn made is not listed. The title and each string in
+`tool_input` are cut to 2,000 characters too, and the whole input to 8,000
+together, in order, each value or nested list or object counting at least one,
+so its first keys stay whole, and a field whose key would be cut or match a key
+already kept is left out, counting one; `tool_name_truncated` or
+`tool_input_truncated` is then `true`. The list keeps the first 100 calls; after
+them, `{"type": "omitted", "tool_calls": <n>}` counts the rest. Every value in
+it is redacted through the loaded credential policy whatever the redaction
+setting, and `assistant_text` is unchanged. The list is empty on a turn that
+showed no text and made no call. Every `Stop` hook the turn runs gets the same
+list, an agent spec's own included. A turn that a message in a linked channel
+thread started, a channel turn and a sub-agent's `Stop` do not get the key.
+
 On `PostToolUse`, `tool_input` is the input the call's `PreToolUse` gets, masked
 the same way, so a hook can tell which file or command a result belongs to. A call
 that raised no `PreToolUse`, such as one the agent ran without asking on KAS, gets

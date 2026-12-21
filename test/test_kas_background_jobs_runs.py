@@ -2,7 +2,7 @@
 
 Such a run states jobs on as a person's chat does, waits for its jobs, reads
 the turns their ends start before it ends, and stops what still runs at its own
-deadline (``agent_sdk.background_settle``). With the preview off nothing changes.
+deadline (``agent_sdk.background_settle``).
 """
 
 from __future__ import annotations
@@ -34,9 +34,7 @@ _CAPS = {"_meta": {"kiro": {"extensionMethods": list(bt.JOB_CLIENT_METHODS)}}}
 
 @pytest.fixture
 def preview(monkeypatch):
-    """The preview and ``agent.agent_started_turns`` on."""
-    monkeypatch.setattr(jobs, "preview_on", lambda cfg=None: True)
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
+    """``agent.agent_started_turns`` on."""
     monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: True)
     # Kiro Crew's own job limits watch the store (the dashboard installs them).
     monkeypatch.setattr(bt.STORE, "watched", lambda: True)
@@ -94,10 +92,8 @@ def _start_job(task_id: str = JOB) -> None:
 
 
 @pytest.mark.parametrize("key", ["cron:nightly", "cron:nightly:run-7", "subagent:ab12"])
-def test_with_the_preview_off_a_run_states_jobs_off_as_on_main(monkeypatch, key):
-    monkeypatch.setattr(jobs, "preview_on", lambda cfg=None: False)
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: False)
-    monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: True)
+def test_with_started_turns_off_a_run_states_jobs_off_as_on_main(monkeypatch, key):
+    monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: False)
     settle.admit(key)
     try:
         assert jobs.session_gets_jobs(key, "default", _CAPS) is False

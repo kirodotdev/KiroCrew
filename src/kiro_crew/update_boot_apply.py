@@ -167,6 +167,8 @@ async def _hand_off_desktop_install(state: update_next_start.NextStartState, run
         )
         await asyncio.sleep(HELPER_CONFIRM_SECS)
         if not await asyncio.to_thread(platform_compat.pid_exists, helper):
+            # Reported here, so its start record must not also end a later arm.
+            await asyncio.to_thread(desktop.clear_result)
             raise RuntimeError(
                 f"The installer helper (pid {helper}) exited before it installed "
                 f"{state.armed_version}; run `kirocrew update`."

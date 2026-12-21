@@ -1009,21 +1009,36 @@ class TestDisabledAppSkillsAreNotTriggered:
             f"---\nname: {name}\ndescription: d\ntriggers: {triggers}\n---\n\nbody\n"
         )
 
+    @pytest.fixture(autouse=True)
+    def _own_data_home(self, tmp_path, _floor_monkeypatch):
+        """Each test's app records (:meth:`_apps`) live in its own data home."""
+        _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew"))
+
     @staticmethod
-    def _apps(monkeypatch, **enabled: bool) -> None:
-        """Stub the app registry: name -> enabled."""
+    def _apps(**enabled: bool) -> None:
+        """Write each app's installed record: name -> enabled.
+
+        The record is builtin-owned, as ``register_builtin_apps`` writes it: a
+        user's record under an adoption-pinned name (``papyrus``,
+        ``auto-improvement``) releases the wheel's copy, and the released-copy
+        gate would then hide its skill whatever ``enabled`` says.
+        """
+        import json
+
         import kiro_crew.apps.manager as mgr
 
-        monkeypatch.setattr(
-            mgr,
-            "list_apps",
-            lambda: [{"name": n, "enabled": e} for n, e in enabled.items()],
-        )
+        for name, on in enabled.items():
+            root = mgr.apps_dir() / name
+            root.mkdir(parents=True, exist_ok=True)
+            (root / "installed.json").write_text(
+                json.dumps({"name": name, "enabled": on, "source": "builtin"}),
+                encoding="utf-8",
+            )
 
     def test_a_disabled_apps_skill_does_not_trigger(self, tmp_path, monkeypatch):
         skills = tmp_path / "skills"
         self._write_app_skill(skills, "deploy_web", "artifact-deploy", "deploy")
-        self._apps(monkeypatch, deploy_web=False)
+        self._apps(deploy_web=False)
         loader = _settled(
             SkillsLoader(
                 skills_path=skills,
@@ -1037,7 +1052,7 @@ class TestDisabledAppSkillsAreNotTriggered:
     def test_an_enabled_apps_skill_still_triggers(self, tmp_path, monkeypatch):
         skills = tmp_path / "skills"
         self._write_app_skill(skills, "deploy_web", "artifact-deploy", "deploy")
-        self._apps(monkeypatch, deploy_web=True)
+        self._apps(deploy_web=True)
         loader = _settled(
             SkillsLoader(
                 skills_path=skills,
@@ -1053,7 +1068,7 @@ class TestDisabledAppSkillsAreNotTriggered:
         skills = tmp_path / "skills"
         self._write_app_skill(skills, "deploy_web", "artifact-deploy", "deploy")
         self._write_app_skill(skills, "ops_mc", "ops-mission-control", "deploy")
-        self._apps(monkeypatch, deploy_web=False, ops_mc=True)
+        self._apps(deploy_web=False, ops_mc=True)
         loader = _settled(
             SkillsLoader(
                 skills_path=skills,
@@ -1072,7 +1087,7 @@ class TestDisabledAppSkillsAreNotTriggered:
         (d / "SKILL.md").write_text(
             "---\nname: my-notes\ndescription: d\ntriggers: deploy\n---\n\nb\n"
         )
-        self._apps(monkeypatch, deploy_web=False)
+        self._apps(deploy_web=False)
         loader = _settled(
             SkillsLoader(
                 skills_path=skills,
@@ -1090,11 +1105,12 @@ class TestDisabledAppSkillsAreNotTriggered:
 
         skills = tmp_path / "skills"
         self._write_app_skill(skills, "deploy_web", "artifact-deploy", "deploy")
+        self._apps(deploy_web=True)
 
-        def _boom():
+        def _boom(*_args, **_kwargs):
             raise OSError("installed.json unreadable")
 
-        monkeypatch.setattr(mgr, "list_apps", _boom)
+        monkeypatch.setattr(mgr, "_read_installed", _boom)
         loader = _settled(
             SkillsLoader(
                 skills_path=skills,
@@ -1139,7 +1155,7 @@ class TestDisabledAppSkillsAreNotTriggered:
         through the builtin's manifest, not only the data-home apps root."""
         skills = tmp_path / "skills"
         app = self._link_shipped_builtin_skill(skills)
-        self._apps(monkeypatch, **{app: False})
+        self._apps(**{app: False})
         loader = _settled(
             SkillsLoader(
                 skills_path=skills,
@@ -1154,7 +1170,7 @@ class TestDisabledAppSkillsAreNotTriggered:
         """The gate's other direction: enabling the builtin restores matching."""
         skills = tmp_path / "skills"
         app = self._link_shipped_builtin_skill(skills)
-        self._apps(monkeypatch, **{app: True})
+        self._apps(**{app: True})
         loader = _settled(
             SkillsLoader(
                 skills_path=skills,
@@ -1187,7 +1203,7 @@ class TestDisabledAppSkillsAreNotTriggered:
             skills / "artifact-deploy",
             linked_home / "apps" / "deploy_web" / "skills" / "artifact-deploy",
         )
-        self._apps(monkeypatch, deploy_web=False)
+        self._apps(deploy_web=False)
         loader = _settled(
             SkillsLoader(
                 skills_path=skills,
@@ -1199,7 +1215,7 @@ class TestDisabledAppSkillsAreNotTriggered:
         assert loader.get_triggered_skills("please deploy this") == []
 
         loader._invalidate_iter_cache()
-        self._apps(monkeypatch, deploy_web=True)
+        self._apps(deploy_web=True)
         assert _settled(loader).get_triggered_skills("please deploy this") == ["artifact-deploy"]
 
     def test_disabled_app_skills_excluded_from_list_skills_and_context(self, tmp_path, monkeypatch):
@@ -1207,7 +1223,7 @@ class TestDisabledAppSkillsAreNotTriggered:
         skills = tmp_path / "skills"
         self._write_app_skill(skills, "deploy_web", "artifact-deploy", "deploy")
         self._write_app_skill(skills, "ops_mc", "ops-mission-control", "deploy")
-        self._apps(monkeypatch, deploy_web=False, ops_mc=True)
+        self._apps(deploy_web=False, ops_mc=True)
         loader = _settled(
             SkillsLoader(
                 skills_path=skills,
@@ -1232,7 +1248,7 @@ class TestDisabledAppSkillsAreNotTriggered:
         (d / "SKILL.md").write_text(
             "---\nname: always-helper\nalways: true\n---\n\nBody of always helper\n"
         )
-        self._apps(monkeypatch, deploy_web=False)
+        self._apps(deploy_web=False)
         loader = _settled(
             SkillsLoader(
                 skills_path=skills,
@@ -1244,14 +1260,14 @@ class TestDisabledAppSkillsAreNotTriggered:
         assert loader.get_always_skills() == []
 
         loader._invalidate_iter_cache()
-        self._apps(monkeypatch, deploy_web=True)
+        self._apps(deploy_web=True)
         assert _settled(loader).get_always_skills() == ["deploy_web/always-helper"]
 
     def test_disabled_app_dollar_skill_is_not_resolved(self, tmp_path, monkeypatch):
         """Explicit $skill invocation must not resolve a disabled app's skill."""
         skills = tmp_path / "skills"
         self._write_app_skill(skills, "deploy_web", "artifact-deploy", "deploy")
-        self._apps(monkeypatch, deploy_web=False)
+        self._apps(deploy_web=False)
         loader = _settled(
             SkillsLoader(
                 skills_path=skills,
@@ -1263,7 +1279,7 @@ class TestDisabledAppSkillsAreNotTriggered:
         assert loader.resolve_dollar_skills("run $artifact-deploy please") == []
 
         loader._invalidate_iter_cache()
-        self._apps(monkeypatch, deploy_web=True)
+        self._apps(deploy_web=True)
         res = _settled(loader).resolve_dollar_skills("run $artifact-deploy please")
         assert len(res) == 1
         assert res[0][1] == "deploy_web/artifact-deploy"
@@ -1272,7 +1288,7 @@ class TestDisabledAppSkillsAreNotTriggered:
         """skill_search must not return results from disabled apps."""
         skills = tmp_path / "skills"
         self._write_app_skill(skills, "deploy_web", "artifact-deploy", "deploy")
-        self._apps(monkeypatch, deploy_web=False)
+        self._apps(deploy_web=False)
         loader = _settled(
             SkillsLoader(
                 skills_path=skills,
@@ -1284,7 +1300,7 @@ class TestDisabledAppSkillsAreNotTriggered:
         assert loader.search_skills("artifact-deploy") == []
 
         loader._invalidate_iter_cache()
-        self._apps(monkeypatch, deploy_web=True)
+        self._apps(deploy_web=True)
         results = _settled(loader).search_skills("artifact-deploy")
         assert len(results) == 1
         assert results[0]["key"] == "deploy_web/artifact-deploy"
@@ -1299,7 +1315,7 @@ class TestDisabledAppSkillsAreNotTriggered:
         (d / "SKILL.md").write_text(
             "---\nname: papyrus-writing\napp: papyrus\ndescription: d\ntriggers: latex\n---\n\nb\n"
         )
-        self._apps(monkeypatch, papyrus=False)
+        self._apps(papyrus=False)
         loader = _settled(
             SkillsLoader(
                 skills_path=skills,
@@ -1311,7 +1327,7 @@ class TestDisabledAppSkillsAreNotTriggered:
         assert loader.get_triggered_skills("fix my latex") == []
 
         loader._invalidate_iter_cache()
-        self._apps(monkeypatch, papyrus=True)
+        self._apps(papyrus=True)
         assert _settled(loader).get_triggered_skills("fix my latex") == ["papyrus-writing"]
 
     def test_every_packaged_app_skill_names_its_app(self):
