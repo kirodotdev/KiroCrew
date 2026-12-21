@@ -3436,8 +3436,12 @@ jobs:
             rc=0
             # pytest walks test/ once per file argument; the plugin skips that
             # sibling walk and keeps the same node ids in the same order
-            # (scripts/explicit_file_targets.py).
+            # (scripts/explicit_file_targets.py). The progress recorder prints
+            # CI_PROGRESS lines (at most one per 30 s, naming the last finished
+            # test) and writes per-worker JSONL, so a pass that never ends,
+            # as when the runner is lost mid-step, leaves a trace of how far it got.
             pytest -p scripts.explicit_file_targets -q -n auto --timeout=${{ matrix.pytest_timeout }} --no-cov -m "not ipv6_required and not real_venv" \
+              -p scripts.ci_pytest_progress --ci-progress-dir="$RUNNER_TEMP/pytest-progress" \
               --max-worker-restart=0 \
               ${TARGETS[@]+"${TARGETS[@]}"} || rc=$?
             echo "::endgroup::"
@@ -3446,6 +3450,17 @@ jobs:
             if [ "$rc" -eq 5 ]; then break; fi
             if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           done
+
+      - name: Upload stability pytest progress
+        # A runner that is lost runs no further step; the CI_PROGRESS lines
+        # are the evidence then, as far as the live log kept them.
+        if: ${{ always() && steps.scope.outputs.skip != 'true' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: stability-pytest-progress-${{ matrix.os }}
+          path: ${{ runner.temp }}/pytest-progress/*.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
 
   # The job where Linux mount-namespace tests EXECUTE rather than skip. They need
   # unprivileged user namespaces (unshare NEWNS), which the hosted Ubuntu image
