@@ -317,13 +317,14 @@ def _is_removed_install_path(stored: object, shipped: object) -> bool:
         return False
     # The old folder must be gone as a directory entry, not merely unresolvable:
     # each step down to it is ``lstat``-ed, so a link (one to an offline drive
-    # included) on the way, or a status that cannot be read, keeps the value.
+    # included) on the way, or a status that cannot be read (a path the OS
+    # refuses, such as one holding a NUL, included), keeps the value.
     for depth in range(1, i + 2):
         try:
             st = os.lstat(Path(*old_parts[:depth]))
         except FileNotFoundError:
             return os.path.exists(shipped)
-        except OSError:
+        except (OSError, ValueError):
             return False
         if stat.S_ISLNK(st.st_mode):
             return False

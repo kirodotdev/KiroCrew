@@ -254,6 +254,25 @@ class TestRefreshDynamicFieldsStripsStaleUrl:
             _refresh_dynamic_fields(config)
         assert config["mcpServers"]["edition-extra"]["env"]["PY"] == stored
 
+    def test_edition_extra_env_path_with_a_nul_is_kept(self, tmp_path):
+        """A stored path the OS cannot probe is kept and the refresh goes on."""
+        from kiro_crew.agent import _refresh_dynamic_fields
+
+        root = tmp_path.resolve()
+        new_root = root / "Cellar" / "kc" / "0.16.1.1"
+        (new_root / "bin").mkdir(parents=True)
+        (new_root / "bin" / "python3").write_text("")
+        shipped = str(new_root / "bin" / "python3")
+        stored = str(root / "Cellar" / "kc" / "0.15\x000.4" / "bin" / "python3")
+        extra = {"edition-extra": {"command": shipped, "env": {"PY": shipped}}}
+        config = {
+            "mcpServers": {"edition-extra": {"command": "/v1/python3", "env": {"PY": stored}}}
+        }
+        with patch("kiro_crew.agent._extra_mcp_servers", return_value=extra):
+            _refresh_dynamic_fields(config)
+        assert config["mcpServers"]["edition-extra"]["env"]["PY"] == stored
+        assert config["mcpServers"]["edition-extra"]["command"] == shipped
+
     def test_edition_extra_env_restored_when_entry_has_none(self):
         """An entry with no env at all takes a copy of the edition's env."""
         from kiro_crew.agent import _refresh_dynamic_fields
