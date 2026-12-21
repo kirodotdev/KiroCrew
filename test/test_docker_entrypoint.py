@@ -43,6 +43,8 @@ ENTRYPOINT = REPO_ROOT / "docker" / "entrypoint.sh"
 SEED_AUTO_JSON = {"agent": {"sandbox": "auto"}}
 SEED_CONSENT_JSON = {"agent": {"sandbox": "auto", "sandbox_allow_unsandboxed_exec": True}}
 
+_RUN_PYTHON_VARS = ("PYTHONPATH", "PYTHONPYCACHEPREFIX", "PYTHONDONTWRITEBYTECODE")
+
 
 def _write_stub(path: Path, body: str) -> None:
     path.write_text(body, encoding="utf-8")
@@ -103,6 +105,9 @@ def _run_entrypoint(
         "ENTRYPOINT_TEST_REAL_PYTHON": resolver_python or sys.executable,
         "ENTRYPOINT_TEST_VERDICT_PYTHON": verdict_python or sys.executable,
     }
+    # So the Python the stub starts imports this checkout's src (put first by the
+    # conftest) and writes its bytecode to the suite's mirror, not the checkout.
+    env.update({name: os.environ[name] for name in _RUN_PYTHON_VARS if name in os.environ})
     if extra_env:
         env.update(extra_env)
     return subprocess.run(
@@ -774,3 +779,72 @@ def test_unreadable_env_file_is_preserved_not_replaced(tmp_path: Path) -> None:
     # The credential must still reach the gateway via its environment.
     captured = (tmp_path / "captured-env").read_text(encoding="utf-8")
     assert "SLACK_BOT_TOKEN=new-value" in captured
+
+
+# ── The Python the stubs start ───────────────────────────────────────────
+
+_RECORDED_VARS = ("PYTHONPATH", "PYTHONPYCACHEPREFIX", "PYTHONDONTWRITEBYTECODE")
+
+
+def _recording_resolver(tmp_path: Path) -> tuple[str, Path]:
+    """A resolver interpreter that records the three variables, then runs the real one."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    record = tmp_path / "resolver-env"
+    recorder = tmp_path / "recording-python"
+    lines = "".join(f"printf '{name}=%s\\n' \"${{{name}-<unset>}}\"\n" for name in _RECORDED_VARS)
+    _write_stub(
+        recorder,
+        f'#!/bin/sh\n{{\n{lines}}} > "{record}"\nexec "{sys.executable}" "$@"\n',
+    )
+    return str(recorder), record
+
+
+def _recorded(record: Path) -> dict[str, str]:
+    return dict(line.split("=", 1) for line in record.read_text(encoding="utf-8").splitlines())
+
+
+def test_resolver_python_imports_this_checkout_and_compiles_to_the_runs_mirror(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The resolver runs the product from this checkout's ``src`` and writes its
+    bytecode to the run's mirror, never beside the sources."""
+    src = str(REPO_ROOT / "src")
+    mirror = tmp_path / "mirror"
+    monkeypatch.setenv("PYTHONPATH", src)
+    monkeypatch.setenv("PYTHONPYCACHEPREFIX", str(mirror))
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    recorder, record = _recording_resolver(tmp_path / "rec")
+
+    result = _run_entrypoint(tmp_path / "home", resolver_python=recorder)
+
+    assert result.returncode == 0, result.stderr
+    assert _recorded(record) == {
+        "PYTHONPATH": src,
+        "PYTHONPYCACHEPREFIX": str(mirror),
+        "PYTHONDONTWRITEBYTECODE": "<unset>",
+    }
+    assert any(mirror.rglob("kiro_crew/config/paths.*.pyc"))
+
+
+@pytest.mark.parametrize(
+    "run_env",
+    [
+        {"PYTHONDONTWRITEBYTECODE": "1"},
+        {},
+    ],
+    ids=["no-bytecode-run", "run-without-the-variables"],
+)
+def test_resolver_python_gets_only_the_variables_the_run_has(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run_env: dict[str, str]
+) -> None:
+    """A variable the run lacks stays unset: an empty ``PYTHONPATH`` would put the
+    child's working directory on its import path."""
+    for name in _RECORDED_VARS:
+        monkeypatch.delenv(name, raising=False)
+    for name, value in run_env.items():
+        monkeypatch.setenv(name, value)
+    recorder, record = _recording_resolver(tmp_path / "rec")
+
+    _run_entrypoint(tmp_path / "home", resolver_python=recorder)
+
+    assert _recorded(record) == {name: run_env.get(name, "<unset>") for name in _RECORDED_VARS}
