@@ -1307,3 +1307,29 @@ async def test_a_failed_switch_call_is_sent_again_at_the_chats_next_turn_and_a_s
     ]
     assert any("still off" in line for line in warnings), warnings
     assert all(not row.get("content", "").startswith("Kiro Workflows") for row in slot.messages)
+
+
+# ── Row 17 ──
+
+
+def test_the_suite_reset_leaves_no_switchable_chat_for_the_next_test(monkeypatch):
+    from conftest_resets_kas_workflows import _fresh_kas_workflow_state
+
+    # Given: a chat left on record as switchable and with its last set unanswered, and
+    # an engine warned about, as a test leaves them
+    kas_chat.note_switchable_chat("dashboard:chat-left", "acp-left")
+    kas_chat.note_unsettled_switch("dashboard:chat-left", "acp-left")
+    engine = _Engine()
+    kas_chat._FLOOR_WARNED.add(engine)
+
+    # When: the suite's per-test reset runs, as it does before the next test
+    _fresh_kas_workflow_state(monkeypatch)
+
+    # Then: the next test sees no chat on record and no engine warned about
+    assert kas_chat._SWITCHABLE_CHATS == {}
+    assert kas_chat._UNSETTLED_CHATS == {}
+    assert engine not in kas_chat._FLOOR_WARNED
+
+
+class _Engine:
+    """A runtime the minimum's warning names."""
