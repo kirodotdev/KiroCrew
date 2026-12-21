@@ -156,6 +156,10 @@ async def open_after_goal(request: "web.Request", state: "DashboardState") -> No
         # A Bot's thread gets none either, whichever store its Bot is on.
         if conductor is None or caller_key in held or conductor.mode == "member":
             return
+        # An incognito or temporary conductor cannot rename, read or stop a session
+        # after its seed, so it could never take one; none is opened for it.
+        if getattr(conductor, "memory_mode", "persistent") != "persistent":
+            return
         # The folder ``session_create`` sends when the call names none: the caller's
         # own, unless it is a Crew Mode chat or has no ``dashboard:`` key
         # (``mcp_dashboard_caller_scope._inherited_caller_folder``).
@@ -248,6 +252,18 @@ async def take(
     if ready is None or ready.reply is None:
         return None
     slot = state._slots.get(ready.key)
+    caller_now = state._slots.get(caller_key)
+    if slot is not None and (
+        caller_now is None
+        or getattr(caller_now, "memory_mode", "persistent")
+        != getattr(slot, "memory_mode", "persistent")
+    ):
+        # The conductor's privacy changed since the worker opened: a worker of the
+        # old mode is never handed over (a persistent one would outlive a caller
+        # now private), so it is closed and the create runs as usual.
+        del held[caller_key]
+        await _close(state, ready.key)
+        return None
     if slot is None or slot.running or slot.messages:
         del held[caller_key]
         state.push_slots_update()

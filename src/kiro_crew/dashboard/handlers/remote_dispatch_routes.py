@@ -299,8 +299,11 @@ async def authorize_remote_dispatch(request: web.Request, verb: str) -> str:
             "crew= is open only to the owner's own tab, not a session opened for someone else",
         )
     if getattr(slot, "memory_mode", "persistent") != "persistent":
-        # The local create's rule (``ephemeral_caller``): an incognito or temporary
-        # chat opens no session, so its content never reaches a persistent one.
+        # ``ephemeral_caller``: a local create keeps an incognito or temporary
+        # caller's child at least as private as the caller, but a remote gateway's
+        # session is outside this process, which cannot hold it to that mode. So
+        # crew= stays closed to private chats, and their content never reaches a
+        # persistent session there.
         _audit(caller_key, verb, "denied", error="ephemeral_caller")
         raise CrewCallError(
             403, "ephemeral_caller", "incognito and temporary sessions cannot use crew="

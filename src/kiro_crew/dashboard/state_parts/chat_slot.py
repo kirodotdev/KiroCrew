@@ -166,6 +166,7 @@ class _ChatSlot:
         "_nest_parent",
         "_nest_minted",
         "_reports_to_creator",
+        "_ephemeral_seed_for",
         "_work_aggregate",
         "_revived_by",
         "_artifact",
@@ -543,6 +544,7 @@ class _ChatSlot:
     _nest_parent: str
     _nest_minted: bool
     _reports_to_creator: bool
+    _ephemeral_seed_for: str
     _work_aggregate: dict[str, Any] | None
     _revived_by: str
     _mcp_report: dict[str, Any] | None

@@ -249,9 +249,15 @@ async def send_to_target(
     steer: bool = False,
     caller_fenced: bool | None = None,
     via: str = "session_send",
+    seed: bool = False,
     _delivery_progress: "_DeliveryProgress | None" = None,
 ) -> dict[str, Any]:
     """Deliver *message* to *target* as its next agent turn.
+
+    ``seed`` is set only by ``session_create``'s first-message delivery. It lets an
+    incognito or temporary creator deliver that one message into the private child
+    it just made (``authorize_target``'s ``seed``); for every other send it changes
+    nothing.
 
     ``via`` names the VERB in the provenance envelope the target reads. It exists
     because :func:`broadcast_to_targets` delivers through this function, and a
@@ -348,6 +354,7 @@ async def send_to_target(
         target=target,
         operation="send",
         precomputed_ownership_fenced=caller_fenced,
+        seed=seed,
     )
 
     # A relay archive is read-only: the delivery below would run the crew's old

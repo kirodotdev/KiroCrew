@@ -579,6 +579,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_live_thinking": ("type", "kiro_crew.dashboard.live_thinking.LiveThinking"),
     "_full_chat_waits": ("value", "None"),
     "_reports_to_creator": ("value", "False"),
+    "_ephemeral_seed_for": ("value", "''"),
     "_work_aggregate": ("value", "None"),
     "_lock": ("type", "asyncio.locks.Lock"),
     "_mcp_report": ("value", "None"),

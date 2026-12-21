@@ -75,8 +75,11 @@ from kiro_crew.dashboard.session_control_parts.session_create_pins import (  # n
 )
 from kiro_crew.dashboard.session_control_parts.session_titles import _clean_new_session_title
 from kiro_crew.dashboard.session_control_parts.target_authorization import (
+    EPHEMERAL_SEED_ATTR,
     _refuse_ineligible_creator,
     _refuse_moved_caller_identity,
+    creator_privacy,
+    refuse_looser_child,
 )
 from kiro_crew.dashboard.session_control_parts.worker_skills import trigger_skills_for_child
 from kiro_crew.dashboard.state import (
@@ -376,10 +379,9 @@ async def create_session(
     # under a lock, so it adds no suspension point here.
     caller_vouched = read_vouched_session_execution(caller_memory_identity[0])
 
-    if caller_execution is not None and caller_execution.memory_mode != "persistent":
-        raise SessionControlError(
-            "incognito and temporary sessions cannot create sessions", code="ephemeral_caller"
-        )
+    # An incognito or temporary caller may create, but only a child at least as
+    # private as itself; judged below, once the child's mode is resolved.
+    caller_mode = creator_privacy(caller_slot, caller_execution)
 
     # The child is created in the CALLER'S workspace, not the default one.
     # Workspace is the memory boundary and `authorize_target` refuses a
@@ -856,6 +858,8 @@ async def create_session(
         raise SessionControlError(
             "selected execution context is unavailable", code="memory_unavailable"
         ) from None
+    # After every branch, so no agent, template, backend or folder can loosen it.
+    refuse_looser_child(caller_mode, child_execution.memory_mode)
     if bot_member(child_execution):
         await count_restored_workers(state)
     listed = await trigger_skills_for_child(
@@ -1151,6 +1155,10 @@ async def create_session(
             status=409,
         )
     _refuse_moved_caller_identity(state, caller_key, caller_slot, caller_memory_identity)
+    # The caller may have turned private since the check above; judged again here.
+    refuse_looser_child(
+        creator_privacy(live_caller, caller_execution), child_execution.memory_mode
+    )
     if _refuse_ineligible_creator(state, live_caller) != via_code_channel:
         # Admitted on entry under one rule and now under the other: the folder
         # filing above was decided for the first, so neither holds any more.
@@ -1258,7 +1266,11 @@ async def create_session(
     # move path uses ("file the slot before the coalesced broadcast").
     with state.suspend_slots_push():
         slot = state.get_or_create_slot(
-            None, agent=agent_name, workspace=workspace, origin=child_origin
+            None,
+            agent=agent_name,
+            workspace=workspace,
+            origin=child_origin,
+            memory_mode=child_execution.memory_mode,
         )
         # Attribute the slot to the caller that asked for it, which is what makes the
         # per-creator ceiling above countable. Written here, inside the synchronous
@@ -1297,6 +1309,9 @@ async def create_session(
         # the child's first turn therefore loses the link rather than trusting
         # metadata for it.
         slot._lineage_minted = True
+        if caller_mode != "persistent":
+            # The one seed a private creator may deliver (``authorize_target``).
+            setattr(slot, EPHEMERAL_SEED_ATTR, caller_key)
         # The creator's interactive auto-approve grant follows the work it is
         # handing off. Without this a trusted operator dispatches a worker that
         # then blocks on an approval prompt nobody is watching -- the same failure

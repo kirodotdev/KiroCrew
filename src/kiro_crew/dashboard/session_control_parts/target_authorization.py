@@ -153,6 +153,58 @@ NOT_THE_SOLE_OWNER = "the channel's roster does not name this conversation's pee
 SLACK_THREAD_BESIDE = "the session also mirrors to a Slack thread"
 
 
+EPHEMERAL_SEED_ATTR = "_ephemeral_seed_for"
+"""The slot attribute naming the one caller that may deliver a private child's seed.
+
+``create_session`` sets it to the creator's key when an incognito or temporary
+caller mints a child, and :func:`authorize_target` clears it the first time that
+caller's ``seed=True`` send is admitted. Every other address of the child is
+refused as ``ephemeral_target``.
+"""
+
+
+def creator_privacy(caller_slot: "_ChatSlot", caller_execution: Any) -> str:
+    """The memory mode a creating caller holds: the stricter of its slot and record.
+
+    Raises ``memory_unavailable`` when either names a mode this build does not know,
+    so an unreadable mode never reads as persistent.
+    """
+    from kiro_crew.execution_context import stricter_memory_mode
+
+    try:
+        return stricter_memory_mode(
+            str(getattr(caller_slot, "memory_mode", None) or "persistent").lower(),
+            getattr(caller_execution, "memory_mode", None) or "persistent",
+        )
+    except ValueError:
+        raise SessionControlError(
+            "caller memory mode is unavailable", code="memory_unavailable"
+        ) from None
+
+
+def refuse_looser_child(caller_mode: str, child_mode: object) -> None:
+    """Refuse a child less private than its incognito or temporary creator.
+
+    A persistent caller is not judged here. For a private caller the child must be
+    exactly as private or stricter (persistent < incognito < temporary); a child
+    whose mode is missing or unknown is refused, so the check fails closed.
+    """
+    if caller_mode == "persistent":
+        return
+    from kiro_crew.execution_context import MEMORY_MODES, stricter_memory_mode
+
+    if (
+        not isinstance(child_mode, str)
+        or child_mode not in MEMORY_MODES
+        or stricter_memory_mode(caller_mode, child_mode) != child_mode
+    ):
+        raise SessionControlError(
+            "an incognito or temporary session can only create a session at least "
+            "as private as itself",
+            code="ephemeral_caller",
+        )
+
+
 def _sole_owner(state: "DashboardState", surface: str) -> tuple[Any, str, str]:
     """``(transport, owner, "")`` -- *surface*'s LIVE transport and the one
     ``user:<id>`` target it names as owner (``""`` when it names none) -- or
@@ -561,12 +613,17 @@ def _refuse_ineligible_creator(
         # session -- a cron tab carries no ``_app`` tag for the check above to
         # read. See :func:`_app_owned_cron_refusal`.
         raise SessionControlError(refusal[0], code=refusal[1])
-    if getattr(caller_slot, "memory_mode", "persistent") != "persistent":
-        # An incognito/temporary caller is defined by leaving nothing behind.
-        # A persistent child it owns would outlive it, carrying its work into
-        # storage the caller was promised would not retain anything.
+    if (
+        operation != CREATE_OPERATION
+        and getattr(caller_slot, "memory_mode", "persistent") != "persistent"
+    ):
+        # An incognito/temporary caller is defined by leaving nothing behind. A
+        # fork copies its transcript into a new session, so it stays refused. A
+        # create is admitted here and judged by ``create_session`` once the
+        # child's mode is resolved (:func:`refuse_looser_child`): the child must
+        # be at least as private as its creator, so nothing outlives the caller.
         raise SessionControlError(
-            "incognito and temporary sessions cannot create sessions",
+            "incognito and temporary sessions cannot fork sessions",
             code="ephemeral_caller",
         )
     if (root := code_channel_root(state, caller_slot)) == LINEAGE_UNAVAILABLE:
@@ -904,6 +961,7 @@ def refuse_caller_surface(
     *,
     caller_key: str,
     deny: Deny,
+    allow_ephemeral: bool = False,
 ) -> "_ChatSlot":
     """The caller-side gate about the caller's own SURFACE. Returns its slot.
 
@@ -922,7 +980,9 @@ def refuse_caller_surface(
     # synchronous last-word check can re-assert it adjacent to a publish
     # (``revive_session``'s ``final_check``); the two channel refusals stay here
     # because their owner-DM exemption reads the session store.
-    caller_slot = _check_caller_slot_fields(state, caller_key, deny)
+    caller_slot = _check_caller_slot_fields(
+        state, caller_key, deny, allow_ephemeral=allow_ephemeral
+    )
     # The one exemption from both caller-side channel refusals below, shared with
     # `_refuse_ineligible_creator` so the two halves cannot drift on WHO is exempt:
     # :func:`owner_dm_refusal` answering ``""``, a 1:1 DM whose only human is the
@@ -1004,8 +1064,14 @@ def _check_caller_slot_fields(
     state: "DashboardState",
     caller_key: str,
     deny: "Callable[..., SessionControlError]",
+    *,
+    allow_ephemeral: bool = False,
 ) -> "_ChatSlot":
     """The caller-slot refusals answerable from the slot's own fields, no store.
+
+    ``allow_ephemeral`` waives the memory-mode refusal alone, for the one seed send
+    an incognito or temporary creator makes into its own child (see
+    :func:`authorize_target`'s ``seed``).
 
     Split out so a synchronous last-word check can re-assert them adjacent to a
     publish (``revive_session``'s ``final_check``); the two channel refusals stay
@@ -1022,7 +1088,7 @@ def _check_caller_slot_fields(
         raise deny("caller session is no longer open", "caller_gone")
     if getattr(caller_slot, "_app", ""):
         raise deny("app-scoped sessions cannot control other sessions", "app_scoped_caller")
-    if getattr(caller_slot, "memory_mode", "persistent") != "persistent":
+    if not allow_ephemeral and getattr(caller_slot, "memory_mode", "persistent") != "persistent":
         raise deny(
             "incognito and temporary sessions cannot control other sessions",
             "ephemeral_caller",
@@ -1124,6 +1190,7 @@ def authorize_target(
     skip_enabled_check: bool = False,
     precomputed_ownership_fenced: bool | None = None,
     allow_self: bool = False,
+    seed: bool = False,
 ) -> "_ChatSlot":
     """Resolve *target* and decide whether *caller* may act on it.
 
@@ -1172,6 +1239,14 @@ def authorize_target(
     itself acts on nothing but its own sidebar label. It waives nothing else -- an ephemeral, app-scoped or
     channel-linked caller is still refused, and a target that is not the caller is
     still judged by every rule above.
+
+    ``seed`` marks the first message ``create_session`` delivers into the child it
+    just minted. For a ``send`` from the caller the child's
+    :data:`EPHEMERAL_SEED_ATTR` names, it waives the two memory-mode refusals
+    (``ephemeral_target`` and ``ephemeral_caller``) once: the token is cleared when
+    the send is admitted, and the child must still be at least as private as the
+    caller is now (:func:`refuse_looser_child`). Every other rule still runs, and
+    every later address of the child is refused as before.
     """
 
     deny = _deny_factory(caller_session_key=caller_session_key, operation=operation, target=target)
@@ -1198,7 +1273,17 @@ def authorize_target(
         raise deny("a session cannot control itself", "self_target")
     # Reads the verdict `prewarm_app_reach` resolved off the loop, never a file.
     app_reachable = app_admits_reach(slot, operation)
-    if (refusal := _live_target_refusal(slot, app_reachable=app_reachable)) is not None:
+    seed_waiver = bool(
+        seed
+        and operation == "send"
+        and caller_key
+        and getattr(slot, EPHEMERAL_SEED_ATTR, "") == caller_key
+    )
+    if (
+        refusal := _live_target_refusal(
+            slot, allow_ephemeral=seed_waiver, app_reachable=app_reachable
+        )
+    ) is not None:
         raise deny(refusal[0], refusal[1])
     if _has_channel_mirror(state, slot):
         # Same boundary as the channel-link refusal, reached by the other
@@ -1207,7 +1292,18 @@ def authorize_target(
         # would act on a conversation other people are party to.
         raise deny("sessions mirrored to a channel are not addressable", "mirrored_target")
 
-    caller_slot = refuse_caller_surface(state, caller_key=caller_key, deny=deny)
+    caller_slot = refuse_caller_surface(
+        state, caller_key=caller_key, deny=deny, allow_ephemeral=seed_waiver
+    )
+    if seed_waiver:
+        # The caller may have turned stricter since it minted the child; the seed
+        # must never carry its words into a session less private than it is now.
+        try:
+            refuse_looser_child(
+                creator_privacy(caller_slot, None), getattr(slot, "memory_mode", None)
+            )
+        except SessionControlError as exc:
+            raise deny(exc.message, exc.code, status=exc.status) from exc
 
     if app_reachable and (why := app_reach_caller_refusal(state, caller_key, caller_slot)):
         # After the caller-side gate, so a caller it refuses keeps that refusal's code.
@@ -1278,4 +1374,7 @@ def authorize_target(
         )
         raise deny(fence_reason, "not_creator")
 
+    if seed_waiver:
+        # One seed per child: every later address meets ``ephemeral_target``.
+        setattr(slot, EPHEMERAL_SEED_ATTR, "")
     return slot
