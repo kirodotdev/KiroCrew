@@ -52,7 +52,7 @@ async def expire_idle(self: "SessionCleanup", timeout_secs: int, tally: _SweepTa
             if session.semaphore.locked() or _turn_waiting(self._owner, key):
                 continue
             limit = _hibernate.limit_for(
-                self, key, session, _idle_limit(session, timeout_secs, automated_timeout_secs)
+                self, key, session, _idle_limit(session, timeout_secs, automated_timeout_secs), now
             )
             idle = key not in idle_exempt_keys and now - _last_activity(session, limit) > limit
             orphaned = self._owner_is_gone(key)

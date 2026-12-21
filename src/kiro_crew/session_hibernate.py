@@ -26,15 +26,50 @@ if TYPE_CHECKING:  # pragma: no cover
     from kiro_crew.session_cleanup import SessionCleanup
 
 
+def workspace_hold(session_key: str) -> bool:
+    """Whether the session under *session_key* is bound to a remote workspace.
+
+    A remote session's runtime holds its guest worker, relay and Git proxy, and
+    ending the runtime stops them and every command the worker still runs
+    (``AcpRuntime._close_remote_workspace``), so such a session keeps the ordinary
+    idle timeout, as every chat does with the runtime fabric off. Bound means its
+    runtime works in a remote workspace now
+    (``session_environment.remote_workspace_for``) or its durable choice names a
+    profile (``session_environment.session_runs_remotely``; never while Session
+    Environments are off). The choice is read only for a session whose bound marker
+    remains (``SessionEnvironmentChoices.may_be_bound``, a stat): every row is
+    written after its marker, so a session without one was never bound, and the
+    sweep reads no choices store for it. A session whose marker remains counts as
+    bound when the store cannot be read; a never-bound session is local either way.
+    """
+    from kiro_crew.coder.session_launch import SessionEnvironmentChoices
+    from kiro_crew.session_environment import (
+        choices_path,
+        remote_workspace_for,
+        session_environments_enabled,
+        session_runs_remotely,
+    )
+
+    if remote_workspace_for(session_key) is not None:
+        return True
+    if not session_environments_enabled():
+        return False
+    if not SessionEnvironmentChoices(choices_path()).may_be_bound(session_key):
+        return False
+    return session_runs_remotely(session_key)
+
+
 def keeps_resident(cleanup: SessionCleanup, key: str, session: Any) -> bool:
     """Whether *session* holds live work that an early hibernation would end.
 
-    Two holds, both read synchronously: background work its harness launched (a
+    Three holds, all read synchronously: background work its harness launched (a
     backgrounded command or Workflow, at any age: the hold window only bounds the
-    ordinary expiry), and an armed monitor loop bound to its slot. Such a session
-    keeps the ordinary idle timeout and the hold, exactly as without hibernation.
-    A turn, and so an open approval, holds the semaphore and is skipped before
-    this is asked. An unreadable answer keeps the session resident.
+    ordinary expiry), an armed monitor loop bound to its slot, and a remote
+    workspace it is bound to (:func:`workspace_hold`, asked last: the only one that
+    reads the disk). Such a session keeps the ordinary idle timeout and the hold,
+    exactly as without hibernation. A turn, and so an open approval, holds the
+    semaphore and is skipped before this is asked. An unreadable answer keeps the
+    session resident.
     """
     try:
         if cleanup._harness_background_launch(session) is not None:
@@ -42,21 +77,34 @@ def keeps_resident(cleanup: SessionCleanup, key: str, session: Any) -> bool:
         from kiro_crew import autonudge
 
         binding = autonudge.binding_key_for(key)
-        if binding is None:
-            return False
-        service = autonudge.get_instance()
-        return service is not None and service.get_by_slot(binding) is not None
+        if binding is not None:
+            service = autonudge.get_instance()
+            if service is not None and service.get_by_slot(binding) is not None:
+                return True
+        return workspace_hold(key)
     except Exception:
         cleanup._deps.logger.debug("Hibernation hold probe failed for %s", key, exc_info=True)
         return True
 
 
-def limit_for(cleanup: SessionCleanup, key: str, session: Any, full_limit: int) -> int:
-    """The idle seconds after which the sweep ends *session*'s resident copy."""
-    from kiro_crew.session_idle_clock import hibernate_limit
+def limit_for(
+    cleanup: SessionCleanup, key: str, session: Any, full_limit: int, now: float | None = None
+) -> int:
+    """The idle seconds after which the sweep ends *session*'s resident copy.
+
+    With *now* (the sweep's scan), the holds are asked only of a session idle past
+    the shorter limit at *now*. One that is not is not idle past *full_limit*
+    either (its activity under the longer limit is no earlier), so either answer
+    judges it the same, and the scan probes nothing for it.
+    """
+    from kiro_crew.session_idle_clock import hibernate_limit, last_activity
 
     limit = hibernate_limit(session, full_limit)
-    if limit < full_limit and keeps_resident(cleanup, key, session):
+    if limit >= full_limit:
+        return limit
+    if now is not None and now - last_activity(session, limit) <= limit:
+        return limit
+    if keeps_resident(cleanup, key, session):
         return full_limit
     return limit
 

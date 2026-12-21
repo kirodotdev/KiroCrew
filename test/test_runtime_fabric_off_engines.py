@@ -71,12 +71,20 @@ def _without_slice(argv: list[str]) -> list[str]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("remote", [False, True])
 @pytest.mark.parametrize("automated", [False, True])
-async def test_an_idle_kas_session_keeps_its_idle_timeout(automated, monkeypatch):
-    """Red before the gate: the session left its process past the hibernation window."""
+async def test_an_idle_kas_session_keeps_its_idle_timeout(automated, remote, monkeypatch):
+    """Red before the gate: the session left its process past the hibernation window.
+
+    A session working in a remote workspace (the fabric-on hold
+    ``session_hibernate.workspace_hold``) is no different here: main's sweep runs.
+    """
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    from kiro_crew import session_environment as se
     from kiro_crew.metrics.usage_attrs import TRIGGER_CRON, TRIGGER_USER
 
+    if remote:
+        monkeypatch.setitem(se._remote_workspaces, KEY, ("rfbox", "/home/user/work"))
     manager, expired = _manager()
     await _turn(manager, TRIGGER_CRON if automated else TRIGGER_USER)
     await _idle_for(manager, max(HIBERNATE_AFTER_SECS, AUTOMATED_HIBERNATE_AFTER_SECS) + 60)
