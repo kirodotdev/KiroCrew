@@ -1065,51 +1065,10 @@ def harness_project_consented(
     if backend == _CODEX_BACKEND:
         if key in doc.get(_CODEX_OFF_KEY, []):
             return False
-        return bool(_same_repo_codex_keys(key, digest, harness))
+        return bool(_same_repo_harness_keys(key, _CODEX_BACKEND, digest, harness))
     if backend in doc.get(_HARNESS_OFF_KEY, {}).get(key, []):
         return False
     return bool(_same_repo_harness_keys(key, backend, digest, harness))
-
-
-def _same_repo_codex_keys(
-    key: str, digest: str, harness: Mapping[str, Mapping[str, str]]
-) -> list[str]:
-    """The other folders whose Codex ``on`` for *digest* also covers *key*.
-
-    A run worktree (subagent, task, crewmate, code channel) is a new folder each time,
-    so a per-folder ``on`` could never reach it. The digest is over paths relative to
-    the folder, so equal digests mean the same ``.codex`` bytes the owner approved;
-    an edit digests differently and asks again. Only a folder at the same place in a
-    checkout of the same repository (``project_config_gate.codex_repository``) counts,
-    so a copy of the files in an unrelated repository, or in another folder of this
-    one, still asks. A Turn off pops these too
-    (:func:`set_choice`), so Off covers what On covered.
-    """
-    others = [k for k, by in harness.items() if k != key and by.get(_CODEX_BACKEND) == digest]
-    if not others or not digest:
-        return []
-    from kiro_crew.agent_sdk.project_config_gate import codex_repository
-
-    repo = codex_repository(key)
-    return [] if repo is None else [k for k in others if codex_repository(k) == repo]
-
-
-def _drop_carried_codex_on(key: str, harness: dict[str, dict[str, str]]) -> str:
-    """Pop the Codex ``on`` of every other checkout whose yes carries to *key*.
-
-    A Turn off of *key* must stop its Codex config, and a carried yes would otherwise
-    keep it on. Returns *key*'s Codex digest now, ``""`` when it has no Codex config.
-    Blocking: digests *key*'s files and reads the ``.git`` entries.
-    """
-    digest = _harness_project_prints(key, only=_CODEX_BACKEND).get(_CODEX_BACKEND, "")
-    for other in _same_repo_codex_keys(key, digest, harness):
-        cur = dict(harness[other])
-        cur.pop(_CODEX_BACKEND, None)
-        if cur:
-            harness[other] = cur
-        else:
-            harness.pop(other, None)
-    return digest
 
 
 def _same_repo_harness_keys(
@@ -1460,7 +1419,7 @@ def set_choice(
                     harness_off[key] = still_off
             elif one_backend is not None:
                 if one_backend == _CODEX_BACKEND:
-                    _drop_carried_codex_on(key, harness)
+                    _drop_carried_harness_on(key, _CODEX_BACKEND, harness)
                     _mark_codex_off(codex_off, key)
                 else:
                     _drop_carried_harness_on(key, one_backend, harness)
@@ -1474,7 +1433,7 @@ def set_choice(
             else:
                 # Every harness off: Codex's off holds whatever the folder has now, so a
                 # config it gains later takes no carried yes either.
-                _drop_carried_codex_on(key, harness)
+                _drop_carried_harness_on(key, _CODEX_BACKEND, harness)
                 _mark_codex_off(codex_off, key)
                 for b in sorted(_HARNESS_BACKENDS):
                     # Marked even with no config now: one that returns stays held.

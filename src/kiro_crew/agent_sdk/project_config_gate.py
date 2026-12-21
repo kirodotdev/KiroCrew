@@ -791,32 +791,6 @@ def project_code_dirs(work_dir: str, backend: str) -> list[str]:
     return out
 
 
-def codex_repository(work_dir: str) -> tuple[str, str] | None:
-    """``(repository, work_dir's path inside its checkout)``, or ``None``.
-
-    The repository is the git common dir of the git root the gate's own walk stops at,
-    as a trust key, so every linked worktree of one repository answers the same and a
-    folder at the same place in each answers the same inner path. A ``.git`` file
-    counts only when the repository it names links back to it
-    (``codex_project_layers._linked_main_checkout``), so a folder with a hand-made
-    ``.git`` file is not that repository. ``None`` when the
-    walk reaches no ``.git`` (no repository, past the depth bound, or stopped below home)
-    or the ``.git`` entry or its back-link cannot be read. Blocking.
-    """
-    from kiro_crew.acp.harness.codex_project_layers import (
-        _codex_trust_key,
-        _linked_main_checkout,
-    )
-
-    dirs, exhausted = _project_dirs(work_dir)
-    if exhausted or not dirs or not (dirs[-1] / ".git").exists():
-        return None
-    main = _linked_main_checkout(dirs[-1])
-    if main is None:
-        return None
-    return _codex_trust_key(main), dirs[0].relative_to(dirs[-1]).as_posix()
-
-
 def project_config_consented(work_dir: str, backend: str) -> bool:
     """Whether the owner turned *work_dir* on for *backend* with its current config bytes.
 
@@ -918,7 +892,10 @@ def refuse_unless_consented(
 def consent_required_what(backend: str) -> str:
     """What a refused folder's config would do, for the refusal wording."""
     if backend == ACP_BACKEND_CODEX:
-        return "command rules or settings that change which commands run without asking"
+        return (
+            "command rules, settings or MCP servers that change which commands run "
+            "without asking"
+        )
     return "plugins or tools that would run on this computer"
 
 
@@ -1319,10 +1296,4 @@ def held_notice_saved_text(hold: HeldHarnessConfig) -> str:
         "repository with the same files, and Turn off in any of them turns it off in all "
         "of them."
     )
-    if hold.backend == ACP_BACKEND_CODEX:
-        # The yes carries to other worktrees of the repository (project_hooks_consent).
-        text += (
-            " It also loads in other worktrees of this repository with the same files, and "
-            "Turn off in any of them turns it off in all of them."
-        )
     return text

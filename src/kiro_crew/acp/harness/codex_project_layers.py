@@ -22,7 +22,6 @@ __all__ = [
     "_codex_main_checkout",
     "_codex_project_config_files",
     "_codex_trust_key",
-    "_linked_main_checkout",
     "refuse_unconsented_folder",
 ]
 
@@ -85,43 +84,6 @@ def _codex_main_checkout(project_root: Path) -> Path | None:
     except (OSError, ValueError, RuntimeError):
         return None
     return common.parent
-
-
-def _linked_main_checkout(project_root: Path) -> Path | None:
-    """The git common dir of the repository *project_root* is a checkout of, or ``None``.
-
-    The common dir itself, not its parent as :func:`_codex_main_checkout` answers: bare
-    repositories side by side and ``--separate-git-dir`` stores share a parent folder,
-    never a common dir. A ``.git`` directory answers ``project_root / ".git"``
-    (*project_root* when ``.git`` is a symlink, so it borrows nothing from where it
-    points). A ``.git`` file counts only when git's back-link holds: a linked worktree's
-    ``.git`` file names ``<common>/worktrees/<name>``, and git writes that admin folder's
-    ``gitdir`` file back at the worktree's ``.git``. A folder that only carries a ``.git``
-    file and ``commondir`` of its own (an unpacked archive) cannot write inside another
-    repository's ``.git``, so it is its own repository here, never the one it names.
-    ``None`` when the ``.git`` file or admin folder cannot be read. Blocking.
-    """
-    dot_git = project_root / ".git"
-    try:
-        if dot_git.is_dir():
-            root = project_root.resolve()
-            return root if dot_git.is_symlink() else root / ".git"
-        line = dot_git.read_text(encoding="utf-8").strip()
-        if not line.startswith("gitdir:"):
-            return None
-        admin = (project_root / line[len("gitdir:") :].strip()).resolve()
-        common = (admin / (admin / "commondir").read_text(encoding="utf-8").strip()).resolve()
-        if admin.parent != common / "worktrees" or not common.is_dir():
-            return None
-        # Absolute by default; relative to the admin folder with worktree.useRelativePaths.
-        back = (admin / (admin / "gitdir").read_text(encoding="utf-8").strip()).resolve()
-        # Compare with this folder's own ``.git`` path, not where it resolves to: a
-        # ``.git`` symlink to a real worktree's ``.git`` file must not pass.
-        if back != project_root.resolve() / ".git":
-            return None
-    except (OSError, ValueError, RuntimeError):
-        return None
-    return common
 
 
 def _codex_loaded_project_layers(

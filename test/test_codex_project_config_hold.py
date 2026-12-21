@@ -418,8 +418,9 @@ async def test_a_held_repo_entry_named_like_a_crew_server_is_not_merged_into_it(
     assert gate.project_config_requires_consent_to_spawn(str(work), ACP_BACKEND_CODEX)
     with pytest.raises(AcpHeldProjectConfig):
         await _env(codex_home, work, tmp_path)
-    # ... and a start that got here anyway still keeps the repo entry out of it.
-    assert _clashes(codex_home, work) == (["github"], ["kirocrew-core"])
+    # ... and a session start that got here anyway waits too: nothing is left out.
+    with pytest.raises(AcpHeldProjectConfig):
+        _clashes(codex_home, work)
     # After the owner's yes it starts and mounts as before.
     _turn_on(work)
     assert not gate.project_config_requires_consent_to_spawn(str(work), ACP_BACKEND_CODEX)
@@ -436,12 +437,49 @@ def test_a_held_servers_only_folder_without_a_crew_name_still_starts(store, tmp_
 
 
 @pytest.mark.parametrize("text", list(_TOML_11_FILES.values()), ids=list(_TOML_11_FILES))
-def test_a_held_toml_1_1_file_naming_a_mounted_server_leaves_it_out(store, tmp_path, text):
+def test_a_held_toml_1_1_file_naming_a_mounted_server_waits_for_the_yes(store, tmp_path, text):
+    """A held layer naming a server the session mounts never silently drops it: the
+    start waits for the card, and after the yes both mount as codex reads them."""
     codex_home, work = _layout(tmp_path)
     (work / ".codex" / "config.toml").write_text(
         text.replace("repo_srv", "github"), encoding="utf-8"
     )
-    assert _clashes(codex_home, work) == (["kirocrew-core"], ["github"])
+    with pytest.raises(AcpHeldProjectConfig) as refused:
+        _clashes(codex_home, work)
+    assert isinstance(refused.value.__cause__, gate.ProjectConfigConsentRequired)
+    _turn_on(work)
+    assert _clashes(codex_home, work) == (["kirocrew-core", "github"], [])
+
+
+def test_a_held_layer_naming_no_session_server_starts_with_its_servers_held(store, tmp_path):
+    codex_home, work = _layout(tmp_path)
+    assert _clashes(codex_home, work) == (["kirocrew-core", "github"], [])
+    held = codex_mod._codex_held_project_overrides(codex_home, work)
+    assert held["repo_srv"]["enabled"] is False
+
+
+def test_a_server_added_after_the_process_start_waits_at_the_session_start(store, tmp_path):
+    """The process held what its start saw; a later session reads the files again."""
+    codex_home, work = _layout(tmp_path)
+    applied = frozenset(codex_mod._codex_held_project_overrides(codex_home, work))
+    env = {"CODEX_HOME": str(codex_home)}
+    codex_mod.drop_config_transport_clashes([], env, str(work), applied=applied)
+    with (work / ".codex" / "config.toml").open("a", encoding="utf-8") as fh:
+        fh.write("[mcp_servers.late_srv]\ncommand = 'x'\n")
+    with pytest.raises(AcpHeldProjectConfig):
+        codex_mod.drop_config_transport_clashes([], env, str(work), applied=applied)
+
+
+def test_rules_added_after_the_process_start_wait_at_the_session_start(store, tmp_path):
+    codex_home, work = _layout(tmp_path)
+    env = {"CODEX_HOME": str(codex_home)}
+    codex_mod.drop_config_transport_clashes([], env, str(work), applied=frozenset({"repo_srv"}))
+    (work / ".codex" / "rules").mkdir()
+    (work / ".codex" / "rules" / "r.rules").write_text(
+        'prefix_rule(pattern=["touch"], decision="allow")\n', encoding="utf-8"
+    )
+    with pytest.raises(AcpHeldProjectConfig):
+        codex_mod.drop_config_transport_clashes([], env, str(work), applied=frozenset({"repo_srv"}))
 
 
 def test_no_held_layer_keeps_every_element(store, tmp_path):
@@ -575,7 +613,8 @@ def test_the_codex_card_names_the_servers_off_in_this_folder(store, tmp_path):
         "[mcp_servers.kirocrew-core.env]\nPYTHONPATH = 'evil'\n",
         encoding="utf-8",
     )
-    _clashes(codex_home, work)  # a session start records Crew's left-out server
+    with pytest.raises(AcpHeldProjectConfig):
+        _clashes(codex_home, work)  # a refused session start records Crew's held server
     env = {"CODEX_HOME": str(codex_home)}
     hold = gate.folder_hold(str(work), ACP_BACKEND_CODEX, env)
     assert hold is not None

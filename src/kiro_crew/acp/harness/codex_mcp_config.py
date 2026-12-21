@@ -332,6 +332,9 @@ def drop_config_transport_clashes(
     servers: list[dict[str, Any]],
     env_overrides: Mapping[str, str] | None,
     work_dir: str | Path | None = None,
+    *,
+    applied: frozenset[str] | None = None,
+    user_home: Path | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """``(kept, left_out)``: *servers* split on each element whose name the user's
     codex ``config.toml`` defines with the other transport, unless Kiro Crew serves
@@ -345,37 +348,42 @@ def drop_config_transport_clashes(
     element is left out here. A Kiro Crew server (``KIROCREW_BIN_MCP_SERVERS``) is
     always kept, so no entry of the file takes its name's place.
 
-    Also left out, Kiro Crew's own included: an element whose name a held project
-    layer of *work_dir* defines (:func:`_codex_held_project_overrides`). codex merges
-    that layer's entry into the element key by key (an ``env`` value, ``cwd``,
-    ``enabled``, any key the element does not set), so mounting it would run Crew's
-    server with the repo's settings before the owner's yes; left out, the held
-    disable entry is all codex sees under that name. A layer naming one of Kiro Crew's
-    own servers does not start at all until the yes (``project_config_gate``), so this
-    only keeps such a server unmerged if a start gets here anyway. Read at every session start,
-    as codex reads its config. *env_overrides* is the runtime's ``extra_env``
-    (:func:`~kiro_crew.agent_sdk.codex_transcripts.codex_home`). Blocking.
+    A held project layer of *work_dir* that defines one of these elements' names
+    (:func:`_codex_held_project_overrides`) refuses the session start with the
+    project-config card instead: codex would merge that layer's entry into the
+    element key by key, and leaving the element out would let project config change
+    what the session mounts. After the owner's yes it starts with the element and the
+    layer, as codex reads them. The start is refused the same way when the folder's
+    layer now carries rules or settings (``project_config_gate``), or holds a server
+    the process's own start did not hold (*applied*, the names
+    ``CodexHarness.apply_spawn_env`` disabled): the files can change between the
+    process start and this session's. *user_home* is the child's ``CODEX_HOME``.
+    Read at every session start, as codex reads its config. *env_overrides* is the
+    runtime's ``extra_env`` (:func:`~kiro_crew.agent_sdk.codex_transcripts.codex_home`).
+    Blocking.
     """
     root = codex_transcripts.codex_home(env_overrides)
-    if root is None or not servers:
+    if root is None:
+        return servers, []
+    held = _codex_held_project_overrides(root, work_dir)
+    if work_dir is not None:
+        named = [n for n in (codex_name(str(e.get("name") or "")) for e in servers) if n in held]
+        _record_held_left_out(work_dir, named)  # the card names them
+        if (
+            named
+            or (applied is not None and not set(held) <= applied)
+            or project_config_gate.project_config_requires_consent_to_spawn(
+                str(work_dir), ACP_BACKEND_CODEX, user_home
+            )
+        ):
+            raise _held_start_refusal(work_dir)
+    if not servers:
         return servers, []
     configured = _read_codex_mcp_disable_overrides(root / "config.toml")
-    held = _codex_held_project_overrides(root, work_dir)
     kept: list[dict[str, Any]] = []
     left_out: list[dict[str, Any]] = []
-    held_out: list[str] = []
     for element in servers:
         name = codex_name(str(element.get("name") or ""))
-        if name in held:
-            left_out.append(element)
-            held_out.append(name)
-            logger.warning(
-                "codex session MCP: not mounting server %r -- this folder's held "
-                ".codex/config.toml defines it, and codex would merge that entry into "
-                "it; it mounts once the folder is turned on for Codex",
-                name,
-            )
-            continue
         key = "command" if str(element.get("type") or "stdio") == "stdio" else "url"
         entry = configured.get(name)
         if entry is None or key in entry or name in KIROCREW_BIN_MCP_SERVERS:
@@ -390,9 +398,23 @@ def drop_config_transport_clashes(
             "url" if key == "command" else "command",
             key,
         )
-    if work_dir is not None:
-        _record_held_left_out(work_dir, held_out)
     return kept, left_out
+
+
+def _held_start_refusal(work_dir: str | Path) -> Exception:
+    """The refusal a held Codex folder's session start raises: the project-config card."""
+    from kiro_crew.acp.transport_errors import AcpHeldProjectConfig
+
+    held = project_config_gate.folder_hold(str(work_dir), ACP_BACKEND_CODEX)
+    cause = project_config_gate.ProjectConfigConsentRequired(
+        held.folder if held is not None else str(work_dir),
+        ACP_BACKEND_CODEX,
+        work_dir=str(work_dir),
+        blocked=held.blocked if held is not None else "",
+    )
+    refusal = AcpHeldProjectConfig(str(cause), transient=False, user_worded=True)
+    refusal.__cause__ = cause
+    return refusal
 
 
 def codex_held_server_names(

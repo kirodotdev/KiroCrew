@@ -717,6 +717,10 @@ class CodexHarness(MembershipHarness):
     #: Whether :meth:`apply_spawn_env` held a folder's project MCP servers for this
     #: process; a sub-agent does not share a process whose hold is stale.
     applied_project_hold: bool = False
+    #: The project server names that hold disabled, and the child's ``CODEX_HOME``,
+    #: for the per-session check (``drop_config_transport_clashes``).
+    applied_held_names: frozenset[str] | None = None
+    child_codex_home: Path | None = None
 
     backend = ACP_BACKEND_CODEX
 
@@ -789,7 +793,8 @@ class CodexHarness(MembershipHarness):
             raise AcpRuntimeError(client_mod.codex_acp_not_found_message(search_path))
         # A held folder whose .codex layer has rules or settings beyond MCP servers
         # starts only after the owner's yes: no session override can hold those.
-        await refuse_unconsented_folder(ctx.work_dir, await _child_codex_home(ctx))
+        self.child_codex_home = await _child_codex_home(ctx)
+        await refuse_unconsented_folder(ctx.work_dir, self.child_codex_home)
         hidden, expose = await resolve_spawn_masks(ctx.sandbox_mode)
         self._host_codex = await self._decide_host_codex(
             ctx, list(argv), hidden=hidden, expose=expose
@@ -986,6 +991,7 @@ class CodexHarness(MembershipHarness):
             # disable-all scan found, a transportless one included.
             held = _codex_held_project_overrides(codex_home, work_dir)
             self.applied_project_hold = bool(held)
+            self.applied_held_names = frozenset(held)
             if operator_config:
                 if overrides:
                     logger.warning(
@@ -1009,6 +1015,7 @@ class CodexHarness(MembershipHarness):
             codex_home = Path(env.get(_CODEX_HOME_ENV) or str(home / ".codex"))
             held = _codex_held_project_overrides(codex_home, work_dir)
             self.applied_project_hold = bool(held)
+            self.applied_held_names = frozenset(held)
             if held and operator_config:
                 env["CODEX_CONFIG"] = _with_held_overrides(env["CODEX_CONFIG"], held)
             elif held:

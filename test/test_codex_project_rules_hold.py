@@ -27,6 +27,7 @@ from kiro_crew.acp.harness import harness_for
 from kiro_crew.acp.transport_errors import AcpHeldProjectConfig
 from kiro_crew.acp.types import ACP_BACKEND_CODEX
 from kiro_crew.agent_sdk import project_config_gate as gate
+from kiro_crew.agent_sdk.linked_worktree import checkout_of
 
 _SPEC = {
     "name": "chat",
@@ -343,9 +344,9 @@ async def test_the_same_bytes_in_another_repo_or_no_repo_still_ask(store, stubbe
         assert gate.project_config_digest(str(folder), ACP_BACKEND_CODEX) == digest
         with pytest.raises(AcpHeldProjectConfig):
             await _start(codex_home, folder, tmp_path)
-    assert gate.codex_repository(str(plain)) is None
-    assert gate.codex_repository(str(other_wt)) == gate.codex_repository(str(other))
-    assert gate.codex_repository(str(other)) != gate.codex_repository(str(work))
+    assert checkout_of(str(plain)) is None
+    assert checkout_of(str(other_wt)) == checkout_of(str(other))
+    assert checkout_of(str(other)) != checkout_of(str(work))
 
 
 def _forged(folder: Path, gitdir: str, commondir: str | None = None) -> None:
@@ -371,12 +372,12 @@ async def test_a_hand_made_git_file_does_not_borrow_an_approved_repo(store, stub
         "real-admin": (tmp_path / "dl" / "c", str(work / ".git" / "worktrees" / "wt1"), None),
         "main-gitdir": (tmp_path / "dl" / "d", str(work / ".git"), None),
     }
-    repo_key = gate.codex_repository(str(work))
+    repo_key = checkout_of(str(work))
     for name, (folder, gitdir, commondir) in forged.items():
         _forged(folder, gitdir, commondir)
         (folder / ".kiro").symlink_to(work / ".kiro")
         _copy_codex(work, folder)
-        assert gate.codex_repository(str(folder)) != repo_key, name
+        assert checkout_of(str(folder)) != repo_key, name
         with pytest.raises(AcpHeldProjectConfig):
             await _start(codex_home, folder, tmp_path)
     # A ``.git`` symlink to a real worktree's ``.git`` file is not that worktree.
@@ -385,7 +386,7 @@ async def test_a_hand_made_git_file_does_not_borrow_an_approved_repo(store, stub
     (linked / ".git").symlink_to(tmp_path / "runs" / "wt1" / ".git")
     (linked / ".kiro").symlink_to(work / ".kiro")
     _copy_codex(work, linked)
-    assert gate.codex_repository(str(linked)) != repo_key
+    assert checkout_of(str(linked)) != repo_key
     with pytest.raises(AcpHeldProjectConfig):
         await _start(codex_home, linked, tmp_path)
     # git's own worktree.useRelativePaths back-link still counts.
@@ -394,7 +395,7 @@ async def test_a_hand_made_git_file_does_not_borrow_an_approved_repo(store, stub
         "../../../../runs/rel/.git\n", encoding="utf-8"
     )
     _copy_codex(work, rel)
-    assert gate.codex_repository(str(rel)) == repo_key
+    assert checkout_of(str(rel)) == repo_key
     await _start(codex_home, rel, tmp_path)
 
 
@@ -496,7 +497,7 @@ def test_repos_whose_git_dirs_share_a_folder_do_not_share_a_yes(store, tmp_path,
     _turn_on(a1)
 
     assert not gate.project_config_held(str(a2), ACP_BACKEND_CODEX), "same repository"
-    assert gate.codex_repository(str(b1)) != gate.codex_repository(str(a1))
+    assert checkout_of(str(b1)) != checkout_of(str(a1))
     assert gate.project_config_held(str(b1), ACP_BACKEND_CODEX)
 
 
@@ -509,9 +510,9 @@ def test_a_normal_repo_and_its_worktree_answer_its_git_dir(store, tmp_path):
     _git("-C", repo, "add", "-A")
     _git("-C", repo, "commit", "-qm", "init")
     wt = _git_worktree(repo, tmp_path / "wt")
-    key = os.path.normcase(os.path.realpath(repo / ".git"))
-    assert gate.codex_repository(str(repo)) == gate.codex_repository(str(wt)) == (key, ".")
-    assert gate.codex_repository(str(wt / "a")) == (key, "a")
+    key = str((repo / ".git").resolve())
+    assert checkout_of(str(repo)) == checkout_of(str(wt)) == (key, ".")
+    assert checkout_of(str(wt / "a")) == (key, "a")
     digest = gate.project_config_digest(str(repo / "a"), ACP_BACKEND_CODEX)
     assert gate.project_config_digest(str(repo / "b"), ACP_BACKEND_CODEX) == digest
     _turn_on(repo / "a")

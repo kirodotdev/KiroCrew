@@ -949,7 +949,7 @@ class TestTheRuntimePathAppliesTheProjection:
         )
         (tmp_path / ".codex").mkdir()
         (tmp_path / ".codex" / "config.toml").write_text(
-            '[mcp_servers.notes]\nurl = "https://notes.example/mcp"\n', encoding="utf-8"
+            '[mcp_servers.other_srv]\nurl = "https://notes.example/mcp"\n', encoding="utf-8"
         )
         rt = _codex_runtime(tmp_path)
         rt._extra_env = {"CODEX_HOME": str(codex_home)}
@@ -961,7 +961,7 @@ class TestTheRuntimePathAppliesTheProjection:
         assert "gmail" not in names
         assert "remote" not in names
         assert "kirocrew-core" in names
-        assert "notes" not in names
+        assert "notes" in names  # same transport as the user's entry; no held layer names it
 
     def test_a_left_out_connection_shim_takes_its_bridge_with_it(self, tmp_path, agents_dir):
         """A Connection bridge shim left out for that clash releases its snapshot and
