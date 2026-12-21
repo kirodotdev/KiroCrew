@@ -722,6 +722,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.create_rate_limit", "allow_create"),
         ("kiro_crew.dashboard.create_rate_limit", "has_create_budget"),
         ("kiro_crew.dashboard.create_rate_limit", "wait_for_create"),
+        # The places the chat list keeps follow the list's length on (lifted live cap).
+        ("kiro_crew.dashboard.crew_api_chats", "_list_chats"),
         ("kiro_crew.dashboard.handlers.ask_question", "api_agent_ask_wait"),
         ("kiro_crew.dashboard.server", "start_dashboard"),
         ("kiro_crew.shared_crew.attribution", "inherit_live_creator"),
@@ -1205,6 +1207,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/dashboard/continue_mcp_grant.py": "L5b-2",
     "src/kiro_crew/dashboard/create_rate_limit.py": "L9",
     "src/kiro_crew/dashboard/crew_api_bot_wake.py": "L9",
+    "src/kiro_crew/dashboard/crew_api_chats.py": "L9",
     "src/kiro_crew/dashboard/crew_api_responses.py": "L9",
     "src/kiro_crew/dashboard/crew_api_schedule_runs.py": "L9",
     "src/kiro_crew/dashboard/handlers/agent_ask_watch.py": "L9",

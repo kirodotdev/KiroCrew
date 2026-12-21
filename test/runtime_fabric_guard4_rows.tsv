@@ -258,6 +258,7 @@ kiro_crew.dashboard.create_rate_limit	allow_create	3a1a0b3c54f9dcf4	main	L9		kir
 kiro_crew.dashboard.create_rate_limit	has_create_budget	53a781c455689591	main	L9		kiro_crew.dashboard.create_rate_limit:has_create_budget	53a781c455689591	e3b0c44298fc1c14
 kiro_crew.dashboard.create_rate_limit	wait_for_create	67e0d855b595fdf1	shaped	L9	P3: a helper whose off branch returns main's literal (a new helper that returns the literal `False` off)			
 kiro_crew.dashboard.crew_api_bot_wake	_accept	f87db9f5b67f6a0c	ungated	L9	same-as-main: off, live_slot_cap(MAX_LIVE_SLOTS) returns MAX_LIVE_SLOTS, as crew_api_responses._run reads it	kiro_crew.dashboard.crew_api_bot_wake:_accept	35c93eac1be76d4d	cff3f4d31ec268a1
+kiro_crew.dashboard.crew_api_chats	_list_chats	1331a1575d78326d	main	L9		kiro_crew.dashboard.crew_api_chats:_list_chats	1331a1575d78326d	e3b0c44298fc1c14
 kiro_crew.dashboard.crew_api_responses	_run	8ae8e2e803ef7be6	ungated	L9	same-as-main (reason 3) (ungated-read-2.md)	kiro_crew.dashboard.crew_api_responses:_run	89e308b5e774244f	1daf4112722b64b1
 kiro_crew.dashboard.crew_api_schedule_runs	_turn	e2bbd35b8cabbe8a	ungated	L9	same-as-main: off, live_slot_cap(MAX_LIVE_SLOTS) returns MAX_LIVE_SLOTS, as crew_api_responses._run reads it	kiro_crew.dashboard.crew_api_schedule_runs:_turn	24d8c97f2eee214c	b66bbbed16db7438
 kiro_crew.dashboard.handlers.agents	api_config_schema	74571848368a300f	ungated	?	ruled S1 (ungated-read-2.md)	kiro_crew.dashboard.handlers.agents:api_config_schema	a5f79ee6d333c50f	8f5030c6b7ac0796
