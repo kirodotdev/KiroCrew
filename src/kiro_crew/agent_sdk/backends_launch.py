@@ -242,7 +242,7 @@ PI_ACP_TESTED_RANGE = ((0, 0, 35), (0, 0, 36))
 #: it. codex-acp numbers its releases by semver, so the tested range is its major. Here,
 #: so the not-found message (``acp/client_spawn_env.py``) reads the install command
 #: below without importing the turn-control module, which sits above it.
-CODEX_ACP_TESTED_VERSION = "2.13.0"
+CODEX_ACP_TESTED_VERSION = "2.15.0"
 CODEX_ACP_TESTED_RANGE = ((2, 0, 0), (3, 0, 0))
 
 #: Harness id -> the fixed facts of LAUNCHING it, for the harnesses whose own binary
