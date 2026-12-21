@@ -3787,8 +3787,9 @@ the one-time import first, so the import's lock is the only lock needed.
   its first update or re-registration from the replaced manifest; what that seed cannot
   know is a stated limit (`rfc-app-update-held-grants.md`). With no manifest to seed
   from, or a record that does not parse, the record is marked `historyIncomplete`, and
-  from then until an uninstall no update of that app approves an added entry by itself.
-  Each entry an update or a re-registration approves
+  from then until an uninstall no update of that app approves an added entry by itself;
+  a record that cannot be read at all refuses the update. Built-in registration writes no
+  record: a built-in approves what it ships. Each entry an update or a re-registration approves
   itself is logged as SEL `grants_approved` / `auto_on_update`
   (`update_held_grants.approved_by_update`). An automatic
   update still refuses every widening (`update_consent`), and an install's consent

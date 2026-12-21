@@ -618,10 +618,11 @@ def install_app(
         try:
             (dest / INSTALLED_META_FILENAME).unlink(missing_ok=True)
             protected_app_state.restore_owner_held(name, prior_held_text)
-            if declared_recorded:
-                protected_app_state.restore_declared_before(name, prior_declared_text)
             _restore_approved_grants(name, prior_grants_text)
             protected_app_state.write_startup_text(name, prior_startup_text)
+            # Last, as ``restore_app``: a fault here leaves every approval put back.
+            if declared_recorded:
+                protected_app_state.restore_declared_before(name, prior_declared_text)
         except (OSError, ValueError) as undo_exc:
             logger.error("Failed to undo the install record of app %s: %s", name, undo_exc)
         # The record's write asked for a refresh that may have read it; ask again.
@@ -1199,13 +1200,14 @@ def update_app(
             try:
                 if not _restore_old_entries(name, trees, moved_in, dest_pin, out_pin, new_pin):
                     raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(dest))
-                if declared_recorded:
-                    protected_app_state.restore_declared_before(name, prior_declared_text)
                 _restore_approved_grants(name, prior_grants_text)
                 protected_app_state.write_startup_text(name, prior_startup_text)
                 protected_app_state.set_owner_disabled(name, prior_owner_disabled)
                 dest_pin.verify()
                 _write_installed(name, existing)
+                # Last, as ``restore_app``: a fault here leaves every approval put back.
+                if declared_recorded:
+                    protected_app_state.restore_declared_before(name, prior_declared_text)
             except (OSError, shutil.Error, ValueError) as rollback_exc:
                 rollback_error = f"; rollback failed: {rollback_exc}"
                 logger.error("Failed to restore app %s after update error", name, exc_info=True)

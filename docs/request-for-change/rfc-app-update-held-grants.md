@@ -112,7 +112,8 @@ An app installed before this change has no declared-before record. Its first upd
 seeds the record once from what the install already knows: the manifest being replaced,
 which names every entry now waiting for the owner. Then the normal rule applies, so that
 update approves its routine entries and asks only about held ones. No prompt comes back
-for apps that only gain routine entries. From then on the record alone is read.
+for apps that only gain routine entries. Once an update or a re-registration commits,
+the record alone is read; one that rolls back leaves the app to be seeded again.
 
 Stated limits, both for that one seed only:
 
