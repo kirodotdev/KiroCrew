@@ -32,7 +32,7 @@
         "member_acp_backend": "kas",
         "acp_failover": {},
         "kas_bundle": false,
-        "kas_api_key_sign_in": false,
+        "kas_api_key_sign_in": true,
         "kas_api_key_first": false,
         "kas_persist_mcp_sign_in": true,
         "kas_repair_kiro_cli_extract": true,
@@ -498,10 +498,10 @@
       "sensitive": false,
       "tags": [],
       "label": "KAS: sign in with KIRO_API_KEY on Kiro Crew's own engine",
-      "help": "When true, Kiro Crew's own engine signs in with KIRO_API_KEY when Kiro Crew's own sign-in holds no identity: the key set in the gateway's environment or in the data home's .env is handed to the engine, as kiro-cli's relay is handed it. For hosts that cannot finish a browser sign-in, such as CI and test machines. A stored Kiro Crew sign-in, even an expired one, still wins over the key (remove it with 'kirocrew kas logout') unless agent.kas_api_key_first is on, and with false a key in the environment has no effect on this route. Left unset, it is true on an install that used Kiro CLI before the upgrade (a saved 'kiro' harness choice or Bot pin, remembered in the data home) and false on any other; Kiro Crew never writes it for this. The agent's own commands can read the key on this route, as on the 'kiro' backend. kirocrew doctor and the dashboard's sign-in card name the key as the sign-in in use, the model picker lists the models the key is served once a chat has started, and credit usage shows the balance of the key's account when Kiro answers for the key (otherwise it says Kiro Crew is running on a key and shows none); 'kirocrew kas whoami' still reports no Kiro Crew sign-in and names the key. Sign out does not turn the key off: set this to false and restart to stop using it, or use Remove key on Settings > Kiro account, which also takes a key saved there out of the data home's .env.",
+      "help": "When true (the default), Kiro Crew's own engine signs in with KIRO_API_KEY when Kiro Crew's own sign-in holds no identity: the key set in the gateway's environment or in the data home's .env is handed to the engine, as kiro-cli's relay is handed it. For hosts that cannot finish a browser sign-in, such as CI and test machines. A stored Kiro Crew sign-in, even an expired one, still wins over the key (remove it with 'kirocrew kas logout') unless agent.kas_api_key_first is on, and with false a key in the environment has no effect on this route. A false that a 0.17 or older release wrote into config.json on its own is removed once on load, as a superseded default; a false set after that keeps the key off. The agent's own commands can read the key on this route, as on the 'kiro' backend. kirocrew doctor and the dashboard's sign-in card name the key as the sign-in in use, the model picker lists the models the key is served once a chat has started, and credit usage shows the balance of the key's account when Kiro answers for the key (otherwise it says Kiro Crew is running on a key and shows none); 'kirocrew kas whoami' still reports no Kiro Crew sign-in and names the key. Sign out does not turn the key off: set this to false and restart to stop using it, or use Remove key on Settings > Kiro account, which also takes a key saved there out of the data home's .env.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": false,
+      "defaultValue": true,
       "requiresRestart": true
     },
     {

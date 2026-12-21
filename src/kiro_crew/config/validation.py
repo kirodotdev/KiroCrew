@@ -302,12 +302,14 @@ def _actual_type_name(value: object) -> str:
 #:   and ``governance._confirm_tool_patterns`` reads it, or a present non-list
 #:   value, as an unknown list, so the writers and the gate withhold instead.
 #:
-#: * ``agent`` (the section): ``agent.kas_persist_mcp_sign_in`` defaults to on,
-#:   so an overlay whose ``agent`` is not an object (``{"agent": null}``) and
-#:   replaces the base file's section would, repaired to absent, drop a stored
-#:   ``false`` and start storing OAuth tokens. Preserved, ``_coerced_section``
-#:   records ``agent`` as degraded and ``kas_secret_storage.persistence_enabled``
-#:   reads it as off, so sign-ins stay in memory.
+#: * ``agent`` (the section): ``agent.kas_persist_mcp_sign_in`` and
+#:   ``agent.kas_api_key_sign_in`` default to on, so an overlay whose ``agent`` is
+#:   not an object (``{"agent": null}``) and replaces the base file's section
+#:   would, repaired to absent, drop a stored ``false`` and start storing OAuth
+#:   tokens or hand ``KIRO_API_KEY`` to the engine. Preserved, ``_coerced_section``
+#:   records ``agent`` as degraded, and ``kas_secret_storage.persistence_enabled``
+#:   and ``auth.bridge.api_key_sign_in_setting`` read it as off, so sign-ins stay
+#:   in memory and the key stays unused.
 #:
 #: * ``workspaces``: the table names WHERE the Global V1 memory workspaces
 #:   live, some possibly at absolute directories outside the data home, and the

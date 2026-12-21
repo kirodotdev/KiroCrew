@@ -819,11 +819,13 @@ class TestKasInvocation:
 
         The engine prefers an environment key over the vault callback, which
         would outlive a dashboard sign-out, so a Crew-owned engine loses
-        ``KIRO_API_KEY``.
+        ``KIRO_API_KEY``. Crew owns the engine's credential while the owner has
+        key sign-in off; on, its default, the key signs the engine in.
         """
         capture = tmp_path / "key.json"
         monkeypatch.setenv("KIROCREW_TEST_KAS_KEY_CAPTURE", str(capture))
         monkeypatch.setenv("KIRO_API_KEY", "ksk-operator-key")
+        monkeypatch.setattr("kiro_crew.auth.bridge.api_key_sign_in_setting", lambda: False)
         runtime = AcpRuntime(
             work_dir=tmp_path / "ws-key",
             sandbox_mode="off",
