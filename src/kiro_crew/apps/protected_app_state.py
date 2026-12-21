@@ -17,12 +17,13 @@ file tools refuse (:mod:`kiro_crew.member_records`):
   (``apps.builtin_owner_held``); only the owner's install consent or approval on the
   app's page writes it, and a failed uninstall, install or approval puts back the text
   it read before (:func:`owner_held_snapshot`). And
-  ``app-grants/<app>.declared-before.json`` names every staged entry an earlier version
-  of the app declared, so an update approves only an entry no earlier version declared
-  (``manager_records._approved_grants_after_update``): an entry the owner left waiting
-  stays waiting when a later version drops it and the next one brings it back. Every
-  update writes it (``manager_install.update_app``), it only grows, and an uninstall
-  removes it.
+  ``app-grants/<app>.declared-before.json`` names every staged entry a version of the
+  app put in place declared, so an update approves only an entry no earlier version
+  declared (``manager_records._approved_grants_after_update``): an entry the owner left
+  waiting stays waiting when a later version drops it and the next one brings it back.
+  Each install, update and registration writes it as it puts its version in place
+  (:func:`record_declared`), and an update reads only it, never ``app.json``; it only
+  grows, and an uninstall removes it.
 * ``app-disabled/<app>`` -- present while the owner's disable of the app stands. Every
   read of an app's ``installed.json`` reports the app disabled while it exists, whatever
   the file says; only the owner-authenticated enable and an uninstall remove it.
@@ -577,15 +578,14 @@ def _write_declared_before_text(app_name: str, text: str | None) -> None:
         atomic_write(path, text)
 
 
-def read_declared_before(app_name: str) -> dict[str, frozenset[str]]:
-    """The staged entries, by family, that an earlier version of *app_name* declared.
+HISTORY_INCOMPLETE = "historyIncomplete"
+"""The record key set when what an earlier version declared is lost (no manifest to
+seed from, or a record that does not parse): no update approves an added entry then."""
 
-    Empty when no update has written the record yet. Raises ``OSError``/``ValueError``
-    when it cannot be read, so an update that approves from it fails closed.
-    """
-    text = _read_optional_text(_declared_before_path(app_name))
-    if text is None:
-        return {}
+_INCOMPLETE: dict[str, frozenset[str]] = {HISTORY_INCOMPLETE: frozenset({"true"})}
+
+
+def _parse_declared(text: str) -> dict[str, frozenset[str]]:
     data = json.loads(text)
     if not isinstance(data, dict):
         raise ValueError("an app's declared-before record is not a mapping")
@@ -596,34 +596,69 @@ def read_declared_before(app_name: str) -> dict[str, frozenset[str]]:
     }
 
 
-HISTORY_INCOMPLETE = "historyIncomplete"
-"""The record key an update sets when it could not read the manifest it replaced."""
+def read_declared_before(app_name: str) -> dict[str, frozenset[str]]:
+    """The staged entries, by family, that every version of *app_name* put in place declared.
+
+    Empty when nothing wrote the record yet. A record that does not parse reads as
+    ``HISTORY_INCOMPLETE``. Raises ``OSError`` when it cannot be read.
+    """
+    try:
+        text = _read_optional_text(_declared_before_path(app_name))
+        return {} if text is None else _parse_declared(text)
+    except ValueError:  # UnicodeDecodeError included
+        return dict(_INCOMPLETE)
 
 
-def declared_before_with(
-    app_name: str, entries: dict[str, list[str]] | None
+def declared_before(
+    app_name: str, seed: dict[str, list[str]] | None
 ) -> dict[str, frozenset[str]]:
-    """Add *entries* (the replaced manifest's) to *app_name*'s declared-before record,
-    under one lock, and return the whole record.
+    """What the versions before this update declared, read from the record only.
 
-    The record only grows, and an update adds only what the replaced manifest
-    declared, so a failed update holds nothing new on a retry. ``None`` (the
-    replaced manifest could not be read) marks the record ``HISTORY_INCOMPLETE``
-    for good: what that version declared is lost, so no later update approves an
-    added entry by itself. Raises ``OSError``/``ValueError`` when the record
-    cannot be read or written.
+    The record names what each install, update and registration put in place
+    (:func:`record_declared`), never the agent-writable ``app.json``. Only an app put
+    in place before the record existed has none: *seed* (its replaced manifest's
+    entries, every waiting one among them) stands in once, and ``None`` (that manifest
+    unreadable) reads as ``HISTORY_INCOMPLETE``. Writes nothing.
+    """
+    try:
+        missing = _read_optional_text(_declared_before_path(app_name)) is None
+    except ValueError:  # not UTF-8: read_declared_before marks it incomplete
+        missing = False
+    if not missing:
+        return read_declared_before(app_name)
+    if seed is None:
+        return dict(_INCOMPLETE)
+    return {f: frozenset(e) for f, e in seed.items() if e}
+
+
+def record_declared(
+    app_name: str, before: dict[str, frozenset[str]], entries: dict[str, list[str]]
+) -> str | None:
+    """Write *before* and the version now put in place's *entries* into the record.
+
+    Called as the version is put in place. The record only grows. Returns the text
+    it replaced, for :func:`restore_declared_before` when that version is rolled back.
+    Raises ``OSError`` when it cannot be read or written.
     """
     path = _declared_before_path(app_name)
-    if entries is None:
-        entries = {HISTORY_INCOMPLETE: ["true"]}
     with _exclusive_lock(_record_path(APP_GRANTS_KIND, app_name, ".declared-before.lock")):
+        try:
+            prior_text = _read_optional_text(path)
+        except ValueError:  # not UTF-8: a rollback puts back the incomplete mark
+            prior_text = json.dumps({HISTORY_INCOMPLETE: ["true"]}) + "\n"
         seen = read_declared_before(app_name)
-        merged = {
-            f: sorted(seen.get(f, frozenset()) | set(entries.get(f, ()))) for f in {*seen, *entries}
-        }
+        merged: dict[str, set[str]] = {}
+        for part in (seen, before, entries):
+            for family, values in part.items():
+                merged.setdefault(family, set()).update(values)
         mkdirs_owner_only(path.parent)
-        atomic_write(path, json.dumps({f: e for f, e in sorted(merged.items()) if e}) + "\n")
-    return {f: frozenset(e) for f, e in merged.items()}
+        atomic_write(path, json.dumps({f: sorted(e) for f, e in sorted(merged.items()) if e}) + "\n")
+    return prior_text
+
+
+def restore_declared_before(app_name: str, text: str | None) -> None:
+    """Put back the text :func:`record_declared` returned."""
+    _write_declared_before_text(app_name, text)
 
 
 def forget_grants(app_name: str) -> None:

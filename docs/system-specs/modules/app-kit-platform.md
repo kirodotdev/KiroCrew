@@ -3776,17 +3776,19 @@ the one-time import first, so the import's lock is the only lock needed.
   (`builtin_owner_held`). So an update holds every family an install withholds
   (`_OWNER_APPROVED_FAMILIES`) except `agentTools`. The update approves an added entry
   only: one an earlier version declared and the owner did not approve keeps waiting,
-  even after a version that dropped it (`protected_app_state.read_declared_before`,
-  `app-grants/<app>.declared-before.json`: every update adds the replaced manifest's
-  entries to it, an automatic one and an adoption included, and refuses when it cannot;
-  an uninstall removes it; an entry approved before a version dropped it waits again), a replaced manifest or a
-  declared-before record that cannot be read approves nothing new, and an agent tool the owner turned off
-  (`revoked_agent_tools_or_none`, or that list unreadable) stays off. An app installed
-  before the record existed seeds it on its first update from the replaced manifest; an
-  entry left waiting and then dropped before that is a stated limit
-  (`rfc-app-update-held-grants.md`). An update over an unreadable installed `app.json`
-  marks the record `historyIncomplete`, and from then until an uninstall no update of
-  that app approves an added entry by itself. Each entry an update or a re-registration approves
+  even after a version that dropped it (`protected_app_state.declared_before`, read from
+  `app-grants/<app>.declared-before.json` under `member-records/` and never from
+  `app.json`: each install, update, automatic update, adoption and registration adds
+  its version's entries with `record_declared` as it puts that version in place, a
+  rollback puts it back, and an uninstall removes it; an entry approved before a version
+  dropped it waits again), a replaced manifest that cannot be read approves nothing new,
+  and an agent tool the owner turned off (`revoked_agent_tools_or_none`, or that list
+  unreadable) stays off. An app put in place before the record existed seeds it once on
+  its first update or re-registration from the replaced manifest; what that seed cannot
+  know is a stated limit (`rfc-app-update-held-grants.md`). With no manifest to seed
+  from, or a record that does not parse, the record is marked `historyIncomplete`, and
+  from then until an uninstall no update of that app approves an added entry by itself.
+  Each entry an update or a re-registration approves
   itself is logged as SEL `grants_approved` / `auto_on_update`
   (`update_held_grants.approved_by_update`). An automatic
   update still refuses every widening (`update_consent`), and an install's consent

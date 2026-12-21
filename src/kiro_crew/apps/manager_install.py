@@ -580,6 +580,8 @@ def install_app(
         prior_grants_text = _approved_grants_snapshot(name)
         prior_startup_text = protected_app_state.read_startup_text(name)
         prior_held_text = protected_app_state.owner_held_snapshot(name)
+        prior_declared_text: str | None = None
+        declared_recorded = False
     except (OSError, ValueError) as exc:
         return AppResult(
             ok=False,
@@ -596,6 +598,12 @@ def install_app(
 
         # Before the set, as the page's approval: only what this install's card listed.
         record_consent(name, grants, held_consent or {}, replace=True)
+        # What this version declares, so its first update reads it from the protected
+        # record and never from the agent-writable app.json.
+        prior_declared_text = protected_app_state.record_declared(
+            name, {}, _declared_grant_entries(declared)
+        )
+        declared_recorded = True
         _write_approved_grants(name, grants)
         if not manifest.ui.startup:
             protected_app_state.write_startup_text(name, None)
@@ -610,6 +618,8 @@ def install_app(
         try:
             (dest / INSTALLED_META_FILENAME).unlink(missing_ok=True)
             protected_app_state.restore_owner_held(name, prior_held_text)
+            if declared_recorded:
+                protected_app_state.restore_declared_before(name, prior_declared_text)
             _restore_approved_grants(name, prior_grants_text)
             protected_app_state.write_startup_text(name, prior_startup_text)
         except (OSError, ValueError) as undo_exc:
@@ -834,18 +844,18 @@ def update_app(
 
     replaced_grants = baseline.grants if baseline is not None else grant_source(old_manifest)
     try:
-        # Every path that replaces the manifest records what it declared, an automatic
-        # update and an adoption too: an entry the owner left waiting stays held after
-        # a version that dropped it (``protected_app_state.declared_before_with``).
-        # An unreadable replaced manifest (``None``) marks the history incomplete.
-        protected_app_state.declared_before_with(
+        # What earlier versions declared comes from the protected record, never the
+        # agent-writable app.json; the replaced manifest only seeds an app put in place
+        # before the record existed (``protected_app_state.declared_before``). Every
+        # path writes this version's entries into it as the swap commits, below.
+        declared_before = protected_app_state.declared_before(
             name, None if replaced_grants is None else _declared_grant_entries(replaced_grants)
         )
-    except (OSError, ValueError):
+    except OSError:
         return AppResult(
             ok=False,
             name=name,
-            error="the record of the app's earlier grants could not be written",
+            error="the record of the app's earlier grants could not be read",
             error_code="app_update_grants_record",
         )
     prior_approved = _effective_approved_grants(name, existing)
@@ -861,6 +871,7 @@ def update_app(
             existing_approved=prior_approved,
             old_permissions=grant_source(old_manifest),
             new_permissions=grant_source(manifest),
+            declared_before=declared_before,
         )
     )
     grant_widening = _widening_entries(name, approved_grants, grant_source(manifest))
@@ -1132,6 +1143,8 @@ def update_app(
     with pins, _tree_swap(name), update_marker:
         previous_ui: Path | None = None
         ui_recorded = False
+        declared_recorded = False
+        prior_declared_text: str | None = None
         try:
             if existing.enabled and not meta.enabled:
                 # Turned off for consent. Decided here, from the record read
@@ -1171,6 +1184,12 @@ def update_app(
             # installs, never from the sandbox-writable tree (``protected_app_ui``).
             previous_ui = protected_app_ui.record(name, source / "ui", source, allow_hardlinks=True)
             ui_recorded = True
+            # This version's entries, every path's (automatic update and adoption too),
+            # so the next update reads them from here and never from app.json.
+            prior_declared_text = protected_app_state.record_declared(
+                name, declared_before, _declared_grant_entries(grant_source(manifest))
+            )
+            declared_recorded = True
             _write_approved_grants(name, approved_grants)
             if not manifest.ui.startup:
                 protected_app_state.write_startup_text(name, None)
@@ -1180,6 +1199,8 @@ def update_app(
             try:
                 if not _restore_old_entries(name, trees, moved_in, dest_pin, out_pin, new_pin):
                     raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(dest))
+                if declared_recorded:
+                    protected_app_state.restore_declared_before(name, prior_declared_text)
                 _restore_approved_grants(name, prior_grants_text)
                 protected_app_state.write_startup_text(name, prior_startup_text)
                 protected_app_state.set_owner_disabled(name, prior_owner_disabled)

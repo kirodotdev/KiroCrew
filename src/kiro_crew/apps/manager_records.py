@@ -1382,36 +1382,30 @@ def _approved_grants_after_update(
     existing_approved: dict[str, list[str]] | None,
     old_permissions: Any,
     new_permissions: Any,
+    declared_before: dict[str, frozenset[str]],
 ) -> dict[str, list[str]]:
     """:func:`_approved_grants_after_manifest_change`, plus what the update approves itself.
 
-    An added entry no earlier version declared (``declared_before_with``) and ``held_on_update``
-    does not hold is approved; one an earlier version declared waits. An unreadable or
-    ``HISTORY_INCOMPLETE`` record approves nothing new; a tool the owner turned off stays off.
-    A changed ``agentTools`` entry is new, even if its old one waited.
+    An added entry *declared_before* (``protected_app_state.declared_before``) does not
+    name and ``held_on_update`` does not hold is approved; one it names waits. A
+    ``HISTORY_INCOMPLETE`` record approves nothing new; a tool the owner turned off stays
+    off. A changed ``agentTools`` entry is new, even if its old one waited.
     """
     approved = _approved_grants_after_manifest_change(
         existing_approved=existing_approved,
         old_permissions=old_permissions,
         new_permissions=new_permissions,
     )
-    if old_permissions is None:
+    if old_permissions is None or protected_app_state.HISTORY_INCOMPLETE in declared_before:
         return approved
     from kiro_crew.apps.update_held_grants import held_on_update  # noqa: PLC0415 - light
 
-    old_declared = _declared_grant_entries(old_permissions)
     declared = _declared_grant_entries(new_permissions)
-    try:
-        declared_before = protected_app_state.declared_before_with(name, old_declared)
-    except (OSError, ValueError):
-        declared_before = {protected_app_state.HISTORY_INCOMPLETE: frozenset()}
-    if protected_app_state.HISTORY_INCOMPLETE in declared_before:
-        return approved
     revoked: frozenset[str] | None = None
     result: dict[str, list[str]] = {}
     for family in STAGED_GRANT_FAMILIES:
         kept = set(approved[family])
-        before = set(old_declared[family]) | declared_before.get(family, frozenset())
+        before = declared_before.get(family, frozenset())
         added: set[str] = set()
         for entry in declared[family]:
             if entry in kept or entry in before or held_on_update(family, entry):

@@ -82,15 +82,20 @@ for every family it approves, and leaves each one as written for a family it hol
 
 - An install. The trust card is the consent and approves what it shows, as today.
 - An entry an earlier version declared that the owner did not approve. It keeps waiting,
-  even after a version that dropped it: an update reads every earlier version's entries
-  (`app-grants/<app>.declared-before.json`, which every update writes, an automatic one
-  and an adoption included, and an uninstall removes), not only the replaced manifest. An
-  entry the owner approved before a version dropped it waits for them again. Only an entry
-  no earlier version declared is approved. An `agentTools` entry spells the whole tool, so a changed one counts as added
-  and is approved, even when the owner left the old spelling waiting; a tool the owner
-  turned off stays off.
-- A replaced manifest, or a declared-before record, that cannot be read. Nothing new is
-  approved.
+  even after a version that dropped it. An update reads every earlier version's entries
+  from `app-grants/<app>.declared-before.json` under `<data home>/member-records/`, which
+  the OS sandbox masks and the agent file tools refuse, never from the app's own
+  `app.json`, which anything that can write the app tree can rewrite. Each install,
+  update (an automatic one and an adoption included) and registration writes its
+  version's entries there as it puts that version in place, a rollback puts the record
+  back, and an uninstall removes it. An entry the owner approved before a version
+  dropped it waits for them again. Only an entry no earlier version declared is
+  approved. An `agentTools` entry spells the whole tool, so a changed one counts as
+  added and is approved, even when the owner left the old spelling waiting; a tool the
+  owner turned off stays off.
+- A replaced manifest that cannot be read. Nothing new is approved. A declared-before
+  record that does not parse marks the history incomplete (below); one that cannot be
+  read at all refuses the update.
 - An agent tool the owner turned off on the app's page. It stays off when a new version
   changes it.
 - A built-in's owner-held entries (`builtin_owner_held`, such as Dev Fleet's
@@ -104,25 +109,30 @@ for every family it approves, and leaves each one as written for a family it hol
 ## The first update after this ships
 
 An app installed before this change has no declared-before record. Its first update
-seeds the record from what the install already knows: the manifest being replaced, which
-names every entry now waiting for the owner. Then the normal rule applies, so that update
-approves its routine entries and asks only about held ones. No prompt comes back for apps
-that only gain routine entries.
+seeds the record once from what the install already knows: the manifest being replaced,
+which names every entry now waiting for the owner. Then the normal rule applies, so that
+update approves its routine entries and asks only about held ones. No prompt comes back
+for apps that only gain routine entries. From then on the record alone is read.
 
-Stated limit: an entry the owner left waiting, which a later version then dropped, both
-before this ships, is in no manifest the install still has. A later version that brings
-it back gets it approved like a new entry. Nothing records it, so nothing can hold it.
-This needs three releases in that order before the change ships, and the entry is still
-one of the routine families an update approves anyway.
+Stated limits, both for that one seed only:
 
-## When the replaced manifest cannot be read
+- An entry the owner left waiting, which a later version then dropped, both before this
+  ships, is in no manifest the install still has. A later version that brings it back
+  gets it approved like a new entry. Nothing records it, so nothing can hold it.
+- The seed reads the installed `app.json`, which something that can write the app tree
+  could have rewritten without a waiting entry before that first update. Such a writer
+  can already change the app's own code and pages, which run with the grants the owner
+  approved, so the seed adds no reach the owner had not granted; it can only bring
+  back an entry in a family an update approves anyway.
 
-An update or a re-registration can find the installed `app.json` damaged, so it cannot
-tell what that version declared. It then marks the record `historyIncomplete`
-(`protected_app_state.HISTORY_INCOMPLETE`), and from then on no update of that app
-approves an added entry by itself: each one waits for the owner, as before this change.
-The mark stays until an uninstall, because one later update cannot bring back what the
-damaged version declared. This case is rare, so a prompt there is fine.
+## When what came before is lost
+
+A pre-change app whose installed `app.json` cannot be read has nothing to seed from,
+and a record that no longer parses names nothing. Either way the update marks the record
+`historyIncomplete` (`protected_app_state.HISTORY_INCOMPLETE`), and from then on no
+update of that app approves an added entry by itself: each one waits for the owner, as
+before this change. The mark stays until an uninstall, because no later update can bring
+back what was lost. This case is rare, so a prompt there is fine.
 
 ## The audit row
 

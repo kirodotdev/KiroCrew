@@ -73,6 +73,24 @@ def _installed_v1(tmp_path):
     assert enable_app(APP).ok
 
 
+def _after_update(existing_approved, old_permissions, new_permissions, declared_before=None):
+    """The update rule, with the record naming what *old_permissions* declared."""
+    if declared_before is None:
+        declared_before = {f: frozenset(e) for f, e in (old_permissions or {}).items()}
+    return _approved_grants_after_update(
+        APP,
+        existing_approved=existing_approved,
+        old_permissions=old_permissions,
+        new_permissions=new_permissions,
+        declared_before=declared_before,
+    )
+
+
+def _as_pre_change_install():
+    """Drop the record, as for an app put in place before the record existed."""
+    protected_app_state.restore_declared_before(APP, None)
+
+
 def test_an_update_approves_an_event_and_holds_every_added_api_entry(tmp_path, app_home):
     _installed_v1(tmp_path)
 
@@ -146,8 +164,7 @@ def test_an_entry_the_replaced_version_declared_but_was_never_approved_keeps_wai
     ],
 )
 def test_an_added_api_entry_under_a_broader_approved_one_is_held(added):
-    approved = _approved_grants_after_update(
-        APP,
+    approved = _after_update(
         existing_approved={"api": ["/api/*"], "events": []},
         old_permissions={"api": ["/api/*"]},
         new_permissions={"api": ["/api/*", added]},
@@ -157,8 +174,7 @@ def test_an_added_api_entry_under_a_broader_approved_one_is_held(added):
 
 def test_an_unreadable_replaced_manifest_approves_nothing_new():
     declared = {"api": [OLD_API, COVERED_API], "events": ["notification"]}
-    approved = _approved_grants_after_update(
-        APP,
+    approved = _after_update(
         existing_approved={"api": [OLD_API], "events": []},
         old_permissions=None,
         new_permissions=declared,
@@ -170,8 +186,7 @@ def test_an_unreadable_replaced_manifest_approves_nothing_new():
 @pytest.mark.parametrize("revoked", [frozenset({"pod_ls"}), None], ids=["turned-off", "unreadable"])
 def test_an_agent_tool_the_owner_turned_off_stays_off(monkeypatch, revoked):
     monkeypatch.setattr(protected_app_state, "revoked_agent_tools_or_none", lambda _name: revoked)
-    approved = _approved_grants_after_update(
-        APP,
+    approved = _after_update(
         existing_approved={"agentTools": ["pod_ls@aaaa"]},
         old_permissions={"agentTools": ["pod_ls@aaaa"]},
         new_permissions={"agentTools": ["pod_ls@bbbb", "pod_ps@cccc"]},
@@ -184,8 +199,7 @@ def test_a_changed_agent_tool_is_approved_with_the_update(monkeypatch):
     monkeypatch.setattr(
         protected_app_state, "revoked_agent_tools_or_none", lambda _name: frozenset()
     )
-    approved = _approved_grants_after_update(
-        APP,
+    approved = _after_update(
         existing_approved={"agentTools": ["pod_ls@aaaa"]},
         old_permissions={"agentTools": ["pod_ls@aaaa"]},
         new_permissions={"agentTools": ["pod_ls@bbbb"]},
@@ -195,8 +209,7 @@ def test_a_changed_agent_tool_is_approved_with_the_update(monkeypatch):
 
 def test_a_changed_watch_recipe_and_its_watch_yes_wait_for_the_owner():
     # The owner turned the watch of recipe R off; the update changes one step of R.
-    approved = _approved_grants_after_update(
-        APP,
+    approved = _after_update(
         existing_approved={"browserRecipes": ["R"], "browserRecipeWatch": []},
         old_permissions={"browserRecipes": ["R"], "browserRecipeWatch": ["R"]},
         new_permissions={"browserRecipes": ["R2"], "browserRecipeWatch": ["R2"]},
@@ -213,8 +226,7 @@ def test_a_changed_watch_recipe_and_its_watch_yes_wait_for_the_owner():
     ],
 )
 def test_an_added_entry_an_install_withholds_is_held_on_update(family, old, new):
-    approved = _approved_grants_after_update(
-        APP,
+    approved = _after_update(
         existing_approved={family: old},
         old_permissions={family: old},
         new_permissions={family: new},
@@ -226,12 +238,9 @@ def test_an_entry_left_waiting_stays_waiting_after_a_version_that_dropped_it():
     # v1 declares ``notification``; the owner leaves it waiting.
     v1 = {"events": ["slots:own", "notification"]}
     v2 = {"events": ["slots:own"]}
-    after_v2 = _approved_grants_after_update(
-        APP, existing_approved={"events": ["slots:own"]}, old_permissions=v1, new_permissions=v2
-    )
-    after_v3 = _approved_grants_after_update(
-        APP, existing_approved=after_v2, old_permissions=v2, new_permissions=v1
-    )
+    after_v2 = _after_update({"events": ["slots:own"]}, v1, v2)
+    # The record names what v1 and v2 declared.
+    after_v3 = _after_update(after_v2, v2, v1, declared_before={"events": frozenset(v1["events"])})
     assert after_v3["events"] == ["slots:own"]
 
 
@@ -252,20 +261,35 @@ def test_an_entry_left_waiting_stays_waiting_after_an_automatic_update_dropped_i
     assert get_app(APP)["approvedGrants"]["events"] == ["slots:own"]
 
 
-def test_an_update_refuses_when_the_declared_before_record_cannot_be_written(tmp_path, monkeypatch):
+def test_an_update_refuses_when_the_declared_before_record_cannot_be_read(tmp_path, monkeypatch):
     _installed_v1(tmp_path)
 
-    def unwritable(_name, _entries):
-        raise OSError("read-only")
+    def unreadable(_name, _seed):
+        raise OSError("unreadable")
 
-    monkeypatch.setattr(protected_app_state, "declared_before_with", unwritable)
+    monkeypatch.setattr(protected_app_state, "declared_before", unreadable)
     result = update_app(_source(tmp_path, "v2", "2.0.0", api=[OLD_API], events=["slots:own"]))
 
     assert not result.ok
     assert result.error_code == "app_update_grants_record"
 
 
-def test_a_re_registration_refuses_when_the_declared_before_record_cannot_be_written(
+def test_an_update_whose_record_write_fails_rolls_back(tmp_path, monkeypatch):
+    _installed_v1(tmp_path)
+    before = protected_app_state.read_declared_before(APP)
+
+    def unwritable(_name, _before, _entries):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(protected_app_state, "record_declared", unwritable)
+    result = update_app(_source(tmp_path, "v2", "2.0.0", api=[OLD_API], events=["slots:own"]))
+
+    assert not result.ok
+    assert get_app(APP)["version"] == "1.0.0"
+    assert protected_app_state.read_declared_before(APP) == before
+
+
+def test_a_re_registration_refuses_when_the_declared_before_record_cannot_be_read(
     monkeypatch,
 ):
     def _register(version):
@@ -274,10 +298,10 @@ def test_a_re_registration_refuses_when_the_declared_before_record_cannot_be_wri
 
     assert _register("1.0.0").ok
 
-    def unwritable(_name, _entries):
-        raise OSError("read-only")
+    def unreadable(_name, _seed):
+        raise OSError("unreadable")
 
-    monkeypatch.setattr(protected_app_state, "declared_before_with", unwritable)
+    monkeypatch.setattr(protected_app_state, "declared_before", unreadable)
     result = _register("2.0.0")
 
     assert not result.ok
@@ -291,6 +315,7 @@ def test_the_first_update_with_no_record_seeds_it_and_approves_a_routine_entry(t
         _source(tmp_path, "v1", api=[OLD_API], events=["slots:own", "notification"])
     ).ok
     manager_mod._write_approved_grants(APP, {"api": [OLD_API], "events": ["slots:own"]})
+    _as_pre_change_install()
     assert protected_app_state.read_declared_before(APP) == {}
 
     # The first update approves an added routine entry: no prompt comes back.
@@ -302,7 +327,7 @@ def test_the_first_update_with_no_record_seeds_it_and_approves_a_routine_entry(t
     assert "notification" in protected_app_state.read_declared_before(APP)["events"]
 
 
-def test_an_update_over_a_damaged_app_json_holds_every_added_entry_from_then_on(tmp_path):
+def test_a_pre_change_app_with_a_damaged_app_json_holds_every_added_entry(tmp_path):
     from kiro_crew.apps.manager_records import app_dir
 
     # v1 declares ``notification``; the owner leaves it waiting; then its app.json breaks.
@@ -310,6 +335,7 @@ def test_an_update_over_a_damaged_app_json_holds_every_added_entry_from_then_on(
         _source(tmp_path, "v1", api=[OLD_API], events=["slots:own", "notification"])
     ).ok
     manager_mod._write_approved_grants(APP, {"api": [OLD_API], "events": ["slots:own"]})
+    _as_pre_change_install()
     (app_dir(APP) / APP_MANIFEST_FILENAME).write_text("{not json", encoding="utf-8")
 
     # v2 drops ``notification``; what v1 declared is lost, so the record says so.
@@ -325,7 +351,7 @@ def test_an_update_over_a_damaged_app_json_holds_every_added_entry_from_then_on(
     assert get_app(APP)["approvedGrants"]["events"] == ["slots:own"]
 
 
-def test_a_re_registration_over_a_damaged_app_json_marks_the_history_incomplete():
+def test_a_pre_change_registration_with_a_damaged_app_json_marks_the_history_incomplete():
     from kiro_crew.apps.manager_records import app_dir
 
     def _register(version, events):
@@ -335,6 +361,7 @@ def test_a_re_registration_over_a_damaged_app_json_marks_the_history_incomplete(
     # v1 declares ``subagent``; the owner leaves it waiting; then its app.json breaks.
     assert _register("1.0.0", ["slots:own", "subagent"]).ok
     manager_mod._write_approved_grants(APP, {"api": [], "events": ["slots:own"]})
+    _as_pre_change_install()
     (app_dir(APP) / APP_MANIFEST_FILENAME).write_text("{not json", encoding="utf-8")
 
     assert _register("2.0.0", ["slots:own"]).ok
@@ -385,7 +412,7 @@ def test_a_re_registration_that_approves_entries_itself_writes_a_sel_row(monkeyp
 
 
 def test_a_failed_uninstall_puts_the_declared_before_record_back():
-    protected_app_state.declared_before_with(APP, {"events": ["notification"]})
+    protected_app_state.record_declared(APP, {}, {"events": ["notification"]})
     snapshot = protected_app_state.snapshot_app(APP)
     protected_app_state.forget_grants(APP)
 
@@ -394,22 +421,56 @@ def test_a_failed_uninstall_puts_the_declared_before_record_back():
     assert protected_app_state.read_declared_before(APP) == {"events": frozenset({"notification"})}
 
 
-def test_an_unreadable_declared_before_record_approves_nothing_new(monkeypatch):
-    def unreadable(_name):
-        raise ValueError("unreadable")
+@pytest.mark.parametrize("damage", [b"{not json", b"\xff"], ids=["not-json", "not-utf8"])
+def test_a_damaged_declared_before_record_holds_every_added_entry(tmp_path, damage):
+    _installed_v1(tmp_path)
+    protected_app_state._declared_before_path(APP).write_bytes(damage)
 
-    monkeypatch.setattr(protected_app_state, "declared_before_with", lambda _n, _e: unreadable(_n))
-    approved = _approved_grants_after_update(
-        APP,
-        existing_approved={"events": ["slots:own"]},
-        old_permissions={"events": ["slots:own"]},
-        new_permissions={"events": ["slots:own", "notification"]},
+    assert update_app(
+        _source(tmp_path, "v2", "2.0.0", api=[OLD_API], events=["slots:own", "subagent"])
+    ).ok
+
+    assert get_app(APP)["approvedGrants"]["events"] == ["slots:own"]
+    assert protected_app_state.HISTORY_INCOMPLETE in protected_app_state.read_declared_before(APP)
+
+
+def test_an_app_json_that_dropped_a_waiting_entry_does_not_approve_it(tmp_path):
+    from kiro_crew.apps.manager_records import app_dir
+
+    # v1 declares ``notification``; the owner leaves it waiting.
+    assert install_app(
+        _source(tmp_path, "v1", api=[OLD_API], events=["slots:own", "notification"])
+    ).ok
+    manager_mod._write_approved_grants(APP, {"api": [OLD_API], "events": ["slots:own"]})
+    # Something that can write the app tree rewrites a valid app.json without it.
+    manifest_path = app_dir(APP) / APP_MANIFEST_FILENAME
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["permissions"]["events"] = ["slots:own"]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    # The update reads the protected record, so ``notification`` still waits.
+    assert update_app(
+        _source(tmp_path, "v2", "2.0.0", api=[OLD_API], events=["slots:own", "notification"])
+    ).ok
+    assert get_app(APP)["approvedGrants"]["events"] == ["slots:own"]
+
+
+def test_a_pre_change_app_is_seeded_once_from_its_app_json(tmp_path):
+    assert install_app(
+        _source(tmp_path, "v1", api=[OLD_API], events=["slots:own", "notification"])
+    ).ok
+    manager_mod._write_approved_grants(APP, {"api": [OLD_API], "events": ["slots:own"]})
+    _as_pre_change_install()
+
+    assert update_app(_source(tmp_path, "v2", "2.0.0", api=[OLD_API], events=["slots:own"])).ok
+    # Seeded from v1's app.json, then v2's own entries: no further seed reads app.json.
+    assert protected_app_state.read_declared_before(APP)["events"] == frozenset(
+        {"slots:own", "notification"}
     )
-    assert approved["events"] == ["slots:own"]
 
 
 def test_an_uninstall_forgets_the_declared_before_record():
-    protected_app_state.declared_before_with(APP, {"events": ["notification"]})
+    protected_app_state.record_declared(APP, {}, {"events": ["notification"]})
     protected_app_state.forget_grants(APP)
     assert protected_app_state.read_declared_before(APP) == {}
 
@@ -470,8 +531,7 @@ def test_an_update_holds_every_family_an_install_withholds_but_agent_tools():
     ],
 )
 def test_an_added_broad_event_scope_is_held(scope):
-    approved = _approved_grants_after_update(
-        APP,
+    approved = _after_update(
         existing_approved={"api": [], "events": ["slots:own"]},
         old_permissions={"events": ["slots:own"]},
         new_permissions={"events": ["slots:own", scope]},
@@ -481,8 +541,7 @@ def test_an_added_broad_event_scope_is_held(scope):
 
 @pytest.mark.parametrize("scope", ["slots:own", "subagent", "notification"])
 def test_an_added_own_scope_event_is_approved(scope):
-    approved = _approved_grants_after_update(
-        APP,
+    approved = _after_update(
         existing_approved={"api": [], "events": []},
         old_permissions={"events": []},
         new_permissions={"events": [scope]},

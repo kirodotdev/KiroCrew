@@ -333,6 +333,7 @@ def register_external_app(
     prior_owner_disabled = protected_app_state.owner_disabled(name)
     approved_grants: dict[str, list[str]] | None
     update_approved = ""
+    declared_before: dict[str, frozenset[str]] = {}
     if not manifest_data:
         if existing:
             approved_grants = _effective_approved_grants(name, existing)
@@ -354,17 +355,17 @@ def register_external_app(
         approved_grants = _consented_grant_entries(new_permissions)
     elif existing:
         try:
-            # Written before any swap, as ``update_app`` does: an entry the owner left
-            # waiting stays held after a version that dropped it.
+            # From the protected record, as ``update_app`` reads it: app.json only seeds
+            # an app registered before the record existed.
             prior_source = grant_source(prior_manifest)
-            protected_app_state.declared_before_with(
+            declared_before = protected_app_state.declared_before(
                 name, None if prior_source is None else _declared_grant_entries(prior_source)
             )
-        except (OSError, ValueError):
+        except OSError:
             return AppResult(
                 ok=False,
                 name=name,
-                error="the record of the app's earlier grants could not be written",
+                error="the record of the app's earlier grants could not be read",
                 error_code="app_update_grants_record",
             )
         approved_grants = _approved_grants_after_update(
@@ -372,6 +373,7 @@ def register_external_app(
             existing_approved=prior_grants,
             old_permissions=grant_source(prior_manifest),
             new_permissions=new_permissions,
+            declared_before=declared_before,
         )
         from kiro_crew.apps.update_held_grants import approved_by_update
 
@@ -431,9 +433,17 @@ def register_external_app(
 
         # The writes below can roll back, so the App's Crew API grant is changed only
         # once they have all landed.
+        declared_recorded = False
+        prior_declared_text: str | None = None
         with crew_api_grant.held_until_commit(name):
             try:
                 if manifest_data:
+                    # This version's entries, so the next registration reads them from
+                    # the protected record and never from app.json.
+                    prior_declared_text = protected_app_state.record_declared(
+                        name, declared_before, _declared_grant_entries(new_permissions)
+                    )
+                    declared_recorded = True
                     # Narrowing first: the new set is a subset of the old one, so
                     # it is safe beside either manifest.
                     _write_approved_grants(name, approved_grants)
@@ -453,6 +463,8 @@ def register_external_app(
                     # The set first, exactly as it was before this registration.
                     if manifest_data:
                         _restore_approved_grants(name, prior_grants_text)
+                    if declared_recorded:
+                        protected_app_state.restore_declared_before(name, prior_declared_text)
                     # A widening write that turned the app off recorded a disable; the
                     # rollback puts the record back, so it puts that mark back too.
                     protected_app_state.set_owner_disabled(name, prior_owner_disabled)
@@ -532,6 +544,11 @@ def register_external_app(
             approvedGrantsStored=approved_grants is not None,
         )
         if approved_grants is not None:
+            if manifest_data:
+                # What this first version declares, for its first re-registration.
+                protected_app_state.record_declared(
+                    name, {}, _declared_grant_entries(new_permissions)
+                )
             _write_approved_grants(name, approved_grants)
         else:
             # Nothing declared yet: the first manifest this route sends is approved
