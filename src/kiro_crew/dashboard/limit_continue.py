@@ -74,8 +74,9 @@ STARTED_TTL_SECS = 300
 #: The most chats whose started continue is remembered at once; the oldest goes first.
 STARTED_CAP = 64
 
-#: 9999-12-31T23:59:59Z, the last second a ``datetime`` can print.
-_LAST_EPOCH = 253402300799
+#: 3000-12-31T23:59:59Z, the last second ``datetime.fromtimestamp`` renders on every platform
+#: (Windows' ``gmtime`` stops there; Linux and macOS go on to year 9999).
+_LAST_EPOCH = 32535215999
 
 
 @dataclass
@@ -135,9 +136,9 @@ def _parsed_instant(raw: object) -> float | None:
 
 
 def _instant(raw: object) -> float | None:
-    """Epoch seconds of a reset to schedule; ``None`` for anything else or past year 9999.
+    """Epoch seconds of a reset to schedule; ``None`` for anything else or past year 3000.
 
-    The resume time (reset plus margin) is printed as a UTC date, which stops at year 9999.
+    The resume time (reset plus margin) is printed as a UTC date, which stops at year 3000 on Windows.
     """
     epoch = _parsed_instant(raw)
     if epoch is None or epoch > _LAST_EPOCH - RESUME_MARGIN_SECS:

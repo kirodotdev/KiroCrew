@@ -784,3 +784,13 @@ class TestAnInstantPastTheCalendar:
             "meta": {"kind": "usage_limit", "reset_at": "9999-12-31T23:59:59+00:00"},
         }
         assert limit_continue.limit_reset_of([row]) is None
+
+    def test_a_reset_past_year_3000_is_not_a_time_every_platform_can_print(self):
+        row = {
+            "role": "error",
+            "content": "limit",
+            "meta": {"kind": "usage_limit", "reset_at": "3001-01-01T00:00:00+00:00"},
+        }
+        assert limit_continue.limit_reset_of([row]) is None
+        row["meta"]["reset_at"] = "3000-12-30T00:00:00+00:00"
+        assert limit_continue.limit_reset_of([row]) is not None
