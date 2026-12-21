@@ -206,21 +206,31 @@ async def test_the_kiro_cli_3_12_kiro_path_sign_in_is_served(tmp_path):
     assert await answer(second, kss.METHOD_SECRET_GET, {"key": owned}) == {"value": _TOKEN_VALUE}
 
 
+def _registration(client_id: str, name: str = "Kiro") -> str:
+    """A ``client`` value shaped like the engine's."""
+    return json.dumps({"client_id": client_id, "client_name": name})
+
+
 @pytest.mark.asyncio
-async def test_a_client_registration_moves_to_the_path_client_key(tmp_path):
+@pytest.mark.parametrize("changed", [False, True], ids=["as-read", "changed"])
+async def test_a_client_registration_moves_to_the_path_client_key(tmp_path, changed):
+    old = _registration("C1")
+    moved = _registration("C1", "moved") if changed else old
     first = _server(tmp_path)
-    await first.answer(kss.METHOD_SECRET_STORE, {"key": _CLIENT_KEY, "value": "legacy"})
+    await first.answer(kss.METHOD_SECRET_STORE, {"key": _CLIENT_KEY, "value": old})
     await first.answer(kss.METHOD_SECRET_STORE, {"key": _TOKENS_KEY, "value": _TOKEN_VALUE})
 
     engine = _server(tmp_path)
     assert await engine.answer(kss.METHOD_SECRET_GET, {"key": _PATH_CLIENT_KEY}) == {}
-    assert await engine.answer(kss.METHOD_SECRET_GET, {"key": _CLIENT_KEY}) == {"value": "legacy"}
-    await engine.answer(kss.METHOD_SECRET_STORE, {"key": _PATH_CLIENT_KEY, "value": "reg"})
+    assert await engine.answer(kss.METHOD_SECRET_GET, {"key": _CLIENT_KEY}) == {"value": old}
+    await engine.answer(kss.METHOD_SECRET_STORE, {"key": _PATH_CLIENT_KEY, "value": moved})
     await engine.answer(kss.METHOD_SECRET_DELETE, {"key": _CLIENT_KEY})
 
+    # A changed registration is another one, so the tokens keep the one they have.
     later = _server(tmp_path)
-    assert await later.answer(kss.METHOD_SECRET_GET, {"key": _CLIENT_KEY}) == {}
-    assert await later.answer(kss.METHOD_SECRET_GET, {"key": _PATH_CLIENT_KEY}) == {"value": "reg"}
+    kept = {"value": old} if changed else {}
+    assert await later.answer(kss.METHOD_SECRET_GET, {"key": _CLIENT_KEY}) == kept
+    assert await later.answer(kss.METHOD_SECRET_GET, {"key": _PATH_CLIENT_KEY}) == {"value": moved}
     assert await later.answer(kss.METHOD_SECRET_GET, {"key": _TOKENS_KEY}) == {
         "value": _TOKEN_VALUE
     }
@@ -603,6 +613,10 @@ class _HeldWrite(kss.McpGrantStore):
         self.reads_after_write.append(self.written)
         return super().get(key)
 
+    def saved_client(self, names):
+        self.reads_after_write.append(self.written)
+        return super().saved_client(names)
+
     async def store_together(self, values: dict[str, str]) -> dict[str, str]:
         self.writing.set()
         await self.release.wait()
@@ -967,10 +981,10 @@ async def test_a_linked_grant_directory_is_refused(tmp_path):
 async def test_a_vault_failure_is_a_value_free_refusal(tmp_path, monkeypatch, caplog):
     store = kss.McpGrantStore(tmp_path)
 
-    async def boom(key, value):
+    def boom(name, value):
         raise ValueError(f"cannot write {tmp_path} {value}")
 
-    monkeypatch.setattr(store, "store", boom)
+    monkeypatch.setattr(store._vault, "_encrypt_entry", boom)
     caplog.set_level(logging.DEBUG)
     with pytest.raises(kss.SecretStorageRefused) as exc:
         await kss.SecretStorageServer(store).answer(

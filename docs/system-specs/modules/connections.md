@@ -1888,8 +1888,19 @@ or the entry's `dcr_client_name`) once per card in the vault entry
 `CONNECTIONS_<SLUG>_OAUTH_CLIENT`, with the token auth method the AS lists
 (`none` first), and registers again when the redirect or issuer differs, the
 secret has expired, the entry does not decrypt (a vault key that opens no entry
-raises instead, and nothing is written), or after `invalid_client` (the card then
-asks to reconnect).
+raises instead, and nothing is written), after `invalid_client` (the card then
+asks to reconnect), or when a sign-in opened with the stored client got no answer
+on its callback in this gateway run (`crew_oauth_dcr.sign_in_opened`: one mark per
+key, for the stored client only, set once the mint row shows the link, cleared by
+any answer for that sign-in's `state` (`sign_in_answered`) or when the client is
+replaced). A server that refuses the client's redirect shows its own
+error page and never calls back, so the next Connect registers a new client
+instead of failing the same way. That client is staged (`Plan.staged`), on a card
+as on an owner-added server: the stored client and the pair it issued stay until
+the new client's code swap succeeds, which writes both in one vault write
+(`keep_client`). When the server refuses that new registration (a 429, for
+example) and the stored client is still usable, the Connect reuses the stored
+client.
 Every authorize, token and refresh call sends `resource`; `offline_access` is
 asked for when listed; the callback's `iss` is checked (one that does not parse
 is a mismatch). A pre-registered provider's callback `iss` is checked the same way when its

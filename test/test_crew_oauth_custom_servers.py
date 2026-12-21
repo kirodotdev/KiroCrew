@@ -650,3 +650,39 @@ def test_a_custom_server_with_a_long_dcr_client_id_reaches_consent(vendor, monke
         await row["client"].shutdown()
 
     asyncio.run(_run())
+
+
+def test_an_owner_servers_unanswered_client_is_replaced_while_the_stored_one_stays(
+    vendor, monkeypatch
+):
+    """The stored client stays until a swap succeeds, so each try without an answer registers anew."""
+    from kiro_crew.connections import mint
+
+    monkeypatch.setattr(crew_oauth_dcr, "DCR_CALLBACK_PORT", 0)
+    monkeypatch.setattr(mint, "_mints", {})
+    doc = vendor.docs[f"{ISS}/.well-known/oauth-authorization-server"]
+    doc["registration_endpoint"] = "https://acme.example/register"
+    doc["token_endpoint_auth_methods_supported"] = ["none"]
+    vendor.posts["https://acme.example/register"] = [
+        (201, {"client_id": "old"}, ""),
+        (201, {"client_id": "new-1"}, ""),
+        (201, {"client_id": "new-2"}, ""),
+    ]
+    key = crew_oauth.custom_key("acme", MCP)
+    custom = {"slug": "acme", "mcp_url": MCP, "entry": {"url": MCP}}
+    stored = asyncio.run(crew_oauth_dcr.prepare_custom(key, MCP, {})).client
+    crew_oauth_dcr.keep_client(key, stored, crew_oauth.Tokens("at", "rt", None, "", client="old"))
+
+    async def _open() -> str:
+        await crew_oauth.start_mint_row(key, (), custom)
+        row = mint._mints["acme"]
+        assert row["state"] == "waiting", row.get("reason")
+        row["watcher"].cancel()
+        await asyncio.gather(row["watcher"], return_exceptions=True)
+        await row["client"].shutdown()
+        return row["client"]._dcr.client.client_id
+
+    assert [asyncio.run(_open()) for _ in range(3)] == ["old", "new-1", "new-2"]
+    # Staged only: the stored client and its pair are still the working ones.
+    assert ClientStore().read(key)[0].client_id == "old"
+    assert TokenStore().read(key)[0].access == "at"
