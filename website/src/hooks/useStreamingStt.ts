@@ -69,7 +69,9 @@ interface Opts {
   onFinal: (text: string, parts: TranscriptParts) => void
   /** Capture ended and finals may still arrive, including an automatic buffer stop. */
   onCaptureStop?: () => void
-  onError?: (msg: string) => void
+  /** *code*: the server's code for the failure, for a caller that acts on the
+   *  cause; the message is in the language of its moment. */
+  onError?: (msg: string, code?: string) => void
   /** Live input level in [0,1] for the recording meter. */
   onLevel?: (v: number) => void
   /** Active capture device: human label + the live track's deviceId. The id is
@@ -442,6 +444,7 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
           onErrorRef.current?.(
             streamErrorMessage(String(msg.code || ''), String(msg.message || '')) ||
             i18nT('hooks.useStreamingStt.stt_error'),
+            String(msg.code || ''),
           )
           rejectReady(new Error(msg.message || 'stt error'))
           // Fatal frames end capture immediately; a native decoder may take

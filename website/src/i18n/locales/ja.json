@@ -5344,6 +5344,8 @@
       "custom_answer": "カスタム回答",
       "dismiss": "却下",
       "dismiss_hint": "質問を却下すると、エージェントは回答を待つのをやめます。",
+      "dismiss_hint_short": "却下すると、エージェントは回答を待たずに続けます。",
+      "dismiss_hint_short_all_other": "却下すると、エージェントは {{n}} 件の質問をすべて飛ばして続けます。",
       "dismiss_question_without_answering": "質問に答えずに却下",
       "n_still_unanswered": "未回答 {{count}} 件",
       "next": "次へ",
@@ -23027,10 +23029,17 @@
       "voice_setup": "設定で音声入力を設定してください",
       "take_heard_words": "「{{words}}」を送信",
       "not_sent": "未送信",
+      "not_sent_dropped": "未送信です。送信を押さないと数秒後に破棄されます。",
+      "kept_goes": "{{time}}後に破棄されます",
+      "allow_at_end": "許可するには最後までスクロール",
+      "card_needs_ok": "許可が必要です",
+      "card_has_question": "質問があります",
+      "answer_not_sent": "回答を送信できませんでした。もう一度回答してください。",
       "stop_listening": "聞き取りを停止",
       "stop_voice": "読み上げを停止",
       "listening_ended": "聞き取りを停止しました",
-      "status_speaking": "読み上げ中"
+      "status_speaking": "読み上げ中",
+      "voice_failed": "音声入力に失敗しました"
     },
     "step": {
       "an_app": "アプリ",

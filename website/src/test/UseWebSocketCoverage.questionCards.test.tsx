@@ -192,7 +192,7 @@ describe('useWebSocket frame router', () => {
     })
     render(<Provider store={testStore}><PendingQuestionCard slotKey={ACTIVE} onFallbackSend={vi.fn()} /></Provider>)
     fireEvent.click(screen.getByText('Yes'))
-    await waitFor(() => expect(chat().pendingQuestions[ACTIVE]?.draftAnswers).toEqual({ 'Ship?': 'Yes' }))
+    await waitFor(() => expect(chat().pendingQuestions[ACTIVE]?.draftAnswers).toEqual({ 'Ship?': ['Yes'] }))
     act(() => {
       globalStore.dispatch(setQuestionDraft({ slot: ACTIVE, answers: { 'Ship?': 'Yes' } }))
       ws.simulateMessage({ type: 'question_card_resolved', data: { ask_id: 'ask-mounted', reason: 'answered' } })

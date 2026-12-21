@@ -5444,6 +5444,9 @@
       "custom_answer": "कस्टम उत्तर",
       "dismiss": "खारिज करें",
       "dismiss_hint": "प्रश्न खारिज करने पर एजेंट उत्तर की प्रतीक्षा करना बंद कर देगा।",
+      "dismiss_hint_short": "खारिज करने पर एजेंट तुम्हारे उत्तर के बिना काम जारी रखेगा।",
+      "dismiss_hint_short_all_one": "खारिज करने पर एजेंट {{n}} प्रश्न छोड़कर काम जारी रखेगा।",
+      "dismiss_hint_short_all_other": "खारिज करने पर एजेंट सभी {{n}} प्रश्न छोड़कर काम जारी रखेगा।",
       "dismiss_question_without_answering": "उत्तर दिए बिना प्रश्न खारिज करें",
       "n_still_unanswered": "{{count}} अनुत्तरित",
       "next": "आगे",
@@ -23559,10 +23562,17 @@
       "voice_setup": "सेटिंग्स में वॉइस इनपुट सेट अप करो",
       "take_heard_words": "“{{words}}” भेजो",
       "not_sent": "नहीं भेजा गया",
+      "not_sent_dropped": "नहीं भेजा गया। भेजो न दबाने पर कुछ सेकंड में हटा दिया जाएगा।",
+      "kept_goes": "{{time}} में हटा दिया जाएगा",
+      "allow_at_end": "अनुमति देने के लिए अंत तक स्क्रोल करो",
+      "card_needs_ok": "तुम्हारी अनुमति चाहिए",
+      "card_has_question": "एक सवाल है",
+      "answer_not_sent": "तुम्हारा जवाब नहीं पहुँचा। फिर से जवाब दो।",
       "stop_listening": "सुनना बंद करो",
       "stop_voice": "ज़ोर से पढ़ना रोको",
       "listening_ended": "सुनना रुक गया",
-      "status_speaking": "ज़ोर से पढ़ा जा रहा है"
+      "status_speaking": "ज़ोर से पढ़ा जा रहा है",
+      "voice_failed": "वॉइस इनपुट विफल रहा"
     },
     "step": {
       "an_app": "किसी ऐप",
