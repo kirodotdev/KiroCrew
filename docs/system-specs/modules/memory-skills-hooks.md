@@ -8390,7 +8390,7 @@ a signed-in account whose own Kiro memory sync is on. It stops when any of these
 
 | Control | Who sets it | Where it is read |
 |---|---|---|
-| `memory.cloud_sync_enabled` (default `true`) | the owner: Settings → Advanced, `kirocrew config set`, or `config.json` | `control.refusal`, before any request |
+| `memory.cloud_sync_enabled` (default `true`) | the owner: the **Sync memory to the Kiro account** switch on Settings → Memory (its Settings tab), `kirocrew config set`, or `config.json` | `control.refusal`, before any request |
 | `capabilities.memory_cloud_sync` in `security_policy.json` | an administrator; nothing in the data home lifts it. An LTS build keeps it off until a policy names it (`BASELINE_CONTROLS`) | `control.policy_forbids` (policy layer only), before any request |
 | the account's and organization's memory sync | the person or their organization, in Kiro | the Kiro service, when a request arrives (`disabled`) |
 
@@ -8403,7 +8403,7 @@ listing or download.
 | Entry point | When refused |
 |---|---|
 | a sync round (`service._run_round`) | `status.json` records `stopped: <code>`; the wait ends at the first visit after the control allows it again |
-| the first-run list and load (`restore_live.availability`) | the list is empty with the code as its reason, which the page words; the load answers 409 (`sync_off`) or 403 (`sync_forbidden`) |
+| the first-run list and load (`restore_live.availability`) | the list is empty with the code as its reason, which the page words (for `sync_off` it names Settings → Memory, where the switch is); the load answers 409 (`sync_off`) or 403 (`sync_forbidden`) |
 | the gateway start that would publish a staged load (`restore_live._activate`) | the stage is discarded; loading takes a fresh selection |
 | `kirocrew setup --restore-memory` | exits with the reason before it lists anything |
 
@@ -8413,6 +8413,21 @@ dashboard's `PATCH /api/config/kirocrew` and `kirocrew config set`) refuse to st
 under a policy that forbids sync, so a forbidden Crew never shows a switch that is on and
 does nothing; `false` is always accepted. Turning sync off stops the exchange. It deletes
 nothing: what the account already holds stays until the person deletes it in Kiro Files.
+
+**The switch on the Memory page** (`MemoryCloudSyncSetting.tsx`). Settings → Memory, on its
+Settings tab, shows the owner's setting as one switch, saved through
+`PATCH /api/config/kirocrew` for `memory.cloud_sync_enabled` alone. The switch shows this
+Crew's setting only: the sign-in and the account's own switch are answered by the Kiro
+service, which the page does not ask, so the tip beside the label names that second
+switch. The switch can be pressed only when both reads have answered and the policy
+permits sync (`memory_cloud_sync_permitted: true` on `GET /api/dashboard/config`), so a
+forbidden Crew never sends a write, however slowly the policy answers. Until then it is
+disabled and marked busy with its ordinary description: the policy line is not shown before
+the policy has answered. A read that fails, or a policy answer that is not a boolean, keeps
+the switch disabled with the card's load notice and a retry. Under a policy that forbids
+sync (`false`) the switch is off and disabled with the policy line. A refused or failed
+save shows the card's save notice and leaves the switch at the saved value.
+Settings → Advanced lists the key with a link to this switch, not a second control.
 
 **What is sent** (`kinds.py`). The kinds of item are defined once, and a kind is sent only
 when both ways back exist for it: a delete made in Kiro Files can be applied to it here, and

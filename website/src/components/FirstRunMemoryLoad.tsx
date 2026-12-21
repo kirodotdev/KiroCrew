@@ -24,7 +24,70 @@ const ASK_AGAIN_MS = 3000
 
 export const MEMORY_LOAD_INSTANCES_KEY = ['memory', 'cloud-restore', 'instances'] as const
 
-/** Why the list is empty or a load was refused: the cause, or the owner's next step. */
+/**
+ * What a `reason` on the list answer is, which decides how it is drawn:
+ *
+ * - `result`: the lookup worked and there is nothing to pick. A plain sentence.
+ * - `refusal`: this Crew, this host or the account cannot take a load, or cannot
+ *   yet. A plain sentence that says why; the gateway's `retry` says whether a
+ *   retry is offered.
+ * - `failure`: the list could not be looked up. An error notice with a retry,
+ *   never the sentence for an empty list.
+ */
+export type ListReasonKind = 'result' | 'refusal' | 'failure'
+
+/** Every reason the list route answers with. A code not named here reads as a refusal. */
+const LIST_REASON_KINDS: Record<string, ListReasonKind> = {
+  no_instances: 'result',
+  // This Crew or this host, for good.
+  unsupported: 'refusal',
+  shared_crew: 'refusal',
+  provider_managed: 'refusal',
+  already_loaded: 'refusal',
+  not_empty: 'refusal',
+  crewmate_conflict: 'refusal',
+  interrupted: 'refusal',
+  sync_forbidden: 'refusal',
+  // Something the owner changes elsewhere.
+  not_signed_in: 'refusal',
+  sign_in_changed: 'refusal',
+  sync_off: 'refusal',
+  sync_disabled: 'refusal',
+  region_unsupported: 'refusal',
+  // Clears by itself.
+  migration_running: 'refusal',
+  sync_pending: 'refusal',
+  in_progress: 'refusal',
+  // The lookup itself, here or at Kiro.
+  unavailable: 'failure',
+  cloud_unavailable: 'failure',
+  account_unverified: 'failure',
+  forbidden: 'failure',
+  snapshot_expired: 'failure',
+  source_changed: 'failure',
+  not_found: 'failure',
+}
+
+export function listReasonKind(code: string): ListReasonKind {
+  return Object.hasOwn(LIST_REASON_KINDS, code) ? LIST_REASON_KINDS[code] : 'refusal'
+}
+
+/**
+ * The list's own reason, or `null` when the answer does not carry it.
+ *
+ * The answer holds three separate things: the list's reason, how to come back
+ * from it (`retry`), and the outcome of the last activation (`status`). A gateway
+ * that names the activation's code apart (`activation_reason`) leaves `reason` to
+ * the list. One that does not writes that code over `reason`, so after a refused
+ * activation the list's reason is unknown and is never guessed from it.
+ */
+export function listReasonOf(answer: MemoryCloudRestoreList): string | null {
+  if (answer.status !== 'activation_failed') return answer.reason
+  return typeof answer.activation_reason === 'string' ? answer.reason : null
+}
+
+/** Why the list is empty or a load was refused: the cause, or the owner's next step.
+ *  A list that could not be looked up has its own sentence (`lookupFailureText`). */
 function reasonText(code: string, hostCanRestore = true): string {
   switch (code) {
     case 'not_signed_in':
@@ -52,8 +115,6 @@ function reasonText(code: string, hostCanRestore = true): string {
       return i18nT('components.onboardingFlow.load_memory_reason_busy')
     case 'interrupted':
       return i18nT('components.onboardingFlow.load_memory_reason_interrupted')
-    case 'cloud_unavailable':
-      return i18nT('components.onboardingFlow.load_memory_failed_cloud')
     case 'unsupported':
       if (!hostCanRestore) return i18nT('components.onboardingFlow.load_memory_reason_unsupported_host')
       return i18nT('components.onboardingFlow.load_memory_reason_refused')
@@ -88,6 +149,26 @@ function failureText(error: unknown): string {
     default:
       return i18nT('components.onboardingFlow.load_memory_failed')
   }
+}
+
+/** The sentence for a list that could not be looked up, by the code the gateway answered. */
+function lookupFailureText(code: string): string {
+  return code === 'cloud_unavailable'
+    ? i18nT('components.onboardingFlow.load_memory_failed_cloud')
+    : i18nT('components.onboardingFlow.load_memory_reason_refused')
+}
+
+/** A lookup that failed, whether the route refused the request or answered with a failure code. */
+function LookupFailure({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2" data-testid="memory-load-lookup-failed">
+      {/* No hand-off: first run has no chat to hand an error to yet. */}
+      <ErrorNotice variant="inline" message={message} />
+      <HiddenWhileWaiting message={message}>
+        <Btn type="button" onClick={onRetry}>{i18nT('components.onboardingFlow.load_memory_retry')}</Btn>
+      </HiddenWhileWaiting>
+    </div>
+  )
 }
 
 function instanceName(instance: MemoryCloudRestoreInstance): string {
@@ -172,24 +253,32 @@ export default function FirstRunMemoryLoad() {
     )
   }
 
-  // The gateway says whether a refused activation kept its stage. A kept stage
-  // needs another restart. A discarded one must be selected and confirmed again.
+  // The outcome of the last activation is its own state, apart from the list's
+  // reason. The gateway says whether a refused activation kept its stage. A kept
+  // stage needs another restart and nothing else. A discarded one must be selected
+  // and confirmed again, so its notice sits above whatever the list says now: the
+  // instances, or why there are none and the retry.
   // Neither a failed start nor its staged count is a completion.
   const failed = receipt?.status === 'activation_failed'
   const stageKept = failed && receipt.stage_kept
-  const refusalNotice = failed && (
+  const activationNotice = failed && (
     <ErrorNotice variant="inline" noHandoffReason="First run has no chat yet."
       message={stageKept
         ? i18nT('components.onboardingFlow.load_memory_activation_restart', { command: RESTART_COMMAND })
         : i18nT('components.onboardingFlow.load_memory_activation_reselect')} />
   )
-  if (failed && (stageKept || !instances.length)) {
-    return <div data-testid="memory-load">{refusalNotice}</div>
+  if (stageKept) {
+    return <div data-testid="memory-load">{activationNotice}</div>
   }
-  if (!open) {
+  // With nothing to select, the reason and the retry are the owner's next step:
+  // they are shown without a press on the entry point.
+  const nothingToSelect = failed && !instances.length
+  // Stays open once pressed, so a retry that finds instances shows them in place.
+  const askAgain = () => { setOpen(true); void list.refetch() }
+  if (!open && !nothingToSelect) {
     return (
       <>
-        {refusalNotice}
+        {activationNotice}
         <Btn type="button" onClick={() => setOpen(true)} data-testid="memory-load-open">
           {i18nT('components.onboardingFlow.load_memory_open')}
         </Btn>
@@ -197,37 +286,44 @@ export default function FirstRunMemoryLoad() {
       </>
     )
   }
+  const listReason = list.data ? listReasonOf(list.data) : null
+  const lookupFailure = listReason !== null && listReasonKind(listReason) === 'failure' ? lookupFailureText(listReason) : null
+  // A reason this answer does not carry still says how to come back: every reason
+  // that clears by itself has the one sentence.
+  const reasonSentence = listReason !== null
+    ? reasonText(listReason, list.data?.can_restore)
+    : list.data?.retry === 'auto' ? reasonText('in_progress') : ''
   return (
     <div data-testid="memory-load" aria-live="polite">
-      {refusalNotice}
+      {activationNotice}
       <div className="text-[11px] uppercase tracking-wide text-muted mb-1.5">{i18nT('components.onboardingFlow.load_memory_open')}</div>
       {load.isPending ? (
         <p role="status" data-testid="memory-load-running">{i18nT('components.onboardingFlow.load_memory_running')}</p>
       ) : list.isPending ? (
         <p role="status">{i18nT('components.onboardingFlow.load_memory_looking')}</p>
       ) : list.isError ? (
-        <div className="flex flex-wrap items-center gap-2">
-          {/* No hand-off: first run has no chat to hand an error to yet. */}
-          <ErrorNotice variant="inline" message={failureText(list.error)} />
-          <HiddenWhileWaiting message={failureText(list.error)}>
-            <Btn type="button" onClick={() => void list.refetch()}>{i18nT('components.onboardingFlow.load_memory_retry')}</Btn>
-          </HiddenWhileWaiting>
-        </div>
+        <LookupFailure message={failureText(list.error)} onRetry={askAgain} />
       ) : (
         <>
           {/* No hand-off: first run has no chat to hand an error to yet. */}
           <ErrorNotice variant="inline" message={load.isError ? failureText(load.error) : null} />
           {instances.length === 0 ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <p data-testid="memory-load-reason" role={list.data.retry === 'auto' ? 'status' : undefined}>
-                {reasonText(list.data.reason, list.data.can_restore)}
-              </p>
-              {list.data.retry === 'ask' && (
-                <Btn type="button" disabled={list.isFetching} onClick={() => void list.refetch()} data-testid="memory-load-refresh">
-                  {i18nT('components.onboardingFlow.load_memory_retry')}
-                </Btn>
-              )}
-            </div>
+            lookupFailure !== null ? (
+              <LookupFailure message={lookupFailure} onRetry={askAgain} />
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                {reasonSentence && (
+                  <p data-testid="memory-load-reason" role={list.data.retry === 'auto' ? 'status' : undefined}>
+                    {reasonSentence}
+                  </p>
+                )}
+                {list.data.retry === 'ask' && (
+                  <Btn type="button" disabled={list.isFetching} onClick={askAgain} data-testid="memory-load-refresh">
+                    {i18nT('components.onboardingFlow.load_memory_retry')}
+                  </Btn>
+                )}
+              </div>
+            )
           ) : (
             <>
               {list.data.interrupted && <p data-testid="memory-load-reason">{reasonText('interrupted')}</p>}

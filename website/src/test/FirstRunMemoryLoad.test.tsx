@@ -3,13 +3,15 @@
  * confirm step, progress, the outcome, and every state in which nothing loads.
  * The gateway's answer drives each of them: how the page comes back from a reason
  * (`retry`), whether the terminal command is an option (`terminal_restore`), and
- * whether a refused activation kept its stage (`stage_kept`).
+ * whether a refused activation kept its stage (`stage_kept`). The answer holds three
+ * separate things, each drawn on its own: the list's reason (a result, a refusal or
+ * a failed lookup), the retry, and the outcome of the last activation.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 import { renderWithProviders } from './helpers'
-import FirstRunMemoryLoad from '../components/FirstRunMemoryLoad'
+import FirstRunMemoryLoad, { listReasonKind, listReasonOf } from '../components/FirstRunMemoryLoad'
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
 import type { MemoryCloudRestoreList } from '../api/client/memory'
@@ -213,6 +215,63 @@ describe('the first-run memory load', () => {
     expect(api.memoryCloudRestore).not.toHaveBeenCalled()
   })
 
+  it.each([
+    // `reason` stays the list's: the gateway names the activation's code apart.
+    ['names the activation’s code apart', { activation_reason: 'sign_in_changed' }, 'not_signed_in', 'Sign in to Kiro to load memory from another Crew instance.'],
+    // `reason` is the activation's code, so the list's reason is not in the answer.
+    ['writes the activation’s code over the list’s reason', {}, 'sign_in_changed', null],
+  ])('shows a discarded stage with why nothing can be picked and the retry, on a gateway that %s', async (_case, named, reason, sentence) => {
+    vi.spyOn(api, 'memoryCloudRestoreInstances')
+      .mockResolvedValueOnce({ ...refusedStart(reason, false, { instances: [], retry: 'ask' }), ...named })
+      .mockResolvedValue({ ...refusedStart(named.activation_reason ? '' : reason, false), ...named })
+    renderWithProviders(<FirstRunMemoryLoad />)
+
+    // Without a press on the entry point: the retry is the owner's next step.
+    expect(await screen.findByRole('alert')).toHaveTextContent('Choose an instance again: the staged memory was discarded without being loaded.')
+    if (sentence) expect(screen.getByTestId('memory-load-reason')).toHaveTextContent(sentence)
+    else expect(screen.queryByTestId('memory-load-reason')).toBeNull()
+    expect(screen.queryByText(/kirocrew restart/)).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+
+    // The notice is the activation's, so it stays above the list the retry found.
+    expect(await screen.findAllByRole('radio')).toHaveLength(2)
+    expect(screen.getByRole('alert')).toHaveTextContent('Choose an instance again')
+    expect(api.memoryCloudRestoreInstances).toHaveBeenCalledTimes(2)
+    expect(api.memoryCloudRestore).not.toHaveBeenCalled()
+  })
+
+  it('shows a discarded stage and a failed lookup as two notices, with the retry', async () => {
+    vi.spyOn(api, 'memoryCloudRestoreInstances').mockResolvedValue({
+      ...refusedStart('cloud_unavailable', false, { instances: [], retry: 'ask' }), activation_reason: 'stage_expired',
+    })
+    renderWithProviders(<FirstRunMemoryLoad />)
+
+    await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2))
+    const [activation, lookup] = screen.getAllByRole('alert')
+    expect(activation).toHaveTextContent('Choose an instance again: the staged memory was discarded without being loaded.')
+    expect(lookup).toHaveTextContent('Try again: Kiro couldn’t be reached.')
+    expect(screen.queryByTestId('memory-load-reason')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+  })
+
+  it('says a discarded stage’s list is still being prepared when the gateway asks again by itself', async () => {
+    vi.spyOn(api, 'memoryCloudRestoreInstances').mockResolvedValue(refusedStart('stage_expired', false, { instances: [], retry: 'auto' }))
+    renderWithProviders(<FirstRunMemoryLoad />)
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Choose an instance again')
+    expect(screen.getByTestId('memory-load-reason')).toHaveTextContent('Crew is still getting its memory ready. Try again in a moment.')
+    expect(screen.getByTestId('memory-load-reason')).toHaveAttribute('role', 'status')
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+  })
+
+  it('reads the list’s reason apart from the activation’s', () => {
+    expect(listReasonOf(listOf({ instances: [], reason: 'no_instances' }))).toBe('no_instances')
+    expect(listReasonOf(receipt('completed', 3))).toBe('')
+    expect(listReasonOf(refusedStart('stage_expired', false))).toBeNull()
+    expect(listReasonOf({ ...refusedStart('no_instances', false), activation_reason: 'stage_expired' })).toBe('no_instances')
+  })
+
   it('shows the durable completion receipt on a fresh page without opening the picker', async () => {
     vi.spyOn(api, 'memoryCloudRestoreInstances').mockResolvedValue(receipt('completed', 0))
     renderWithProviders(<FirstRunMemoryLoad />)
@@ -229,10 +288,9 @@ describe('the first-run memory load', () => {
     ['already_loaded', 'Memory was already loaded into this Crew.'],
     ['shared_crew', 'A Shared Crew can’t load one person’s memory.'],
     ['provider_managed', 'A memory provider replaces this Crew’s memory.'],
-    ['sync_off', 'Turn on memory sync with the Kiro account in this Crew’s settings to load memory.'],
+    ['sync_off', 'Turn on memory sync with the Kiro account in Settings → Memory to load memory.'],
     ['sync_forbidden', 'Your administrator’s security policy doesn’t allow memory sync with the Kiro account.'],
     ['sync_disabled', 'Turn on memory sync for your Kiro account to load memory.'],
-    ['cloud_unavailable', 'Try again: Kiro couldn’t be reached.'],
     ['migration_running', 'Crew is still getting its memory ready. Try again in a moment.'],
     ['sync_pending', 'Crew is still getting its memory ready. Try again in a moment.'],
     ['unsupported', 'Memory can’t be loaded into this Crew right now.'],
@@ -244,6 +302,73 @@ describe('the first-run memory load', () => {
     expect(await screen.findByTestId('memory-load-reason')).toHaveTextContent(sentence)
     expect(screen.queryByRole('radiogroup')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Load memory' })).toBeNull()
+  })
+
+  const GENERAL = 'Memory can’t be loaded into this Crew right now.'
+  const BUSY = 'Crew is still getting its memory ready. Try again in a moment.'
+  // Every reason the list route answers with: the load's own codes, and the codes
+  // a failed lookup at Kiro is answered as. `retry` is what the gateway sends with each.
+  it.each<[string, '' | 'auto' | 'ask', 'result' | 'refusal' | 'failure', string]>([
+    ['no_instances', 'ask', 'result', 'No other Crew instance has synced memory to this Kiro account.'],
+    ['unsupported', '', 'refusal', GENERAL],
+    ['shared_crew', '', 'refusal', 'A Shared Crew can’t load one person’s memory.'],
+    ['provider_managed', '', 'refusal', 'A memory provider replaces this Crew’s memory.'],
+    ['already_loaded', '', 'refusal', 'Memory was already loaded into this Crew.'],
+    ['not_empty', '', 'refusal', 'This Crew already holds memory.'],
+    ['crewmate_conflict', '', 'refusal', GENERAL],
+    ['interrupted', '', 'refusal', 'An earlier load stopped partway. Load the same instance again to finish it.'],
+    ['sync_forbidden', '', 'refusal', 'Your administrator’s security policy doesn’t allow memory sync with the Kiro account.'],
+    ['not_signed_in', 'ask', 'refusal', 'Sign in to Kiro to load memory from another Crew instance.'],
+    ['sign_in_changed', 'ask', 'refusal', 'Sign in to Kiro to load memory from another Crew instance.'],
+    ['sync_off', 'ask', 'refusal', 'Turn on memory sync with the Kiro account in Settings → Memory to load memory.'],
+    ['sync_disabled', 'ask', 'refusal', 'Turn on memory sync for your Kiro account to load memory.'],
+    ['region_unsupported', 'ask', 'refusal', GENERAL],
+    ['migration_running', 'auto', 'refusal', BUSY],
+    ['sync_pending', 'auto', 'refusal', BUSY],
+    ['in_progress', 'auto', 'refusal', BUSY],
+    ['unavailable', 'ask', 'failure', GENERAL],
+    ['cloud_unavailable', 'ask', 'failure', 'Try again: Kiro couldn’t be reached.'],
+    ['account_unverified', 'ask', 'failure', GENERAL],
+    ['forbidden', 'ask', 'failure', GENERAL],
+    ['snapshot_expired', 'ask', 'failure', GENERAL],
+    ['source_changed', 'ask', 'failure', GENERAL],
+    ['not_found', 'ask', 'failure', GENERAL],
+    ['a_code_this_page_does_not_know', 'ask', 'refusal', GENERAL],
+  ])('draws the list reason %s (retry %j) as a %s', async (reason, retry, kind, sentence) => {
+    vi.spyOn(api, 'memoryCloudRestoreInstances').mockResolvedValue(listOf({ instances: [], reason, retry }))
+    renderWithProviders(<FirstRunMemoryLoad />)
+    open()
+
+    expect(listReasonKind(reason)).toBe(kind)
+    if (kind === 'failure') {
+      // A lookup that failed is an error with a retry, never the sentence for an empty list.
+      expect(await screen.findByRole('alert')).toHaveTextContent(sentence)
+      expect(screen.queryByTestId('memory-load-reason')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    } else {
+      const line = await screen.findByTestId('memory-load-reason')
+      expect(line).toHaveTextContent(sentence)
+      expect(line.getAttribute('role')).toBe(retry === 'auto' ? 'status' : null)
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(screen.queryAllByRole('button', { name: 'Try again' })).toHaveLength(retry === 'ask' ? 1 : 0)
+    }
+    expect(screen.queryByRole('radiogroup')).toBeNull()
+  })
+
+  it('reports a lookup the gateway answered with a failure code and reads the list again on request', async () => {
+    vi.spyOn(api, 'memoryCloudRestoreInstances')
+      .mockResolvedValueOnce(listOf({ instances: [], reason: 'cloud_unavailable', retry: 'ask' }))
+      .mockResolvedValue(listOf())
+    renderWithProviders(<FirstRunMemoryLoad />)
+    open()
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Try again: Kiro couldn’t be reached.')
+    expect(screen.queryByText('No other Crew instance has synced memory to this Kiro account.')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+
+    expect(await screen.findAllByRole('radio')).toHaveLength(2)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(api.memoryCloudRestoreInstances).toHaveBeenCalledTimes(2)
   })
 
   it('offers the list again for a load that stopped partway, and says how to finish it', async () => {
@@ -258,7 +383,7 @@ describe('the first-run memory load', () => {
 
   it.each([
     [409, 'not_empty', 'This Crew already holds memory.'],
-    [409, 'sync_off', 'Turn on memory sync with the Kiro account in this Crew’s settings to load memory.'],
+    [409, 'sync_off', 'Turn on memory sync with the Kiro account in Settings → Memory to load memory.'],
     [403, 'sync_forbidden', 'Your administrator’s security policy doesn’t allow memory sync with the Kiro account.'],
     [409, 'already_loaded', 'Memory was already loaded into this Crew.'],
     [409, 'sign_in_changed', 'Sign in to Kiro to load memory from another Crew instance.'],
@@ -323,7 +448,7 @@ describe('the first-run memory load', () => {
     expect(api.memoryCloudRestoreInstances).toHaveBeenCalledTimes(3)
   })
 
-  it.each(['not_signed_in', 'no_instances', 'sync_off', 'cloud_unavailable'])('offers a retry for %s, which the owner can change elsewhere, and reads the list again', async reason => {
+  it.each(['not_signed_in', 'no_instances', 'sync_off'])('offers a retry for %s, which the owner can change elsewhere, and reads the list again', async reason => {
     vi.spyOn(api, 'memoryCloudRestoreInstances')
       .mockResolvedValueOnce(listOf({ instances: [], reason, retry: 'ask' }))
       .mockResolvedValue(listOf())

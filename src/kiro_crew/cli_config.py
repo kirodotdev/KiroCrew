@@ -8,7 +8,6 @@ import errno
 import json
 import math
 import os
-import re
 import shutil
 import signal
 import subprocess
@@ -17,9 +16,13 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kiro_crew import beacon, platform_compat
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import retry_read_sharing_window
-from kiro_crew.cli_config_settings_checks import settings_value_error
+from kiro_crew.cli_config_settings_checks import (
+    _model_pin_error,
+    policy_refusal,
+    settings_value_error,
+)
 from kiro_crew.config import KiroCrewConfig, loader, loosening_provenance
 from kiro_crew.config.loader import (
     ConfigReadError,
@@ -57,7 +60,6 @@ from kiro_crew.config.superseded_defaults import (
 )
 from kiro_crew.config.write_provenance import record_path
 from kiro_crew.hooks import safe_read_file
-from kiro_crew.memory_cloud_sync import control as memory_cloud_sync_control
 from kiro_crew.sel import sel
 from kiro_crew.user_json import loads_user_json, strict_json_equal, strip_utf8_bom, wide_bom_reason
 from kiro_crew.windows_programs import editor_launch
@@ -567,66 +569,16 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                 except ValueError as failover_error:
                     print(f"❌ {key}: {failover_error}", file=sys.stderr)
                     sys.exit(1)
-            # Fourth write path to telemetry.beacon_enabled, after the dashboard
-            # PATCH and `telemetry enable`. Gated here too, and BEFORE the
-            # local/base split so it covers both: `--local` writes the overlay,
-            # which takes precedence over the base file, so leaving it ungated
-            # would make the generic setter the one way to store `true` on a
-            # pinned host — the same false-promise-on-a-privacy-control failure
-            # the 403 exists to prevent. Only the enable direction is refused
-            # (tightest-wins), matching the other two chokepoints.
-            if key == "telemetry.beacon_enabled" and parsed is True:
-                # Audited for the same reason as the other enforcement calls, with
-                # its own tool name so the trail says which control refused.
-                if beacon.is_governance_pinned_off(audit_tool="config_set_cli"):
-                    print(
-                        "❌ The anonymous beacon is pinned OFF by your "
-                        "administrator's security policy (capabilities.telemetry).",
-                        file=sys.stderr,
-                    )
-                    print(
-                        "   Not writing config — the setting would have no effect.",
-                        file=sys.stderr,
-                    )
-                    sys.exit(1)
-            # Same shape for the tailnet origin derivation, and placed here for the
-            # same reason: BEFORE the local/base split, so `--local` (whose overlay
-            # takes precedence over the base file) cannot become the one way to
-            # store `true` on a pinned host. Only the enable direction is refused
-            # (tightest-wins), matching the PATCH 403 and the startup gate.
-            if key in TAILNET_OPENING_PATHS and parsed is True:
-                from kiro_crew.dashboard import tailnet
-
-                if tailnet.is_governance_pinned_off(audit_tool="config_set_cli_tailnet"):
-                    print(
-                        "❌ Tailnet dashboard access is pinned OFF by your "
-                        "administrator's security policy "
-                        "(capabilities.tailnet_origin).",
-                        file=sys.stderr,
-                    )
-                    print(
-                        "   Not writing config — the setting would have no effect.",
-                        file=sys.stderr,
-                    )
-                    sys.exit(1)
-            # Same shape for account memory sync, before the local/base split for the
-            # same reason. Only the enable direction is refused, matching the PATCH
-            # 403; the round and the first-run load refuse on their own.
-            if key == memory_cloud_sync_control.SETTING and parsed is True:
-                if memory_cloud_sync_control.policy_forbids(
-                    audit_tool="config_set_cli_memory_cloud_sync"
-                ):
-                    print(
-                        "❌ Memory sync with the Kiro account is turned OFF by your "
-                        "administrator's security policy "
-                        f"({memory_cloud_sync_control.SCOPE}).",
-                        file=sys.stderr,
-                    )
-                    print(
-                        "   Not writing config — the setting would have no effect.",
-                        file=sys.stderr,
-                    )
-                    sys.exit(1)
+            # One more write path to a setting the security policy can pin off (the
+            # beacon, tailnet access, account memory sync), after the dashboard
+            # PATCH and each feature's own command. Asked BEFORE the local/base
+            # split so it covers both: `--local` writes the overlay, which takes
+            # precedence over the base file, so leaving it ungated would make the
+            # generic setter the one way to store `true` on a pinned host.
+            refused = policy_refusal(key, parsed, opens_tailnet=key in TAILNET_OPENING_PATHS)
+            if refused:
+                print(refused, file=sys.stderr)
+                sys.exit(1)
             # Both destinations take the key check, BEFORE the split: the
             # overlay outranks config.json, so a key nothing reads written there
             # looks like a pinned setting and silently does nothing
@@ -1713,49 +1665,6 @@ def _declared_type_error(entry: ConfigEntry, value: object) -> str | None:
         return f"expected {entry.type}, got boolean"
     if not isinstance(value, expected):
         return f"expected {entry.type}, got {type(value).__name__}"
-    return None
-
-
-#: The model pins ``config set`` holds to their Settings PATCH spec's type, length
-#: bound and pattern, with the ids each takes. The installer copies
-#: ``knowledge.extraction_model`` into the knowledge agent's spec as written
-#: (kirodotdev/KiroCrew#30336), and the decision gate scrubs a wake judge pin
-#: outside the bare-id grammar from every judge decision. The other model pins keep
-#: taking any id: one no catalog claims, such as a regional Bedrock profile,
-#: reaches the wire unchanged.
-_CHECKED_MODEL_PINS = {
-    "knowledge.extraction_model": "a bare id, or provider/model",
-    "decisions.nudge_wake.llm_model": "a bare id the decision gate accepts",
-}
-
-
-def _model_pin_error(key: str, value: object) -> str | None:
-    """Why Settings would refuse this write of a pin in ``_CHECKED_MODEL_PINS``, or None.
-
-    The pin is checked whether it is set by its dotted key or inside an object
-    written at a key above it (``knowledge``, ``decisions.nudge_wake``). Inside an
-    object the pin must be a string, as the dotted key's type check already requires;
-    a ``null`` there passes, as it does on a stored leaf.
-    """
-    for pin, takes in _CHECKED_MODEL_PINS.items():
-        if pin != key and not pin.startswith(key + "."):
-            continue
-        leaf = value
-        if pin != key:
-            for name in pin[len(key) + 1 :].split("."):
-                leaf = leaf.get(name) if isinstance(leaf, dict) else None
-            if leaf is not None and not isinstance(leaf, str):
-                return f"expected string at {pin}, got {type(leaf).__name__}"
-        if not isinstance(leaf, str):
-            continue
-        # Deferred: it loads the whole dashboard handlers package, which only these keys pay for.
-        from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
-
-        spec = _EDITABLE_CONFIG[pin]
-        if len(leaf) > spec["max_len"]:
-            return f"must be at most {spec['max_len']} characters"
-        if not re.fullmatch(spec["pattern"], leaf):
-            return f"{leaf!r} is not a model id Settings accepts ({takes})"
     return None
 
 

@@ -509,7 +509,7 @@ async def test_a_refused_load_answers_its_code_with_fixed_wording(
         (cloud.CloudError("RestoreLogin", cloud.KIND_SIGN_IN), 409, "not_signed_in"),
         (cloud.CloudError("FilesDownload", cloud.KIND_UNAVAILABLE), 502, "cloud_unavailable"),
         (cloud.CloudError("FilesDownload", cloud.KIND_INVALID), 502, "cloud_unavailable"),
-        (OSError(f"/home/owner/.kiro/crew/memory.db: {SAMPLE_SLACK_BOT_TOKEN}"), 500, "failed"),
+        (OSError(f"/srv/crew-data/crew/memory.db: {SAMPLE_SLACK_BOT_TOKEN}"), 500, "failed"),
     ],
 )
 async def test_a_failed_load_says_why_in_fixed_words_and_leaks_nothing(
@@ -526,6 +526,6 @@ async def test_a_failed_load_says_why_in_fixed_words_and_leaks_nothing(
     answer = _json(response)
     assert (response.status, answer["code"]) == (status, code) and set(answer) == {"error", "code"}
     # Neither a line number, a path, an upstream operation nor a credential gets out.
-    for leaked in ("4711", "/home/owner", "memory.db", SAMPLE_SLACK_BOT_TOKEN, "FilesDownload"):
+    for leaked in ("4711", "/srv/crew-data", "memory.db", SAMPLE_SLACK_BOT_TOKEN, "FilesDownload"):
         assert leaked not in response.text and leaked not in caplog.text
     assert gateway.audits == [(routes.OPERATION_LOAD, "error", code)]

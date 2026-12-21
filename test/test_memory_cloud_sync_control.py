@@ -205,6 +205,62 @@ async def test_the_dashboard_takes_a_boolean_and_nothing_else(home) -> None:
     assert _stored(home) is None
 
 
+# ── what the dashboard reads to draw its switch ──────────────────────────────
+
+
+async def _permitted() -> object:
+    from aiohttp.test_utils import make_mocked_request
+
+    from kiro_crew.dashboard.handlers.files import api_dashboard_config
+
+    response = await api_dashboard_config(make_mocked_request("GET", "/api/dashboard/config"))
+    return json.loads(response.text)["memory_cloud_sync_permitted"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy, permitted", [(None, True), (True, True), (False, False)])
+async def test_the_dashboard_config_says_whether_the_policy_permits_sync(
+    home, monkeypatch, policy, permitted
+) -> None:
+    install_sync_policy(monkeypatch, policy)
+
+    assert await _permitted() is permitted
+
+
+@pytest.mark.asyncio
+async def test_the_policy_answer_is_not_the_owners_setting(home, monkeypatch) -> None:
+    install_sync_policy(monkeypatch, None)
+    turn_sync_setting(home, False)
+
+    assert control.refusal() == control.OFF_SETTING
+    assert await _permitted() is True
+
+
+def test_the_all_settings_list_links_to_the_memory_page_switch() -> None:
+    from kiro_crew.config.schema import SCHEMA_REGISTRY
+    from kiro_crew.dashboard.handlers import config_all_settings
+
+    entry = next(e for e in SCHEMA_REGISTRY if e.path == control.SETTING)
+
+    assert config_all_settings.descriptor(entry) == {
+        "mode": "control",
+        "settingId": "memory.sync-memory-to-the-kiro-account",
+    }
+
+
+@pytest.mark.parametrize("before, after, risk", [(False, True, "widen"), (True, False, "tighten")])
+def test_a_change_card_says_turning_sync_on_widens(before, after, risk) -> None:
+    """The curated PATCH rule lets a setting.change card propose the key, so the card
+    must not read as an ordinary change when it starts sending memory to the account."""
+    from kiro_crew import change_card_catalog as catalog
+
+    preview = catalog.build_preview(
+        "setting.change", {"path": control.SETTING, "value": after}, {"value": before}, {}
+    )
+
+    assert preview["risk"] == risk
+
+
 # ── write path: the terminal ─────────────────────────────────────────────────
 
 

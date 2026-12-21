@@ -70,7 +70,12 @@ type RestoreStatus<S extends 'restart_required' | 'completed' | 'activation_fail
  *  offers a retry, `''` offers none), whether this host can restore at all
  *  (`can_restore`) and whether the terminal command is an option here
  *  (`terminal_restore`). A refused activation says whether its stage waits for the
- *  next restart (`stage_kept`) or was discarded. */
+ *  next restart (`stage_kept`) or was discarded.
+ *
+ *  `reason` and `retry` describe the list. A gateway that sends `activation_reason`
+ *  with a refused activation keeps them so; one that does not writes the
+ *  activation's own code over `reason`, and the list's reason is then not in the
+ *  answer (`retry` still belongs to the list). */
 export type MemoryCloudRestoreList = {
   instances: MemoryCloudRestoreInstance[]
   reason: string
@@ -81,7 +86,7 @@ export type MemoryCloudRestoreList = {
   interrupted: string
 } & (
   | RestoreStatus<'restart_required' | 'completed'>
-  | (RestoreStatus<'activation_failed'> & { stage_kept: boolean })
+  | (RestoreStatus<'activation_failed'> & { stage_kept: boolean; activation_reason?: string })
   | { status?: undefined }
 )
 

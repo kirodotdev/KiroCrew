@@ -4111,6 +4111,15 @@ answers 403 and `kirocrew config set memory.cloud_sync_enabled true` exits 1 wit
 writing, so a forbidden host never stores `true` behind a switch that does nothing. Writing
 `false` stays allowed at both (tightest-wins).
 
+**The dashboard reads the answer to draw its switch.** `GET /api/dashboard/config` reports
+the row as the read-only `memory_cloud_sync_permitted`, named apart from the owner's
+setting. `false` makes the Settings → Memory switch show off, disabled, with the policy
+line, so the page does not offer a write the PATCH would refuse; the switch stays disabled
+until this answer has been read. A setting.change card may propose the key, and one that
+turns it on is ranked `widen` (`_SETTING_ORDER`), so it asks for an acknowledgement and is
+applied through the same PATCH. Presentation only: the
+read is not audited, and every entry point above still asks `control` itself.
+
 **Policy layer only, refusals audited.** A round is process-wide and carries no session, so
 no profile is read. An entry point that acts on a refusal writes it to SEL under its own
 tool name (`memory_cloud_sync_round`, `memory_cloud_restore_load`,

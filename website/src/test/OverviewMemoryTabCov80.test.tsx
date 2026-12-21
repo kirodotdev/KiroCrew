@@ -43,6 +43,10 @@ const { api } = vi.hoisted(() => ({
     memoryBackupNow: vi.fn(),
     memoryRestoreBackup: vi.fn(),
     memoryRestoreRetired: vi.fn(),
+    // The account sync switch in the Memory Settings card reads both. Stubbed for
+    // the same reason: an absent method would put its load notice in every test.
+    kirocrewConfig: vi.fn(),
+    dashboardConfig: vi.fn(),
   },
 }))
 vi.mock('../api/client', () => ({ api }))
@@ -72,6 +76,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   localStorage.clear()
   api.lessons.mockResolvedValue({ lessons: LESSONS })
+  api.kirocrewConfig.mockResolvedValue({ memory: { cloud_sync_enabled: true } })
+  api.dashboardConfig.mockResolvedValue({ memory_cloud_sync_permitted: true })
   api.vectorEmbeddingStatus.mockResolvedValue({ provider: 'none' })
   api.vectorStats.mockResolvedValue({})
   api.memoryPreferences.mockResolvedValue({ content: 'zzq-prefs-body' })
