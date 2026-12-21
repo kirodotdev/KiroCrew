@@ -233,7 +233,7 @@ def checkout_holding(source: Path) -> Path | None:
     """The clone made here that holds the resolved folder *source*, or ``None``."""
     try:
         inside = source.relative_to(git_checkouts_root().resolve())
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):  # RuntimeError: a link loop, on 3.12
         return None
     return git_checkouts_root() / inside.parts[0] if inside.parts else None
 

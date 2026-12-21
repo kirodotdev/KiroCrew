@@ -205,6 +205,17 @@ def test_a_clone_whose_head_cannot_be_read_gets_no_command(app_home):
     assert _update(src) == UNCHANGED
 
 
+@pytest.mark.skipif(IS_WINDOWS, reason="creating a symlink needs a privilege on Windows")
+def test_a_checkouts_folder_that_cannot_be_resolved_gets_no_command(app_home, tmp_path):
+    """A link loop at the clones folder (``resolve()`` raises RuntimeError on 3.12)."""
+    root = git_checkouts_root()
+    root.parent.mkdir(parents=True, exist_ok=True)
+    os.symlink(root, root)
+    src = _source(tmp_path)
+    _installed(src)
+    assert _update(src) == UNCHANGED
+
+
 def test_a_repository_that_is_not_one_of_these_clones_gets_no_command(app_home, tmp_path):
     src = _source(tmp_path)
     (src / ".git").mkdir()
