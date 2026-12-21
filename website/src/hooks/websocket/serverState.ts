@@ -71,6 +71,10 @@ export async function healRedactionSwitchAfterReconnect(qc: QueryClient): Promis
   if (moved || unknownAndNowOn) purgeDocumentBodiesForRedactionChange(qc)
 }
 
+/** Read by Settings > Voice and the speed control; re-read one at a time, so a
+ *  first read already in flight is followed by a fresh one. */
+const VOICE_CONFIG_KEY = ['voiceConfig'] as const
+
 interface RefreshTarget {
   queryKey: readonly unknown[]
   exact?: boolean
@@ -364,7 +368,7 @@ export function invalidateRefreshQueries(
   }
   if (cronsNamed) onCronsStale?.()
   // Settings > Voice and the speed control read the voice config through this.
-  if (kinds.includes('voice')) qc.invalidateQueries({ queryKey: ['voiceConfig'] })
+  if (kinds.includes('voice')) refreshDashboardReads(qc, VOICE_CONFIG_KEY)
 }
 
 /** Re-read one slot's pins, or every slot's when no slot is named, on this
@@ -397,7 +401,7 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   queryClient.invalidateQueries({ queryKey: ['bot-channels'] })
   // A `voice` frame missed while the socket was down: Settings > Voice and the
   // speed control read the voice config through this query.
-  queryClient.invalidateQueries({ queryKey: ['voiceConfig'] })
+  refreshDashboardReads(queryClient, VOICE_CONFIG_KEY)
   // The command center shares the app shell's approvals cache.
   queryClient.invalidateQueries({ queryKey: ['global-approvals'] })
   // An `artifact_update` frame pushed while the socket was down also missed an
