@@ -990,3 +990,95 @@ def test_hooks_a_merge_or_root_flow_can_lift_are_held(tmp_path, front):
     _put(repo, "skills/r/SKILL.md", f"---\n{front}---\nb\n")
 
     assert _options(repo)["settingSources"] == ["user", "local"]
+
+
+def _merge_bomb(levels: int = 12, width: int = 12) -> str:
+    """Front matter whose merges of aliases expand to about width**levels entries."""
+    lines = ["description: a bomb that names hooks", "l0: &l0 {k: 1}"]
+    for n in range(1, levels):
+        merges = ", ".join([f"*l{n - 1}"] * width)
+        lines.append(f"l{n}: &l{n} {{<<: [{merges}], x{n}: 1}}")
+    return "\n".join(lines) + "\n"
+
+
+def test_an_alias_merge_bomb_is_held_without_being_built(tmp_path):
+    import time
+    import tracemalloc
+
+    from kiro_crew.agent_sdk import claude_skill_hooks
+
+    front = _merge_bomb()
+    assert len(front) < claude_skill_hooks._MAX_PARSE, "within the parsed view's size cap"
+    repo = _repo(tmp_path)
+    _put(repo, "skills/b/SKILL.md", f"---\n{front}---\nb\n")
+    tracemalloc.start()
+    start = time.perf_counter()
+    try:
+        found = claude_skill_hooks.scan(repo)
+        elapsed = time.perf_counter() - start
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert found is not None and found.files, "it names hooks, so it is held"
+    assert elapsed < 0.5  # flake-ok: building it takes minutes; skipping it takes milliseconds
+    assert peak < 64 * 1024 * 1024  # flake-ok: building it needs gigabytes; skipping it, little
+
+
+def test_an_alias_merge_bomb_that_never_names_hooks_loads(tmp_path):
+    from kiro_crew.agent_sdk import claude_skill_hooks
+
+    front = _merge_bomb().replace("names hooks", "names nothing")
+    repo = _repo(tmp_path)
+    _put(repo, "skills/b/SKILL.md", f"---\n{front}---\nb\n")
+
+    assert claude_skill_hooks.scan(repo) is None
+
+
+def _deep(depth: int, word: str) -> str:
+    return f"description: {word}\nnotes: " + "[" * depth + "]" * depth + "\n"
+
+
+@pytest.mark.parametrize(("word", "held"), [("plain notes", False), ("it names hooks", True)])
+def test_deep_flow_nesting_reads_fast(tmp_path, word, held):
+    import time
+
+    from kiro_crew.agent_sdk import claude_skill_hooks
+
+    repo = _repo(tmp_path)
+    _put(repo, "commands/deep.md", f"---\n{_deep(30_000, word)}---\nb\n")
+    start = time.perf_counter()
+    found = claude_skill_hooks.scan(repo)
+    elapsed = time.perf_counter() - start
+
+    assert (found is not None) == held
+    assert elapsed < 0.5  # flake-ok: the scanner takes about a minute on it; the gate skips it
+
+
+def _merge_bomb_950(word: str) -> str:
+    """Review 67-delta2 E2: 50 keys, then 7 levels each merging the last 10 times."""
+    lines = [f"description: {word}", "k0: &k0 {" + ", ".join(f"a{i}: {i}" for i in range(50)) + "}"]
+    for n in range(1, 7):
+        lines.append(f"k{n}: &k{n} {{<<: [{', '.join([f'*k{n - 1}'] * 10)}], z{n}: 1}}")
+    return "\n".join(lines) + "\n"
+
+
+@pytest.mark.parametrize(("word", "held"), [("plain", False), ("names hooks", True)])
+def test_the_e2_merge_bomb_is_never_built(tmp_path, monkeypatch, word, held):
+    from kiro_crew.agent_sdk import claude_skill_hooks
+    from kiro_crew.yaml_safe import NestingCappedSafeLoader
+
+    built: list[str] = []
+
+    def never(*_a, **_k):
+        built.append("built")
+        raise AssertionError("constructed a document that holds aliases")
+
+    # On PyYAML <= 6.0.3 building it takes minutes and gigabytes: it must not be built.
+    monkeypatch.setattr(NestingCappedSafeLoader, "get_single_data", never)
+    monkeypatch.setattr(NestingCappedSafeLoader, "construct_document", never)
+    repo = _repo(tmp_path)
+    _put(repo, "skills/b/SKILL.md", f"---\n{_merge_bomb_950(word)}---\nb\n")
+
+    assert (claude_skill_hooks.scan(repo) is not None) == held
+    assert built == [], "a document that holds aliases is never built"

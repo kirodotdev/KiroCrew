@@ -1693,11 +1693,14 @@ node properties (`&a`, `!!map`, `&a {`). A word inside a value after `key:` (a q
 `"React hooks: x"`, plain prose) does not count; a block scalar's line that starts
 `hooks:` does, which is fail-closed. The scan is linear in the text: each repetition is
 bounded or possessive, and more than 10,000 property-led key positions hold the file.
-A parsed view only ever adds a hold (`_parsed_names_hooks`): the nesting-capped safe
-loader reads front matter up to 64 KiB, and any mapping key at any depth, after alias
-and merge resolution, that reads `hooks` holds. A front matter that does not parse, is
-longer, or holds an anchor, alias, tag, explicit `?` key or merge key holds when its text
-names `hooks` anywhere. A file that is not valid UTF-8 is held when its
+A parsed view only ever adds a hold (`_parsed_names_hooks`), and runs only on front
+matter that names `hooks` somewhere: the nesting-capped safe loader reads it when it is
+at most 64 KiB and a linear pre-scan puts its nesting (flow brackets plus block indent
+levels) at 64 or less, and any mapping key at any depth, after merge resolution, that
+reads `hooks` holds. A front matter that is longer, nests deeper, does not parse, or
+holds an anchor, alias, tag, explicit `?` key or merge key is held without being built:
+building one that merges aliases can take minutes and gigabytes on PyYAML 6.0.3 and
+earlier. A file that is not valid UTF-8 is held when its
 bytes name the key. Where the front matter ends is read every way, and the widest kept:
 lines ending at LF / CR only (as YAML 1.2 reads them), lines ending at every Unicode
 break, and the first `---` anywhere after the opening fence (as Claude Code's own match

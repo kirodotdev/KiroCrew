@@ -336,20 +336,25 @@ def _parsed_names_hooks(text: str) -> bool:
 
     from kiro_crew.yaml_safe import NestingCappedSafeLoader
 
-    named = "hooks" in text.lower()
-    if len(text) > _MAX_PARSE:
-        return named
+    if "hooks" not in text.lower():
+        # A key spelled with escapes is the key scan's; a merged or aliased key
+        # still spells the word somewhere. Nothing here can find hooks without it.
+        return False
+    if len(text) > _MAX_PARSE or _nesting(text) > _MAX_PARSE_DEPTH:
+        # PyYAML's scanner slows on deep nesting before any cap refuses it.
+        return True
     indirect = bool(_INDIRECT.search(text))
     try:
         loader = NestingCappedSafeLoader(text)
         try:
             while not loader.check_event(yaml.events.StreamEndEvent):
                 event = loader.get_event()
-                if (
-                    isinstance(event, yaml.events.AliasEvent)
-                    or getattr(event, "anchor", None)
-                    or getattr(event, "tag", None) is not None
-                ):
+                if isinstance(event, yaml.events.AliasEvent) or getattr(event, "anchor", None):
+                    # Never built: merging an alias copies its entries on some
+                    # PyYAML versions, so a short text can expand without bound.
+                    # It names hooks (checked above), so it is held.
+                    return True
+                if getattr(event, "tag", None) is not None:
                     indirect = True
         finally:
             loader.dispose()
@@ -359,10 +364,36 @@ def _parsed_names_hooks(text: str) -> bool:
         finally:
             loader.dispose()
     except Exception:  # noqa: BLE001 - the repository's text picks the error
-        return named
-    if indirect and named:
-        return True
-    return _has_hooks_key(data)
+        return True  # it names hooks and does not parse: held
+    return indirect or _has_hooks_key(data)
+
+
+#: The deepest nesting the parsed view reads; deeper text is held when it names hooks.
+_MAX_PARSE_DEPTH = 64
+
+
+def _nesting(text: str) -> int:
+    """An upper bound of *text*'s nesting: open flow brackets (quotes not tracked,
+    so it can only read deeper) plus block indent levels. Linear."""
+    flow = deepest_flow = 0
+    for c in text:
+        if c in "[{":
+            flow += 1
+            deepest_flow = max(deepest_flow, flow)
+        elif c in "]}":
+            flow = max(0, flow - 1)
+    indents: list[int] = []
+    deepest_block = 0
+    for line in text.split("\n"):
+        body = line.lstrip(" ")
+        if not body or body.startswith("#"):
+            continue
+        lead = len(line) - len(body)
+        while indents and indents[-1] >= lead:
+            indents.pop()
+        indents.append(lead)
+        deepest_block = max(deepest_block, len(indents))
+    return deepest_flow + deepest_block
 
 
 def _has_hooks_key(data: Any) -> bool:
@@ -407,8 +438,8 @@ def _clean_mapping(text: str) -> tuple[Any, bool]:
 
     from kiro_crew.yaml_safe import NestingCappedSafeLoader
 
-    if len(text) > _MAX_PARSE:
-        return None, False
+    if len(text) > _MAX_PARSE or _nesting(text) > _MAX_PARSE_DEPTH:
+        return None, False  # the card then shows the whole text
     try:
         return _parse_clean(text, yaml, NestingCappedSafeLoader)
     except Exception:  # noqa: BLE001 - the repository's text picks the error
