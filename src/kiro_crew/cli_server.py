@@ -233,17 +233,32 @@ async def _repair_launchd_launcher() -> None:
         logging.getLogger(__name__).warning(
             "Could not restore the launchd live-gateway launcher: %s", exc
         )
-    await asyncio.to_thread(_adopt_app_launch)
+    await _adopt_app_launch_under_cutover_lock()
 
 
 def _adopt_app_launch() -> None:
     try:
-        if svc_macos.adopt_app_launch():
-            svc_macos.restart_into_app_launch()
+        svc_macos.adopt_app_launch()
     except OSError as exc:
         logging.getLogger(__name__).warning(
             "Could not move the launchd live-gateway launcher onto the app: %s", exc
         )
+
+
+async def _adopt_app_launch_under_cutover_lock() -> None:
+    cutover = await asyncio.to_thread(_importlib.import_module, "kiro_crew.gateway_cutover.cutover")
+    async with cutover._MAKE_LIVE_LOCK:
+        work = asyncio.get_running_loop().run_in_executor(None, _adopt_app_launch)
+        try:
+            await asyncio.shield(work)
+        except asyncio.CancelledError:
+            while not work.done():
+                try:
+                    await asyncio.wait([work])
+                except asyncio.CancelledError:
+                    pass
+            work.exception()
+            raise
 
 
 async def _gateway(

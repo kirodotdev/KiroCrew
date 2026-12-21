@@ -247,9 +247,12 @@ A command that starts with the app's `Contents/MacOS` executable means the
 gateway runs through the app. Anything else means it started without the app.
 That is the case when your family's app is not installed in either folder, when
 it moved after the service last wrote its launcher, or when the gateway has not
-started since an update. Install the app, then run `kirocrew restart`. Granting
-Full Disk Access to the gateway's Python is not needed and gives it more access
-than it needs.
+restarted since it switched the launcher to the app. Install the app, then run
+`kirocrew restart`, wait for the dashboard to come back, and run it again: the
+first start switches the launcher to the app, and the second runs through it. If
+the second restart says a cutover is in progress, the switch is still running,
+so wait a moment and run it again. Granting Full Disk Access to the gateway's Python is
+not needed and gives it more access than it needs.
 
 ---
 

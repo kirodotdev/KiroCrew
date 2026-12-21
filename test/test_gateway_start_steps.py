@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import cli_server
+from kiro_crew import cli_server, platform_compat
 from kiro_crew.atomic_write import on_event_loop
 from kiro_crew.service import macos as svc_macos
 from kiro_crew.testing.wait import await_until, default_timeout, finished
@@ -226,27 +226,38 @@ def test_the_desktop_bundle_restores_no_missing_launcher_but_adopts_the_app(
 
 
 @pytest.mark.parametrize("restore_allowed", [True, False])
-@pytest.mark.parametrize(
-    ("adopted", "restarted", "expected"),
-    [
-        (True, True, ["ensure", "adopt", "restart"]),
-        (True, False, ["ensure", "adopt", "restart"]),
-        (False, True, ["ensure", "adopt"]),
-    ],
-)
-def test_a_launcher_moved_onto_the_app_restarts_the_job(
-    monkeypatch, adopted, restarted, expected, restore_allowed
+@pytest.mark.parametrize("adopted", [True, False])
+def test_a_launcher_moved_onto_the_app_restarts_nothing(
+    monkeypatch, adopted, restore_allowed
 ) -> None:
     calls: list[str] = []
     monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
     monkeypatch.setattr(cli_server, "_launchd_launcher_restore_allowed", lambda: restore_allowed)
     monkeypatch.setattr(svc_macos, "ensure_live_program", lambda **kw: calls.append("ensure"))
     monkeypatch.setattr(svc_macos, "adopt_app_launch", lambda: calls.append("adopt") or adopted)
-    monkeypatch.setattr(
-        svc_macos, "restart_into_app_launch", lambda: calls.append("restart") or restarted
-    )
+    monkeypatch.setattr(svc_macos, "_runs_as_launchd_job", lambda **kw: True)
+    monkeypatch.setattr(platform_compat, "trusted_system_bin", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(svc_macos, "restart", lambda **kw: calls.append("restart") or True)
     asyncio.run(cli_server._repair_launchd_launcher())
-    assert calls == expected
+    assert calls == ["ensure", "adopt"]
+
+
+def test_the_app_adoption_holds_the_make_live_lock(monkeypatch) -> None:
+    from kiro_crew.gateway_cutover import cutover
+    from kiro_crew.loop_lock import LoopBoundLock
+
+    monkeypatch.setattr(cutover, "_MAKE_LIVE_LOCK", LoopBoundLock())
+    seen: list[bool] = []
+
+    def _adopt() -> bool:
+        seen.append(cutover._MAKE_LIVE_LOCK.locked())
+        return False
+
+    monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
+    monkeypatch.setattr(svc_macos, "ensure_live_program", lambda **kw: None)
+    monkeypatch.setattr(svc_macos, "adopt_app_launch", _adopt)
+    asyncio.run(cli_server._repair_launchd_launcher())
+    assert seen == [True]
 
 
 def test_a_failed_app_adoption_is_only_logged(monkeypatch, caplog) -> None:

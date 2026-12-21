@@ -8,6 +8,7 @@ staged-cutover cancel.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import json
 import os
 import plistlib
@@ -523,6 +524,90 @@ async def test_make_live_rolls_back_pointer_preserves_prior(monkeypatch, tmp_pat
 
 
 # --- make-live: concurrency single-flight lock ---
+@pytest.mark.asyncio
+@_POSIX_ONLY
+async def test_a_cutover_while_the_app_adoption_runs_is_refused_busy(monkeypatch, tmp_path):
+    """The gateway's start-up app adoption rewrites the launcher a cutover stages."""
+    from kiro_crew import cli_server
+    from kiro_crew.loop_lock import LoopBoundLock
+    from kiro_crew.service import macos as svc_macos
+    from kiro_crew.testing.wait import default_timeout
+
+    wt = _mk_make_live_wt(tmp_path, venv=True, dist=True)
+    _stub_make_live(monkeypatch, wt, pointer_dir=tmp_path / "ptr")
+    monkeypatch.setattr(cutover_mod, "_MAKE_LIVE_LOCK", LoopBoundLock())
+    entered: concurrent.futures.Future[None] = concurrent.futures.Future()
+    release = threading.Event()
+
+    def _adopt() -> bool:
+        entered.set_result(None)
+        release.wait(default_timeout())
+        return False
+
+    monkeypatch.setattr(svc_macos, "adopt_app_launch", _adopt)
+    adoption = asyncio.ensure_future(cli_server._adopt_app_launch_under_cutover_lock())
+    try:
+        await asyncio.wait_for(asyncio.wrap_future(entered), default_timeout())
+        res = await cutover_mod.make_live(str(wt), dry_run=False)
+    finally:
+        release.set()
+    await await_until(adoption, what="app adoption done")
+
+    assert res["ok"] is False and res["code"] == "busy", res
+
+
+async def _one_loop_step() -> None:
+    loop = asyncio.get_running_loop()
+    step = loop.create_future()
+    loop.call_soon(step.set_result, None)
+    await step
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_app_adoption_holds_the_lock_until_its_worker_ends(monkeypatch):
+    from kiro_crew import cli_server
+    from kiro_crew.loop_lock import LoopBoundLock
+    from kiro_crew.service import macos as svc_macos
+    from kiro_crew.testing.wait import default_timeout, until_parked
+
+    lock = LoopBoundLock()
+    monkeypatch.setattr(cutover_mod, "_MAKE_LIVE_LOCK", lock)
+    entered: concurrent.futures.Future[None] = concurrent.futures.Future()
+    release = threading.Event()
+    order: list[str] = []
+
+    def _adopt() -> bool:
+        entered.set_result(None)
+        release.wait(default_timeout())
+        order.append("worker")
+        return False
+
+    async def _contender() -> None:
+        async with lock:
+            order.append("contender")
+
+    monkeypatch.setattr(svc_macos, "adopt_app_launch", _adopt)
+    before = asyncio.all_tasks()
+    adoption = asyncio.ensure_future(cli_server._adopt_app_launch_under_cutover_lock())
+    try:
+        await asyncio.wait_for(asyncio.wrap_future(entered), default_timeout())
+        adoption.cancel()
+        contender = asyncio.ensure_future(_contender())
+        await until_parked(lock)
+        for task in asyncio.all_tasks() - before - {contender}:
+            task.cancel()
+        await _one_loop_step()
+        assert lock.locked()
+    finally:
+        release.set()
+    await await_until(contender, what="contender done")
+
+    with pytest.raises(asyncio.CancelledError):
+        await adoption
+
+    assert order == ["worker", "contender"]
+
+
 @pytest.mark.asyncio
 @_POSIX_ONLY
 async def test_make_live_concurrent_second_call_busy(monkeypatch, tmp_path):
