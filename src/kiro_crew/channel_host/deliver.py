@@ -13,7 +13,10 @@ Where the message came from decides what its turn may take. A person's message
 that the Bot's own running server took off the chat app itself, from a sender
 the Bot lists by name (:func:`listed_message`), starts a turn that follows the
 session's Trust, YOLO and always-allow rules, as a message typed in the dashboard
-does. Every other message's turn is ``untrusted=True``: it takes none of them, so
+does; on a Slack entry only the owner's, or one from a sender the owner's records
+grant more (``boot.start_channel_host``), and every other listed sender's message is
+answered read-only off the chat (``read_only_turn``). Every other message's turn is
+``untrusted=True``: it takes none of them, so
 each tool call of its turn that asks for permission reaches the approval card.
 A tool the Bot's own spec pre-allows (``allowedTools``) raises no permission
 request on a harness that reads those grants, so it runs with no card there.

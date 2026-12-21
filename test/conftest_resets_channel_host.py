@@ -39,6 +39,12 @@ def _forget_channel_host_start():
             # Keyed by the server entry alone: one test's injected client or clock
             # would otherwise answer another test's probe.
             auto_detect._CACHE.clear()
+        read_only = sys.modules.get("kiro_crew.channel_host.read_only_turn")
+        if read_only is not None:
+            # A read-only answer's in-flight, waiting and posted marks (``_by_event``,
+            # ``_pending``, ``_answered``): one test's would otherwise take or retry a
+            # later test's message.
+            read_only.reset()
 
     clear()
     try:

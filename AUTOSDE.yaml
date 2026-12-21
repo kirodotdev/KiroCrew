@@ -1247,7 +1247,11 @@ custom-rules:
         chat's approval settings as a message typed in the dashboard does
         (the chat's Trust, the Trust a Bot with no mode set opens in
         included; a live YOLO grant; the always-allow patterns the owner
-        already saved). Proven live, by
+        already saved), narrowed by
+        docs/decisions/2026-12-20-a-listed-slack-sender-the-owner-granted-nothing-gets-chat-and-file-reads-only.md
+        to the owner and to a sender the owner's records make a Member or give
+        a permission line; any other listed sender gets chat and file reads
+        only. Proven live, by
         docs/decisions/2026-12-20-a-slack-message-a-channel-server-read-from-slack-in-its-current-run-is-proven-live.md,
         is every message that server read from Slack itself in its current
         run: off the socket, from an envelope Slack sent again, or from
