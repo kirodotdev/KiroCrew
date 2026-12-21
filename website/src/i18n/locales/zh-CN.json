@@ -8791,8 +8791,7 @@
     "badge_notifications": "通知",
     "badge_approvals_needed": "待审批",
     "badge_approvals_needed_count_other": "{{count}} 项待审批",
-    "account_and_settings": "账号与设置",
-    "automations": "自动化"
+    "account_and_settings": "账号与设置"
   },
   "pages": {
     "crewPopoutFrame": {
@@ -9743,7 +9742,9 @@
       "group_automation": "自动化",
       "group_knowledge_instructions": "知识与指令",
       "templates_label": "自定义代理",
-      "templates_description": "Bot 的构建基础。添加 Bot 时选一个。"
+      "templates_description": "Bot 的构建基础。添加 Bot 时选一个。",
+      "automations_label": "自动化",
+      "automations_description": "所有会自行开始工作的内容，只读"
     },
     "channelPage": {
       "active": "活跃",
@@ -13109,8 +13110,8 @@
         "conductor_worker_guidance_doc": "conductor.md 和 workers/ 文件夹如何工作",
         "bot_messaging": "Bot 消息",
         "bot_messaging_desc": "你的 Bot 和成员交谈的频道与私信。开关后请重启 {{productName}}。",
-        "automations": "自动化页面",
-        "automations_desc": "只读页面，列出所有会自行开始工作的内容：日程、签到和 HEARTBEAT.md 任务，循环、监视器和巡查，Webhook 和订阅，每项都带有指向其控制位置的链接。"
+        "automations": "自动化标签页",
+        "automations_desc": "在“自定义”中添加“自动化”标签页：只读列出所有会自行开始工作的内容，每项都带有指向其控制位置的链接。"
       },
       "kasBundleCard": {
         "installed": "内置引擎 {{version}}",
@@ -21104,7 +21105,6 @@
       "add_reaction": "回应"
     },
     "automationsPage": {
-      "title": "自动化",
       "group_time": "时间",
       "group_watches": "监视",
       "group_events": "事件",
@@ -21130,7 +21130,8 @@
       "none": "无",
       "store_unreadable": "无法读取此存储：{{error}}",
       "load_failed": "无法加载自动化。请重新加载页面；如果仍然失败，请查看网关日志。",
-      "kind_count": "{{kind}} {{n}}"
+      "kind_count": "{{kind}} {{n}}",
+      "total": "共 {{n}} 项"
     }
   },
   "privacyDisclosure": {

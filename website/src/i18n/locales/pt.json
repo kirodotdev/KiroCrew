@@ -9133,8 +9133,7 @@
     "badge_approvals_needed_count_one": "{{count}} aprovação pendente",
     "badge_approvals_needed_count_many": "{{count}} de aprovações pendentes",
     "badge_approvals_needed_count_other": "{{count}} aprovações pendentes",
-    "account_and_settings": "Conta e configurações",
-    "automations": "Automações"
+    "account_and_settings": "Conta e configurações"
   },
   "pages": {
     "crewPopoutFrame": {
@@ -10123,7 +10122,9 @@
       "group_automation": "Automação",
       "group_knowledge_instructions": "Conhecimento e instruções",
       "templates_label": "Agentes personalizados",
-      "templates_description": "A base a partir da qual um Bot é construído. Escolha um ao adicionar um Bot."
+      "templates_description": "A base a partir da qual um Bot é construído. Escolha um ao adicionar um Bot.",
+      "automations_label": "Automações",
+      "automations_description": "Tudo o que começa a trabalhar sozinho, somente leitura"
     },
     "channelPage": {
       "active": "ativos",
@@ -13785,8 +13786,8 @@
         "conductor_worker_guidance_doc": "Como funcionam o conductor.md e a pasta workers/",
         "bot_messaging": "Mensagens Bot",
         "bot_messaging_desc": "Canais e mensagens diretas onde seus Bots e pessoas conversam. Reinicie o {{productName}} depois de ligar ou desligar.",
-        "automations": "Página de automações",
-        "automations_desc": "Uma página somente leitura com tudo o que começa a trabalhar sozinho: agendamentos, check-ins e tarefas do HEARTBEAT.md, loops, monitores e patrulhas, webhooks e assinaturas, cada um com um link para onde é controlado."
+        "automations": "Aba Automações",
+        "automations_desc": "Adiciona uma aba Automações em Personalizar: tudo o que começa a trabalhar sozinho, somente leitura, cada um com um link para onde é controlado."
       },
       "kasBundleCard": {
         "installed": "Motor integrado {{version}}",
@@ -22136,7 +22137,6 @@
       "add_reaction": "Reagir"
     },
     "automationsPage": {
-      "title": "Automações",
       "group_time": "Tempo",
       "group_watches": "Vigilâncias",
       "group_events": "Eventos",
@@ -22162,7 +22162,8 @@
       "none": "Nenhum",
       "store_unreadable": "Não foi possível ler este armazenamento: {{error}}",
       "load_failed": "Não foi possível carregar as automações. Recarregue a página; se falhar de novo, verifique o log do gateway.",
-      "kind_count": "{{kind}} {{n}}"
+      "kind_count": "{{kind}} {{n}}",
+      "total": "Total: {{n}}"
     }
   },
   "privacyDisclosure": {

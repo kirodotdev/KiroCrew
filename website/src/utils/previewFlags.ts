@@ -375,11 +375,11 @@ export const PREVIEW_CREW_REPLY_STATUS = `${PREVIEW_FLAG_PREFIX}crew-reply-statu
 export const PREVIEW_CREW_API_DATA = `${PREVIEW_FLAG_PREFIX}crew-api-data`
 
 /**
- * The Automations page (`/automations`): one read-only list of everything that
- * starts work on its own, grouped by trigger (Time, Watches, Events), read from
- * `GET /api/automations`. Each row links to the page that already controls it.
- * Has SERVER behavior: off, the route answers 404. Default OFF, and OFF is no
- * rail entry and nothing calling the route; the Schedule page is the same either way.
+ * The Automations tab of Customize (`/capabilities?tab=automations`): one
+ * read-only list of everything that starts work on its own, grouped by trigger
+ * (Time, Watches, Events), read from `GET /api/automations`. Each row links to the
+ * page that already controls it. Has SERVER behavior: off, the route answers 404.
+ * Default OFF, and OFF is no tab and nothing calling the route.
  */
 export const PREVIEW_AUTOMATIONS = `${PREVIEW_FLAG_PREFIX}automations`
 

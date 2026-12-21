@@ -9133,8 +9133,7 @@
     "badge_approvals_needed_count_one": "{{count}} approvazione in attesa",
     "badge_approvals_needed_count_many": "{{count}} di approvazioni in attesa",
     "badge_approvals_needed_count_other": "{{count}} approvazioni in attesa",
-    "account_and_settings": "Account e impostazioni",
-    "automations": "Automazioni"
+    "account_and_settings": "Account e impostazioni"
   },
   "pages": {
     "crewPopoutFrame": {
@@ -10123,7 +10122,9 @@
       "group_automation": "Automazione",
       "group_knowledge_instructions": "Conoscenza e istruzioni",
       "templates_label": "Agenti personalizzati",
-      "templates_description": "La base da cui è costruito un Bot. Scegline uno quando aggiungi un Bot."
+      "templates_description": "La base da cui è costruito un Bot. Scegline uno quando aggiungi un Bot.",
+      "automations_label": "Automazioni",
+      "automations_description": "Tutto ciò che avvia lavoro da solo, in sola lettura"
     },
     "channelPage": {
       "active": "attivo",
@@ -13785,8 +13786,8 @@
         "conductor_worker_guidance_doc": "Come funzionano conductor.md e la cartella workers/",
         "bot_messaging": "Messaggi dei Bot",
         "bot_messaging_desc": "Canali e messaggi diretti dove parlano i tuoi Bot e le persone. Riavvia {{productName}} dopo averlo attivato o disattivato.",
-        "automations": "Pagina Automazioni",
-        "automations_desc": "Una pagina in sola lettura con tutto ciò che avvia lavoro da solo: pianificazioni, check-in e attività di HEARTBEAT.md, cicli, monitor e pattuglie, webhook e iscrizioni, ciascuno con un link a dove si controlla."
+        "automations": "Scheda Automazioni",
+        "automations_desc": "Aggiunge una scheda Automazioni a Personalizza: tutto ciò che avvia lavoro da solo, in sola lettura, ciascuno con un link a dove si controlla."
       },
       "kasBundleCard": {
         "installed": "Motore integrato {{version}}",
@@ -22136,7 +22137,6 @@
       "add_reaction": "Reagisci"
     },
     "automationsPage": {
-      "title": "Automazioni",
       "group_time": "Tempo",
       "group_watches": "Sorveglianze",
       "group_events": "Eventi",
@@ -22162,7 +22162,8 @@
       "none": "Nessuno",
       "store_unreadable": "Impossibile leggere questo archivio: {{error}}",
       "load_failed": "Impossibile caricare le automazioni. Ricarica la pagina; se non funziona ancora, controlla il log del gateway.",
-      "kind_count": "{{kind}} {{n}}"
+      "kind_count": "{{kind}} {{n}}",
+      "total": "Totale: {{n}}"
     }
   },
   "privacyDisclosure": {

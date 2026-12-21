@@ -8791,8 +8791,7 @@
     "badge_notifications": "通知",
     "badge_approvals_needed": "承認待ち",
     "badge_approvals_needed_count_other": "承認待ち {{count}} 件",
-    "account_and_settings": "アカウントと設定",
-    "automations": "オートメーション"
+    "account_and_settings": "アカウントと設定"
   },
   "pages": {
     "crewPopoutFrame": {
@@ -9743,7 +9742,9 @@
       "group_automation": "自動化",
       "group_knowledge_instructions": "ナレッジと指示",
       "templates_label": "カスタムエージェント",
-      "templates_description": "Bot の土台になるもの。Bot を追加するときに 1 つ選びます。"
+      "templates_description": "Bot の土台になるもの。Bot を追加するときに 1 つ選びます。",
+      "automations_label": "オートメーション",
+      "automations_description": "自動で作業を始めるものすべて (読み取り専用)"
     },
     "channelPage": {
       "active": "アクティブ",
@@ -13109,8 +13110,8 @@
         "conductor_worker_guidance_doc": "conductor.md と workers/ フォルダーのしくみ",
         "bot_messaging": "Bot メッセージ",
         "bot_messaging_desc": "Bot と人が話すチャンネルとダイレクトメッセージ。オン・オフのあとは {{productName}} を再起動してください。",
-        "automations": "オートメーションページ",
-        "automations_desc": "自動で作業を始めるものをすべて表示する読み取り専用のページです: スケジュール、チェックイン、HEARTBEAT.md のタスク、ループ、モニター、パトロール、Webhook、サブスクリプション。それぞれを管理する場所へのリンクが付きます。"
+        "automations": "オートメーションタブ",
+        "automations_desc": "カスタマイズに「オートメーション」タブを追加します: 自動で作業を始めるものすべてを読み取り専用で表示し、それぞれを管理する場所へのリンクを付けます。"
       },
       "kasBundleCard": {
         "installed": "内蔵エンジン {{version}}",
@@ -21104,7 +21105,6 @@
       "add_reaction": "リアクション"
     },
     "automationsPage": {
-      "title": "オートメーション",
       "group_time": "時間",
       "group_watches": "監視",
       "group_events": "イベント",
@@ -21130,7 +21130,8 @@
       "none": "なし",
       "store_unreadable": "このストアを読み取れませんでした: {{error}}",
       "load_failed": "オートメーションを読み込めませんでした。ページを再読み込みしてください。再び失敗する場合はゲートウェイのログを確認してください。",
-      "kind_count": "{{kind}} {{n}}"
+      "kind_count": "{{kind}} {{n}}",
+      "total": "合計 {{n}} 件"
     }
   },
   "privacyDisclosure": {

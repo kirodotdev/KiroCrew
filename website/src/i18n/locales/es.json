@@ -9133,8 +9133,7 @@
     "badge_approvals_needed_count_one": "{{count}} aprobación pendiente",
     "badge_approvals_needed_count_many": "{{count}} de aprobaciones pendientes",
     "badge_approvals_needed_count_other": "{{count}} aprobaciones pendientes",
-    "account_and_settings": "Cuenta y ajustes",
-    "automations": "Automatizaciones"
+    "account_and_settings": "Cuenta y ajustes"
   },
   "pages": {
     "crewPopoutFrame": {
@@ -10123,7 +10122,9 @@
       "group_automation": "Automatización",
       "group_knowledge_instructions": "Conocimiento e instrucciones",
       "templates_label": "Agentes personalizados",
-      "templates_description": "La base de la que se construye un Bot. Elige uno al añadir un Bot."
+      "templates_description": "La base de la que se construye un Bot. Elige uno al añadir un Bot.",
+      "automations_label": "Automatizaciones",
+      "automations_description": "Todo lo que empieza a trabajar por sí solo, solo lectura"
     },
     "channelPage": {
       "active": "activo",
@@ -13785,8 +13786,8 @@
         "conductor_worker_guidance_doc": "Cómo funcionan conductor.md y la carpeta workers/",
         "bot_messaging": "Mensajería Bot",
         "bot_messaging_desc": "Canales y mensajes directos donde hablan tus Bots y las personas. Reinicia {{productName}} después de activarlo o desactivarlo.",
-        "automations": "Página de automatizaciones",
-        "automations_desc": "Una página de solo lectura con todo lo que empieza a trabajar por sí solo: programaciones, seguimientos y tareas de HEARTBEAT.md, bucles, monitores y patrullas, webhooks y suscripciones, cada uno con un enlace a donde se controla."
+        "automations": "Pestaña Automatizaciones",
+        "automations_desc": "Añade una pestaña Automatizaciones a Personalizar: todo lo que empieza a trabajar por sí solo, solo lectura, cada uno con un enlace a donde se controla."
       },
       "kasBundleCard": {
         "installed": "Motor integrado {{version}}",
@@ -22136,7 +22137,6 @@
       "add_reaction": "Reaccionar"
     },
     "automationsPage": {
-      "title": "Automatizaciones",
       "group_time": "Tiempo",
       "group_watches": "Vigilancias",
       "group_events": "Eventos",
@@ -22162,7 +22162,8 @@
       "none": "Ninguno",
       "store_unreadable": "No se pudo leer este almacén: {{error}}",
       "load_failed": "No se pudieron cargar las automatizaciones. Recarga la página; si vuelve a fallar, revisa el registro del gateway.",
-      "kind_count": "{{kind}} {{n}}"
+      "kind_count": "{{kind}} {{n}}",
+      "total": "Total: {{n}}"
     }
   },
   "privacyDisclosure": {

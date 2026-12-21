@@ -1,6 +1,6 @@
 """GET /api/automations: every trigger store's rows, read-only.
 
-The Automations page (Feature Preview ``automations``) reads this one route.
+The Automations tab of Customize (Feature Preview ``automations``) reads this one route.
 It answers what :func:`kiro_crew.automations_inventory.collect` reads, off the event
 loop, and writes nothing: the page's Open links go to the pages that already
 control each row. Owner-only, like ``GET /api/webhooks``, because it names every

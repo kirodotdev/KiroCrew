@@ -9304,8 +9304,7 @@
     "badge_approvals_needed_count_few": "{{count}} запроса ожидают одобрения",
     "badge_approvals_needed_count_many": "{{count}} запросов ожидают одобрения",
     "badge_approvals_needed_count_other": "{{count}} запроса ожидают одобрения",
-    "account_and_settings": "Аккаунт и настройки",
-    "automations": "Автоматизации"
+    "account_and_settings": "Аккаунт и настройки"
   },
   "pages": {
     "crewPopoutFrame": {
@@ -10313,7 +10312,9 @@
       "group_automation": "Автоматизация",
       "group_knowledge_instructions": "Знания и инструкции",
       "templates_label": "Пользовательские агенты",
-      "templates_description": "Основа, на которой строится Bot. Выбери одного, когда добавляешь Bot."
+      "templates_description": "Основа, на которой строится Bot. Выбери одного, когда добавляешь Bot.",
+      "automations_label": "Автоматизации",
+      "automations_description": "Всё, что запускает работу само, только чтение"
     },
     "channelPage": {
       "active": "активных",
@@ -14123,8 +14124,8 @@
         "conductor_worker_guidance_doc": "Как работают conductor.md и папка workers/",
         "bot_messaging": "Сообщения Bot",
         "bot_messaging_desc": "Каналы и личные сообщения, где общаются твои Bot и люди. Перезапусти {{productName}} после включения или выключения.",
-        "automations": "Страница автоматизаций",
-        "automations_desc": "Страница только для чтения со всем, что запускает работу само: расписания, отметки и задачи HEARTBEAT.md, циклы, мониторы и патрули, webhook и подписки, каждый со ссылкой туда, где им управляют."
+        "automations": "Вкладка «Автоматизации»",
+        "automations_desc": "Добавляет в «Кастомизацию» вкладку «Автоматизации»: всё, что запускает работу само, только для чтения, каждый со ссылкой туда, где им управляют."
       },
       "kasBundleCard": {
         "installed": "Встроенный движок {{version}}",
@@ -22652,7 +22653,6 @@
       "add_reaction": "Реакция"
     },
     "automationsPage": {
-      "title": "Автоматизации",
       "group_time": "Время",
       "group_watches": "Наблюдения",
       "group_events": "События",
@@ -22678,7 +22678,8 @@
       "none": "Нет",
       "store_unreadable": "Не удалось прочитать это хранилище: {{error}}",
       "load_failed": "Не удалось загрузить автоматизации. Перезагрузите страницу; если ошибка повторится, проверьте журнал шлюза.",
-      "kind_count": "{{kind}} {{n}}"
+      "kind_count": "{{kind}} {{n}}",
+      "total": "Всего: {{n}}"
     }
   },
   "privacyDisclosure": {

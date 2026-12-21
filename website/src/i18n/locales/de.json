@@ -8962,8 +8962,7 @@
     "badge_approvals_needed": "ausstehende Freigaben",
     "badge_approvals_needed_count_one": "{{count}} ausstehende Freigabe",
     "badge_approvals_needed_count_other": "{{count}} ausstehende Freigaben",
-    "account_and_settings": "Konto & Einstellungen",
-    "automations": "Automatisierungen"
+    "account_and_settings": "Konto & Einstellungen"
   },
   "pages": {
     "crewPopoutFrame": {
@@ -9933,7 +9932,9 @@
       "group_automation": "Automatisierung",
       "group_knowledge_instructions": "Wissen & Anweisungen",
       "templates_label": "Benutzerdefinierte Agenten",
-      "templates_description": "Die Grundlage, aus der ein Bot gebaut wird. Wähle eine, wenn du einen Bot hinzufügst."
+      "templates_description": "Die Grundlage, aus der ein Bot gebaut wird. Wähle eine, wenn du einen Bot hinzufügst.",
+      "automations_label": "Automatisierungen",
+      "automations_description": "Alles, was von selbst Arbeit startet, schreibgeschützt"
     },
     "channelPage": {
       "active": "aktiv",
@@ -13447,8 +13448,8 @@
         "conductor_worker_guidance_doc": "So funktionieren conductor.md und der Ordner workers/",
         "bot_messaging": "Bot-Nachrichten",
         "bot_messaging_desc": "Kanäle und Direktnachrichten, in denen deine Bots und Menschen sprechen. Starte {{productName}} nach dem Ein- oder Ausschalten neu.",
-        "automations": "Seite Automatisierungen",
-        "automations_desc": "Eine schreibgeschützte Seite mit allem, was von selbst Arbeit startet: Zeitpläne, Check-ins und HEARTBEAT.md-Aufgaben, Schleifen, Monitore und Patrouillen, Webhooks und Abonnements, jeweils mit einem Link dorthin, wo sie gesteuert werden."
+        "automations": "Tab Automatisierungen",
+        "automations_desc": "Fügt unter Anpassen einen Tab Automatisierungen hinzu: alles, was von selbst Arbeit startet, schreibgeschützt, jeweils mit einem Link dorthin, wo es gesteuert wird."
       },
       "kasBundleCard": {
         "installed": "Integrierte Engine {{version}}",
@@ -21620,7 +21621,6 @@
       "add_reaction": "Reagieren"
     },
     "automationsPage": {
-      "title": "Automatisierungen",
       "group_time": "Zeit",
       "group_watches": "Beobachtungen",
       "group_events": "Ereignisse",
@@ -21646,7 +21646,8 @@
       "none": "Keine",
       "store_unreadable": "Dieser Speicher konnte nicht gelesen werden: {{error}}",
       "load_failed": "Die Automatisierungen konnten nicht geladen werden. Lade die Seite neu; schlägt es erneut fehl, prüfe das Gateway-Protokoll.",
-      "kind_count": "{{kind}} {{n}}"
+      "kind_count": "{{kind}} {{n}}",
+      "total": "Gesamt: {{n}}"
     }
   },
   "privacyDisclosure": {

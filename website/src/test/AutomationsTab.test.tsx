@@ -2,14 +2,14 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from './helpers'
-import AutomationsPage from '../pages/AutomationsPage'
+import AutomationsTab from '../pages/overview/AutomationsTab'
 import { getAdvertisedSurfaces } from '../surfaces/registry'
 import '../surfaces/builtins'
 import { PREVIEW_AUTOMATIONS } from '../utils/previewFlags'
 import type { AutomationRow, AutomationsResponse } from '../api/client'
 
 /**
- * The Automations page (Feature Preview `automations`): every trigger store's
+ * The Automations tab of Customize (Feature Preview `automations`): every trigger store's
  * rows, read-only, in three groups. Time starts open, Watches and Events closed,
  * and a group's open state is kept in this browser.
  */
@@ -41,7 +41,7 @@ const payload: AutomationsResponse = {
 
 vi.mock('../api/client', () => ({ api: { automations: vi.fn() } }))
 
-describe('AutomationsPage', () => {
+describe('AutomationsTab', () => {
   beforeEach(async () => {
     vi.clearAllMocks()
     localStorage.clear()
@@ -51,8 +51,8 @@ describe('AutomationsPage', () => {
   afterEach(() => localStorage.clear())
 
   it('shows the total of every store and groups rows by trigger, Time open and the rest closed', async () => {
-    renderWithProviders(<AutomationsPage />)
-    expect(await screen.findByTestId('automations-total')).toHaveTextContent('5')
+    renderWithProviders(<AutomationsTab />)
+    expect(await screen.findByTestId('automations-total')).toHaveTextContent('Total 5')
 
     expect(screen.getByTestId('automations-group-time-toggle')).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByTestId('automations-group-watches-toggle')).toHaveAttribute('aria-expanded', 'false')
@@ -78,7 +78,7 @@ describe('AutomationsPage', () => {
 
   it('opens and closes a group from the keyboard, and this browser keeps the choice', async () => {
     const user = userEvent.setup()
-    const first = renderWithProviders(<AutomationsPage />)
+    const first = renderWithProviders(<AutomationsTab />)
     const events = await screen.findByTestId('automations-group-events-toggle')
     events.focus()
     await user.keyboard('{Enter}')
@@ -97,7 +97,7 @@ describe('AutomationsPage', () => {
     expect(time).toHaveAttribute('aria-expanded', 'false')
     first.unmount()
 
-    renderWithProviders(<AutomationsPage />)
+    renderWithProviders(<AutomationsTab />)
     expect(await screen.findByTestId('automations-group-events-toggle')).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByTestId('automations-group-time-toggle')).toHaveAttribute('aria-expanded', 'false')
     expect(screen.getByTestId('automations-group-watches-toggle')).toHaveAttribute('aria-expanded', 'false')
@@ -106,18 +106,20 @@ describe('AutomationsPage', () => {
   it('a failed read shows one notice', async () => {
     const { api } = await import('../api/client')
     vi.mocked(api).automations.mockRejectedValue(new Error('boom'))
-    renderWithProviders(<AutomationsPage />)
+    renderWithProviders(<AutomationsTab />)
     expect(await screen.findByTestId('automations-error')).toBeInTheDocument()
     expect(screen.queryByTestId('automations-group-time')).toBeNull()
   })
 })
 
-describe('Automations rail entry', () => {
+describe('Automations palette and pin entry', () => {
   afterEach(() => localStorage.clear())
 
-  it('is advertised only while the preview is on', () => {
-    expect(getAdvertisedSurfaces().some(s => s.navId === 'automations')).toBe(false)
+  it('is advertised only while the preview is on, and stays off the rail until pinned', () => {
+    const entry = () => getAdvertisedSurfaces().find(s => s.navId === 'capabilities-automations')
+    expect(entry()).toBeUndefined()
     localStorage.setItem(PREVIEW_AUTOMATIONS, '1')
-    expect(getAdvertisedSurfaces().some(s => s.navId === 'automations')).toBe(true)
+    expect(entry()?.route).toBe('/capabilities?tab=automations')
+    expect(entry()?.pinnable).toBe(true)
   })
 })

@@ -1940,11 +1940,11 @@
       "guidable": true
     },
     {
-      "id": "developer.automations-page",
-      "label": "Automations page",
+      "id": "developer.automations-tab",
+      "label": "Automations tab",
       "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.automations-page",
-      "hint": "A read-only page of everything that starts work on its own: schedules, check-ins and HEARTBEAT.md tasks, loops, monitors and patrols, webhooks and subscriptions, each with a link to where it is controlled.",
+      "route": "/settings/developer/feature-previews?highlight=developer.automations-tab",
+      "hint": "Adds an Automations tab to Customize: everything that starts work on its own, read-only, each with a link to where it is controlled.",
       "guidable": true
     },
     {

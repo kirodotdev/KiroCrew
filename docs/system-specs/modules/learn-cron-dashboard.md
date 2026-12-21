@@ -2863,22 +2863,25 @@ detail panel.
   `DELETE /api/crons/<id>`; the menu hands focus to the dialog and back to its
   trigger (`useMenuOpensDialog`).
 
-### Automations page (Feature Preview `automations`)
+### Automations tab (Feature Preview `automations`)
 
 With the `automations` Feature Preview on (Settings > Developer, "Automations
-page", default off), the rail shows **Automations** under Schedule
-(`website/src/pages/AutomationsPage.tsx`, route `/automations`, surface
-`automations` with `previewFlag`). Off, there is no rail entry and nothing calls
-the route below; the route stays registered, so a bookmark resolves. The Schedule
-page is the same either way: `SchedulePage.automationsPreview.test.tsx` pins its
-markup equal with the preview on and off, and that it never calls the route.
+tab", default off), Customize shows an **Automations** tab in its Automation
+group, after Workflows (`website/src/pages/overview/AutomationsTab.tsx`,
+`/capabilities?tab=automations`). It has no rail row of its own: like the other
+Customize tabs it is a `pinnable` surface (`CAPABILITY_SUB_ITEM_NAV`, carrying
+`previewFlag`), so it reaches the command palette and can be pinned only while the
+preview is on. Off, Customize is unchanged: `CapabilitiesPage.automationsPreview.test.tsx`
+pins the off rail to main's tabs and the on markup to the off markup plus the one
+tab button, and neither calls the route below. The Schedule page is the same
+either way (`SchedulePage.automationsPreview.test.tsx`).
 
-The page reads `GET /api/automations` (`dashboard/handlers/automations.py`,
+The tab reads `GET /api/automations` (`dashboard/handlers/automations.py`,
 owner-only, 404 `preview_off` while the preview is off), which answers
 `automations_inventory.collect`: one read of each trigger store, off the event
 loop, with no lock and no write, so no store's bytes or mtime change. Each store
-reports `ok`, `missing` or `unreadable` (with the error), and `total`, shown in
-the page header, is the sum of the stores' rows. Rows are grouped by trigger:
+reports `ok`, `missing` or `unreadable` (with the error), and `total`, shown at
+the top of the tab, is the sum of the stores' rows. Rows are grouped by trigger:
 
 | Group | Section | Store (`source`) | Open |
 |---|---|---|---|

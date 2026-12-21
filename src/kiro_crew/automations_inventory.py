@@ -1,6 +1,6 @@
 """One read-only list of everything that can start work on a timer or a trigger.
 
-Event-routing plan, Phase 1. The Automations page (Feature Preview ``automations``)
+Event-routing plan, Phase 1. The Automations tab of Customize (Feature Preview ``automations``)
 shows, through ``GET /api/automations``, the rows of every store a trigger lives in,
 so a person can see what will wake work, when, and for whom. This module only READS: it opens each store's
 file, parses it with the store's own decoder where one is pure, and never takes a
@@ -50,7 +50,7 @@ TEXT_MAX_CHARS = 160
 
 @dataclass(frozen=True)
 class AutomationRow:
-    """One trigger, as the Automations page lists it."""
+    """One trigger, as the Automations tab lists it."""
 
     source: str
     id: str

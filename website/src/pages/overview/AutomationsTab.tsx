@@ -1,6 +1,7 @@
 /**
- * The Automations page (`/automations`, Feature Preview `automations`, default
- * off): everything that starts work on its own, read-only, grouped by trigger.
+ * The Automations tab of Customize (`/capabilities?tab=automations`, Feature
+ * Preview `automations`, default off): everything that starts work on its own,
+ * read-only, grouped by trigger.
  *
  * - Time: the person's schedules, Bot check-ins (and the stale-wake job) and
  *   HEARTBEAT.md tasks; the last two are marked managed.
@@ -19,12 +20,12 @@ import { useId, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronRight } from 'lucide-react'
-import { api, type AutomationRow, type AutomationStore, type AutomationsResponse } from '../api/client'
-import { Badge, Card, PageHeader } from '../components/ui'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../components/ui/table'
-import ErrorNotice from '../components/ErrorNotice'
-import { fmtDateTimeNumeric, fmtNumber } from '../i18n/format'
-import { i18nT } from '../i18n/t'
+import { api, type AutomationRow, type AutomationStore, type AutomationsResponse } from '../../api/client'
+import { Badge, Card } from '../../components/ui'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table'
+import ErrorNotice from '../../components/ErrorNotice'
+import { fmtDateTimeNumeric, fmtNumber } from '../../i18n/format'
+import { i18nT } from '../../i18n/t'
 
 type GroupId = 'time' | 'watches' | 'events'
 
@@ -200,7 +201,7 @@ function TriggerGroup({ group, data, open, onToggle }: {
   )
 }
 
-export default function AutomationsPage() {
+export default function AutomationsTab() {
   const { data, error } = useQuery({
     queryKey: ['automations'],
     queryFn: () => api.automations(),
@@ -212,23 +213,16 @@ export default function AutomationsPage() {
     saveOpenGroups(next)
     return next
   })
+  if (error) return <ErrorNotice message={i18nT('pages.automationsPage.load_failed')} testId="automations-error" />
+  if (!data) return null
   return (
-    <div className="flex flex-1 min-h-0 overflow-hidden" data-testid="automations-page">
-      <div className="flex-1 min-w-0 flex flex-col min-h-0">
-        <PageHeader
-          title={i18nT('pages.automationsPage.title')}
-          actions={data ? <Badge variant="muted" data-testid="automations-total">{fmtNumber(data.total)}</Badge> : undefined}
-        />
-        <div className="flex-1 overflow-y-auto px-3 sm:px-6 min-h-0 pb-8">
-          {error ? (
-            <ErrorNotice className="mt-2" message={i18nT('pages.automationsPage.load_failed')} testId="automations-error" />
-          ) : data ? (
-            GROUPS.map(group => (
-              <TriggerGroup key={group.id} group={group} data={data} open={isOpen(group.id)} onToggle={() => toggle(group.id)} />
-            ))
-          ) : null}
-        </div>
-      </div>
+    <div data-testid="automations-tab">
+      <p className="mb-3 text-[13px] text-muted" data-testid="automations-total">
+        {i18nT('pages.automationsPage.total', { n: fmtNumber(data.total) })}
+      </p>
+      {GROUPS.map(group => (
+        <TriggerGroup key={group.id} group={group} data={data} open={isOpen(group.id)} onToggle={() => toggle(group.id)} />
+      ))}
     </div>
   )
 }

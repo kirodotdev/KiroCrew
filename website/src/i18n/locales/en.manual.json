@@ -5257,8 +5257,7 @@
     "badge_approvals_needed": "approvals needed",
     "badge_approvals_needed_count_one": "{{count}} approval needed",
     "badge_approvals_needed_count_other": "{{count}} approvals needed",
-    "account_and_settings": "Account & Settings",
-    "automations": "Automations"
+    "account_and_settings": "Account & Settings"
   },
   "pages": {
     "mcpPage": {
@@ -5763,7 +5762,9 @@
       "group_knowledge_instructions": "Knowledge & instructions",
       "group_automation": "Automation",
       "templates_label": "Custom agents",
-      "templates_description": "What a bot is built from. Pick one when you add a bot."
+      "templates_description": "What a bot is built from. Pick one when you add a bot.",
+      "automations_label": "Automations",
+      "automations_description": "Everything that starts work on its own, read-only"
     },
     "channelPage": {
       "agent_joining_one": "{{count}} agent joining",
@@ -11646,8 +11647,8 @@
         "kas_auto_background_save_failed": "Couldn't save the switch. Try again.",
         "conductor_worker_guidance_desc": "A conductor chat follows conductor.md from {{rulesGlobal}} (by default) or the workspace's {{rulesProject}}, and can hand a worker notes from {{global}} (by default) or the workspace's {{project}}, picked per task by description. Files only add notes, never tools or access.",
         "conductor_worker_guidance_doc": "How conductor.md and the workers/ folder work",
-        "automations": "Automations page",
-        "automations_desc": "A read-only page of everything that starts work on its own: schedules, check-ins and HEARTBEAT.md tasks, loops, monitors and patrols, webhooks and subscriptions, each with a link to where it is controlled."
+        "automations": "Automations tab",
+        "automations_desc": "Adds an Automations tab to Customize: everything that starts work on its own, read-only, each with a link to where it is controlled."
       },
       "kasBundleCard": {
         "installed": "Built-in engine {{version}}",

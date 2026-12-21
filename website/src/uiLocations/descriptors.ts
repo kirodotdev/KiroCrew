@@ -242,7 +242,7 @@ export type UiLocationId = keyof typeof UI_LOCATIONS
 export const PREVIEW_FLAG_ENABLERS: Record<string, string> = {
   [PREVIEW_ARTIFACT_DEPLOY]: 'developer.artifact-deploy',
   [PREVIEW_WEBHOOKS]: 'developer.webhooks',
-  [PREVIEW_AUTOMATIONS]: 'developer.automations-page',
+  [PREVIEW_AUTOMATIONS]: 'developer.automations-tab',
   [PREVIEW_SESSION_ENVIRONMENTS]: 'developer.session-environments',
   [PREVIEW_CONNECTED_COMPUTERS]: 'developer.connected-computers',
   [PREVIEW_EXPLORE]: 'developer.explore',

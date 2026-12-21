@@ -2886,10 +2886,10 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "dashboard.dynamic_dashboard_cards"
   },
   {
-    "id": "developer.automations-page",
-    "label": "Automations page",
+    "id": "developer.automations-tab",
+    "label": "Automations tab",
     "labelKey": "pages.developer.featurePreviewsTab.automations",
-    "hint": "A read-only page of everything that starts work on its own: schedules, check-ins and HEARTBEAT.md tasks, loops, monitors and patrols, webhooks and subscriptions, each with a link to where it is controlled.",
+    "hint": "Adds an Automations tab to Customize: everything that starts work on its own, read-only, each with a link to where it is controlled.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,

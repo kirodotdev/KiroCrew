@@ -9687,8 +9687,7 @@
     "sessions": "Oturumlar",
     "settings": "Ayarlar",
     "task_runner": "Task Runner",
-    "webhooks": "Webhook'lar",
-    "automations": "Otomasyonlar"
+    "webhooks": "Webhook'lar"
   },
   "pages": {
     "wrapped": {
@@ -10691,7 +10690,9 @@
       "templates_description": "Bir bot bunlardan oluşturulur. Bot eklerken birini seçin.",
       "templates_label": "Özel ajanlar",
       "workflows_description": "Yeniden kullanılabilir ajan iş akışları oluşturun, düzenleyin ve çalıştırın",
-      "workflows_label": "İş akışları"
+      "workflows_label": "İş akışları",
+      "automations_label": "Otomasyonlar",
+      "automations_description": "Kendi kendine iş başlatan her şey, salt okunur"
     },
     "channelPage": {
       "active": "etkin",
@@ -14244,8 +14245,8 @@
         "background_compaction_cost": "Her özet, sohbetin modeline bir istek daha gönderir ve kredi harcar.",
         "bot_messaging": "Bot mesajlaşma",
         "bot_messaging_desc": "Bot'larının ve insanların konuştuğu kanallar ve doğrudan mesajlar. Açıp kapattıktan sonra {{productName}}'u yeniden başlat.",
-        "automations": "Otomasyonlar sayfası",
-        "automations_desc": "Kendi kendine iş başlatan her şeyin salt okunur sayfası: zamanlamalar, kontroller ve HEARTBEAT.md görevleri, döngüler, izleyiciler ve devriyeler, webhook'lar ve abonelikler, her biri kontrol edildiği yere bağlantıyla."
+        "automations": "Otomasyonlar sekmesi",
+        "automations_desc": "Özelleştir'e bir Otomasyonlar sekmesi ekler: kendi kendine iş başlatan her şey, salt okunur, her biri kontrol edildiği yere bağlantıyla."
       },
       "kasBundleCard": {
         "engine_builtin": "Yerleşik altyapı",
@@ -22345,7 +22346,6 @@
       "add_reaction": "Tepki ver"
     },
     "automationsPage": {
-      "title": "Otomasyonlar",
       "group_time": "Zaman",
       "group_watches": "İzlemeler",
       "group_events": "Olaylar",
@@ -22371,7 +22371,8 @@
       "none": "Yok",
       "store_unreadable": "Bu depo okunamadı: {{error}}",
       "load_failed": "Otomasyonlar yüklenemedi. Sayfayı yeniden yükleyin; yine başarısız olursa ağ geçidi günlüğünü kontrol edin.",
-      "kind_count": "{{kind}} {{n}}"
+      "kind_count": "{{kind}} {{n}}",
+      "total": "Toplam {{n}}"
     }
   },
   "privacyDisclosure": {

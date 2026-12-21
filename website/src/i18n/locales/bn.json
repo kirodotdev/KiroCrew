@@ -8962,8 +8962,7 @@
     "badge_approvals_needed": "বাকি অনুমোদন",
     "badge_approvals_needed_count_one": "{{count}}টি অনুমোদন বাকি",
     "badge_approvals_needed_count_other": "{{count}}টি অনুমোদন বাকি",
-    "account_and_settings": "অ্যাকাউন্ট ও সেটিংস",
-    "automations": "অটোমেশন"
+    "account_and_settings": "অ্যাকাউন্ট ও সেটিংস"
   },
   "pages": {
     "crewPopoutFrame": {
@@ -9933,7 +9932,9 @@
       "group_automation": "অটোমেশন",
       "group_knowledge_instructions": "নলেজ ও নির্দেশাবলী",
       "templates_label": "কাস্টম এজেন্ট",
-      "templates_description": "যার ওপর ভিত্তি করে Bot তৈরি হয়। Bot যোগ করার সময় একটি বেছে নাও।"
+      "templates_description": "যার ওপর ভিত্তি করে Bot তৈরি হয়। Bot যোগ করার সময় একটি বেছে নাও।",
+      "automations_label": "অটোমেশন",
+      "automations_description": "নিজে থেকে কাজ শুরু করে এমন সবকিছু, শুধু পড়ার জন্য"
     },
     "channelPage": {
       "active": "সক্রিয়",
@@ -13447,8 +13448,8 @@
         "conductor_worker_guidance_doc": "conductor.md আর workers/ ফোল্ডার কীভাবে কাজ করে",
         "bot_messaging": "Bot মেসেজিং",
         "bot_messaging_desc": "চ্যানেল আর সরাসরি বার্তা, যেখানে তোমার Bot আর মানুষ কথা বলে। চালু বা বন্ধ করার পরে {{productName}} আবার চালু করো।",
-        "automations": "অটোমেশন পেজ",
-        "automations_desc": "শুধু-পড়ার পেজ, যেখানে নিজে থেকে কাজ শুরু করে এমন সবকিছু আছে: সময়সূচি, চেক-ইন ও HEARTBEAT.md কাজ, লুপ, মনিটর ও প্যাট্রোল, Webhook ও সাবস্ক্রিপশন, প্রতিটির সঙ্গে যেখানে তা নিয়ন্ত্রণ করা হয় সেখানের লিংক।"
+        "automations": "অটোমেশন ট্যাব",
+        "automations_desc": "কাস্টমাইজে একটি অটোমেশন ট্যাব যোগ করে: নিজে থেকে কাজ শুরু করে এমন সবকিছু, শুধু পড়ার জন্য, প্রতিটির সঙ্গে যেখানে তা নিয়ন্ত্রণ করা হয় সেখানের লিংক।"
       },
       "kasBundleCard": {
         "installed": "বিল্ট-ইন ইঞ্জিন {{version}}",
@@ -21620,7 +21621,6 @@
       "add_reaction": "প্রতিক্রিয়া দাও"
     },
     "automationsPage": {
-      "title": "অটোমেশন",
       "group_time": "সময়",
       "group_watches": "নজরদারি",
       "group_events": "ইভেন্ট",
@@ -21646,7 +21646,8 @@
       "none": "কিছু নেই",
       "store_unreadable": "এই স্টোর পড়া যায়নি: {{error}}",
       "load_failed": "অটোমেশন লোড করা যায়নি। পেজটি আবার লোড করুন; আবারও ব্যর্থ হলে গেটওয়ে লগ দেখুন।",
-      "kind_count": "{{kind}} {{n}}"
+      "kind_count": "{{kind}} {{n}}",
+      "total": "মোট {{n}}"
     }
   },
   "privacyDisclosure": {

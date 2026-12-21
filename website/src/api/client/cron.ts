@@ -35,7 +35,7 @@ function latestRead<T>(read: () => Promise<T>): () => Promise<T> {
   }
 }
 
-/** One row of `GET /api/automations`: a trigger the Automations page lists. */
+/** One row of `GET /api/automations`: a trigger the Automations tab lists. */
 export type AutomationRow = {
   source: string
   id: string

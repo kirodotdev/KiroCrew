@@ -110,14 +110,6 @@ registerBuiltinSurface({
   icon: <CalendarDays size={16} />,
 })
 
-// Automations: every trigger store, read-only, grouped by trigger. On the rail,
-// under Schedule, only while its Feature Preview is on (the rail applies
-// `previewFlag`); the route stays registered either way, so a bookmark resolves.
-registerBuiltinSurface({
-  ...BUILTIN_SURFACE_NAV.automations,
-  icon: <Zap size={16} />,
-})
-
 // Inbound webhooks: token store, registered contexts, and run history for
 // POST /api/hooks/agent. Carries BOTH gates because they answer different
 // questions:
@@ -220,6 +212,7 @@ const CAPABILITY_SUB_ITEM_ICONS: Record<string, ReactElement> = {
   steering: <ScrollText size={16} />,
   hooks: <Webhook size={16} />,
   workflows: <Workflow size={16} />,
+  automations: <Zap size={16} />,
 }
 
 for (const s of CAPABILITY_SUB_ITEM_NAV) {

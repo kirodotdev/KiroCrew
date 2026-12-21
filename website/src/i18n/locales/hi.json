@@ -8962,8 +8962,7 @@
     "badge_approvals_needed": "बाकी मंज़ूरियाँ",
     "badge_approvals_needed_count_one": "{{count}} मंज़ूरी बाकी",
     "badge_approvals_needed_count_other": "{{count}} मंज़ूरियाँ बाकी",
-    "account_and_settings": "खाता और सेटिंग्स",
-    "automations": "ऑटोमेशन"
+    "account_and_settings": "खाता और सेटिंग्स"
   },
   "pages": {
     "crewPopoutFrame": {
@@ -9933,7 +9932,9 @@
       "group_automation": "स्वचालन",
       "group_knowledge_instructions": "नॉलेज और निर्देश",
       "templates_label": "कस्टम एजेंट",
-      "templates_description": "जिस आधार पर Bot बनता है। Bot जोड़ते समय एक चुनो।"
+      "templates_description": "जिस आधार पर Bot बनता है। Bot जोड़ते समय एक चुनो।",
+      "automations_label": "ऑटोमेशन",
+      "automations_description": "वह सब जो अपने आप काम शुरू करता है, केवल पढ़ने के लिए"
     },
     "channelPage": {
       "active": "सक्रिय",
@@ -13447,8 +13448,8 @@
         "conductor_worker_guidance_doc": "conductor.md और workers/ फ़ोल्डर कैसे काम करते हैं",
         "bot_messaging": "Bot मैसेजिंग",
         "bot_messaging_desc": "चैनल और सीधे संदेश जहाँ तुम्हारे Bot और लोग बात करते हैं। चालू या बंद करने के बाद {{productName}} को फिर से शुरू करो।",
-        "automations": "ऑटोमेशन पेज",
-        "automations_desc": "केवल-पढ़ने वाला पेज, जिसमें वह सब है जो अपने आप काम शुरू करता है: शेड्यूल, चेक-इन और HEARTBEAT.md कार्य, लूप, मॉनिटर और पेट्रोल, Webhook और सदस्यताएँ, हर एक के साथ उस जगह का लिंक जहाँ उसे नियंत्रित किया जाता है।"
+        "automations": "ऑटोमेशन टैब",
+        "automations_desc": "कस्टमाइज़ में ऑटोमेशन टैब जोड़ता है: वह सब जो अपने आप काम शुरू करता है, केवल पढ़ने के लिए, हर एक के साथ उस जगह का लिंक जहाँ उसे नियंत्रित किया जाता है।"
       },
       "kasBundleCard": {
         "installed": "बिल्ट-इन इंजन {{version}}",
@@ -21620,7 +21621,6 @@
       "add_reaction": "प्रतिक्रिया दो"
     },
     "automationsPage": {
-      "title": "ऑटोमेशन",
       "group_time": "समय",
       "group_watches": "निगरानी",
       "group_events": "इवेंट",
@@ -21646,7 +21646,8 @@
       "none": "कोई नहीं",
       "store_unreadable": "यह स्टोर पढ़ा नहीं जा सका: {{error}}",
       "load_failed": "ऑटोमेशन लोड नहीं हो सके। पेज फिर से लोड करें; अगर फिर भी विफल हो, तो गेटवे लॉग देखें।",
-      "kind_count": "{{kind}} {{n}}"
+      "kind_count": "{{kind}} {{n}}",
+      "total": "कुल {{n}}"
     }
   },
   "privacyDisclosure": {

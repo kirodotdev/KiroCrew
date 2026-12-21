@@ -8791,8 +8791,7 @@
     "badge_notifications": "알림",
     "badge_approvals_needed": "승인 대기",
     "badge_approvals_needed_count_other": "승인 대기 {{count}}건",
-    "account_and_settings": "계정 및 설정",
-    "automations": "자동화"
+    "account_and_settings": "계정 및 설정"
   },
   "pages": {
     "crewPopoutFrame": {
@@ -9743,7 +9742,9 @@
       "group_automation": "자동화",
       "group_knowledge_instructions": "지식 및 지침",
       "templates_label": "커스텀 에이전트",
-      "templates_description": "Bot의 기반이 되는 것입니다. Bot을 추가할 때 하나 고르세요."
+      "templates_description": "Bot의 기반이 되는 것입니다. Bot을 추가할 때 하나 고르세요.",
+      "automations_label": "자동화",
+      "automations_description": "스스로 작업을 시작하는 모든 것, 읽기 전용"
     },
     "channelPage": {
       "active": "활성",
@@ -13109,8 +13110,8 @@
         "conductor_worker_guidance_doc": "conductor.md와 workers/ 폴더가 작동하는 방식",
         "bot_messaging": "Bot 메시지",
         "bot_messaging_desc": "Bot과 사람이 대화하는 채널과 다이렉트 메시지. 켜거나 끈 뒤 {{productName}}을(를) 다시 시작하세요.",
-        "automations": "자동화 페이지",
-        "automations_desc": "스스로 작업을 시작하는 모든 것을 보여 주는 읽기 전용 페이지: 일정, 체크인과 HEARTBEAT.md 작업, 루프, 모니터와 순찰, Webhook과 구독. 각 항목에 이를 제어하는 곳으로 가는 링크가 있습니다."
+        "automations": "자동화 탭",
+        "automations_desc": "맞춤 설정에 자동화 탭을 추가합니다: 스스로 작업을 시작하는 모든 것을 읽기 전용으로 보여 주며, 각 항목에 이를 제어하는 곳으로 가는 링크가 있습니다."
       },
       "kasBundleCard": {
         "installed": "내장 엔진 {{version}}",
@@ -21104,7 +21105,6 @@
       "add_reaction": "반응"
     },
     "automationsPage": {
-      "title": "자동화",
       "group_time": "시간",
       "group_watches": "감시",
       "group_events": "이벤트",
@@ -21130,7 +21130,8 @@
       "none": "없음",
       "store_unreadable": "이 저장소를 읽을 수 없습니다: {{error}}",
       "load_failed": "자동화를 불러올 수 없습니다. 페이지를 새로 고치세요. 다시 실패하면 게이트웨이 로그를 확인하세요.",
-      "kind_count": "{{kind}} {{n}}"
+      "kind_count": "{{kind}} {{n}}",
+      "total": "총 {{n}}개"
     }
   },
   "privacyDisclosure": {

@@ -52,7 +52,7 @@ RELEASED_BUILTIN_PACKAGES = web.AppKey("released_builtin_packages", frozenset)
 
 def register(app: web.Application) -> None:
     """Register the system routes on *app*."""
-    # Every trigger store, for the Automations page (Feature Preview ``automations``).
+    # Every trigger store, for the Automations tab (Feature Preview ``automations``).
     automations_handlers.register(app)
     # Blocked link cards: allowed hosts (Settings -> Security).
     app.router.add_get(

@@ -574,8 +574,8 @@ export function FeaturePreviewsSection() {
             onChange={v => setPreviewFlag(PREVIEW_CREW_API_DATA, v)}
           />
         )}
-        {/* Automations (`automations`): a read-only page of every automation,
-            grouped by trigger. NO ingress button: on, it gets its own rail entry. */}
+        {/* Automations (`automations`): a read-only Customize tab of every
+            automation, grouped by trigger. NO ingress button: the tab appears in Customize. */}
         {!previewsOff && (
           <SettingsToggle
             /* no-config-key: a previewFlags.ts toggle, written through setPreviewFlag */

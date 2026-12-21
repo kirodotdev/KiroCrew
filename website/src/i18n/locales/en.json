@@ -10001,7 +10001,6 @@
       "load_failed": "{{productName}} Wrapped couldn't open."
     },
     "automationsPage": {
-      "title": "Automations",
       "group_time": "Time",
       "group_watches": "Watches",
       "group_events": "Events",
@@ -10027,7 +10026,8 @@
       "none": "None",
       "store_unreadable": "Could not read this store: {{error}}",
       "load_failed": "Could not load the automations. Reload the page; if it fails again, check the gateway log.",
-      "kind_count": "{{kind}} {{n}}"
+      "kind_count": "{{kind}} {{n}}",
+      "total": "Total {{n}}"
     }
   },
   "settings": {
