@@ -175,6 +175,21 @@ def _param_text_refusal(where: str) -> CardError:
     )
 
 
+def stored_route_text(text: str, limit: int, fallback: str) -> str:
+    """A failed step's route text as the card stores it, or *fallback*.
+
+    A route's text can quote a file's own content (a ``variables.json`` key), and
+    the card and the agent's status show what is stored. Gate-side like
+    :func:`check_param_text`: text any output redactor would change is replaced
+    whole by *fallback*, never stored redacted. The UTF-8 pass keeps a lone
+    surrogate from failing the store.
+    """
+    from kiro_crew.guide_catalog import needs_redaction
+
+    text = text.encode("utf-8", "replace").decode("utf-8")
+    return fallback if needs_redaction(text) else text[:limit]
+
+
 def valid_card_id(card_id: object) -> bool:
     return isinstance(card_id, str) and bool(_CARD_ID_RE.fullmatch(card_id))
 

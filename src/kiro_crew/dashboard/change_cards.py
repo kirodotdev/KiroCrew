@@ -105,6 +105,7 @@ from kiro_crew.dashboard.change_cards_records import (
     canonical,
     derived_fields,
     rebuild_record,
+    stored_route_text,
     valid_card_id,
 )
 
@@ -1039,21 +1040,14 @@ class CardStore:
     def record_failure(
         self, rec: dict[str, Any], *, op: str, index: int, status: int, body: Any
     ) -> None:
-        from kiro_crew.platform import redact_via_context
-
-        def _route_text(text: str, limit: int) -> str:
-            # A route's text can quote a file's own content (a variables key), and
-            # the card and the agent's status show it: store it UTF-8 and redacted.
-            text = text.encode("utf-8", "replace").decode("utf-8")
-            return redact_via_context(text)[:limit]
-
         code = f"http_{status}"
         message = f"the request failed ({status})"
         if isinstance(body, dict):
             if isinstance(body.get("code"), str):
-                code = _route_text(body["code"], 64)
+                code = stored_route_text(body["code"], 64, code)
             if isinstance(body.get("error"), str):
-                message = _route_text(body["error"], _MESSAGE_MAX)
+                withheld = f"{message}; its message quoted a credential or link and was not kept"
+                message = stored_route_text(body["error"], _MESSAGE_MAX, withheld)
         self._fail_now(rec, op, index, code, message)
 
     def _fail_now(

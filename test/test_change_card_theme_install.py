@@ -191,7 +191,7 @@ def test_a_press_failure_whose_text_is_not_utf8_is_still_recorded(tmp_path):
     assert rec["status"] == "failed"
 
 
-def test_a_press_failure_naming_a_secret_looking_key_stores_it_redacted(tmp_path):
+def test_a_press_failure_naming_a_secret_looking_key_is_not_stored(tmp_path):
     secret = github_fine_grained()
     path = tmp_path / "change_cards.json"
     store = CardStore(path)
@@ -200,8 +200,9 @@ def test_a_press_failure_naming_a_secret_looking_key_stores_it_redacted(tmp_path
     asyncio.run(store.flush(strict=True))
 
     assert rec["status"] == "failed"
-    assert secret not in rec["error"]["message"]
-    assert rec["error"]["message"].startswith("'dark' key '")
+    assert rec["error"]["message"] == (
+        "the request failed (400); its message quoted a credential or link and was not kept"
+    )
     assert secret not in path.read_text(encoding="utf-8")
 
 
