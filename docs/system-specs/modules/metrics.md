@@ -2674,8 +2674,10 @@ writes nothing), reaches `SLOW_PREPARATION_SECS` (60 s), `emit` writes one
 `stage: "preparation"`, `reasons: ["slow_preparation"]`, the slot, the origin,
 the outcome, `reached_provider`,
 `preparation_s`, and `spans_s`, `waits_s` and `phases_s`: every span, start-gate
-wait and provider start phase the turn reached, in seconds, each keyed by its
-`turn_timing._SPANS` field without the `_ms` suffix. The spans from
+wait and provider start phase the turn reached, in seconds. `spans_s` is keyed
+by each `turn_timing._SPANS` field without its `_ms` suffix, `waits_s` by each
+recorded wait field without its `_ms` suffix, and `phases_s` by each phase name
+as `turn_timing.phase` recorded it (such as `spawn_init`). The spans from
 `dispatch_prep_ms` to `build_finish_ms` (`build_admission_ms`, `replay_ms`,
 `inputs_ms`, `prewarm_ms` and `context_build_ms` between them) split
 `build_prompt_ms`, so the line names the step a stalled turn waited in. Tests: `test/test_turn_timing.py`.
