@@ -27,6 +27,7 @@ from kiro_crew.execution_context import (  # noqa: F401
     execution_from_record,
 )
 from kiro_crew.executors import run_in_embed_pool  # noqa: F401
+from kiro_crew.git_coord import WorkspacePathTooLong, refuse_a_long_repo_path
 from kiro_crew.hooks import safe_read_file_bytes_nolink, validate_file_path  # noqa: F401
 from kiro_crew.llm_helpers import stream_and_collect_json  # noqa: F401
 from kiro_crew.safety_override import safety_override  # noqa: F401
@@ -436,6 +437,8 @@ class TaskRunner:
                 )
 
             if run.status in ("paused", "cancelled", "failed"):
+                if not run.branch_name:  # refused before the reset below: the results stay
+                    await refuse_a_long_repo_path(run.work_dir)
                 for t in run.tasks:
                     if t.superseded:
                         continue  # a revised plan replaced it; never run it again
@@ -493,6 +496,8 @@ class TaskRunner:
                     # continues without git coordination).
                     try:
                         await git_coord.init_workspace(run)
+                    except WorkspacePathTooLong:
+                        raise
                     except Exception:
                         logger.debug("Git init failed for plan execution", exc_info=True)
                 save_progress(run)
@@ -622,6 +627,8 @@ class TaskRunner:
             history_key = await self._bound_history_key(
                 run, f"taskrunner:run:{Path(run.spec_path).stem}"
             )
+            if not run.branch_name:  # refused before the reset below: the results stay
+                await refuse_a_long_repo_path(run.work_dir)
             previous_run = (
                 run.status,
                 run.error,

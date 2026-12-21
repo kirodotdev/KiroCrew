@@ -25,7 +25,7 @@ through that wrapper" the finding asks for.
 The agent-influenced sites — the MCP server probe
 (``mcp_discovery.probe_server``), the TaskRunner test command
 (``task_executor.run_tests``), TaskRunner git operations
-(``git_coord._git`` / ``_is_git_repo``), and authenticated source-provider
+(``git_coord._git`` / ``_probe_git_repo``), and authenticated source-provider
 fetches (``source_providers._run_json``) — are routed through
 ``sandboxed_spawn_argv`` and MUST stay routed (see
 ``test_agent_influenced_sites_are_routed``).
@@ -862,7 +862,7 @@ def test_agent_influenced_sites_are_routed():
         "mcp_discovery_probe.py::probe_server",
         "task_executor.py::run_tests",
         "git_coord.py::_git",
-        "git_coord.py::_is_git_repo",
+        "git_coord.py::_probe_git_repo",
         "dashboard/source_providers/runner.py::_run_provider",
     ):
         assert key not in unrouted, (
