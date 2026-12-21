@@ -2679,6 +2679,17 @@ wait and provider start phase the turn reached, in seconds. The spans split
 `prewarm`, `context_build` and `build_finish`, so the line names the step a
 stalled turn waited in. Tests: `test/test_turn_timing.py`.
 
+With the runtime fabric on, `kiro_crew/turn_timing_fabric.py` appends its own
+fields to the `KIROCREW_TURN_TIMING=1` line, after main's (its module docstring
+lists them). Its `tools` field is a sample, not a count of the turn's tool calls:
+it names at most 16 calls (`_MAX_TOOLS`), only those announced before the line is
+written at the turn's first text or thinking chunk, and `tools_dropped` counts
+the calls announced in that window once 16 were held. A call after the line is in
+neither, so neither field is a denominator for a turn's tool calls; a per-call
+record is not kept. `start_place_wait_ms` is the turn's waits for a start place
+(runtime-ownership.md, "A founding priced on the agent budget's room").
+Tests: `test/test_turn_timing_probe.py`.
+
 ## Circular-import rule
 
 `metrics/provider.py` imports `config.loader` at module top; call sites reached

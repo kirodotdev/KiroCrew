@@ -14,6 +14,7 @@ import asyncio
 import contextvars
 import itertools
 import math
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -23,7 +24,7 @@ import kiro_crew.runtime_ownership_leases_fabric as rof
 from kiro_crew import agent_budget, cpu_lane
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
-from kiro_crew.testing.wait import finished
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, finished
 
 # The agent budget runs only with the Runtime Fabric preview on.
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on", "budget_reads_planted_memory")
@@ -814,11 +815,29 @@ def _clocked(key, session_key: str, spawn, clock, cap: int = 64):
     return asyncio.get_running_loop().create_task(run(), context=contextvars.copy_context())
 
 
-@pytest.mark.parametrize("way_out", ["founded", "joined", "cancelled", "raised"])
+def _place_waits(monkeypatch) -> list[float]:
+    """Every wait :func:`rof._note_place_wait` counts as start queue time, in ms."""
+    from kiro_crew import turn_timing_fabric
+
+    seen: list[float] = []
+    monkeypatch.setattr(turn_timing_fabric, "place_wait", seen.append)
+    return seen
+
+
+_WAYS_OUT = ["founded", "joined", "cancelled", "raised", "timed_out", "failed"]
+
+
+@pytest.mark.parametrize("way_out", _WAYS_OUT)
 def test_every_pause_of_the_start_clock_is_resumed_on_every_way_out(table, monkeypatch, way_out):
+    """And each pause is counted once as start queue time (``place_wait``): the turn line's
+    ``start_place_wait_ms``, which left out a wait past the room or at the ceiling."""
     budget = _Budget(monkeypatch)
     _room_short(budget)
     clock = _Clock()
+    seen = _place_waits(monkeypatch)
+    # timed_out: the first wait ends at its bound, the next one at a place event.
+    bounds = iter([0.0] if way_out == "timed_out" else [])
+    monkeypatch.setattr(budget.budget, "reading_due_in", lambda: next(bounds, 3600.0))
 
     async def scenario():
         made: list[_Runtime] = []
@@ -832,10 +851,13 @@ def test_every_pause_of_the_start_clock_is_resumed_on_every_way_out(table, monke
         held = _clocked("k", "dashboard:worker-2", spawn, clock.pair())
         await _settle()
         assert not held.done() and clock.events[-1] == "q"  # paused while held
-        if way_out == "joined":
+        if way_out in ("joined", "timed_out"):
             ro.table().mark_started(first.lease)
         elif way_out == "cancelled":
             held.cancel()
+        elif way_out == "failed":  # the wait itself raises
+            for waiter in list(ro.table()._place_waiters):
+                waiter.set_exception(RuntimeError("place wait failed"))
         else:  # founded / raised: the claims end, the charges age out, and it founds
             for i in range(4):
                 budget.budget.release(f"subagent:c{i}")
@@ -843,8 +865,186 @@ def test_every_pause_of_the_start_clock_is_resumed_on_every_way_out(table, monke
             ro.table()._wake_place_waiters()
         await finished(asyncio.gather(held, return_exceptions=True), "the ended starts")
         assert clock.balanced(), clock.events
+        assert ro.table()._place_waiters == []
 
     asyncio.run(scenario())
+    pauses = clock.events.count("q")
+    assert pauses == (2 if way_out == "timed_out" else 1), clock.events
+    assert len(seen) == pauses and all(ms >= 0.0 for ms in seen), seen
+
+
+@pytest.mark.parametrize("way_out", ["joined", "cancelled"])
+def test_a_start_held_with_no_clock_still_counts_its_wait(table, monkeypatch, way_out):
+    """A wait inside ``acquire`` is the start's queue time whether or not it brought a clock."""
+    budget = _Budget(monkeypatch)
+    _room_short(budget)
+    seen = _place_waits(monkeypatch)
+
+    async def scenario():
+        made: list[_Runtime] = []
+        spawn = _spawner(made)
+        first = await finished(_start("k", "dashboard:worker-0", spawn), "engine")
+        await finished(_start("k", "dashboard:worker-1", spawn), "fills its start places")
+        held = _clocked("k", "dashboard:worker-2", spawn, None)
+        await _settle()
+        assert not held.done() and len(ro.table()._place_waiters) == 1
+        if way_out == "joined":
+            ro.table().mark_started(first.lease)
+        else:
+            held.cancel()
+        await finished(asyncio.gather(held, return_exceptions=True), "the ended start")
+
+    asyncio.run(scenario())
+    assert len(seen) == 1
+
+
+def test_a_pre_warm_wait_for_a_place_change_is_no_start_queue_time(table, monkeypatch):
+    """``chat_eager_spawn_fabric`` builds and cancels one of these every round while it waits
+    for a founding permit: counted, each round would add a ``queue_wait`` line."""
+    seen = _place_waits(monkeypatch)
+
+    async def scenario():
+        woken = asyncio.ensure_future(ro.table().wait_for_place_change())
+        cancelled = asyncio.ensure_future(ro.table().wait_for_place_change())
+        await _settle()
+        assert len(ro.table()._place_waiters) == 2
+        cancelled.cancel()
+        await finished(asyncio.gather(cancelled, return_exceptions=True), "the cancelled wait")
+        ro.table()._wake_place_waiters()
+        await finished(woken, "the woken wait")
+        assert ro.table()._place_waiters == []
+
+    asyncio.run(scenario())
+    assert seen == []
+
+
+class _Monotonic:
+    """``rof.time`` on an injected clock: a wait for a place lasts what the test advances."""
+
+    def __init__(self, monkeypatch) -> None:
+        self.now = 1000.0
+        monkeypatch.setattr(rof, "time", SimpleNamespace(monotonic=lambda: self.now))
+
+    def advance(self, ms: float) -> None:
+        self.now += ms / 1000.0
+
+
+#: Where a worker's start waits for a place in ``acquire``: past the budget's room, at the
+#: host's engine ceiling, or behind a key's engines all mid-burst (``_wait_for_a_place``).
+_SITES = ["room", "ceiling", "burst"]
+
+
+def _hold_at(site: str, monkeypatch, budget: _Budget) -> None:
+    """Hold the third start of a key whose one engine has both its start places taken."""
+    monkeypatch.setattr(rof, "PLACE_RECHECK_SECS", FALLBACK_TIMEOUT_SECS)
+    if site == "room":
+        _room_short(budget)
+        monkeypatch.setattr(budget.budget, "reading_due_in", lambda: FALLBACK_TIMEOUT_SECS)
+        return
+    budget.read(EIGHT_GB_FREE_SLOTS)
+    if site == "ceiling":
+        monkeypatch.setattr(rof, "engine_ceiling", lambda: 1)
+    else:
+        monkeypatch.setattr(rof, "burst_processes", lambda: 1)
+
+
+def _start_place_lines(caplog) -> list[tuple[float, int]]:
+    """``(wait_ms, waits)`` of each ``queue=start_place`` line."""
+    lines = [r.getMessage() for r in caplog.records if "queue=start_place" in r.getMessage()]
+    parsed = [re.search(r"wait_ms=([0-9.]+) waits=([0-9]+)$", line) for line in lines]
+    assert all(parsed), lines
+    return [(float(m.group(1)), int(m.group(2))) for m in parsed if m]
+
+
+@pytest.mark.parametrize("way_out", ["joined", "cancelled", "timed_out", "raised"])
+@pytest.mark.parametrize("site", ["ceiling", "burst"])
+def test_a_wait_at_the_ceiling_or_mid_burst_is_counted_once_on_every_way_out(
+    table, monkeypatch, caplog, site, way_out
+):
+    """The engine-ceiling and mid-burst waits, as the room's above: each pause of the start
+    clock is resumed and counted once (``place_wait``), and the start logs one line."""
+    budget = _Budget(monkeypatch)
+    _hold_at(site, monkeypatch, budget)
+    mono = _Monotonic(monkeypatch)
+    seen = _place_waits(monkeypatch)
+    caplog.set_level("INFO", logger="kiro_crew.runtime_ownership")
+    clock = _Clock()
+    pair = clock.pair()
+    # Mid-burst, a wait that ends at its bound founds at once; at the ceiling it looks again.
+    founds = (site, way_out) == ("burst", "timed_out")
+    if way_out == "timed_out":
+        # The first wait ends at its bound; the bound is read before the pause it sets.
+        monkeypatch.setattr(rof, "PLACE_RECHECK_SECS", 0.0)
+
+        def queued(queue, record=pair[0]):
+            record(queue)
+            monkeypatch.setattr(rof, "PLACE_RECHECK_SECS", FALLBACK_TIMEOUT_SECS)
+
+        pair = (queued, pair[1])
+
+    async def scenario():
+        made: list[_Runtime] = []
+        spawn = _spawner(made)
+        first = await finished(_start("k", "dashboard:worker-0", spawn), "engine")
+        await finished(_start("k", "dashboard:worker-1", spawn), "fills its start places")
+        held = _clocked("k", "dashboard:worker-2", spawn, pair)
+        await _settle()
+        if not founds:
+            assert not held.done() and clock.events[-1] == "q" and len(made) == 1
+            mono.advance(125.0)
+        if way_out in ("joined", "timed_out"):
+            ro.table().mark_started(first.lease)
+        elif way_out == "cancelled":
+            held.cancel()
+        else:  # the wait itself raises
+            for waiter in list(ro.table()._place_waiters):
+                waiter.set_exception(RuntimeError("place wait failed"))
+        await finished(asyncio.gather(held, return_exceptions=True), "the ended start")
+        assert clock.balanced(), clock.events
+        assert ro.table()._place_waiters == []
+        assert len(made) == (2 if founds else 1)
+
+    asyncio.run(scenario())
+    pauses = clock.events.count("q")
+    assert pauses == (2 if (site, way_out) == ("ceiling", "timed_out") else 1), clock.events
+    assert len(seen) == pauses and sum(seen) == (0.0 if founds else 125.0), seen
+    assert _start_place_lines(caplog) == ([] if founds else [(125.0, pauses)])
+
+
+@pytest.mark.parametrize("site", _SITES)
+def test_a_start_held_across_place_events_logs_its_waits_once(table, monkeypatch, caplog, site):
+    """A place event on any key wakes every parked start; a line a wait wrote one per held
+    start and event (20 held starts, 5 events: 100 lines), where main logs one a start."""
+    budget = _Budget(monkeypatch)
+    _hold_at(site, monkeypatch, budget)
+    mono = _Monotonic(monkeypatch)
+    seen = _place_waits(monkeypatch)
+    caplog.set_level("INFO", logger="kiro_crew.runtime_ownership")
+
+    async def scenario():
+        made: list[_Runtime] = []
+        spawn = _spawner(made)
+        first = await finished(_start("k", "dashboard:worker-0", spawn), "engine")
+        second = await finished(_start("k", "dashboard:worker-1", spawn), "its start places")
+        held = [_clocked("k", f"dashboard:worker-h{i}", spawn, None) for i in range(3)]
+        await _settle()
+        for _ in range(4):
+            mono.advance(125.0)
+            ro.table()._wake_place_waiters()  # a release or a start on another key
+            await _settle()
+            assert not any(h.done() for h in held) and len(made) == 1
+        assert _start_place_lines(caplog) == []  # nothing until a start leaves
+        held[2].cancel()
+        await finished(asyncio.gather(held[2], return_exceptions=True), "the cancelled start")
+        ro.table().mark_started(first.lease)
+        ro.table().mark_started(second.lease)
+        placed = await finished(asyncio.gather(*held[:2]), "the held starts")
+        assert all(p.joined for p in placed) and len(made) == 1
+
+    asyncio.run(scenario())
+    lines = _start_place_lines(caplog)
+    assert [ms for ms, _ in lines] == [500.0, 500.0, 500.0], lines
+    assert sum(waits for _, waits in lines) == len(seen) and sum(seen) == 1500.0
 
 
 def _subagent_clock(manager, info) -> tuple:

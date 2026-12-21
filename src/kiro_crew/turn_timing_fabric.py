@@ -15,7 +15,11 @@ the parts of ``session_new`` (:data:`FABRIC_PHASE_FIELDS`).
 ``t0_epoch_ms`` is the record's start in epoch ms and ``acp_sid`` the turn's ACP
 session id, which join the line to the engine's ``kiro.log`` (the model's side of
 a probe is read there). ``tools`` names each tool call the stream reported before the line, with when it
-was first seen and how long until its terminal status. ``steps`` names the awaits of the
+was first seen and how long until its terminal status: a sample, not every call of the turn. It holds
+at most ``_MAX_TOOLS`` (16) calls, and only those announced before the line is written, at the turn's
+first text or thinking chunk (or its end); ``tools_dropped`` counts the calls announced in that window
+once 16 were held, and a call after the line is in neither, so the field is no denominator for a
+turn's tool calls. ``steps`` names the awaits of the
 runtime placement (``place.<await>``, in ``providers.chat_share``) and of the prompt build
 (``prompt.<await>``, from ``claim_end`` to ``prompt_built``), each the ms since the group's
 previous lap, summed by name; ``steps_dropped`` counts names past
@@ -204,7 +208,7 @@ def _tool_kind(kind: object) -> str:
     return f"kind:{kind}" if isinstance(kind, str) and kind in _ACP_TOOL_KINDS else "-"
 
 
-#: Most tool calls one turn line names.
+#: Most tool calls one turn line names; later ones are counted (``tools_dropped``), not named.
 _MAX_TOOLS = 16
 
 
@@ -212,7 +216,9 @@ def tool_event(event: Any) -> None:
     """Time a tool call the turn's stream reports: first seen to its terminal status.
 
     Keyed by the call's id; named ``<server>/<tool>`` for an MCP tool, else the tool
-    name. The line's ``tools`` field gives each as ``name@start_ms+dur_ms``.
+    name. The line's ``tools`` field gives each as ``name@start_ms+dur_ms``. Past
+    :data:`_MAX_TOOLS` a call is not timed; its announcement (``tool_call``) adds one
+    to ``tools_dropped``.
     """
     if not _tt.ENABLED:
         return
@@ -228,6 +234,8 @@ def tool_event(event: Any) -> None:
     entry = tools.get(call_id)
     if entry is None:
         if len(tools) >= _MAX_TOOLS:
+            if kind == "tool_call":
+                rec["tools_dropped"] = rec.get("tools_dropped", 0) + 1
             return
         server = getattr(event, "mcp_server_name", "") or ""
         name = getattr(event, "tool_name", "") or _tool_kind(getattr(event, "tool_kind", ""))
@@ -419,6 +427,7 @@ def line_fields(rec: dict[str, Any]) -> list[str]:
             or "-"
         )
     )
+    parts.append(f"tools_dropped={rec.get('tools_dropped', 0)}")
     ready = dict(rec.get("mcp_ready", {}))
     parts.append("mcp_ready=" + (",".join(f"{k}:{v:.1f}" for k, v in ready.items()) or "-"))
     parts.append(

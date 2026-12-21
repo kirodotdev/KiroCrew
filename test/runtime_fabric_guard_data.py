@@ -477,6 +477,13 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.server_runtime.mcp_routes", "_register_mcp_routes"),
         ("kiro_crew.execution_context", "ExecutionContext._compared"),
         ("kiro_crew.execution_context", "_vouch"),
+        # The MCP generation mark (execution_context_fabric): stamped where a carrier's
+        # payload is written, read where a session's record is read.
+        ("kiro_crew.execution_context", "read_session_execution"),
+        ("kiro_crew.history_projection", "metadata_record_for_update"),
+        ("kiro_crew.subagent_persistence_state", "create_agent_folder"),
+        ("kiro_crew.subagent_persistence_state", "read_run_execution"),
+        ("kiro_crew.subagent_persistence_state", "update_execution_context"),
         ("kiro_crew.hook_runtime.tool_identity", "ToolCall.path_base_dir"),
         ("kiro_crew.hooks", "_tier_spec_parent_limits"),
         ("kiro_crew.mate_capability_catalog", "_lookup_names"),
@@ -1423,6 +1430,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/subagent_parts/host_memory.py": "L4",
     "src/kiro_crew/subagent_parts/manager.py": "L4",
     "src/kiro_crew/subagent_parts/run_record.py": "L4",
+    "src/kiro_crew/subagent_persistence_state.py": "L5b-2",
     "src/kiro_crew/subprocess_pool/executor.py": "L5a",
     "src/kiro_crew/taskq/adapters/runner.py": "L4",
     "src/kiro_crew/taskrunner_parts/run_inputs.py": "L4",

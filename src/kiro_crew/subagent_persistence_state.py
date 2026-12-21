@@ -151,6 +151,12 @@ def create_agent_folder(
         "app": execution.app,
         "updated_at": time.time(),
     }
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.execution_context_fabric import stamp_mcp_mark
+
+        stamp_mcp_mark(state, state)
     d = _agent_dir(agent_id)
     if execution.memory_mode != "persistent":
         _LIVE_RUN_STATES[_live_run_key(agent_id)] = state
@@ -178,6 +184,12 @@ def read_run_execution(agent_id: str, *, state=...) -> "ExecutionContext":
         state = read_state(agent_id)
     if state is None:
         raise ValueError("memory_unavailable: run record is unavailable")
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.execution_context_fabric import note_lost_mcp_fields
+
+        note_lost_mcp_fields(f"subagent:{agent_id}", state)
     execution = execution_from_record(state, required=False)
     if execution is not None:
         return execution
@@ -251,6 +263,12 @@ def update_execution_context(agent_id: str, execution, *, expected=...) -> None:
             memory_mode=execution.memory_mode,
             memory_store=execution.store.legacy_name,
         )
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():
+            from kiro_crew.execution_context_fabric import stamp_mcp_mark
+
+            stamp_mcp_mark(state, state)
         if execution.memory_mode != "persistent":
             # Tighten only an already persisted owner's retention metadata.
             # This preserves restart policy without writing this turn's body.
@@ -259,6 +277,10 @@ def update_execution_context(agent_id: str, execution, *, expected=...) -> None:
                 durable = json.loads(path.read_text(encoding="utf-8"))
                 durable["execution_context"] = execution.to_record()
                 durable["memory_mode"] = execution.memory_mode
+                if runtime_fabric_on():
+                    from kiro_crew.execution_context_fabric import stamp_mcp_mark
+
+                    stamp_mcp_mark(durable, durable)
                 _atomic_write(path, durable)
             _LIVE_RUN_STATES[_live_run_key(agent_id)] = state
         else:

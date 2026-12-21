@@ -242,6 +242,36 @@ async def test_the_line_names_each_tool_call_and_how_long_it_ran(monkeypatch, fr
     assert tools[1].endswith("+-")  # never reached a terminal status
 
 
+@pytest.mark.asyncio
+async def test_the_line_names_at_most_sixteen_tool_calls_and_counts_the_rest(
+    monkeypatch, fresh_probe, caplog
+):
+    """``tools`` is a sample, so it is no denominator for a turn's tool calls: past the cap a
+    call is counted once (its ``tool_call``), not its updates; after the line, nothing."""
+    from types import SimpleNamespace
+
+    from kiro_crew import turn_timing_fabric
+
+    monkeypatch.setattr(turn_timing, "ENABLED", True)
+    caplog.set_level(logging.INFO, logger="kiro_crew.turn_timing")
+    turn_timing.ensure("chat-many-tools", "sse")
+    extra = 5
+    for n in range(turn_timing_fabric._MAX_TOOLS + extra):
+        call = dict(tool_call_id=f"t{n}", tool_name="x")
+        turn_timing.tool_event(SimpleNamespace(kind="tool_call", tool_status="pending", **call))
+        turn_timing.tool_event(
+            SimpleNamespace(kind="tool_call_update", tool_status="completed", **call)
+        )
+    turn_timing.emit("visible")
+    late = dict(tool_call_id="late", tool_name="x")
+    turn_timing.tool_event(SimpleNamespace(kind="tool_call", tool_status="pending", **late))
+
+    (line,) = _records(caplog)
+    fields = dict(part.split("=", 1) for part in line.split()[1:])
+    assert len(fields["tools"].split(",")) == turn_timing_fabric._MAX_TOOLS
+    assert fields["tools_dropped"] == str(extra)
+
+
 def test_off_a_tool_event_records_nothing(monkeypatch):
     monkeypatch.setattr(turn_timing, "ENABLED", False)
     turn_timing.tool_event(object())  # returns before reading the event

@@ -844,7 +844,7 @@ async def test_off_a_slow_turn_through_the_fabric_s_points_writes_mains_slow_lin
 
 
 #: The fields the switch adds after main's, in the order the line gives them.
-_FABRIC_LINE_KEYS = ["t0_epoch_ms", *_PRE_CLAIM_SPANS, "start_place_wait_ms", "session_new_rpc_ms", "mode_switch_ms", "mcp_wait_ms", "mcp_own_ready_ms", "mcp_own_first_ms", "session_prep_ms", "session_register_ms", "tools", "mcp_ready", "start_marks", "steps", "steps_dropped", "loop_lag_n", "loop_lag_p50_ms", "loop_lag_max_ms", "claim_lag_max_ms"]  # fmt: skip  # noqa: E501
+_FABRIC_LINE_KEYS = ["t0_epoch_ms", *_PRE_CLAIM_SPANS, "start_place_wait_ms", "session_new_rpc_ms", "mode_switch_ms", "mcp_wait_ms", "mcp_own_ready_ms", "mcp_own_first_ms", "session_prep_ms", "session_register_ms", "tools", "tools_dropped", "mcp_ready", "start_marks", "steps", "steps_dropped", "loop_lag_n", "loop_lag_p50_ms", "loop_lag_max_ms", "claim_lag_max_ms"]  # fmt: skip  # noqa: E501
 
 
 @pytest.mark.asyncio

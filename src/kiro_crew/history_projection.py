@@ -151,6 +151,10 @@ def metadata_record_for_update(metadata: dict, fields: dict, *, healing_corrupt_
     if healing_corrupt_line:
         record["memory_mode"] = STRICTEST_MEMORY_MODE
         record.pop("memory_store", None)
+    if runtime_fabric_on():
+        from kiro_crew.execution_context_fabric import stamp_mcp_mark
+
+        stamp_mcp_mark(record, fields)
     return record
 
 
