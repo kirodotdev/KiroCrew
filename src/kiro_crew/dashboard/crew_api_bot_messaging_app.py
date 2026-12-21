@@ -9,6 +9,11 @@ the grant again on each request (``crew_api_grant_turn.bots_of``), so a Bot take
 off the grant, or a Bot the owner adds to the channel that the app was not given,
 puts the channel out of the app's reach at once.
 
+The grant must also hold the Bot memory setting ``read_write``: an app's post starts
+a turn in a Bot's ordinary channel session, which reads and writes the Bot's
+memory, so a grant the owner gave ``read`` or ``none`` is refused 403
+``memory_setting_refused`` on every app route, before any server call.
+
 A channel out of scope is answered as one that does not exist, and a Bot the app
 was not given as an unknown id, so an app learns nothing of the rest of the chat.
 Every call the gateway makes for an app names it and the members it may share a
@@ -30,6 +35,10 @@ APP_KEY: Final = "bot_messaging_app"
 #: The server's ``common.APP_PREFIX``, held here so the gateway does not import the
 #: server's MCP SDK; a test pins the two equal.
 SENDER_PREFIX: Final = "app:"
+#: The one memory setting (``local_authorization.MEMORY_SETTINGS``) an app's grant
+#: must hold: an app's post starts a turn in a Bot's ordinary channel session, which
+#: reads and writes the Bot's memory.
+MEMORY_READ_WRITE: Final = "read_write"
 #: The server's channel id limit (``common._ID``), and how much of it an app's own
 #: prefix takes (:func:`channel_id`).
 CHANNEL_ID_MAX: Final = 80
@@ -75,7 +84,7 @@ def _resolve_now(credential: Any) -> App:
     from kiro_crew.apps.execution import APP_NAME_RE
     from kiro_crew.channel_host import bot_messaging
     from kiro_crew.config.loader import KiroCrewConfig
-    from kiro_crew.dashboard import crew_api_grant_turn
+    from kiro_crew.dashboard import crew_api_grant_turn, local_authorization
     from kiro_crew.dashboard.local_authorization import KIND_INSTALLED
 
     name = str(getattr(credential, "app", "") or "")
@@ -83,10 +92,22 @@ def _resolve_now(credential: Any) -> App:
         # Its posts are stored under the App's own name, which only an install has.
         raise AppRefused(403, "owner_only", "Only an installed app can use bot messaging.")
     try:
+        memory = local_authorization.gateway_local_authorization().memory_setting(
+            credential.grant_id
+        )
         names = crew_api_grant_turn.bots_of(credential)
         by_name = {n: slug for slug, n in bot_messaging.bots_of(KiroCrewConfig.load()).items()}
     except Exception:  # noqa: BLE001 - neither the roster's nor the record's text is kept
         raise AppRefused(503, "instance_unavailable", "the Bot roster is unavailable") from None
+    if memory != MEMORY_READ_WRITE:
+        # shortcut: a channel session is an ordinary Bot session, with its memory read
+        # and written, so only a grant the owner gave read_write reaches it. Open app
+        # channel sessions in the grant's own memory mode to serve read and none.
+        raise AppRefused(
+            403,
+            "memory_setting_refused",
+            "Bot messaging needs a grant whose Bot memory setting is read_write.",
+        )
     return App(name, frozenset(by_name[n] for n in names if n in by_name))
 
 

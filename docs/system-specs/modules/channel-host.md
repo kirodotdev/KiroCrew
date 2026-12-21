@@ -217,7 +217,10 @@ longer its parent.
   call. An app's channel ids are its own (`crew_api_bot_messaging_app.channel_id`,
   `<12 hex of the app>.<name>`, the name kept as the title): owner ids hold no `.`,
   so a name the owner or another app holds is never `name_taken` for it. A local grant, which names no
-  App, gets 403 `owner_only`. Its posts go through `post_as_app`, never
+  App, gets 403 `owner_only`, and a grant whose Bot memory setting is not `read_write`
+  gets 403 `memory_setting_refused` on every app route before any server call: an
+  app's post starts a turn in the Bot's ordinary channel session, which reads and
+  writes the Bot's memory, and no channel session runs in the grant's own mode yet. Its posts go through `post_as_app`, never
   `post_as_person`, so no owner lead is announced and every Bot reads them as
   untrusted. `POST .../conversations/{id}/external-messages` (an app only; the
   owner gets 403 `app_only`) takes `{text, sender_name, origin}` and answers 201,

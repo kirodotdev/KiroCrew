@@ -553,6 +553,7 @@ concurrency or wake limit was hit).
 | 403 | `permission_error` | `entitlement_required` | The app lacks the entitlement this capability needs; the body's `entitlement` names it. Checked before the scope |
 | 403 | `permission_error` | `insufficient_scope` | Missing scope. The user can grant it on the consent page |
 | 403 | `permission_error` | `owner_only` | A delegated, embed or local app credential called an Owner endpoint, or a Public endpoint currently restricted to the owner (`POST /v1/responses`). A valid credential refused by the app API allowlist gets this permission error too, without a `WWW-Authenticate` challenge |
+| 403 | `permission_error` | `memory_setting_refused` | Proposed, 2026-12-21: on an installed app's `/v1/crew/bot-messaging/*` routes, a grant whose Bot memory setting is not `read_write`: the app's posts start turns in a Bot's ordinary channel session, which reads and writes the Bot's memory |
 | 403 | `permission_error` | `app_only` | Proposed, 2026-12-21: on `POST /v1/crew/bot-messaging/conversations/{conversation_id}/external-messages`, a caller that is no installed app; the owner's own words go to `messages` |
 | 403 | `permission_error` | `approval_requires_first_party` | A delegated credential tried to answer an approval |
 | 403 | `permission_error` | `tool_not_registered` | A tool in the request is not in the grant's manifest |

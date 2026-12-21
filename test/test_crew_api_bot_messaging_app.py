@@ -135,6 +135,12 @@ async def client(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr("kiro_crew.config.loader.KiroCrewConfig.load", lambda: None)
     # The owner ticked Momo for the app, not Rusty.
     monkeypatch.setattr(crew_api_grant_turn, "bots_of", lambda credential: ["Momo"])
+    # The owner gave the grant the Bot memory setting read_write.
+    memory = {"setting": "read_write"}
+    grants = SimpleNamespace(memory_setting=lambda grant_id: memory["setting"])
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.local_authorization.gateway_local_authorization", lambda: grants
+    )
     users = {
         "owner": {"name": "Zezhen", "kind": "person"},
         "momo": {"name": "Momo", "kind": "bot"},
@@ -161,7 +167,7 @@ async def client(monkeypatch: pytest.MonkeyPatch) -> Any:
     app["state"] = SimpleNamespace(owner_id=OWNER_ID, _slots={})
     crew_api_bot_messaging.register(app)
     async with TestClient(TestServer(app)) as c:
-        c.chat, c.who = chat, who
+        c.chat, c.who, c.memory = chat, who, memory
         yield c
     bot_messaging.set_running(None)
 
@@ -301,6 +307,30 @@ async def test_a_removal_the_server_refuses_for_scope_is_not_a_success(
     answer["text"] = "momo is not a member of room"
     r = await client.delete(f"{BASE}/conversations/room/members/momo")
     assert r.status == 204
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setting", ["read", "none"])
+async def test_a_grant_whose_bots_may_not_write_memory_is_refused(
+    client: Any, setting: str
+) -> None:
+    # A channel session reads and writes the Bot's memory: only read_write reaches it.
+    client.memory["setting"] = setting
+    for method, path, body in (
+        ("GET", f"{BASE}/conversations", None),
+        ("GET", f"{BASE}/conversations/room/messages", None),
+        ("POST", f"{BASE}/conversations/room/messages", {"text": "hi"}),
+        (
+            "POST",
+            f"{BASE}/conversations/room/external-messages",
+            {"text": "hi", "sender_name": "Ana", "origin": "o-1"},
+        ),
+        ("POST", f"{BASE}/channels", {"name": "Talk", "members": ["momo"]}),
+        ("PUT", f"{BASE}/conversations/room/members/momo", None),
+    ):
+        r = await client.request(method, path, json=body)
+        assert await _code(r) == (403, "memory_setting_refused"), path
+    assert client.chat.calls == []
 
 
 @pytest.mark.asyncio
