@@ -1294,13 +1294,6 @@ class ScriptHookStore:
             extra_event["cwd"] = extra_hooks_cwd
         if extra_hooks_tool_names:
             extra_event["tool_name"] = extra_hooks_tool_names[0]
-            if "tool_input" in extra_event:
-                # circular import: spec_hooks imports kiro_crew.hooks at load time.
-                from kiro_crew.agent_sdk.spec_hooks import kas_skill_tool_input
-
-                extra_event["tool_input"] = kas_skill_tool_input(
-                    extra_event["tool_input"], extra_hooks_tool_names
-                )
         if extra_hooks_tool_response is not None:
             extra_event["tool_response"] = extra_hooks_tool_response
         stored_run: dict[str, str] = {}

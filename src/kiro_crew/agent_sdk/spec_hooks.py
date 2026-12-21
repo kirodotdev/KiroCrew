@@ -388,34 +388,6 @@ def _kiro_cli_write_input(tool_input: dict, kas_id: str) -> dict:
     return out
 
 
-#: KAS's skill tool, the id a skill load is named by.
-KAS_SKILL_TOOL = "disclose_context"
-_SKILL_RESOURCE_PREFIX = "skill::"
-
-
-def kas_skill_tool_input(tool_input: object, tool_names: Sequence[str] | None) -> object:
-    """*tool_input* of a KAS skill load, plus the ``name`` the engine's own hooks get.
-
-    The model asks for a skill as ``{"id": "skill::<name>"}``, which is what the call's
-    frame carries, while the engine hands its hooks ``{"name": "<name>"}``. So a hook
-    file written for ``kiro-cli chat --agent-engine v3`` finds the key it reads. Only a
-    plain ``skill::<name>`` id maps; any other id (``tool::``, ``steering::``, a
-    plugin's qualified handle) keeps its input as it is. The call's own keys stay, and
-    a ``name`` the input already has is never overwritten.
-    """
-    if not tool_names or tool_names[0] != KAS_SKILL_TOOL or not isinstance(tool_input, dict):
-        return tool_input
-    resource = tool_input.get("id")
-    if "name" in tool_input or not isinstance(resource, str):
-        return tool_input
-    if not resource.startswith(_SKILL_RESOURCE_PREFIX):
-        return tool_input
-    name = resource[len(_SKILL_RESOURCE_PREFIX) :]
-    if not name or "::" in name:
-        return tool_input
-    return {**tool_input, "name": name}
-
-
 def kiro_cli_hook_payload(payload: dict, event: str, tool_names: Sequence[str] | None) -> dict:
     """*payload* as kiro-cli writes an agent spec hook's stdin.
 
