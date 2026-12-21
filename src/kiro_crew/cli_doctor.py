@@ -552,9 +552,12 @@ def _is_native_executable(binary: str) -> bool:
     """Whether *binary* resolves to an ELF, Mach-O or PE file, which runs without Node.
 
     Any other file, a script or a ``.cmd``/``.ps1`` wrapper whose runtime may be the
-    ``node`` on PATH, or a file that cannot be read, is not taken as native.
+    ``node`` on PATH, or a file that cannot be read, is not taken as native. Only a
+    regular file is opened, so a named pipe on PATH cannot block the read.
     """
     real = Path(os.path.realpath(binary))
+    if not real.is_file():
+        return False
     try:
         with real.open("rb") as fh:
             magic = fh.read(4)

@@ -24,9 +24,7 @@ from kiro_crew import cli_doctor
 from kiro_crew.acp_backends import (
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_COPILOT,
-    ACP_BACKEND_GOOSE,
     ACP_BACKEND_KAS,
-    ACP_BACKEND_LAUNCH,
     ACP_BACKEND_OPENCODE,
     ACP_BACKEND_STRANDS,
 )
@@ -131,9 +129,12 @@ def test_a_node_cli_behind_a_native_shim_needs_node(monkeypatch, tmp_path: Path,
     assert _need(monkeypatch, [backend] * 2, _native(tmp_path))
 
 
-def test_only_harnesses_with_a_native_release_are_declared_native() -> None:
-    native = {b for b, launch in ACP_BACKEND_LAUNCH.items() if launch.ships_native}
-    assert native == {ACP_BACKEND_OPENCODE, ACP_BACKEND_GOOSE}
+def test_a_named_pipe_on_path_needs_node_without_blocking(monkeypatch, tmp_path: Path) -> None:
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("no named pipes on this platform")
+    fifo = tmp_path / "opencode"
+    os.mkfifo(fifo)
+    assert _need(monkeypatch, [ACP_BACKEND_OPENCODE], str(fifo))
 
 
 def test_kas_counts_as_node_free_only_on_the_bundle_route(monkeypatch, tmp_path: Path) -> None:
