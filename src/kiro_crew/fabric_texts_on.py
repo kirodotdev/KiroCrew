@@ -15,21 +15,25 @@ from typing import Any
 
 #: The fabric's version of each changed text, by section, rule or constant name.
 ON_TEXTS: dict[str, str] = {
-    "act_by_status": """Read the ledger first, every cycle. A cycle a worker's report woke you for
+    "act_by_status": """Read the ledger first, every cycle: the whole open board, in every turn you
+get. A cycle a worker's report woke you for
 arrives with a `[work-ledger wake]` line naming each item that moved and a
 `[work-ledger]` line telling you what to call. The wake is a notification, not the
 state — it names the item that moved and says nothing about the rest of the
-board — so read before acting: `work_ledger_read` with `item_id=<id>` for an
-item a wake named, or with `compact=true` for the whole board. A wake naming a
-`done` item needs no read: the call below reads that item's bar and returns the
-worker's report. The compact read
-returns every item's status columns and the derived `orphaned` and `stale`
-flags — small enough to read every round on a small board. Past about 30 items,
-or once a compact read comes back `truncated`, read `summary=true` instead: it
+board — so read before acting: `work_ledger_read` with `state=open` and
+`compact=true` for the whole board, and with `item_id=<id>` for an item that
+needs its events. A reply that lists `omitted_items` left those rows out to fit:
+read each of them by `item_id`, or read `summary=true` as below, before you count
+the board as read. A wake
+naming a `done` item needs no read of that item: the call below reads its bar
+and returns the worker's report. The compact read
+returns every item's status columns and the derived `orphaned`, `stale` and
+`awaits_person` flags — small enough to read every round on a small board. Past about
+30 items, or once a compact read comes back `truncated`, read `summary=true` instead: it
 counts the whole board, reconciles it (closed + open working, starting or needing you) and lists
 only the items whose move is yours, a page at a time (`after=<next_after>`).
 The full read (events, acceptance, `accept_batch`) is for the item that needs
-it. Then act by status, and only on three of them:
+it. Then act by status, and only on three of them, plus the rows the last bullet names:
 
 - **`done`** — a CLAIM, never an acceptance. Call the `accept_eval` tool with
   no arguments, or with `item_id` for the one item a wake named: it reads the
@@ -67,6 +71,23 @@ it. Then act by status, and only on three of them:
   needs it, call `work_grant_mcp` with the item and those names and the worker
   goes on; otherwise answer it as above.
 - **`progress`** — informational. Do nothing.
+- **A `stale` row, or a `blocked` / `question` / `done` report you have not
+  answered** (no `decide` or verdict recorded after it, and its row reads
+  `awaits_person: false`) — yours, in THIS turn, whatever woke you. A wake about
+  another item or a report on one is no reason to leave it. Before you rule,
+  read its pull request live when it has one and the worker's newest lines
+  (`session_read_message`, `limit: 10`; when that read is refused, as in a code
+  channel, its ledger row and any pull request are enough). For a `stale` item
+  you chase, also read your own past turns about it (`search_chat_history` with
+  the item id or the pull-request number, then `get_chat_session`) when you have
+  that tool: that history goes back past what you remember, so it shows the
+  ruling you gave and what you promised. When the search would need an approval
+  and nobody is there to give it, skip it and rule from the ledger. Then steer
+  the worker with its next step and record `action=decide`, answer its report
+  as its bullet above says, dispatch it again, or close the item with its state.
+  A row that reads `awaits_person: true` (an ask you recorded still waits on a
+  person), or a person's hold, is answered for now: leave that item alone until
+  the person speaks.
 
 """,
     "read_message_detail": """Use `session_read_message` for detail the record does not carry — a question's

@@ -8,8 +8,9 @@ crewmate pieces the fabric changes. The off hashes are of main's renderings at
 the on text keeps a paragraph of main's (the conductor's first-step paragraph and
 agent-table row, the time sentence, the wake-check wording and the parallel-lines
 paragraph of the conductor, team-lead and member patrol texts, one worker per
-independent line, the plan check when an item closes, and the worker's
-report-and-end-the-turn rule), it carries main's wording as written.
+independent line, the plan check when an item closes, the worker's
+report-and-end-the-turn rule, and the patrol's whole-board read with its rule for a
+stale row or an unanswered report), it carries main's wording as written.
 """
 
 from __future__ import annotations
@@ -36,20 +37,20 @@ from kiro_crew import (
 #: rendering at that first parent instead (``mains_at_parent``).
 HASHES = {
     "conductor_spec": (
-        "3988e9d9a85736d7c2de08f169e42c4365724d24dbdfe99bb19c729a130fd4aa",
-        "185331ecc7d52f4981c7db06b9e7cad41d6b567437348f9bf5688d5586b038b4",
+        "31a50d122086ecf86cf47221a7896dd37504119da9715bda0c440b01ba2baf57",
+        "5b42774eafaa6c817b3878eec0e409d2df2218d905fccbdb488bd7d12073ad90",
     ),
     "team_lead_spec": (
-        "ca5962a3766cc576adf4d7e6392f15d481e5dc39519546252d011b987f4fbc1c",
-        "b6d79ca60db68c67549e5bc1ec73910cab9f7f15bd9435a4dc9964c6832745db",
+        "94a6ab1bffbe14ea58f9e6b0d6dddb1d2e25d596bf1164d11e889fd83d49ece1",
+        "2a60060cd53d5457dc9bcb9121b0de5dfe8ece3b50674dd09d3b9a3652ae7304",
     ),
     "worker_spec": (
         "efde2c2b6f35a4a1f651822a0811b59dcd2921ccedcc044abfa0936f3f7baa91",
         "4615bcea53fc7bbbbf86bf4f3bd563c5089af0395ae4d056b6d5163c30ac41c8",
     ),
     "member:conductor.patrol": (
-        "29f939816b29f62e49cfda63d5459e08272444a2975926db7d3066aeaa63bb47",
-        "923ef905f28c0b3aea90073a03928dbef1f146266b32269c6c17f0ef72c1fa31",
+        "774cfbe6d11b69e5137d75f5411f1a2eca83cef5505250be4ac3c86ac23f14c1",
+        "4ea6a639736fc5441460ade933cdba5d0e12de66d16ac28a149787229ece61f4",
     ),
     "patrol_message": (
         "49163b5d44afeb7c5bda46e2d2bc2d7634665697b607c58cf03772a1a938a50e",
@@ -109,10 +110,10 @@ MAINS_TEXT_SHAS = {
     "desc:work_ledger_read": "06633c2c09c6f4e3c22860d04b65c950afb455cc8bedf01fdada3f42cfd7d738",
     "desc:work_ledger_read.compact": "46083d15808fc81b02c46841250b50224d84b4bf4bccc871da2f513cfc5a78f3",
     "patrol_message": "49163b5d44afeb7c5bda46e2d2bc2d7634665697b607c58cf03772a1a938a50e",
-    "rule:act_by_status": "20f744daba4fce4067eb5051937230fd650e9f37062c21b28e9df6a9df9da33e",
+    "rule:act_by_status": "7f5169c42ecc0bb3c5b139af811636bd478771ce74af99d9eb8c97189ec3bbde",
     "rule:read_message_detail": "63188eece1b24ac47f20e84081c5f53fc7eacebdaa536c7dcb53d313f2950a3c",
     "rule:wake_check": "4ac36c3b6fcb1e3c6fcfa8d704f723d94cd08fcb488d0b1572402e46757065ed",
-    "section:conductor:act_by_status": "20f744daba4fce4067eb5051937230fd650e9f37062c21b28e9df6a9df9da33e",
+    "section:conductor:act_by_status": "7f5169c42ecc0bb3c5b139af811636bd478771ce74af99d9eb8c97189ec3bbde",
     "section:conductor:dispatch_in_one_call": "55de5d60863bcbf9d58bb9ea084a4ca60a3cc880eb9cdf3b42ac952c56bf0079",
     "section:conductor:read_message_detail": "63188eece1b24ac47f20e84081c5f53fc7eacebdaa536c7dcb53d313f2950a3c",
     "section:conductor:steer": "6d295e2039795ed34331f698c8ebfc1cfd8271711b552e253765587f4fa0fb92",

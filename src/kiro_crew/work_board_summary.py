@@ -47,10 +47,13 @@ DEFAULT_PAGE = 50
 MAX_PAGE = 200
 
 #: The fields a listed row carries: enough to act on the item without another read.
+#: ``awaits_person`` is the compact read's flag: a report whose ask still waits on a
+#: person is answered for now, so the patrol rule leaves that row alone.
 ROW_FIELDS: tuple[str, ...] = (
     "item_id",
     "title",
     "status",
+    "awaits_person",
     "reason",
     "summary",
     "decision",
