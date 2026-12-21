@@ -114,7 +114,7 @@ class TestAppArmorGate:
         stale_ok, stale = aa.launcher_status("/opt/kiro/App.AppImage")
         assert stale_ok is False
         assert "apparmor-utils" in stale
-        assert "run the same command again" in stale
+        assert "then run `kirocrew sandbox install-profile --path /opt/kiro/App.AppImage`" in stale
 
     def test_install_remedy_says_to_repeat_the_command(self, monkeypatch):
         """An install cannot know how it was started, so it never names a bare command."""

@@ -80,6 +80,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -214,13 +215,19 @@ class BlockedReason(str):
     """A ``should_install`` reason for a host that needs the profile but cannot get it."""
 
 
-def parser_remedy() -> str:
+def parser_remedy(then: str = "run the same command again") -> str:
     """The fix for an unusable parser.
 
-    It cannot name the command: the operator may have started it by the bundled CLI
-    path or with a port override, so it says to repeat that command.
+    An install caller cannot name its own command (the operator may have used the
+    bundled CLI path or a port override), so it says to repeat it. Status names
+    the install command, as the rest of its advice does.
     """
-    return "Install apparmor-utils (apparmor_parser 4.x or newer), then run the same command again."
+    return f"Install apparmor-utils (apparmor_parser 4.x or newer), then {then}."
+
+def _status_remedy(exec_path: str | None) -> str:
+    then = "run `kirocrew sandbox install-profile"
+    return parser_remedy(then + (f" --path {shlex.quote(exec_path)}`" if exec_path else "`"))
+
 
 def skipped_outcome(reason: str) -> ProfileOutcome:
     """The outcome for ``should_install`` saying no: not needed, or needed but blocked."""
@@ -1345,7 +1352,7 @@ def launcher_status(exec_path: str | None = None) -> tuple[bool, str]:
         if isinstance(blocked, BlockedReason):
             return (
                 False,
-                f"no launcher profile can be installed: {blocked}. {parser_remedy()}",
+                f"no launcher profile can be installed: {blocked}. {_status_remedy(exec_path)}",
             )
         return (
             False,
@@ -1363,7 +1370,7 @@ def launcher_status(exec_path: str | None = None) -> tuple[bool, str]:
                 f"the installed launcher profile attaches to {attached}, but this app is "
                 f"running from {current}, so the profile does not apply"
                 + (f" ({problem})" if problem else "")
-                + f", and a new one cannot be installed: {blocked}. {parser_remedy()}",
+                + f", and a new one cannot be installed: {blocked}. {_status_remedy(exec_path)}",
             )
         return (
             False,
