@@ -88,11 +88,11 @@ def _profiles_under(users: str) -> tuple[str, ...]:
     ``All Users`` costs one more stat and allows nothing that was refused before.
     """
     with os.scandir(users) as entries:
-        return tuple(sorted(e.path for e in entries if _is_folder(e)))
-
-
-def _is_folder(entry: os.DirEntry[str]) -> bool:
-    try:
-        return entry.is_dir()
-    except OSError:
-        return False
+        # ``os.path.isdir`` follows the link and answers False instead of raising.
+        return tuple(
+            sorted(
+                e.path
+                for e in entries
+                if e.is_dir(follow_symlinks=False) or (e.is_symlink() and os.path.isdir(e.path))
+            )
+        )
