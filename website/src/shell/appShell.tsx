@@ -6,6 +6,7 @@ import { useAppSelector, useAppDispatch, useAppStore } from '../store'
 import { fetchSlots, sseStatus, setEnabledAppIds } from '../store/dashboardSlice'
 import { isRelayCrewPane, isRelayCrewPaneHeader, isRelayCrewWindow, offlineCover, offlineReason } from '../utils/offlineReason'
 import { useHostOfflineCover } from './useHostOfflineCover'
+import { readsOffline } from '../lib/offlineReading'
 import { selectAllSurfacesAttention, surfaceLabel, surfaceMachineValue } from '../surfaces/registry'
 import { switchSlot, selectActiveSlotProject, stageToMainComposer, setPendingInput } from '../store/chatSlice'
 import { setNavIntentHandler as setArtifactNavIntentHandler } from '../utils/artifactPopout'
@@ -307,6 +308,7 @@ export function useAppShell() {
   const offlineCoverKind = useHostOfflineCover(offlineCover({
     connected, connecting: gatewayConnecting, authRequired, cause: offlineCause,
     relayCrewWindow, relayCrewPane, hostname: window.location.hostname,
+    readingKept: readsOffline(),
   }), connected)
   const relayRetrying = offlineCoverKind === 'relay'
   const contentCovered = offlineCoverKind !== null

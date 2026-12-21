@@ -1,4 +1,5 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
+import { useOfflineQuiet } from '../lib/offlineReading'
 import KeyboardChatViewport from './chat-input/KeyboardChatViewport'
 import { conductorDefaultPicker, crewApprovalDecidableHere, crewModeRoot, crewRootOf, showsAsCrewMode } from '../lib/crewMode'
 import CrewApprovalCards, { MateApprovalCards } from './crew/CrewApprovalCards'
@@ -626,6 +627,9 @@ export default function ChatPane({
   // the owner's consent, both the gateway's answers (see useJevAutoSend).
   const jevAutoConsented = useJevAutoSend()
   const connected = useConnected()
+  // Offline under an offline experience the page already says the link is down;
+  // a read that failed for that same reason stays quiet.
+  const offlineQuiet = useOfflineQuiet()
   // Follow-up bar layout: the same persisted setting ChatPage reads, kept live
   // the same way (ChatPage.tsx's reload listener) — a pane is long-lived, so a
   // one-shot read would leave it on the old layout after the user changes the
@@ -1551,7 +1555,7 @@ export default function ChatPane({
           variant="inline"
           className="mx-4 mt-2"
           testId="chat-pane-effort-capabilities-error"
-          message={provider.capabilities.reasoningEffort && selectionCapabilitiesFailed(selectionCapabilitiesQ)
+          message={!offlineQuiet && provider.capabilities.reasoningEffort && selectionCapabilitiesFailed(selectionCapabilitiesQ)
             ? i18nT('pages.chatPage.effort_options_unavailable') : ''}
         />
         {/* No hand-off: this pane holds an unsent draft; the reads retry in place. */}

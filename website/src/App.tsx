@@ -113,6 +113,7 @@ import { DESKTOP_AGENT_PANEL_PATH, PERMISSION_GUIDE_PATH } from './lib/framedWin
 import { ShellHeader } from './shell/topbar/shellHeader'
 import { hiddenChromeProps } from './shell/focus/focusChrome'
 import { RelayReconnectingView } from './shell/RelayReconnectingView'
+import { OfflineWatcher } from './components/OfflineReading'
 import { ShellNavRail } from './shell/nav/navRail'
 import { NavItem, NavBadge } from './shell/nav/navRow'
 import { menulessRailStatus } from './shell/nav/appRailStatus'
@@ -808,6 +809,7 @@ export default function App() {
         {/* Mounted for the page's life in a relay Crew window, so its live
             region exists before the drop; the host view joins it on a drop. */}
         {(relayCrewWindow || offlineCoverKind === 'host') && <RelayReconnectingView cover={offlineCoverKind} />}
+        <OfflineWatcher />
         {/* `outline-hidden`: main is a programmatic focus target (the skip
             link, and focus mode's hand-off when the chrome hides), not a
             control, so it opts out of the global :focus-visible ring the way

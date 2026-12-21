@@ -187,7 +187,9 @@ export default function EmbeddedHostBridge() {
     const announceReady = () => {
       try {
         // nosemgrep: javascript.browser.security.wildcard-postmessage-configuration.wildcard-postmessage-configuration
-        window.parent?.postMessage({ type: 'mc-embedded-ready', v: 1 }, '*')
+        // `offlineReading`: this page keeps its content while offline
+        // (lib/offlineReading), so the host may leave it on screen then.
+        window.parent?.postMessage({ type: 'mc-embedded-ready', v: 1, offlineReading: true }, '*')
       } catch {
         /* no parent / cross-origin restriction — a later retry covers it */
       }

@@ -1,4 +1,5 @@
 import { Fragment, memo, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { OfflineInert } from '../../components/OfflineInert'
 import { ReactReduxContext } from 'react-redux'
 import { Ban, Check, CheckCircle, Clock, ExternalLink, Loader2, MessageSquareMore, X } from 'lucide-react'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -344,7 +345,7 @@ function answerErrorText(err: unknown): string {
  * gateway validates a form against the schema and a refused value comes back
  * as the card's inline error with the form still open.
  */
-export default memo(function ElicitationCard({ message, slot }: { message: ChatMessage; slot: string | null }) {
+const ElicitationCardInner = memo(function ElicitationCard({ message, slot }: { message: ChatMessage; slot: string | null }) {
   useLanguageGeneration()
   const meta = elicitationMetaOf(message)
   const fields = meta.fields ?? []
@@ -558,4 +559,8 @@ export default memo(function ElicitationCard({ message, slot }: { message: ChatM
       </div>
     </div>
   )
+})
+
+export default memo(function OfflineAwareElicitationCard(props: { message: ChatMessage; slot: string | null }) {
+  return <OfflineInert><ElicitationCardInner {...props} /></OfflineInert>
 })

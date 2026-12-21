@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { useOfflineGate } from '../../lib/offlineReading'
 import { EyeOff, Loader, Pen, Pin, Sparkles, Undo2, VenetianMask } from 'lucide-react'
 import { useImeGuard } from '../../hooks/useImeGuard'
 import { useConnected, useGatewayConnecting } from '../../hooks/useConnected'
@@ -110,6 +111,7 @@ export default function SessionTitleControl({
    */
   onAttempt?: () => void
 }) {
+  const offlineGateProps = useOfflineGate()
   const dispatch = useAppDispatch()
   const store = useAppStore()
   const queryClient = useQueryClient()
@@ -576,6 +578,7 @@ export default function SessionTitleControl({
           <Btn
             aria-label={i18nT('pages.chatPage.regenerate_title_with_llm')}
             title={i18nT('pages.chatPage.regenerate_title_with_llm')}
+            {...offlineGateProps}
             // In a narrow split pane (below 20rem of the pane's title row,
             // `@container/panehead` in ChatPane) the button would squeeze the
             // title to a letter and run into the pane's own buttons, so it

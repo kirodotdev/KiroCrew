@@ -1,0 +1,54 @@
+import type { ReactNode } from 'react'
+import { CloudOff } from 'lucide-react'
+import { readsOffline, useOfflineNow } from '../lib/offlineReading'
+import { i18nT } from '../i18n/t'
+
+/**
+ * Holds a card that writes to the gateway (an approval, a question, option
+ * chips, an elicitation) while an embedded pane is offline: the card stays
+ * readable, and the shell's capture guard (OfflineWatcher) refuses every press
+ * inside it, so a press made offline can never be replayed later. One line under it says when it comes
+ * back. A top-level page renders its children as they are, and reads no store,
+ * so a card rendered on its own still works.
+ */
+export function OfflineInert({ children }: { children: ReactNode }) {
+  return readsOffline() ? <Lockable>{children}</Lockable> : <>{children}</>
+}
+
+/**
+ * Holds a group of write controls in place (the busy composer's Stop, steer and
+ * queue) while `on`: dimmed, `aria-disabled`, and inside a region whose presses
+ * the capture guard refuses. Off, it is `display: contents`.
+ */
+export function OfflineHold({ on, children }: { on: boolean; children: ReactNode }) {
+  return on ? (
+    <span data-offline-inert="" aria-disabled="true" title={i18nT('components.offlineReading.available_when_back')}
+      className="inline-flex items-center opacity-45 grayscale-[.6] cursor-not-allowed">
+      {children}
+    </span>
+  ) : <span className="contents">{children}</span>
+}
+
+// One wrapper for both states, so going offline never remounts the card and
+// loses what was typed into it; online it is `display: contents`.
+function Lockable({ children }: { children: ReactNode }) {
+  const offline = useOfflineNow()
+  return (
+    <div data-offline-inert={offline ? '' : undefined} className={offline ? undefined : 'contents'}>
+      {/* Not `inert`: that would take the card's text out of the accessibility
+          tree. OfflineWatcher refuses every press inside this region instead. */}
+      <div
+        aria-disabled={offline ? 'true' : undefined}
+        className={offline ? 'opacity-55 saturate-50 transition-[opacity,filter] duration-300 motion-reduce:transition-none' : 'contents'}
+      >
+        {children}
+      </div>
+      {offline && (
+        <p className="mt-1.5 flex items-center gap-1.5 text-[12px] text-muted">
+          <CloudOff aria-hidden="true" size={12} strokeWidth={2} />
+          {i18nT('components.offlineReading.answer_when_back')}
+        </p>
+      )}
+    </div>
+  )
+}

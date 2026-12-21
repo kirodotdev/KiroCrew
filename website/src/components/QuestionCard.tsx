@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, memo, type RefObject } from 'react'
+import { OfflineInert } from './OfflineInert'
 import { flushSync } from 'react-dom'
 import { useImeGuard } from '../hooks/useImeGuard'
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
@@ -633,4 +634,6 @@ function QuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, bus
   )
 }
 
-export default memo(QuestionCard)
+export default memo(function OfflineAwareQuestionCard(props: QuestionCardProps) {
+  return <OfflineInert><QuestionCard {...props} /></OfflineInert>
+})

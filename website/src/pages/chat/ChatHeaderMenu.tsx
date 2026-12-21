@@ -1,4 +1,5 @@
 import { useId, useMemo, useState } from 'react'
+import { useOfflineGate } from '../../lib/offlineReading'
 import type React from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronDown, ChevronRight, KeyRound, MessageSquarePlus, Plug, Rows2, Save } from 'lucide-react'
@@ -66,6 +67,7 @@ export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTi
    *  (`max-two-buttons-per-row`); the row names the find shortcut. */
   onOpenSearch?: () => void
 }) {
+  const offlineGateProps = useOfflineGate()
   // Controlled open state: lets the colour-swatch row (not a Radix menu item)
   // close the menu after a pick, via the onColorPicked hook passed below.
   const [open, setOpen] = useState(false)
@@ -183,13 +185,13 @@ export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTi
           /* No aria-label here: the visible title IS the accessible name, and the
              menu's role is appended as sr-only text -- an aria-label would replace
              the title, which on the phone this trigger is the only copy of. */
-          <button data-testid="session-title-menu" data-chat-header-focus className="flex min-w-0 items-center gap-1 px-1 py-1 rounded-md text-text-strong cursor-pointer bg-transparent border-none transition-colors hover:bg-bg-hover" aria-haspopup="menu">
+          <button data-testid="session-title-menu" data-chat-header-focus className="flex min-w-0 items-center gap-1 px-1 py-1 rounded-md text-text-strong cursor-pointer bg-transparent border-none transition-colors hover:bg-bg-hover" aria-haspopup="menu" {...offlineGateProps}>
             <ChevronDown size={16} className="shrink-0 text-muted" />
             <span className="session-header-title text-[15px] font-semibold truncate min-w-0">{triggerLabel}</span>
             <span className="sr-only">, {i18nT('pages.chatPage.session_options')}</span>
           </button>
         ) : (
-          <button data-chat-header-focus className="px-0.5 py-1 rounded-md text-muted hover:text-text cursor-pointer bg-transparent border-none transition-all" aria-label={i18nT('pages.chatPage.session_options')}>
+          <button data-chat-header-focus className="px-0.5 py-1 rounded-md text-muted hover:text-text cursor-pointer bg-transparent border-none transition-all" aria-label={i18nT('pages.chatPage.session_options')} {...offlineGateProps}>
             <ChevronDown size={14} />
           </button>
         )}

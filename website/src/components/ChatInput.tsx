@@ -1,8 +1,9 @@
 import { useRef, useEffect, useLayoutEffect, useMemo, useCallback, useId, useState, memo, Suspense } from 'react'
+import { useOfflineGate } from '../lib/offlineReading'
 import { GUIDE_KEEP_CLEAR } from '../guide/trustRoot'
 import { useGuidePredicate } from '../guide/guidePredicates'
 import { markComposerResize } from '../utils/composerResize'
-import { ArrowUp, Loader2, RotateCw, Sparkles, CheckCircle, Lock, FolderOpen, GitBranch, GitCommitHorizontal, ClipboardList, Terminal, X } from 'lucide-react'
+import { ArrowUp, Loader2, RotateCw, Sparkles, CheckCircle, Lock, FolderOpen, GitBranch, GitCommitHorizontal, ClipboardList, Terminal, X, CloudOff } from 'lucide-react'
 import SketchDialog from './SketchDialog'
 import QuoteCard from '../pages/chat/QuoteCard'
 import CopyBranchButton from './CopyBranchButton'
@@ -123,6 +124,9 @@ const FILE_ACCEPT = ''
 const NO_FOLLOW_UP_OPTIONS: readonly string[] = Object.freeze([])
 
 import ApprovalModePicker from './ApprovalModePicker'
+import { OfflineComposerNotice } from './OfflineReading'
+import { OfflineHold, OfflineInert } from './OfflineInert'
+import { readsOffline, useJustBackOnline } from '../lib/offlineReading'
 // Effort vocabulary lives in lib/effort.ts (mirrors backend effort.py).
 // Re-exported here for back-compat with existing `from './ChatInput'` imports.
 export {
@@ -276,6 +280,7 @@ function ChatInput({
   onOptimizingChange,
   onCloseSidePanel,
 }: ChatInputProps) {
+  const offlineGateProps = useOfflineGate()
   // Under a `<Composer draft>` root the text arrives through the root's store,
   // subscribed HERE, so a keystroke re-renders this composer and not its host.
   const draftText = useComposerDraftText()
@@ -797,6 +802,10 @@ function ChatInput({
    *  refs-only composer therefore keeps the hold bar while the send button is
    *  live, which is correct for both. */
   const composerHasDraft = !!value.trim() || pendingFiles.length > 0 || hasQuote
+  // Offline reading (lib/offlineReading): in an embedded pane the composer keeps
+  // working while the link is down; only the send is held. Nothing sends by itself.
+  const readingOffline = readsOffline() && !connected && !gatewayConnecting
+  const backOnline = useJustBackOnline()
   const {
     transcribeInFlight, transcribingIsHonest, micHeldElsewhere, micBlocked, micOwnerTitle, micHeldElsewhereLabel,
     setHoldTarget, touchPtt, voiceHoldMode, micIsModeSwitch, voiceSettling, textareaParked, toggleVoiceMode, micLabel, micKeyShortcuts, holdBarLabel,
@@ -1079,6 +1088,7 @@ function ChatInput({
           pane (and, like every glass pane, does not change on focus -- no theme
           color, no step; the caret is the indicator), and adds the approval glow
           while a decision is pending: the glow takes the shadow slot. */}
+      {readsOffline() && !terminal.active && <OfflineComposerNotice offline={readingOffline} back={backOnline} />}
       <Glass
         // A capsule in the one-row shape: the radius is half the row's height
         // (44px of text line inside a 1px border), and 16px otherwise. The rim
@@ -1095,7 +1105,7 @@ function ChatInput({
       <AnimatePresence key={`approval-card:${activeSlot ?? ''}`}>
         {pendingApproval && approvalId && (
           <ApprovalCardMotion key="approval-card" reduced={reduceMotion} requestKey={approval.approvalKey}>
-          <ToolApprovalCard approval={approval} activeSlot={activeSlot} approvalMode={approvalMode} />
+          <OfflineInert><ToolApprovalCard approval={approval} activeSlot={activeSlot} approvalMode={approvalMode} /></OfflineInert>
           </ApprovalCardMotion>
         )}
       </AnimatePresence>
@@ -1633,14 +1643,18 @@ function ChatInput({
                   Steer and queue wait out an in-flight optimize, like the idle
                   Send: the draft is being rewritten under them. Enter already
                   waits (the keydown checks `optimizingRef`). Stop is not gated. */}
-              <BusySendControls stop={sendSlot.stop} stopWithTap={stopWithTap} composerHasDraft={(composerHasDraft || uploadsRunning) && !terminal.active} canSteer={canSteer} onSteer={onSteer} steerOnly={steerOnly} fireComposer={fireComposer} disabled={disabled || optimizing} holdSend={holdSend} holdSendReason={holdSendReason} connected={connected} effectiveBusyMode={effectiveBusyMode} setBusySendMode={setBusySendMode} onBusyModePicked={focusComposerAfterPick} sendOnEnter={sendOnEnter} jevAutoAvailable={jevAutoAvailable} stopKey={stopKey} terminalActive={terminal.active} />
+              <OfflineHold on={readingOffline}>
+                <BusySendControls stop={sendSlot.stop} stopWithTap={stopWithTap} composerHasDraft={(composerHasDraft || uploadsRunning) && !terminal.active} canSteer={canSteer} onSteer={onSteer} steerOnly={steerOnly} fireComposer={fireComposer} disabled={disabled || optimizing} holdSend={holdSend} holdSendReason={holdSendReason} connected={connected} effectiveBusyMode={effectiveBusyMode} setBusySendMode={setBusySendMode} onBusyModePicked={focusComposerAfterPick} sendOnEnter={sendOnEnter} jevAutoAvailable={jevAutoAvailable} stopKey={stopKey} terminalActive={terminal.active} />
+              </OfflineHold>
             </>) : sendSlot.slot === 'responsive' ? (
               // Responsive (crewmate) mode keeps the Stop control: an empty
               // composer mid-turn is Stop, and a stop in progress keeps its
               // escalation states. Once the person types, the plain Send below
               // returns -- never the steer/queue split -- and the gateway
               // decides how that send reaches the running turn.
-              <BusySendControls stop={sendSlot.stop} stopWithTap={stopWithTap} composerHasDraft={false} canSteer={false} steerOnly={false} fireComposer={fireComposer} disabled={disabled} holdSend={holdSend} holdSendReason={holdSendReason} connected={connected} effectiveBusyMode={effectiveBusyMode} setBusySendMode={setBusySendMode} sendOnEnter={sendOnEnter} jevAutoAvailable={false} stopKey={stopKey} terminalActive={terminal.active} />
+              <OfflineHold on={readingOffline}>
+                <BusySendControls stop={sendSlot.stop} stopWithTap={stopWithTap} composerHasDraft={false} canSteer={false} steerOnly={false} fireComposer={fireComposer} disabled={disabled} holdSend={holdSend} holdSendReason={holdSendReason} connected={connected} effectiveBusyMode={effectiveBusyMode} setBusySendMode={setBusySendMode} sendOnEnter={sendOnEnter} jevAutoAvailable={false} stopKey={stopKey} terminalActive={terminal.active} />
+              </OfflineHold>
             ) : !terminal.active && !typingLocked && (<>
               {/* 'primary' is a stable theming hook (button.primary) — see website/docs/theming-contract.md */}
               {/*
@@ -1679,6 +1693,13 @@ function ChatInput({
                 >
                   {continuing ? <Loader2 size={14} className="animate-spin" /> : <RotateCw size={14} />}
                   {i18nT('components.chatInput.resume')}
+                </button>
+              ) : readingOffline ? (
+                <button type="button" disabled aria-disabled="true" data-testid="composer-send-when-back"
+                  title={i18nT('components.offlineReading.send_when_back_title')}
+                  className="h-8 px-3 rounded-full border border-border bg-bg-elevated text-muted inline-flex items-center gap-1.5 text-[12px] font-medium leading-none cursor-not-allowed">
+                  <CloudOff size={14} aria-hidden="true" />
+                  {i18nT('components.offlineReading.send_when_back')}
                 </button>
               ) : (
               <button
@@ -1808,6 +1829,7 @@ function ChatInput({
                same signal as the memory-mode chip (#20351). */
             aria-busy={projectSwitching || undefined}
             data-testid="composer-project-chip"
+            {...offlineGateProps}
           >
             {projectSwitching
               ? <Loader2 size={13} className="shrink-0 animate-spin" aria-hidden="true" data-testid="composer-project-switching" />

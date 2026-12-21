@@ -376,6 +376,8 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   // Panes already granted their one automatic cache-evict-and-reload after a
   // `script-error` (see the relay listener). Cleared by Retry.
   const scriptErrorHealsRef = useRef<Set<string>>(new Set())
+  // Panes whose page said, in its ready announce, that it reads offline.
+  const readsOfflineRef = useRef<Record<string, boolean>>({})
   // Live iframe elements by id, so the parent can postMessage the switcher model
   // into each embedded pane. Set/cleared by the iframe ref cb.
   const iframeRefs = useRef<Map<string, HTMLIFrameElement>>(new Map())
@@ -938,6 +940,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         // NOTE: deliberately does NOT clear reactiveMintsRef — this fires on
         // mount, before the pane's first authenticated request, so it is no
         // evidence the token works. See MAX_REACTIVE_REMINTS.
+        readsOfflineRef.current[id] = data.offlineReading === true
         dispatch(setPaneReady(id))
         paneLog('ready', { id })
         postModelToRef.current(id, true)
@@ -1621,7 +1624,16 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   // `showPanel`, so the card must not zero it. The card instead wins at render
   // time: its JSX branch fires on `showNonLoopbackCard`, and the two overlay
   // branches carry `&& !showNonLoopbackCard` so neither paints over it.
-  const showPanel = activeId !== null && (!warm[activeId] || !activeLive || activeTimedOut)
+  // A pane that has shown its page keeps it while the tunnel is down: the page
+  // says it is offline itself, keeps its transcript readable and its draft, and
+  // refuses writes (lib/offlineReading). The panel stays for a pane that never
+  // loaded, or whose load timed out, where there is nothing to read.
+  // Only a page that announced it reads offline (EmbeddedHostBridge) is kept: an
+  // older crew's page covers itself with a local-gateway notice, so it still gets
+  // the panel. The kept pane carries the panel's error and tunnel Retry in a card.
+  const keepOfflinePane = activeId !== null && !!warm[activeId] && !activeLive && !activeTimedOut
+    && activeReady && !!readsOfflineRef.current[activeId]
+  const showPanel = activeId !== null && (!warm[activeId] || !activeLive || activeTimedOut) && !keepOfflinePane
   // Loading overlay: the active pane is warm and the backend says connected,
   // but the embedded SPA hasn't announced readiness yet. Without this the
   // window between Retry succeeding (setWarm) and the remote SPA rendering its
@@ -1849,6 +1861,33 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
       )}
       {activeHasRelayPane && activeId && warm[activeId]?.relayReconnectNeeded && (
         <Suspense fallback={null}><RelayReconnectBar key={activeId} onReconnect={() => reconnectRelayPane(activeId)} /></Suspense>
+      )}
+      {/* A kept offline pane still gets the panel's diagnosis and the tunnel
+          Retry: the page's own Retry only probes its dead forward, and a tunnel
+          that does not heal on its own needs this one. */}
+      {keepOfflinePane && activeId && activeInst?.status?.state === 'error' && (
+        <div
+          role="status"
+          data-testid="instances-viewport-kept-pane-tunnel"
+          className="absolute right-3 bottom-[15rem] sm:bottom-auto sm:top-[3.75rem] z-10 flex max-w-[min(22rem,calc(100%-1.5rem))] items-center gap-2 rounded-lg border border-border bg-bg-elevated px-3 py-2 text-xs shadow-lg"
+        >
+          <AlertTriangle size={14} className="shrink-0 text-warn" aria-hidden="true" />
+          <span className="min-w-0 text-text" title={panelError || undefined}>
+            <span className="font-medium">{nameFor(activeId)}</span>
+            {' · '}{i18nT('components.instancesViewport.connection_error')}
+            {panelError ? <span className="block truncate text-muted">{panelError}</span> : null}
+          </span>
+          <button
+            type="button"
+            disabled={panelConnecting}
+            // Reconnect the tunnel only. The panel's Retry also reloads the
+            // pane, which would drop the page this card keeps readable.
+            onClick={() => connectMutation.mutate({ id: activeId, rebuild: false })}
+            className="shrink-0 inline-flex items-center gap-1 rounded-md bg-accent px-2.5 py-1 text-accent-fg disabled:opacity-60"
+          >
+            <RefreshCw size={12} className={panelConnecting ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" /> {i18nT('components.instancesViewport.retry')}
+          </button>
+        </div>
       )}
       {showLoading && !showNonLoopbackCard && !activeRelayMintError && activeId && (
         <div className="absolute inset-0 flex flex-col bg-bg">

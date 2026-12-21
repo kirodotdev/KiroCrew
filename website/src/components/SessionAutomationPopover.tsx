@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { useOfflineGate } from '../lib/offlineReading'
 import { Activity, Goal, Radar, RotateCw, Square, Trash2, X } from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError, type MonitorWrite } from '../api/client'
@@ -224,6 +225,7 @@ export default function SessionAutomationPopover({
   interrupted = false,
   sessionMode = '',
 }: Props) {
+  const offlineGateProps = useOfflineGate()
   const monitor = automation?.kind === 'structured_monitor' ? automation : null
   /* WHICH VIEW THIS OPENS ON, and the goal loop is the default. The bounded
      monitor accepts exactly one thing -- a pull request URL, validated against
@@ -575,6 +577,7 @@ export default function SessionAutomationPopover({
             : monitor
               ? i18nT('components.sessionAutomationPopover.monitor_status', { status: statusLabel })
               : i18nT('components.autoNudgePopover.set_a_goal')}
+          {...offlineGateProps}
           {...uiLocation('composer.automation')}
           variant={monitor?.active || legacyLoop?.active ? 'active' : 'default'}
           /* IconButton is a plain block button, so without a flex row the

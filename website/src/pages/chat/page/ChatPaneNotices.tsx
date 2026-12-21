@@ -1,4 +1,5 @@
 import type { Dispatch, SetStateAction } from 'react'
+import { useOfflineQuiet } from '../../../lib/offlineReading'
 import { X } from 'lucide-react'
 
 import ErrorNotice from '../../../components/ErrorNotice'
@@ -192,13 +193,14 @@ export default function ChatPaneNotices({
   dispatch,
 }: ChatPaneNoticesProps) {
   const languageGeneration = useLanguageGeneration()
+  const offlineQuiet = useOfflineQuiet()
   // A failed open is about one chat: over any other chat it would name the
   // wrong one, so it shows only while the chat it names is open.
   const failedKey = switchSlotGone?.kind === 'failed' ? switchSlotGone.key : undefined
   const slotNotice = failedKey !== undefined && failedKey !== activeSlot ? null : switchSlotGone
   const copy = paneCopy(languageGeneration, {
     sidMatches,
-    effortUnavailable: !!(activeSlot && provider.capabilities.reasoningEffort && selectionCapabilitiesFailed(selectionCapabilitiesQ)),
+    effortUnavailable: !offlineQuiet && !!(activeSlot && provider.capabilities.reasoningEffort && selectionCapabilitiesFailed(selectionCapabilitiesQ)),
     configFailed: !!(activeSlot && chipDefault.failed),
     switchSlotGone: slotNotice,
     unresumableResume,

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { OfflineInert } from './OfflineInert'
 import { CheckCircle, Handshake, Ban, Package, Wrench } from 'lucide-react'
 import ToolInputPreview from './ToolInputPreview'
 import { showInvisible } from '../utils/invisibleText'
@@ -51,7 +52,7 @@ type ApprovalCardProps = {
 
 /** An approval prompt is the agent's own ceiling: the card and what it portals (its trust menu) are a trust-root region. */
 export default function ApprovalCard(props: ApprovalCardProps) {
-  return <GuideTrustRootProvider><ApprovalCardBody {...props} /></GuideTrustRootProvider>
+  return <GuideTrustRootProvider><OfflineInert><ApprovalCardBody {...props} /></OfflineInert></GuideTrustRootProvider>
 }
 
 function ApprovalCardBody({ title, toolInput, showButtons, showTrust = true, hasCommand = true, baseCommand, baseDerivable, trustAllLabelKey, trustCommandLabelKey, trustBaseLabelKey, trustedLabelKeys, labelValues, onApprove }: ApprovalCardProps) {
