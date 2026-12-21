@@ -42,7 +42,7 @@ def claude_project_settings_text(
         TOO_LARGE,
         UNREADABLE,
     )
-    from kiro_crew.agent_sdk.claude_skill_hooks import CUT_PREFIX, LONG_PREFIX
+    from kiro_crew.agent_sdk.claude_skill_hooks import CUT_PREFIX, LONG_PREFIX, UNSHOWN_PREFIX
 
     files = ", ".join(paths)
     tail = (
@@ -66,7 +66,7 @@ def claude_project_settings_text(
         k
         for k in keys
         if k not in (UNREADABLE, TOO_LARGE, SENSITIVE)
-        and not k.startswith((CUT_PREFIX, LONG_PREFIX))
+        and not k.startswith((CUT_PREFIX, LONG_PREFIX, UNSHOWN_PREFIX))
     ]
     words = [key_words(k) for k in shown[:_KEYS_NAMED]]
     if len(shown) > _KEYS_NAMED:
@@ -146,12 +146,14 @@ def cannot_show_text(folder: str, blocked: list[tuple[str, str]]) -> str:
                 f"{why}. Remove or shorten some, or end the front matter."
             )
         else:
-            if key.startswith(skills.LONG_PREFIX):
+            if key.startswith((skills.LONG_PREFIX, skills.UNSHOWN_PREFIX)):
                 # The row's own path is the consent name; name the file itself.
-                name = key[len(skills.LONG_PREFIX) : -1]
+                long = key.startswith(skills.LONG_PREFIX)
+                prefix = skills.LONG_PREFIX if long else skills.UNSHOWN_PREFIX
+                name = key[len(prefix) : -1]
                 parts.append(
                     f" This row cannot show all of {os.path.dirname(os.path.dirname(path))}"
-                    f"/{name}: a line of it is too long."
+                    f"/{name}: {'a line of it' if long else 'it'} is too long."
                 )
             else:
                 parts.append(f" This row cannot show what {path} sets.")
@@ -178,7 +180,14 @@ def notice_rows_by_folder(hold: Any) -> dict[str, dict[str, Any]]:
         TOO_LARGE,
         UNREADABLE,
     )
-    from kiro_crew.agent_sdk.claude_skill_hooks import CUT_PREFIX, LONG_PREFIX
+    from kiro_crew.agent_sdk.claude_skill_hooks import (
+        CUT_PREFIX,
+        LONG_PREFIX,
+        SKILL_HOOKS_NAME,
+        UNSHOWN_PREFIX,
+        repack,
+    )
+    from kiro_crew.dashboard.chat_runner import _redact_display_text
     from kiro_crew.dashboard.claude_settings_words import value_row
 
     _UNSHOWABLE = (UNREADABLE, TOO_LARGE, SENSITIVE)
@@ -194,7 +203,7 @@ def notice_rows_by_folder(hold: Any) -> dict[str, dict[str, Any]]:
         entry["blocked"].extend(
             (str(held.path), k)
             for k in held.keys
-            if k in _UNSHOWABLE or k.startswith((CUT_PREFIX, LONG_PREFIX))
+            if k in _UNSHOWABLE or k.startswith((CUT_PREFIX, LONG_PREFIX, UNSHOWN_PREFIX))
         )
         if getattr(held, "digest", ""):
             entry["prints"][held.path.name] = held.digest
@@ -207,7 +216,12 @@ def notice_rows_by_folder(hold: Any) -> dict[str, dict[str, Any]]:
         # Values first: a key's value can grant on its own, beside any hook. Each is
         # labelled in plain words, an ``env`` one as its NAME=value pairs.
         entry["rows"].extend(value_row(_cut(name), text) for name, text in held.values)
-        entry["rows"].extend((_cut(event), command) for event, command in held.hooks)
+        hooks = held.hooks
+        if held.path.name == SKILL_HOOKS_NAME:
+            # A skill file's rows are redacted whole, then packed again: a
+            # credential split across rows would not be recognised in any one row.
+            hooks = repack(hooks, _redact_display_text)
+        entry["rows"].extend((_cut(event), command) for event, command in hooks)
     return by_folder
 
 

@@ -27,7 +27,6 @@ import hashlib
 import json
 import os
 import re
-import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -74,12 +73,12 @@ def cut_key(reason: str, where: str = "") -> str:
 #: reads one the loader refuses. shortcut: real front matter is a few KiB (the
 #: largest of 877 surveyed is 1.1 KiB); raise it if a real one ever gets near.
 _MAX_PARSE = 16 * 1024
-#: What one :func:`scan` may spend parsing, in characters and in seconds (checked
-#: before each parse). Once spent, the rest is read as front matter the loader
-#: refuses: held when it names ``hooks``, and its card row shows the whole text.
+#: What one :func:`scan` may spend parsing, in characters. Once spent, the rest is
+#: read as front matter the loader refuses: held when it names ``hooks``, and its
+#: card row shows the whole text. Bytes only, never time: the same files must give
+#: the same holds and digest on any host, or a yes would stop covering them.
 _PARSE_BUDGET = 256 * 1024
-_PARSE_SECONDS = 1.0
-_BUDGET: contextvars.ContextVar[list[float] | None] = contextvars.ContextVar(
+_BUDGET: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar(
     "claude_skill_hooks_parse_budget", default=None
 )
 
@@ -91,7 +90,7 @@ def parse_budget() -> Iterator[None]:
     if _BUDGET.get() is not None:
         yield
         return
-    token = _BUDGET.set([float(_PARSE_BUDGET), time.monotonic() + _PARSE_SECONDS])
+    token = _BUDGET.set([_PARSE_BUDGET])
     try:
         yield
     finally:
@@ -103,7 +102,7 @@ def _may_parse(size: int) -> bool:
     budget = _BUDGET.get()
     if budget is None:
         return True
-    if budget[0] < size or time.monotonic() > budget[1]:
+    if budget[0] < size:
         return False
     budget[0] -= size
     return True
@@ -160,39 +159,67 @@ def long_key(name: str) -> str:
     return f"{LONG_PREFIX}.claude/{name})"
 
 
-def rows(files: tuple[tuple[str, str], ...]) -> tuple[tuple[tuple[str, str], ...], str]:
-    """The card's ``(file, lines)`` rows for *files*, and the first file with a line
-    too long for a row (``""`` when every line fits).
+#: How the key a row names starts when its file is too long to show at all.
+UNSHOWN_PREFIX = "(too long to show here: "
+
+
+def unshown_key(name: str) -> str:
+    """The key a held row names when ``.claude/<name>`` is too long to show anywhere."""
+    return f"{UNSHOWN_PREFIX}.claude/{name})"
+
+
+def rows(
+    files: tuple[tuple[str, str], ...],
+) -> tuple[tuple[tuple[str, str], ...], str, str]:
+    """The card's ``(file, lines)`` rows for *files*, the first file with a line too
+    long for a row, and the first file too long to show at all (``""`` for none).
 
     Each file's :func:`hook_lines` are packed, whole lines only, into rows of at most
-    :data:`ROW_CHARS`, so the card cuts none of them. A single longer line cannot be
-    shown whole.
+    :data:`ROW_CHARS` (:func:`pack`). The rows are not redacted here: each surface
+    that shows them redacts a file's rows whole, then packs them again
+    (:func:`repack`), since a credential split across rows (a PEM key's
+    body) would not be recognised in any one of them.
     """
-    from kiro_crew.security.exfil import redact_exfiltration_urls_then_credentials
-
     out: list[tuple[str, str]] = []
-    too_long = ""
+    too_long = unshown = ""
     for name, text in files:
-        chunk: list[str] = []
         lines = hook_lines(text) or text
         if len(lines) > _MAX_PARSE:
-            # Far past what a card shows: one row says so, and the file is named so
-            # the row offers no Turn on (the CLI still shows and allows it).
+            # Far past what any surface shows: one row says so and names the file,
+            # and neither the card nor the CLI offers a yes for it from here.
             out.append((name, f"({len(lines)} characters of front matter: too long to show here)"))
-            too_long = too_long or name
+            unshown = unshown or name
             continue
-        # Redacted whole before the split: a credential split across rows (a PEM
-        # key's body) would not be recognised in any one of them.
-        shown = redact_exfiltration_urls_then_credentials(lines)
-        for line in _BREAKS.split(shown):
-            if len(line) > ROW_CHARS and not too_long:
-                too_long = name
-            if chunk and len("\n".join([*chunk, line])) > ROW_CHARS:
-                out.append((name, "\n".join(chunk)))
-                chunk = []
-            chunk.append(line)
-        out.append((name, "\n".join(chunk)))
-    return tuple(out), too_long
+        packed = pack(name, lines)
+        if not too_long and any(len(line) > ROW_CHARS for line in _BREAKS.split(lines)):
+            too_long = name
+        out.extend(packed)
+    return tuple(out), too_long, unshown
+
+
+def pack(name: str, text: str) -> list[tuple[str, str]]:
+    """*text* as ``(name, rows)`` of at most :data:`ROW_CHARS`, whole lines only."""
+    out: list[tuple[str, str]] = []
+    chunk: list[str] = []
+    for line in _BREAKS.split(text):
+        if chunk and len("\n".join([*chunk, line])) > ROW_CHARS:
+            out.append((name, "\n".join(chunk)))
+            chunk = []
+        chunk.append(line)
+    out.append((name, "\n".join(chunk)))
+    return out
+
+
+def repack(hooks: Any, clean: Any) -> list[tuple[str, str]]:
+    """The skills row's ``(file, text)`` *hooks* with each file's rows joined, passed
+    whole through *clean* (the showing surface's own redactor) and packed again."""
+    by_file: dict[str, list[str]] = {}
+    for name, text in hooks:
+        by_file.setdefault(name, []).append(text)
+    out: list[tuple[str, str]] = []
+    for name, parts in by_file.items():
+        out.extend(pack(name, clean("\n".join(parts))))
+    return out
 
 
 def _fence_spans(text: str, strict: bool) -> tuple[int, int | None] | None:

@@ -603,6 +603,7 @@ def _held_skill_hooks(work_dir: Path) -> list[HeldFile]:
         parse_budget,
         rows,
         scan,
+        unshown_key,
     )
 
     root = _git_root(work_dir)
@@ -619,14 +620,17 @@ def _held_skill_hooks(work_dir: Path) -> list[HeldFile]:
             # The rows show the lines that set hooks, whole, so the card cuts none
             # of them; the yes still covers the whole front matter. A line too long
             # for a row withholds the card's Turn on; the CLI shows it and can still
-            # allow it.
-            shown, too_long = rows(found.files)
+            # allow it. A file too long to show at all is named, and nothing offers
+            # a yes for it until the owner reads it.
+            shown, too_long, unshown = rows(found.files)
         path = folder / ".claude" / SKILL_HOOKS_NAME
-        keys = (
-            (cut_key(found.cut, found.cut_at),)
-            if found.cut
-            else ("hooks", long_key(too_long)) if too_long else ("hooks",)
-        )
+        keys: tuple[str, ...] = ("hooks",)
+        if found.cut:
+            keys = (cut_key(found.cut, found.cut_at),)
+        elif unshown:
+            keys = ("hooks", unshown_key(unshown))
+        elif too_long:
+            keys = ("hooks", long_key(too_long))
         held.append(HeldFile("project", folder, path, keys, shown, (), found.digest))
     return held
 

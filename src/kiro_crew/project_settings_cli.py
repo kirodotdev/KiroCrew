@@ -17,6 +17,7 @@ mounted read-only, which is the fence that holds whatever this check sees.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from typing import Any
 
@@ -76,6 +77,12 @@ def _cut_row(item: Any) -> bool:
     return any(k.startswith(CUT_PREFIX) for k in item.keys)
 
 
+def _unshown_row(item: Any) -> bool:
+    from kiro_crew.agent_sdk.claude_skill_hooks import UNSHOWN_PREFIX
+
+    return any(k.startswith(UNSHOWN_PREFIX) for k in item.keys)
+
+
 def _status(folder: str) -> int:
     from kiro_crew.agent_sdk.claude_project_settings_gate import folder_hold
     from kiro_crew.security import redact_credentials
@@ -84,18 +91,30 @@ def _status(folder: str) -> int:
     if not held:
         print(f"Nothing held in {_shown(folder)}: its Claude Code settings load as they are.")
         return 0
+    from kiro_crew.agent_sdk.claude_skill_hooks import SKILL_HOOKS_NAME, UNSHOWN_PREFIX, repack
+
     for item in held:
         keys = ", ".join(_shown(k) for k in item.keys)
         print(f"held: {_shown(item.path)} sets {keys}")
         for key, value in item.values:
             print(f"   sets {_shown(key)}: {_shown(redact_credentials(value)[0])}")
-        for event, command in item.hooks:
+        hooks: list[tuple[str, str]] = list(item.hooks)
+        if item.path.name == SKILL_HOOKS_NAME:
+            # A skill file's rows are redacted whole, then packed again: a
+            # credential split across rows would not be recognised in any one row.
+            hooks = repack(hooks, lambda text: redact_credentials(text)[0])
+        for event, command in hooks:
             print(f"   runs on {_shown(event)}: {_shown(redact_credentials(command)[0])}")
+        for k in item.keys:
+            if k.startswith(UNSHOWN_PREFIX):
+                where = os.path.join(str(item.folder), k[len(UNSHOWN_PREFIX) : -1])
+                print(f"   too long to show here: read {_shown(where)} yourself first")
     # Each file is covered by its own folder's yes: a repository root's
     # settings.local.json by the root's, not the sub-folder's.
     # A folder with a skills row whose scan was cut cannot load its project tier
     # after an allow either: that row has no digest, so no allow is offered there.
-    cut = {str(item.folder) for item in held if _cut_row(item)}
+    # Nor is one offered for a folder whose hook text this status could not show.
+    cut = {str(item.folder) for item in held if _cut_row(item) or _unshown_row(item)}
     for owner in dict.fromkeys(str(item.folder) for item in held):
         if owner not in cut:
             print(

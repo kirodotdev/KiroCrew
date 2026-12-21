@@ -785,7 +785,10 @@ def test_a_multiline_key_in_a_hook_is_redacted_before_the_row_split(tmp_path):
     from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _project_hook_rows
 
     body = ["MIIEowIBAAKCAQEA" + "A" * 48 for _ in range(12)]
-    pem = "\n".join(["-----BEGIN RSA PRIVATE KEY-----", *body, "-----END RSA PRIVATE KEY-----"])
+    # The fence lines are built here, so this file holds no key-shaped literal.
+    label = " ".join(("RSA", "PRIVATE", "KEY"))
+    dashes = "-" * 5
+    pem = "\n".join([f"{dashes}BEGIN {label}{dashes}", *body, f"{dashes}END {label}{dashes}"])
     block = "\n".join("            " + line for line in pem.split("\n"))
     text = (
         "---\nname: x\nhooks:\n  Stop:\n    - hooks:\n        - type: command\n"
@@ -793,14 +796,23 @@ def test_a_multiline_key_in_a_hook_is_redacted_before_the_row_split(tmp_path):
     )
     repo = _repo(tmp_path)
     _put(repo, "skills/x/SKILL.md", text)
-    (held,) = folder_hold(repo).files
-
-    shown = "\n".join(r["command"] for r in _project_hook_rows(held.hooks))
     from kiro_crew.agent_sdk.claude_skill_hooks import ROW_CHARS, frontmatter, hook_lines
 
     assert len(hook_lines(frontmatter(text.encode()))) > 2 * ROW_CHARS, "unredacted it spans rows"
+    # The dashboard card, at its egress.
+    entry = notice_rows_by_folder(folder_hold(repo))[os.path.realpath(repo)]
+    shown = "\n".join(r["command"] for r in _project_hook_rows(tuple(entry["rows"])))
     assert "MIIEowIBAAKCAQEA" not in shown
-    assert not any("MIIEowIBAAKCAQEA" in c for _f, c in held.hooks), "the CLI rows too"
+    # The CLI status, at its egress.
+    import contextlib
+    import io
+
+    from kiro_crew import project_settings_cli
+
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        project_settings_cli._status(os.path.realpath(repo))
+    assert "MIIEowIBAAKCAQEA" not in out.getvalue()
 
 
 def test_unlistable_folders_count_toward_the_scan_bound(tmp_path, monkeypatch):
@@ -1127,3 +1139,39 @@ def test_a_non_utf8_body_that_shows_hooks_holds_nothing(tmp_path):
     path.write_bytes(b"---\nname: x\ndescription: d\n---\ncaf\xe9\n```yaml\nhooks: []\n```\n")
 
     assert folder_hold(repo).files == ()
+
+
+def test_cli_status_names_a_file_too_long_to_show_and_offers_no_allow(tmp_path, capsys):
+    from kiro_crew import project_settings_cli
+
+    repo = _repo(tmp_path)
+    _put(repo, "commands/big.md", _heavy("hooks: {Stop: []}"))
+    project_settings_cli._status(os.path.realpath(repo))
+
+    out = capsys.readouterr().out
+    assert f"read {os.path.realpath(repo)}/.claude/commands/big.md yourself first" in out
+    assert "project-settings allow" not in out
+
+
+def test_the_same_folder_gives_the_same_holds_however_slow_the_host(tmp_path, monkeypatch):
+    import itertools
+    import time
+
+    from kiro_crew.agent_sdk import claude_skill_hooks
+
+    repo = _repo(tmp_path)
+    for n in range(6):
+        _put(
+            repo,
+            f"commands/c{n}.md",
+            f"---\nname: c{n}\ndescription: a value that names hooks\n---\nb\n",
+        )
+    _put(repo, "skills/k/SKILL.md", _HOOK_SKILL)
+    first = claude_skill_hooks.scan(repo)
+    clock = itertools.count(0, 1000)  # each read of the clock is 1000 s later
+    monkeypatch.setattr(time, "monotonic", lambda: float(next(clock)))
+    slow = claude_skill_hooks.scan(repo)
+
+    assert first is not None and slow is not None
+    assert slow.files == first.files and slow.digest == first.digest
+    assert [f for f, _t in first.files] == ["skills/k/SKILL.md"], "values that name hooks load"

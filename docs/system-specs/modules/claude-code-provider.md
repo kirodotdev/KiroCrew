@@ -1696,20 +1696,25 @@ bounded or possessive, and more than 10,000 property-led key positions hold the 
 A parsed view only ever adds a hold (`_parsed_names_hooks`), and runs only on front
 matter that names `hooks` somewhere: the nesting-capped safe loader reads it when it is
 at most 16 KiB, a linear pre-scan puts its nesting (flow brackets plus block indent
-levels) at 64 or less, and the scan's parse budget (256 KiB and 1 s for one `scan` and
-its card rows, checked before each parse) is not spent; any mapping key at any depth,
+levels) at 64 or less, and the scan's parse budget (256 KiB for one `scan` and its card
+rows, in bytes only so the same files always give the same holds and digest) is not
+spent; any mapping key at any depth,
 after merge resolution, that reads `hooks` holds. A front matter that is longer, nests
 deeper, finds the budget spent, does not parse, or holds an anchor, alias, tag,
 explicit `?` key or merge key is held without being built: building one that merges
 aliases can take minutes and gigabytes on PyYAML 6.0.3 and earlier. A row whose text is
-longer than 16 KiB says so and offers no Turn on. A file that is not valid UTF-8 is held
+longer than 16 KiB says so and offers no Turn on, and `kirocrew project-settings status`
+names that file to read and suggests no `allow` for its folder. A file that is not valid UTF-8 is held
 when its front matter, read byte for byte, names the key; its body never counts. Where the front matter ends is read every way, and the widest kept:
 lines ending at LF / CR only (as YAML 1.2 reads them), lines ending at every Unicode
 break, and the first `---` anywhere after the opening fence (as Claude Code's own match
 ends it); one that opens and never closes is the whole read. The read is cut at a UTF-8
 character boundary. The word `hooks` in prose, not before a `:`, loads as before. The YAML loader only picks what the row shows: the hooks
 section as stored when the text parses with no anchor, alias or tag, else the whole
-front matter. The row text is redacted whole before it is split into rows. The lines are packed
+front matter. Each showing surface (the card's `notice_rows_by_folder`, the CLI
+`status`) joins a file's rows, redacts them whole with its own redactor and packs them
+again (`claude_skill_hooks.repack`), so a credential split across rows is still
+recognised; the scan itself redacts nothing. The lines are packed
 whole into card rows of at most `ROW_CHARS`, so the card cuts none of them; a single
 longer line gives the row no Turn on, and `kirocrew project-settings status` / `allow`
 still show and cover it. The yes is bound
