@@ -470,7 +470,8 @@ through a card you press. The one exception is yours to turn on: list `goal`
 `agents.<name>.self_apply` in `config.json`. Then, in one of the Bot's own
 check-ins (the Heartbeat, or a daily, weekly or monthly check-in) that nobody
 steered into, you included, that change is applied at once, written to the
-security log first, and shown in its chat with an Undo. Every other turn still
+security log first, and shown in its chat on a card, which offers Undo when
+Crew could read the saved change back and save the card. Every other turn still
 puts it on a card, and so does a goal or milestone change that would end or
 thin an Undo of a removal you still have open: that one waits on a card for
 you to press. The list is empty by default, any other entry is left out

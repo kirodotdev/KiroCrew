@@ -418,7 +418,7 @@ The field is offered only on such an edition; elsewhere no run waits for a host 
 | Delete an installer's job | Delete button | — | `kirocrew cron remove --managed-by <key>` |
 | Adopt / release | — | — | `kirocrew cron adopt <id> --session-of <slot>` / `--release` |
 
-With the **Kiro Agent background jobs** Feature Preview on, a running agent job's panel on the Schedule page lists the background jobs its run started. A job that can still be stopped has its own **Stop**; in a relayed pane the list is read-only and shows no Stop. The list shows nothing until the run has a job, and nothing at all while that preview is off. A `spawn_run` sub-agent's card in the Subagents panel shows the same list while the run goes.
+With the **Kiro Agent background jobs** Feature Preview on, a running agent job's panel on the Schedule page lists the background jobs its run started. A job that can still be stopped has its own **Stop**; in a relayed pane the list is read-only and shows no Stop. The list shows nothing until the run has a job, unless reading it fails, which shows an error instead, and nothing at all while that preview is off. A `spawn_run` sub-agent's card in the Subagents panel shows the same list while the run goes.
 
 `kirocrew cron trigger <id>` exits 0 when the run starts, 75 when the job is already running (try again later), and 1 on any other failure.
 
