@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -173,6 +174,8 @@ class TestRefreshDynamicFieldsStripsStaleUrl:
         """
         from kiro_crew.agent import _refresh_dynamic_fields
 
+        # Resolved: a linked temp root (macOS ``/var``) reads as the user's.
+        tmp_path = tmp_path.resolve()
         new_root = tmp_path / "Cellar" / "kc" / "0.16.1.1" / "libexec"
         (new_root / "bin").mkdir(parents=True)
         (new_root / "bin" / "python3").write_text("")
@@ -225,6 +228,31 @@ class TestRefreshDynamicFieldsStripsStaleUrl:
         assert env["UNVERSIONED"] == spec_env["UNVERSIONED"]
         assert env["OLD_ROOT_LIVE"] == spec_env["OLD_ROOT_LIVE"]
         assert env["PLAIN"] == "fake-user-value"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+    def test_edition_extra_env_path_through_a_dangling_link_is_kept(self, tmp_path):
+        """An old install folder that is a link to an offline drive is the user's.
+
+        The link itself is still there, so nothing proves the install was removed:
+        the value must survive the refresh and work again once the drive is back.
+        """
+        from kiro_crew.agent import _refresh_dynamic_fields
+
+        root = tmp_path.resolve()
+        new_root = root / "Cellar" / "kc" / "0.16.1.1"
+        (new_root / "bin").mkdir(parents=True)
+        (new_root / "bin" / "python3").write_text("")
+        linked = root / "Cellar" / "kc" / "0.15.0.4"
+        linked.symlink_to(root / "offline-drive" / "kc-0.15.0.4", target_is_directory=True)
+        shipped = str(new_root / "bin" / "python3")
+        stored = str(linked / "bin" / "python3")
+        extra = {"edition-extra": {"command": shipped, "env": {"PY": shipped}}}
+        config = {
+            "mcpServers": {"edition-extra": {"command": "/v1/python3", "env": {"PY": stored}}}
+        }
+        with patch("kiro_crew.agent._extra_mcp_servers", return_value=extra):
+            _refresh_dynamic_fields(config)
+        assert config["mcpServers"]["edition-extra"]["env"]["PY"] == stored
 
     def test_edition_extra_env_restored_when_entry_has_none(self):
         """An entry with no env at all takes a copy of the edition's env."""

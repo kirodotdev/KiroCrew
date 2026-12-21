@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -294,7 +295,8 @@ def _is_removed_install_path(stored: object, shipped: object) -> bool:
     are absolute and the same depth, and they differ in exactly one component.
     That component is a folder above the last one (so the relative path under
     both install roots is the same), its name carries a digit on both sides (a
-    version), and the old folder is missing while the shipped path exists. A
+    version), and the old folder is missing, with no link on the way to it,
+    while the shipped path exists. A
     value the user set rarely has that shape, and one that does names a folder
     an update deleted, so the server could not use it.
     shortcut: matches a one-folder version bump only; record the written keys if
@@ -313,8 +315,19 @@ def _is_removed_install_path(stored: object, shipped: object) -> bool:
     i = differing[0]
     if not all(any(c.isdigit() for c in part) for part in (old_parts[i], new_parts[i])):
         return False
-    old_root = Path(*old_parts[: i + 1])
-    return not os.path.exists(old_root) and os.path.exists(shipped)
+    # The old folder must be gone as a directory entry, not merely unresolvable:
+    # each step down to it is ``lstat``-ed, so a link (one to an offline drive
+    # included) on the way, or a status that cannot be read, keeps the value.
+    for depth in range(1, i + 2):
+        try:
+            st = os.lstat(Path(*old_parts[:depth]))
+        except FileNotFoundError:
+            return os.path.exists(shipped)
+        except OSError:
+            return False
+        if stat.S_ISLNK(st.st_mode):
+            return False
+    return False
 
 
 def _refresh_edition_servers(mcp: dict, extra_servers: dict[str, dict]) -> None:
