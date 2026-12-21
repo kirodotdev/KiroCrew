@@ -178,7 +178,7 @@ def note_switchable_chat(session_key: str, session_id: str) -> None:
 def note_unsettled_switch(session_key: str, session_id: str) -> None:
     """Record that a ``workflows`` set on *session_key*'s KAS session *session_id* failed.
 
-    KAS may have applied a set whose answer never came, so the record no longer says
+    KAS may have applied a set whose answer never came, so the record cannot say
     what the session has: :func:`switch_unsettled` answers yes for that session, and
     the switch is sent to it again even where the record agrees, until a start, a
     load or a set KAS answered records the session anew.
