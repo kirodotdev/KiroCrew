@@ -1,11 +1,12 @@
-"""The skill-file walks of ``kas_skill_scope`` check a Windows link before they pass it.
+"""The skill-file walk of ``kas_skill_scope`` checks a Windows link before it passes it.
 
 On Windows a link in a skill tree can point at a network share, and a listing or a
 stat through it opens an SMB connection that authenticates as the gateway.
 ``kas_skill_scope._matches`` walks a pattern itself on Windows. It runs the Windows
 path check (``kas_skill_scope._admitted``) on the literal prefix and on each link
 before it lists or stats anything through it. It probes the vetted target.
-``_skill_files`` and ``_matched_files`` read the skill files of a scope through it.
+``_skill_files`` reads the skill files of a pattern through it when it is called
+with ``screen_links``. KAS's own skill scope readers match their patterns with glob.
 
 These tests force that walk on every host through
 ``kas_skill_scope._SCREENS_WINDOWS_LINKS``. Where a POSIX host cannot give Windows
@@ -16,19 +17,18 @@ from __future__ import annotations
 
 import glob
 import importlib.util
-import logging
 import os
-from collections.abc import Callable
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 import pytest
+from link_probe_helpers import probes_below
 
 from kiro_crew import hooks, platform_compat
 from kiro_crew.acp import kas_skill_scope
+from kiro_crew.acp.types import PROVIDER_LABEL_KAS
+from kiro_crew.agent_sdk import harness_skills
 from kiro_crew.testing.links import make_dir_link
-
-_READERS = ("skill_files", "matched_files")
 
 
 def _skill(root: Path, folder: str) -> Path:
@@ -38,25 +38,9 @@ def _skill(root: Path, folder: str) -> Path:
     return path
 
 
-def _read(reader: str, pattern: str) -> list[str]:
-    """The files that the reader *reader* finds for *pattern*, sorted."""
-    if reader == "skill_files":
-        return sorted(kas_skill_scope._skill_files([pattern])[0])
-    return sorted(str(path) for path in kas_skill_scope._matched_files([pattern]))
-
-
-def _logged(caplog: pytest.LogCaptureFixture) -> list[str]:
-    """The messages that ``kas_skill_scope`` logged, in the order it logged them."""
-    return [r.getMessage() for r in caplog.records if r.name == kas_skill_scope.logger.name]
-
-
-def _stopped(pattern: str, bound: int) -> str:
-    """The warning that ``_within_bound`` logs when the walk of *pattern* stops at the
-    folder bound *bound*."""
-    return (
-        f"KAS skill scope: the walk of {pattern} lists more than {bound} folders; "
-        "the rest is left out"
-    )
+def _read(pattern: str) -> list[str]:
+    """The files that ``_skill_files`` finds for *pattern* with the link screen, sorted."""
+    return sorted(kas_skill_scope._skill_files([pattern], screen_links=True)[0])
 
 
 def _windows_walk(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -74,31 +58,18 @@ def _tree_with_a_link(tmp_path: Path) -> tuple[Path, Path, Path]:
     return tree, link, target
 
 
-def _probes_below(monkeypatch: pytest.MonkeyPatch, link: Path) -> list[tuple[str, str]]:
-    """A list that collects each listing, stat or lstat that runs through *link*.
-
-    A listing or a stat of the link itself follows it, and so does any call on a
-    path below it. An lstat of the link itself reads only the link. Windows spells
-    a share root with a final separator. The list drops that separator before it
-    compares paths.
-    """
-    probes: list[tuple[str, str]] = []
-    spelled = str(link).rstrip(os.sep)
-
-    def recorded(name: str, real: Callable[..., Any], itself: bool) -> Callable[..., Any]:
-        def call(path: Any = ".", *args: Any, **kwargs: Any) -> Any:
-            if isinstance(path, (str, os.PathLike)):
-                text = os.fspath(path)
-                if (itself and text == spelled) or text.startswith(spelled + os.sep):
-                    probes.append((name, text))
-            return real(path, *args, **kwargs)
-
-        return call
-
-    monkeypatch.setattr(os, "scandir", recorded("scandir", os.scandir, True))
-    monkeypatch.setattr(os, "stat", recorded("stat", os.stat, True))
-    monkeypatch.setattr(os, "lstat", recorded("lstat", os.lstat, False))
-    return probes
+def _share_target(monkeypatch: pytest.MonkeyPatch, link: Path) -> None:
+    """Makes *link*'s own target read as a network share. ``first_linked_ancestor``
+    finds no linked folder above any path, so the real check judges *link* alone."""
+    monkeypatch.setattr(platform_compat, "first_linked_ancestor", lambda _path: None)
+    real_readlink = os.readlink
+    monkeypatch.setattr(
+        os,
+        "readlink",
+        lambda path, *a, **k: (
+            r"\\evil-host\share" if os.fspath(path) == str(link) else real_readlink(path, *a, **k)
+        ),
+    )
 
 
 def test_a_share_prefix_is_refused_before_anything_runs_below_it(
@@ -108,7 +79,7 @@ def test_a_share_prefix_is_refused_before_anything_runs_below_it(
     walk finds nothing, and nothing lists or stats the share or a path below it."""
     share = Path(os.sep * 2 + "evil-host" + os.sep + "share")
     _windows_walk(monkeypatch)
-    probes = _probes_below(monkeypatch, share)
+    probes = probes_below(monkeypatch, share)
     pattern = os.path.join(str(share).rstrip(os.sep), "skills", "*", "SKILL.md")
     assert list(kas_skill_scope._matches(pattern)) == []
     assert probes == []
@@ -153,9 +124,8 @@ def test_a_relative_path_whose_absolute_form_is_a_share_is_refused(
     assert kas_skill_scope._admitted("skills") is None
 
 
-@pytest.mark.parametrize("reader", _READERS)
 def test_a_literal_part_that_is_a_refused_link_is_not_walked(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reader: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The real check also runs on a link that a literal part of the pattern names
     after a wildcard part. A link whose target is a share is left out, and nothing
@@ -166,17 +136,9 @@ def test_a_literal_part_that_is_a_refused_link_is_not_walked(
     link.parent.mkdir(parents=True)
     make_dir_link(link, target)
     _windows_walk(monkeypatch)
-    monkeypatch.setattr(platform_compat, "first_linked_ancestor", lambda _path: None)
-    real_readlink = os.readlink
-    monkeypatch.setattr(
-        os,
-        "readlink",
-        lambda path, *a, **k: (
-            r"\\evil-host\share" if os.fspath(path) == str(link) else real_readlink(path, *a, **k)
-        ),
-    )
-    probes = _probes_below(monkeypatch, link)
-    assert _read(reader, str(tree / "*" / "far" / "SKILL.md")) == []
+    _share_target(monkeypatch, link)
+    probes = probes_below(monkeypatch, link)
+    assert _read(str(tree / "*" / "far" / "SKILL.md")) == []
     assert probes == []
 
 
@@ -202,112 +164,6 @@ def test_an_entry_whose_link_check_fails_is_left_out(
     assert found == [str(tree / "kept" / "SKILL.md")]
 
 
-def test_the_double_star_parts_of_a_pattern_share_one_depth_bound(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The ``**`` parts of one pattern descend at most ``_MAX_RECURSIVE_DEPTH``
-    folders together. A match that needs more folders than that in total is not
-    found."""
-    tree = tmp_path / "skills"
-    _skill(tree, "a/x/c")
-    _skill(tree, "a/b/x/c/d")
-    _windows_walk(monkeypatch)
-    monkeypatch.setattr(kas_skill_scope, "_MAX_RECURSIVE_DEPTH", 2)
-    monkeypatch.setattr(kas_skill_scope, "_admitted", lambda path: path)
-    found = [match for match, _probe in kas_skill_scope._matches(f"{tree}/**/x/**/SKILL.md")]
-    assert found == [str(tree / "a" / "x" / "c" / "SKILL.md")]
-
-
-def test_a_trailing_double_star_lists_only_folders(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A pattern that ends in ``**`` matches each file of a folder without listing the
-    file. Only the folders count toward the folder bound."""
-    tree = tmp_path / "skills"
-    tree.mkdir()
-    for i in range(8):
-        (tree / f"note-{i}.md").write_text("notes\n", encoding="utf-8")
-    _skill(tree, "kept")
-    pattern = f"{tree}/**"
-    expected = sorted({match.rstrip(os.sep) for match in glob.glob(pattern, recursive=True)})
-    _windows_walk(monkeypatch)
-    monkeypatch.setattr(kas_skill_scope, "_MAX_SKILL_FILES", 3)
-    monkeypatch.setattr(kas_skill_scope, "_admitted", lambda path: path)
-    assert sorted(match for match, _probe in kas_skill_scope._matches(pattern)) == expected
-
-
-@pytest.mark.parametrize("before", ["kept", "*"])
-def test_a_double_star_after_a_file_matches_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: str
-) -> None:
-    """A final ``**`` matches the path before it only when that path is a folder, as in
-    glob. After a file it matches nothing."""
-    tree = tmp_path / "skills"
-    _skill(tree, "kept")
-    pattern = f"{glob.escape(str(tree))}/{before}/SKILL.md/**"
-    assert glob.glob(pattern, recursive=True) == []
-    _windows_walk(monkeypatch)
-    monkeypatch.setattr(kas_skill_scope, "_admitted", lambda path: path)
-    assert list(kas_skill_scope._matches(pattern)) == []
-
-
-def _notes_tree(tmp_path: Path) -> Path:
-    """A skills folder that holds the skill ``a/b`` and a ``notes.md`` file at its top
-    and in ``a``."""
-    tree = tmp_path / "skills"
-    _skill(tree, "a/b")
-    for notes in (tree / "notes.md", tree / "a" / "notes.md"):
-        notes.write_text("notes\n", encoding="utf-8")
-    return tree
-
-
-def _windows_dot_rule(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Makes ``os.path.lexists`` drop a final ``.`` part before it checks a path, as
-    Windows does when it opens one."""
-    real = os.path.lexists
-
-    def lexists(path: Any) -> bool:
-        text = os.fspath(path)
-        return real(text[:-2] if text.endswith(("/.", "\\.")) else text)
-
-    monkeypatch.setattr(os.path, "lexists", lexists)
-
-
-@pytest.mark.parametrize("tail", ["**/", "*/", "**/.", "*/."])
-def test_a_wildcard_part_before_a_final_separator_or_dot_matches_folders_only(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tail: str
-) -> None:
-    """Before a final separator or ``.`` part, a wildcard part matches folders only, as
-    in glob."""
-    tree = _notes_tree(tmp_path)
-    pattern = f"{glob.escape(str(tree))}/{tail}"
-    expected = sorted({os.path.normpath(match) for match in glob.glob(pattern, recursive=True)})
-    _windows_walk(monkeypatch)
-    monkeypatch.setattr(kas_skill_scope, "_admitted", lambda path: path)
-    assert sorted(match for match, _probe in kas_skill_scope._matches(pattern)) == expected
-    assert all(os.path.isdir(match) for match in expected)
-
-
-@pytest.mark.parametrize("windows_rule", [True, False])
-@pytest.mark.parametrize("before", ["notes.md", "*/notes.md", "a"])
-def test_a_final_dot_after_a_literal_part_matches_where_glob_finds_the_path(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, before: str, windows_rule: bool
-) -> None:
-    """Before a final ``.`` part, a literal part matches where glob finds the path with
-    the ``.``. On POSIX only a folder matches. Windows drops a final ``.`` when it opens
-    a path, so a file matches there too."""
-    tree = _notes_tree(tmp_path)
-    if windows_rule:
-        _windows_dot_rule(monkeypatch)
-    pattern = f"{glob.escape(str(tree))}/{before}/."
-    expected = sorted({os.path.normpath(match) for match in glob.glob(pattern, recursive=True)})
-    if windows_rule:
-        assert expected
-    _windows_walk(monkeypatch)
-    monkeypatch.setattr(kas_skill_scope, "_admitted", lambda path: path)
-    assert sorted(match for match, _probe in kas_skill_scope._matches(pattern)) == expected
-
-
 def test_a_wildcard_last_part_asks_no_link_whether_it_leads_to_a_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -330,129 +186,22 @@ def test_a_wildcard_last_part_asks_no_link_whether_it_leads_to_a_folder(
     assert checked == []
 
 
-@pytest.mark.parametrize("reader", (*_READERS, "skill_names"))
-def test_a_walk_past_the_folder_bound_stops_and_says_so(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-    reader: str,
-) -> None:
-    """Two links that lead back to their own folder double the folders a ``**`` walk
-    lists at each level. Below those links, the walk of one pattern lists at most
-    ``_MAX_SKILL_FILES`` folders. The two folders above them do not count. The walk then
-    stops. The read keeps the skill found before the bound and goes on to the next
-    pattern. One warning names the pattern that stopped. ``skill_names`` logs a second
-    warning, which names the file bound and the folder bound."""
-    tree = tmp_path / "skills"
-    tree.mkdir()
-    (tree / "SKILL.md").write_text(
-        "---\nname: root\ndescription: A skill.\n---\nBody.\n", encoding="utf-8"
-    )
-    loop = tree / "loop"
-    loop.mkdir()
-    for name in ("one", "two"):
-        make_dir_link(loop / name, loop)
-    later = _skill(tmp_path / "later", "kept")
-    _windows_walk(monkeypatch)
-    monkeypatch.setattr(kas_skill_scope, "_MAX_RECURSIVE_DEPTH", 10)
-    monkeypatch.setattr(kas_skill_scope, "_MAX_SKILL_FILES", 50)
-    monkeypatch.setattr(
-        kas_skill_scope,
-        "_admitted",
-        lambda path: str(loop) if Path(path).name in ("one", "two") else path,
-    )
-    scans: list[str] = []
-    real_scandir = os.scandir
-
-    def scandir(path: Any = ".", *args: Any, **kwargs: Any) -> Any:
-        if isinstance(path, (str, os.PathLike)) and os.fspath(path).startswith(str(tree)):
-            scans.append(os.fspath(path))
-        return real_scandir(path, *args, **kwargs)
-
-    monkeypatch.setattr(os, "scandir", scandir)
-    pattern = f"{tree}/**/SKILL.md"
-    globs = [pattern, f"{later.parent.parent}/*/SKILL.md"]
-    with caplog.at_level(logging.WARNING, logger=kas_skill_scope.logger.name):
-        if reader == "matched_files":
-            assert kas_skill_scope._matched_files(globs) == [tree / "SKILL.md", later]
-        elif reader == "skill_names":
-            assert kas_skill_scope.skill_names(globs) == {"root", "kept"}
-        else:
-            names, complete = kas_skill_scope._skill_files(globs)
-            assert complete is False
-            assert names == {str(tree / "SKILL.md"): "root", str(later): "kept"}
-    assert len(scans) == 2 + 50
-    expected = [_stopped(pattern, 50)]
-    if reader == "skill_names":
-        expected.append(
-            "KAS skill scope: more than 50 skill files matched, or a walk listed more folders "
-            "than that; the rest are left out"
-        )
-    assert _logged(caplog) == expected
-
-
-@pytest.mark.parametrize("reader", _READERS)
-@pytest.mark.parametrize("link", [None, "entry", "literal part"])
-def test_only_the_folders_below_a_followed_link_count_toward_the_folder_bound(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-    reader: str,
-    link: str | None,
-) -> None:
-    """Like glob, the walk lists every folder of a tree without links. The same tree
-    behind a link that the walk follows stops at the folder bound. The link can be an
-    entry that a wildcard part lists or a literal part after the wildcard. One warning
-    then names the pattern."""
-    levels = [f"level-{i}" for i in range(6)]
-    real = tmp_path / "real"
-    _skill(real.joinpath(*levels), "bottom")
-    tree = tmp_path / "skills"
-    (tree / "team").mkdir(parents=True)
-    if link is None:
-        real.rename(tree / "team" / "deep")
-    else:
-        make_dir_link(tree / "team" / "deep", real)
-    _windows_walk(monkeypatch)
-    monkeypatch.setattr(kas_skill_scope, "_MAX_SKILL_FILES", 3)
-    monkeypatch.setattr(kas_skill_scope, "_admitted", lambda path: path)
-    pattern = f"{tree}/*/deep/**/SKILL.md" if link == "literal part" else f"{tree}/**/SKILL.md"
-    with caplog.at_level(logging.WARNING, logger=kas_skill_scope.logger.name):
-        found = _read(reader, pattern)
-    if link is None:
-        assert found == [str(tree.joinpath("team", "deep", *levels, "bottom", "SKILL.md"))]
-        assert _logged(caplog) == []
-    else:
-        assert found == [] and _logged(caplog) == [_stopped(pattern, 3)]
-
-
-@pytest.mark.parametrize("reader", _READERS)
 def test_a_link_to_a_share_is_refused_before_anything_runs_through_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reader: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The real check runs, and only the link's own target is stood in for. A link
     whose target is a UNC share is left out, and nothing lists or stats through it."""
     tree, link, _target = _tree_with_a_link(tmp_path)
     _windows_walk(monkeypatch)
-    monkeypatch.setattr(platform_compat, "first_linked_ancestor", lambda _path: None)
-    real_readlink = os.readlink
-    monkeypatch.setattr(
-        os,
-        "readlink",
-        lambda path, *a, **k: (
-            r"\\evil-host\share" if os.fspath(path) == str(link) else real_readlink(path, *a, **k)
-        ),
-    )
-    probes = _probes_below(monkeypatch, link)
+    _share_target(monkeypatch, link)
+    probes = probes_below(monkeypatch, link)
 
-    found = _read(reader, str(tree / "*" / "SKILL.md"))
-    assert found == [str(tree / "kept" / "SKILL.md")]
+    assert _read(str(tree / "*" / "SKILL.md")) == [str(tree / "kept" / "SKILL.md")]
     assert probes == []
 
 
-@pytest.mark.parametrize("reader", _READERS)
 def test_an_admitted_link_is_probed_by_its_vetted_target(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reader: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A link the check admits keeps its match, which is spelled through the link.
     The file check runs on the target the check gave."""
@@ -471,7 +220,7 @@ def test_an_admitted_link_is_probed_by_its_vetted_target(
         return real_isfile(path)
 
     monkeypatch.setattr(os.path, "isfile", isfile)
-    found = _read(reader, str(tree / "*" / "SKILL.md"))
+    found = _read(str(tree / "*" / "SKILL.md"))
     assert found == [str(link / "SKILL.md"), str(tree / "kept" / "SKILL.md")]
     assert str(target / "SKILL.md") in checked
     assert str(link / "SKILL.md") not in checked
@@ -488,17 +237,18 @@ def test_a_literal_prefix_the_check_refuses_is_not_walked(
         "_admitted",
         lambda path: None if path == str(tree) else path,
     )
-    probes = _probes_below(monkeypatch, tree)
-    assert kas_skill_scope._skill_files([str(tree / "*" / "SKILL.md")]) == ({}, True)
+    probes = probes_below(monkeypatch, tree)
+    pattern = str(tree / "*" / "SKILL.md")
+    assert kas_skill_scope._skill_files([pattern], screen_links=True) == ({}, True)
     assert probes == []
 
 
 def test_the_windows_walk_matches_what_glob_matches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With every link admitted as it is, the walk finds what ``glob.iglob`` finds
-    for each kind of pattern part. glob spells a folder that ``**`` ends on with a
-    trailing separator. The walk does not, so the comparison drops that separator."""
+    """With every link admitted as it is, the walk finds what ``glob.iglob`` without
+    ``recursive`` finds for each kind of pattern part. That call reads a ``**`` part
+    as ``*``."""
     tree = tmp_path / "tree[1]"
     for folder in ("a", "b", "a/x", "a/x/y", ".hidden", "b/.dot", "c"):
         _skill(tree, folder)
@@ -508,20 +258,15 @@ def test_the_windows_walk_matches_what_glob_matches(
     patterns = [
         f"{root}/*/SKILL.md",
         f"{root}/**/SKILL.md",
-        f"{root}/**",
         f"{root}/a/*",
         f"{root}/.h*/SKILL.md",
         f"{root}/[ab]/SKILL.md",
         f"{root}/*/*/SKILL.md",
-        f"{root}/**/x/**/SKILL.md",
         f"{root}/a/x/SKILL.md",
         f"{root}/missing/*/SKILL.md",
         glob.escape(str(tree / "c" / "SKILL.md")),
     ]
-    expected = {
-        pattern: sorted({match.rstrip(os.sep) for match in glob.glob(pattern, recursive=True)})
-        for pattern in patterns
-    }
+    expected = {pattern: sorted(glob.glob(pattern)) for pattern in patterns}
     _windows_walk(monkeypatch)
     monkeypatch.setattr(kas_skill_scope, "_admitted", lambda path: path)
     walked = {
@@ -542,7 +287,7 @@ def test_a_literal_part_the_os_cannot_represent_matches_nothing(
     tree = tmp_path / "skills"
     _skill(tree, "kept")
     pattern = os.path.join(glob.escape(str(tree)), "*", f"a{unrepresentable}b", "*", "SKILL.md")
-    assert glob.glob(pattern, recursive=True) == []
+    assert glob.glob(pattern) == []
     _windows_walk(monkeypatch)
     assert list(kas_skill_scope._matches(pattern)) == []
 
@@ -566,30 +311,53 @@ def test_a_literal_part_that_names_nothing_gets_no_link_test(
         return real(path)
 
     monkeypatch.setattr(platform_compat, "is_link_or_junction", is_link_or_junction)
-    found = [match for match, _probe in kas_skill_scope._matches(f"{tree}/**/SKILL.md")]
+    found = [match for match, _probe in kas_skill_scope._matches(f"{tree}/*/SKILL.md")]
     assert found == [str(kept)]
     assert tested == [str(kept)]
 
 
-def test_a_link_back_up_its_tree_stops_at_the_depth_bound(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "reader",
+    [
+        "skill_names",
+        "default_tree_skill_names",
+        "allowed_default_tree_skills",
+        "matched_files",
+        "self_loaded_skill_names",
+    ],
+)
+def test_kas_own_readers_match_with_glob_where_the_windows_walk_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reader: str
 ) -> None:
-    """A link whose vetted target is an ancestor folder gives a ``**`` walk a cycle.
-    The walk stops at ``_MAX_RECURSIVE_DEPTH`` folders below the prefix."""
-    tree = tmp_path / "skills"
-    _skill(tree, "kept")
-    loop = tree / "kept" / "loop"
-    make_dir_link(loop, tree)
+    """KAS's own skill scope readers match each pattern with glob, also where the
+    Windows walk runs. A skill behind a link that the walk's check refuses stays in
+    what they read."""
+    tree, link, _target = _tree_with_a_link(tmp_path)
+    pattern = str(tree / "*" / "SKILL.md")
     _windows_walk(monkeypatch)
-    monkeypatch.setattr(kas_skill_scope, "_MAX_RECURSIVE_DEPTH", 4)
     monkeypatch.setattr(
-        kas_skill_scope,
-        "_admitted",
-        lambda path: str(tree) if Path(path).name == "loop" else path,
+        kas_skill_scope, "_admitted", lambda path: None if path == str(link) else path
     )
-    found = [match for match, _probe in kas_skill_scope._matches(f"{tree}/**/SKILL.md")]
-    depths = sorted(len(Path(match).relative_to(tree).parts) for match in found)
-    assert depths == [2, 4]
+    monkeypatch.setattr(kas_skill_scope, "_default_tree_globs", lambda work_dir, **_: [pattern])
+    both = {"far", "kept"}
+    if reader == "skill_names":
+        assert kas_skill_scope.skill_names([pattern]) == both
+    elif reader == "default_tree_skill_names":
+        assert kas_skill_scope.default_tree_skill_names(None) == both
+    elif reader == "allowed_default_tree_skills":
+        allow = {"capability": "skill", "effect": "allow", "match": ["far"]}
+        spec = {"permissions": {"rules": [allow]}}
+        found = kas_skill_scope._allowed_default_tree_skills(spec, None)
+        assert found == [glob.escape(str(link / "SKILL.md"))]
+    elif reader == "matched_files":
+        found_files = kas_skill_scope._matched_files([pattern])
+        assert found_files == [link / "SKILL.md", tree / "kept" / "SKILL.md"]
+    else:
+        spec = {"resources": [f"skill://{pattern}"]}
+        names = harness_skills.self_loaded_skill_names(
+            PROVIDER_LABEL_KAS, "mapped", spec, agents_dir=tmp_path / "agents", work_dir=None
+        )
+        assert names == both
 
 
 @pytest.mark.skipif(
@@ -603,6 +371,7 @@ def test_a_skill_below_a_real_local_junction_is_found(tmp_path: Path) -> None:
     tree.mkdir()
     target = _skill(tmp_path / "elsewhere", "far").parent
     getattr(_winapi, "CreateJunction")(str(target), str(tree / "far"))
-    names, complete = kas_skill_scope._skill_files([str(tree / "*" / "SKILL.md")])
+    pattern = str(tree / "*" / "SKILL.md")
+    names, complete = kas_skill_scope._skill_files([pattern], screen_links=True)
     assert complete is True
     assert names == {str(tree / "far" / "SKILL.md"): "far"}

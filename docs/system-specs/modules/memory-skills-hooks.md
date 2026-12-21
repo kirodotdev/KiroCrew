@@ -9184,17 +9184,7 @@ found before that bound stay in scope, and a warning says so. It never re-resolv
 by name (a checkout spec shadowing a user-level name would set the scope of the
 user-level agent KAS runs) and never reads the session key's skill-scope pin
 (`skill_scope_pin.py`), which the gateway sets per turn after the session is
-built; an app-bound session's projected spec is already its registered file. On
-Windows the walk that matches the globs (`kas_skill_scope._matches`) checks each
-link with the UNC gate and `hooks._screen_windows_links` before it lists or stats
-anything through it. A link that the check refuses, such as one to a network share,
-is left out with everything below it. The walk descends at most
-`kas_skill_scope._MAX_RECURSIVE_DEPTH` folders for all `**` parts of one glob
-together. Like glob, it lists every folder of a tree without links. Below the
-links it follows, it lists at most `kas_skill_scope._MAX_SKILL_FILES` folders for
-one glob. A walk that stops at that bound keeps the matches it found and leaves the
-read incomplete. The read goes on to the next glob, and a warning names the glob
-that stopped. `session_extras` reads
+built; an app-bound session's projected spec is already its registered file. It reads
 each matched skill's name through `hooks.safe_read_prefix` (frontmatter `name`
 as KAS reads it, else Crew's own reading of it, else its directory), and appends
 one rule to
@@ -9411,7 +9401,11 @@ companion has a name, or `os.lstat` reports no entry at the companion's path and
 companion's folder is not a link. A broken link and a companion file or folder that
 the process may not read therefore keep the skill out. In the workspace tree these
 rules leave out every skill whose companion folder or file is a link, because the
-confined walk lists neither. While the catalog says the scope is still building
+confined walk lists neither. On Windows the step reads `~/.kiro/skills` and a
+candidate's companions through `kas_skill_scope._matches`, which checks each link
+with the UNC gate and `hooks._screen_windows_links` before it lists or stats
+anything through it. A link that the check refuses, such as one to a network share,
+is left out with everything below it. While the catalog says the scope is still building
 (`catalog_status`), or when it serves more entries for the scope than one read covers
 (`kas_skill_scope._MAX_SKILL_FILES`), no named skill is added and no entry's name is
 read. One warning names the agent. When `~/.kiro/skills` or the workspace's tree holds

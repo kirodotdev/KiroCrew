@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 import pytest
+from link_probe_helpers import probes_below
 
 import kiro_crew.config.paths as paths_mod
 import kiro_crew.skills as skills_mod
@@ -511,6 +512,38 @@ def test_a_named_global_skill_in_a_linked_skills_folder_is_found(
     page = _read(rig, row["key"], only)
     assert isinstance(page, SkillBodyPage), page
     assert _GLOBAL_BODY in page.content
+
+
+@pytest.mark.parametrize("behind", ["gh-stack", "living-ui-blocks"], ids=["skill", "companion"])
+def test_the_named_skill_reads_check_a_windows_link_before_they_read_through_it(
+    rig: _Rig, behind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Where the Windows walk runs, the reads of ``~/.kiro/skills`` and of a
+    candidate's companions check a link before they list or stat anything through
+    it. A link that the check refuses keeps out the skill behind it and a skill whose
+    companion is behind it. Nothing lists or stats through that link."""
+    tree = rig.kiro / "skills"
+    _companion_pair(tree)
+    share = tmp_path / "share"
+    share.mkdir()
+    shutil.move(tree / behind, share / behind)
+    link = tree / behind
+    make_dir_link(link, share / behind)
+    monkeypatch.setattr(kas_skill_scope, "_SCREENS_WINDOWS_LINKS", True)
+    refused = (str(link), str(link) + os.sep)
+    monkeypatch.setattr(
+        kas_skill_scope,
+        "_admitted",
+        lambda path: None if path == refused[0] or path.startswith(refused[1]) else path,
+    )
+    probes = probes_below(monkeypatch, link)
+    _agent("named", _spec(rig, allows=("gh-stack", "living-ui")))
+    if behind == "gh-stack":
+        joined = [_global_glob(rig, "living-ui"), _global_glob(rig, "living-ui-blocks")]
+    else:
+        joined = [_global_glob(rig, "gh-stack")]
+    assert _scope(rig, "named", PROVIDER_LABEL_KAS) == [_mapped_glob(rig), *joined]
+    assert probes == []
 
 
 @pytest.mark.parametrize("provider", _PROVIDERS)
@@ -1442,8 +1475,7 @@ def test_skill_names_past_the_file_bound_keeps_the_kas_warning(
     assert _bound_warnings(caplog) == [
         (
             kas_skill_scope.logger.name,
-            "KAS skill scope: more than 1 skill files matched, or a walk listed more folders "
-            "than that; the rest are left out",
+            "KAS skill scope: more than 1 skill files matched; the rest are left out",
         )
     ]
 

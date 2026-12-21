@@ -91,8 +91,11 @@ def with_named_skill_allows(
     roots, and the names of the entries it serves. It reads ``~/.kiro/skills`` and
     the names of the workspace tree's rows only when *spec* allows a name that none
     of the entries has, and skips the files already read. It then reads the
-    companions of each candidate whose name the scope does not hold yet. It resolves
-    the paths of a candidate that passes the name and rule checks.
+    companions of each candidate whose name the scope does not hold yet. On Windows,
+    the reads of ``~/.kiro/skills`` and of the companions check each link before
+    they list or stat anything through it (``kas_skill_scope._matches``). A link
+    that the check refuses leaves out every skill below it. It resolves the paths of
+    a candidate that passes the name and rule checks.
     """
     from kiro_crew import skills as sk
     from kiro_crew.acp.default_crew_servers import is_custom_agent
@@ -145,7 +148,9 @@ def with_named_skill_allows(
     leaves = {entry.key.rsplit("/", 1)[-1].casefold() for entry in entries}
     workspace = {str(path): name_of(path, within, None) for path, within in rows[:_MAX_SKILL_FILES]}
     held = {str(entry.path) for entry in entries}
-    home, home_complete = _allowed_default_tree_files(spec, None, skip=held, replica=False)
+    home, home_complete = _allowed_default_tree_files(
+        spec, None, skip=held, replica=False, screen_links=True
+    )
     candidates = [(name, path) for name, path in home if name not in taken]
     candidates += [
         (other, path)
@@ -190,7 +195,7 @@ def with_named_skill_allows(
         if path in workspace:
             companions = {pair: workspace[pair] for pair in pairs if pair in workspace}
         else:
-            companions = _skill_files([glob.escape(pair) for pair in pairs])[0]
+            companions = _skill_files([glob.escape(pair) for pair in pairs], screen_links=True)[0]
         # The scope readers add each companion with its skill without checking it, so
         # each companion must clear the skill here. cleared checks for a link before
         # _may_exist runs, so no call resolves a path through a linked folder.
