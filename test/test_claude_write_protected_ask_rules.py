@@ -83,7 +83,7 @@ _WRITE_BUDGET_WARNING = "the write-protected ask rules would make"
 def _fake_targets(_floor_monkeypatch):
     """Fixed target sets and a cold model cache, so the payload is exact."""
     _floor_monkeypatch.setattr(
-        client_mod, "sandbox_credential_targets", lambda: ("/fake-home/.aws",)
+        client_mod, "credential_rule_targets", lambda: ("/fake-home/.aws",), raising=False
     )
     _floor_monkeypatch.setattr(
         client_mod,
@@ -256,7 +256,7 @@ class TestWriteProtectedAskRules:
         def _unresolvable():
             raise OSError("the home root cannot be resolved")
 
-        monkeypatch.setattr(client_mod, "sandbox_credential_targets", _unresolvable)
+        monkeypatch.setattr(client_mod, "credential_rule_targets", _unresolvable)
         client = _declined(tmp_path)
         with caplog.at_level(logging.WARNING):
             _seeded(client)

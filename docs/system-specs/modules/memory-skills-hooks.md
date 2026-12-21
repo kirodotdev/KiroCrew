@@ -4703,7 +4703,9 @@ essential reader also retains its managed-memory source refusal. Absolute
 does: `systemPrompt` when `prompt` is absent (`acp/kas_prompt.py` `spec_prompt`),
 `$VAR` and `~` expanded in a `file://` ref (`expand_prompt_ref`), and the
 resolved path, relative or absolute, refused where KAS refuses it
-(`acp/kas_prompt_paths.py` `is_unsafe_prompt_path`). For a project checkout's
+(`acp/kas_prompt_paths.py` `is_unsafe_prompt_path`, which also judges the
+spelling the ref named while a Windows profile folder is held as written).
+For a project checkout's
 spec an expanded or absolute path is held to the project root as a relative one
 is: resolved (symlinks followed), read only when it stays inside that root, and
 otherwise skipped. A user or global spec keeps the absolute-path rule above. A
