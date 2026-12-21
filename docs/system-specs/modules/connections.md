@@ -661,7 +661,13 @@ The table's probe carries no token, so a server whose saved sign-in stopped work
 it with its challenge and reads the same as a working one: Signed in, no tools listed. A row
 the owner added from the page (`ownerSignIn`) offers Sign in again there, which replaces
 tokens the engine could not refresh (the report table above); one whose sign-in Crew holds
-(`authCrewHeld`) does not. A row with a held grant that
+(`authCrewHeld`) does not, unless Crew's proxy found the provider refusing that grant
+(`authGrantRefused`, [mcp](../../architecture/mcp.md)): that row reads Sign-in required and
+offers Sign in again, whose fresh pair replaces the refused one, also when the server answered
+the anonymous handshake (Online), or answered it and then refused the anonymous `tools/list`
+with HTTP 401 (Error). Only the revision the refused request carried is marked, so a
+grant the owner stored while that request was in flight never reads as refused, unless the
+provider's token endpoint rejected that newer grant's refresh token on the retry. A row with a held grant that
 the page cannot sign in to (added any other way, so the gateway refuses its mint) says in
 words instead of showing nothing: it is signed in, this page cannot list its tools, a tool
 call in chat is the real check, and if a tool fails a chat message naming the server signs

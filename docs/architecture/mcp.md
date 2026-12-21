@@ -1130,7 +1130,32 @@ one (`test/test_mcp_probe_stale_error.py`).
   exception: `authGrantPresent` is
   Crew's vault (`crew_oauth.holds_grant`) and the row carries `authCrewHeld`,
   so the table drops Sign in again and the KAS caveat, both false there because
-  Crew serves KAS chats through its proxy. The listing reads Crew's custody and
+  Crew serves KAS chats through its proxy. The one exception is a held grant
+  the provider refused (#56245): the proxy's `needs_auth` refusal records the
+  vault revision of the grant that request sent or could not renew
+  (`crew_oauth.access_grant`, `connect_card_raise.note_dead_grant`), and only
+  while that revision is still the one stored, so a late refusal of a grant the
+  owner already replaced marks nothing. The retry after a 401 names the refused
+  revision (`access_grant(refused=...)`), which renews it only while it is still
+  the stored one, compared under the refresh lock; a grant stored since is sent
+  as it is. If that retry still cannot get a usable grant, the refusal marks the
+  newer revision only when the provider's token endpoint rejected its refresh
+  token (`CrewOAuthError.rejected`, the dead-grant codes in
+  `crew_oauth._refresh`); a newer grant with no refresh token to send stays
+  unmarked. While it is stored the row also carries
+  `authGrantRefused` (`mcp_discovery_server_info.crew_grant_refused`), reads
+  **Sign-in required** and offers **Sign in again**. Custody and the refusal are
+  read whatever the handshake answered (`_record_crew_custody`), so a server
+  that admits an anonymous handshake and asks for OAuth only on tool calls
+  carries both on its Online row, which the table then shows as **Sign-in
+  required** too; its hint says the row reads Online after the next probe. The
+  same server whose anonymous `tools/list` answers HTTP 401 keeps its Error row
+  (`tools/list: HTTP 401`) and carries both fields, so the table offers **Sign in
+  again** beside the error. A custody read that raises leaves the fields unset and
+  never changes the probe's result. A fresh sign-in writes a new revision, which clears it. The
+  record is in gateway memory, so after a restart the row reads Signed in until
+  the next refused call. The refusal itself tells the chat to sign in again on
+  the MCP Servers page, or to sign in there when no grant was marked refused. The listing reads Crew's custody and
   grant live, not from the probe cache: custody through the bridge's own
   routing (`crew_oauth.routed_slug`), and `authGrantPresent` from Crew's vault
   under the key that routing names (the owner key for an MCP Servers page

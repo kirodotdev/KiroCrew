@@ -484,6 +484,18 @@ class TestVaultOwnership:
             assert sessions_mod._vault_owns_usage_sync() is False
         takes.assert_not_called()
 
+    def test_a_stored_kiro_harness_owns_through_a_real_load(self):
+        # A ``config.json`` that still names the removed Kiro CLI harness runs on
+        # KAS (``backend_from_stored``), and the load already resolves it, so the
+        # vault owns the reading with no remap of its own.
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config.loader_locations import config_path
+
+        config_path().write_text(json.dumps({"agent": {"acp_backend": "kiro"}}), encoding="utf-8")
+        assert KiroCrewConfig.load().agent.acp_backend == "kas"
+        assert KiroCrewConfig.load().to_dict()["agent"]["acp_backend"] == "kas"
+        assert sessions_mod._vault_owns_usage_sync() is True
+
     def test_unreadable_config_keeps_gated_path(self):
         with patch("kiro_crew.config.loader.KiroCrewConfig.load", side_effect=OSError("nope")):
             assert sessions_mod._vault_owns_usage_sync() is False

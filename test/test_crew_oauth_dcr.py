@@ -281,7 +281,7 @@ def test_invalid_client_forgets_the_registration_so_the_next_connect_registers(v
         (401, {"error": "invalid_client"}, "")
     ]
     with pytest.raises(CrewOAuthError) as err:
-        asyncio.run(crew_oauth.access_token("stripe", force=True))
+        asyncio.run(crew_oauth.access_grant("stripe", force=True))
     assert err.value.code == "needs_auth"
     assert ClientStore().read("stripe") == (None, None)
     assert TokenStore().read("stripe") is None
@@ -317,7 +317,7 @@ def test_invalid_grant_is_needs_auth_and_keeps_client_and_pair(vendor):
         (400, {"error": "invalid_grant"}, "")
     ]
     with pytest.raises(CrewOAuthError) as err:
-        asyncio.run(crew_oauth.access_token("stripe", force=True))
+        asyncio.run(crew_oauth.access_grant("stripe", force=True))
     assert err.value.code == "needs_auth"
     assert ClientStore().read("stripe")[0] is not None
     assert TokenStore().read("stripe") is not None
@@ -328,7 +328,7 @@ def test_a_refresh_sends_resource_and_commits_the_new_pair(vendor):
     vendor.posts["https://access.stripe.com/mcp/oauth2/token"] = [
         (200, {"access_token": "a2", "refresh_token": "r2", "expires_in": 3600}, "")
     ]
-    assert asyncio.run(crew_oauth.access_token("stripe", force=True)) == "a2"
+    assert asyncio.run(crew_oauth.access_grant("stripe", force=True))[0] == "a2"
     form = vendor.calls[-1][2]
     assert form["resource"] == STRIPE_MCP and form["client_id"] == "cid-1"
     assert TokenStore().read("stripe")[0].refresh == "r2"
@@ -375,7 +375,7 @@ def test_dcr_error_text_from_the_vendor_is_sanitized(vendor):
         (400, {"error": "bad\nforged line\x1b[31m", "error_description": "free text"}, "")
     ]
     with pytest.raises(CrewOAuthError) as err:
-        asyncio.run(crew_oauth.access_token("stripe", force=True))
+        asyncio.run(crew_oauth.access_grant("stripe", force=True))
     assert re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", err.value.code)
 
 
@@ -408,7 +408,7 @@ def test_a_ticktick_grant_without_refresh_is_served_to_its_expiry(vendor, monkey
     _ticktick(vendor, 1_000.0)
     # 60 s before expiry, inside the refresh skew: still served, the vendor untouched.
     ManualClock(start=940.0).install(monkeypatch, crew_oauth)
-    assert asyncio.run(crew_oauth.access_token("ticktick")) == "a"
+    assert asyncio.run(crew_oauth.access_grant("ticktick"))[0] == "a"
     assert not any(c[1] == TT_TOKEN for c in vendor.calls)
 
 
@@ -416,7 +416,7 @@ def test_an_expired_ticktick_grant_is_needs_auth_and_reads_not_connected(vendor,
     _ticktick(vendor, 1_000.0)
     ManualClock(start=1_000.0).install(monkeypatch, crew_oauth)
     with pytest.raises(CrewOAuthError) as err:
-        asyncio.run(crew_oauth.access_token("ticktick"))
+        asyncio.run(crew_oauth.access_grant("ticktick"))
     assert err.value.code == "needs_auth"
     assert not any(c[1] == TT_TOKEN for c in vendor.calls)
     # The card falls back to Connect; the next Connect reuses the client.
