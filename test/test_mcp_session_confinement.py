@@ -335,3 +335,50 @@ def test_a_confined_control_plane_is_judged_on_the_gateways_launch_env(
     )
 
     assert stub_mod._attested_control_plane(args) is attested
+
+
+def test_a_confined_computer_stub_keeps_the_broker_path_while_its_gate_reads_closed(
+    tmp_path, monkeypatch
+):
+    """Inside an enforced harness's mask ``computer_use.json`` is withheld, so the
+    computer server's ``spec_gate`` answers closed there. The stub's routing check
+    still sends the managed launch to gatewayd, whose own spawn check keeps the gate.
+    """
+    import base64
+    import json
+    import os
+
+    from kiro_crew import agent as agent_mod
+    from kiro_crew.agent import managed_mcp_spec_entry
+    from kiro_crew.mcp_gateway import stub as stub_mod
+    from kiro_crew.mcp_gateway.daemon.control_plane import _spawns_own_control_plane
+
+    gated = agent_mod._MANAGED_MCP_SERVERS["kirocrew-computer"]
+    monkeypatch.setitem(gated, "spec_gate", lambda: True)
+    managed = managed_mcp_spec_entry("kirocrew-computer", include_opt_in=True)
+    assert managed
+    monkeypatch.setitem(gated, "spec_gate", lambda: False)
+    assert managed_mcp_spec_entry("kirocrew-computer", include_opt_in=True) is None
+    for key in list(os.environ):
+        if key.upper().startswith(("LD_", "DYLD_", "PYTHON")):
+            monkeypatch.delenv(key)
+    monkeypatch.chdir(tmp_path)
+    args = stub_mod._parse_args(
+        [
+            "--server",
+            "kirocrew-computer",
+            "--agent",
+            "kirocrew",
+            "--target-command",
+            managed["command"],
+            "--target-args-b64="
+            + base64.b64encode(json.dumps(list(managed["args"])).encode()).decode(),
+            "--work-dir",
+            str(tmp_path),
+        ]
+    )
+
+    assert stub_mod._attested_control_plane(args) is True
+    assert not _spawns_own_control_plane(
+        "kirocrew-computer", managed["command"], managed["args"], env={}, work_dir=tmp_path
+    )
