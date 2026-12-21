@@ -892,7 +892,10 @@ class _VirtualSession:
                     waiter = self.waiters.pop(_id_key(msg.get("id")), None)
                     if waiter is not None and not waiter.done():
                         waiter.set_result(msg)
-                        continue
+                        if self.per_chat is None or not _server_lost(msg):
+                            continue
+                        # A per-chat copy's relay reads it too, behind every frame
+                        # the lost server sent first (``http_per_chat._answered``).
                 if self.events.full():
                     await self._refuse_evicted(self.events.get_nowait())
                 self.events.put_nowait(msg)
@@ -1072,6 +1075,12 @@ def _session_cap(grant: _Grant) -> int:
 
 def _id_key(value: Any) -> str:
     return json.dumps(value, sort_keys=True)
+
+
+def _server_lost(reply: dict[str, Any]) -> bool:
+    from kiro_crew.mcp_gateway import http_per_chat
+
+    return http_per_chat.server_lost(reply)
 
 
 # -- HTTP ---------------------------------------------------------------------

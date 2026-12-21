@@ -518,8 +518,7 @@ async def test_a_per_chat_refusal_then_the_copys_close_reaches_serve(
     copy = http_per_chat.copy_for("k-serve", "browser", "rk", lambda: (virtual, None))
     copy.virtual = virtual
     chat = http_per_chat.PerChatSession(copy, lambda sid: None)
-    copy._owner_of[json.dumps("srv-1")] = chat
-    chat.push(_REQ)
+    chat.push(copy._ask(chat, _REQ))
     chat.close()
     await asyncio.sleep(0)  # a yield: the close refuses one loop turn later
     await asyncio.gather(*chat._refusals)
@@ -667,7 +666,9 @@ async def test_a_per_chat_relay_waits_for_each_refusal(
     # No EOF ends the flood: a backend that ended closes its copy, and a request the relay
     # held then is owed nothing. Every request is answered or sits in the chat's queue.
     await async_wait_until(lambda: len(_answers(daemon)) + chat.events.qsize() == len(ids))
-    queued = {m["id"] for m in list(chat.events._queue)}  # type: ignore[attr-defined]
+    # Each request still queued is still open, under the id the server gave it.
+    queued = {asked.server_id for asked in copy._owner_of.values()}
+    assert len(queued) == chat.events.qsize()
     answers = _answers(daemon)
     assert len(answers) == len(set(answers))
     assert sorted(answers) == sorted(set(ids) - queued)
@@ -701,9 +702,8 @@ async def test_a_copy_close_ends_each_refusal_parked_on_a_serve_that_stopped_rea
         b"".join(json.dumps(dict(_REQ, id=f"x-{i}")).encode() + b"\n" for i in range(50_000))
     )
     for n in range(3):
-        copy._owner_of[json.dumps(f"srv-{n}")] = chat
-        chat.push(dict(_REQ, id=f"srv-{n}"))
-    chat.close()  # a DELETE while the copy runs: each queued request is refused
+        chat.push(copy._ask(chat, dict(_REQ, id=f"srv-{n}")))
+    chat.close()  # a DELETE while the copy runs: each request it was asked is refused
     await async_wait_until(lambda: len(chat._refusals) == 3)
     parked = set(chat._refusals)
     await asyncio.sleep(0)  # a yield: each refusal reaches its drain
