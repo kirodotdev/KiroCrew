@@ -23,6 +23,7 @@ from push_guard_helpers import _fixture_git_env
 
 from kiro_crew.dashboard.file_diff import engine, formats
 from kiro_crew.dashboard.file_diff import handlers as routes
+from kiro_crew.dashboard.file_diff import media_mime
 from kiro_crew.dashboard.handlers import files as files_mod
 from kiro_crew.security import redact as bare_redact
 from kiro_crew.testing.synthetic_credentials import github_classic
@@ -722,8 +723,33 @@ async def test_the_owner_gate_refuses_before_any_work(repo, monkeypatch):
 
 
 def test_a_pdf_is_served_as_a_pdf_whatever_its_name_says():
-    assert routes._media_type("scan.png", "pdf") == "application/pdf"
-    assert routes._media_type("a.png", "image") == "image/png"
+    assert media_mime.media_mime("scan.png", b"%PDF-1.7\n") == "application/pdf"
+    assert media_mime.media_mime("a.png", b"\x89PNG\r\n\x1a\n" + bytes(8)) == "image/png"
+    # A name alone types nothing: bytes no rule recognizes are an opaque download.
+    assert media_mime.media_mime("a.png", b"plain text\n") == media_mime.OCTET_STREAM
+
+
+@pytest.mark.asyncio
+async def test_each_media_side_is_served_under_its_own_type(repo, owner_off):
+    """A PNG replaced by a JPEG under the same name: each side is typed by its own bytes."""
+    png = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4
+    jpeg = b"\xff\xd8\xff\xe0" + bytes(range(256)) * 4
+    f = _commit(repo, "pic.png", png)
+    f.write_bytes(jpeg)
+    _, s = await _summary(path=str(f))
+    assert s["view"] == "media", s
+
+    app = as_owner(web.Application())
+    app.router.add_get("/api/file-diff/blob", routes.api_file_diff_blob)
+    async with TestClient(TestServer(app, host="127.0.0.1", port=0)) as client:
+        types = {}
+        for side in ("old", "new"):
+            resp = await client.get(
+                "/api/file-diff/blob", params={"diff_id": s["diff_id"], "side": side}
+            )
+            assert resp.status == 200
+            types[side] = resp.headers["Content-Type"]
+    assert types == {"old": "image/png", "new": "image/jpeg"}
 
 
 @pytest.mark.asyncio
@@ -816,3 +842,114 @@ async def test_a_media_side_is_served_with_range(repo, owner_off, monkeypatch):
             "/api/file-diff/blob", params={"diff_id": "0" * 64, "side": "new"}
         )
         assert text_side.status == 404
+
+
+def _audit_rows(sel: MagicMock, operation: str) -> list:
+    return [c for c in sel.log_api_access.call_args_list if c.kwargs.get("operation") == operation]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["summary", "legacy"])
+async def test_a_repo_named_driver_refusal_is_an_audited_denial(
+    repo, owner_off, monkeypatch, route
+):
+    # A safety refusal answers HTTP 200 with a reason; the audit still records a denial.
+    from kiro_crew.dashboard.handlers import api_file_diff
+
+    f = _commit(repo, "a.txt", b"a\n")
+    f.write_bytes(b"b\n")
+    _git(repo, "config", "filter.planted.clean", "cat")
+    sel = MagicMock()
+    monkeypatch.setattr(files_mod, "_sel", lambda: sel)
+    handler = routes.api_file_diff_summary if route == "summary" else api_file_diff
+    status, body = await _json(handler, "/api/file-diff", path=str(f))
+
+    assert (status, body["reason"]) == (200, "unsafe_repo_driver"), body
+    (call,) = _audit_rows(sel, "file_diff_summary" if route == "summary" else "file_diff")
+    assert (call.kwargs["outcome"], call.kwargs["error"]) == ("denied", "unsafe_repo_driver")
+
+
+@pytest.mark.asyncio
+async def test_a_clean_pair_whose_media_side_was_refused_is_an_audited_denial(
+    repo, redacted_audience, monkeypatch
+):
+    # The pair is unchanged, so the answer is "no changes"; the side it would have
+    # served raw held a credential, which the audit records though the answer hides it.
+    png = b"\x89PNG\r\n\x1a\n" + bytes(8) + SECRET.encode() + bytes(8)
+    f = _commit(repo, "pic.png", png)
+    sel = MagicMock()
+    monkeypatch.setattr(files_mod, "_sel", lambda: sel)
+    status, body = await _summary(path=str(f))
+
+    assert (status, body["status"]) == (200, "clean"), body
+    assert not any(key.startswith("_") for key in body), body
+    (call,) = _audit_rows(sel, "file_diff_summary")
+    assert (call.kwargs["outcome"], call.kwargs["error"]) == (
+        "denied",
+        "unsupported:media_credential_detected",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_refused_open_on_the_panel_diff_is_an_audited_denial(repo, owner_off, monkeypatch):
+    # The checked open refuses a link swapped in after the path check: the panel's
+    # answer fails closed as before, and the audit names a denial with its code.
+    from kiro_crew.dashboard.handlers import api_file_diff
+
+    f = _commit(repo, "a.txt", b"a\n")
+    f.write_bytes(b"b\n")
+    sel = MagicMock()
+    monkeypatch.setattr(files_mod, "_sel", lambda: sel)
+    monkeypatch.setattr(
+        files_mod,
+        "_open_checked_file",
+        lambda path, **_k: files_mod._OpenDenied("symlink_refused", path),
+    )
+    status, body = await _json(api_file_diff, "/api/file-diff", path=str(f))
+
+    assert (status, body["status"], body["diff"]) == (200, "error", ""), body
+    assert not any(key.startswith("_") for key in body), body
+    (call,) = _audit_rows(sel, "file_diff")
+    assert (call.kwargs["outcome"], call.kwargs["error"]) == (
+        "denied",
+        "unreadable:symlink_refused",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_pdf_extractor_timeout_is_a_timeout_not_a_denial(
+    repo, redacted_audience, monkeypatch
+):
+    f = _commit(repo, "a.pdf", b"%PDF-1.4\n1\n")
+    f.write_bytes(b"%PDF-1.4\n2\n")
+    real = formats.normalize_to_file
+
+    def timed_out(kind, view, src, dst, **kwargs):
+        if (kind, view) == ("pdf", "extracted"):
+            return formats.NormalizeResult(ok=False, reason="timeout")
+        return real(kind, view, src, dst, **kwargs)
+
+    monkeypatch.setattr(formats, "normalize_to_file", timed_out)
+    sel = MagicMock()
+    monkeypatch.setattr(files_mod, "_sel", lambda: sel)
+    status, body = await _summary(path=str(f), view="media")
+
+    assert (status, body["status"], body["reason"]) == (200, "error", "timeout"), body
+    (call,) = _audit_rows(sel, "file_diff_summary")
+    assert (call.kwargs["outcome"], call.kwargs["error"]) == ("allowed", "timeout")
+
+
+@pytest.mark.asyncio
+async def test_the_lines_route_reads_a_part_of_a_line_from_a_byte_offset(repo, owner_off):
+    f = _commit(repo, "a.txt", b"a\n")
+    f.write_bytes(b"abcdef\n")
+    _, s = await _summary(path=str(f))
+    lines = routes.api_file_diff_lines
+    status, page = await _json(
+        lines, "/api/file-diff/lines", diff_id=s["diff_id"], side="new", start="1", offset="2"
+    )
+    assert (status, page["lines"], page["offset"], page["next_offset"]) == (200, ["cdef"], 2, None)
+    status, body = await _json(
+        lines, "/api/file-diff/lines", diff_id=s["diff_id"], side="new", start="1", offset="-1"
+    )
+    assert (status, body["code"]) == (400, "invalid_page")

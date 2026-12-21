@@ -189,7 +189,7 @@ service will not inherit.
 Kiro Agent's built-in engine uses the key while `agent.kas_api_key_sign_in` is on (the
 default) and no Kiro Crew sign-in is stored. If the setting is `false`, the Kiro account
 tab in Settings says so: turn it on with `kirocrew config set agent.kas_api_key_sign_in true`
-and restart the gateway. A `false` that a 0.17 or older release wrote on its own is removed
+and restart the gateway. A `false` that a 0.17.0-rc.3 or older release wrote on its own is removed
 once when the configuration loads. A stored Kiro Crew sign-in is used first, even an expired one. When
 that keeps the key out, the chat's sign-in error and `kirocrew doctor` say so: run
 `kirocrew kas logout`, then `kirocrew restart`, to sign in with the key. With the
@@ -502,34 +502,20 @@ the entry sends its own headers or the vault could not be read; it does not
 tell you whether a chat can sign the server in. With persistence
 off, the page cannot see a grant held only in the engine's memory.
 
-To find out which one you have:
+To find out which one you have, first try one of the server's tools in a Kiro
+Agent chat: if it works, the server is authorized. If it fails, act on what the
+server's row on **MCP Servers** (or its card under **Settings → Connections**)
+shows:
 
-- If an agent can call that server's tools in chat, it is authorized and working.
-- If tool calls fail and the server has a card under **Settings → Connections**,
-  follow what the card says: sign in there, unless the card says chats sign in
-  separately.
-- If you signed the server in from **MCP Servers** while **MCP sign-in by Kiro
-  Crew** is on, Kiro Crew holds that sign-in and a chat cannot renew it. The row
-  offers **Sign in** once Kiro Crew no longer holds one. If the row still reads
-  **Signed in** while calls fail with a reconnect error, the provider refused
-  the stored sign-in. For a provider with a card under **Settings →
-  Connections**, click **Disconnect** on the card, then **Connect**. The MCP
-  Servers row has no way to renew it yet
-  ([#56245](https://github.com/kirodotdev/KiroCrew/issues/56245)).
-- If the row notes that Kiro Agent chats do not use a sign-in made there, skip
-  its **Sign in** and **Sign in again** and sign in from the chat, as below.
-- Otherwise, if the row reads **Signed in** and offers **Sign in again** (a
-  sign-in the engine saved), use that when calls fail; if it reads **Sign-in
-  required**, use its **Sign in** action.
-- Only when the sign-in is not one Kiro Crew holds (that case is above, and a
-  chat cannot renew it), the row offers neither action or notes that chats do
-  not use it, and there is no card or the card says chats sign in separately,
-  send a message in a Kiro Agent chat that names the
-  server. For a browser sign-in, Kiro Crew shows the consent link as an
-  **Authorize** banner; approve it, then try the tools again in that chat. An
-  entry set to `oauth.mode: client-credentials` asks for no consent: check its
-  configured client secret, then retry the tool. Other harnesses show no such
-  banner.
+| The row or card shows | What to do |
+|---|---|
+| A card under **Settings → Connections** | Follow the card: **Connect**, or **Disconnect** then **Connect** when its sign-in was refused. If the card says chats sign in separately, use the chat row below. |
+| A note that Kiro Agent chats do not use a sign-in made there | Skip the row's buttons and sign in from the chat (last row). |
+| **Sign in again** | Click it. For a sign-in Kiro CLI or Kiro Agent saved, it checks that sign-in first and asks for consent only when it stopped working. For one Kiro Crew holds, it always asks for consent and replaces the refused sign-in; the row can show it next to an **Error** such as `tools/list: HTTP 401`. Then retry one of the server's tools in a Kiro Agent chat: that is what uses the renewed sign-in. **Probe MCP servers** checks without a sign-in, so a server that answers it reads **Online** again, and one whose anonymous `tools/list` fails can keep showing that **Error**. |
+| **Sign-in required** with **Sign in** | Click **Sign in**. |
+| **Signed in**, no button, and tool calls fail with a reconnect error | Kiro Crew holds that sign-in and the provider refused it. The row offers **Sign in again** once a tool call has been refused since the gateway started, so retry the tool once, then re-probe the row. A chat cannot renew this sign-in. |
+| **Sign-in unavailable** | The row cannot sign that entry in as it is set up; the row says why. |
+| No button and none of the above | Send a message in a Kiro Agent chat that names the server. A browser sign-in shows an **Authorize** banner; approve it, then try the tools again in that chat. An entry set to `oauth.mode: client-credentials` asks for no consent: check its configured client secret, then retry the tool. Other harnesses show no such banner. |
 
 A server that is genuinely broken reads **Error** with the reason next to it, not
 **Not verified**.

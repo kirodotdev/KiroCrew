@@ -139,7 +139,6 @@ export const PREVIEW_FLAG_SETTING_IDS: ReadonlySet<string> = new Set([
   'developer.mcp-sign-in-by-kiro-crew',
   'developer.chat-on-a-crew',
   'developer.folder-conductor',
-  'developer.mark-out-of-date-dashboard-fields-and-wake-bots-to-update-them',
   'developer.agent-harness-for-worker-chats',
   'developer.visual-refresh',
   'developer.worker-status-under-the-reply',

@@ -3,5 +3,6 @@
   "neverStartedPressurePrefix": "never started: waiting for memory (macOS memory pressure",
   "cronPartialGateBlockPattern": "^\\d+ of \\d+ tool call\\(s\\) blocked by the security gate: ",
   "cronCancelledByUserPattern": "^Cancelled by user after \\d+s$",
+  "cronTimedOutPattern": "^(Timed out after \\d+s|Reaped after \\d+s \\(exceeded \\d+s deadline\\))",
   "computerUseErrorPrefix": "Error: "
 }

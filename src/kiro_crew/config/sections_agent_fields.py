@@ -111,12 +111,12 @@ AGENT_STARTED_TURNS_HELP = (
 #: ``agent.kas_auto_background``'s label and help, kept here for the same line budget.
 KAS_AUTO_BACKGROUND_META = _meta(
     "Move long commands to the background automatically",
-    "While the kas_background_jobs feature preview is on, a long command in a "
+    "A long command in a "
     "Kiro Agent chat moves to the background on its own after a while, and "
     "the chat goes on. Set false to keep each command in its turn until you "
     "move it (the tool row's Move to background, or the shortcut). A cron "
     "run or a sub-agent keeps moving them. Applies to chats started or "
-    "resumed after the change. No effect while the preview is off.",
+    "resumed after the change.",
 )
 
 
@@ -190,7 +190,7 @@ KAS_API_KEY_HELP = {
         "stored Kiro Crew sign-in, even an expired one, still wins over the key "
         "(remove it with 'kirocrew kas logout') unless agent.kas_api_key_first "
         "is on, and with false a key in the "
-        "environment has no effect on this route. A false that a 0.17 or older "
+        "environment has no effect on this route. A false that a 0.17.0-rc.3 or older "
         "release wrote into config.json on its own is removed once on load, as "
         "a superseded default; a false set after that keeps the key off. The "
         "agent's own commands can "

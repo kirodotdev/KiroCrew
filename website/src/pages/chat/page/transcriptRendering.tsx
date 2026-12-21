@@ -13,7 +13,7 @@ import { isFramedOrEmbeddedPath } from '../../../lib/framedWindow'
 import { isHiddenInvisibleAssistantRow } from '../../../utils/invisibleText'
 import { type MessageRenderer, mergeRenderers, type MessageRenderContext, resolveRenderer, threadMidOf } from '../../../app-sdk/messageRenderers'
 import { createTranscriptRenderers } from '../transcriptRenderers'
-import { authRequiredIsNewest } from '../transcriptRenderers'
+import { authRequiredIsNewest, type TranscriptRendererOptions } from '../transcriptRenderers'
 import { useStableCallbackProps } from '../useStableCallbackProps'
 import { api, type PlanStepInput } from '../../../api/client'
 import { isPermissionRefusal } from '../../../api/apiError'
@@ -175,6 +175,8 @@ interface TranscriptRenderingOptions {
   handleEditConsumed: () => void
   renderUserContentCb: (c: string, mt: Record<string, unknown> | undefined, ts?: string) => JSX.Element
   transcriptHot: boolean
+  /** The Crew API items overlay the rows are drawn with (`crewItemsRows`). */
+  crewItemsOverlay: TranscriptRendererOptions['crewItemsOverlay']
   toggleAct: () => void
   handleSpeak: (content: string) => void
   handleApplyPlan: (steps: PlanStepInput[]) => Promise<boolean>
@@ -224,7 +226,7 @@ export function useTranscriptRendering({
   decideRow, revealAppInPanel, lastTextIdx, regenerateIdx, regenerating, handleRegenerate, replacingMids, continuable, continuing, freshSession, handleContinue, handleFreshSession, repairImages, handleRepairImages, interrupted,
   openDefaultModelSetting, openKiroSignIn, openMemberCapabilities, openModelPickerFromError, openTurnLimitSetting, quoteWholeMessage, handleAsk, handleQuote, handleEditResend, editLast, farmPassRef,
   setProject, openProjectPickerFromError, projectLocked,
-  handleEditConsumed, renderUserContentCb, transcriptHot, toggleAct, handleSpeak, handleApplyPlan, renderedDisplayItems, stableMsgKey, handleLoadEarlier, isPinned, handleJumpToQuote, quoteJumpFor, quoteMark,
+  handleEditConsumed, renderUserContentCb, transcriptHot, crewItemsOverlay, toggleAct, handleSpeak, handleApplyPlan, renderedDisplayItems, stableMsgKey, handleLoadEarlier, isPinned, handleJumpToQuote, quoteJumpFor, quoteMark,
   handleTogglePinForMessage, markedReply, toggleUnreadReply, handleShowPins, handleSteerAction, steerActionPending, steerActionRefusals, steerActionRequestFailures,
   editSkillAgent, editSkillProject,
 }: TranscriptRenderingOptions) {
@@ -562,6 +564,7 @@ export function useTranscriptRendering({
       toolDisclosure,
       onToolDisclosureChange: setToolDisclosureFor,
       transcriptHot,
+      crewItemsOverlay,
       appInPanel: mcpAppPanel,
       onOpenApp: revealAppInPanel,
       // The Loop button is offered only when this row's own loop is the one
@@ -626,7 +629,7 @@ export function useTranscriptRendering({
       bubble,
     ])
     return { renderers, fallback: bubble }
-  }, [editViewer, slotRunning, handleFileOpen, handleArtifactOpen, selectSessionTab, sessionTitles, forkPoints, connected, handleFork, handleForkWithModel, handleForkWithMemoryMode, activeSlotMemoryMode, forkDirectionChoice, forkHasLaterMessages, handleQuote, handleAsk, stableJumpToQuote, stableQuoteJumpFor, quoteMark, chatConfig, copyOnSelect, activeSlot, regenerating, replacingMids, firstNewReplyIdx, newReplyStarted, activeSlotRemoteBound, stableRegenerate, stableEditResend, rowHandlersFor, editLast, handleEditConsumed, slotHasMore, loadingOlder, cursorIsForActiveSlot, slotOldestIndex, handleLoadEarlier, renderUserContentCb, highlightTs, landedTs, jumpMid, activeSlotTitle, mode, embedded, popout, handleOpenDiff, planTaskId, artifactPaths, automationId, toolDisclosure, setToolDisclosureFor, linkPreviewsOn, socialShareOn, voiceRecoverySlot, handleSubagentPanelOpen, isPinned, markedReply, offersUnread, handleShowPins, showRefusedPress, transcriptHot, revealAppInPanel, continuable, interrupted, continuing, handleContinue, openModelPickerFromError, openDefaultModelSetting, openKiroSignIn, kiroSignedIn, kasStatusError, kasStatusOutage, framed, openMemberCapabilities, setProject, openProjectPickerFromError, projectSwitchOff, openTurnLimitSetting, handleFreshSession, freshSession, handleRepairImages, repairImages, handleFolderOpen, handleSpeak, handleApplyPlan, mcpAppPanel, redactionCoachTs, setAutomationOpen, farmPassRef, messagesRef, handleSteerAction, steerActionPending, steerActionRefusals, steerActionRequestFailures, handleOpenCrewTab, editSkillPicker])
+  }, [editViewer, slotRunning, handleFileOpen, handleArtifactOpen, selectSessionTab, sessionTitles, forkPoints, connected, handleFork, handleForkWithModel, handleForkWithMemoryMode, activeSlotMemoryMode, forkDirectionChoice, forkHasLaterMessages, handleQuote, handleAsk, stableJumpToQuote, stableQuoteJumpFor, quoteMark, chatConfig, copyOnSelect, activeSlot, regenerating, replacingMids, firstNewReplyIdx, newReplyStarted, activeSlotRemoteBound, stableRegenerate, stableEditResend, rowHandlersFor, editLast, handleEditConsumed, slotHasMore, loadingOlder, cursorIsForActiveSlot, slotOldestIndex, handleLoadEarlier, renderUserContentCb, highlightTs, landedTs, jumpMid, activeSlotTitle, mode, embedded, popout, handleOpenDiff, planTaskId, artifactPaths, automationId, toolDisclosure, setToolDisclosureFor, linkPreviewsOn, socialShareOn, voiceRecoverySlot, handleSubagentPanelOpen, isPinned, markedReply, offersUnread, handleShowPins, showRefusedPress, transcriptHot, crewItemsOverlay, revealAppInPanel, continuable, interrupted, continuing, handleContinue, openModelPickerFromError, openDefaultModelSetting, openKiroSignIn, kiroSignedIn, kasStatusError, kasStatusOutage, framed, openMemberCapabilities, setProject, openProjectPickerFromError, projectSwitchOff, openTurnLimitSetting, handleFreshSession, freshSession, handleRepairImages, repairImages, handleFolderOpen, handleSpeak, handleApplyPlan, mcpAppPanel, redactionCoachTs, setAutomationOpen, farmPassRef, messagesRef, handleSteerAction, steerActionPending, steerActionRefusals, steerActionRequestFailures, handleOpenCrewTab, editSkillPicker])
 
   const showSectionMarkers = useChatSetting('showSectionMarkers')
   const renderMessage = useCallback((i: number, m: ChatMessage) => {

@@ -166,18 +166,12 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "crew_client",
     "crew_oauth",
     "crew_reply_status",
-    # Has server behavior: dashboard_agentic.stale_fields_enabled marks and names a
-    # Bot's out-of-date fields, and dashboard.stale_wake wakes the Bot to rewrite them.
-    "dashboard_stale_fields",
     "explore",
     "folder_conductor",
     # Has server behavior: edition_locks.preview_on(crew_api_grant.PREVIEW_NAME) gates an
     # installed App's Crew API grant: making it, its token exchange and every use of its
     # token.
     "installed_app_crew_api",
-    # Has server behavior: kiro_crew.agent_sdk.background_tasks.preview_on turns KAS's
-    # own background jobs on for a person's plain dashboard chats at session start.
-    "kas_background_jobs",
     # Has server behavior: kiro_crew.acp.kas_engine_subagents.kas_subagents_preview_on
     # mounts the engine's sub-agent tool on a KAS chat's default agent.
     "kas_subagents",

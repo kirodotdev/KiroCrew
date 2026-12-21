@@ -178,13 +178,13 @@ def claims_held(self: CronService) -> bool:
     return self._claims_held
 
 
-def _claim_run(self: CronService, job_id: str, trigger: str) -> _RunClaim:
+def _claim_run(self: CronService, job_id: str, trigger: str, initiator: str = "") -> _RunClaim:
     """Claim ``job_id`` for a new run and return the claim (:meth:`RunClaims.claim`).
 
     The dispatchers' one door: :meth:`run_job` and the due-scan call it in
     the loop step that found the job idle.
     """
-    return self._runs.claim(job_id, trigger)
+    return self._runs.claim(job_id, trigger, initiator)
 
 
 def attach_run_task(self: CronService, job_id: str, task: asyncio.Task[Any]) -> None:
@@ -295,10 +295,14 @@ def trigger_run(
     *,
     expected_owner: str | None = None,
     on_done: Callable[[], None] | None = None,
+    initiator: str = "",
 ) -> bool:
     """Start a manual run of ``job_id`` now; False when one is in flight or claims are held.
 
     Claims are held while a restart's committed hold stands (:meth:`hold_claims`).
+
+    *initiator*, the fair-admission budget key the request that asked for the run is
+    charged to, is kept on its claim, so fair admission charges the run to it.
 
     *on_done*, when given, is called once that run's task ends, however it ends
     (finished, refused before dispatch, cancelled).
@@ -311,7 +315,9 @@ def trigger_run(
     self.discard_finished_run(job_id)
     if self.is_running(job_id) or self._claims_held is True:
         return False
-    task = asyncio.create_task(self.run_job(job_id, expected_owner=expected_owner))
+    task = asyncio.create_task(
+        self.run_job(job_id, expected_owner=expected_owner, initiator=initiator)
+    )
     self.attach_run_task(job_id, task)
     if on_done is not None:
         task.add_done_callback(lambda _task: on_done())
@@ -319,7 +325,7 @@ def trigger_run(
 
 
 def run_job(
-    self: CronService, job_id: str, *, expected_owner: str | None = None
+    self: CronService, job_id: str, *, expected_owner: str | None = None, initiator: str = ""
 ) -> Coroutine[Any, Any, bool]:
     """Manually trigger a job via _run_job_isolated (records history).
 
@@ -346,7 +352,7 @@ def run_job(
     """
     if job_id in self._claims or self._claims_held:
         return _manual_run_refused()
-    claim = self._claim_run(job_id, "manual")
+    claim = self._claim_run(job_id, "manual", initiator)
     return self._run_claimed_manual(job_id, claim, expected_owner)
 
 

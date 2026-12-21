@@ -102,6 +102,7 @@ class Inbox:
         self.log("inbox_start", fetched=self.fetched, pending=len(self.events))
         while True:
             ups = await self.fetch(self.fetched + 1)
+            before = (self.fetched, list(self.events), list(self._live))
             added = False
             for u in ups:
                 uid = int(u["update_id"])
@@ -130,7 +131,15 @@ class Inbox:
             if ups:
                 # Written before anyone can see the events: the feed may already
                 # have forgotten them (Telegram-style confirm-on-fetch).
-                self._save()
+                try:
+                    self._save()
+                except OSError as exc:
+                    # Not committed: undo the page and ask for it again, so no event
+                    # is shown, and the feed keeps its rows past the old cursor.
+                    self.fetched, self.events, self._live = before
+                    self.log("inbox_save_failed", error=type(exc).__name__)
+                    await anyio.sleep(1.0)
+                    continue
             if added:
                 self.changed.set()
                 self.changed = anyio.Event()
@@ -200,7 +209,9 @@ class Inbox:
         # at a fixed temp name is replaced, never written through.
         from kiro_crew.atomic_write import atomic_write
 
-        atomic_write(self.state_file, json.dumps(st))
+        # Synced: the feed's journal drops rows past ``fetched`` on its next read, and
+        # over the relay the gateway has dropped its copy too, so this is the last one.
+        atomic_write(self.state_file, json.dumps(st), fsync=True)
 
     def is_live(self, event: dict[str, Any]) -> bool:
         """Whether *event* is the very object this process built from a live

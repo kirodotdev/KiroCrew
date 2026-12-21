@@ -28,6 +28,7 @@ import { MemoryGraphPanel } from './memoryPage/MemoryGraphPanel'
 import MemoryRetiredCard from './MemoryRetiredCard'
 import MemoryBackupsCard from './MemoryBackupsCard'
 import MemoryFailuresCard from './MemoryFailuresCard'
+import { lessonDedupedText } from './lessonDedupedText'
 import MemberMemoryPanel from './MemberMemoryPanel'
 import MemoryPageShell, { type MemoryPageTab } from './memoryPage/MemoryPageShell'
 import MemoryList from './memoryPage/MemoryList'
@@ -361,7 +362,7 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
   const [editing, setEditing] = useState<{ key: string; row: Lesson; text: string; saving?: boolean } | null>(null)
   const [editError, setEditError] = useState<{ step: 'save' | 'refresh'; message: string } | null>(null)
   const [lessonFeedback, setLessonFeedback] = useState<{
-    tone: 'info' | 'warning' | 'error'
+    tone: 'info' | 'warning'
     text: string
   } | null>(null)
   const [idleHours, setIdleHours] = useState(3); const [maxDays, setMaxDays] = useState(90); const [settingsSaved, setSettingsSaved] = useState(false)
@@ -817,20 +818,11 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
       return
     }
     if (result.outcome === 'deduped') {
-      setLessonFeedback({
-        tone: 'warning',
-        text: i18nT('pages.overview.memoryTab.lesson_already_covered', {
-          reason: result.reason,
-        }),
-      })
+      setLessonFeedback({ tone: 'warning', text: lessonDedupedText(result) })
       return
     }
-    setLessonFeedback({
-      tone: 'error',
-      text: i18nT('pages.overview.memoryTab.lesson_not_saved', {
-        reason: result.reason,
-      }),
-    })
+    // A refused save keeps the draft, like a refused request.
+    setLessonRequestError(i18nT('pages.overview.memoryTab.lesson_not_saved', { reason: result.reason }))
   }
   const globalLabel = i18nT('memoryPage.global_memory')
   return (<>
@@ -863,13 +855,9 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
             />
             {lessonFeedback && (
               <span
-                role={lessonFeedback.tone === 'error' ? 'alert' : 'status'}
-                className={`text-[13px] ${
-                  lessonFeedback.tone === 'error'
-                    ? 'text-danger'
-                    : lessonFeedback.tone === 'warning'
-                      ? 'text-warn'
-                      : 'text-muted'
+                role="status"
+                className={`text-[13px] [overflow-wrap:anywhere] ${
+                  lessonFeedback.tone === 'warning' ? 'text-warn' : 'text-muted'
                 }`}
               >
                 {lessonFeedback.text}

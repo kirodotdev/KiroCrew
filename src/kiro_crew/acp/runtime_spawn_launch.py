@@ -1510,10 +1510,9 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
             kas_cli_settings.kiro_cli_code_intelligence_enabled, self._work_dir
         )
         base = with_client_meta_settings(base, {"codeIntelligence": {"enabled": code_intel_on}})
-        # Background jobs, on or off as the Feature Preview says. Each session's own
-        # start states it again for itself (``kas_background_jobs.session_gets_jobs``).
-        jobs_preview = await asyncio.to_thread(kas_background_jobs.preview_on)
-        base = with_client_meta_settings(base, kas_background_jobs.jobs_settings(jobs_preview))
+        # Background jobs on. Each session's own start states it again for itself
+        # (``kas_background_jobs.session_gets_jobs``).
+        base = with_client_meta_settings(base, kas_background_jobs.jobs_settings(True))
     if self._tool_search is None:
         return base
 

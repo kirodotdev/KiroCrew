@@ -453,6 +453,26 @@ def test_the_note_names_the_file_that_sets_the_switch(
     assert f"docker exec <container> {command} " in result.stdout
 
 
+def test_an_overlay_only_first_boot_names_the_overlay_remedy(tmp_path: Path) -> None:
+    """A first boot leaves the switch to its default, but an existing
+    ``config.local.json`` that sets it false still wins, so the first boot names
+    the ``--local`` remedy instead of waiting for the next boot."""
+    home_dir = tmp_path / ".kiro" / "crew"
+    home_dir.mkdir(parents=True)
+    (home_dir / ".env").write_text("KIRO_API_KEY=test-key\n", encoding="utf-8")
+    (home_dir / "config.local.json").write_text(
+        '{"agent": {"kas_api_key_sign_in": false}}\n', encoding="utf-8"
+    )
+    result = _run_entrypoint(tmp_path, probe_backend_available=True, command="gateway")
+    assert result.returncode == 0, result.stderr
+    assert json.loads((home_dir / "config.json").read_text(encoding="utf-8")) == SEED_AUTO_JSON
+    assert (
+        "docker exec <container> kirocrew config set --local agent.kas_api_key_sign_in true "
+        in result.stdout
+    )
+    assert _SIGN_IN_LINE in result.stdout
+
+
 @pytest.mark.parametrize("section", ["null", "[]", '"x"'])
 def test_an_overlay_that_replaces_the_agent_section_reads_off(tmp_path: Path, section: str) -> None:
     """The load merges whole documents, so ``{"agent": null}`` in the overlay drops

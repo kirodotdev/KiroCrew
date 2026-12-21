@@ -368,17 +368,6 @@ def _register_config_watch(
 
         await stop_ended_grant_turns(state)
 
-    async def _sync_stale_wake(change: ConfigChange) -> None:
-        # The stale wake's one cron job (preview `dashboard_stale_fields`) exists only
-        # while the preview is on, from whichever writer flipped it (dashboard, CLI,
-        # $EDITOR).
-        if not change.touched("dashboard.feature_previews"):
-            return
-        from kiro_crew.dashboard import stale_wake
-
-        # A failure propagates so the watcher retries the apply.
-        await stale_wake.sync_job(getattr(state, "crons", None))
-
     def _count_chat_runtime_sharing_toggle(change: ConfigChange) -> None:
         # Adoption telemetry: one count per on/off flip of the preview, from
         # whichever writer flipped it. A synthesized change has no old document.
@@ -562,11 +551,6 @@ def _register_config_watch(
             "dashboard.feature_previews",
             callback=_stop_ended_installed_turns,
             name="dashboard.installed_app_crew_api",
-        ),
-        live.subscribe(
-            "dashboard.feature_previews",
-            callback=_sync_stale_wake,
-            name="dashboard.stale_wake",
         ),
         live.subscribe(
             "dashboard.feature_previews",

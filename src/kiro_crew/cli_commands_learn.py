@@ -408,6 +408,11 @@ def _learn(args: argparse.Namespace) -> None:
                         "Not saved: a stored lesson with higher authority overlaps this "
                         f"one and was kept ({result.reason}); `learn list` shows it"
                     )
+                elif result.reason == "stored_clause_kept":
+                    covered = (
+                        "Not saved: a stored lesson with a NOT-clause overlaps this one and "
+                        f"was kept ({result.reason}); `learn list` shows it"
+                    )
                 else:
                     covered = f"Not saved: an existing lesson already covers this ({result.reason})"
                 print(f"{covered}{lost}")

@@ -138,17 +138,16 @@ kas_key_verdict() {
     fi
 }
 KAS_KEY_VERDICT=$(kas_key_verdict)
-# The resolver above has resolved the data home, so $CONFIG is authoritative:
-# present means operator-owned state (never rewrite), absent means genuine
-# first run. A link whose target is gone is present too: a seed written through
-# it would replace the owner's settings, so the unreadable note names it instead.
-if [ -f "$CONFIG" ] || [ -L "$CONFIG" ]; then
+# The remedy for a key the switch keeps off, from a verdict ($1). A first run
+# asks again after seeding: the seed leaves the switch to its default, but a
+# config.local.json that sets it false still wins and needs the --local remedy.
+kas_key_note() {
     # The overlay wins over config.json, so a switch it sets is changed there.
     KAS_KEY_SET="kirocrew config set agent.kas_api_key_sign_in true"
-    case "$KAS_KEY_VERDICT" in
+    case "$1" in
         *" local") KAS_KEY_SET="kirocrew config set --local agent.kas_api_key_sign_in true" ;;
     esac
-    case "$KAS_KEY_VERDICT" in
+    case "$1" in
         "key off overlay-invalid")
             echo "[entrypoint] Note: to use KIRO_API_KEY, fix the \"agent\" section of" \
                  "config.local.json: it is not an object, so it replaces every agent setting" \
@@ -173,6 +172,13 @@ if [ -f "$CONFIG" ] || [ -L "$CONFIG" ]; then
                  "Until then chats ignore the key, because agent.kas_api_key_sign_in is off."
             ;;
     esac
+}
+# The resolver above has resolved the data home, so $CONFIG is authoritative:
+# present means operator-owned state (never rewrite), absent means genuine
+# first run. A link whose target is gone is present too: a seed written through
+# it would replace the owner's settings, so the unreadable note names it instead.
+if [ -f "$CONFIG" ] || [ -L "$CONFIG" ]; then
+    kas_key_note "$KAS_KEY_VERDICT"
     if [ -r "$CONFIG" ] && ! grep -q sandbox_allow_unsandboxed_exec "$CONFIG"; then
         echo "[entrypoint] Note: agent.sandbox_allow_unsandboxed_exec is not set in $CONFIG." \
              "If agent commands are refused (no sandbox backend under this runtime's" \
@@ -221,6 +227,10 @@ else
              "unsandboxed agent execution (the container is then the only isolation" \
              "boundary)."
     fi
+    # Asked again after the seed: only an overlay can still hold the switch off.
+    case "$KAS_KEY_VERDICT" in
+        "key "*) kas_key_note "$(kas_key_verdict)" ;;
+    esac
 fi
 
 if [ "${1:-gateway}" = "gateway" ]; then

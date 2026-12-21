@@ -536,16 +536,24 @@ def check_annotations(repo, entry):
     match = re.search(r"/job/(\d+)\b", entry.get("detailsUrl") or "")
     if not repo or match is None:
         return None
+    # Every page, as one array of pages; no jq filter, whose `|` a Windows .cmd
+    # launcher refuses.
     rc, out, _ = run(
-        ["gh", "api", "repos/{}/check-runs/{}/annotations".format(repo, match.group(1))]
+        [
+            "gh",
+            "api",
+            "--paginate",
+            "--slurp",
+            "repos/{}/check-runs/{}/annotations?per_page=100".format(repo, match.group(1)),
+        ]
     )
     try:
-        rows = json.loads(out) if rc == 0 else None
+        pages = json.loads(out) if rc == 0 else None
     except ValueError:
         return None
-    return (
-        [r.get("message") for r in rows if isinstance(r, dict)] if isinstance(rows, list) else None
-    )
+    if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
+        return None
+    return [r.get("message") for page in pages for r in page if isinstance(r, dict)]
 
 
 def failing_check_identity(entry):

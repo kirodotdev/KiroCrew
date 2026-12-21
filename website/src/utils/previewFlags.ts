@@ -236,19 +236,6 @@ export const PREVIEW_EXPLORE = `${PREVIEW_FLAG_PREFIX}explore`
 export const PREVIEW_CREW_OAUTH = `${PREVIEW_FLAG_PREFIX}crew-oauth`
 
 /**
- * Out-of-date Bot-written Dashboard fields: the page marks each bound field a
- * Bot wrote and has not rewritten within its limit (24 hours unless the field
- * says otherwise) "may be out of date", and the Bot's turn names those fields
- * so it rewrites them (`dashboard_agentic.stale_line`). It also wakes the Bot:
- * the gateway starts one short turn in the Bot's own chat asking it to write
- * those fields again (`dashboard/stale_wake.py`), even with no check-in on.
- * Server-only: the gateway reads `dashboard.feature_previews.dashboard_stale_fields`
- * per read and per wake tick, so nothing in the dashboard reads this key.
- * Default OFF, and OFF is every page and every turn as before.
- */
-export const PREVIEW_DASHBOARD_STALE_FIELDS = `${PREVIEW_FLAG_PREFIX}dashboard-stale-fields`
-
-/**
  * Agent Harness for worker chats: lets a conductor start a session on a harness it names
  * (`session_create(backend=...)`, `work_dispatch(backend=...)`). Server-only:
  * the gateway reads `dashboard.feature_previews.session_harness` per call
@@ -278,17 +265,6 @@ export const PREVIEW_CHAT_RUNTIME_SHARING = `${PREVIEW_FLAG_PREFIX}chat-runtime-
  * as before; a change applies to chats started after it.
  */
 export const PREVIEW_KAS_SUBAGENTS = `${PREVIEW_FLAG_PREFIX}kas-subagents`
-
-/**
- * KAS background jobs: in a person's own Kiro Agent chat, a long tool call moves to a
- * background job, and when the job ends Kiro Agent starts a turn in the chat to say
- * what happened. Server-only: the gateway reads
- * `dashboard.feature_previews.kas_background_jobs` at each KAS session start
- * (`agent_sdk/background_tasks.preview_on`), so nothing in the dashboard reads this
- * key. Default OFF, and OFF is every chat as before; a change
- * applies to chats started after it.
- */
-export const PREVIEW_KAS_BACKGROUND_JOBS = `${PREVIEW_FLAG_PREFIX}kas-background-jobs`
 
 /**
  * Test pods use this computer's sign-in: a test pod's bundled KAS engine gets short-lived
@@ -417,14 +393,12 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_EXPLORE,
   PREVIEW_CREW_OAUTH,
   PREVIEW_BOT_MESSAGING,
-  PREVIEW_DASHBOARD_STALE_FIELDS,
   PREVIEW_SESSION_HARNESS,
   PREVIEW_BRIDGE_APPROVALS,
   PREVIEW_MCP_EVENTS,
   PREVIEW_SLACK_V2,
   PREVIEW_CHAT_RUNTIME_SHARING,
   PREVIEW_KAS_SUBAGENTS,
-  PREVIEW_KAS_BACKGROUND_JOBS,
   PREVIEW_POD_HOST_SIGN_IN,
   PREVIEW_INSTALLED_APP_CREW_API,
   PREVIEW_APP_BROWSER_SDK,

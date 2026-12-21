@@ -39,15 +39,14 @@ describe('resolveLegacyHighlightId', () => {
     expect(resolveLegacyHighlightId('developer.decisions-jev')).toBe('developer.decisions')
   })
 
-  it('maps the two KAS preview ids to their Kiro Agent forms', () => {
-    expect(resolveLegacyHighlightId('developer.kas-background-jobs')).toBe('developer.kiro-agent-background-jobs')
-    expect(resolveLegacyHighlightId('developer.kas-sub-agents')).toBe('developer.kiro-agent-sub-agents')
+  it('maps the background jobs preview ids to the Auto background switch', () => {
+    for (const id of ['developer.kas-background-jobs', 'developer.kiro-agent-background-jobs', 'developer.move-long-commands-to-the-background-automatically']) {
+      expect(resolveLegacyHighlightId(id)).toBe('chat.move-long-commands-to-the-background-automatically')
+    }
   })
 
-  it('maps both Dashboard stale-field preview ids to the one merged switch', () => {
-    const merged = 'developer.mark-out-of-date-dashboard-fields-and-wake-bots-to-update-them'
-    expect(resolveLegacyHighlightId('developer.mark-out-of-date-dashboard-fields')).toBe(merged)
-    expect(resolveLegacyHighlightId('developer.wake-bots-to-update-out-of-date-fields')).toBe(merged)
+  it('maps the KAS sub-agents preview id to its Kiro Agent form', () => {
+    expect(resolveLegacyHighlightId('developer.kas-sub-agents')).toBe('developer.kiro-agent-sub-agents')
   })
 
   it('passes current ids through unchanged', () => {
@@ -90,7 +89,6 @@ describe('resolveLegacyHighlightId', () => {
       'developer.remote-instance-sessions', 'developer.remote-crew-sessions',
       'about.auto-update-on-restart', 'about.update-notifications',
       'notifications.show-a-banner-for-new-notifications',
-      'developer.mark-out-of-date-dashboard-fields', 'developer.wake-bots-to-update-out-of-date-fields',
     ]) {
       const target = resolveLegacyHighlightId(legacy)
       expect(ids.has(target), `${legacy} -> ${target} missing from registry`).toBe(true)

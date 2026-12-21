@@ -20,6 +20,10 @@ superseded-by: []
 
 Code facts were first measured at `c11cc04317` (kirodotdev/KiroCrew main, 2026-11-22) and read again at `6c870d9a41` (main, 2026-11-25), `2bc1117160` (main, 2026-11-26) and `20827a7313` (main, 2026-11-27). They cite symbols, not line numbers. Paths are under `src/kiro_crew/` unless they say otherwise. KAS facts are read in the KAS source, kiro-team/kiro-agent `main` at `92c8574f19` (mainly `packages/acp-type-covenant/JOBS.md` and `packages/kiro-agent/src/jobs/`), and checked at tag `agent-v-0.66.117`, the engine Crew pinned when they were read (`KAS_PIN_VERSION` in `acp/kas_pin.py`, which now pins a later release).
 
+## Revision 3 (2026-12-21): out of Feature Previews
+
+The `kas_background_jobs` Feature Preview is gone (`docs/decisions/2026-12-21-kas-background-jobs-graduate-from-feature-previews.md`). Every session Revision 2 gives jobs with the preview on gets them with no switch, and a stored switch is ignored. Where Revision 2 says "with the preview on", read "always"; where it says "with the preview off", that state no longer exists. The Auto background switch is now at Settings > Chat > Advanced.
+
 ## Revision 2 (2026-12-16): KAS-native jobs behind a Feature Preview
 
 The owner ruled on 2026-12-16 that Kiro Crew turns on KAS's own background jobs for KAS chats instead of running jobs itself first. These rulings supersede decision 11 (run time) and decision 15 (Crew runs jobs on every backend). Decision 12 (approval lifetime fails closed) stays. Decision 16 (plain chats only, not conductor mode) is superseded for workers and conductors by `docs/decisions/2026-12-17-kas-background-jobs-reach-worker-and-conductor-chats.md`. Sections 1 to 8 below describe the Crew-run runner, which is not built; this section describes what is.

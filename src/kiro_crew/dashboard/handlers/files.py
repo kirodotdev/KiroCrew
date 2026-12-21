@@ -353,6 +353,9 @@ from kiro_crew.dashboard.file_api.workspaces import (  # noqa: F401
     api_workspaces_delete,
     api_workspaces_update,
 )
+from kiro_crew.dashboard.file_diff import (  # noqa: F401 - owner: editor
+    disposition as _diff_disposition,
+)
 from kiro_crew.dashboard.file_diff import pair_budget as _pair_budget
 from kiro_crew.dashboard.file_diff.pair_budget import (  # noqa: F401 - owner: editor
     bytes_over_budget,

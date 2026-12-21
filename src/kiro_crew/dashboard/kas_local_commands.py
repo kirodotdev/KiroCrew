@@ -370,9 +370,14 @@ def _inspect_mcp_text(slot: _ChatSlot, declared: list[str] | None = None) -> tup
 
 
 def _amount(number: float) -> str:
-    """A credit or token figure: whole numbers bare, others to two decimals."""
+    """A credit or token figure: whole numbers bare, others to two decimals.
+
+    A positive figure too small for two decimals reads ``<0.01``, never ``0.00``.
+    """
     if number.is_integer():
         return f"{int(number):,}"
+    if 0 < number < 0.005:
+        return "<0.01"
     return f"{number:,.2f}"
 
 
@@ -427,31 +432,17 @@ async def _inspect_usage_text() -> tuple[str, str]:
     used = _number(usage.get("credits_used"))
     plan = _number(usage.get("credits_plan"))
     windows = window_lines(usage)
-    if (used is None or not plan) and windows:
-        # A reading of usage windows with no credit plan: the windows are the reading.
-        stale = ["This reading is from an earlier refresh; the latest one did not finish."]
-        return (
-            "\n".join(["Usage limits:", *windows, *(stale if usage.get("stale") else [])]),
-            "shown",
-        )
-    if used is None or not plan:
-        if usage.get("reason") == "signin_required":
-            return "No credit reading: sign in again to see your credits.", "signin_required"
-        if usage.get("reason") == "plan_without_limit":
-            return (
-                "Kiro's usage service reports credits used but no credit limit for the "
-                "signed-in account, so there is no balance to show."
-            ), "plan_without_limit"
-        if usage.get("reason") == "api_key":
-            return (
-                "Kiro Crew is running on a KIRO_API_KEY, so its credits are spent on that "
-                "key's account. No balance is shown here."
-            ), "api_key"
-        return "No credit reading yet. Try `/usage` again in a few minutes.", "no_reading"
-    line = f"Credits: {_amount(used)} of {_amount(plan)} used"
-    pct = _number(usage.get("percentage"))
-    if pct is not None:
-        line += f" ({round(pct, 1):g}%)"
+    # A shared credit pool's user with no personal limit: the used amount is the reading.
+    no_limit = usage.get("credits_no_limit") is True
+    if used is None or not (plan or no_limit):
+        return _usage_without_credits(usage, windows)
+    if no_limit:
+        line = f"Credits: {_amount(used)} used, with no personal limit (shared credit pool)"
+    else:
+        line = f"Credits: {_amount(used)} of {_amount(plan or 0.0)} used"
+        pct = _number(usage.get("percentage"))
+        if pct is not None:
+            line += f" ({round(pct, 1):g}%)"
     plan_name = usage.get("plan")
     if isinstance(plan_name, str) and plan_name:
         line += f" on {plan_name}"
@@ -462,10 +453,62 @@ async def _inspect_usage_text() -> tuple[str, str]:
     resets = usage.get("resets")
     if isinstance(resets, str) and resets:
         lines.append(f"- Resets: {resets}")
+    packs = _add_on_left(usage.get("add_on_credits"))
+    if packs is not None:
+        lines.append(f"- Additional credits: {_amount(packs[0])} left of {_amount(packs[1])}")
+    pool_line = _organization_pool_line(usage.get("credit_pool"))
+    if pool_line:
+        lines.append(pool_line)
     lines.extend(windows)
     if usage.get("stale"):
         lines.append("This reading is from an earlier refresh; the latest one did not finish.")
     return "\n".join(lines), "shown"
+
+
+def _usage_without_credits(usage: dict, windows: list[str]) -> tuple[str, str]:
+    """The ``/usage`` text for a reading with no credit figure: its windows, or why there is none."""
+    if windows:
+        # A reading of usage windows with no credit plan: the windows are the reading.
+        stale = ["This reading is from an earlier refresh; the latest one did not finish."]
+        return (
+            "\n".join(["Usage limits:", *windows, *(stale if usage.get("stale") else [])]),
+            "shown",
+        )
+    if usage.get("reason") == "signin_required":
+        return "No credit reading: sign in again to see your credits.", "signin_required"
+    if usage.get("reason") == "plan_without_limit":
+        return (
+            "Kiro's usage service reports credits used but no credit limit for the "
+            "signed-in account, so there is no balance to show."
+        ), "plan_without_limit"
+    if usage.get("reason") == "api_key":
+        return (
+            "Kiro Crew is running on a KIRO_API_KEY, so its credits are spent on that "
+            "key's account. No balance is shown here."
+        ), "api_key"
+    return "No credit reading yet. Try `/usage` again in a few minutes.", "no_reading"
+
+
+def _organization_pool_line(pool: object) -> str | None:
+    """``- Organization's shared pool: N of M used`` (or ``N used``), ``None`` when there is no pool."""
+    if not isinstance(pool, dict):
+        return None
+    used, total = _number(pool.get("used")), _number(pool.get("total"))
+    if used is None:
+        return None
+    if total is not None and total > 0:
+        return f"- Organization's shared pool: {_amount(used)} of {_amount(total)} used"
+    return f"- Organization's shared pool: {_amount(used)} used"
+
+
+def _add_on_left(packs: object) -> tuple[float, float] | None:
+    """The gateway's ``add_on_credits`` sum as ``(left, total)``, ``None`` when there is none."""
+    if not isinstance(packs, dict):
+        return None
+    left, size = _number(packs.get("left")), _number(packs.get("total"))
+    if left is None or size is None or size <= 0:
+        return None
+    return min(max(left, 0.0), size), size
 
 
 def _inspect_help_text() -> tuple[str, str]:

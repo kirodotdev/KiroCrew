@@ -652,7 +652,7 @@
 8 test/test_agent_panel_routes_record_app.py
 6 test/test_agent_panel_store.py
 6 test/test_agent_panel_template_id_whole.py
-6 test/test_agent_parts.py
+7 test/test_agent_parts.py
 4 test/test_agent_plugins_conformance.py
 2 test/test_agent_plugins_convert.py
 2 test/test_agent_plugins_discovery.py
@@ -2078,7 +2078,7 @@
 3 test/test_chat_runner_runtime_source.py
 3 test/test_chat_runner_startup_recall.py
 8 test/test_chat_runner_turn_cancel.py
-5 test/test_chat_runner_turn_error_arms.py
+6 test/test_chat_runner_turn_error_arms.py
 3 test/test_chat_runner_turn_finally.py
 3 test/test_chat_runner_turn_locks.py
 3 test/test_chat_runner_turn_plumbing.py
@@ -2298,7 +2298,7 @@
 7 test/test_claude_settings_sources.py
 4 test/test_claude_shared_agent_turns.py
 4 test/test_claude_shared_background.py
-1 test/test_claude_shared_children.py
+6 test/test_claude_shared_children.py
 6 test/test_claude_shared_project_memory.py
 3 test/test_claude_shared_runtime.py
 5 test/test_claude_shared_stall_steer_runs.py
@@ -3491,7 +3491,7 @@
 4 test/test_cron_acp_retry.py
 8 test/test_cron_add_tool_descriptions.py
 5 test/test_cron_adopt_ownerless.py
-6 test/test_cron_agent_arm_parity.py
+1 test/test_cron_agent_arm_parity.py
 4 test/test_cron_agent_help_default.py
 5 test/test_cron_agent_presence.py
 7 test/test_cron_alert_after_failures.py
@@ -5856,7 +5856,7 @@
 8 test/test_kirobot_format.py
 7 test/test_kirocrew_commands_skill_coverage.py
 7 test/test_kirocrew_config_validator.py
-6 test/test_knowledge.py
+5 test/test_knowledge.py
 4 test/test_knowledge_add_source.py
 6 test/test_knowledge_agent_source.py
 6 test/test_knowledge_agent_sync_off_loop.py
@@ -5989,7 +5989,7 @@
 8 test/test_launch_inherited_scratch_env.py
 6 test/test_launch_mise_glob_rung_order.py
 7 test/test_launch_text_as_context.py
-7 test/test_lazy_data_home_paths.py
+6 test/test_lazy_data_home_paths.py
 1 test/test_lazy_open_slot_restore.py
 4 test/test_lazy_reexport_storage.py
 5 test/test_lazy_row_note_chip_answer.py
@@ -8359,7 +8359,7 @@
 8 test/test_running_bot_turns_cron_hooks.py
 6 test/test_running_interpreter_starts.py
 6 test/test_runtime_background_task_retention.py
-6 test/test_runtime_bindings.py
+1 test/test_runtime_bindings.py
 7 test/test_runtime_budget_wording.py
 1 test/test_runtime_cleanup_regression.py
 7 test/test_runtime_cleanup_windows.py
@@ -9361,7 +9361,7 @@
 4 test/test_slack_code_channel_plan_canvas.py
 6 test/test_slack_code_channel_policy_ceiling.py
 7 test/test_slack_code_channel_policy_controls.py
-1 test/test_slack_code_channel_pr_status.py
+6 test/test_slack_code_channel_pr_status.py
 8 test/test_slack_code_channel_pr_tabs_guide.py
 5 test/test_slack_code_channel_resume.py
 5 test/test_slack_code_channel_resume_clusters.py
@@ -9671,7 +9671,7 @@
 8 test/test_slot_subagents_running_detail.py
 4 test/test_slot_summary_hot_path.py
 5 test/test_slot_surface_field.py
-4 test/test_slot_sweep_invariant_gates.py
+6 test/test_slot_sweep_invariant_gates.py
 7 test/test_slot_switch_session_lock_loops.py
 3 test/test_slot_sync_on_create.py
 7 test/test_slot_window_release.py
@@ -9681,7 +9681,7 @@
 8 test/test_slots_diff_budget.py
 2 test/test_slots_diff_ws.py
 3 test/test_slots_frame_cron_run_subagents_running.py
-6 test/test_slots_pass_work.py
+4 test/test_slots_pass_work.py
 1 test/test_slugs.py
 6 test/test_smoke_linux_packages_asserts.py
 5 test/test_snapshot.py

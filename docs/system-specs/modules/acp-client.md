@@ -2202,7 +2202,7 @@ The yield is parked like a permission (`_awaiting_permission` / `_parked_on_perm
 the human's time is not a stall. `AcpProvider._to_llm_event` forwards the `elicitation`
 field (pinned by `test_acp_provider.py`'s field-parity test); the replay corpus carries
 one fixture per wire (`kas/mcp-elicitation.jsonl`, synthesized, and
-`codex/mcp-elicitation-live.jsonl`, live off codex-acp 2.13.0)
+`codex/mcp-elicitation-live.jsonl`, live off codex-acp 2.15.0)
 so a change to either parser shows up as an event diff.
 
 **Only a live YOLO or "Trust all tools" answers an elicitation, and only a
@@ -2736,7 +2736,9 @@ none. The
 load's failure arms end the
 session through `terminate_session`, whose KAS verb deletes the stored record,
 and inside that scope the call evicts instead. The engine replays the
-conversation, the load re-projects the batch from the spec as it now is, and the
+conversation (counted `method_class=replay`, as a resume's replay is; the load does
+not pass `require_replay`, so one that replays nothing still stands), the load
+re-projects the batch from the spec as it now is, and the
 returned handle replaces the provider's. The mark is consumed before the load's
 first await, so the provider holds `_mcp_reinject_applying` from then until the
 apply returns, and `AcpProvider.mcp_reinject_pending` answers True for either: the
@@ -4960,8 +4962,8 @@ own session, a sub-agent) leaves `on_agent_turn` unset, so its reader never star
 
 ### KAS background jobs and the turn KAS starts (`AcpSessionHandle`)
 
-KAS is in `ACP_BACKENDS_AGENT_STARTED_TURNS` too, but its sessions read such a turn
-only while the `kas_background_jobs` Feature Preview is on. Design record:
+KAS is in `ACP_BACKENDS_AGENT_STARTED_TURNS` too, but only its sessions that start
+with background jobs on read such a turn. Design record:
 `docs/request-for-change/rfc-crew-background-jobs.md` (Revision 2).
 
 - **The setting.** Every KAS `initialize`, `session/new` and `session/load` states
@@ -6446,7 +6448,7 @@ Both holders are bounded (`_INIT_NOTIFICATION_BUFFER_LIMIT`) and claim by the
 session id inside the frame, so no frame can reach two sessions.
 
 **Session-open mount check.** A harness in `ACP_BACKENDS_SESSION_MCP_ARRAY` can drop
-an array element it cannot start and still create the session (goose 1.62.0,
+an array element it cannot start and still create the session (goose 1.63.0,
 `goose/mcp-stdio-dropped-live.jsonl`). After `session/new` or `session/load` on
 such a harness, both composers (`AcpClient._start_mount_check` and
 `AcpRuntime._start_mount_check`) start `acp/mcp_mount_check.py` as a background
@@ -7535,11 +7537,15 @@ while zero sessions are registered (sentinel `_DROP_NO_SESSION`) — through
 counter (`method_class` label), which tallies `(sessionId, method)` and emits
 one `DEBUG` summary carrying the accumulated count at most every
 `_DROP_SUMMARY_INTERVAL_SECS` (60s). A turn the engine replays for a
-`session/load` that asked for its replay (`require_replay`, the KAS resume) and is
-still in flight (`_load_replay_frames`) is counted `method_class=replay` and leaves
-`unrouted_child_frames` alone: the load drops its own replay by design, so a KAS
-resume never reads as a lost update. A load that does not ask (kiro-cli, the KAS MCP
-re-injection load) keeps no such count, so its replay is still counted `update`. The key stays **per session** deliberately:
+`session/load` still in flight (`_load_replay_frames`, kept for every load: the KAS
+resume, the park that precedes a reopen a person waits on, and the KAS MCP
+re-injection reload alike) is counted `method_class=replay`
+and leaves `unrouted_child_frames` alone: the load drops its own replay by design,
+so a KAS reload never reads as a lost update. The count ends with the load,
+however it ends, so a turn the engine still replays after a load that timed out or
+was cancelled is counted `update`. `require_replay` decides only whether
+a load that replayed nothing fails. A replay the engine does not mark
+(`_meta.kiro.replay`; kiro-cli marks none) is still counted `update`. The key stays **per session** deliberately:
 the decisive signal in the incident was that two *different* session UUIDs were
 flooding at once, which a single global tally would hide. The level stays `DEBUG`
 — the goal is far fewer lines, not louder ones. The roster-truncation warning above
