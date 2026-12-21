@@ -10206,8 +10206,8 @@ The `false` value carries no new privilege surface: it can only reduce what a
 skill delivers, and foreign-imported skills are refused for declaring `triggers`
 at all (`_skill_package` in `onboarding_scan.py`), so an import cannot reach either path.
 
-**Disabled-app skill gating.** When an app is disabled (`_disabled_app_names()`),
-its bundled skills are withheld across all user-facing surfaces: trigger matching
+**Disabled-app skill gating.** When an app is disabled (`_disabled_app_names()`,
+which reads each installed record and no `app.json`), its bundled skills are withheld across all user-facing surfaces: trigger matching
 (`get_triggered_skills`), per-turn index listing and search (`list_skills`,
 `get_context`, `search_skills`), always-injected bodies (`get_always_skills`),
 and explicit `$skill` token resolution (`resolve_dollar_skills`). An unreadable

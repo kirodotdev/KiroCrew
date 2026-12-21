@@ -22,7 +22,14 @@ from app_manager_helpers import _make_app_source
 from kiro_crew.apps import protected_app_state
 from kiro_crew.apps import routes as app_routes
 from kiro_crew.apps import startup_modules
-from kiro_crew.apps.manager import app_dir, enable_app, install_app, uninstall_app, update_app
+from kiro_crew.apps.manager import (
+    app_dir,
+    enable_app,
+    install_app,
+    list_apps,
+    uninstall_app,
+    update_app,
+)
 from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.apps.manifest_sections import UIConfig
 from kiro_crew.platform_compat import IS_POSIX, chmod_safe, effective_uid
@@ -319,6 +326,25 @@ def test_app_without_startup_entry_gets_no_row(app_home, tmp_path):
     apps = [{"name": "plain"}]
     startup_modules.stamp_startup(apps, owner=True)
     assert "startup" not in apps[0]
+
+
+def test_a_listed_app_without_ui_startup_is_not_read_again(
+    app_home, tmp_path, no_confinement, monkeypatch
+):
+    # /api/apps stamps list_apps() rows, which already hold each parsed app.json.
+    _install(tmp_path)
+    assert install_app(_make_app_source(tmp_path, name="plain", ui={"entry": "page.mjs"})).ok
+    apps = list_apps()
+    reads = []
+    real = startup_modules._read_raw_manifest
+    monkeypatch.setattr(
+        startup_modules, "_read_raw_manifest", lambda name: reads.append(name) or real(name)
+    )
+
+    startup_modules.stamp_startup(apps, owner=True)
+
+    assert reads == ["ghost"]
+    assert [app.get("startup", {}).get("state") for app in apps] == ["needs-approval", None]
 
 
 def test_a_manifest_saved_with_a_byte_order_mark_keeps_its_startup_entry(
