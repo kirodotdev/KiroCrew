@@ -29,7 +29,7 @@ own file declares it, but the chat's start notice no longer names that server.
   `2026-11-21-a-global-mcp-config-switch-off-holds-over-an-agents-own-declaration.md`.
 - https://github.com/kirodotdev/KiroCrew/issues/38359 -- the report that led to
   the notice.
-- https://github.com/kirodotdev/KiroCrew/pull/56370#issuecomment-7899491146 --
+- https://github.com/kirodotdev/KiroCrew/pull/56370#issuecomment-7899624879 --
   the decision restated on the pull request, as an agent sign-off for @bolichen97
   under the grant in `2026-12-18-agents-may-sign-off-for-bolichen97.md`, relaying
   his 2026-12-20 request to remove the notice.
