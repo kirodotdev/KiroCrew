@@ -1,6 +1,6 @@
 ---
 name: llm-council
-description: Convene a cross-vendor LLM council — the session is Chairman and spawns subagents each pinned to a DIFFERENT model family (Anthropic/OpenAI/DeepSeek/Zhipu/Qwen via kiro-cli). Modes — synthesis, vote, adversarial (SHIP/REVISE/REJECT). Use for hard, high-stakes or subjective questions.
+description: Convene a cross-vendor LLM council — the session is Chairman and spawns subagents each pinned to a DIFFERENT model family (Anthropic/OpenAI/DeepSeek/Zhipu/Qwen through the Kiro account). Modes — synthesis, vote, adversarial (SHIP/REVISE/REJECT). Use for hard, high-stakes or subjective questions.
 triggers: ask the council, convene the council, council on this, panel of models, vote on this, models vote, red-team, adversarial review, other models say, cross-check with other models, second opinion from multiple models
 inject_on_trigger: false
 ---
@@ -13,8 +13,9 @@ Answer with a **panel of different-vendor models** instead of one. The **main
 session is the Chairman**: it fans a task out to N subagents in one `spawn_run`
 call, each `tasks` entry pinned to a different model by its own `model`, collects
 their outputs, and produces one result. Cross-vendor is the point (a same-model
-panel echoes one bias); kiro-cli is already the gateway (`kiro-cli chat
---list-models`), so no external egress.
+panel echoes one bias). Each member sends its prompt to the provider its harness
+and model select: on Kiro Agent that is the Kiro account; on another harness it is
+that harness's own provider.
 
 ## Modes at a glance
 
@@ -37,11 +38,15 @@ model runs**. It is a deliberate, occasional move. If unsure it's worth it, ask 
 
 ## Procedure (you are the Chairman)
 
-1. **Pick the roster** (3–4 members, cross-vendor). Run `kiro-cli chat --list-models
-   --format json`, then pick a **strong general model from each of 3–4 different
+1. **Pick the roster** (3–4 members, cross-vendor). Run `kirocrew models --json`,
+   which lists the gateway's default harness; members that run on another harness
+   (a chat pinned to one, a backend override) take ids from that harness's own model
+   picker. If it returns no rows, as it can inside a sandboxed harness, or only
+   `auto` or too few vendors for a roster, as it can before the catalog loads, ask
+   the user for a roster. Then pick a **strong general model from each of 3–4 different
    vendors** (e.g. Anthropic, OpenAI, DeepSeek, Zhipu) — cross-vendor diversity is the
    payoff. Skip deprecated or restricted-use models unless opted in. Honor a
-   user-supplied roster verbatim. `--list-models` is a CATALOG, not an entitlement:
+   user-supplied roster verbatim. That list is a CATALOG, not an entitlement:
    a listed model can still be unavailable to this session, so keep a fallback pick
    for each slot. `reasoning_effort` ('low' | 'medium' | 'high' | 'xhigh' | 'max') goes
    on the call (every member) or on a `tasks` entry (that member only), and wins over
@@ -70,15 +75,15 @@ model runs**. It is a deliberate, occasional move. If unsure it's worth it, ask 
 
 ## Choosing the panel (Chairman orchestrates)
 
-Always **3–4 cross-vendor models** — discover the live menu with `kiro-cli chat
---list-models` (`rate_multiplier` = credit cost, lower is cheaper; larger
-`context_window_tokens` = longer inputs). You (the Chairman) pick the concrete models;
+Always **3–4 cross-vendor models** — discover the live menu with `kirocrew models
+--json` (the dashboard's model picker shows each model's credit multiplier, lower is
+cheaper). You (the Chairman) pick the concrete models;
 bias by the task:
 
 - **Hard / high-stakes / divergent** → the strongest reasoners available (top-tier
   general model per vendor) + a strong-synthesizer chairman.
 - **High-fan-out / low-stakes / simple `vote`** → the cheapest models (lowest
-  `rate_multiplier`), still spread across vendors.
+  credit multiplier in the model picker), still spread across vendors.
 - **Code review (`adversarial` on code)** → include coder-specialized models plus one
   strong general reasoner.
 - **Long inputs** → prefer the largest-context models.

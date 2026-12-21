@@ -53,6 +53,45 @@ FEATURE_PREVIEW_REQUIRES: dict[str, tuple[str, ...]] = {
     "slack_v2": ("mcp_events",),
 }
 
+#: Feature previews that read as on while the config does not name them. A person's
+#: own ``false`` still turns one off, and an LTS build still reads every preview as
+#: off (``edition_locks.feature_previews``). The dashboard reads the loaded value
+#: from the config, so it has no copy of this list. ``installed_app_crew_api`` is
+#: on by the owner's decision in docs/decisions (an App that declares no
+#: ``permissions.crewApi`` gets no grant, so it changes nothing for one).
+FEATURE_PREVIEW_DEFAULT_ON: tuple[str, ...] = ("installed_app_crew_api",)
+
+
+def previews_replacing_non_object(previews: dict) -> dict:
+    """*previews* as it replaces a stored ``dashboard.feature_previews`` that is not an object.
+
+    Such a value reads as every preview off (``loader_builders._feature_previews``), so
+    each ``FEATURE_PREVIEW_DEFAULT_ON`` name the new map does not set, under its own or
+    an older name, is set to ``false`` and keeps reading as off.
+    """
+    named = set(previews) | {
+        new for old, new in LEGACY_FEATURE_PREVIEW_ALIASES.items() if old in previews
+    }
+    return {
+        **{name: False for name in FEATURE_PREVIEW_DEFAULT_ON if name not in named},
+        **previews,
+    }
+
+
+def dashboard_replacing_non_object(dashboard: dict) -> dict:
+    """*dashboard* as it replaces a stored ``dashboard`` section that is not an object.
+
+    Such a section reads as every default-on preview off, so the new map's
+    ``feature_previews`` keeps them off: a map there goes through
+    :func:`previews_replacing_non_object`, an absent one becomes each of them ``false``
+    and any other value is kept, since it reads as off already.
+    """
+    previews = dashboard.get("feature_previews", {})
+    if not isinstance(previews, dict):
+        return dashboard
+    return {**dashboard, "feature_previews": previews_replacing_non_object(previews)}
+
+
 # The local editors the Markdown panel's "Open in <editor>" row can target
 # (``dashboard.remote_editor.editor``). Each id is the URL scheme of an editor
 # that keeps the ``vscode-remote`` authority, so the row's link is
@@ -432,18 +471,19 @@ class DashboardConfig:
         ),
     )
     feature_previews: dict = field(
-        default_factory=dict,
+        default_factory=lambda: dict.fromkeys(FEATURE_PREVIEW_DEFAULT_ON, True),
         metadata=_meta(
             "Feature previews",
             "Which unreleased dashboard features are turned on under Settings > "
             "Developer > Feature previews, by name, each true or false. Kept here "
             "so a switch stays as set on every browser, device and dashboard "
-            "address of this gateway. A name that is absent reads as off. Takes "
+            "address of this gateway. A name that is absent reads as off, except "
+            "installed_app_crew_api, which reads as on until it is set false. Takes "
             "effect on the next dashboard read; no restart.",
             properties={
                 name: {
                     "type": "boolean",
-                    "default": False,
+                    "default": name in FEATURE_PREVIEW_DEFAULT_ON,
                     "x-meta": {
                         "label": f"Feature preview: {name}",
                         "help": f"Turn on the '{name}' feature preview.",

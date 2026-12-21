@@ -982,10 +982,12 @@ reason, and `unknown` rather than a guess where no capture answers it.
 
 `agent.acp_backend = "kas"` selects the default adapted ACP backend. An
 absent or `""` key is "no choice" and also selects KAS; a manual harness
-choice stores its id, and Kiro CLI is stored as `"kiro"`. A Kiro CLI pick runs on
-KAS too once the gateway confirmed the host's kiro-cli offers its v3 (KAS) engine,
-since kiro-cli now serves `acp` on v3; without that confirmation, on the bundle
-route or where policy denies KAS it keeps the Kiro CLI launch. Kiro CLI remains the first-class fallback floor, and `agent.provider`
+choice stores its id. A stored `"kiro"` (the removed Kiro CLI harness) reads as KAS
+(`backends.backend_from_stored`). KAS is the governance floor
+(`GOVERNANCE_FLOOR_BACKEND`). Outside an LTS build (`floor_is_deniable()`), where a
+policy denies it a choice lands on the first harness still selectable, and a policy
+that denies every harness refuses new chats; an LTS build keeps KAS undeniable,
+and `agent.provider`
 stays `"acp"` —
 the harness is never the provider selector (see
 [harness-parity.md](harness-parity.md)). Only the Kiro Crew-side integration is

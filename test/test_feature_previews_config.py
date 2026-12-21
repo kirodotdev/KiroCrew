@@ -8,6 +8,7 @@ config PATCH, so a switch holds on every browser and dashboard address.
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -16,6 +17,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from conftest import requires_symlinks
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.loader_builders import _feature_previews
 from kiro_crew.config.sections import FEATURE_PREVIEW_FLAGS
@@ -47,7 +49,13 @@ def _make_app() -> web.Application:
 def tmp_config(tmp_path):
     cfg_path = tmp_path / "config.json"
     cfg_path.write_text(json.dumps({"dashboard": {"folder_sort": "name"}}), encoding="utf-8")
-    with patch("kiro_crew.config.loader.config_path", return_value=cfg_path):
+    with (
+        patch("kiro_crew.config.loader.config_path", return_value=cfg_path),
+        patch(
+            "kiro_crew.config.loader.config_local_path",
+            return_value=tmp_path / "config.local.json",
+        ),
+    ):
         yield cfg_path
 
 
@@ -94,32 +102,220 @@ def test_the_gateway_requires_table_equals_the_dashboard_one():
     assert _frontend_requires() == FEATURE_PREVIEW_REQUIRES
 
 
-def test_nothing_is_on_by_default():
-    assert KiroCrewConfig().dashboard.feature_previews == {}
+#: What a config that names no preview loads as: only the default-on previews on.
+DEFAULTS = {"installed_app_crew_api": True}
+
+
+def test_only_the_default_on_previews_are_on_by_default():
+    assert KiroCrewConfig().dashboard.feature_previews == DEFAULTS
+
+
+def test_a_default_on_preview_is_on_until_the_owner_saves_false(tmp_config):
+    from kiro_crew import edition_locks
+
+    assert KiroCrewConfig.load().dashboard.feature_previews == DEFAULTS
+    assert edition_locks.preview_on("installed_app_crew_api", KiroCrewConfig.load()) is True
+    tmp_config.write_text(
+        json.dumps({"dashboard": {"feature_previews": {"installed_app_crew_api": False}}}),
+        encoding="utf-8",
+    )
+    assert KiroCrewConfig.load().dashboard.feature_previews == {"installed_app_crew_api": False}
+    assert edition_locks.preview_on("installed_app_crew_api", KiroCrewConfig.load()) is False
+
+
+def _make_dangling(path):
+    path.symlink_to(path.parent / "missing-target.json")
+
+
+def _make_loop(path):
+    path.symlink_to(path)
+
+
+def _make_directory(path):
+    path.mkdir()
+
+
+def _make_fifo(path):
+    os.mkfifo(path)
+
+
+@pytest.mark.parametrize("filename", ["config.json", "config.local.json"])
+@pytest.mark.parametrize(
+    "make",
+    [
+        pytest.param(_make_dangling, id="dangling-link", marks=requires_symlinks),
+        pytest.param(_make_loop, id="looping-link", marks=requires_symlinks),
+        pytest.param(_make_directory, id="directory"),
+        pytest.param(
+            _make_fifo,
+            id="fifo",
+            marks=pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no FIFOs here"),
+        ),
+    ],
+)
+def test_a_config_layer_present_but_not_a_readable_file_reads_a_default_on_preview_as_off(
+    tmp_config, filename, make
+):
+    """Only a layer lstat does not find is absent; any other form the owner's value may
+    be in, so the default-on preview reads off, in the gateway and the dashboard view."""
+    from kiro_crew import edition_locks
+    from kiro_crew.dashboard.handlers.core_config_view import _config_body
+
+    path = tmp_config.parent / filename
+    if path.exists():
+        path.unlink()
+    make(path)
+
+    cfg = KiroCrewConfig.load()
+    assert edition_locks.preview_on("installed_app_crew_api", cfg) is False
+    shown = _config_body(cfg)["dashboard"]["feature_previews"]
+    assert shown.get("installed_app_crew_api") is not True
+
+
+@requires_symlinks
+def test_a_dangling_overlay_invalidates_the_loaded_config(tmp_config):
+    from kiro_crew import edition_locks
+    from kiro_crew.config.loader import _config_fingerprint
+
+    overlay = tmp_config.parent / "config.local.json"
+    assert not overlay.exists()
+    assert edition_locks.preview_on("installed_app_crew_api", KiroCrewConfig.load()) is True
+    before = _config_fingerprint()
+
+    overlay.symlink_to(tmp_config.parent / "missing-target.json")
+    assert _config_fingerprint() != before
+    cfg = KiroCrewConfig.load()
+    assert edition_locks.preview_on("installed_app_crew_api", cfg) is False
+    # Only the default-on preview reads the dangling layer: every other setting loads
+    # as for an absent file, so no other fail-closed reader changes its answer.
+    assert cfg._config_layer_unread is True
+    assert (cfg._base_unreadable, cfg._overlay_unreadable) == (False, False)
+    assert not cfg.degraded_sections
+
+    overlay.unlink()
+    assert _config_fingerprint() == before
+    cfg = KiroCrewConfig.load()
+    assert edition_locks.preview_on("installed_app_crew_api", cfg) is True
+    # The dangling read degraded nothing for the process: the repaired load is clean.
+    assert not cfg.degraded_sections
+
+
+@requires_symlinks
+@pytest.mark.parametrize("filename", ["config.json", "config.local.json"])
+def test_a_dangling_layer_still_names_the_bytes_it_loaded(tmp_config, filename):
+    """A reader keyed on the content stamp (the Crew Members roster) still sees an
+    edit made while a layer dangles, and no load of it is served from the cache."""
+    from kiro_crew import edition_locks
+    from kiro_crew.config.loader import config_content_stamp
+
+    other = tmp_config.parent / (
+        "config.local.json" if filename == "config.json" else "config.json"
+    )
+    dangling = tmp_config.parent / filename
+    if dangling.exists():
+        dangling.unlink()
+    dangling.symlink_to(tmp_config.parent / "missing-target.json")
+    other.write_text(json.dumps({"dashboard": {"folder_sort": "created"}}), encoding="utf-8")
+    KiroCrewConfig.load()  # the first load may write the base file back
+
+    for _ in range(2):
+        stamp = config_content_stamp()
+        cfg = KiroCrewConfig.load()
+        assert stamp is not None
+        assert cfg._content_digest == stamp
+        assert cfg._config_layer_unread is True
+        assert edition_locks.preview_on("installed_app_crew_api", cfg) is False
+
+
+def test_a_missing_overlay_keeps_a_default_on_preview_on(tmp_config):
+    from kiro_crew import edition_locks
+
+    assert not (tmp_config.parent / "config.local.json").exists()
+    cfg = KiroCrewConfig.load()
+    assert edition_locks.preview_on("installed_app_crew_api", cfg) is True
+    assert cfg._overlay_unreadable is False
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        '{"dashboard": {"feature_previews": {"installed_app_crew_api": false}',
+        '{"dashboard": 7}',
+        '{"dashboard": {"feature_previews": false}}',
+        '{"x": ' + "1" * 5000 + "}",
+        "[" * 2000 + "]" * 2000,
+        "[" * 10000 + "]" * 10000,
+    ],
+    ids=[
+        "unparseable-file",
+        "dashboard-section-discarded",
+        "previews-not-an-object",
+        "over-long-integer",
+        "deeply-nested-list",
+        "recursion-limit-list",
+    ],
+)
+def test_a_config_whose_switches_cannot_be_read_reads_a_default_on_preview_as_off(
+    tmp_config, stored
+):
+    """The owner's ``false`` may be in what could not be read, so it is not overridden."""
+    from kiro_crew import edition_locks
+    from kiro_crew.dashboard.handlers.core_config_view import _config_body
+
+    tmp_config.write_text(stored, encoding="utf-8")
+    cfg = KiroCrewConfig.load()
+    assert edition_locks.preview_on("installed_app_crew_api", cfg) is False
+    # The dashboard shows the switch as the gateway acts on it.
+    shown = _config_body(cfg)["dashboard"]["feature_previews"]
+    assert shown.get("installed_app_crew_api") is not True
+
+
+def test_an_overlay_with_an_over_long_integer_reads_a_default_on_preview_as_off(tmp_config):
+    from kiro_crew import edition_locks
+
+    overlay = tmp_config.parent / "config.local.json"
+    overlay.write_text('{"x": ' + "1" * 5000 + "}", encoding="utf-8")
+    cfg = KiroCrewConfig.load()
+    assert edition_locks.preview_on("installed_app_crew_api", cfg) is False
+    assert cfg._overlay_unreadable is True
+
+
+def test_an_lts_build_reads_a_default_on_preview_as_off(tmp_config):
+    from kiro_crew import edition_locks
+
+    with patch.object(edition_locks, "local_enable_locked", return_value=True):
+        assert edition_locks.preview_on("installed_app_crew_api", KiroCrewConfig.load()) is False
 
 
 @pytest.mark.parametrize(
     "raw,expected",
     [
-        (None, {}),
-        ([], {}),
-        ("explore", {}),
-        ({"explore": True, "webhooks": False}, {"explore": True, "webhooks": False}),
-        ({"explore": "yes", "webhooks": 1, "layout_harness": None}, {}),
-        ({"layout-harness": True}, {}),
-        ({"explore": True, "not_a_preview": True}, {"explore": True}),
+        (None, {"installed_app_crew_api": False}),
+        ([], {"installed_app_crew_api": False}),
+        ("explore", {"installed_app_crew_api": False}),
+        ({"installed_app_crew_api": 0}, {"installed_app_crew_api": False}),
+        ({"explore": True, "webhooks": False}, {"explore": True, "webhooks": False, **DEFAULTS}),
+        ({"explore": "yes", "webhooks": 1, "layout_harness": None}, DEFAULTS),
+        ({"layout-harness": True}, DEFAULTS),
+        ({"explore": True, "not_a_preview": True}, {"explore": True, **DEFAULTS}),
+        ({"installed_app_crew_api": False}, {"installed_app_crew_api": False}),
+        ({"installed_app_crew_api": "no"}, {"installed_app_crew_api": False}),
+        ({"installed_app_crew_api": None}, {"installed_app_crew_api": False}),
     ],
 )
 def test_the_loader_keeps_only_known_names_with_boolean_values(raw, expected):
-    assert _feature_previews(raw, {}) == expected
+    assert _feature_previews(raw, dict(DEFAULTS)) == expected
 
 
 def test_a_stored_switch_loads(tmp_config):
     tmp_config.write_text(
         json.dumps({"dashboard": {"feature_previews": {"explore": True}}}), encoding="utf-8"
     )
-    assert KiroCrewConfig.load().dashboard.feature_previews == {"explore": True}
-    assert KiroCrewConfig.load().to_dict()["dashboard"]["feature_previews"] == {"explore": True}
+    assert KiroCrewConfig.load().dashboard.feature_previews == {"explore": True, **DEFAULTS}
+    assert KiroCrewConfig.load().to_dict()["dashboard"]["feature_previews"] == {
+        "explore": True,
+        **DEFAULTS,
+    }
 
 
 def test_a_stored_switch_for_conductor_mode_is_ignored(tmp_config):
@@ -128,7 +324,7 @@ def test_a_stored_switch_for_conductor_mode_is_ignored(tmp_config):
         json.dumps({"dashboard": {"feature_previews": {"crew_mode": False, "webhooks": True}}}),
         encoding="utf-8",
     )
-    assert KiroCrewConfig.load().dashboard.feature_previews == {"webhooks": True}
+    assert KiroCrewConfig.load().dashboard.feature_previews == {"webhooks": True, **DEFAULTS}
 
 
 @pytest.mark.asyncio
@@ -143,7 +339,7 @@ async def test_each_known_switch_is_writable(tmp_config, name):
     stored = json.loads(tmp_config.read_text(encoding="utf-8"))
     assert stored["dashboard"]["feature_previews"] == {name: True}
     assert stored["dashboard"]["folder_sort"] == "name"
-    assert KiroCrewConfig.load().dashboard.feature_previews == {name: True}
+    assert KiroCrewConfig.load().dashboard.feature_previews == {**DEFAULTS, name: True}
 
 
 @pytest.mark.asyncio
@@ -175,7 +371,7 @@ async def test_the_one_time_carry_up_writes_a_switch_the_gateway_does_not_hold(t
         assert resp.status == 200, await resp.text()
     stored = json.loads(tmp_config.read_text(encoding="utf-8"))
     assert stored["dashboard"]["feature_previews"] == {"explore": True}
-    assert KiroCrewConfig.load().dashboard.feature_previews == {"explore": True}
+    assert KiroCrewConfig.load().dashboard.feature_previews == {"explore": True, **DEFAULTS}
 
 
 @pytest.mark.asyncio
@@ -208,3 +404,173 @@ async def test_a_non_owner_cannot_write_a_switch(tmp_config):
             )
             assert resp.status in (401, 403), await resp.text()
     assert tmp_config.read_bytes() == before
+
+
+@pytest.mark.parametrize("local", [False, True], ids=["config-json", "config-local-json"])
+def test_setting_one_preview_over_a_saved_false_keeps_a_default_on_preview_off(tmp_config, local):
+    import argparse
+
+    from kiro_crew import edition_locks
+    from kiro_crew.cli_config import _config_cmd
+
+    target = tmp_config.parent / ("config.local.json" if local else "config.json")
+    target.write_text(json.dumps({"dashboard": {"feature_previews": False}}), encoding="utf-8")
+    args = argparse.Namespace(
+        config_action="set",
+        key="dashboard.feature_previews.explore",
+        value="true",
+        file=None,
+        local=local,
+    )
+    with (
+        patch("kiro_crew.cli_config.config_path", return_value=tmp_config),
+        patch(
+            "kiro_crew.cli_config.config_local_path",
+            return_value=tmp_config.parent / "config.local.json",
+        ),
+        patch("kiro_crew.cli_config.sel"),
+    ):
+        _config_cmd(args)
+
+    cfg = KiroCrewConfig.load()
+    assert cfg.dashboard.feature_previews["explore"] is True
+    assert edition_locks.preview_on("installed_app_crew_api", cfg) is False
+
+
+def test_an_overlay_map_over_a_saved_false_keeps_a_default_on_preview_off(tmp_config):
+    from kiro_crew import edition_locks
+
+    tmp_config.write_text(json.dumps({"dashboard": {"feature_previews": False}}), encoding="utf-8")
+    (tmp_config.parent / "config.local.json").write_text(
+        json.dumps({"dashboard": {"feature_previews": {"explore": True}}}), encoding="utf-8"
+    )
+    cfg = KiroCrewConfig.load()
+    assert cfg.dashboard.feature_previews["explore"] is True
+    assert edition_locks.preview_on("installed_app_crew_api", cfg) is False
+
+
+@requires_symlinks
+def test_config_edit_does_not_seed_defaults_through_a_dangling_link(tmp_path):
+    import argparse
+
+    from kiro_crew.cli_config import _config_cmd
+
+    link = tmp_path / "config.json"
+    _make_dangling(link)
+    args = argparse.Namespace(config_action="edit", key=None, value=None, file=None, local=False)
+    with (
+        patch("kiro_crew.cli_config.config_path", return_value=link),
+        patch("kiro_crew.cli_config._edit_config_endorsed"),
+        patch("kiro_crew.cli_config.sel"),
+        patch("kiro_crew.cli_config.KiroCrewConfig") as config_cls,
+    ):
+        _config_cmd(args)
+
+    config_cls.return_value.save.assert_not_called()
+
+
+@pytest.mark.parametrize("local", [False, True], ids=["config-json", "config-local-json"])
+def test_setting_a_key_under_a_saved_false_dashboard_keeps_a_default_on_preview_off(
+    tmp_config, local
+):
+    import argparse
+
+    from kiro_crew import edition_locks
+    from kiro_crew.cli_config import _config_cmd
+
+    target = tmp_config.parent / ("config.local.json" if local else "config.json")
+    target.write_text(json.dumps({"dashboard": False}), encoding="utf-8")
+    args = argparse.Namespace(
+        config_action="set", key="dashboard.bot_name", value="x", file=None, local=local
+    )
+    with (
+        patch("kiro_crew.cli_config.config_path", return_value=tmp_config),
+        patch(
+            "kiro_crew.cli_config.config_local_path",
+            return_value=tmp_config.parent / "config.local.json",
+        ),
+        patch("kiro_crew.cli_config.sel"),
+    ):
+        _config_cmd(args)
+
+    cfg = KiroCrewConfig.load()
+    assert cfg.dashboard.bot_name == "x"
+    assert edition_locks.preview_on("installed_app_crew_api", cfg) is False
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "previews"),
+    [
+        ("dashboard.bot_name", "x", {"installed_app_crew_api": False}),
+        (
+            "dashboard.feature_previews",
+            {"explore": True},
+            {"installed_app_crew_api": False, "explore": True},
+        ),
+        (
+            "dashboard.feature_previews.installed_app_crew_api",
+            True,
+            {"installed_app_crew_api": True},
+        ),
+        (
+            "dashboard",
+            {"feature_previews": {"explore": True}},
+            {"installed_app_crew_api": False, "explore": True},
+        ),
+    ],
+)
+def test_a_map_replacing_a_non_object_dashboard_names_the_default_on_previews(key, value, previews):
+    from kiro_crew.cli_config import _dict_set_create
+
+    data: dict = {"dashboard": False}
+    _dict_set_create(data, key, value)
+    assert data["dashboard"]["feature_previews"] == previews
+
+
+def test_an_overlay_dashboard_over_a_saved_false_dashboard_keeps_a_default_on_preview_off(
+    tmp_config,
+):
+    from kiro_crew import edition_locks
+
+    tmp_config.write_text(json.dumps({"dashboard": False}), encoding="utf-8")
+    (tmp_config.parent / "config.local.json").write_text(
+        json.dumps({"dashboard": {"bot_name": "x"}}), encoding="utf-8"
+    )
+    cfg = KiroCrewConfig.load()
+    assert cfg.dashboard.bot_name == "x"
+    assert edition_locks.preview_on("installed_app_crew_api", cfg) is False
+
+
+@pytest.mark.asyncio
+async def test_the_all_chats_default_over_a_saved_false_dashboard_keeps_previews_off(tmp_config):
+    from kiro_crew import edition_locks
+    from kiro_crew.dashboard import mode_scope
+
+    tmp_config.write_text(json.dumps({"dashboard": False}), encoding="utf-8")
+    await mode_scope._write_default("trust")
+
+    cfg = KiroCrewConfig.load()
+    assert cfg.dashboard.default_approval_mode == "trust"
+    assert edition_locks.preview_on("installed_app_crew_api", cfg) is False
+
+
+@pytest.mark.asyncio
+async def test_a_dashboard_settings_save_over_a_saved_false_dashboard_keeps_previews_off(
+    tmp_config,
+):
+    from dashboard_owner_helpers import as_owner
+
+    from kiro_crew import edition_locks
+    from kiro_crew.dashboard.handlers.files import api_dashboard_config
+
+    tmp_config.write_text(json.dumps({"dashboard": False}), encoding="utf-8")
+    app = web.Application()
+    app.router.add_put("/api/dashboard/config", api_dashboard_config)
+    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=MagicMock()):
+        async with TestClient(TestServer(as_owner(app))) as client:
+            resp = await client.put("/api/dashboard/config", json={"quick_send": True})
+            assert resp.status == 200, await resp.text()
+
+    cfg = KiroCrewConfig.load()
+    assert cfg.dashboard.quick_send is True
+    assert edition_locks.preview_on("installed_app_crew_api", cfg) is False

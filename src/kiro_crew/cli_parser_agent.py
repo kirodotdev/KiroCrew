@@ -412,6 +412,14 @@ Examples:
         help="Keep the job's wakes out of the chat sidebar",
     )
     cron_add.add_argument(
+        "--strict-schedule",
+        dest="strict_schedule",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Fire at the exact scheduled time, with none of the jitter that spreads "
+        "hourly and daily jobs (default off)",
+    )
+    cron_add.add_argument(
         "--on-tab-close",
         dest="on_tab_close",
         choices=ON_TAB_CLOSE_VALUES,
@@ -565,6 +573,13 @@ Examples:
         help="Keep the job's wakes out of the chat sidebar, or show them again",
     )
     cron_update.add_argument(
+        "--strict-schedule",
+        dest="strict_schedule",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Fire at the exact scheduled time with no jitter, or let jitter spread it again",
+    )
+    cron_update.add_argument(
         "--on-tab-close",
         dest="on_tab_close",
         choices=ON_TAB_CLOSE_VALUES,
@@ -577,6 +592,16 @@ Examples:
         action=argparse.BooleanOptionalAction,
         default=None,
         help="Suppress auto-delivery (the agent controls notifications), or deliver again",
+    )
+    # argparse reads ``--s`` and ``--no-s`` as abbreviations of --silent and
+    # --no-silent; --strict-schedule shares that prefix, so both are spelled out
+    # here to keep that meaning.
+    cron_update.add_argument(
+        "--s",
+        dest="silent",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=argparse.SUPPRESS,
     )
     cron_update_header = cron_update.add_mutually_exclusive_group()
     cron_update_header.add_argument(

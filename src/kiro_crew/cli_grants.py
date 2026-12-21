@@ -333,6 +333,14 @@ def _described(row: dict[str, Any], now: float, giving: dict[str, Any] | None) -
         lines.append("  Entitlements asked")
         for name in entitlements:
             lines.append(f"    {name}{given('entitlements', name, False, 'entitlement')}")
+    folders = row.get("requested_workspace_roots")
+    if isinstance(folders, list) and folders:
+        # Counted, never listed: this command gives no folder, and a path is not
+        # shown where the owner could mistake one spelling for another.
+        lines.append(
+            f"  Work folders asked   {len(folders)}   (not given here; the Owner API"
+            " decision gives them)"
+        )
     if giving is not None:
         lines.append(f"  Memory       {giving.get('memory', 'read')}   (applies with {_BOTS_CHAT})")
         titles = "hidden" if giving.get("chat_titles") is False else "shown"

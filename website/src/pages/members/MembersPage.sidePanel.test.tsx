@@ -17,7 +17,7 @@ import { api } from '../../api/client'
 import { ApiError } from '../../api/apiError'
 import { resetDashboardOnLoad } from './dashboardOnLoad'
 import { CREW_SESSIONS_TAB_ID } from './membersPageModel'
-import { ROSTER_KEEP_OPEN_KEY } from './rosterKeepOpen'
+import { ROSTER_PINNED_KEY } from './useMembersPageLayout'
 import { CREW_DASHBOARD_TAB_ID, CREW_PANEL_TAB_IDS, MEMBERS_UNCONFIRMED_WITHHELD_VIEWS, MEMBERS_UNFED_VIEWS, MEMBERS_WITHHELD_VIEWS } from './MembersPage'
 import { VIEW_DATA_SOURCE } from '../../hooks/usePanelTabs'
 import { useTranscriptAnnouncement } from '../../hooks/useTranscriptAnnouncement'
@@ -204,7 +204,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
       row({ name: 'research', slug: 'research', bound: true, slot_key: 'member-research' }),
     ])
     const switchTo = async (name: string) => {
-      fireEvent.click(screen.getByTestId('crewmate-switcher'))
+      fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
       const rows = await screen.findAllByTestId('crewmate-switcher-row')
       fireEvent.click(rows.find((r) => r.textContent?.includes(name))!)
       await waitFor(() => expect(screen.getByTestId('member-identity-pill')).toHaveTextContent(name))
@@ -261,7 +261,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
       if (thread instanceof Error) expect(await screen.findByText("Could not open this bot's chat.", undefined, PANE_READY)).toBeInTheDocument()
       else if (thread) expect(await screen.findByTestId('member-thread-collision', undefined, PANE_READY)).toBeInTheDocument()
       else expect(await screen.findByTestId('member-dashboard', undefined, PANE_READY)).toBeInTheDocument()
-      fireEvent.click(screen.getByTestId('crewmate-switcher'))
+      fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
       fireEvent.click(await screen.findByTestId('crewmate-switcher-roster'))
       await waitFor(() => expect(screen.getByTestId('member-roster').className.split(/\s+/)).toContain('md:flex'))
       const toggles = vi.fn()
@@ -374,7 +374,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     expect(classes()).not.toContain('md:flex')
     expect(screen.queryByTestId('member-roster-hide')).toBeNull()
 
-    fireEvent.click(screen.getByTestId('crewmate-switcher'))
+    fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
     const action = await screen.findByTestId('crewmate-switcher-roster')
     expect(action).toHaveTextContent('Show the full roster')
     fireEvent.click(action)
@@ -431,7 +431,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     await waitFor(() => expect(screen.getByTestId('crewmate-switcher')).toHaveFocus())
   })
 
-  it('the "Show the full roster" pin survives leaving the page and coming back (issue #19464)', async () => {
+  it('the roster pin survives leaving the page, a reload and a new tab (issues #19464, #56353)', async () => {
     const rows = [
       row({ name: 'oncall', slug: 'oncall', bound: true, slot_key: 'member-oncall' }),
       row({ name: 'research', slug: 'research' }),
@@ -440,11 +440,12 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     const first = await renderPage(rows, 'kirocrew', { route: '/members?member=oncall' })
     await screen.findByTestId('member-identity-pill')
     expect(classes()).not.toContain('md:flex')
-    fireEvent.click(screen.getByTestId('crewmate-switcher'))
+    fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
     fireEvent.click(await screen.findByTestId('crewmate-switcher-roster'))
     await waitFor(() => expect(classes()).toContain('md:flex'))
-    // Navigating away unmounts the page; coming back mounts it fresh.
+    // Navigating away unmounts the page; a new tab holds no sessionStorage.
     first.unmount()
+    sessionStorage.clear()
     const second = await renderPage(rows, 'kirocrew', { route: '/members?member=oncall' })
     await screen.findByTestId('member-identity-pill')
     expect(classes()).toContain('md:flex')
@@ -452,71 +453,56 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     fireEvent.click(screen.getByTestId('member-roster-hide'))
     await waitFor(() => expect(classes()).not.toContain('md:flex'))
     second.unmount()
+    sessionStorage.clear()
     await renderPage(rows, 'kirocrew', { route: '/members?member=oncall' })
     await screen.findByTestId('member-identity-pill')
     expect(classes()).not.toContain('md:flex')
   })
 
-  it('with "Keep the roster open on the Bots page" on, every visit opens with the roster pinned, and its close lasts until the next visit', async () => {
-    localStorage.setItem(ROSTER_KEEP_OPEN_KEY, '1')
+  it('a tab that held the old sessionStorage pin keeps the roster open, and the pin moves to localStorage', async () => {
+    sessionStorage.setItem(ROSTER_PINNED_KEY, '1')
     const rows = [
       row({ name: 'oncall', slug: 'oncall', bound: true, slot_key: 'member-oncall' }),
       row({ name: 'research', slug: 'research' }),
     ]
-    const classes = () => screen.getByTestId('member-roster').className.split(/\s+/)
-    const visit = async () => {
-      const page = await renderPage(rows, 'kirocrew', { route: '/members?member=oncall' })
-      await screen.findByTestId('member-identity-pill')
-      return page
-    }
-    // Pinned with no click on the switcher: beside the thread at md+, with its own close.
-    const first = await visit()
-    expect(classes()).toContain('md:flex')
-    expect(screen.getByTestId('member-roster-hide')).toBeInTheDocument()
-    fireEvent.click(screen.getByTestId('member-roster-hide'))
-    await waitFor(() => expect(classes()).not.toContain('md:flex'))
-    first.unmount()
-    // Leaving the page and coming back pins it again in this tab.
-    const second = await visit()
-    expect(classes()).toContain('md:flex')
-    second.unmount()
-    // A new tab or window holds none of this tab's sessionStorage, and opens pinned too.
-    sessionStorage.clear()
-    await visit()
-    expect(classes()).toContain('md:flex')
+    await renderPage(rows, 'kirocrew', { route: '/members?member=oncall' })
+    await screen.findByTestId('member-identity-pill')
+    expect(screen.getByTestId('member-roster').className.split(/\s+/)).toContain('md:flex')
+    expect(localStorage.getItem(ROSTER_PINNED_KEY)).toBe('1')
+    expect(sessionStorage.getItem(ROSTER_PINNED_KEY)).toBeNull()
   })
 
-  it('the switcher\'s "Always keep it open" turns that setting on and pins the roster at once; a new tab opens pinned, with no link', async () => {
+  it('a click on the switcher chip opens the roster column, and focus moves into its search', async () => {
     const rows = [
       row({ name: 'oncall', slug: 'oncall', bound: true, slot_key: 'member-oncall' }),
       row({ name: 'research', slug: 'research' }),
     ]
     const classes = () => screen.getByTestId('member-roster').className.split(/\s+/)
-    const visit = async () => {
-      const page = await renderPage(rows, 'kirocrew', { route: '/members?member=oncall' })
-      await screen.findByTestId('member-identity-pill')
-      return page
-    }
-    const first = await visit()
+    await renderPage(rows, 'kirocrew', { route: '/members?member=oncall' })
+    await screen.findByTestId('member-identity-pill')
     expect(classes()).not.toContain('md:flex')
     fireEvent.click(screen.getByTestId('crewmate-switcher'))
-    fireEvent.click(await screen.findByTestId('crewmate-switcher-keep-roster-open'))
     await waitFor(() => expect(classes()).toContain('md:flex'))
-    expect(localStorage.getItem(ROSTER_KEEP_OPEN_KEY)).toBe('1')
-    // Keyboard focus follows into the column's search, as for "Show the full roster".
+    expect(screen.queryByTestId('crewmate-switcher-list')).toBeNull()
+    expect(localStorage.getItem(ROSTER_PINNED_KEY)).toBe('1')
     await waitFor(() => expect(screen.getByTestId('member-search')).toHaveFocus())
-    first.unmount()
-    // A new tab or window holds none of this tab's sessionStorage, and opens pinned.
-    sessionStorage.clear()
-    await visit()
-    expect(classes()).toContain('md:flex')
-    // Folded by its close, the chip's list offers the roster again but not the
-    // link: the setting is already on.
-    fireEvent.click(screen.getByTestId('member-roster-hide'))
-    await waitFor(() => expect(classes()).not.toContain('md:flex'))
-    fireEvent.click(screen.getByTestId('crewmate-switcher'))
-    expect(await screen.findByTestId('crewmate-switcher-roster')).toBeInTheDocument()
-    expect(screen.queryByTestId('crewmate-switcher-keep-roster-open')).toBeNull()
+  })
+
+  it.each([
+    ['1', true],
+    ['0', false],
+  ])('the removed "Keep the roster open" switch stored as %s opens the roster: %s; the old key is dropped', async (stored, pinned) => {
+    localStorage.setItem('mc-members-roster-keep-open', stored)
+    const rows = [
+      row({ name: 'oncall', slug: 'oncall', bound: true, slot_key: 'member-oncall' }),
+      row({ name: 'research', slug: 'research' }),
+    ]
+    await renderPage(rows, 'kirocrew', { route: '/members?member=oncall' })
+    await screen.findByTestId('member-identity-pill')
+    const classes = screen.getByTestId('member-roster').className.split(/\s+/)
+    if (pinned) expect(classes).toContain('md:flex')
+    else expect(classes).not.toContain('md:flex')
+    expect(localStorage.getItem('mc-members-roster-keep-open')).toBeNull()
   })
 
   it('a team view keeps the roster column beside it on desktop, pinned or not — it is the only way back', async () => {
@@ -1174,7 +1160,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     fireEvent.click(screen.getByRole('tab', { name: 'Goals' }))
     expect(screen.getByTestId('crew-profile-panel')).toHaveAttribute('data-tab', 'goals')
 
-    fireEvent.click(screen.getByTestId('crewmate-switcher'))
+    fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
     const rows = await screen.findAllByTestId('crewmate-switcher-row')
     fireEvent.click(rows.find((r) => r.textContent?.includes('research'))!)
     await waitFor(() => expect(screen.getByTestId('member-identity-pill')).toHaveTextContent('research'))

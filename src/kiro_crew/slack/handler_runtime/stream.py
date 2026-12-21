@@ -83,8 +83,10 @@ def _tool_line(tool_name: str) -> str:
     return f"\n🫆 `{tool_name}`\n"
 
 
-async def _safe_update(slack: SlackClientOps, channel: str, ts: str, text: str) -> None:
-    """Update a Slack message, truncating if too long.
+async def _safe_update(slack: SlackClientOps, channel: str, ts: str, text: str) -> bool:
+    """Update a Slack message, truncating if too long; False when the edit raised.
+
+    A raised edit may still have landed: Slack can apply it and the answer be lost.
 
     Used for progressive streaming edits — truncation is fine here since
     the final message uses _final_update_landed which splits instead.
@@ -96,6 +98,8 @@ async def _safe_update(slack: SlackClientOps, channel: str, ts: str, text: str) 
         await slack.update_message(channel, ts, text)
     except Exception:
         logger.debug("Failed to update message %s", ts, exc_info=True)
+        return False
+    return True
 
 
 async def _safe_final_update(
@@ -331,6 +335,11 @@ class _AnswerStream:
         # Text held inside a fence whose fate is not known yet (see ``_filter_streamed``).
         self.fence_hold: tuple[list[str], list[str], str] | None = None
         self.last_edit = 0.0
+        # The text a reply posted without a stream shows ahead of its cursor: "" for the
+        # placeholder alone; None for no reply posted, one delivery gave the answer, or
+        # one with an edit out or whose last edit raised (what it shows is not known). A
+        # stopped wake turn leaves the reply at it, and leaves a reply at None untouched.
+        self.shown: str | None = None
         self.task_counter = 0  # incrementing task ID for task cards
         self.active_task_id = ""  # current in-progress task
         self.active_task_title = ""  # display title (purpose or tool name)
@@ -850,6 +859,24 @@ class _AnswerStream:
             except Exception:
                 logger.warning("Failed to post chat.update placeholder", exc_info=True)
                 self.stream_ts = None
+            if self.stream_ts:
+                self.shown = ""
+
+    async def _edit_posted(self, ts: str) -> None:
+        """Edit the reply posted without a stream to the answer so far and its cursor.
+
+        ``shown`` follows only an edit that reached Slack; one a native Stop dropped
+        leaves it at the text the thread still shows. While the edit is out, and after
+        one that raised or was cancelled (it may have landed all the same), ``shown`` is
+        None until an edit lands.
+        """
+        from kiro_crew.slack.agent_sessions.fence import turn_muted
+
+        text = redact(self.accumulated)
+        dropped = turn_muted(self.channel, ts=ts)  # the edit's own check, made before it
+        shown, self.shown = self.shown, None
+        if await _safe_update(self.slack, self.channel, ts, text + _CURSOR):
+            self.shown = shown if dropped else text
 
     def _settle_fence_hold(self) -> None:
         """Before a tool card or an approval prompt: what a code fence still holds goes
@@ -981,9 +1008,7 @@ class _AnswerStream:
                 # placeholder to edit. Skip the cursor edit — the final
                 # answer is posted at end of turn from ``accumulated``.
                 if self.stream_ts and self.channel_activation != ACTIVATION_REVIEW:
-                    await _safe_update(
-                        self.slack, self.channel, self.stream_ts, redact(self.accumulated) + _CURSOR
-                    )
+                    await self._edit_posted(self.stream_ts)
             self.last_edit = now
 
     async def on_thinking(self, event: LLMEvent) -> None:
@@ -1094,9 +1119,7 @@ class _AnswerStream:
             # Skip the cursor edit — the final answer is posted by the
             # end-of-turn ``else`` branch with a fresh ``post_message``.
             if self.stream_ts and self.channel_activation != ACTIVATION_REVIEW:
-                await _safe_update(
-                    self.slack, self.channel, self.stream_ts, redact(self.accumulated) + _CURSOR
-                )
+                await self._edit_posted(self.stream_ts)
         self.last_edit = time.monotonic()
 
         # wait tool blocks MCP for up to 30min — finalize the
@@ -1201,9 +1224,7 @@ class _AnswerStream:
             self.accumulated = self.accumulated[: -len(self.tool_line)] + line
             self.tool_line = line
             if self.stream_ts and self.channel_activation != ACTIVATION_REVIEW:
-                await _safe_update(
-                    self.slack, self.channel, self.stream_ts, redact(self.accumulated) + _CURSOR
-                )
+                await self._edit_posted(self.stream_ts)
                 self.last_edit = time.monotonic()
 
     def take_carried(self) -> None:

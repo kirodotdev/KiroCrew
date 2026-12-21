@@ -4184,11 +4184,10 @@ spec the same way kiro-cli v2 does where the wire allows it:
   only the session's own copy is launched with the session's identity, hoisted
   into that array (`hoist_servers_for_session`), and a second declaration of the
   name in the target's entry would launch without it. A server only a config
-  scope switches off, which the agent's own `tools` names
-  (`rewriter_spec._named_in_tools`), is recorded as `NOT_RUN_SCOPE_MUTED` for the
-  session-start notice (`kas_withheld_notice`), the session agent's and each
-  target's alike, so the chat names it instead of leaving its tools to go
-  missing unexplained.
+  scope switches off is left out of the session-start notice
+  (`kas_withheld_notice`) too, the session agent's and each target's alike: the
+  user switched it off, so the chat does not say so
+  ([decision](../../decisions/2026-12-20-a-server-a-global-mcp-config-switches-off-is-not-named-at-session-start.md)).
   A `*` pattern is matched against the agents the spawn gate offers. Of the
   entries the spawn gate keeps (`spawn_allowlist`), an agent named by one with
   no `*` never counts toward `MAX_SUBAGENT_TARGETS` (8), which bounds only the

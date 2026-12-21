@@ -165,9 +165,8 @@ platform, or a glibc older than the engine needs), Kiro Crew stays installed and
 the installer says why a chat on the default agent cannot start there in place
 of its next steps. A first install then exits 3; a re-run over an existing
 install, which is what `kirocrew update` does, exits 0. Pass `--no-kas` (or set
-`KIROCREW_INSTALL_KAS=0`) to use Kiro CLI only: the installer skips the download
-and saves `agent.kas_bundle` off, and the gateway installs the engine when it
-starts. Settings → Agent Harness changes the choice later:
+`KIROCREW_INSTALL_KAS=0`) to skip the download; nothing is saved, and the gateway
+installs the engine when it starts:
 
 ```bash
 curl -fsSL https://download.crew.kiro.dev/cli.sh | sh -s -- --no-kas
@@ -752,13 +751,10 @@ starts and finds none; a failed install is reported as an error by
 `kirocrew kas status` and `kirocrew doctor`. To retry, run `kirocrew kas install`
 yourself.
 
-A kiro-cli you installed yourself still works while the Kiro CLI harness exists:
-a host signed in only to kiro-cli keeps kiro-cli until Kiro Crew is signed in,
-and Settings > Kiro account says that a sign-in there moves new chats to the
-engine. `--no-kas` skips the engine download and saves the Kiro CLI choice
-(`agent.kas_bundle: false`). To pick yourself, choose **Built-in engine** or
-**Kiro CLI** on the KAS row of Settings → Agent Harness (or
-`kirocrew config set agent.kas_bundle true|false`) and restart.
+A kiro-cli you installed yourself is not used: chats run on the engine and ask
+for the Kiro sign-in until Kiro Crew is signed in once. `bash install.sh
+--no-kas` skips the installer's engine download; the gateway then tries it at
+startup, and a Kiro chat installs it if it is still missing.
 
 Then start Kiro Crew:
 
@@ -1356,15 +1352,13 @@ The agent backend did not answer in time. Five common causes:
    all for 10 minutes is treated as a dead stall and the agent is killed to
    recover the slot.
 5. **The host needs a proxy and the service does not have one.** On a
-   corporate network, `kiro-cli` must reach its backend through your proxy. A
+   corporate network, the KAS engine must reach Kiro through your proxy. A
    systemd service inherits none of your shell's `HTTPS_PROXY`/`HTTP_PROXY`
    exports, so a gateway that works when run from your terminal can still time
    out as a service. Set the proxy variables on the unit with a
    [systemd drop-in](#setting-other-environment-variables-systemd-drop-in),
    then `sudo systemctl daemon-reload && sudo systemctl restart kirocrew`.
-   Agent sessions inherit the service environment, so this fixes them, and the
-   first-run setup gate's sign-in probe forwards the same `HTTP_PROXY`,
-   `HTTPS_PROXY`, `NO_PROXY` and `ALL_PROXY` variables to `kiro-cli whoami`.
+   Agent sessions inherit the service environment, so this fixes them.
 
 ### Memory or knowledge search returns nothing
 
