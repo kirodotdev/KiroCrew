@@ -379,7 +379,7 @@ def test_a_missing_binary_is_reported_with_the_install_command(cap, monkeypatch,
     assert cap.main(["--harness", "goose", "--cwd", str(tmp_path)]) == cap.EXIT_USAGE
     err = capsys.readouterr().err
     assert "goose not found" in err
-    assert "download_cli.sh" in err  # the launch record's own install command
+    assert "download_cli" in err  # the launch record's own install command
     assert "GOOSE_BIN" in err
 
 

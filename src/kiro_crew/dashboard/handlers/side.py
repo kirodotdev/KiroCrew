@@ -402,7 +402,7 @@ async def _side_read_only_tools(side_backend: str | None) -> bool:
         # below the verified floor may ignore.
         return await asyncio.to_thread(claude_adapter_honours_session_options)
     if side_backend == ACP_BACKEND_GOOSE:
-        # The confinement is a separate goose home, which only POSIX hosts get.
+        # The confinement is a separate goose home.
         return goose_side_home_supported()
     return True
 

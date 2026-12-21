@@ -15,6 +15,7 @@ in ``VOCABULARY_PATHS``, which is what lets its ``ACP_BACKEND*`` names be define
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import FrozenSet, Mapping
 
@@ -310,9 +311,15 @@ ACP_BACKEND_LAUNCH: Mapping[str, SelfServedLaunch] = {
         acp_args=("acp",),
         bin_env_var="GOOSE_BIN",
         # Pinned to the tested release: the installer's default is the latest
-        # stable release, which the tested-range notice would then warn about.
+        # stable release, which the tested-range notice would then warn about. On
+        # Windows the hint is goose's own PowerShell installer, which puts goose in
+        # ``%USERPROFILE%\.local\bin``, a folder the binary search already covers.
         install_command=(
-            "curl -fsSL https://raw.githubusercontent.com/block/goose/main/"
+            f"$env:GOOSE_VERSION='{GOOSE_TESTED_VERSION}'; Invoke-WebRequest -Uri "
+            "https://raw.githubusercontent.com/block/goose/main/download_cli.ps1 "
+            "-OutFile download_cli.ps1; .\\download_cli.ps1"
+            if os.name == "nt"
+            else "curl -fsSL https://raw.githubusercontent.com/block/goose/main/"
             f"download_cli.sh | GOOSE_VERSION={GOOSE_TESTED_VERSION} bash"
         ),
         protocol_version=1,

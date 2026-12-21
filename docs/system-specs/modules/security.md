@@ -4124,8 +4124,8 @@ under `(allow default)`, never an edition-resolved or user-writable executable.
 Native Windows has no sandbox backend: `detect_backend()` answers `none`,
 `credential_mask_applies` answers False and `wrap_argv` is unchanged, so every
 cron, hook, app backend and MCP probe keeps the Windows default described above.
-Four enforced harnesses are masked there by a narrower mechanism, so they can
-start: Codex, OpenCode, Copilot CLI and Strands, the keys of
+Five enforced harnesses are masked there by a narrower mechanism, so they can
+start: Codex, OpenCode, Copilot CLI, Strands and goose, the keys of
 `tool_gate.WINDOWS_MASK_STATE_FOLDERS`. Membership is a claim that the harness was
 driven live under the mask on a Windows host; an enforced harness that is not
 listed keeps the refusal.
@@ -4155,7 +4155,15 @@ stdlib-only and does four things:
    read from the plans of every live masked spawn in the run folder
    (`exposed_by_plans`), so one session does not hide another's hand-off file;
    a label already on a file exempts nothing, because an ordinary Medium label is
-   one any tool can leave on a credential. The gateway's run-folder sweep removes
+   one any tool can leave on a credential. A harness's own sign-in file that sits
+   outside its state folders (`tool_gate.WINDOWS_MASK_SPARED_LEAVES`: goose's
+   `%APPDATA%\Block\goose\config\secrets.yaml`) is on its plan's hide list and
+   exposed by it, so its launcher labels it readable even after another masked
+   session hid it. A running launcher hides it again once no live plan exposes it;
+   with none running, the file stays readable from Low until the next masked spawn
+   hides it, as an exposed file does. A sign-in file inside a state folder needs
+   none of this: the state folder's walk gives it the Low label back, unless it has
+   a second name. The gateway's run-folder sweep removes
    a file an hour old whoever uses it, so a live launcher stamps its own plan
    every ten minutes (`PLAN_REFRESH_S`); the plan of a launcher that is gone is
    still reclaimed by age. The folders the harness writes

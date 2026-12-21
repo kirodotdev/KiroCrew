@@ -29,6 +29,7 @@ import pytest
 
 from kiro_crew import agent_scratch as sc
 from kiro_crew import platform_compat
+from kiro_crew import platform_compat_files as compat
 from kiro_crew import work_root as wr
 from kiro_crew.mcp_gateway import backend_tmp as bt
 
@@ -344,3 +345,64 @@ class TestReadOnlyHookOnWindows:
 
         assert not victim.exists()
         assert modes and all(m & stat.S_IREAD and m & stat.S_IWRITE for m in modes)
+
+    @_WINDOWS_ONLY
+    def test_a_read_only_file_with_another_name_is_removed_and_never_chmodded(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        """A goose session home hard-links the user's ``secrets.yaml``, and ``git clone
+        --local`` hard-links read-only objects: the name goes, the attribute stays."""
+        original = tmp_path / "secrets.yaml"
+        original.write_bytes(b"key")
+        os.chmod(original, stat.S_IREAD)
+        link = tmp_path / "home" / "secrets.yaml"
+        link.parent.mkdir()
+        os.link(original, link)
+        chmods: list[str] = []
+        monkeypatch.setattr(os, "chmod", lambda p, *_a, **_k: chmods.append(str(p)))
+        failed: list[str] = []
+
+        platform_compat._clear_readonly_and_retry(
+            os.unlink, str(link), OSError("denied"), failed=failed
+        )
+
+        assert chmods == [] and failed == []
+        assert not os.path.lexists(link)
+        assert not os.stat(original).st_mode & stat.S_IWRITE
+
+    @_WINDOWS_ONLY
+    def test_rmtree_force_removes_a_local_clone_of_read_only_hard_links(
+        self, tmp_path: Path
+    ) -> None:
+        shared = tmp_path / "shared" / "objects"
+        shared.mkdir(parents=True)
+        clone = tmp_path / "clone"
+        (clone / "objects").mkdir(parents=True)
+        names = ("pack-a.pack", "pack-a.idx")
+        for name in names:
+            (shared / name).write_bytes(b"x")
+            os.chmod(shared / name, stat.S_IREAD)
+            os.link(shared / name, clone / "objects" / name)
+
+        assert platform_compat.rmtree_force(clone)
+
+        assert not clone.exists()
+        assert all(not os.stat(shared / n).st_mode & stat.S_IWRITE for n in names)
+
+    def test_a_file_with_another_name_is_deleted_by_handle_not_chmodded(self, monkeypatch) -> None:
+        monkeypatch.setattr(compat, "IS_POSIX", False)
+        monkeypatch.setattr(
+            os, "lstat", lambda _p: types.SimpleNamespace(st_mode=stat.S_IFREG | 0o444, st_nlink=2)
+        )
+        chmods: list[str] = []
+        monkeypatch.setattr(os, "chmod", lambda p, *_a, **_k: chmods.append(str(p)))
+        deleted: list[str] = []
+        monkeypatch.setattr(compat, "_win_unlink_ignoring_readonly", deleted.append)
+        failed: list[str] = []
+
+        compat._clear_readonly_and_retry(
+            os.unlink, "C:/home/secrets.yaml", OSError("denied"), failed=failed
+        )
+
+        assert deleted == ["C:/home/secrets.yaml"]
+        assert chmods == [] and failed == []

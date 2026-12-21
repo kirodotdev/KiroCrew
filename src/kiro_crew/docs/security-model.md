@@ -411,7 +411,7 @@ Two further properties:
   there is no Kiro Crew OS sandbox: only a positively-identified official Kiro
   CLI spawn on its v2 engine would delegate to the CLI's own built-in sandbox,
   and Kiro Crew no longer starts kiro-cli for a chat. Codex, OpenCode, Copilot
-  CLI and Strands run behind the Windows credential mask described in the
+  CLI, Strands and goose run behind the Windows credential mask described in the
   [limits](#where-the-layers-stop) section. Every other subprocess —
   including **KAS, the default chat harness**, the **Claude Code** harness,
   and MCP servers, hooks and script cron jobs — runs **unconfined** under the
@@ -639,13 +639,13 @@ that should drive the host-versus-container decision at the end.
   alone, with network access. Codex adds no sandbox of its own there, because it
   cannot start inside Kiro Crew's.
 
-- **On Windows, Codex, OpenCode, Copilot CLI and Strands run behind a credential mask,
+- **On Windows, Codex, OpenCode, Copilot CLI, Strands and goose run behind a credential mask,
   not a sandbox.** They run at Low integrity: they cannot read the credential
   files Kiro Crew masks (`.aws`, `.ssh`, `.netrc`, Kiro Crew's own secrets) and
   can write only their project, state, scratch and temp folders. The rest of
   your user folder stays readable, the network stays open, and Windows
   Credential Manager is not covered. The
-  [Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#codex-opencode-copilot-cli-and-strands-the-harness-mask)
+  [Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#codex-opencode-copilot-cli-strands-and-goose-the-harness-mask)
   lists the limits.
 
 - **A denied-command rule can be waived by its owner.** Where the override card

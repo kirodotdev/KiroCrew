@@ -653,9 +653,10 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         # The one leaf the mask must spare: this harness is enforced, so the mask
         # denies it the whole credential floor, and it resolves its own provider
         # secret from this file. The read gate still refuses the same leaf to the
-        # AGENT's file tools, so the two controls cover different readers. The
-        # Windows leaf is not spared: a goose session is refused on native Windows,
-        # where no OS sandbox applies the mask (``agent_sdk.tool_gate``).
+        # AGENT's file tools, so the two controls cover different readers. On
+        # Windows every spelling of goose's two credential leaves stays on its hide
+        # list, and the Windows harness mask exposes only the copy goose reads
+        # (``tool_gate.WINDOWS_MASK_SPARED_LEAVES``).
         adapter_own_leaves=(".config/goose/secrets.yaml",),
         # Action only, and no state, because for this harness there may be no state
         # to assert: a model served locally on the operator's own machine needs no
@@ -675,12 +676,21 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         # storage for secrets.", reads only ``secrets.yaml``, and answers
         # ``session/prompt`` with -32000 ``Authentication required``. With the key
         # in ``secrets.yaml`` instead, the same run reaches its provider.
+        # On Windows the command is spelled for PowerShell, the shell goose's own
+        # Windows installer runs in, and the keyring is not named as the cause: what a
+        # Low-integrity goose can read from Windows Credential Manager is not measured.
         signed_out_message=(
-            "goose has no provider it can use here: none is configured, or its key "
-            "is in the system keyring, which Kiro Crew's sandbox cannot open. Run "
-            "`GOOSE_DISABLE_KEYRING=true goose configure` in a terminal on the gateway "
-            "host so the key is saved to goose's secrets.yaml, or configure a locally "
-            f"served model, then start a new chat. {HOST_TERMINAL_NOTE}"
+            (
+                "goose has no provider it can use here: none is configured, or goose "
+                "cannot read its key. Run `$env:GOOSE_DISABLE_KEYRING='true'; goose "
+                "configure` in PowerShell"
+                if os.name == "nt"
+                else "goose has no provider it can use here: none is configured, or its "
+                "key is in the system keyring, which Kiro Crew's sandbox cannot open. Run "
+                "`GOOSE_DISABLE_KEYRING=true goose configure` in a terminal"
+            )
+            + " on the gateway host so the key is saved to goose's secrets.yaml, or "
+            f"configure a locally served model, then start a new chat. {HOST_TERMINAL_NOTE}"
         ),
         # Excluded deliberately: it resolves its own provider secret, so a
         # ``kiro-cli logout`` says nothing about whether a running goose session can
