@@ -80,6 +80,33 @@ describe('useTranscriptRows while the background render cannot finish', () => {
     expect(result.current.renderedTranscript.messages).toBe(history)
   })
 
+  it('hands out the items overlay of the rows it shows, not the newest one', () => {
+    // Each items read draws new row objects, which reach rows before the tail,
+    // so a refresh is deferred. The tool rows build their indexes with the
+    // overlay this returns, and must find the rows still on screen in them.
+    const drawnA = { ...history[1], content: 'items reply' }
+    const overlayA: [ChatMessage, ChatMessage][] = [[history[1], drawnA]]
+    const rowsA = [history[0], drawnA, ...history.slice(2)]
+    const displayItemsRef = { current: [] as DisplayItem[] }
+    const { result, rerender } = renderHook(
+      ({ messages, crewItemsOverlay }: { messages: ChatMessage[]; crewItemsOverlay: [ChatMessage, ChatMessage][] }) => useTranscriptRows({
+        messages, transcriptLoaded: true, slotRunning: false, activeSlot: 'chat-a', crewItemsPreview: true, crewItemsOverlay,
+        appToolCallIds: NO_APPS, displayItemsRef, scrollerRef: { current: null },
+      }),
+      { initialProps: { messages: rowsA, crewItemsOverlay: overlayA } },
+    )
+    const drawnB = { ...drawnA }
+    const overlayB: [ChatMessage, ChatMessage][] = [[history[1], drawnB]]
+    const rowsB = [history[0], drawnB, ...history.slice(2)]
+    rerender({ messages: rowsB, crewItemsOverlay: overlayB })
+    expect(result.current.renderedTranscript.messages).toBe(rowsA)
+    expect(result.current.renderedTranscript.crewItemsOverlay).toBe(overlayA)
+    backgroundRenderLands()
+    rerender({ messages: rowsB, crewItemsOverlay: overlayB })
+    expect(result.current.renderedTranscript.messages).toBe(rowsB)
+    expect(result.current.renderedTranscript.crewItemsOverlay).toBe(overlayB)
+  })
+
   it('draws the sent prompt, the reply and a tool row in the render that brings them', () => {
     const { result, rerender } = mount('chat-a', history)
     const shown = () => result.current.renderedTranscript.messages
