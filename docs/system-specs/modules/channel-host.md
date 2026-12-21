@@ -413,17 +413,28 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   hellos that come during it ask for one more, which starts no sooner than 300 s
   after the last ended. Each hello immediately saves its starts as gaps, keeping
   the older start, so live arrivals and restarts cannot move past unread messages.
-  Passes read saved gaps; a hello during a read keeps that gap for the next pass.
-  The opt-in start window is read only in the pass a hello asked for.
+  Passes read saved gaps, conversations and threads from one list in the order
+  saved; a thread a history read finds joins that list, and a hello during a read
+  keeps that gap for the next pass.
+  The opt-in start window is listed once for a hello and starts at that hello's
+  time, however late the pass runs. While a listing request is pending, the window
+  keeps the oldest hello's time and leaves alone only the conversations the feed
+  holds a mark for and has pinned. A conversation with a gap and no mark gets the
+  window's start when its own is newer or gone. A listing that timed out is asked
+  again in the next pass, from the same time, and the pass reads the gaps it has
+  meanwhile. A listing Slack refused is not asked again until the next hello.
   Its calls are 1.5 s apart, through a client that does not retry an HTTP 429.
   On a later page of a gap, the feed waits for Slack's `Retry-After` and retries
   that page, keeping the pages read in memory, at most three waits per page.
-  A 429 on the first page or after those waits ends the pass; the rest runs after
-  the longer of the rest and Slack's `Retry-After`, as does a pass a timeout ended.
+  A 429 on the first page or after those waits ends reads of that method for the
+  pass; the other method continues. The next pass runs after the longer of the
+  rest and all Slack `Retry-After` deadlines, as does a pass a timeout ended.
   A gap whose read fails stays saved and is asked once per paced pass; passes
   are at least 300 s apart. Only a gap Slack answers `thread_not_found` for is
   dropped at once; the thread's tracking marks stay, so it is read on the next
-  connect. A timed-out gap moves behind the others. Deleted threads' gaps stay
+  connect. A gap whose read timed out moves behind the others, thread gaps
+  included, so a history read that keeps timing out does not hold back the thread
+  reads. A rate-limited gap keeps its place. Deleted threads' gaps stay
   absent on retries; the next hello pins their tracked threads again.
   The feed reconnects for as long as it runs: after a session that ended
   within 60 s (a failed connect included) the wait doubles from 5 s to 300 s, and
