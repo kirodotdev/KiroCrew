@@ -168,7 +168,7 @@ describe('AppHost — guard surfaces', () => {
     renderHost(appRecord({ unavailable: { reason: 'PermissionError: denied' } }))
 
     expect(screen.getByTestId('page-title').textContent).toBe('Ledger Lens')
-    expect(screen.getByText(/could not load when the gateway started.*PermissionError: denied/)).toBeTruthy()
+    expect(screen.getByText(/did not load when the gateway started.*PermissionError: denied/)).toBeTruthy()
     expect(screen.queryByTestId('sdk-provider')).toBeNull()
   })
 

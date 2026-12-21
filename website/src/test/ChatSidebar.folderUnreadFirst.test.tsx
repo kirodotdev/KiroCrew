@@ -407,7 +407,7 @@ describe('chat sidebar — move folders with unread chats to the top', () => {
     const view = renderSidebar(folders, ['s-c2'], undefined, slots)
     // C2 holds the unread chat, so it is drawn above C1.
     expect(drawnFolderIds(view.container)).toEqual(['p', 'c2', 'c1'])
-    const holds = 'P contains the pinned folder C1, so it stays listed.'
+    const holds = 'P contains the pinned folder C1 and stays listed.'
     fireEvent.keyDown(view.getByLabelText('Sort and filter sessions'), { key: 'Enter' })
     expect((await view.findByTestId('folder-filter-reason-p')).textContent).toBe(holds)
     fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' })

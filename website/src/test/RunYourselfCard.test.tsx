@@ -89,7 +89,7 @@ describe('RunYourselfCard', () => {
     act(() => { vi.advanceTimersByTime(RUN_IN_TERMINAL_RESULT_FALLBACK_MS + 1) })
     // A failed run is an error, so it goes through ErrorNotice with its hand-off.
     const notice = screen.getByTestId('run-yourself-run-unanswered')
-    expect(notice).toHaveTextContent(/The terminal didn't respond/)
+    expect(notice).toHaveTextContent(/The terminal didn't answer/)
     expect(within(notice).getByRole('button', { name: 'Ask the agent' })).toBeInTheDocument()
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Run in terminal' })).not.toBeInTheDocument()
@@ -149,7 +149,7 @@ describe('RunYourselfCard', () => {
   it('says the terminal is unavailable only when the dashboard has none', () => {
     setTerminalEnabledFlag(false)
     renderWithProviders(<RunYourselfCard code={INSTALL} />)
-    expect(screen.getByRole('status').textContent).toBe("Running commands isn't available here, so copy it into the Terminal app on your computer.")
+    expect(screen.getByRole('status').textContent).toBe("Running commands isn't available here. Copy the command into the Terminal app on your computer.")
   })
 
   it('leaves an explicit refusal to the host and keeps Run', () => {

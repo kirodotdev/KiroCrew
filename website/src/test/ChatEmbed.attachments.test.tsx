@@ -338,7 +338,7 @@ describe('ChatEmbed attachments with the upload grant', () => {
     mockRaw.mockRejectedValueOnce(Object.assign(new Error('API 413'), { status: 413, body: '{"error":"file too large"}' }))
     await act(async () => { mount(GRANTED) })
     fireEvent.paste(screen.getByLabelText('Chat message'), { clipboardData: { files: [pdf()], types: ['Files'] } })
-    expect(await screen.findByTestId('chat-embed-attach-notice')).toHaveTextContent('Upload failed: file too large')
+    expect(await screen.findByTestId('chat-embed-attach-notice')).toHaveTextContent("Couldn't upload this file. file too large")
   })
 })
 

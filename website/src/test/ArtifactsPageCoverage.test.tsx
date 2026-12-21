@@ -1406,7 +1406,7 @@ describe('ArtifactsPage — importing a file', () => {
 
     pick(new File([new Uint8Array([0x68, 0x00, 0x69])], 'binary.txt', { type: 'text/plain' }))
 
-    await waitFor(() => expect(screen.getByText(/isn't UTF-8 text/i)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/is not UTF-8 text/i)).toBeInTheDocument())
   })
 
   it('reports a file that could not be read at all', async () => {

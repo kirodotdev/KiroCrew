@@ -589,7 +589,7 @@ describe('credential lock tag', () => {
     fireEvent.click(getByTestId('credential-tag'))
     const card = getByTestId('credential-card')
     expect(card.textContent).toContain('A credential was removed here')
-    expect(card.textContent).toContain('It was removed before saving, so no saved copy of this conversation contains it')
+    expect(card.textContent).toContain('It was removed before saving, and no saved copy of this conversation contains it')
     expect(card.textContent).toContain('Source: ~/.aws/credentials section [default].')
     expect(card.textContent).toContain('View the value in the built-in Terminal')
     expect(card.textContent).toContain('aws configure get aws_secret_access_key --profile default')

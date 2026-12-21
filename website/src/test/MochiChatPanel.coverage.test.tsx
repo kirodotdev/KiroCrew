@@ -495,7 +495,7 @@ describe('ChatPanel composer', () => {
     sendMessage.mockRejectedValueOnce(new SendRefusedError(409, 'slot agent mismatch'))
     await userEvent.type(composer(), 'keep me')
     await userEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(await screen.findByText('Send failed: slot agent mismatch')).toBeInTheDocument()
+    expect(await screen.findByText("Couldn't send this message. slot agent mismatch")).toBeInTheDocument()
     expect(
       screen.queryByText("Couldn't send — check your connection and try again."),
     ).not.toBeInTheDocument()

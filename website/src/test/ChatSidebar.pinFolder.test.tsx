@@ -114,7 +114,7 @@ const OPS_SLOTS = [
   { key: 'chat-6-600', title: 'ops rota', running: false, messages: 2, folder_id: 'parentF' },
   { key: 'chat-7-700', title: 'deploys session', running: false, messages: 2, folder_id: 'deploysF' },
 ] as unknown as ChatSlot[]
-const HOLDS = 'ops contains the pinned folder oncall, so it stays listed.'
+const HOLDS = 'ops contains the pinned folder oncall and stays listed.'
 
 function renderSidebar(slots: ChatSlot[] = SLOTS, folders: ChatFolder[] = FOLDERS) {
   const defaults = createTestStore().getState()
@@ -420,7 +420,7 @@ describe('the filter menu folder row', () => {
       const row = await screen.findByTestId(`folder-filter-${id}`)
       expect(row.getAttribute('data-disabled')).not.toBeNull()
       expect(screen.getByTestId(`folder-filter-reason-${id}`).textContent)
-        .toBe(`${name} contains the pinned folder oncall, so it stays listed.`)
+        .toBe(`${name} contains the pinned folder oncall and stays listed.`)
     }
   })
 

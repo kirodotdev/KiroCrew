@@ -4325,12 +4325,12 @@ hint line on the card would only repeat it. Run goes through
 `RunInTerminalConfirm` with its sensitive-command warning and, under
 `dashboard.terminal.reuse_current`, its Copy wording, and only the person's confirm
 dispatches `mc:run-in-terminal`. With no dashboard terminal, the card shows only Copy and
-the line "Running commands isn't available here, so copy it into the Terminal app on your computer." An explicit `ok: false` (a chat on a
+the line "Running commands isn't available here. Copy the command into the Terminal app on your computer." An explicit `ok: false` (a chat on a
 Session Environment, a cwd still loading) is a refusal the bridge already explains with
 its own notice, so the card adds nothing and keeps Run; `useRunInTerminal` reports
 `noAnswer` only for the fallback deadline. When a run gets no answer at all, the card
 shows that failure as an inline `ErrorNotice`
-with the `askAgent` hand-off, ("The terminal didn't respond, so copy it into the Terminal app on your computer."); closing it, like closing the copy error, clears the state it reports, so Run comes back, drops the Run button for
+with the `askAgent` hand-off, ("The terminal didn't answer. Copy the command into the Terminal app on your computer."); closing it, like closing the copy error, clears the state it reports, so Run comes back, drops the Run button for
 the rest of its life unless the error is closed, and leaves Copy, so it never offers a
 button its own error says will not work. The built-in terminal is called "terminal"
 throughout; the computer's own Terminal app appears only in the two fallback lines. The no-terminal line is plain text, because it is how the host is set up,

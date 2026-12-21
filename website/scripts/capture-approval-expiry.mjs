@@ -14,10 +14,10 @@
  *   tool approval + `decision: 'expired'`  → the permission row settles (the
  *     bar with Allow once / Reject unmounts) instead of staying actionable;
  *   spawn approval + `decision: 'expired'` → the pending card terminates with
- *     the catalog sentence "The approval wait expired, so the request was
+ *     the catalog sentence "The approval wait expired. The request was
  *     denied." in its error slot, not the raw `expired` token;
  *   spawn approval + `approved: false`     → the card carries "The approval was
- *     rejected, so the request was denied.", not the raw `rejected` token.
+ *     rejected. The request was denied.", not the raw `rejected` token.
  *
  * Each state is ASSERTED before it is pictured, so the harness exits non-zero
  * when the card keeps a live button or the error slot carries a bare token —
@@ -38,8 +38,8 @@ const PROJECT = '/home/user/workspace/KiroCrew'
  *  `hooks.useWebSocket.approval_wait_expired` / `approval_rejected` in
  *  src/i18n/locales/en.manual.json. Spelled here rather than imported so a
  *  drift in the catalog fails this harness instead of moving its bar. */
-const EXPIRED_SENTENCE = 'The approval wait expired, so the request was denied.'
-const REJECTED_SENTENCE = 'The approval was rejected, so the request was denied.'
+const EXPIRED_SENTENCE = 'The approval wait expired. The request was denied.'
+const REJECTED_SENTENCE = 'The approval was rejected. The request was denied.'
 
 /** Bare decision tokens that used to land in the card's error slot. */
 const RAW_TOKENS = new Set(['expired', 'rejected', 'stale'])

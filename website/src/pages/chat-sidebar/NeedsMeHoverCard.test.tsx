@@ -458,7 +458,7 @@ describe('NeedsMeHoverCard', () => {
     const box = await screen.findByTestId('needs-me-reply')
     fireEvent.change(box, { target: { value: 'my take' } })
     fireEvent.keyDown(box, { key: 'Enter' })
-    await screen.findByText('Someone else replied first, so this reply was not sent.')
+    await screen.findByText('Someone else replied first.')
     // The composer's notice would offer to send the composer's draft instead: none is published.
     expect(sendRaceNoticeFor('gate')).toBeNull()
     expect((box as HTMLTextAreaElement).value).toBe('my take')
