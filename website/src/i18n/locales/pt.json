@@ -6639,7 +6639,7 @@
       "back": "Voltar",
       "browser_live": "Navegador — ao vivo",
       "can_t_preview_this_dashboard_here": "Não é possível visualizar este painel aqui",
-      "some_pages_refuse_embedding_and_appear_blank": "Algumas páginas não permitem incorporação e aparecem em branco aqui.",
+      "some_pages_refuse_embedding_and_appear_blank": "Nota: algumas páginas não permitem ser incorporadas aqui e aparecem em branco.",
       "frame_navigation_blocked_title": "Esta página não pode abrir dentro da visualização",
       "frame_navigation_blocked_body": "Algumas páginas, como o login do Google ou do GitHub, não carregam dentro de outro app. Abra seu app em uma nova aba do navegador para continuar por lá.",
       "frame_navigation_blocked_origin": "Bloqueado: {{origin}}",

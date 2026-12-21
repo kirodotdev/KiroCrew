@@ -3300,7 +3300,7 @@
       "responsive_desktop": "Responsive (desktop)",
       "can_t_preview_this_dashboard_here": "Can't preview this dashboard here",
       "this_url_is_the_dashboard_s_own_server_which_ref": "This URL is the dashboard's own server, which refuses to be embedded. Enter a dev server URL instead.",
-      "some_pages_refuse_embedding_and_appear_blank": "Some pages don't allow embedding and appear blank here.",
+      "some_pages_refuse_embedding_and_appear_blank": "Note: Some pages don't allow embedding and appear blank here.",
       "frame_navigation_blocked_title": "This page can't open inside the preview",
       "frame_navigation_blocked_body": "Some pages, like Google or GitHub sign-in, won't load inside another app. Open your app in a new browser tab to continue there.",
       "frame_navigation_blocked_origin": "Blocked: {{origin}}",

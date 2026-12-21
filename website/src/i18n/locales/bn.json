@@ -6527,7 +6527,7 @@
       "back": "পেছনে",
       "browser_live": "ব্রাউজার — লাইভ",
       "can_t_preview_this_dashboard_here": "এই ড্যাশবোর্ড এখানে প্রিভিউ করা যাবে না",
-      "some_pages_refuse_embedding_and_appear_blank": "কিছু পৃষ্ঠা এমবেড করার অনুমতি দেয় না এবং এখানে ফাঁকা দেখায়।",
+      "some_pages_refuse_embedding_and_appear_blank": "নোট: কিছু পেজ এখানে এমবেড হতে দেয় না এবং ফাঁকা দেখায়।",
       "frame_navigation_blocked_title": "এই পেজটি প্রিভিউয়ের ভেতরে খোলা যাবে না",
       "frame_navigation_blocked_body": "কিছু পেজ, যেমন Google বা GitHub সাইন-ইন, অন্য অ্যাপের ভেতরে লোড হয় না। তোমার অ্যাপটি ব্রাউজারের নতুন ট্যাবে খোলো এবং সেখানেই এগিয়ে যাও।",
       "frame_navigation_blocked_origin": "আটকানো হয়েছে: {{origin}}",

@@ -6415,7 +6415,7 @@
       "back": "后退",
       "browser_live": "浏览器 — 实时",
       "can_t_preview_this_dashboard_here": "无法在此预览此仪表板",
-      "some_pages_refuse_embedding_and_appear_blank": "有些页面不允许嵌入，在这里会显示为空白。",
+      "some_pages_refuse_embedding_and_appear_blank": "提示：有些页面不允许在这里嵌入，会显示为空白。",
       "frame_navigation_blocked_title": "此页面无法在预览中打开",
       "frame_navigation_blocked_body": "有些页面（例如 Google、GitHub 登录页）不会在其他应用内加载。请在新的浏览器标签页中打开你的应用，在那里继续。",
       "frame_navigation_blocked_origin": "已拦截：{{origin}}",

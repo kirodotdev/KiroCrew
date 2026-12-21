@@ -6639,7 +6639,7 @@
       "back": "Retour",
       "browser_live": "Navigateur — en direct",
       "can_t_preview_this_dashboard_here": "Impossible de prévisualiser ce tableau de bord ici",
-      "some_pages_refuse_embedding_and_appear_blank": "Certaines pages n’autorisent pas l’intégration et apparaissent vides ici.",
+      "some_pages_refuse_embedding_and_appear_blank": "Remarque : certaines pages n’autorisent pas l’intégration ici et apparaissent vides.",
       "frame_navigation_blocked_title": "Cette page ne peut pas s’ouvrir dans l’aperçu",
       "frame_navigation_blocked_body": "Certaines pages, comme la connexion Google ou GitHub, ne se chargent pas dans une autre application. Ouvre ton application dans un nouvel onglet du navigateur pour continuer là-bas.",
       "frame_navigation_blocked_origin": "Bloqué : {{origin}}",

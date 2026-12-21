@@ -6527,7 +6527,7 @@
       "back": "पीछे",
       "browser_live": "ब्राउज़र — लाइव",
       "can_t_preview_this_dashboard_here": "इस डैशबोर्ड का पूर्वावलोकन यहाँ नहीं किया जा सकता",
-      "some_pages_refuse_embedding_and_appear_blank": "कुछ पेज एम्बेड करने की अनुमति नहीं देते और यहाँ खाली दिखते हैं।",
+      "some_pages_refuse_embedding_and_appear_blank": "ध्यान दें: कुछ पेज यहाँ एम्बेड होने नहीं देते और खाली दिखते हैं।",
       "frame_navigation_blocked_title": "यह पेज पूर्वावलोकन में नहीं खुल सकता",
       "frame_navigation_blocked_body": "कुछ पेज, जैसे Google या GitHub साइन-इन, किसी दूसरे ऐप के अंदर लोड नहीं होते। अपना ऐप ब्राउज़र के नए टैब में खोलो और वहीं आगे बढ़ो।",
       "frame_navigation_blocked_origin": "रोका गया: {{origin}}",

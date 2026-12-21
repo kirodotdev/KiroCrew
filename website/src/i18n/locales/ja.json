@@ -6415,7 +6415,7 @@
       "back": "戻る",
       "browser_live": "ブラウザー — ライブ",
       "can_t_preview_this_dashboard_here": "このダッシュボードはここでプレビューできません",
-      "some_pages_refuse_embedding_and_appear_blank": "一部のページは埋め込みを許可しておらず、ここでは空白で表示されます。",
+      "some_pages_refuse_embedding_and_appear_blank": "補足：一部のページはここへの埋め込みを許可しておらず、空白で表示されます。",
       "frame_navigation_blocked_title": "このページはプレビュー内で開けません",
       "frame_navigation_blocked_body": "Google や GitHub のサインインなど、一部のページはほかのアプリの中では読み込まれません。ブラウザーの新しいタブでアプリを開いて、そこで続けてください。",
       "frame_navigation_blocked_origin": "ブロック済み：{{origin}}",

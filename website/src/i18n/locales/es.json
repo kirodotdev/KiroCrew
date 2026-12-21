@@ -6639,7 +6639,7 @@
       "back": "Atrás",
       "browser_live": "Navegador: en directo",
       "can_t_preview_this_dashboard_here": "Aquí no se puede ver la vista previa de este panel",
-      "some_pages_refuse_embedding_and_appear_blank": "Algunas páginas no permiten incrustarse y aparecen en blanco aquí.",
+      "some_pages_refuse_embedding_and_appear_blank": "Nota: algunas páginas no permiten incrustarse aquí y aparecen en blanco.",
       "frame_navigation_blocked_title": "Esta página no se puede abrir dentro de la vista previa",
       "frame_navigation_blocked_body": "Algunas páginas, como el inicio de sesión de Google o GitHub, no se cargan dentro de otra aplicación. Abre tu aplicación en una pestaña nueva del navegador para continuar allí.",
       "frame_navigation_blocked_origin": "Bloqueado: {{origin}}",

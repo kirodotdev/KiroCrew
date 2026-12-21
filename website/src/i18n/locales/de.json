@@ -6527,7 +6527,7 @@
       "back": "Zurück",
       "browser_live": "Browser — live",
       "can_t_preview_this_dashboard_here": "Dieses Dashboard kann hier nicht in der Vorschau angezeigt werden",
-      "some_pages_refuse_embedding_and_appear_blank": "Manche Seiten erlauben kein Einbetten und erscheinen hier leer.",
+      "some_pages_refuse_embedding_and_appear_blank": "Hinweis: Manche Seiten erlauben das Einbetten hier nicht und erscheinen leer.",
       "frame_navigation_blocked_title": "Diese Seite kann nicht in der Vorschau geöffnet werden",
       "frame_navigation_blocked_body": "Manche Seiten, etwa die Anmeldung bei Google oder GitHub, laden nicht in einer anderen App. Öffne deine App in einem neuen Browser-Tab, um dort weiterzumachen.",
       "frame_navigation_blocked_origin": "Blockiert: {{origin}}",

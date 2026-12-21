@@ -6751,7 +6751,7 @@
       "back": "Назад",
       "browser_live": "Браузер — активен",
       "can_t_preview_this_dashboard_here": "Эту панель нельзя показать здесь",
-      "some_pages_refuse_embedding_and_appear_blank": "Некоторые страницы не разрешают встраивание и выглядят здесь пустыми.",
+      "some_pages_refuse_embedding_and_appear_blank": "Примечание: некоторые страницы не разрешают встраивание здесь и отображаются пустыми.",
       "frame_navigation_blocked_title": "Эту страницу нельзя открыть в предпросмотре",
       "frame_navigation_blocked_body": "Некоторые страницы, например вход в Google или GitHub, не загружаются внутри другого приложения. Открой приложение в новой вкладке браузера и продолжи там.",
       "frame_navigation_blocked_origin": "Заблокировано: {{origin}}",

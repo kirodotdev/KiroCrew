@@ -6639,7 +6639,7 @@
       "back": "Indietro",
       "browser_live": "Browser — in diretta",
       "can_t_preview_this_dashboard_here": "Impossibile visualizzare l'anteprima di questa dashboard qui",
-      "some_pages_refuse_embedding_and_appear_blank": "Alcune pagine non consentono l’incorporamento e qui appaiono vuote.",
+      "some_pages_refuse_embedding_and_appear_blank": "Nota: alcune pagine non permettono di essere incorporate qui e appaiono vuote.",
       "frame_navigation_blocked_title": "Questa pagina non può aprirsi nell’anteprima",
       "frame_navigation_blocked_body": "Alcune pagine, come l’accesso a Google o GitHub, non si caricano dentro un’altra app. Apri la tua app in una nuova scheda del browser per continuare lì.",
       "frame_navigation_blocked_origin": "Bloccato: {{origin}}",
