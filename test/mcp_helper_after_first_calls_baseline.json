@@ -834,6 +834,7 @@
    "kiro_crew.trigger_match",
    "kiro_crew.trust_patterns",
    "kiro_crew.unchanged_file",
+   "kiro_crew.unscoped_agents",
    "kiro_crew.url_token_end",
    "kiro_crew.user_json",
    "kiro_crew.validation",
