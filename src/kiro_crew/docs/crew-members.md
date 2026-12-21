@@ -458,7 +458,7 @@ bidi control the save took out, by its code point, and the answer to the Bot's
   the Check-ins card there links back here.
   When the monthly review finds the goal or its key results no longer fit the
   work, it puts a card in the chat proposing new ones; nothing changes until you
-  press it.
+  press it, unless you turned on `self_apply` for it (below).
 
 The goal is stored in the Bot's goal record,
 `member-records/member-goals/<slug>.json` in Kiro Crew's data folder, apart
