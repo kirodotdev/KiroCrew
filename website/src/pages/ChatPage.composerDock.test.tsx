@@ -120,6 +120,15 @@ describe('ComposerDockView', () => {
     }
   })
 
+  it.each([
+    [false, true],
+    [true, false],
+    [undefined, false],
+  ])('shows an auto chat as routed only once its agent is known to set no model (agent sets one: %s)', (agentSetsModel, routed) => {
+    render(<ComposerDockView {...dockProps({ jevRouteOn: true, agentSetsModel, currentSlot: { key: 'slot-a', project: '/p', model: 'auto' } as never })} />)
+    expect(seen.chatInput!.modelIsJevRouted).toBe(routed)
+  })
+
   it('dismisses the prefill hint from the composer', () => {
     const setPrefillHint = vi.fn()
     render(<ComposerDockView {...dockProps({ setPrefillHint })} />)
