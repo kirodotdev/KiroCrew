@@ -41,6 +41,7 @@ from kiro_crew.kas_workflows import router as router_mod
 from kiro_crew.kas_workflows import wire
 from kiro_crew.kas_workflows.router import KasWorkflowError, KasWorkflowRouter
 from kiro_crew.providers.base import LLMEvent
+from kiro_crew.runtime_ownership import CHAT_RUNTIME_CAP, RUNTIME_OWNERSHIP
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
@@ -244,6 +245,29 @@ class _KiroAgent:
         provider.memory_mode = "persistent"
         provider.is_alive.return_value = True
         provider.is_process_alive = MagicMock(return_value=True)
+        # The lease slot an ``AcpSessionProvider`` has: the session takes its lease on
+        # the runtime at registration and gives it up when it ends.
+        provider._runtime_lease = None
+
+        async def acquire_runtime_lease() -> None:
+            if provider._runtime_lease is not None:
+                return
+
+            async def spawned() -> AcpRuntime:
+                return rt
+
+            acquisition = await RUNTIME_OWNERSHIP.acquire(
+                rt, session_key or "", spawned, cap=CHAT_RUNTIME_CAP
+            )
+            provider._runtime_lease = acquisition.lease
+
+        async def release_runtime_lease() -> None:
+            lease, provider._runtime_lease = provider._runtime_lease, None
+            if lease is not None:
+                await RUNTIME_OWNERSHIP.release(lease)
+
+        provider.acquire_runtime_lease = AsyncMock(side_effect=acquire_runtime_lease)
+        provider.release_runtime_lease = AsyncMock(side_effect=release_runtime_lease)
         provider.mark_keepalive_routed = MagicMock()
         provider.set_mcp_report_changed_hook = MagicMock()
         provider.set_mcp_consent_hook = MagicMock()
@@ -349,6 +373,7 @@ class _KiroAgent:
         provider = self.providers[session_id]
         provider.is_alive.return_value = False
         provider.is_process_alive.return_value = False
+        provider.client.runtime._process.returncode = 1
 
     def had_tools(self) -> list[bool]:
         """Whether each turn so far had the workflow tools, in order."""

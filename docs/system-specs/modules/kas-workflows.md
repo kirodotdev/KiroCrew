@@ -257,7 +257,9 @@ nobody watches.
   with the value it reads under that chat's `slot_switch_session_lock`, so a flip
   and a flip back while a turn holds the lock send no stale value, to a session
   that is a dashboard chat's Kiro
-  Agent session on a running process and an engine at the minimum, whose agent list
+  Agent session holding its runtime lease (`runtime_ownership.holds_runtime_lease`)
+  on a runtime the lease table counts live (`leases_on_runtime`) and an engine at
+  the minimum, whose agent list
   was sent the tool names (`chat.takes_workflow_switch`) and whose record differs
   from the switch; `on` also needs `workflow_sink.routes_runs`. KAS applies a set on
   an idle session at once and holds a set that arrives during a turn to that turn's

@@ -8,8 +8,8 @@ background job turn, on the same session and process, and the turn that was runn
 keeps its tools to its end.
 
 :func:`follow_switch` runs when the switch changes and sends the switch as it reads
-under each chat's session lock: each open chat whose live
-session is a Kiro Agent session on a running process, on an engine at Kiro Crew's
+under each chat's session lock: each open chat whose live session is a Kiro Agent
+session holding its runtime lease on a live runtime, on an engine at Kiro Crew's
 minimum, whose agent list was sent the workflow tool names
 (``chat.takes_workflow_switch``) and whose record disagrees with the switch, gets
 one call. A chat with no running process gets nothing: its next ``session/load``
@@ -131,11 +131,12 @@ async def _send_switch(state: Any, session_key: str, enabled: bool) -> Exception
 def _takes_the_call(session_key: str, provider: Any, enabled: bool) -> bool:
     """Whether *provider*, *session_key*'s live session, is sent the switch now.
 
-    A dashboard chat's Kiro Agent session on a running process and an engine at the
-    minimum, whose agent list has the workflow tool names and whose record differs
-    from *enabled* or had a set fail (``chat.switch_unsettled``); for on, also on a
-    process whose sink routes runs.
+    A dashboard chat's Kiro Agent session that holds its runtime lease on a live
+    runtime and an engine at the minimum, whose agent list has the workflow tool
+    names and whose record differs from *enabled* or had a set fail
+    (``chat.switch_unsettled``); for on, also on a process whose sink routes runs.
     """
+    from kiro_crew import runtime_ownership
     from kiro_crew.acp.kas_engine_features import engine_switches_workflows
     from kiro_crew.acp.workflow_sink import routes_runs
     from kiro_crew.kas_workflows import chat
@@ -145,8 +146,12 @@ def _takes_the_call(session_key: str, provider: Any, enabled: bool) -> bool:
     if binding is None or not chat.is_chat_session_key(session_key):
         return False
     runtime = binding[0]
-    alive = getattr(provider, "is_process_alive", None)
-    if not callable(alive) or alive() is not True:
+    # Liveness through the session's lease: it still holds the lease it took at
+    # registration, and the lease table counts a live lease on its runtime (none for
+    # a runtime whose process ended).
+    if not runtime_ownership.holds_runtime_lease(provider):
+        return False
+    if runtime_ownership.RUNTIME_OWNERSHIP.leases_on_runtime(runtime) <= 0:
         return False
     if not chat.takes_workflow_switch(session_key, provider):
         return False
