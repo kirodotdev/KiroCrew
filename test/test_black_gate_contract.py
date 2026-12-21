@@ -539,11 +539,167 @@ def test_a_black_pin_change_measures_the_whole_tree_and_catches_graduation(
         changed={"pyproject.toml"},
         unformatted=set(),
         baseline=["src/old.py"],
-        files=["pyproject.toml", "src/old.py"],
+        files=["src/old.py"],
     )
+    (tmp_path / "pyproject.toml").write_text(_pyproject(pin="2.0"), encoding="utf-8")
+    monkeypatch.setattr(gate, "_base_pyproject", lambda label: _pyproject(pin="1.0"))
     assert gate.main(argv) == 1
     assert calls == [gate.DEFAULT_TARGETS]
     assert "src/old.py" in capsys.readouterr().out
+
+
+def _pyproject(*, pin: str = "1.0", line_length: int | str = 100, other: str = "a==1") -> str:
+    return (
+        f'[dependency-groups]\ndev = [\n    "black=={pin}",\n    "{other}",\n]\n\n'
+        f"[tool.black]\nline-length = {line_length}\n"
+    )
+
+
+def _included(*, include: bool = True) -> str:
+    """``dev`` takes black from ``dev-base`` through ``include-group``, as the real file does."""
+    entry = '{include-group = "dev-base"}' if include else '"a==1"'
+    return (
+        f"[dependency-groups]\ndev = [\n    {entry},\n]\n"
+        'dev-base = [\n    "black==1.0",\n]\n\n[tool.black]\nline-length = 100\n'
+    )
+
+
+@pytest.mark.parametrize(
+    ("base", "head", "reason"),
+    [
+        (_pyproject(), _pyproject(line_length=88), "the black pin or [tool.black] changed"),
+        (_pyproject(), _pyproject(pin="2.0"), "the black pin or [tool.black] changed"),
+        # Equal under Python's ==, different TOML types: black rejects the float and the bool.
+        (_pyproject(), _pyproject(line_length="100.0"), "the black pin or [tool.black] changed"),
+        (
+            _pyproject(line_length=1),
+            _pyproject(line_length="true"),
+            "the black pin or [tool.black] changed",
+        ),
+        (None, _pyproject(), "pyproject.toml at the base could not be read"),
+        ("not = [toml", _pyproject(), "the black pin or [tool.black] changed"),
+        # The pin text stays in the file but moves to a group `dev` does not include.
+        (_included(), _included(include=False), "the black pin or [tool.black] changed"),
+        (
+            _pyproject(pin="x").replace('"black==x",', ""),
+            _pyproject(pin="x").replace('"black==x",', ""),
+            "the black pin or [tool.black] changed",
+        ),
+    ],
+    ids=[
+        "black-table",
+        "black-pin",
+        "line-length-int-to-float",
+        "line-length-int-to-bool",
+        "base-unreadable",
+        "base-unparsable",
+        "pin-leaves-ci-group",
+        "no-pin-in-ci-group",
+    ],
+)
+def test_a_pyproject_edit_to_black_settings_measures_the_whole_tree(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    base: str | None,
+    head: str,
+    reason: str,
+) -> None:
+    calls, argv = _scoped_gate(
+        monkeypatch,
+        tmp_path,
+        changed={"src/a.py", "pyproject.toml"},
+        unformatted=set(),
+        baseline=[],
+        files=["src/a.py"],
+    )
+    (tmp_path / "pyproject.toml").write_text(head, encoding="utf-8")
+    monkeypatch.setattr(gate, "_base_pyproject", lambda label: base)
+    gate.main(argv)
+    assert calls == [gate.DEFAULT_TARGETS]
+    assert f"whole tree, {reason}" in capsys.readouterr().out
+
+
+def test_an_unreadable_head_pyproject_measures_the_whole_tree(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls, argv = _scoped_gate(
+        monkeypatch,
+        tmp_path,
+        changed={"src/a.py", "pyproject.toml"},
+        unformatted=set(),
+        baseline=[],
+        files=["src/a.py"],
+    )
+    (tmp_path / "pyproject.toml").write_bytes(b"\xff\xfe[tool.black]\n")
+    monkeypatch.setattr(gate, "_base_pyproject", lambda label: _pyproject())
+    gate.main(argv)
+    assert calls == [gate.DEFAULT_TARGETS]
+    assert "whole tree, pyproject.toml could not be read" in capsys.readouterr().out
+
+
+def test_a_pyproject_edit_outside_black_settings_stays_scoped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # A dev-dependency pin cannot change black's verdict; forcing the whole tree
+    # for one made backend-lint run ~20 min of black and time out on a hosted runner.
+    calls, argv = _scoped_gate(
+        monkeypatch,
+        tmp_path,
+        changed={"src/a.py", "pyproject.toml"},
+        unformatted=set(),
+        baseline=["src/old.py"],
+        files=["src/a.py", "src/old.py"],
+    )
+    (tmp_path / "pyproject.toml").write_text(_pyproject(other="segno==1.6.6"), encoding="utf-8")
+    monkeypatch.setattr(gate, "_base_pyproject", lambda label: _pyproject())
+    assert gate.main(argv) == 0
+    assert calls == [("src/a.py",)]
+
+
+def test_a_pin_reached_through_include_group_stays_scoped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls, argv = _scoped_gate(
+        monkeypatch,
+        tmp_path,
+        changed={"src/a.py", "pyproject.toml"},
+        unformatted=set(),
+        baseline=[],
+        files=["src/a.py"],
+    )
+    head = _included().replace('"black==1.0",', '"black==1.0",\n    "b==2",')
+    (tmp_path / "pyproject.toml").write_text(head, encoding="utf-8")
+    monkeypatch.setattr(gate, "_base_pyproject", lambda label: _included())
+    assert gate.main(argv) == 0
+    assert calls == [("src/a.py",)]
+
+
+def test_the_real_pyproject_resolves_the_ci_black_pin() -> None:
+    text = (gate.ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    settings = gate._black_settings(text)
+    assert settings is not None
+    assert settings[1] == [f"black=={gate.BLACK_PIN.search(text).group(1)}"]
+
+
+def test_the_base_pyproject_is_read_at_the_scope_base(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[tuple[str, str]] = []
+
+    class _Scope:
+        @staticmethod
+        def base_ref(label: str, *, cwd: Path | None = None) -> str | None:
+            return "BASE" if label == "main...HEAD" else None
+
+        @staticmethod
+        def show_at(base: str, path: str, *, cwd: Path | None = None) -> str | None:
+            asked.append((base, path))
+            return "x = 1\n"
+
+    monkeypatch.setattr(gate, "_load_scope", lambda: _Scope)
+    assert gate._base_pyproject("main...HEAD") == "x = 1\n"
+    assert asked == [("BASE", "pyproject.toml")]
+    assert gate._base_pyproject("fake scope") is None
+    assert len(asked) == 1
 
 
 @pytest.mark.parametrize(
