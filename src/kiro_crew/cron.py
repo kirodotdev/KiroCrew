@@ -967,6 +967,10 @@ class CronService:
                 return job
         return None
 
+    def history_file_shared(self, job_id: str, others: list[str]) -> bool:
+        """Whether *job_id*'s run-history file is also one of *others*' on this disk."""
+        return self._history.shares_job_file(job_id, others)
+
     def _delete_history_of(self, job_ids: list[str]) -> None:
         """Delete the run history of removed jobs. WORKER-THREAD or loop-less only.
 

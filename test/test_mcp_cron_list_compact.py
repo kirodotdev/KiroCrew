@@ -316,7 +316,11 @@ class TestCronListValidation:
 
     def test_ids_too_long_per_item_rejected(self):
         with pytest.raises(ValidationError):
-            _validate_args("cron_list", {"ids": ["a" * 17]})
+            _validate_args("cron_list", {"ids": ["a" * 65]})
+
+    def test_ids_carried_over_17_char_id_accepted(self):
+        cleaned = _validate_args("cron_list", {"ids": ["a" * 17]})
+        assert cleaned.get("ids") == ["a" * 17]
 
     def test_ids_empty_list_accepted(self):
         cleaned = _validate_args("cron_list", {"ids": []})

@@ -190,6 +190,23 @@ async def api_cron_run(request: web.Request) -> web.Response:
         except CronStoreUnreadable as exc:
             return _cron_unreadable_response(exc)
         return await _run_target_missing(state, job_id)
+    # On a case-insensitive disk two stored ids that differ only in case share one
+    # run-history file, so a run of either would write into the other's history.
+    # get_job_async above has just synced the cache, so this read is fresh.
+    twins = [
+        other.id
+        for other in state.crons.list_jobs(include_disabled=True)
+        if other.id != job_id and other.id.casefold() == job_id.casefold()
+    ]
+    if twins and await asyncio.to_thread(state.crons.history_file_shared, job_id, twins):
+        return web.json_response(
+            {
+                "error": "another stored job's id differs from this one only in letter case, "
+                "so both would write one run-history file; rename one of them to run it",
+                "code": "case_twin",
+            },
+            status=422,
+        )
     # Admitted under the person who asked for it, as their own turns are.
     initiator = await run_initiator(request)
     # trigger_run is await-free, so although the awaits above let two concurrent

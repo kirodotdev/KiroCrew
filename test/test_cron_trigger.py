@@ -291,9 +291,9 @@ class TestTriggerCronJob:
         assert ok is False
         assert "Invalid job ID format" in msg
 
-    def test_invalid_job_id_too_short(self, mock_dashboard):
+    def test_invalid_job_id_too_long(self, mock_dashboard):
         port, cfg_dir = mock_dashboard
-        ok, msg = trigger_cron_job("ab", port, cfg_dir / ".local_secret")
+        ok, msg = trigger_cron_job("a" * 65, port, cfg_dir / ".local_secret")
         assert ok is False
         assert "Invalid job ID format" in msg
 

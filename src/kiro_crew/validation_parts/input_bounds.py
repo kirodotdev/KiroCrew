@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from kiro_crew.constants import WINDOWS_DEVICE_STEMS
 from kiro_crew.lesson_tiers import LESSON_APPLIES_VALUES
 
 # ── Constants ──
@@ -426,8 +427,20 @@ JIRA_ISSUE_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]+-\d+$")
 # Valid Jira site URL pattern (Atlassian Cloud only)
 JIRA_SITE_URL_RE = re.compile(r"^https://[a-zA-Z0-9][a-zA-Z0-9._-]{0,253}\.atlassian\.net/?$")
 
-# Valid cron job ID pattern (hex)
-_JOB_ID_RE = re.compile(r"^[a-f0-9]{1,16}$")
+# A cron job id, the one grammar every job-id check shares (the cron tool schemas
+# here, the hand trigger in ``cron_trigger``). New jobs get 8 lowercase hex
+# characters (``cron_service.fields``), but a store carried over from an older
+# install can hold other ids, and the scheduler runs those jobs, so any id of
+# characters safe in a URL path and a file name is accepted. It starts with a
+# letter or digit, so it is never ``_index`` (cron history's shared index file,
+# ``_index.jsonl``, beside each job's ``<id>.jsonl``) and never reads as a CLI
+# flag, and it is never a Windows device name (``NUL``, ``COM1``, any case),
+# which Windows opens as the device even with ``.jsonl`` after it. ``\A``/``\Z``,
+# not ``^``/``$``: the schema engine uses ``match``, and ``$`` also matches
+# before a trailing newline.
+_JOB_ID_RE = re.compile(
+    r"\A(?!(?i:" + "|".join(sorted(WINDOWS_DEVICE_STEMS)) + r")\Z)[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z"
+)
 
 # A cron caller_session is "cron:<job_id>" or "cron:<job_id>:<run_id>".
 # Validates the field before it escalates send_message routing from
