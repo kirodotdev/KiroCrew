@@ -1687,7 +1687,10 @@ def _projected_spawn_spec(self: AcpRuntime) -> dict[str, Any] | None:
     observation of a file a revocation could land in between. Every other
     agent is resolved the way ``KasHarness.session_extras`` resolves it,
     through ``resolve_projected_spec``, so the two cannot disagree about which
-    spec a session runs.
+    spec a session runs. A Bot's worker process started for one session gets
+    that session's worker spec, the Bot's own file merged in
+    (``mate_worker_projection``), as the projection does; a process other
+    sessions run on keeps the stock worker spec.
     """
     snapshot = self._derived_spec_snapshot
     spec = getattr(snapshot, "spec", None)
@@ -1700,12 +1703,16 @@ def _projected_spawn_spec(self: AcpRuntime) -> dict[str, Any] | None:
     # materializes a spec that grants one.
     ensure_agent_materialized(self._agent)
     # Deferred: the harness module imports this package's types at its own top level.
-    from kiro_crew.acp.harness.kas import resolve_projected_spec
+    from kiro_crew.acp.harness.kas import (
+        MATE_WORKER_AGENT,
+        mate_worker_projection,
+        resolve_projected_spec,
+    )
 
     try:
-        return resolve_projected_spec(
+        spec, prompt_dir = resolve_projected_spec(
             kiro_agents_dir(), self._agent, getattr(self, "_work_dir", None)
-        )[0]
+        )
     except Exception:
         logger.warning(
             "agent %r: spec unreadable at spawn; MCP Tool Search stays off for this process",
@@ -1713,6 +1720,19 @@ def _projected_spawn_spec(self: AcpRuntime) -> dict[str, Any] | None:
             exc_info=True,
         )
         return None
+    founder = getattr(self, "_founder_session_key", "")
+    if (
+        self._agent != MATE_WORKER_AGENT
+        or not founder
+        or getattr(self, "_founder_hosts_other_sessions", None) is True
+    ):
+        return spec
+    try:
+        return mate_worker_projection(spec, prompt_dir, founder)
+    except Exception:
+        # The session's own projection refuses it, with the reason.
+        logger.debug("worker spec of %s unreadable at spawn", founder, exc_info=True)
+        return spec
 
 
 async def _source_agent(agent: str | None) -> str | None:

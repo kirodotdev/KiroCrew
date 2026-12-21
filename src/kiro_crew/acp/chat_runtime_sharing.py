@@ -819,7 +819,10 @@ TOOL_SURFACE_FIELDS: Final[frozenset[str]] = frozenset({"agent", "spec_generatio
 
 
 def agent_pins_tool_surface(
-    work_dir: str | Path | None, agent: str, tool_search: "ToolSearchSettings | None"
+    work_dir: str | Path | None,
+    agent: str,
+    tool_search: "ToolSearchSettings | None",
+    session_key: str = "",
 ) -> bool:
     """Whether *agent* must not share a process founded by another agent spec.
 
@@ -831,7 +834,9 @@ def agent_pins_tool_surface(
     Tool Search settings are sent and the spec grants no loader, or when the
     spec cannot be read. A loader-granting agent with tools
     shares across agents: whatever the founder's ``neverDefer`` leaves deferred,
-    its own loader can still reach. Blocking (reads the spec); call it off the
+    its own loader can still reach. A Bot's worker on *session_key* is judged on
+    the spec that session runs, the Bot's own file merged in
+    (``mate_worker_projection``). Blocking (reads the spec); call it off the
     event loop.
 
     shortcut: a loader-granting joiner's job tools may sit behind the loader when
@@ -839,13 +844,19 @@ def agent_pins_tool_surface(
     """
     try:
         from kiro_crew.acp.client_mcp_array import spec_is_toolless
-        from kiro_crew.acp.harness.kas import resolve_projected_spec
+        from kiro_crew.acp.harness.kas import (
+            MATE_WORKER_AGENT,
+            mate_worker_projection,
+            resolve_projected_spec,
+        )
         from kiro_crew.agent_sdk.tool_search import spec_grants_tool_search
         from kiro_crew.config.paths import kiro_agents_dir
 
         # A read, not a spawn: no materialization here. A spec not written yet is
         # unreadable, which pins the session to its own agent (the safe answer).
-        spec = resolve_projected_spec(kiro_agents_dir(), agent, work_dir)[0]
+        spec, prompt_dir = resolve_projected_spec(kiro_agents_dir(), agent, work_dir)
+        if agent == MATE_WORKER_AGENT and session_key:
+            spec = mate_worker_projection(spec, prompt_dir, session_key)
     except Exception:  # noqa: BLE001 - an unreadable spec keeps its own agent's process
         logger.debug("chat-runtime-sharing: tool surface unreadable for %s", agent, exc_info=True)
         return True
