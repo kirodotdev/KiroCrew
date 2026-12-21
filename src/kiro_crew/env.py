@@ -720,6 +720,10 @@ def node_augmented_path(base_path: str = "") -> str:
     ships node 18 against a ``>=22`` requirement), whereas
     ``ensure-node.sh`` installs a version chosen to satisfy the build. Where
     both exist the managed toolchain is the one that works.
+
+    On WSL *base_path*'s Windows drive folders are dropped
+    (:mod:`kiro_crew.env_wsl`), so :func:`find_node_tool` never returns a
+    Windows ``npx`` or ``npm`` wrapper.
     """
     parts = [*node_bin_dirs()]
     if base_path:
@@ -1009,8 +1013,6 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
     :func:`~kiro_crew.service.common.service_path` ``PATH`` keeps its order.
     Windows lists ``System32`` first, so there every extra is prepended.
     Matching uses ``normcase(normpath(...))`` as :func:`_dedup_dirs` does.
-    Windows drive folders on WSL are kept: an agent shell still runs Windows tools
-    by name. The MCP and Node resolvers drop them (:mod:`kiro_crew.env_wsl`).
     """
     resolved_home = home or os.path.expanduser("~")
     mise_data = mise_data_dirs(resolved_home, home)
@@ -1234,7 +1236,7 @@ def gateway_spec_path() -> str:
     """
     if _PINNED_GATEWAY_SPEC_PATH is not None:
         return _PINNED_GATEWAY_SPEC_PATH
-    return augmented_path(env_wsl.without_windows_drives_path(os.environ.get("PATH", "")))
+    return augmented_path(os.environ.get("PATH", ""))
 
 
 def pin_gateway_spec_path(value: str) -> None:
@@ -1311,7 +1313,7 @@ def mcp_search_path(env_path: str) -> str:
     parts = [
         *_spec_path_entries(env_path),
         *extra,
-        augmented_path(env_wsl.without_windows_drives_path(os.environ.get("PATH", ""))),
+        augmented_path(os.environ.get("PATH", "")),
     ]
     return _appended_dirs(dedup_path(os.pathsep.join(filter(None, parts))), _handed_path_dirs)
 
@@ -1389,15 +1391,13 @@ def mcp_runtime_path(base_path: str = "") -> str:
     LEAD, so an operator overriding a wrong built-in guess gets their own dir;
     a duplicate of a built-in guess appears once, at the front.
     :func:`augmented_path` follows as one block in its own order. With nothing
-    contributed the result is byte-identical to ``augmented_path(base_path)`` off WSL;
-    on WSL *base_path*'s Windows drive folders are dropped first (:mod:`kiro_crew.env_wsl`),
-    so a ``KIROCREW_NODE_BIN_DIR`` under ``/mnt/<drive>`` is still added.
+    contributed the result is byte-identical to ``augmented_path(base_path)``.
 
     Read at spawn time: an edited ``mcp.extra_path_dirs`` governs the next
     daemon, not the running one (the section comment above says why an adopted
     daemon never receives a new PATH).
     """
-    path = augmented_path(env_wsl.without_windows_drives_path(base_path))
+    path = augmented_path(base_path)
     extra = _dedup_dirs(_extra_mcp_path_dirs())
     if not extra:
         return path

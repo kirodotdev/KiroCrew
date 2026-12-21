@@ -358,20 +358,17 @@ per-version dirs: it is an unsealed data-home dir, so it never outranks
 this order. `kirocrew service install` bakes the override into the unit
 ([cli](../system-specs/modules/cli.md)).
 
-**No Windows `npx` on WSL.** WSL appends the Windows PATH as `/mnt/<drive>/...`
-folders, and drvfs marks every extensionless file executable, so a Windows
-`npx`, `npm` or `code` wrapper resolves wherever no Linux copy comes first. On
-a WSL host (`sandbox_probe.is_wsl`) `env_wsl.without_windows_drives` drops those
-folders from the inherited PATH in `env.node_augmented_path` (so
-`find_node_tool`) and from the gateway-derived part of an MCP server's PATH:
-`gateway_spec_path` (and so `spec_env_path`), `mcp_search_path` and
-`mcp_runtime_path`. Each filters the inherited PATH before `augmented_path`
-adds its own dirs, so a `KIROCREW_NODE_BIN_DIR` under `/mnt/<drive>` still
-counts. The agent child's PATH (`env.augmented_path`), the service
-unit's PATH, a spec's own `env.PATH` entries and contributed dirs
-(`mcp.extra_path_dirs`) keep them, so an agent still runs `code`,
-`explorer.exe` or `powershell.exe` by name. Only WSL's default `/mnt` automount
-root is matched. Pinned by `test/test_env_wsl_windows_drives.py`.
+**No Windows `npx` from the Node resolver on WSL.** WSL appends the Windows PATH
+as `/mnt/<drive>/...` folders, and drvfs marks every extensionless file
+executable, so a Windows `npx` or `npm` wrapper resolves wherever no Linux copy
+comes first. On a WSL host (`sandbox_probe.is_wsl`)
+`env_wsl.without_windows_drives` drops those folders from the inherited PATH in
+`env.node_augmented_path`, so `find_node_tool` returns a Linux `npx`, `npm` or
+`node`, or nothing. Every other PATH keeps them: the agent child's PATH, the
+service unit's PATH and the MCP server PATHs (`gateway_spec_path`,
+`mcp_search_path`, `mcp_runtime_path`), so a bare-name MCP `npx` can still reach
+the Windows wrapper there. Only WSL's default `/mnt` automount root is matched.
+Pinned by `test/test_env_wsl_windows_drives.py`.
 
 ### `includeMcpJson` is pinned false
 
