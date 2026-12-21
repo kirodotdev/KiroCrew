@@ -347,29 +347,7 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
         # pool allowance on either deadline, so gating it on the cron pool
         # would charge a saturated pool's queue directly to its execution
         # budget.
-        gate_reason, gate_starved = await _await_cron_fire_time_gate(
-            job, tool_name="cron_message_dispatch", tool_kind="cron_message"
-        )
-        if gate_starved:
-            return None
-        if gate_reason:
-            # No record_failure() — see the command-path deny above: a
-            # policy denial must not feed the auto-pause counter.
-            job.last_status = "error"
-            job.last_error = redact(gate_reason)
-            job.fire_time_denied = True
-            try:
-                sel().log_tool_invocation(
-                    session_key=f"cron:{job.id}",
-                    tool_name="cron_message_dispatch",
-                    tool_kind="cron_message",
-                    outcome="denied",
-                )
-            except Exception:
-                logger.debug(
-                    "SEL logging failed in cron message fire-time deny path", exc_info=True
-                )
-            await self._alert_cron_failure(job, gate_reason, denied=True)
+        if not await _message_gate_allows(job):
             return None
         # ── Reminder: the message reaches the user as written, no agent turn ──
         if job.notify_only is True:
@@ -408,7 +386,37 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
             dispatch = self._cron_run_single(job, cap, retry=_cron_callback)
         from kiro_crew.shared_crew.admission_entry import admitted_cron_dispatch
 
-        return await admitted_cron_dispatch(job, _held(dispatch))
+        return await admitted_cron_dispatch(
+            job, _held(dispatch), still_allowed=lambda: _message_gate_allows(job)
+        )
+
+    async def _message_gate_allows(job: CronJob) -> bool:
+        # False: the run must not start, and the gate recorded why (starved or denied).
+        gate_reason, gate_starved = await _await_cron_fire_time_gate(
+            job, tool_name="cron_message_dispatch", tool_kind="cron_message"
+        )
+        if gate_starved:
+            return False
+        if gate_reason:
+            # No record_failure() — see the command-path deny above: a
+            # policy denial must not feed the auto-pause counter.
+            job.last_status = "error"
+            job.last_error = redact(gate_reason)
+            job.fire_time_denied = True
+            try:
+                sel().log_tool_invocation(
+                    session_key=f"cron:{job.id}",
+                    tool_name="cron_message_dispatch",
+                    tool_kind="cron_message",
+                    outcome="denied",
+                )
+            except Exception:
+                logger.debug(
+                    "SEL logging failed in cron message fire-time deny path", exc_info=True
+                )
+            await self._alert_cron_failure(job, gate_reason, denied=True)
+            return False
+        return True
 
     async def _awaits_host_sign_in(job: CronJob, *, quiet: bool = False) -> bool:
         # ── The host's own sign-in ──
