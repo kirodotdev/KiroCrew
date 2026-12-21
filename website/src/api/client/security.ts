@@ -76,6 +76,10 @@ export interface DeniedCommandRule {
    *  rule there: a rule sharing a pattern shows the strictest of them. Optional:
    *  an older gateway omits it. */
   scope_after?: Partial<Record<DenyScopeStop, DenyScopeStop>>
+  /** For each stop, whether a policy minimum sets the stop `scope_after` names
+   *  for it, read the way the gate reads every rule the pattern names. Optional:
+   *  an older gateway omits it. */
+  scope_after_held?: Partial<Record<DenyScopeStop, boolean>>
 }
 
 /** A rule's scope stop, lowest first: the order of the Settings slider. */
@@ -98,6 +102,7 @@ export interface DeniedUserRule {
   scope_fixed?: boolean
   scope_min?: DenyScopeStop
   scope_after?: Partial<Record<DenyScopeStop, DenyScopeStop>>
+  scope_after_held?: Partial<Record<DenyScopeStop, boolean>>
 }
 
 /** What a paid AWS service would bill, and whether the operator confirmed it. */

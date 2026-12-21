@@ -86,11 +86,15 @@ def _preview_on(cfg: KiroCrewConfig) -> bool:
 def _payload(cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, Any]:
     from kiro_crew.channel_host.boot import STATE_DIRNAME, config_applied, config_denied
     from kiro_crew.config.paths import data_home
+    from kiro_crew.dashboard.slack_shared_access import bot_sender_views
 
     servers = getattr(getattr(cfg, "channel_servers", None), "servers", {}) or {}
     connections = bot_channels.connections_for(
         servers, bot, slug, data_home() / STATE_DIRNAME, config_applied(), config_denied()
     )
+    for row in connections:
+        if row["channel_type"] == "slack":
+            row["senders"] = bot_sender_views(row["allow_senders"], row.get("owner_id") or "")
     return {
         "preview": _preview_on(cfg),
         "channel_types": sorted(bot_channels.CHANNEL_TYPES),

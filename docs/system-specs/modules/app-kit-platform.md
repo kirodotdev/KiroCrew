@@ -12718,7 +12718,9 @@ read a declaration, so the directory stays readable. Listing the declarations sc
 threads within the anchor rebuild's budget, on the event loop and on the permission and
 tool-gate workers alike. A listing that misses the budget refuses the write as a stall
 does, and stays the only one in flight: later checks refuse at once while it runs rather
-than wait on it again or start another. The event loop reuses a listing for one second; any other thread takes a new
+than wait on it again or start another, until the next check 32 seconds after its start
+abandons it and lists afresh, unless the listing abandoned before it still runs (the
+rule is in `security.md`). The event loop reuses a listing for one second; any other thread takes a new
 one unless one is in flight. The reuse only delays a declaration just added; a running
 agent's sandbox reads them at its spawn anyway.
 

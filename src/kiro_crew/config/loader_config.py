@@ -644,9 +644,9 @@ class KiroCrewConfig:
 
     #: True when ``config.json`` or ``config.local.json`` exists as a name but read as
     #: absent this load (a link whose target is gone). Describes this read; never
-    #: serialized. Only a default-on Feature Preview reads it
-    #: (``edition_locks._previews_unread``): every other setting loads as for an
-    #: absent file.
+    #: serialized. A default-on Feature Preview (``edition_locks._previews_unread``)
+    #: and ``agent.kas_api_key_sign_in`` (``auth.bridge._read_whole``) read it as
+    #: off: every other setting loads as for an absent file.
     _config_layer_unread: bool = field(default=False, repr=False, compare=False)
 
     @property

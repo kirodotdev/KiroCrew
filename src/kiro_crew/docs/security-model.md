@@ -344,15 +344,19 @@ Two further properties:
 - **Isolation is sometimes delegated to kiro-cli's own sandbox.** On Windows
   there is no Kiro Crew OS sandbox: only a positively-identified official Kiro
   CLI spawn on its v2 engine would delegate to the CLI's own built-in sandbox,
-  and Kiro Crew no longer starts kiro-cli for a chat. Every other subprocess —
-  including **KAS, the default chat harness**, and MCP servers, hooks and
-  script cron jobs — runs **unconfined** under the Windows default, because an
+  and Kiro Crew no longer starts kiro-cli for a chat. Codex, OpenCode, Copilot
+  CLI and Strands run behind the Windows credential mask described in the
+  [limits](#where-the-layers-stop) section. Every other subprocess —
+  including **KAS, the default chat harness**, the **Claude Code** harness,
+  and MCP servers, hooks and script cron jobs — runs **unconfined** under the
+  Windows default, because an
   undeclared `agent.sandbox_allow_unsandboxed_exec` resolves to allow there. A
   saved **Kiro CLI** choice does not avoid this: it runs on KAS. Those processes can read your home directory,
   `.aws` and `.ssh` included; only the environment scrub and the audit record
   still apply. They take the refusal above only once you declare
-  `agent.sandbox_allow_unsandboxed_exec=false`, which refuses a KAS chat
-  (including a Kiro CLI choice running on KAS) rather than confining it, and
+  `agent.sandbox_allow_unsandboxed_exec=false`, which refuses a KAS or Claude
+  Code chat (including a Kiro CLI choice running on KAS) rather than confining
+  it, and
   `agent.sandbox="strict"` changes nothing on Windows. The
   [Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)
   covers this posture in full. On macOS, a
@@ -467,8 +471,9 @@ that should drive the host-versus-container decision at the end.
   these patterns.
 
 - **On Windows, the default chat harness runs with no OS confinement.** Under
-  the Windows default, KAS and every subprocess that is not a Kiro CLI spawn —
-  MCP servers, hooks, script cron jobs — run unconfined and can read
+  the Windows default, KAS, the Claude Code harness and every other subprocess
+  that is neither a Kiro CLI spawn nor a harness behind the credential mask
+  below — MCP servers, hooks, script cron jobs — run unconfined and can read
   `%USERPROFILE%\.aws` and `.ssh` from a shell. A saved Kiro CLI choice runs
   on KAS and is unconfined too. `strict` adds
   nothing there. Declaring

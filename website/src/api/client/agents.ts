@@ -85,6 +85,19 @@ export interface BotChannelConnection {
   restart_needed: boolean
   has_bot_token?: boolean
   has_app_token?: boolean
+  /** Slack only: each listed sender's owner-given name, the role a Bot turn reads, and why. */
+  senders?: BotChannelSender[]
+}
+
+/** Why a sender's role does or does not reach the Bot. */
+export type BotChannelSenderStatus = 'owner' | 'applied' | 'not_shared' | 'sharing_off' | 'builtin_off'
+
+export interface BotChannelSender {
+  id: string
+  /** The name the owner gave under Share Slack access; '' when none. */
+  name: string
+  role: string
+  status: BotChannelSenderStatus
 }
 
 export interface BotChannelsRead {

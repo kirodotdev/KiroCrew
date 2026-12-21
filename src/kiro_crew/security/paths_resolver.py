@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, TypeVar
 
 from kiro_crew.executors import path_resolve_executor
 from kiro_crew.subprocess_pool import (
+    OP_REALPATH_FILE_IN_FOLDER,
     OP_REALPATH_MANY,
     OP_REALPATH_SPELLINGS,
     SubprocessPoolTimeout,
@@ -1276,26 +1277,43 @@ def _realpaths_or_none(paths: list[str]) -> list[str | None]:
     review found open), and no cooldown is charged, because a child fault is not a
     stalled mount.
     """
-    if not paths:
-        return []
     # The child's own batch walk, run here when a batch resolves in this interpreter, so
     # the two places a batch can resolve share one reading of it. Imported here: a name
     # bound at module level would be one more the ``paths`` facade has to serve.
     from ._child_realpath import realpaths_sharing_folders
 
+    return _child_batch(OP_REALPATH_MANY, paths, realpaths_sharing_folders)
+
+
+def _realpaths_of_files_in_folders(paths: list[str]) -> list[str | None]:
+    """:func:`_realpaths_or_none` for files a loader opens as written: ``None`` also where
+    the folder that spelling walks to is missing, or the path names a folder
+    (``_child_realpath.realpaths_of_files_in_folders``). Absolutized first, since that
+    walk reads each path's folder off its text."""
+    from ._child_realpath import realpaths_of_files_in_folders
+
+    absolute = [_absolutized(path) for path in paths]
+    return _child_batch(OP_REALPATH_FILE_IN_FOLDER, absolute, realpaths_of_files_in_folders)
+
+
+def _child_batch(
+    op: int, paths: list[str], inline: Callable[[list[str]], list[str | None]]
+) -> list[str | None]:
+    """*op*'s answer for every path in one child round trip, or *inline*'s, run here
+    outside a bounded call or when no child can start; ``None`` per empty answer."""
+    if not paths:
+        return []
     if _outside_bounded_call():
-        return realpaths_sharing_folders(paths)
+        return inline(paths)
     try:
-        payload = _child_request(
-            OP_REALPATH_MANY, pack_strings(os.fsencode(_absolutized(p)) for p in paths)
-        )
+        payload = _child_request(op, pack_strings(os.fsencode(_absolutized(p)) for p in paths))
     except SubprocessPoolUnavailable as exc:
         logger.debug("resolver child faulted on the anchors: %s", exc)
         raise PathResolutionStalled(
             paths[0], _stall_prefix(paths[0]), cause=StallCause.CHILD_FAULT
         ) from None
     if payload is None:
-        return _inline_bounded(paths[0], lambda: realpaths_sharing_folders(paths))
+        return _inline_bounded(paths[0], lambda: inline(paths))
     answers = unpack_strings(payload)
     if len(answers) != len(paths):
         raise PathResolutionStalled(
@@ -1315,3 +1333,53 @@ def _realpath_inline(path: str) -> str | None:
 def _realpath_or_none(path: str) -> str | None:
     """``os.path.realpath`` for one target anchor; see :func:`_realpaths_or_none`."""
     return _realpaths_or_none([path])[0]
+
+
+def _resolved_env_root(name: str) -> str | None:
+    """Resolve an environment home override, or ``None`` when it is unset.
+
+    Falls back to the unresolved absolute form on OSError/ValueError the same way
+    the builder does. No validity check: an unsafe override falls back to its
+    default inside the owning helper, and that default is already covered by the
+    ``$HOME``-rooted entry, so an extra target under a bogus value is harmless
+    and fail-safe.
+
+    The value is read VERBATIM -- deliberately not stripped. Whitespace is a legal
+    POSIX path character, and the owning resolvers take the variable raw
+    (``_valid_override_home`` does ``Path(os.environ.get("KIROCREW_HOME"))``, and
+    ``config_dir`` then ``mkdir``s whatever that names). Stripping here would
+    anchor the target set on ``<root>`` while the process actually runs out of
+    ``"<root> "``, leaving the real ``.env``, signing keys and governance files
+    outside the floor this set defines. Emptiness is the only test, so an unset
+    or empty override still resolves to ``None``.
+    """
+    expanded = _expanded_env_root(name)
+    if expanded is None:
+        return None
+    # One child round trip; the gate itself batches every root through
+    # _resolve_root_anchors instead, so go through _resolved_root_key from the
+    # event loop.  A failure keeps the lexical form, exactly as the OSError arm
+    # did.  ``Path.resolve()`` is ``os.path.realpath`` underneath, so the
+    # resolved spelling is unchanged.
+    return _realpath_or_none(expanded) or _lexical_root(expanded)
+
+
+def _expanded_env_root(name: str) -> str | None:
+    """The ``~``-expanded value of an environment home override, or ``None``."""
+    raw = os.environ.get(name, "")
+    if not raw:
+        return None
+    return os.path.expanduser(raw)
+
+
+def _lexical_root(expanded: str) -> str:
+    """Absolute, normalized spelling of *expanded* WITHOUT touching the filesystem.
+
+    Deliberately not ``os.path.abspath``: on Windows that calls
+    ``GetFullPathName``, which strips a trailing space or dot -- and the
+    verbatim contract above says the anchor must keep it, because the owning
+    resolvers run out of exactly the spelling the variable carries.
+    """
+    if not os.path.isabs(expanded):
+        expanded = os.path.join(os.getcwd(), expanded)
+    return os.path.normpath(expanded)

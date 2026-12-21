@@ -1,8 +1,7 @@
 """``!jobs``: a native Slack thread's background jobs, listed and stopped from the thread.
 
 The command (``slack/thread_jobs.py``) lists and stops through
-``background_settle.stop_running``; the router admits exactly ``!stop``'s people, and
-with the ``kas_background_jobs`` preview off ``!jobs`` is the unknown command it was.
+``background_settle.stop_running``; the router admits exactly ``!stop``'s people.
 """
 
 from __future__ import annotations
@@ -34,7 +33,6 @@ def provider(monkeypatch):
         p.cancels.append(params)
         return {"results": [{"jobId": params["jobId"], "wasRunning": True, "confirmed": True}]}
 
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
     monkeypatch.setattr(bt, "provider_jobs_on", lambda prov: prov is p)
     monkeypatch.setattr(
         bt, "provider_session", lambda prov: (SID, bt.BACKEND_KAS) if prov is p else ("", "")
@@ -267,17 +265,6 @@ async def _route(text: str, sessions: Any, user: str = "U1") -> tuple[bool, Magi
 
 
 @pytest.mark.asyncio
-async def test_with_the_preview_off_jobs_is_the_unknown_command_it_was(provider, monkeypatch):
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: False)
-    sessions = _sessions(provider)
-    sessions.get_session_for_thread.return_value = None
-    with patch.object(handler, "is_owner", return_value=True), patch.object(handler, "sel"):
-        handled, slack = await _route("!jobs stop all", sessions)
-    assert handled is True and provider.cancels == []
-    assert "Unknown command `!jobs`" in slack.post_message.await_args.args[1]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("who", ["owner", "allowed", "shared"])
 async def test_the_people_who_may_stop_the_turn_may_stop_its_jobs(provider, who):
     sessions = _sessions(provider)
@@ -327,17 +314,15 @@ async def test_a_shared_user_refused_on_the_session_cannot_stop_its_jobs(provide
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("preview", [True, False])
 @pytest.mark.parametrize("text", ["!jobs stop all", "<@UBOT123> !jobs stop all"])
 async def test_a_thread_linked_to_an_open_chat_answers_jobs_instead_of_prompting_it(
-    provider, monkeypatch, tmp_path, preview, text
+    provider, monkeypatch, tmp_path, text
 ):
     """With a live linked slot, ``!jobs`` is answered with the pointer, never sent to
-    the chat as a prompt; with the preview off it is the message it was on main."""
+    the chat as a prompt."""
     from kiro_crew.dashboard.state import _ChatSlot
     from kiro_crew.history import ConversationLog
 
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: preview)
     slot = _ChatSlot("slot1")
     ds = MagicMock()
     ds.get_linked_slot = MagicMock(return_value=slot)
@@ -355,8 +340,5 @@ async def test_a_thread_linked_to_an_open_chat_answers_jobs_instead_of_prompting
     ):
         await handler.handle_message(slack, sessions, "C1", text, "t1", "m1", "U1")
     assert provider.cancels == []
-    if preview:
-        run_chat.assert_not_called()
-        slack.post_message.assert_awaited_with("C1", thread_jobs.LINKED_TEXT, "t1")
-    else:
-        assert run_chat.call_args[0][2].endswith("!jobs stop all")
+    run_chat.assert_not_called()
+    slack.post_message.assert_awaited_with("C1", thread_jobs.LINKED_TEXT, "t1")

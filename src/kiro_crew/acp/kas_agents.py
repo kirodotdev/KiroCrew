@@ -631,8 +631,18 @@ _KAS_JOB_SHELL_NAMES: tuple[str, ...] = ("execute_bash", "execute_pwsh", "shell"
 
 
 def _names_job_shell(entries: list[str]) -> bool:
-    """Whether a tool list entry names KAS's job shell (:data:`_KAS_JOB_SHELL_NAMES`)."""
-    return any(fnmatch.fnmatchcase(n, t) for t in entries for n in _KAS_JOB_SHELL_NAMES)
+    """Whether a tool list entry names KAS's job shell (:data:`_KAS_JOB_SHELL_NAMES`).
+
+    Matched as KAS's ``globMatch`` does: an exact id admits either shell (KAS's
+    alias pair), a glob knows only ``*`` and ``?`` (``[`` is literal) and meets
+    only the shell this session runs, plus the ``shell`` tag.
+    """
+    session = ("execute_pwsh" if platform_compat.IS_WINDOWS else "execute_bash", "shell")
+    return any(
+        t in _KAS_JOB_SHELL_NAMES
+        or any(fnmatch.fnmatchcase(n, t.replace("[", "[[]")) for n in session)
+        for t in entries
+    )
 
 
 def _project_tools(spec: dict[str, Any], agent_id: str) -> str | list[str]:

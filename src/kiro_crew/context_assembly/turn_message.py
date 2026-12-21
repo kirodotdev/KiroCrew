@@ -876,8 +876,9 @@ def build_message(
         if _active_model:
             parts.append(_active_model)
 
-    # Every follow-up re-states the reply language: a nudge, wake or worker-report
-    # turn is all English text, and the session-start frame alone loses to it.
+    # Every follow-up re-states the reply language and the style level: a nudge,
+    # wake or worker-report turn is all English text, and the session-start frame
+    # alone loses to it.
     # A post-compaction turn re-sends the whole frame below, so it skips this.
     if (
         not is_new_session
@@ -889,6 +890,7 @@ def build_message(
         _lang = _sections.reply_language_refresh(
             load_memo.memoized("context.config", ctx.KiroCrewConfig.load, lambda c: c),
             auto_reply_language,
+            soul_voice=_soul_voice(),
         )
         if _lang:
             parts.append(_lang)

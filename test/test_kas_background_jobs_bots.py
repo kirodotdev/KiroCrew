@@ -48,10 +48,8 @@ _BOT_AGENT = "kirocrew-mate-conductor"
 
 @pytest.fixture
 def _jobs_on(monkeypatch):
-    """The preview and agent-started turns on, as a person turns them on."""
-    monkeypatch.setattr(jobs, "preview_on", lambda cfg=None: True)
+    """Agent-started turns on, as the default config has them."""
     monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: True)
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
 
 
 # ── which Bot sessions get jobs ──
@@ -88,10 +86,8 @@ def test_no_other_bot_session_gets_jobs(_jobs_on, key, agent):
     assert jobs.session_gets_jobs(key, agent, _CAPS) is False
 
 
-def test_with_the_preview_off_a_bots_thread_starts_as_on_main(monkeypatch):
-    monkeypatch.setattr(jobs, "preview_on", lambda cfg=None: False)
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: False)
-    monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: True)
+def test_with_agent_started_turns_off_a_bots_thread_starts_as_on_main(monkeypatch):
+    monkeypatch.setattr(jobs, "started_turns_on", lambda cfg=None: False)
     assert jobs.session_gets_jobs(_THREAD, _BOT_AGENT, _CAPS) is False
     assert bt.jobs_need_cold_start(_THREAD, _BOT_AGENT) is False
     # The start states the setting off in main's bytes.
@@ -943,7 +939,6 @@ def test_a_bots_thread_lists_its_jobs_once_its_session_started_with_them(monkeyp
 
     slot = _make_slot("member-alice")
     slot.agent = "alice"
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
     monkeypatch.setattr(bt, "provider_session", lambda _p: ("sid-ui", bt.BACKEND_KAS))
     monkeypatch.setattr(bt, "provider_engine_has_jobs", lambda _p: True)
     monkeypatch.setattr(bt, "provider_jobs_on", lambda _p: True)

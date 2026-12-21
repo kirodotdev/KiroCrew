@@ -373,7 +373,6 @@ from kiro_crew.slack.handler_runtime.commands import (  # noqa: F401
     _handle_spawn_command,
     _is_jobs_command,
     _is_sessions_keyword,
-    _jobs_command_on,
     _route_bang_command,
 )
 from kiro_crew.slack.handler_runtime.commands_yolo import _bang_yolo  # noqa: F401

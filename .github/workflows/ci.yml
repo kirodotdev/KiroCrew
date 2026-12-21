@@ -3436,8 +3436,13 @@ jobs:
             rc=0
             # pytest walks test/ once per file argument; the plugin skips that
             # sibling walk and keeps the same node ids in the same order
-            # (scripts/explicit_file_targets.py).
+            # (scripts/explicit_file_targets.py). The progress recorder prints
+            # CI_PROGRESS lines to the live log (at most one per 30 s, naming
+            # the last finished test), so a pass whose runner is lost mid-step
+            # leaves a trace of how far it got. No later step runs on a lost
+            # runner, so its JSONL files are not uploaded.
             pytest -p scripts.explicit_file_targets -q -n auto --timeout=${{ matrix.pytest_timeout }} --no-cov -m "not ipv6_required and not real_venv" \
+              -p scripts.ci_pytest_progress --ci-progress-dir="$RUNNER_TEMP/pytest-progress" \
               --max-worker-restart=0 \
               ${TARGETS[@]+"${TARGETS[@]}"} || rc=$?
             echo "::endgroup::"

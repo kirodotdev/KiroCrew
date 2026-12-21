@@ -38,6 +38,7 @@ import { SessionsPerCreatorSetting } from './SessionsPerCreatorSetting'
 import { OptimizerInstructionsSetting } from './OptimizerInstructionsSetting'
 import { TitleInstructionsSetting } from './TitleInstructionsSetting'
 import { ShowAllBotsSessionsRow } from './ShowAllBotsSessionsRow'
+import { KasAutoBackgroundRow } from './KasAutoBackgroundRow'
 import { FeatureTipsList } from './FeatureTipsList'
 import { usePlainDiff } from '../../hooks/usePlainDiff'
 import { useDiffSplit } from '../../hooks/useDiffSplit'
@@ -856,6 +857,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
             disabled={!mcQ.isSuccess || turnLimitMut.isPending}
             configKey="agent.chat_turn_timeout_secs"
           />
+          <KasAutoBackgroundRow />
         </SettingsCard>
       </div>
 

@@ -217,7 +217,6 @@ _SPLIT_HELPERS: dict[str, str] = {
     "_bang_channel": "commands",
     "_bang_dashboard": "commands",
     "_bang_jobs": "commands",
-    "_jobs_command_on": "commands",
     "_is_jobs_command": "commands",
     "_bang_link_to_dashboard": "commands",
     "_bang_project": "commands",

@@ -757,7 +757,7 @@ class TestServerAppliers:
                 ConfigChange(
                     old=cfg,
                     new=cfg,
-                    changed=frozenset({"dashboard.feature_previews.dashboard_stale_wake"}),
+                    changed=frozenset({"dashboard.feature_previews.dashboard_stale_fields"}),
                 )
             )
 

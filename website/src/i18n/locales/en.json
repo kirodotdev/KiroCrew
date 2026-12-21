@@ -240,6 +240,7 @@
         "message_label": "Message {{name}}",
         "edit_cancel": "Cancel",
         "edit_mode": "Editing — send to replace, or cancel",
+        "edit_unavailable": "Editing isn't available in this chat. Send your change as a new message.",
         "load_earlier": "Load earlier messages",
         "scroll_bottom": "Scroll to Latest",
         "send": "Send",

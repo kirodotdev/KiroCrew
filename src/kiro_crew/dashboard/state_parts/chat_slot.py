@@ -337,6 +337,7 @@ class _ChatSlot:
         "_disk_older_count",
         "_disk_older_generation",
         "_disk_older_durable_count",
+        "_disk_older_rotated_rows",
         "_unknown_row_fields_bytes",
         "_disk_window_len",
         "_disk_meta_created_at",
@@ -397,6 +398,8 @@ class _ChatSlot:
         "_turn_foreign_steered",
         "_turn_mode_opener",
         "_others_wrote",
+        "_wake_foreign_wrote",
+        "_wake_mark_restored",
         "_turn_channel_origin",
         "_turn_run_from_channel",
         "_turn_user_sent",
@@ -826,6 +829,8 @@ class _ChatSlot:
     _turn_foreign_steered: bool
     _turn_mode_opener: bool
     _others_wrote: bool
+    _wake_foreign_wrote: bool
+    _wake_mark_restored: bool
     _turn_channel_origin: bool
     _turn_run_from_channel: bool
     _turn_user_sent: bool
@@ -904,6 +909,7 @@ class _ChatSlot:
     _disk_older_generation: int
     _unknown_row_fields_bytes: int
     _disk_older_durable_count: int
+    _disk_older_rotated_rows: int
     _disk_window_len: int
     _disk_tail_ts: str | None
     # The prefix entry is its text, or ``(offset, size[, crc, msgs])`` in the file.

@@ -523,8 +523,14 @@ async def finish_windows_cleanup_owned_spawn(factory: Any) -> Any:
     return result
 
 
-def _drain_windows_process_tree(state: _PendingWindowsTreeCleanup) -> bool:
-    """Advance one exact-handle tree; retain every handle when the pass fails."""
+def _drain_windows_process_tree(
+    state: _PendingWindowsTreeCleanup, *, deadline: float | None = None
+) -> bool:
+    """Advance one exact-handle tree; retain every handle when the pass fails.
+
+    *deadline* is a ``time.monotonic()`` bound a caller retrying the pass shares
+    across its attempts; ``None`` gives this pass the full reap timeout.
+    """
 
     if state.manual_required:
         raise WindowsCleanupCapacityError("Windows tree requires manual handling")
@@ -537,7 +543,8 @@ def _drain_windows_process_tree(state: _PendingWindowsTreeCleanup) -> bool:
                 del _PENDING_WINDOWS_TREE_CLEANUPS[state.key]
             state.key = identity[:2]
             _PENDING_WINDOWS_TREE_CLEANUPS[state.key] = state
-    deadline = time.monotonic() + _WINDOWS_TREE_REAP_TIMEOUT_SECS
+    if deadline is None:
+        deadline = time.monotonic() + _WINDOWS_TREE_REAP_TIMEOUT_SECS
     while True:
         for pid, handle in tuple(state.handles.items()):
             if pid in state.terminally_scanned:

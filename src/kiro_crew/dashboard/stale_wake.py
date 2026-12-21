@@ -1,7 +1,7 @@
 """Wake a Bot when fields it writes on its Dashboard page go out of date.
 
-Preview ``dashboard_stale_wake`` (needs ``dashboard_stale_fields``). The out-of-date
-mark (``dashboard_agentic.stale_fields``) reaches a Bot only inside a turn: the
+Preview ``dashboard_stale_fields``, which also turns on the out-of-date mark itself
+(``dashboard_agentic.stale_fields``). That mark reaches a Bot only inside a turn: the
 ``[DASHBOARD]`` block of a turn someone started, or a Daily Goal Reminder or Heartbeat
 (``goal_reminder.fire``). A Bot with neither check-in on is never woken, so its page
 stays out of date until someone talks to it. This module closes that gap.
@@ -45,8 +45,8 @@ from kiro_crew.config.paths import data_home
 
 logger = logging.getLogger(__name__)
 
-#: The feature preview that turns the wake on. It needs ``dashboard_stale_fields``.
-PREVIEW: str = "dashboard_stale_wake"
+#: The feature preview that turns the wake on, the same one that turns on the mark.
+PREVIEW: str = "dashboard_stale_fields"
 #: The cron store's installer key of the one job that drives every wake.
 MANAGED_KEY: str = "dashboard-stale-wake"
 #: How often the job looks: a field goes stale on the hour scale, so ten minutes late
@@ -66,9 +66,9 @@ _PREAMBLE = crewmate_prompts.text("wake.preamble")
 
 
 def switch_state() -> bool | None:
-    """Whether :data:`PREVIEW` and ``dashboard_stale_fields`` are both on, from one
-    config read; ``None`` when that read cannot say (a load that fails, or a config
-    file or its ``dashboard`` section that did not parse). TOTAL."""
+    """Whether :data:`PREVIEW` is on, from one config read; ``None`` when that read
+    cannot say (a load that fails, or a config file or its ``dashboard`` section that
+    did not parse). TOTAL."""
     try:
         from kiro_crew.config import KiroCrewConfig
         from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
@@ -83,7 +83,7 @@ def switch_state() -> bool | None:
     previews = feature_previews(cfg.dashboard.feature_previews)
     if not isinstance(previews, dict):
         return False
-    return previews.get("dashboard_stale_fields") is True and previews.get(PREVIEW) is True
+    return previews.get(PREVIEW) is True
 
 
 def enabled() -> bool:

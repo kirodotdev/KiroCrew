@@ -20,17 +20,12 @@ that page; it does not tell them to edit `kirocrew.json` or run `jq`/`sed` on it
 1. Add the server to the **agent's own** config, not just the Kiro global.
 2. Mount it by adding its `@ref` to `tools`.
 3. Start a session — nothing useful is *printed*.
-4. For a custom server, send a message in a Kiro Agent chat that names the
-   server, then click **Authorize** on the banner Kiro Crew raises. For a
-   curated provider such as Miro, use its Connections card or the MCP table's
-   **Sign in** action instead, unless the card says chats sign in separately;
-   then name the server in a chat and click **Authorize** there. A server you
-   signed in from **MCP Servers** while **MCP sign-in by Kiro Crew** is on is
-   held by Kiro Crew, so a chat cannot renew it; its row offers **Sign in**
-   once Kiro Crew no longer holds the sign-in. A refused one that still reads
-   **Signed in** is renewed with **Disconnect** then **Connect** on its
-   Connections card when it has one; the row itself has no renewal action yet
-   (#56245).
+4. Sign it in from the place its row on **MCP Servers** points to: the row's
+   **Sign in**, a card under **Settings → Connections** for a provider listed
+   there, or, when the row offers neither, a Kiro Agent chat: send a message
+   that names the server and click **Authorize** on the banner Kiro Crew
+   raises. The full table of what each row state means is in
+   [Troubleshooting: a remote MCP server shows "Not verified"](../../src/kiro_crew/docs/troubleshooting.md#a-remote-mcp-server-shows-not-verified).
 5. Complete the browser flow. After an in-chat sign-in, try the tools again in
    that same chat: on Kiro Agent the sign-in resets the server in that session.
    After a sign-in from the Connections card or the MCP table, check in a new
@@ -160,14 +155,13 @@ connects to the server, is met with a `401`, and records that it needs a sign-in
 "Path A"). It does not start OAuth while the session starts: send a message that
 names the server, and the engine runs the OAuth flow itself. Kiro Crew's only view
 of that flow is the engine's notifications. A server whose sign-in Kiro Crew holds
-(signed in from **MCP Servers** with **MCP sign-in by Kiro Crew** on) is the
-exception: it is signed in from that row, never in chat.
+is the exception: it is signed in from its row, never in chat.
 
 **The authorization URL is never printed into the transcript as text**, so a
 session that comes up with no visible mention of the server is not a silent
-failure. kiro-cli hands the URL to Kiro Crew over the ACP notification
-`_kiro.dev/mcp/oauth_request` (KAS sends `_kiro/openExternalUrl`, which Kiro
-Crew maps to the same request)
+failure. The engine hands the URL to Kiro Crew over `_kiro/openExternalUrl`,
+which Kiro Crew maps to the same request as the ACP notification
+`_kiro.dev/mcp/oauth_request`
 ([../reference/kiro-cli/acp.md](../reference/kiro-cli/acp.md), "MCP server
 events"), and Kiro Crew renders it as an **inline banner** in chat — a lock
 icon, `miro requires authentication.`, and an **Authorize** link that opens the

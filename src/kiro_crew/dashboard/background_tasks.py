@@ -20,11 +20,6 @@ adapters). This module ties it to chat slots:
   Slack thread's wake turns count on the same caps (:func:`thread_wake_past_cap`,
   :func:`count_thread_wake`).
 
-While the ``kas_background_jobs`` Feature Preview is off no frame is sent and no
-session starts with jobs, so there is nothing to hold or stop. A job that already runs
-when the switch goes off keeps its hold and limits: the switch decides which sessions
-start with jobs, not whether a running one is looked after.
-
 Contract: ``docs/request-for-change/rfc-crew-background-jobs.md`` (Revision 2).
 """
 
@@ -102,10 +97,6 @@ _GATEWAY_WAKE_NOTICE = (
 )
 
 
-def preview_on() -> bool:
-    return bt.preview_on()
-
-
 def _now_iso(offset_secs: float = 0.0) -> str:
     when = datetime.now(timezone.utc) + timedelta(seconds=offset_secs)
     return when.isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -142,7 +133,7 @@ def _broadcast(state: Any, kind: str, payload: dict[str, Any]) -> None:
 
 def _listener(state: Any, slot_key: str) -> bt.Listener:
     def heard(_sid: str, task: bt.BackgroundTask) -> None:
-        # Records exist only for sessions that started with jobs, whatever the preview says now.
+        # Records exist only for sessions that started with jobs.
         _broadcast(state, WS_TASK_UPDATE, {"slot": slot_key, "task": task.to_wire(slot_key)})
 
     return heard
@@ -180,9 +171,9 @@ def watch(state: Any, slot: Any, provider: Any) -> None:
         if previous and previous != session_id:
             bt.STORE.bind(previous, "", None)
             reg["slot_by_sid"].pop(previous, None)
-            if bt.STORE.forget(previous) and preview_on():
+            if bt.STORE.forget(previous):
                 _broadcast(state, WS_TASKS_RESET, {"slot": slot.key})
-        elif not previous and preview_on():
+        elif not previous:
             # A list read before the chat had a session offered no action (Move to
             # background included); its first session's actions need a new read.
             _broadcast(state, WS_TASKS_RESET, {"slot": slot.key})
@@ -200,7 +191,7 @@ def is_kas_wake_slot(state: Any, slot: Any) -> bool:
     The slot's live session is a KAS session that started with jobs on: the only
     agent-started turn KAS opens there is a job's wake
     (``acp.kas_background_jobs.starts_wake_turn``). Read from the session, not the
-    preview's value now. Never raises.
+    config now. Never raises.
     """
     try:
         from kiro_crew.dashboard.chat_utils_slots import effective_session_key
@@ -763,8 +754,6 @@ def interrupted_loaded(state: Any) -> None:
     try:
         from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
-        if not preview_on():  # the list shows them only with the preview on
-            return
         for slot_key, slot in list(state._slots.items()):
             if bt.STORE.interrupted(effective_session_key(slot)):
                 _broadcast(state, WS_TASKS_RESET, {"slot": slot_key})
@@ -782,7 +771,7 @@ def _on_runtime_death(state: Any) -> Callable[[object, object], None]:
             reg = _registry(state)
             for session_id, tasks in ended.items():
                 slot_key = reg["slot_by_sid"].get(session_id, "")
-                # Whatever the preview says now: the job ran, so its chat hears how.
+                # The job ran, so its chat hears how.
                 if slot_key:
                     _notice(state, slot_key, _EXIT_NOTICE.format(count=len(tasks)))
         except Exception:  # noqa: BLE001 -- inside the death path: never raise
@@ -817,8 +806,7 @@ def install(state: Any) -> None:
     sessions = getattr(state, "sessions", None)
     set_hold = getattr(sessions, "set_idle_hold", None)
     if callable(set_hold):
-        # Not gated on the preview: a job that already runs keeps its session whatever
-        # the switch says now; the switch only decides which sessions start with jobs.
+        # A job that already runs keeps its session whatever the config says now.
         set_hold(bt.STORE.busy_session_keys, name=HOLD_NAME)
         _UNINSTALL.append(lambda: set_hold(None, name=HOLD_NAME))
     set_relief = getattr(sessions, "set_rss_job_relief", None)
@@ -1116,16 +1104,51 @@ def wake_follows_chat_mode(slot: Any) -> bool:
 
     The rule a chat's other background turns follow
     (``deny_override.turn_opens_in_chat_mode``): only while nobody but the owner wrote
-    in the chat (``_others_wrote``) and no teammate can reach it (the Shared Crew
-    preview is off). Never in a Bot's chat (:func:`is_bot_slot`). Fails closed.
+    in the chat and no teammate can reach it (the Shared Crew preview is off). Never
+    in a Bot's chat (:func:`is_bot_slot`). Fails closed.
+
+    "Nobody but the owner" is read from ``_wake_foreign_wrote``, which its writers set
+    wherever they set ``_others_wrote`` except for a live send from the chat's
+    verified creator (:func:`creator_vouches`): a conductor's own worker keeps its
+    Trust on its wakes. The deny-rule readers of ``_others_wrote`` do not change.
     """
-    if getattr(slot, "_others_wrote", False) is True or is_bot_slot(slot):
+    if getattr(slot, "_wake_foreign_wrote", False) is True or is_bot_slot(slot):
         return False
     try:
         from kiro_crew.shared_crew.preview import preview_enabled
 
         return preview_enabled() is False
     except Exception:  # noqa: BLE001 -- unreadable: the card asks
+        return False
+
+
+def creator_vouches(state: Any, slot: Any, sender_key: str) -> bool:
+    """Whether text *sender_key* sent into *slot* leaves its wake mark clean. Never raises.
+
+    *sender_key* is the caller slot key the gateway resolved for a live
+    ``session_send`` (``target_authorization.refuse_caller_identity``), passed in
+    memory only: never one read from the message, a queue entry or trace meta.
+    True only when a gateway-authored record says that slot created *slot*
+    (``approval_inheritance._verified_child``), and the creator is live, the owner's
+    (``deny_override.slot_is_owners``), not a Bot's, holds no remote-dispatch Trust,
+    and its own wake mark is clean: a creator someone else wrote in passes the mark on.
+    """
+    if not sender_key or state is None:
+        return False
+    try:
+        from kiro_crew.dashboard.approval_inheritance import _verified_child
+        from kiro_crew.dashboard.approval_posture import REMOTE_TRUST_SCOPE_PREFIX
+        from kiro_crew.dashboard.deny_override import slot_is_owners
+
+        creator = state._slots.get(sender_key)
+        if creator is None or creator is slot or not _verified_child(slot, sender_key):
+            return False
+        if not slot_is_owners(creator) or is_bot_slot(creator):
+            return False
+        if str(getattr(creator, "_trust_scope", "") or "").startswith(REMOTE_TRUST_SCOPE_PREFIX):
+            return False
+        return getattr(creator, "_wake_foreign_wrote", True) is False
+    except Exception:  # noqa: BLE001 -- unreadable: the send marks the chat
         return False
 
 
@@ -1304,6 +1327,7 @@ __all__ = [
     "wake_asks_nobody",
     "wake_takes_no_grant",
     "wake_follows_chat_mode",
+    "creator_vouches",
     "watch",
     "timed_grant_on",
     "gateway_stopping",
