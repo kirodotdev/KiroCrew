@@ -173,6 +173,41 @@ def test_the_close_line_names_its_cause(fresh_table, fabric, failure, words, mon
     assert lines == [f"chat runtime sharing: closed PID 7011 to joins {words}"]
 
 
+@pytest.mark.parametrize(
+    "failure,reason",
+    [(_new_timeout, "start_timeout"), (lambda: AcpRuntimeError(_MCP_FAILURE), "mcp_init")],
+    ids=["timeout", "mcp-init"],
+)
+def test_the_close_counts_once_as_a_reclaim_with_its_cause(
+    fresh_table, fabric, failure, reason, monkeypatch
+):
+    """Each drain close counts in ``chat_runtime_share.reclaimed`` under its own reason,
+    as the RSS, age and unconfirmed-close drains do; a second joiner failing on the
+    engine already closed counts nothing."""
+    from kiro_crew.metrics import chat_runtime_share as crs
+    from kiro_crew.providers import chat_share_fabric as share_fabric
+
+    monkeypatch.setattr(share_fabric, "_FRESH_MCP_FAILURES", {})
+    counted: list[dict] = []
+    monkeypatch.setattr(
+        crs,
+        "emit_counter",
+        lambda name, attrs: counted.append(attrs) if name == crs.RECLAIMED else None,
+    )
+    rt = _PlacedRuntime(pid=7011, backend=ACP_BACKEND_KAS)
+    spawn = spawner(rt)
+
+    async def scenario():
+        founder, first, second = _placement(_FOUNDER), _placement(_JOINER), _placement(_OTHER)
+        for p in (founder, first, second):
+            await p.place(spawn)
+        await first.abandon(rt, "sess-1", failure())
+        await second.abandon(rt, "sess-2", failure())
+
+    asyncio.run(scenario())
+    assert counted == [{"reason": reason}]
+
+
 def _frame_too_large() -> Exception:
     exc = AcpFrameTooLarge("session/new reply dropped as oversize")
     exc.session_start_failed = True

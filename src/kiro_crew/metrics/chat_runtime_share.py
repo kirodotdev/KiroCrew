@@ -188,7 +188,14 @@ RSS_BUCKET_EDGE_MB: tuple[tuple[int, str], ...] = (
 )
 RSS_BUCKETS: tuple[str, ...] = tuple(n for _, n in RSS_BUCKET_EDGE_MB) + ("gt_8g",)
 
-RECLAIM_REASONS: tuple[str, ...] = ("rss", "age", "unconfirmed_close")
+RECLAIM_REASONS: tuple[str, ...] = (
+    "rss",
+    "age",
+    "unconfirmed_close",
+    "mcp_init",
+    "start_timeout",
+    "sign_in",
+)
 
 BOOL_VALUES: tuple[str, ...] = ("true", "false")
 
@@ -359,8 +366,10 @@ def record_rss_sample(*, tenants: Any, rss_mb: Any) -> None:
 def record_reclaimed(reason: str) -> None:
     """A shared process was closed to new chats so it drains.
 
-    *reason*: over its RSS ceiling (``rss``), past its age ceiling (``age``), or a
-    co-tenant's close the host did not confirm (``unconfirmed_close``).
+    *reason*: over its RSS ceiling (``rss``), past its age ceiling (``age``), a
+    co-tenant's close the host did not confirm (``unconfirmed_close``), a join's session
+    start that failed MCP init (``mcp_init``) or timed out (``start_timeout``) there, or a
+    mid-session MCP sign-in the engine opened that did not finish (``sign_in``).
     """
     emit_counter(RECLAIMED, {"reason": _closed(reason, RECLAIM_REASONS)})
 

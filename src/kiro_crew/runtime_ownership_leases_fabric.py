@@ -117,10 +117,12 @@ def engine_ceiling() -> int:
     on a 32 GiB Linux host 2000 chats founded 115 engines, 23.8 GB, and the agents
     slice's ``MemoryMax`` killed 33 of them. Past this many, a person's start joins the
     engine, or the launch, holding the fewest sessions; any other start waits for a place
-    (:meth:`FabricRuntimeOwnership.acquire`), never refused. A quarter of host memory at
-    :data:`ENGINE_MIB` each: 40 on 32 GiB, about 300 on 247 GiB. No ceiling when the host's
-    memory cannot be read, or where ``limits_off.START_BURST`` reads as lifted (with the
-    switch off only, as :func:`start_burst`).
+    (:meth:`FabricRuntimeOwnership.acquire`), never refused. It counts engines open to
+    joins (:meth:`FabricRuntimeOwnership._engines`): one closed to joins drains outside it,
+    so while draining engines keep their last leases the live total can be past it. A
+    quarter of host memory at :data:`ENGINE_MIB` each: 40 on 32 GiB, about 300 on 247 GiB.
+    No ceiling when the host's memory cannot be read, or where ``limits_off.START_BURST``
+    reads as lifted (with the switch off only, as :func:`start_burst`).
     """
     from kiro_crew import limits_off, platform_compat
 
@@ -473,6 +475,22 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             entry.minted_at.pop(lease, None)  # type: ignore[arg-type]
         self._wake_place_waiters()
 
+    def close_to_joins(self, pid: int) -> int:
+        """Main's :meth:`~kiro_crew.runtime_ownership_leases.RuntimeOwnership.close_to_joins`,
+        then a place change: a closed engine does not count toward :func:`engine_ceiling`, so a
+        start parked at the ceiling looks again now, not at its next recheck."""
+        closed = super().close_to_joins(pid)
+        if closed:
+            self._wake_place_waiters()
+        return closed
+
+    def close_runtimes_to_joins(self, match: Callable[[object], bool]) -> int:
+        """Main's ``close_runtimes_to_joins``, then a place change, as :meth:`close_to_joins`."""
+        closed = super().close_runtimes_to_joins(match)
+        if closed:
+            self._wake_place_waiters()
+        return closed
+
     def _wake_place_waiters(self) -> None:
         waiters, self._place_waiters = self._place_waiters, []
         for waiter in waiters:
@@ -766,14 +784,14 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             1 for e in self._entries if e.key == key and e.person == person and not e.closed
         ) + sum(1 for f in self._foundings if f.key == key and f.person == person)
 
-    @staticmethod
-    def _drained_for_age(entry: _Entry) -> bool:
+    def _drained_for_age(self, entry: _Entry) -> bool:
         """Close *entry* to joins once its process is past its age ceiling.
 
         A shared process is recycled by draining, never by a kill that takes its
         co-tenants down: past ``max_age_secs`` it keeps its holders, takes no new
         lease, and dies with the last of them. ``_stale_by_age`` is cheap and does
-        no I/O, so it is safe here. RSS is the watchdog's (``rss_limit_for``).
+        no I/O, so it is safe here. RSS is the watchdog's (``rss_limit_for``). The close
+        is a place change, as every close to joins is (:meth:`close_to_joins`).
         """
         probe = getattr(entry.runtime, "_stale_by_age", None)
         try:
@@ -791,6 +809,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         from kiro_crew.metrics.chat_runtime_share import record_reclaimed
 
         record_reclaimed("age")
+        self._wake_place_waiters()
         return True
 
     def _drop_dead(self) -> None:

@@ -201,6 +201,9 @@ def close_after_failed_sign_in(self: AcpRuntime, params: dict[str, Any]) -> None
         logger.debug("Closing an engine after a failed MCP sign-in failed", exc_info=True)
         return
     if closed:
+        from kiro_crew.metrics.chat_runtime_share import record_reclaimed
+
+        record_reclaimed("sign_in")
         server = params.get("serverName")
         logger.warning(
             "Mid-session MCP sign-in for %s did not finish on runtime PID %s: closed to "

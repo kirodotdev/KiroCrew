@@ -672,6 +672,29 @@ async def test_any_sign_in_end_without_success_closes_the_engine(
 
 
 @pytest.mark.asyncio
+async def test_the_failed_sign_in_close_counts_once_as_a_sign_in_reclaim(
+    runtime_fabric_on, monkeypatch
+):
+    """The close is a drain like the others, so it counts in ``chat_runtime_share.reclaimed``
+    (``sign_in``); a second failed end on the engine already closed counts nothing."""
+    from kiro_crew.metrics import chat_runtime_share as crs
+
+    counted: list[dict] = []
+    monkeypatch.setattr(
+        crs,
+        "emit_counter",
+        lambda name, attrs: counted.append(attrs) if name == crs.RECLAIMED else None,
+    )
+    _shared_crew(monkeypatch, False)
+    runtime = await _two_chats_one_running(monkeypatch)
+
+    for _ in range(2):
+        await settle_mid_session_sign_in(runtime, {"serverName": "remote", "success": False})
+
+    assert counted == [{"reason": "sign_in"}]
+
+
+@pytest.mark.asyncio
 async def test_a_failed_sign_in_end_closes_only_the_engine_that_sent_it(
     runtime_fabric_on, monkeypatch
 ):

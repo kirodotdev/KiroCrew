@@ -606,8 +606,11 @@
         "reason": {
           "values": [
             "age",
+            "mcp_init",
             "other",
             "rss",
+            "sign_in",
+            "start_timeout",
             "unconfirmed_close"
           ]
         }

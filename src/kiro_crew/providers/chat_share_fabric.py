@@ -581,6 +581,9 @@ def _close_poisoned(runtime: object, joined: bool, failure: BaseException | None
     pid = getattr(runtime, "pid", None)
     try:
         if isinstance(pid, int) and runtime_ownership.table().close_to_joins(pid):
+            from kiro_crew.metrics.chat_runtime_share import record_reclaimed
+
+            record_reclaimed("mcp_init" if server else "start_timeout")
             logger.warning(
                 "chat runtime sharing: closed PID %s to joins after %s",
                 pid,

@@ -18,7 +18,7 @@ import pytest
 import kiro_crew.runtime_ownership as ro
 import kiro_crew.runtime_ownership_leases_fabric as rof
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
-from kiro_crew.testing.wait import finished
+from kiro_crew.testing.wait import async_wait_until, finished
 
 #: These tests exercise the runtime fabric's own behaviour (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -239,6 +239,81 @@ def test_at_the_engine_ceiling_a_persons_start_joins_the_engine_holding_the_fewe
     assert len({acq.runtime for acq in a}) == 1 and len({acq.runtime for acq in b}) == 1
     assert b[0].runtime is not a[0].runtime  # two engines: the ceiling
     assert late.joined and late.runtime is b[0].runtime  # 4 sessions against 6
+
+
+class _AgingRuntime(_Runtime):
+    aged = False
+
+    def _stale_by_age(self) -> bool:
+        return self.aged
+
+
+async def _a_worker_parked_at_a_ceiling_of_one(spawn):
+    """Fill the one engine the ceiling allows with starts in flight, then park one more."""
+    first = [
+        await ro.table().acquire("k", f"dashboard:worker-{i}-1", spawn, cap=64)
+        for i in range(rof.START_BURST)
+    ]
+    late = asyncio.ensure_future(ro.table().acquire("k", "dashboard:worker-late-1", spawn, cap=64))
+    await async_wait_until(lambda: ro.table()._place_waiters, describe=lambda: "no start parked")
+    assert not late.done()
+    return first[0].runtime, late
+
+
+async def _woken_start(late):
+    """The parked start's placement if the close woke it, else None (it would wait out
+    ``PLACE_RECHECK_SECS``)."""
+    if ro.table()._place_waiters:
+        late.cancel()
+        return None
+    return await finished(late, "late")
+
+
+@pytest.mark.parametrize("by", ["pid", "object"])
+def test_at_the_engine_ceiling_an_engine_closed_to_joins_frees_its_place_at_once(
+    clock, monkeypatch, by
+):
+    """The ceiling counts engines open to joins (``_engines``): an engine closed to joins
+    (``close_to_joins`` by pid, ``close_runtimes_to_joins`` by object: a failed start, a
+    failed sign-in, RSS, an unconfirmed close) drains outside it, and its close wakes a
+    worker's start parked at the ceiling, which founds at once."""
+    monkeypatch.setattr(rof, "engine_ceiling", lambda: 1)
+    spawn = _spawner()
+
+    async def scenario():
+        engine, late = await _a_worker_parked_at_a_ceiling_of_one(spawn)
+        if by == "pid":
+            closed = ro.table().close_to_joins(engine.pid)
+        else:
+            closed = ro.table().close_runtimes_to_joins(lambda runtime: runtime is engine)
+        return engine, closed, await _woken_start(late)
+
+    engine, closed, got = asyncio.run(scenario())
+    assert closed == 1
+    assert got is not None, "the close left the parked start waiting for its recheck"
+    assert not got.joined and got.runtime is not engine
+
+
+def test_at_the_engine_ceiling_an_engine_drained_for_age_frees_its_place_at_once(
+    clock, monkeypatch
+):
+    """The age drain (``_drained_for_age``, here read by ``join_place_free``) is a close
+    to joins too: it wakes the worker's start parked at the ceiling."""
+    monkeypatch.setattr(rof, "engine_ceiling", lambda: 1)
+    counter = itertools.count(1)
+
+    async def spawn():
+        return _AgingRuntime(next(counter))
+
+    async def scenario():
+        engine, late = await _a_worker_parked_at_a_ceiling_of_one(spawn)
+        engine.aged = True
+        ro.table().join_place_free()
+        return engine, await _woken_start(late)
+
+    engine, got = asyncio.run(scenario())
+    assert got is not None, "the age drain left the parked start waiting for its recheck"
+    assert not got.joined and got.runtime is not engine
 
 
 def test_a_persons_start_waits_on_no_background_start_in_flight(clock, monkeypatch):
