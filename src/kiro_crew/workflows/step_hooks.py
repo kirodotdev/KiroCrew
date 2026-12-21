@@ -23,16 +23,16 @@ from __future__ import annotations
 from typing import Any
 
 from kiro_crew.agent_sdk import CONTEXT_EVENT_AGENT_CHANGED
-from kiro_crew.agent_sdk.drivers.acp_turn_vocab import (
-    EVENT_PERMISSION_REQUEST,
-    EVENT_TOOL_CALL,
-    EVENT_TOOL_RESULT,
-)
-from kiro_crew.agent_sdk.drivers.acp_vocab import EVENT_SUBAGENT_ACTIVITY
 from kiro_crew.channel_spec_hooks import SessionSpecGate, turn_spec
 from kiro_crew.messaging.script_hooks import ScriptHookTurn, with_hook_context
 from kiro_crew.messaging.tool_hooks import ChannelTurnHooks
 from kiro_crew.messaging.turn_bracket import stop_reason_landed
+from kiro_crew.providers.base import (
+    EVENT_PERMISSION_REQUEST,
+    EVENT_SUBAGENT_ACTIVITY,
+    EVENT_TOOL_CALL,
+    EVENT_TOOL_RESULT,
+)
 
 
 class StepTurnHooks:

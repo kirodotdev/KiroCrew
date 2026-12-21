@@ -42,6 +42,7 @@ from kiro_crew.providers.base import (
 )
 from kiro_crew.workflows.agent_exec import build_agent_fn
 from kiro_crew.workflows.agent_pool import _run_step
+from kiro_crew.workflows.step_hooks import StepTurnHooks
 
 _OBSERVED = (
     HOOK_EVENT_AGENT_SPAWN,
@@ -165,3 +166,15 @@ def test_a_pooled_step_fires_every_hook_event(store, is_new):
     assert text == "DONE"
     assert store.fired == _expected("wf-pool:wf1:0", spawned=is_new)
     assert "CTX-1" in session.prompts[0] and session.prompts[0].endswith("do work")
+
+
+def test_stop_fires_only_for_a_turn_that_landed(store):
+    async def _run() -> None:
+        hooks, _prompt = await StepTurnHooks.open(_Session(), "wf:wf1:0", "p", is_new=False)
+        store.fired.clear()
+        await hooks.stop("cancelled", "cut off")
+        assert store.fired == []
+        await hooks.stop("end_turn", "DONE")
+
+    asyncio.run(_run())
+    assert store.fired == [(HOOK_EVENT_STOP, "wf:wf1:0", True)]
