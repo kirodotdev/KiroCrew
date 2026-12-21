@@ -9816,7 +9816,7 @@ handler's 64-character `_slugify` would truncate onto another skill's key, and a
 directory that merely *contains* skills rather than being one. Each refusal logs
 its reason. The alternative — writing the subset — reports success for a skill
 missing a file its own instructions reference, so it fails later, elsewhere, as a
-puzzle. Paths go through ONE allowlist -- a segment matches
+puzzle. GitHub paths go through ONE allowlist -- a segment matches
 `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z`, depth at most 4, no two paths equal under
 `casefold` -- which is narrower than any filesystem and narrower than the bundle
 writer's own `".." in rel_path` guard. The anchor is `\Z`, not `$`, because `$`
@@ -9829,7 +9829,15 @@ Three rules survive beside it, for the cases the shape permits: `..` anywhere, a
 trailing dot, and a reserved device stem. The cost is real and accepted -- a
 repository carrying `my file.md` is refused rather than imported -- and it buys the
 property that an import lands complete or names the file it cannot take.
-`TestWriterCompatibility` pins both directions. A refusal reaches the user: a provider that
+`TestWriterCompatibility` pins both directions. A `skillsh` bundle is not held to that
+allowlist, so a name with a space or a letter outside ASCII installs as before; on Windows
+alone the provider refuses the bundle before anything is written, naming the file, when
+`_windows_name_problem` finds a reserved or control character, a trailing dot or space, a
+device name, two file paths that are one name when case is ignored, or one name needed as both
+a file and a folder. It is stricter than Windows in places, such as DEL, C1 control characters
+and `ß` beside `ss`, and no rule is looser than the same rule in the code base's other Windows
+name checks, though a repeated file, and two spellings of a top-level `SKILL.md` or
+`AGENTS.md`, pass. A refusal reaches the user: a provider that
 cannot answer raises `SkillProviderError(code, message)` (`skill_providers/base.py`), while
 `search() -> []` keeps meaning "looked, nothing matched" and `fetch_skill_bundle() -> None`
 "nothing to fetch". The codes (`rate_limited`, `not_found`, `refused`, `unavailable`) are for
