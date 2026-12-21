@@ -1,0 +1,236 @@
+"""Guard 3 (``main-tests``) is green only on a complete run (``rf_switch_guards_g3``).
+
+Each test plants one run: a tiny repository whose main commit holds the test files, and
+a fake pytest that writes a chosen junit report and exit code, as pytest does when a
+main copy fails to import, every test of a file skips, or the run stops early. The real
+guard then copies main's files, runs the fake and judges the report.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+
+import pytest
+
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def _script(name: str) -> ModuleType:
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, REPO / "scripts" / f"{name}.py")
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return sys.modules[name]
+
+
+g = _script("rf_switch_guards")
+gr = _script("rf_switch_guards_repin")
+DATA = g.load_data()
+FILES = ("test/test_a.py", "test/test_b.py")
+WHY = "the merge-base of HEAD and refs/remotes/origin/main (planted)"
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+    ).stdout.strip()
+
+
+def _junit(*cases: tuple[str, str, str]) -> str:
+    """A junit report (``xunit1``) of (classname, name, outcome) testcases."""
+    child = {
+        "pass": "",
+        "fail": '<failure message="assert 0">E assert 0</failure>',
+        "error": '<error message="collection failure">E ModuleNotFoundError</error>',
+        "skip": '<skipped type="pytest.skip" message="planted">skip</skipped>',
+    }
+    body = "".join(
+        f'<testcase classname="{cls}" name="{name}" time="0">{child[outcome]}</testcase>'
+        for cls, name, outcome in cases
+    )
+    return f'<testsuites><testsuite name="pytest">{body}</testsuite></testsuites>'
+
+
+def _all_pass() -> str:
+    return _junit(
+        ("test.test_a__on_main", "test_a", "pass"), ("test.test_b__on_main", "test_b", "pass")
+    )
+
+
+@pytest.fixture
+def planted(tmp_path: Path, monkeypatch) -> SimpleNamespace:
+    """``cli(junit, code, capsys)`` runs the real ``main-tests`` arm on a planted
+    repository whose pytest writes *junit* (None: no report) and exits *code*; it
+    returns the exit and the printed text. ``argv`` holds each pytest command the guard
+    ran, and ``data(...)`` is the guard data with the Guard 3 rows given."""
+    repo = tmp_path / "repo"
+    (repo / "test").mkdir(parents=True)
+    for rel in FILES:
+        (repo / rel).write_text(f"def {Path(rel).stem}():\n    assert 1\n", encoding="utf-8")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "test")
+    _git(repo, "commit", "-q", "-m", "main")
+    main = _git(repo, "rev-parse", "HEAD")
+    monkeypatch.setattr(g, "REPO", repo)
+    monkeypatch.setattr(g._g3, "REPO", repo)
+    monkeypatch.setattr(g._gm, "main_in_tree", lambda root, base: (main, WHY))
+    state = SimpleNamespace(argv=[], junit=None, code=0, main=main, repo=repo)
+    real_run = subprocess.run
+
+    def run(cmd, *args, **kwargs):
+        if list(cmd[1:3]) != ["-m", "pytest"]:
+            return real_run(cmd, *args, **kwargs)
+        state.argv.append(list(cmd))
+        for name in (g.main_copy_name(rel) for rel in FILES):
+            assert (repo / name).is_file(), f"main's copy {name} is not written"
+        if state.junit is not None:
+            dest = next(a for a in cmd if a.startswith("--junitxml="))[len("--junitxml=") :]
+            Path(dest).write_text(state.junit, encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, state.code, "", "")
+
+    monkeypatch.setattr(g.subprocess, "run", run)
+
+    def data(known=(), all_skip=None) -> SimpleNamespace:
+        return SimpleNamespace(
+            **{**vars(DATA), "GUARD3_KNOWN": tuple(known), "GUARD3_ALL_SKIP": all_skip or {}}
+        )
+
+    def cli(junit: str | None, code: int, capsys, *more: str, **rows) -> tuple[int, str]:
+        state.junit, state.code = junit, code
+        monkeypatch.setattr(g, "load_data", lambda: data(**rows))
+        exit_code = g.main(["main-tests", "--paths", *FILES, *more])
+        return exit_code, capsys.readouterr().out
+
+    state.cli, state.data = cli, data
+    return state
+
+
+def test_a_collection_error_with_no_classname_is_its_files_failing_id(tmp_path: Path) -> None:
+    """pytest reports a module that fails to import as a testcase with no classname and
+    the module's dotted path as its name; that id is a failure, keyed by the file."""
+    (tmp_path / "test" / "sub").mkdir(parents=True)
+    (tmp_path / "test" / "sub" / "test_x__on_main.py").write_text("", encoding="utf-8")
+    junit = tmp_path / "junit.xml"
+    junit.write_text(
+        _junit(
+            ("", "test.sub.test_x__on_main", "error"),
+            ("test.gone__on_main", "test_y", "fail"),
+        ),
+        encoding="utf-8",
+    )
+    assert g.failed_ids(junit, root=tmp_path) == {
+        "test/sub/test_x.py",
+        "test.gone__on_main::test_y",
+    }
+
+
+def test_a_main_copy_that_fails_to_import_is_red(planted, capsys) -> None:
+    """Under xdist a collection error exits 1, the exit of an ordinary red, so only the
+    report can say a file never ran."""
+    junit = _junit(
+        ("", "test.test_a__on_main", "error"), ("test.test_b__on_main", "test_b", "pass")
+    )
+    code, out = planted.cli(junit, 1, capsys)
+    assert "new: test/test_a.py" in out
+    assert "not_run: test/test_a.py [no test ran: collection error]" in out
+    assert code == 1
+
+
+def test_a_reviewed_id_of_a_file_that_ran_no_test_is_not_passing_now(planted, capsys) -> None:
+    known = (("test/test_a.py::test_a", "MOVED-SEAM", "L1", "patch target moved"),)
+    junit = _junit(
+        ("", "test.test_a__on_main", "error"), ("test.test_b__on_main", "test_b", "pass")
+    )
+    code, out = planted.cli(junit, 1, capsys, known=known)
+    assert "now_pass:" not in out
+    assert "not_run: test/test_a.py" in out and code == 1
+
+
+def test_a_file_that_ran_no_test_is_red_unless_its_row_says_why(planted, capsys) -> None:
+    every_skip = _junit(
+        ("test.test_a__on_main", "test_a", "skip"), ("test.test_b__on_main", "test_b", "pass")
+    )
+    code, out = planted.cli(every_skip, 0, capsys)
+    assert "not_run: test/test_a.py [no test ran: 1 skipped]" in out and code == 1
+    code, out = planted.cli(every_skip, 0, capsys, all_skip={"test/test_a.py": "Windows only"})
+    assert "not_run:" not in out and code == 0
+    absent = _junit(("test.test_b__on_main", "test_b", "pass"))
+    code, out = planted.cli(absent, 0, capsys)
+    assert "not_run: test/test_a.py [no test ran: 0 skipped]" in out and code == 1
+
+
+def test_an_all_skip_row_whose_file_runs_a_test_is_red(planted, capsys) -> None:
+    code, out = planted.cli(_all_pass(), 0, capsys, all_skip={"test/test_a.py": "Windows only"})
+    assert "skip_runs: test/test_a.py [1 ran; row: Windows only]" in out and code == 1
+
+
+@pytest.mark.parametrize(
+    ("junit", "code", "line"),
+    [
+        (_all_pass(), 2, "incomplete: pytest exit 2: interrupted"),
+        (None, 3, "incomplete: pytest wrote no junit report"),
+        (_junit(), 5, "incomplete: pytest exit 5: no tests collected"),
+        (_all_pass(), 1, "incomplete: pytest exit 1 but its junit report names no failing id"),
+    ],
+    ids=["interrupted", "internal-error-no-report", "nothing-collected", "exit-1-no-failure"],
+)
+def test_a_run_that_did_not_finish_is_red(planted, capsys, junit, code, line) -> None:
+    exit_code, out = planted.cli(junit, code, capsys)
+    assert line in out
+    assert exit_code == 1
+
+
+def test_a_complete_run_is_green_and_leaves_its_main_and_junit(planted, capsys) -> None:
+    code, out = planted.cli(_all_pass(), 0, capsys)
+    assert f"Guard 3 main-tests: main {planted.main[:12]} ({WHY})" in out
+    assert code == 0
+    (evidence,) = (planted.repo / "build" / "rf-guard3").iterdir()
+    assert evidence.name.endswith(f"-{planted.main[:12]}")
+    assert f"evidence={evidence.relative_to(planted.repo).as_posix()}" in out
+    record = json.loads((evidence / "run.json").read_text(encoding="utf-8"))
+    head = _git(planted.repo, "rev-parse", "HEAD")
+    assert {k: record[k] for k in ("main", "main_why", "head", "head_dirty", "pytest_exit")} == {
+        "main": planted.main,
+        "main_why": WHY,
+        "head": head,
+        "head_dirty": False,
+        "pytest_exit": 0,
+    }
+    assert record["files"] == list(FILES) and record["red"] is False
+    assert (evidence / "junit.xml").read_text(encoding="utf-8") == _all_pass()
+    assert not [p for p in planted.repo.rglob("*__on_main.py")]
+
+
+def test_zero_workers_runs_pytest_without_xdist(planted, capsys) -> None:
+    """setup.cfg's addopts carry ``-n auto``: "0 for none" must be passed as ``-n 0``."""
+    planted.cli(_all_pass(), 0, capsys, "-n", "0")
+    (argv,) = planted.argv
+    assert argv[argv.index("-n") + 1] == "0"
+
+
+def test_repin_counts_a_main_copy_that_fails_to_import(planted) -> None:
+    planted.junit = _junit(("", "test.test_a__on_main", "error"))
+    planted.code = 1
+    lines, needs = gr._guard3(g, planted.data(), list(FILES), planted.main, "4")
+    assert "guard3 new: test/test_a.py" in lines
+    assert {
+        "guard3 not_run: test/test_a.py [no test ran: collection error]",
+        "guard3 not_run: test/test_b.py [no test ran: 0 skipped]",
+    } <= set(lines)
+    assert needs == 3

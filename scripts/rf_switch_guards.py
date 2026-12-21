@@ -20,7 +20,9 @@ The guards, one data module (``test/runtime_fabric_guard_data.py``, the seam tab
 ``main-tests`` (Guard 3)
     Main's version of the test files the branch modified runs against the working
     tree with the switch off; the failing ids are compared with ``GUARD3_KNOWN``, and
-    a listed id that passes now is red too, until its row is dropped.
+    a listed id that passes now is red too, until its row is dropped. A run that did
+    not finish, a collection error and a file that ran no test are red as well. It
+    prints the main it compared with and leaves ``build/rf-guard3/<time>-<main>/``.
 ``off-projection`` / ``pin`` (Guard 4, ``rf_switch_guards_g4.py``)
     Each seam's function folded off equals its pinned row in
     ``test/runtime_fabric_guard4_rows.tsv``; ``pin`` writes the rows.
@@ -677,17 +679,22 @@ _git_env, MAIN_COPY_SUFFIX, RUN_ARTIFACT = _g3._git_env, _g3.MAIN_COPY_SUFFIX, _
 modified_test_files, runnable_main_tests = _g3.modified_test_files, _g3.runnable_main_tests
 main_copy_name, original_id, failed_ids = _g3.main_copy_name, _g3.original_id, _g3.failed_ids
 judge_main_tests, main_tests_red = _g3.judge_main_tests, _g3.main_tests_red
+JunitReport, read_junit, judge_run = _g3.JunitReport, _g3.read_junit, _g3.judge_run
 
 
 def run_main_tests(
-    files: Sequence[str], rev: str, workers: str, extra: Sequence[str]
-) -> tuple[dict[str, str], int]:
+    files: Sequence[str], rev: str, workers: str, extra: Sequence[str], out: Path
+) -> tuple[JunitReport | None, int]:
     """Write main's copy (at *rev*) beside each file, run only the copies switch off,
-    remove them.
+    remove them. The junit report is written to *out* and read before the copies go;
+    None when pytest wrote none.
 
     Main's copy sits next to the head's file under a new name, so the head's
     conftest and helpers apply and no file a lane edits is overwritten."""
     created: list[Path] = []
+    out.mkdir(parents=True, exist_ok=True)
+    junit = out / "junit.xml"
+    junit.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(prefix="rf-guard3-") as tmp:
         base = Path(tmp)
         extract_base(rev, base, list(files))
@@ -698,7 +705,6 @@ def run_main_tests(
                     raise RuntimeError(f"{dest} exists: remove it first")
                 shutil.copyfile(base / rel, dest)
                 created.append(dest)
-            junit = base / "junit.xml"
             env = {k: v for k, v in os.environ.items() if k != ENV_LITERAL}
             cmd = [
                 sys.executable,
@@ -711,11 +717,11 @@ def run_main_tests(
                 f"--junitxml={junit}",
                 "-o",
                 "junit_family=xunit1",
+                # Always named: setup.cfg's addopts carry ``-n auto``, so "0" must say it.
+                *("-n", workers, "--dist", "loadgroup", "--max-worker-restart=2"),
             ]
-            if workers != "0":
-                cmd += ["-n", workers, "--dist", "loadgroup", "--max-worker-restart=2"]
             proc = subprocess.run([*cmd, *extra], cwd=str(REPO), env=env, check=False, timeout=7200)
-            return (_g3.failure_messages(junit) if junit.is_file() else {}), proc.returncode
+            return (_g3.read_junit(junit, REPO) if junit.is_file() else None), proc.returncode
         finally:
             for dest in created:
                 dest.unlink(missing_ok=True)
@@ -822,7 +828,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import rf_switch_guards_settings as gs
 
-    held = ""
+    held = held_why = ""
     if gs.reads_tree_main(args.guard, args.against_base):
         found, why = _gm.main_in_tree(REPO, data.MAIN_BASE)
         if found is None and why.startswith(f"{_gm.LANDED}:"):
@@ -831,7 +837,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if found is None:
             print(f"{args.guard}: the main this tree holds is not named here: {why} ({_gm.SPEC})")
             return 2
-        held = found
+        held, held_why = found, why
     rev = gs.needs_main(args.guard, args.main, data.MAIN_BASE)
     if rev is not None and (refused := gs.refuse_without_main(rev, REPO, _gm.SPEC)) is not None:
         return refused
@@ -904,19 +910,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     files, skipped = runnable_main_tests(files, held)
     for rel, why in skipped:
         print(f"skip {rel}: {why}")
+    print(f"Guard 3 main-tests: main {held[:12]} ({held_why})")
     if not files:
         print("Guard 3 main-tests: no file to run")
         return 0
-    failing, code = run_main_tests(files, held, args.workers, args.pytest_args)
-    verdict = judge_main_tests(failing, set(files), data.GUARD3_KNOWN, data.MUST_BE_ZERO)
-    for key in ("must_be_zero", "new", "allowed", "now_pass"):
+    out = _g3.artifact_dir(REPO, held)
+    report, code = run_main_tests(files, held, args.workers, args.pytest_args, out)
+    verdict = judge_run(
+        report, code, files, data.GUARD3_KNOWN, data.MUST_BE_ZERO, data.GUARD3_ALL_SKIP
+    )
+    for key in _g3.VERDICT_LINES:
         for line in verdict[key]:
             print(f"{key}: {line}")
     red = main_tests_red(verdict)
+    record = {"main": held, "main_why": held_why, "files": files, "pytest_exit": code}
+    _g3.write_artifact(out, REPO, {**record, "verdict": verdict, "red": red})
     print(
         "Guard 3 main-tests: "
         + json.dumps({k: len(v) for k, v in verdict.items()})
-        + f" files={len(files)} pytest_exit={code}"
+        + f" files={len(files)} pytest_exit={code} main={held[:12]}"
+        + f" evidence={_g3.shown(out, REPO)}"
         + _spec_hint(red)
     )
     return 1 if red else 0
