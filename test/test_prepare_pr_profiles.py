@@ -264,7 +264,7 @@ def test_kirocrew_markers_load_bundled_profile(tmp_path):
     assert all("playwright install" not in gate for gate in prof["gates"])
     assert prof["readiness"]["status_context"] == "PR Readiness"
     models = {r["name"]: r["model"] for r in prof["reviewers"]}
-    assert models["gpt"] == "gpt-6.2-sol"
+    assert models["gpt"] == "gpt-6.2-astra"
     assert models["opus"] == "claude-opus-5.5"
 
 
@@ -1357,3 +1357,22 @@ def test_positional_args_strip_flag():
 
 if __name__ == "__main__":  # pragma: no cover - manual convenience
     sys.exit(os.system("pytest -q " + __file__))
+
+
+def test_gpt_profile_mirrors_the_ci_lanes_model_and_fallback():
+    """Local GPT review runs CI's primary and falls back to CI's fallback model.
+
+    CI's GPT lanes run `openai.gpt-6.2-astra` and fall back to
+    `openai.gpt-6.2-sol` on a capacity or throttling error;
+    the profile's `model` / `model_tier` must name the same pair.
+    """
+    workflow = (REPO_ROOT / ".github" / "workflows" / "codex-review.yml").read_text(
+        encoding="utf-8"
+    )
+    primary = re.search(r'(?m)^\s*GPT_PRIMARY_MODEL="([^"]+)"$', workflow)
+    fallback = re.search(r'(?m)^\s*GPT_FALLBACK_MODEL="([^"]+)"$', workflow)
+    assert primary and fallback, "codex-review.yml names no GPT primary/fallback pair"
+    data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
+    gpt = next(r for r in data["reviewers"] if r["name"] == "gpt")
+    assert primary.group(1).endswith(gpt["model"])
+    assert fallback.group(1).endswith(gpt["model_tier"])

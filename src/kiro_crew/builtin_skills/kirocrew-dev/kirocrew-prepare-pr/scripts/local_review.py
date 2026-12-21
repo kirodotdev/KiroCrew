@@ -1396,10 +1396,16 @@ def render_task_file(
                 lane.local_model, lane.profile_model, lane.ci_model
             )
         )
+        if lane.local_model == lane.profile_model and lane.local_model != lane.fallback_model:
+            parts.append(
+                "- If a call fails for capacity or throttling (HTTP 429 or 503, throttled, "
+                f"at capacity), drop to `{lane.fallback_model}` and say so in your output."
+            )
     else:
         parts.append(
-            "- Model pin: `{}` (CI pins `{}`). If unavailable, drop to `{}` and say so "
-            "in your output - local green is then weaker than server green.".format(
+            "- Model pin: `{}` (CI pins `{}`). If unavailable, or a call fails for capacity "
+            "or throttling (HTTP 429 or 503, throttled, at capacity), drop to `{}` and say "
+            "so in your output - local green is then weaker than server green.".format(
                 lane.local_model, lane.ci_model, lane.fallback_model
             )
         )

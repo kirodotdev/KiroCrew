@@ -150,14 +150,15 @@ SERVED_WITHOUT_GPT_TIER = "{},gpt-5.6-sol".format(PROFILE_MODELS["opus"]["model"
 
 def test_cli_briefs_a_lane_on_the_served_tier_model_and_says_so(parity_repo, tmp_path, capsys):
     capsys.readouterr()
-    assert _cli(parity_repo, tmp_path, "claude-opus-5.5,gpt-6.2-astra") == 0
+    # The profile pins Astra and names Sol, CI's own fallback, as its tier.
+    assert _cli(parity_repo, tmp_path, "claude-opus-5.5,gpt-6.2-sol") == 0
     summary = json.loads(capsys.readouterr().out)
     gpt = next(lane for lane in summary["lanes"] if lane["name"] == "gpt")
     assert gpt["profile_model"] == PROFILE_MODELS["gpt"]["model"]
-    assert gpt["local_model"] == "gpt-6.2-astra"
+    assert gpt["local_model"] == "gpt-6.2-sol"
     assert any(w.startswith("MODEL FALLBACK") for w in gpt["warnings"])
     brief = Path(summary["tasks"]["gpt"]).read_text(encoding="utf-8")
-    assert "- Model: `gpt-6.2-astra`" in brief
+    assert "- Model: `gpt-6.2-sol`" in brief
     assert "drop to" not in brief
 
 
@@ -218,8 +219,10 @@ def test_an_override_equal_to_the_pin_is_just_the_pin(parity_repo, tmp_path, cap
     capsys.readouterr()
     pin = PROFILE_MODELS["gpt"]["model"]
     assert _cli(parity_repo, tmp_path, _lr.SERVED_PINS, "--lane-model", "gpt=" + pin) == 0
-    lanes = json.loads(capsys.readouterr().out)["lanes"]
-    gpt = next(lane for lane in lanes if lane["name"] == "gpt")
+    summary = json.loads(capsys.readouterr().out)
+    brief = Path(summary["tasks"]["gpt"]).read_text(encoding="utf-8")
+    assert "capacity or throttling" in brief and "drop to `gpt-6.2-sol`" in brief
+    gpt = next(lane for lane in summary["lanes"] if lane["name"] == "gpt")
     assert gpt["local_model"] == pin and gpt["model_override"] is False
     assert not any(w.startswith("MODEL OVERRIDE") for w in gpt["warnings"])
 
