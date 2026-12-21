@@ -367,8 +367,12 @@ response text and transport failures never include the authenticated URL.
   prints the gateway's own journal, and tells you this is the worktree build failing
   — not the pod tool. It stops a unit it started itself, so a crash-looping gateway
   is not left respawning; it reclaims the isolated home only when it created that
-  home too, and a pod it did not start is left alone for `pod down` to retire. If a
-  stop itself fails the message says so rather than claiming the pod was handled.
+  home too, and a pod it did not start is left alone for `pod down` to retire. A pod
+  it created and then removed is named as removed in every failure message, but only
+  once its home's entry is gone (read without following links); otherwise the message
+  says the teardown left the home in place, or that its removal could not be
+  confirmed. Its env file (checkout, port, overrides) stays for the next `pod up`. If
+  a stop itself fails the message says so rather than claiming the pod was handled.
 
 Inside this package the control plane is `kiro_crew.pod.runtime`, the one namespace
 the verbs and the tests use. It holds the core — names, the per-pod env
