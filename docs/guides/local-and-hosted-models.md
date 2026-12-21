@@ -44,7 +44,7 @@ offers when the harness is missing:
 |---|---|---|
 | OpenCode | `npm i -g opencode-ai@1` | The `opencode` binary, which serves ACP itself (`opencode acp`). This is OpenCode 1, the line the launch is tested against; a binary of any other major is refused. OpenCode's [intro](https://opencode.ai/docs/) lists its other installers. |
 | Pi | `npm i -g pi-acp@0.0.35 @earendil-works/pi-coding-agent` | The `pi-acp` adapter at the release Kiro Crew is tested against, and the latest `pi` agent it starts (Kiro Crew names no tested release of the agent, only a minimum). Pi needs Node.js 22.19 or newer. |
-| goose | `curl -fsSL https://raw.githubusercontent.com/block/goose/main/download_cli.sh \| GOOSE_VERSION=1.62.0 bash` | A standalone `goose` binary at the release Kiro Crew is tested against (the installer's own default is the latest stable release), which also serves ACP itself (`goose acp`). No Node and no separate adapter package. |
+| goose | `curl -fsSL https://raw.githubusercontent.com/block/goose/main/download_cli.sh \| GOOSE_VERSION=1.63.0 bash` | A standalone `goose` binary at the release Kiro Crew is tested against (the installer's own default is the latest stable release), which also serves ACP itself (`goose acp`). No Node and no separate adapter package. |
 
 Then select it in **Settings → Agent Harness**, or set it in
 `~/.kiro/crew/config.json`:
@@ -460,7 +460,7 @@ and configure it:
 | Aspect | OpenCode | Pi | goose |
 |---|---|---|---|
 | Project | [OpenCode](https://opencode.ai) (sst) | [Pi](https://github.com/badlogic/pi-mono/tree/main/packages/coding-agent) | [goose](https://block.github.io/goose/) (Block) |
-| Install | `npm i -g opencode-ai@1` (Node/npm) | `npm i -g pi-acp@0.0.35 @earendil-works/pi-coding-agent` (Node 22.19+) | `curl … download_cli.sh \| GOOSE_VERSION=1.62.0 bash` (standalone installer, no Node) |
+| Install | `npm i -g opencode-ai@1` (Node/npm) | `npm i -g pi-acp@0.0.35 @earendil-works/pi-coding-agent` (Node 22.19+) | `curl … download_cli.sh \| GOOSE_VERSION=1.63.0 bash` (standalone installer, no Node) |
 | Binary override env var | `OPENCODE_BIN` | `PI_ACP_BIN` / `PI_ACP_PI_COMMAND` | `GOOSE_BIN` |
 | Provider config | `provider.<id>` block in `opencode.json`, `@ai-sdk/openai-compatible` for a local/compatible endpoint | `providers.<id>` block in `~/.pi/agent/models.json`, `api: "openai-completions"` for a local/compatible endpoint | `goose configure` / `~/.config/goose/config.yaml` |
 | Hosted-provider sign-in | `opencode auth login` (OpenRouter and others) | `/login <provider>` inside the `pi` TUI | Per-provider, through `goose configure` |
@@ -478,7 +478,7 @@ Reach for **Pi** when you want its own model picker and sign-in flow
 Reach for **goose** when you would rather not manage an npm global and prefer
 a standalone binary, or you already use goose's own configuration and
 extension ecosystem for Ollama or another OpenAI-compatible endpoint. Kiro Crew
-tested goose on the 1.62.x line; a goose outside it still runs, with a warning
+tested goose on the 1.63.x line; a goose outside it still runs, with a warning
 row in the chat that names the installed version and the tested range.
 
 All three reach the same providers the same way underneath, so you can try one

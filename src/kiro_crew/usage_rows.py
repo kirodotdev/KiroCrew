@@ -1,0 +1,619 @@
+"""The per-turn usage store's read path, importable without the dashboard handlers.
+
+``kirocrew usage`` and the Usage tab's "Spend over time" chart read one population:
+every ``tokens`` row of the daily shards (``<data home>/usage/tokens/YYYY-MM-DD.jsonl``)
+with a parseable local day. This module holds what reads it: the shard walk
+(:func:`shards_in_window`), the row field and slot readers, the row parser
+(:func:`_row_from`), the bounded, cached scan (:func:`load_rows`) and the report the CLI
+prints (:func:`build_report`). They are plain functions over the files, and they live
+outside ``kiro_crew.dashboard.handlers`` because importing anything under that package
+runs its ``__init__``, which loads about 1,800 modules: the CLI reads the store without
+them. ``dashboard.handlers.usage_store`` imports the readers from here and the usage
+facade serves them, and ``dashboard.handlers.usage_series`` builds the chart from the
+same scan.
+
+The shard directory is the data home's unless a caller names one, and a row's channel is
+:func:`usage_channel_of`'s unless a caller passes its own classifier. The usage facade
+keeps its ``_TOKEN_USAGE_DIR`` override, its clock and its patchable
+``usage_channel_of``, so the dashboard passes its lister (``usage._shards_in_window``)
+and its classifier to :func:`load_rows` and :func:`_row_from`; the CLI, which never loads
+the facade, reads the data home's directory with this module's classifier.
+
+The parsed rows are cached on the shard fingerprint (``(path, mtime, size)`` per shard in
+the window, plus a TTL), so a dashboard switching dimension re-aggregates a few thousand
+small tuples instead of re-reading the shards. The cache is bounded on both axes the rule
+``a-bound-bounds-every-field-it-retains`` names: :data:`MAX_ROWS` caps how many rows the
+window may retain and :data:`MAX_FIELD_CHARS` caps every string a row keeps. The count
+bound is applied as each shard is read -- a shard holds at most the rows the window still
+has room for while it is being parsed, never the whole file -- so when the cap trips the
+NEWEST rows are kept, the oldest are counted rather than retained, and the scan says so
+(``dropped`` and ``complete_from``: the first day every row of which was kept) instead of
+presenting a shortened window as the whole one.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import time
+from collections import deque
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from kiro_crew import model_registry
+from kiro_crew.config.paths import data_home
+from kiro_crew.effort import EFFORT_LEVEL_SHAPE_RE
+from kiro_crew.jsonl_util import bounded_records
+from kiro_crew.messaging.link import telemetry_channel_of
+
+logger = logging.getLogger(__name__)
+
+#: Local days the scan covers: the shard retention window. The Usage page's token
+#: history reads the same window from here (``usage_history._TOKEN_HISTORY_DAYS``). A
+#: longer axis would only add empty days.
+WINDOW_DAYS = 30
+
+#: Rows the window may retain. ``bounded_records`` bounds each record's size;
+#: this bounds their count, so the parsed-row cache (and with it the handler's
+#: memory) stays finite however busy a day's shard got. Sized at roughly two
+#: turns a minute around the clock for the whole window — far above a single
+#: operator's install, which the chart exists for. A store past it keeps its
+#: newest rows and the payload counts the oldest ones left out.
+MAX_ROWS = 100_000
+#: Longest string a retained row keeps for any field (session key, agent,
+#: model). No writer produces one this long; the bound exists so a hand-edited
+#: or foreign shard cannot grow the cache through its fields.
+MAX_FIELD_CHARS = 256
+
+#: The bucket of a row with no value for the dimension. Chosen so no real channel,
+#: agent, model or week date can collide with it (dimension values are free text but
+#: a user-facing name wrapped in double underscores is not one anyone writes).
+UNATTRIBUTED_KEY = "__unattributed__"
+
+_ROW_FIELDS = {"channel": "channel", "agent": "agent", "model": "model", "effort": "effort"}
+#: The four token counts a row's ``tokens`` sums, as the daily token chart does.
+_TOKEN_FIELDS = ("input", "output", "cache_create", "cache_read")
+
+# Parsed-row cache: keyed on the channel classifier and the shard fingerprint, plus a
+# TTL safety net for clock skew and in-place edits, the same posture as
+# usage._parse_token_history.
+_SCAN_CACHE: _Scan | None = None
+_SCAN_CACHE_KEY: tuple[ChannelOf, tuple[tuple[str, float, int], ...]] | None = None
+_SCAN_CACHE_TS: float = 0.0
+_SCAN_CACHE_TTL = 120.0
+
+
+def token_usage_dir() -> Path:
+    """The data home's per-turn usage shard directory, resolved on each call.
+
+    ``usage_store._token_usage_dir`` answers it too, unless a caller set the usage
+    facade's ``_TOKEN_USAGE_DIR`` override.
+    """
+    return data_home() / "usage" / "tokens"
+
+
+def shards_in_window(
+    days: float,
+    until: float | None = None,
+    *,
+    directory: Path | None = None,
+    now: datetime | None = None,
+) -> list[Path]:
+    """Return shards whose date falls inside the last ``days`` days, oldest day first.
+
+    ``until`` (an epoch) anchors the window's END instead of now, so a range
+    that ended in the past also drops the shards written after it. *directory*
+    is the shard directory (the data home's when omitted), and *now* the instant
+    an open-ended window ends at (the wall clock when omitted).
+
+    The directory listing is cheap (≤31 entries) and we filter by filename
+    rather than statting each file, so this stays well under a millisecond
+    even on years-old installs. A listing has no order of its own (ext4 and
+    overlayfs list by name hash), so the shards are sorted by the date their
+    name carries and every reader walks the days in one order: a reader that
+    keeps the last value it reads, such as ``cost_breakdown``'s transcript and
+    app per session, keeps the newest day's.
+
+    A directory that exists but cannot be listed (a permission change, a
+    roaming or network home that is briefly unreachable) yields the same empty
+    window as a missing one: every reader of the shards treats an unreadable
+    shard as "no rows", and the directory is held to the same rule, so a
+    transient listing failure costs one refresh rather than the whole request.
+    """
+    dated: list[tuple[date, Path]] = []
+    shard_dir = token_usage_dir() if directory is None else directory
+    if not shard_dir.exists():
+        return []
+    if until is not None:
+        end = datetime.fromtimestamp(until).astimezone()
+    else:
+        end = (datetime.now() if now is None else now).astimezone()
+    # Subtract in epoch seconds, then convert: ``end - timedelta`` would keep
+    # END's UTC offset, so a window whose start sits on the other side of a DST
+    # change lands on the wrong local day and drops that day's shard.
+    cutoff_date = datetime.fromtimestamp(end.timestamp() - days * 86400).astimezone().date()
+    last_date = end.date()
+    try:
+        entries = list(shard_dir.iterdir())
+    except OSError as exc:
+        logger.warning("usage: cannot list the per-turn usage shard directory: %s", exc)
+        return []
+    for p in entries:
+        if not p.is_file() or p.suffix != ".jsonl":
+            continue
+        try:
+            shard_date = datetime.strptime(p.stem, "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        if cutoff_date <= shard_date and (until is None or shard_date <= last_date):
+            dated.append((shard_date, p))
+    return [p for _day, p in sorted(dated)]
+
+
+def _parse_row_dt(raw: Any) -> datetime | None:
+    """A row's timestamp as a ``datetime``, or ``None`` when unparseable.
+
+    THE one spelling for reading a stored row timestamp (``Z`` rewritten to
+    ``+00:00`` for py3.10's ``fromisoformat``; a naive stamp left naive so a
+    caller's ``.timestamp()`` reads it in local time): every reader of the same
+    rows derives from this helper, because two readers that disagree about
+    which rows a window contains produce numbers that cannot be reconciled.
+    """
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        ts_str = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+        return datetime.fromisoformat(ts_str)
+    except ValueError:
+        return None
+
+
+def _parse_row_ts(raw: str) -> float | None:
+    """A shard row's ``ts`` as an epoch, or ``None`` when unparseable.
+
+    ``timestamp()`` is guarded too: a parseable-but-extreme stamp (year 1)
+    raises ``ValueError`` on local-time conversion, and a corrupt row must
+    never take a read path down.
+    """
+    dt = _parse_row_dt(raw)
+    if dt is None:
+        return None
+    try:
+        return dt.timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _parse_row_day(raw: Any) -> str | None:
+    """A row timestamp's LOCAL calendar day (``YYYY-MM-DD``), or ``None``.
+
+    Same guard rationale as :func:`_parse_row_ts`: ``astimezone()`` performs
+    the same local-time conversion and raises on the same extreme stamps.
+    """
+    dt = _parse_row_dt(raw)
+    if dt is None:
+        return None
+    try:
+        return dt.astimezone().strftime("%Y-%m-%d")
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _usage_number(value: Any) -> int | float | None:
+    """A shard row's numeric field, or ``None`` when it is not a usable number.
+
+    ints are accepted directly: ``math.isfinite`` would convert to float first
+    and an oversized int raises ``OverflowError`` (a corrupt row must never 500
+    a read path). bool is an int subclass and is not a count.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and math.isfinite(value):
+        return value
+    return None
+
+
+#: Keys that are not a session at all, and so are not rows.
+#:
+#: A subagent is a FRAGMENT of another session's turn, not a session with its own
+#: lifecycle — nobody starts one, resumes one, or goes to look at one. It also
+#: cannot be attributed: a `subagent:*` usage row carries no field pointing back
+#: at the session that spawned it, so it cannot even be nested under its parent.
+#: Ranking 218 of them beside 34 real sessions buried the list in work the user
+#: never held.
+#:
+#: These rows are dropped at the point the row is READ, so their credits leave
+#: the window total, the deltas and every breakdown together. That is deliberate:
+#: filtering at the grouping step instead would leave the money in the total with
+#: no row that could explain it, and no two views would agree. The consequence is
+#: that these totals are the totals of the sessions the panel LISTS, not of the
+#: account — stated in `docs/system-specs/modules/metrics.md` and pinned by
+#: `test_a_subagent_is_not_a_session_and_reaches_no_figure`.
+_NON_SESSION_CHANNELS = frozenset({"subagent"})
+
+
+def is_session_slot(slot: str) -> bool:
+    """Whether *slot* is a session in its own right, and so earns a row."""
+    return bool(slot) and telemetry_channel_of(slot) not in _NON_SESSION_CHANNELS
+
+
+#: The channel a usage reader gives every turn a Bot ran.
+BOT_CHANNEL = "bot"
+
+_THREAD_PREFIX = "thread:"
+
+
+def usage_channel_of(slot: str, agent: str = "") -> str:
+    """The channel a usage reader shows a turn under: ``bot`` for a Bot's own work.
+
+    :func:`telemetry_channel_of` reads a Bot's own chat (``member-<slug>``) as an
+    unrecognised ``other`` key, and a worker the Bot opened (a ``chat-<n>-<ts>``
+    slot) as ``dashboard``. Both are decided here instead, at read time, so every
+    stored row is shown under ``bot`` with no row rewritten: a key under the Bot
+    thread prefix in any layer spelling (the thread itself, or an app's turn for
+    the Bot), a reply thread on such a chat (``thread:<member key>:<mid>``), or a
+    turn whose ``agent`` is one of the two Bot service agents (the conductor a
+    Bot's chat runs on, the worker its tasks run on). Only a Bot thread may hold a
+    ``member-`` slot name (``slot_registry`` refuses it to any other mode).
+    Everything else keeps the telemetry label, so the metric labels and the
+    dispatch callers of that function are unchanged.
+    """
+    # Imported here, not at module level, so the usage facade does not serve them.
+    from kiro_crew.agent_files import is_mate_service_agent
+    from kiro_crew.members import DM_SLOT_KEY_PREFIX, _slot_part
+
+    channel = telemetry_channel_of(slot or None)
+    # A sub-agent fragment is not a session and keeps its own label, whoever
+    # spawned it, so it stays one ``subagent`` row everywhere it is reported.
+    if channel in _NON_SESSION_CHANNELS:
+        return channel
+    if is_mate_service_agent(agent):
+        return BOT_CHANNEL
+    key = _slot_part(slot)
+    if key.startswith(_THREAD_PREFIX):
+        key = _slot_part(key[len(_THREAD_PREFIX) :])
+    if key.startswith(DM_SLOT_KEY_PREFIX):
+        return BOT_CHANNEL
+    return channel
+
+
+@dataclass(frozen=True, slots=True)
+class _Row:
+    """One admitted per-turn row, reduced to what the series and the report need."""
+
+    day: str
+    ts: float
+    slot: str
+    channel: str
+    agent: str
+    model: str
+    credits: float
+    cost: float = 0.0
+    #: Input + output + cache-create + cache-read: the per-turn figure the Usage
+    #: page's daily token chart sums. ``build_series`` ignores it.
+    tokens: int = 0
+    #: The reasoning effort the turn asked for (:func:`_effort_of`); ``""`` when
+    #: the row names none in a level's shape. Only ``build_report`` reads it.
+    effort: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class _Scan:
+    """The window's retained rows plus how the retention cap shortened it.
+
+    ``dropped`` is how many admitted rows the cap refused. ``complete_from`` is
+    the oldest day every row of which was kept — the first day the chart shows
+    whole — or ``None`` when no day is (the cap tripped inside the newest shard)
+    or nothing was refused.
+    """
+
+    rows: list[_Row]
+    dropped: int
+    complete_from: str | None = None
+
+
+def _str_field(obj: dict[str, Any], key: str) -> str:
+    """The row's string field, clipped to :data:`MAX_FIELD_CHARS` at retention."""
+    value = obj.get(key)
+    return value[:MAX_FIELD_CHARS] if isinstance(value, str) else ""
+
+
+def _credits_of(obj: dict[str, Any], field: str = "credits") -> float:
+    """The row's numeric *field* (``credits``, ``cost``, a token count) as a finite float.
+
+    Anything else counts 0.
+
+    ``float`` of an int wider than a double raises rather than answers, and a
+    non-finite value would reach the client as ``Infinity``, which is not JSON.
+    """
+    number = _usage_number(obj.get(field))
+    if number is None:
+        return 0.0
+    try:
+        value = float(number)
+    except OverflowError:
+        return 0.0
+    return value if math.isfinite(value) else 0.0
+
+
+def _effort_of(obj: dict[str, Any]) -> str:
+    """The row's ``reasoning_effort`` when it has the shape of a level, else ``""``.
+
+    The writers store only levels the gateway knew at the time, and a level it
+    learned from an engine is not in a fresh CLI process's set, so the read
+    checks the same shape the persistence layer checks a level read back from
+    disk against (``effort.EFFORT_LEVEL_SHAPE_RE``). Anything else (a hand-edited row)
+    lands in the unattributed bucket rather than being printed raw.
+    """
+    value = obj.get("reasoning_effort")
+    return value if isinstance(value, str) and EFFORT_LEVEL_SHAPE_RE.fullmatch(value) else ""
+
+
+#: Answers the channel a turn is shown under, from its slot and agent.
+ChannelOf = Callable[[str, str], str]
+
+
+def _row_from(obj: dict[str, Any], channel_of: ChannelOf | None = None) -> _Row | None:
+    """The admitted row *obj* holds, or ``None``; *channel_of* classifies its slot.
+
+    *channel_of* defaults to :func:`usage_channel_of`, read when the row is.
+    """
+    if obj.get("_type") != "tokens":
+        return None
+    ts_raw = obj.get("ts")
+    ts_epoch = _parse_row_ts(str(ts_raw or ""))
+    day = _parse_row_day(ts_raw)
+    if ts_epoch is None or day is None:
+        return None
+    slot = _str_field(obj, "slot")
+    agent = _str_field(obj, "agent")
+    classify = usage_channel_of if channel_of is None else channel_of
+    return _Row(
+        day=day,
+        ts=ts_epoch,
+        slot=slot,
+        # From the session key (and, for a Bot's work, the agent), not the row's
+        # ``surface`` field: historical rows can carry a wrong but non-empty
+        # ``surface`` (``dashboard`` for a Telegram turn). A row with no key and
+        # no Bot agent has no channel to derive and stays unattributed rather
+        # than taking the classifier's ``unknown``.
+        channel=channel if (channel := classify(slot, agent)) != "unknown" else "",
+        agent=agent,
+        # Same canonicalisation the daily chart applies, so a model that
+        # crossed a provider id migration never splits into two buckets.
+        model=model_registry.canonicalize_for_provider(
+            _str_field(obj, "model"), _str_field(obj, "provider")
+        ),
+        credits=_credits_of(obj),
+        cost=_credits_of(obj, "cost"),
+        tokens=sum(int(_credits_of(obj, field)) for field in _TOKEN_FIELDS),
+        effort=_effort_of(obj),
+    )
+
+
+def _shard_rows(
+    path: Path, budget: int, channel_of: ChannelOf | None = None
+) -> tuple[list[_Row], int]:
+    """The newest ``budget`` admitted rows of one shard, plus how many it refused.
+
+    Within a day the file is chronological, so a deque bounded by the budget
+    holds the tail as the file streams past: an admitted row beyond the bound
+    is counted and let go at the point of retention, and the shard never sits
+    in memory whole however large it grew.
+    """
+    kept: deque[_Row] = deque(maxlen=budget)
+    refused = 0
+    with path.open("rb") as fh:
+        for line in bounded_records(fh, path, label="usage"):
+            try:
+                obj = json.loads(line)
+            except (ValueError, RecursionError):  # past the nesting limit
+                continue
+            if not isinstance(obj, dict):
+                continue
+            row = _row_from(obj, channel_of)
+            if row is None:
+                continue
+            if len(kept) == budget:
+                refused += 1
+            kept.append(row)
+    return list(kept), refused
+
+
+def _scan_rows(
+    days: int, list_shards: Callable[[float], list[Path]], channel_of: ChannelOf | None = None
+) -> _Scan:
+    rows: list[_Row] = []
+    dropped = 0
+    complete_from: str | None = None
+    unbroken = True
+    # The shard window's cutoff is inclusive, so it also yields the shard for the
+    # day before the axis opens; its rows never reach the chart, so they must not
+    # spend the row budget or be counted as refused.
+    first_day = _day_axis(days, datetime.now().astimezone().date())[0]
+    shards = [p for p in list_shards(days) if p.stem >= first_day]
+    # Newest shard first, so the cap — when it trips — shortens the window from
+    # its OLD end and the recent days a spend chart is read for stay whole.
+    for path in sorted(shards, key=lambda p: p.name, reverse=True):
+        try:
+            shard, refused = _shard_rows(path, MAX_ROWS - len(rows), channel_of)
+        except (OSError, UnicodeDecodeError):
+            # A corrupt or unreadable shard costs its own rows, not the window;
+            # but a day whose rows were lost is not complete, so "complete from"
+            # cannot reach past it either.
+            unbroken = False
+            continue
+        rows.extend(shard)
+        # Shards are read newest first and the cap only ever refuses from the
+        # old end, so every shard retained whole before the first refusal is a
+        # day the chart shows complete; the oldest of them is where "complete"
+        # starts. A day with no shard at all counts as complete too.
+        if unbroken and refused == 0 and not dropped:
+            complete_from = path.stem
+        dropped += refused
+    if dropped:
+        logger.warning(
+            "usage series: the window held %d more rows than the %d retained; "
+            "the oldest were left out",
+            dropped,
+            MAX_ROWS,
+        )
+    return _Scan(rows, dropped, complete_from if dropped else None)
+
+
+def load_rows(
+    list_shards: Callable[[float], list[Path]] | None = None,
+    channel_of: ChannelOf | None = None,
+) -> _Scan:
+    """Every retained row in the window, cached on the shard fingerprint and the classifier.
+
+    *list_shards* lists a window's shard files, as :func:`shards_in_window` does
+    for the data home's directory, its default; *channel_of* classifies each row's
+    slot (:func:`_row_from`). Returns the rows together with the count the cap
+    refused, so the caller can disclose a shortened window instead of serving it
+    as the whole one.
+    """
+    global _SCAN_CACHE, _SCAN_CACHE_KEY, _SCAN_CACHE_TS
+
+    lister = shards_in_window if list_shards is None else list_shards
+    classify = usage_channel_of if channel_of is None else channel_of
+    shard_paths = lister(WINDOW_DAYS)
+    cache_key: tuple[ChannelOf, tuple[tuple[str, float, int], ...]] | None
+    try:
+        cache_key = (
+            classify,
+            tuple(sorted((str(p), p.stat().st_mtime, p.stat().st_size) for p in shard_paths)),
+        )
+    except OSError:
+        cache_key = None
+    now = time.time()
+    if (
+        _SCAN_CACHE is not None
+        and cache_key is not None
+        and _SCAN_CACHE_KEY == cache_key
+        and (now - _SCAN_CACHE_TS) < _SCAN_CACHE_TTL
+    ):
+        return _SCAN_CACHE
+    scan = _scan_rows(WINDOW_DAYS, lister, classify)
+    _SCAN_CACHE = scan
+    _SCAN_CACHE_KEY = cache_key
+    _SCAN_CACHE_TS = now
+    return scan
+
+
+def _day_axis(days: int, today: date) -> list[str]:
+    start = today - timedelta(days=days - 1)
+    return [(start + timedelta(days=i)).isoformat() for i in range(days)]
+
+
+def _round(value: float) -> float:
+    return round(value, 6)
+
+
+def _add(total: float, value: float) -> float:
+    """``total + value``, or ``total`` unchanged when the sum leaves the finite range.
+
+    Every operand is finite, but a sum of finite floats can still overflow to
+    ``Infinity``, which is not JSON. Same rule as the Daily History credits: the
+    contribution that would push a figure past the finite range is dropped.
+    """
+    candidate = total + value
+    return candidate if math.isfinite(candidate) else total
+
+
+def _sum(values: Iterable[float]) -> float:
+    total = 0.0
+    for value in values:
+        total = _add(total, value)
+    return total
+
+
+def _report_key(row: _Row, by: str) -> str:
+    """The bucket a report row lands in; ``session`` is the report's own dimension.
+
+    A slot that is not a session in its own right (a ``subagent:*`` fragment of
+    another session's turn) is keyed by its channel, so every such turn forms
+    one ``subagent`` row and stays in the total.
+    """
+    if by == "session":
+        return row.slot if is_session_slot(row.slot) else row.channel
+    return getattr(row, _ROW_FIELDS[by])
+
+
+def _report_cell(key: str, cell: list[Any]) -> dict[str, Any]:
+    """One report cell, printing no figure its harness does not report.
+
+    The Daily History table's per-day rule (``usage_sessions``, the
+    ``if credits or not cost:`` block), applied to every cell: ``credits`` is
+    ``None`` on dollar-billed spend (zero credits, positive cost); ``cost`` and
+    ``tokens`` are ``None`` when they sum to zero, because kiro-cli and KAS
+    write both as a hard zero, so a zero there means "not reported".
+    """
+    credits, cost, turns, tokens = cell
+    return {
+        "key": key,
+        "credits": _round(credits) if credits or not cost else None,
+        "cost": _round(cost) if cost else None,
+        "turns": turns,
+        "tokens": tokens or None,
+    }
+
+
+def build_report(
+    rows: list[_Row],
+    *,
+    by: str | None = None,
+    days: int = WINDOW_DAYS,
+    dropped: int = 0,
+    complete_from: str | None = None,
+    today: date | None = None,
+) -> dict[str, Any]:
+    """Aggregate ``rows`` into the ``kirocrew usage`` report. Pure.
+
+    ``by=None`` answers one row per day of the dense local-day axis, oldest
+    first and zero-filled; a dimension (``model``, ``agent``, ``channel``,
+    ``session`` or ``effort``, the level the turn asked for) answers one row per bucket, credits descending then key, with
+    no top-N fold. ``dropped`` and ``complete_from`` are the scan's; the report
+    discloses them only when they can reach its own window.
+    """
+    today = today or datetime.now().astimezone().date()
+    dates = _day_axis(days, today)
+    in_window = set(dates)
+    # [credits, cost, turns, tokens] per key, plus the window total.
+    cells: dict[str, list[Any]] = {d: [0.0, 0.0, 0, 0] for d in dates} if by is None else {}
+    total: list[Any] = [0.0, 0.0, 0, 0]
+    for row in rows:
+        if row.day not in in_window:
+            continue
+        key = row.day if by is None else (_report_key(row, by) or UNATTRIBUTED_KEY)
+        # Every admitted row is one turn, a zero-credit one included: unlike
+        # build_series (``if value == 0.0: continue``, a zero adds no layer), a
+        # report counts what ran.
+        for cell in (cells.setdefault(key, [0.0, 0.0, 0, 0]), total):
+            cell[0] = _add(cell[0], row.credits)
+            cell[1] = _add(cell[1], row.cost)
+            cell[2] += 1
+            cell[3] += row.tokens
+    if by is None:
+        order = dates
+    else:
+        order = sorted(cells, key=lambda k: (-cells[k][0], k))
+    truncated = dropped > 0 and (complete_from is None or complete_from > dates[0])
+    totals = _report_cell("", total)
+    del totals["key"]
+    return {
+        "by": by or "day",
+        "days": days,
+        "from": dates[0],
+        "to": dates[-1],
+        "totals": totals,
+        "rows": [_report_cell(key, cells[key]) for key in order],
+        "truncated": truncated,
+        "complete_from": complete_from if truncated else None,
+    }

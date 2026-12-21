@@ -118,6 +118,26 @@ def test_a_policy_that_denies_trust_asks(tmp_path, monkeypatch) -> None:
     assert owner_grant.fire_approval_mode(job, _worker(), _config()) == ""
 
 
+@pytest.mark.parametrize("permitted, expected", [(True, "trust_reads"), (False, "")])
+def test_a_job_the_owner_set_to_reads_keeps_reads_over_its_bots_trust(
+    tmp_path, monkeypatch, permitted, expected
+) -> None:
+    """The Approval field shows Reads, so writes ask; a policy denying Reads asks for all."""
+    job = CronService(base_dir=tmp_path).add_job(
+        name="reads",
+        message="go",
+        every_secs=3600,
+        approval_mode="trust_reads",
+        owner_grant=(_MEMBER, "trust"),
+    )
+    monkeypatch.setattr(
+        "kiro_crew.approval_mode_policy.session_mode_permitted",
+        lambda m: permitted or m != "trust_reads",
+    )
+
+    assert owner_grant.fire_approval_mode(job, _worker(), _config()) == expected
+
+
 def test_the_jobs_own_auto_still_runs_auto(tmp_path) -> None:
     job = CronService(base_dir=tmp_path).add_job(
         name="owner-auto", message="go", every_secs=3600, approval_mode="auto"

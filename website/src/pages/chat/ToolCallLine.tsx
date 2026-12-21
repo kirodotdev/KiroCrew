@@ -39,7 +39,7 @@ import { fmtDateFields, fmtDuration as fmtDurationParts, fmtUnit } from '../../i
 import { api } from '../../api/client'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { isApprovedDecision, isRejectedDecision } from '../../utils/approvalDecision'
-import { selectToolRowIndex, lookupLogEntry, denySiblingContent, isNewestOccurrence } from './toolRowIndex'
+import { selectToolRowIndex, lookupLogEntry, denySiblingContent, isNewestOccurrence, isRestoredRowRunning } from './toolRowIndex'
 import { slotRowByKey } from '../../store/slotIndex'
 import type { ToolActivity } from '../../types'
 import { pathBasename, decodePathForDisplay } from '../../utils/pathBasename'
@@ -353,11 +353,8 @@ function readToolEntry(s: RootState, slot: string | undefined, message: ChatMess
   const metaInput = (message.meta?.input as string | undefined) || ''
   const metaOutput = (message.meta?.output as string | undefined) || ''
   // A transcript read mid-call (a reload, a URL opened) has no log entry for
-  // the call still running. Its row reads running while the turn runs, the
-  // server has not marked it done (`meta.done`, set by a terminal result), and
-  // nothing but its tool run follows it.
-  const stillRunning = slotRunning && !!toolCallId && message.meta?.done !== true
-    && !rejected && !autoDenied && index.trailingToolRows.has(message)
+  // the call still running; the move-to-background chord reads the same test.
+  const stillRunning = isRestoredRowRunning(index, message, slotRunning)
   return {
     effectiveId: toolCallId || null,
     isDone: !stillRunning, isRejected: rejected,

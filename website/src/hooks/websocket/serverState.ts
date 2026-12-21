@@ -89,6 +89,8 @@ const CRON_TARGETS: readonly RefreshTarget[] = [
   { queryKey: ['cron-jobs'] },
   { queryKey: ['crons'] },
   { queryKey: ['cron-history-all'] },
+  // An open job's Logs tab (`JobLogsView`), so the row a run's end writes shows there.
+  { queryKey: ['cron-history'] },
 ]
 
 // A default-template write is pushed as an "agents" refresh, so the roster
@@ -440,9 +442,6 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   // refreshes them, and one pushed while the socket was down was never delivered.
   // Re-read what that frame would have, the templates' `used_by` included.
   for (const target of NARROW_KINDS.crons) invalidateTarget(queryClient, target)
-  // And the `cron_history` frame that a run recorded while it was down: the job
-  // dialog's Logs tab lists the runs per job under this key.
-  queryClient.invalidateQueries({ queryKey: ['cron-history'] })
   // A config `refresh` frame sent while the socket was down (a save from
   // another tab, which is how the update switches learn of it) was never
   // delivered either. Only observed readers refetch.

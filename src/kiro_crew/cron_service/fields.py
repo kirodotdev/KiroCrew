@@ -1039,6 +1039,19 @@ def reads_job_holds(job: Any) -> bool:
     return effective_job_approval_mode(getattr(job, "approval_mode", "")) == job_modes.READS
 
 
+def current_job(cron_svc: Any, job: Any) -> Any:
+    """The scheduler's current record of *job*'s id, else None. From memory.
+
+    A run keeps the job object it fired with, and an edit swaps a new object into
+    the scheduler's snapshot, so a per-request grant check reads this record: a
+    job switched off its mode, or removed, stops approving at its next call.
+    """
+    try:
+        return cron_svc.get_job(job.id) if cron_svc is not None else None
+    except Exception:  # noqa: BLE001 - an unreadable record grants nothing
+        return None
+
+
 def auto_job_approver(fallback: Any, holds: Any = None) -> Any:
     """The approver an ``auto`` job's turn runs with: approve while ``auto`` holds.
 

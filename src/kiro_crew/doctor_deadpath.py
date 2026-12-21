@@ -51,7 +51,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from kiro_crew import user_json
+from kiro_crew import provider_check_settings, user_json
 from kiro_crew.agent_files import OWNED_KIRO_AGENT_FILES
 from kiro_crew.agent_spec_format import is_markdown_spec, iter_agent_spec_files
 from kiro_crew.config.paths import kiro_agents_dir, peek_data_home
@@ -228,10 +228,16 @@ def _looks_like_single_absolute_path(value: str) -> bool:
     scoped to the POSIX list-separator shape (see
     :func:`_colon_scan_rejects`), leaving a bare drive-letter colon alone.
 
-    Only absolute paths are considered: a bare token, a URL, a flag, or a
-    relative value is not something whose absence on THIS host is meaningful.
+    Only fully qualified paths are considered
+    (:func:`provider_check_settings.is_fully_qualified`): a bare token, a URL, a
+    flag, a relative value, or a drive-less Windows value is not something whose
+    absence on THIS host is meaningful. A rooted value with no drive (``/c``,
+    ``\\x``) is a ``cmd /c`` switch far more often than a path, and Python up to
+    3.12 calls it absolute while 3.13 does not; requiring the drive gives one
+    answer on every version. A ``command`` is no switch and keeps
+    ``os.path.isabs``.
     """
-    if not value or not os.path.isabs(value):
+    if not value or not provider_check_settings.is_fully_qualified(value):
         return False
     # Windows PATH-style list — never a single path.
     if ";" in value:

@@ -103,6 +103,7 @@ EXPECTED_SITES = {
     "dashboard/handlers/hooks_scripts.py": 0,
     "dashboard/handlers/hooks_webhook_intake.py": 0,
     "dashboard/handlers/hooks_webhooks.py": 0,
+    "dashboard/side_turn_usage.py": 1,  # a Side Chat turn's and a reply-thread turn's row
     "slack/gateway.py": 0,  # the facade: its owners persist the gateway's rows
     "slack/gateway_runtime/cron_turn.py": 1,  # the single-agent run
     "slack/gateway_runtime/cron_turn_sequence.py": 1,  # each sequence step

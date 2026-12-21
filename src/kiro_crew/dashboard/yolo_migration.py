@@ -116,6 +116,14 @@ def _write_held(apply: bool, notice: bool, normal: bool = False) -> bool:
             logger.warning("Could not record the YOLO move as done; dropping the record")
             if kept_grants.remove_record(RECORD):
                 _cached = {"apply": False, "notice": False, "normal": False}
+                # The unlink holds across a power loss only once its directory is
+                # synced: until then the drop stays unsaved and a later cancel retries.
+                try:
+                    kept_grants._sync_dir(kept_grants.kept_dir(), best_effort=False)
+                    _drop_unsaved = False
+                except OSError:
+                    logger.warning("Could not sync the YOLO move record's removal", exc_info=True)
+                    _drop_unsaved = True
                 return False
     if not apply:
         # A drop of the move the disk refused leaves a record that may still name

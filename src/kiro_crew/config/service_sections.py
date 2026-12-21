@@ -593,9 +593,26 @@ def normalize_on_battery(value: object) -> str:
     return ON_BATTERY_NORMAL
 
 
+#: The highest ``power.low_battery_pct``; 0 turns the low-battery note off.
+LOW_BATTERY_PCT_MAX = 99
+
+
+def normalize_low_battery_pct(value: object) -> int:
+    """``power.low_battery_pct`` as a level from 1 to 99, else 0 (off).
+
+    A value this read cannot honour (a bool, a string, a number out of range)
+    reads as off: the setting only sends a note, so the safe reading of a bad
+    value is no note.
+    """
+    if type(value) is int and 1 <= value <= LOW_BATTERY_PCT_MAX:
+        return value
+    return 0
+
+
 @dataclass
 class PowerConfig:
-    """What Knowledge Library background sweeps do while this machine runs on battery."""
+    """What this machine does while it runs on battery: how Knowledge Library
+    background sweeps run, and whether a low charge sends a note."""
 
     on_battery: str = field(
         default=ON_BATTERY_NORMAL,
@@ -612,5 +629,19 @@ class PowerConfig:
             "for mains. A host that cannot report its power source counts as "
             "plugged in.",
             enum=list(ON_BATTERY_MODES),
+        ),
+    )
+    low_battery_pct: int = field(
+        default=0,
+        metadata=_meta(
+            "Low battery note",
+            "Send one notification when this machine runs on battery and its "
+            "charge drops to this percent or lower, for example 20. It sends "
+            "again after the machine has been back on wall power, or after "
+            "Kiro Crew restarts. 0, the default, turns it off. A machine with "
+            "no system battery, or one that cannot report its power source "
+            "(macOS today), never sends it.",
+            min=0,
+            max=LOW_BATTERY_PCT_MAX,
         ),
     )

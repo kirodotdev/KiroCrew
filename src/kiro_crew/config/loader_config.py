@@ -312,7 +312,10 @@ class KiroCrewConfig:
     )
     power: PowerConfig = field(
         default_factory=PowerConfig,
-        metadata=_meta("Power", "What Knowledge Library sweeps do while on battery."),
+        metadata=_meta(
+            "Power",
+            "What Knowledge Library sweeps do while on battery, and the low-battery note.",
+        ),
     )
     resource_limits: ResourceLimitsConfig = field(
         default_factory=ResourceLimitsConfig,

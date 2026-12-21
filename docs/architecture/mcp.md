@@ -7226,8 +7226,8 @@ ancestry the kernel did not attest loses the register-time shortcut, not its
 identity — claim-push still reaches it through the index. A claim therefore matches
 a connection under a pid that connection only listed: it re-targets every
 connection that listed its runtime's pid and that the re-target rules above admit,
-whichever process sent it. This is a residual of the same kind as the unsigned
-mapping file below, by a separate route.
+whichever process opened the connection. This is a residual of the same kind
+as the unsigned mapping file below, by a separate route.
 
 **A tokenless register names itself only through the daemon.** Its
 `session_key`, `principal_id` and `channel_id` are written by whichever process

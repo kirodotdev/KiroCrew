@@ -552,7 +552,7 @@ each launch to get a fresh JWT — no manual paste required.
    families covered by different secrets, means refuse, not fall back: the
    home-wide `.local_secret` is not consulted here.
 2. If remote host configured for this port:
-   SSH: export PATH=<remotePath> KIROCREW_PORT=<port>; <bin> token
+   SSH: sh -c 'export PATH="<remotePath>" KIROCREW_PORT=<port>; <bin> token'
 3. Fallback: show manual token prompt
 ```
 

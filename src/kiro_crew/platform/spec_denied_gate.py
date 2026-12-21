@@ -45,8 +45,9 @@ def _path_denied(
     Read wider than :func:`gate_tiers._write_target_uncovered` reads an allowlist:
     the target is denied when ANY of its spellings (as written, normalized, or
     symlink-resolved) is covered, or covered by an entry whose directory part is
-    resolved through a link. A relative target with no session directory, or a
-    resolution that stalls or fails, is unknown. On Windows a local-drive alias
+    resolved through a link. A relative target with no session directory, a target lookup
+    that stalls or gives no form, and a deny's prefix lookup that stalls are each unknown
+    while no spelling in hand is covered. On Windows a local-drive alias
     (``\\?\C:\...``) is also judged as its plain spelling where Win32 opens one file
     for both (:func:`paths_resolver._fold_same_file_alias`), and a spelling outside a
     verbatim ``\\?\`` or ``\??`` prefix also with its ``..`` applied and share folded
@@ -102,20 +103,25 @@ def _path_denied(
     looped = _fold_loopback_admin_share(spelled)
     if looped != spelled and not verbatim and denied(looped):
         return True
-    try:
-        resolved = _resolved_forms_bounded(expanded)
-    except PathResolutionStalled:
-        return None
-    if not resolved:
-        return None
-    forms = [os.path.normpath(expanded), *sorted(resolved)]
+    forms = [os.path.normpath(expanded)]
     every: list[str] = list(patterns)
+
+    def covered() -> bool:
+        return any(allowed_paths.deny_covered(every, form) for form in forms)
+
+    try:
+        resolved = _resolved_forms_bounded(expanded, long_names=True)
+    except PathResolutionStalled:
+        return covered() or None
+    if not resolved:
+        return covered() or None
+    forms.extend(sorted(resolved))
     for pattern in patterns:
         prefix = allowed_paths.literal_prefix_dir(pattern)
         try:
-            reals = _resolved_forms_bounded(prefix)
+            reals = _resolved_forms_bounded(prefix, long_names=True)
         except PathResolutionStalled:
-            return None
+            return covered() or None
         rest = pattern[len(prefix) :].lstrip("/")
         for real in reals:
             real = allowed_paths.to_glob_path(real)
@@ -124,7 +130,7 @@ def _path_denied(
             twin = allowed_paths.anchor(allowed_paths.join(real, rest) if rest else real, "", "")
             if twin is not None:
                 every.append(twin)
-    return any(allowed_paths.deny_covered(every, form) for form in forms)
+    return covered()
 
 
 def _write_denied(call: ToolCall, grant: SpecDeniedGrant) -> bool | None:

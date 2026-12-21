@@ -1568,6 +1568,8 @@ def test_the_daily_reminder_asks_for_a_page_only_while_there_is_none(
 
     _floor_monkeypatch.setattr(dashboard_agentic, "bound_package", _bound)
     _floor_monkeypatch.setattr(dashboard_agentic, "tab_shows_suggestions", lambda _s: True)
+    # The out-of-date line reads the page too; test_dashboard_stale_fields.py owns it.
+    _floor_monkeypatch.setattr(dashboard_agentic, "stale_fields_enabled", lambda: False)
 
     class Job:
         managed_by = goal_reminder.managed_key(slug)

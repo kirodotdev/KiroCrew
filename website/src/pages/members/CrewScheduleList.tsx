@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import type { CronJob } from '../../types'
 import { isAutoPaused as autoPaused, isHealthSignal } from '../../appRunState'
 import { isCancelledByUser } from '../../utils/cronCancelled'
+import { isTimedOut } from '../../utils/cronTimedOut'
 import { fmtDateTimeNumeric, fmtDuration } from '../../i18n/format'
 import { timeAgo } from '../../utils/timeAgo'
 import { cn } from '../../lib/utils'
@@ -153,7 +154,7 @@ export default function CrewScheduleList({ jobs, loading, error = false, nowTs, 
                         {last
                           ? t('pages.membersPage.schedule_last_run', { when: last })
                           : t('pages.membersPage.schedule_never_ran')}
-                        {last && failed && <span className="text-danger"> · {t('pages.membersPage.schedule_failed')}</span>}
+                        {last && failed && <span className="text-danger"> · {t(isTimedOut(j) ? 'pages.membersPage.schedule_timed_out' : 'pages.membersPage.schedule_failed')}</span>}
                       </span>
                       {j.enabled && !skipped(j) && (j.next_run_ts ?? 0) > nowTs && (
                         <span title={fmtDateTimeNumeric(j.next_run_ts!)}>

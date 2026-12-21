@@ -40,22 +40,22 @@ def settings_value_error(key: str, value: object) -> str | None:
 _NOT_WRITTEN = "   Not writing config — the setting would have no effect."
 
 
-def policy_refusal(key: str, value: object, *, opens_tailnet: bool) -> str | None:
+def policy_refusal(turned_on: set[str], *, opens_tailnet: bool) -> str | None:
     """What to print when the installed security policy refuses this write, or None.
 
     Three settings can be pinned off by the administrator's policy: the anonymous
     beacon, tailnet dashboard access and account memory sync. Only the enable
     direction is refused (tightest-wins), matching each one's dashboard PATCH 403 and
     its other chokepoints: storing ``true`` on a pinned host would be a promise the
-    control does not keep. The caller asks before the local/base split, so ``--local``
+    control does not keep. *turned_on* is every dotted key the write stores ``true``
+    at: the key itself, or the leaves of an object written at a key above it, which
+    is the same write. The caller asks before the local/base split, so ``--local``
     (whose overlay outranks the base file) is covered too. Each refusal is audited
     under this command's own tool name, so the trail says which control refused.
-    *opens_tailnet* is the caller's answer to whether *key* is one of the settings
-    that open the dashboard to the tailnet (``TAILNET_OPENING_PATHS``).
+    *opens_tailnet* is the caller's answer to whether any of those keys is one of the
+    settings that open the dashboard to the tailnet (``TAILNET_OPENING_PATHS``).
     """
-    if value is not True:
-        return None
-    if key == "telemetry.beacon_enabled":
+    if "telemetry.beacon_enabled" in turned_on:
         from kiro_crew import beacon
 
         if beacon.is_governance_pinned_off(audit_tool="config_set_cli"):
@@ -63,7 +63,6 @@ def policy_refusal(key: str, value: object, *, opens_tailnet: bool) -> str | Non
                 "❌ The anonymous beacon is pinned OFF by your "
                 f"administrator's security policy (capabilities.telemetry).\n{_NOT_WRITTEN}"
             )
-        return None
     if opens_tailnet:
         from kiro_crew.dashboard import tailnet
 
@@ -72,11 +71,10 @@ def policy_refusal(key: str, value: object, *, opens_tailnet: bool) -> str | Non
                 "❌ Tailnet dashboard access is pinned OFF by your "
                 f"administrator's security policy (capabilities.tailnet_origin).\n{_NOT_WRITTEN}"
             )
-        return None
     from kiro_crew.memory_cloud_sync import control
 
-    # The sync round and the first-run load refuse on their own.
-    if key == control.SETTING and control.policy_forbids(
+    # The sync round refuses on its own.
+    if control.SETTING in turned_on and control.policy_forbids(
         audit_tool="config_set_cli_memory_cloud_sync"
     ):
         return (
@@ -103,9 +101,9 @@ def _model_pin_error(key: str, value: object) -> str | None:
     """Why Settings would refuse this write of a pin in ``_CHECKED_MODEL_PINS``, or None.
 
     The pin is checked whether it is set by its dotted key or inside an object
-    written at a key above it (``knowledge``, ``decisions.nudge_wake``). Inside an
-    object the pin must be a string, as the dotted key's type check already requires;
-    a ``null`` there passes, as it does on a stored leaf.
+    written at a key above it (``knowledge``, ``decisions.nudge_wake``). Its type is
+    checked before this, in both forms (``_checked_leaves`` in ``cli_config`` for a
+    leaf); a ``null`` inside an object passes, as it does on a stored leaf.
     """
     for pin, takes in _CHECKED_MODEL_PINS.items():
         if pin != key and not pin.startswith(key + "."):
@@ -114,8 +112,6 @@ def _model_pin_error(key: str, value: object) -> str | None:
         if pin != key:
             for name in pin[len(key) + 1 :].split("."):
                 leaf = leaf.get(name) if isinstance(leaf, dict) else None
-            if leaf is not None and not isinstance(leaf, str):
-                return f"expected string at {pin}, got {type(leaf).__name__}"
         if not isinstance(leaf, str):
             continue
         # Deferred: it loads the whole dashboard handlers package, which only these keys pay for.

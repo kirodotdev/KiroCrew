@@ -1702,8 +1702,12 @@ installApiTransport({
 // `./kiroUsageTypes`; `KiroAccountModal`, `api/kiroUsage.ts` and
 // `./client/telemetry` read them from this module.
 export type {
+  KiroAddOnCredits,
+  KiroAddOnCreditsPayload,
   KiroBonusCreditGrant,
   KiroBonusCreditGrantPayload,
+  KiroCreditPool,
+  KiroCreditPoolPayload,
   KiroCreditUsage,
   KiroUsageBar,
   KiroUsagePackPayload,

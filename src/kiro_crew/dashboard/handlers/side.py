@@ -51,6 +51,7 @@ from kiro_crew.dashboard.side_state import (
     STEER_REQUEUED,
     SideState,
 )
+from kiro_crew.dashboard.side_turn_usage import persist_side_turn_usage
 from kiro_crew.dashboard.slot_ownership import deny_app_slot_access, slot_not_found
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.dashboard.ws import (
@@ -833,6 +834,7 @@ async def _run_side_turn(
             searches_available=not strands_side,
             cfg=cfg,
         )
+        turn_t0 = time.monotonic()
         try:
             response_text = await stream_and_collect(
                 provider,
@@ -858,6 +860,8 @@ async def _run_side_turn(
                 # files too), asked before that gate where Kiro Crew fires them.
                 spec_hooks=SessionSpecGate(provider, side_key),
             )
+            # Billed before the answer is stored, so a stop during the write ends as a stop.
+            await persist_side_turn_usage(provider, side_key, slot, kiro_agent, turn_t0)
             # Redact the assembled text before it is stored/broadcast as the
             # terminal frame (which replaces the streamed deltas). Never trust
             # LLM output on an external surface. A line that only quotes a

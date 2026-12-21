@@ -1756,7 +1756,10 @@ status is the whole result and they own no forward, so their multiplexing is lef
 alone. They do pin `ClearAllForwardings=yes`: an inherited `LocalForward` would
 let a one-shot ssh bind that port while it is free, keep running after its
 command for the connections riding it, and drop them all when its timeout kills
-it.
+it. Each sends its remote command as `sh -c '<command>'`: sshd runs the command
+through the remote user's login shell, and these commands are POSIX `sh`, which a
+fish login shell refuses (#56596). A `'` or `\` in the command goes in double
+quotes, because fish reads `\'` and `\\` as escapes even inside single quotes.
 
 **An inherited `ProxyCommand` runs under the ssh child's `PATH`.** A
 GUI-launched desktop-app gateway has launchd's minimal `PATH`, and the proxies in

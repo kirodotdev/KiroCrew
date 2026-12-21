@@ -9,7 +9,12 @@
   only to a chat that can hold it (a KAS session the owner drives, permitted by
   policy, idle); every other chat falls back to Normal. ``"off"``
   (:data:`ALL_CHATS_OFF`, the lit pill pressed again) turns All chats off: new
-  chats open on Normal, no open chat changes, and no pill is lit.
+  chats open on Normal, no open chat changes, and no pill is lit. The answer is
+  ``{"ok": true, "mode", "applied", "saved"}``, ``saved`` False when the default's
+  directory sync was refused; a ``config.local.json`` that sets the default is
+  refused 409 ``all_chats_overlay_owned`` before anything is written. An optional
+  ``"shown"`` names the All chats mode the picker displayed: when another press
+  changed it since, the press is refused 409 ``all_chats_changed`` with the mode now.
 * ``POST /api/chat/yolo-scope`` (:func:`api_yolo_scope`): Settings > Security's
   YOLO card. Body ``{"scope": "off" | "gateway" | "chat"}``. ``gateway`` arms the
   process-wide grant and ends every chat's own YOLO; ``chat`` ends the gateway
@@ -359,7 +364,9 @@ def all_chats_targets(
     return out
 
 
-async def _write_default(mode: str, still: Callable[[], bool] | None = None) -> bool | None:
+async def _write_default(
+    mode: str, still: Callable[[], bool] | None = None, expected: str | None = None
+) -> bool | None:
     """Write the All chats default. Returns whether its directory sync was confirmed.
 
     A write that fails raises and changes nothing. Once the file is replaced the
@@ -370,6 +377,8 @@ async def _write_default(mode: str, still: Callable[[], bool] | None = None) -> 
     *still*, when given, is asked under the config lock right before the write:
     False leaves the file unchanged and answers None, so a newer off-switch that
     landed while the write waited for the lock cancels the default too.
+    *expected*, when given, is the All chats mode the press saw: a file that holds
+    another one under the config lock (a Settings save since) answers None too.
     """
     from kiro_crew.config.loader import update_config_locked
     from kiro_crew.dashboard.handlers.agents import _get_config_lock
@@ -379,6 +388,9 @@ async def _write_default(mode: str, still: Callable[[], bool] | None = None) -> 
     def _mutate(data: dict) -> dict | None:
         nonlocal superseded
         if still is not None and not still():
+            superseded = True
+            return None
+        if expected is not None and _all_chats_in(data) != expected:
             superseded = True
             return None
         section = data.get("dashboard")
@@ -607,8 +619,18 @@ async def apply_all_chats(
         claim_key = _session_of(slot)
         claims[claim_key] = claims.get(claim_key, 0) + 1
         # Its saved entries go with it, so the record never keeps an older Trust
-        # the press overtook; the press's own saved entries stay.
-        drop_proposals(state, claim_key, keep=saved.saved_entries() if saved else ())
+        # the press overtook; the press's own saved entries stay. Off the loop:
+        # the drop waits on the chats record writer's lock.
+        await asyncio.to_thread(
+            drop_proposals,
+            state,
+            claim_key,
+            keep=saved.saved_entries() if saved else (),
+            still=_still_follows,
+        )
+        if not _still_follows():
+            # A pick in this chat, or a closed chat, while the drop waited: it decides.
+            continue
 
         if (
             mode == "approve_for_me"
@@ -715,14 +737,55 @@ async def api_all_chats_mode(request: web.Request) -> web.Response:
         )
     raw_slot = body.get("slot")
     pressed = state._slots.get(raw_slot) if isinstance(raw_slot, str) and raw_slot else None
-    # The pressed chat's pick count now, before the press waits its turn.
+    # The pressed chat's pick count now, before the press awaits anything.
     seen = _pick_gens(state).get(_session_of(pressed), 0) if pressed is not None else None
+    from kiro_crew.config.loader import overlay_pins
+
+    if await asyncio.to_thread(overlay_pins, "dashboard", "default_approval_mode"):
+        # config.local.json merges over config.json, so a press written to
+        # config.json would not take effect: refused before anything is cancelled
+        # or written (the Settings save's ``config_overlay_owned`` answer).
+        return web.json_response(
+            {
+                "ok": False,
+                "error": "dashboard.default_approval_mode is set in config.local.json, "
+                "which overrides All chats. Change or remove it there.",
+                "code": "all_chats_overlay_owned",
+            },
+            status=409,
+        )
     # One press at a time, saved and applied whole: a newer press never finishes
     # before an older one is still writing its chats.
+    shown = body.get("shown")
     async with _all_chats_lock(state):
+        if isinstance(shown, str):
+            # The picker sends the All chats mode it displayed. Another window may
+            # have changed it since, so a press that read a stale mode applies none.
+            current = await asyncio.to_thread(_all_chats_now)
+            if shown != current:
+                return await _changed_response(current)
+        expected = shown if isinstance(shown, str) else None
         if mode == ALL_CHATS_OFF:
-            return await _press_off(state, pressed)
-        return await _press_all_chats(state, mode, pressed, seen)
+            return await _press_off(state, pressed, expected)
+        return await _press_all_chats(state, mode, pressed, seen, expected)
+
+
+def _all_chats_in(data: dict) -> str:
+    """The All chats mode a raw config document holds, as the loader reads it."""
+    from kiro_crew.config.loader_builders import _default_approval_mode_from
+    from kiro_crew.config.sections_dashboard import all_chats_choice
+
+    section = data.get("dashboard")
+    raw = section.get("default_approval_mode") if isinstance(section, dict) else None
+    return all_chats_choice(_default_approval_mode_from(raw))
+
+
+def _all_chats_now() -> str:
+    """The All chats mode as ``GET /api/dashboard/config`` names it: ``off`` or a mode."""
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config.sections_dashboard import all_chats_choice
+
+    return all_chats_choice(KiroCrewConfig.load().dashboard.default_approval_mode)
 
 
 def _all_chats_lock(state: Any) -> asyncio.Lock:
@@ -733,7 +796,22 @@ def _all_chats_lock(state: Any) -> asyncio.Lock:
     return lock
 
 
-async def _press_off(state: DashboardState, pressed: Any) -> web.Response:
+async def _changed_response(current: str | None = None) -> web.Response:
+    """409 ``all_chats_changed``: the press saw another All chats mode than the one in force."""
+    return web.json_response(
+        {
+            "ok": False,
+            "error": "All chats changed since the picker read it",
+            "code": "all_chats_changed",
+            "mode": current if current is not None else await asyncio.to_thread(_all_chats_now),
+        },
+        status=409,
+    )
+
+
+async def _press_off(
+    state: DashboardState, pressed: Any, expected: str | None = None
+) -> web.Response:
     """The lit pill pressed again: All chats off; new chats open on Normal, no chat changes."""
     from kiro_crew import kept_grants
     from kiro_crew.dashboard import yolo_migration
@@ -745,7 +823,17 @@ async def _press_off(state: DashboardState, pressed: Any) -> web.Response:
     if not await asyncio.to_thread(yolo_migration.cancel):
         return not_saved_response()
     try:
-        if not await _write_default(ALL_CHATS_OFF):
+        # False: the file is replaced (Off is in force) but its directory sync was
+        # refused, so the answer says it may not be saved.
+        wrote = await (
+            _write_default(ALL_CHATS_OFF, expected=expected)
+            if expected is not None
+            else _write_default(ALL_CHATS_OFF)
+        )
+        if wrote is None and expected is not None:
+            return await _changed_response()
+        saved = bool(wrote)
+        if not saved:
             state.notify(
                 "safety", "An approval-mode change may not be saved to disk", kept_grants.NOT_SAVED
             )
@@ -764,12 +852,23 @@ async def _press_off(state: DashboardState, pressed: Any) -> web.Response:
         )
     except Exception:
         logger.warning("SEL audit failed for turning All chats off", exc_info=True)
-    return web.json_response({"ok": True, "mode": ALL_CHATS_OFF, "applied": 0})
+    return web.json_response({"ok": True, "mode": ALL_CHATS_OFF, "applied": 0, "saved": saved})
 
 
 async def _press_all_chats(
-    state: DashboardState, mode: str, pressed: Any, pressed_seen: int | None
+    state: DashboardState,
+    mode: str,
+    pressed: Any,
+    pressed_seen: int | None,
+    expected: str | None = None,
 ) -> web.Response:
+    from kiro_crew.dashboard import yolo_migration
+
+    # Newer than an old-YOLO move still waiting for the chats: it never runs. A drop
+    # the disk refused would let a restart move every chat to Trust over this press,
+    # so the press is refused, as Off is, before anything is saved or written.
+    if not await asyncio.to_thread(yolo_migration.cancel):
+        return not_saved_response()
     plan = await all_chats_plan(state, pressed, pressed_seen)
     saved = plan_pick(state, plan)
     keeps = [slot for slot, _ in plan]
@@ -780,7 +879,9 @@ async def _press_all_chats(
         # Saved before it takes effect: nothing is written while the disk refuses.
         return not_saved_response()
     try:
-        return await _press_saved(state, mode, pressed, plan, saved, {slot.key for slot in keeps})
+        return await _press_saved(
+            state, mode, pressed, plan, saved, {slot.key for slot in keeps}, expected
+        )
     finally:
         saved.release()
 
@@ -792,19 +893,25 @@ async def _press_saved(
     plan: list[tuple[Any, int]],
     saved: Pick,
     saved_keys: set[str],
+    expected: str | None = None,
 ) -> web.Response:
-    from kiro_crew.dashboard import yolo_migration
     from kiro_crew.sel import sel
 
     try:
-        # This press is newer than an old-YOLO move still waiting for the chats.
-        if not await asyncio.to_thread(yolo_migration.cancel):
-            from kiro_crew import kept_grants
-
-            state.notify(
-                "safety", "An approval-mode change may not be saved to disk", kept_grants.NOT_SAVED
-            )
-        if not await _write_default(mode):
+        # False: the mode is in force but its directory sync was refused.
+        wrote = await (
+            _write_default(mode, expected=expected)
+            if expected is not None
+            else _write_default(mode)
+        )
+        if wrote is None and expected is not None:
+            # A Settings save changed All chats after the press read it: no chat
+            # takes this press, and the record drops the entries it saved now.
+            saved.release()
+            await record_or_notify(state)
+            return await _changed_response()
+        written = bool(wrote)
+        if not written:
             from kiro_crew import kept_grants
 
             state.notify(
@@ -828,7 +935,7 @@ async def _press_saved(
     applied = await apply_all_chats(
         state, mode, pressed, saved=saved, plan=plan, saved_keys=saved_keys
     )
-    return web.json_response({"ok": True, "mode": mode, "applied": applied})
+    return web.json_response({"ok": True, "mode": mode, "applied": applied, "saved": written})
 
 
 async def cancel_old_yolo_move(state: Any) -> None:

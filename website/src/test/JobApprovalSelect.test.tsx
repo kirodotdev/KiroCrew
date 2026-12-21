@@ -90,7 +90,7 @@ describe('JobApprovalSelect', () => {
   it('stores Trust as auto', async () => {
     const onChange = renderSelect('')
     open()
-    fireEvent.click(screen.getByRole('option', { name: /Trust/ }))
+    fireEvent.click(screen.getByRole('option', { name: /^Trust/ }))
     expect(onChange).toHaveBeenLastCalledWith('auto')
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Approval' })).toHaveFocus())
   })
@@ -99,7 +99,7 @@ describe('JobApprovalSelect', () => {
     renderSelect('', ['trust_reads'])
     open()
     expect(screen.queryByRole('option', { name: /Reads/ })).not.toBeInTheDocument()
-    expect(screen.getByRole('option', { name: /Trust/ })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: /^Trust/ })).toBeInTheDocument()
   })
 
   it('keeps a refused mode the job already holds as a disabled row', () => {

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 import os
 import platform
@@ -32,6 +33,7 @@ from typing import TYPE_CHECKING, TypeVar
 
 from kiro_crew.executors import path_resolve_executor
 from kiro_crew.subprocess_pool import (
+    OP_LONG_NAME_SPELLINGS,
     OP_REALPATH_FILE_IN_FOLDER,
     OP_REALPATH_MANY,
     OP_REALPATH_SPELLINGS,
@@ -421,11 +423,11 @@ def _inline_bounded(path: str, fn: Callable[[], _ResolvedT]) -> _ResolvedT:
         ) from None
 
 
-def _resolved_spellings_inline(expanded: str) -> set[str]:
+def _resolved_spellings_inline(expanded: str, *, long_names: bool = False) -> set[str]:
     """Symlink-resolved spellings of *expanded*, computed in THIS interpreter.
 
-    What the child mirrors (``_child_realpath.realpath_spellings``), and the
-    fallback when no child can be started.
+    What the child mirrors (``_child_realpath.realpath_spellings``), and the fallback when no
+    child can be started. With *long_names* on WSL it mirrors ``long_name_spellings``.
     """
     out: set[str] = set()
     try:
@@ -442,10 +444,48 @@ def _resolved_spellings_inline(expanded: str) -> set[str]:
         out.add(str(Path(expanded).resolve()))  # lgtm[py/path-injection]
     except (OSError, ValueError, RuntimeError):
         pass
+    if out and long_names and _short_names_open():
+        # Imported here: a name bound at module level would be one more the facade serves.
+        from ._child_realpath import long_name_spelling
+
+        for value in {*out, os.path.abspath(expanded)}:  # abspath: the child's normalized input
+            if (spelled := long_name_spelling(value)) != value:
+                out.add(spelled)
     return out
 
 
-def _resolved_spellings(expanded: str) -> set[str]:
+def _short_names_open() -> bool:
+    """True on WSL, where DrvFs opens a Windows 8.3 short name its folder does not list.
+
+    There a caller that passes ``long_names`` (the deny-side checks) also gets each resolved
+    spelling and the path normalized with their short names spelled as their folders list them
+    (``_child_realpath.long_name_spelling``), so a deny matches ``AWS~1`` as the ``.aws`` it
+    opens, as Windows' own ``realpath`` does.
+    """
+    # Call-time: sandbox_probe load-imports the sandbox tier lists, which import this package.
+    from kiro_crew.sandbox_probe import is_wsl
+
+    return is_wsl()
+
+
+def _keeps_short_name(path: str) -> bool:
+    """True on WSL when a name in *path* is shaped like a Windows 8.3 short name.
+
+    Such a path can be a ``realpath`` output and still not be the spelling the folder
+    lists, so ``paths_targets._candidate_forms`` resolves a caller's own canonical spelling
+    of it again, with ``long_names``: a ``caller_canonicalised`` one by the bounded gate, as
+    if it were not marked, and a pre-resolved one inline on the calling thread, unless the
+    caller follows no link.
+    """
+    if not _short_names_open():
+        return False
+    # Imported here: a name bound at module level would be one more the facade serves.
+    from ._child_realpath import has_short_name
+
+    return has_short_name(path)
+
+
+def _resolved_spellings(expanded: str, *, long_names: bool = False) -> set[str]:
     """Symlink-resolved spellings of *expanded*, resolved in the child.
 
     Absolutized here, against THIS process's working directory, before it is sent:
@@ -455,19 +495,24 @@ def _resolved_spellings(expanded: str) -> set[str]:
     no other spelling" and would leave a workspace symlink into a credential store
     matched on its lexical spelling alone.  No cooldown is charged for it: the disk
     did not stall.  Outside a bounded call the resolution runs in this interpreter
-    (see the note on ``_child_budget``).
+    (see the note on ``_child_budget``).  *long_names* on WSL asks for each spelling's, and the
+    normalized path's, short names spelled as listed, too (:func:`_short_names_open`).
     """
     if _outside_bounded_call():
-        return _resolved_spellings_inline(expanded)
+        return _resolved_spellings_inline(expanded, long_names=long_names)
     try:
-        payload = _child_request(OP_REALPATH_SPELLINGS, os.fsencode(_absolutized(expanded)))
+        long_op = long_names and _short_names_open()
+        op = OP_LONG_NAME_SPELLINGS if long_op else OP_REALPATH_SPELLINGS
+        payload = _child_request(op, os.fsencode(_absolutized(expanded)))
     except SubprocessPoolUnavailable as exc:
         logger.debug("resolver child faulted on a candidate: %s", exc)
         raise PathResolutionStalled(
             expanded, _stall_prefix(expanded), cause=StallCause.CHILD_FAULT
         ) from None
     if payload is None:
-        return _inline_bounded(expanded, lambda: _resolved_spellings_inline(expanded))
+        return _inline_bounded(
+            expanded, lambda: _resolved_spellings_inline(expanded, long_names=long_names)
+        )
     return {os.fsdecode(value) for value in unpack_strings(payload)}
 
 
@@ -1250,7 +1295,7 @@ def _run_resolution_bounded(
     return value
 
 
-def _resolved_forms_bounded(expanded: str) -> set[str]:
+def _resolved_forms_bounded(expanded: str, *, long_names: bool = False) -> set[str]:
     """Return the symlink-resolved spellings of *expanded*, or an empty set.
 
     Empty means resolution FAILED (see :func:`_run_resolution_bounded`) or was
@@ -1259,11 +1304,16 @@ def _resolved_forms_bounded(expanded: str) -> set[str]:
     the bound existed.  A resolution that does not COMPLETE raises
     :class:`PathResolutionStalled` through here, and every gate turns that into
     a refusal.  Tests swap :func:`_resolved_spellings` at module level for a
-    blocking stub and advance ``_path_resolve_clock``.
+    blocking stub and advance ``_path_resolve_clock``.  *long_names* is for the deny-side
+    checks: on WSL each spelling and *expanded* normalized also come with their short names
+    spelled as listed (:func:`_short_names_open`); an allow-side check keeps ``realpath``'s.
     """
     if _ON_WINDOWS and _is_unc_path(expanded):
         return set()
-    forms = _run_resolution_bounded(expanded, _resolved_spellings, candidate=True)
+    worker: Callable[[str], set[str]] = _resolved_spellings
+    if long_names and _short_names_open():
+        worker = functools.partial(_resolved_spellings, long_names=True)
+    forms = _run_resolution_bounded(expanded, worker, candidate=True)
     return set() if forms is None else forms
 
 

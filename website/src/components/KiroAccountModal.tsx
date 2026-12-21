@@ -842,13 +842,28 @@ export function CreditUsage({
   const pct = usage.limit > 0 ? (usage.used / usage.limit) * 100 : 0
   const remaining = Math.max(usage.limit - usage.used, 0)
   const progressNow = Math.min(Math.max(usage.used, 0), Math.max(usage.limit, 0))
-  // A reading of usage windows alone (no credit plan) draws only its bars.
-  const creditsShown = !usage.windows || usage.limit > 0
+  // A reading of usage windows alone (no credit plan) draws only its bars, and a
+  // shared pool's user with no personal limit has no balance to draw a bar for.
+  const creditsShown = !usage.noLimit && (!usage.windows || usage.limit > 0)
+  const addOn = usage.addOnCredits
 
   return (
     <div className="flex flex-col gap-3">
       {usage.plan && <DetailRow label={i18nT('app.plan')} value={usage.plan} />}
       {usage.windows && <UsageWindowBars windows={usage.windows} pack={usage.pack} />}
+      {usage.noLimit && (<>
+        <div data-testid="kiro-credits-shared-pool">
+          <div className="mb-2 flex items-baseline gap-2">
+            <span className="text-2xl font-bold text-text">{fmtNumber(usage.used)}</span>
+            <span className="text-sm text-muted">{i18nT('components.kiroAccountModal.credits_used_label')}</span>
+          </div>
+          <div className="flex items-center justify-between gap-4 text-[12px] text-muted">
+            <span>{i18nT('components.kiroAccountModal.shared_pool_note')}</span>
+            {usage.resets && <span>{i18nT('app.resets')} {formatResetDate(usage.resets)}</span>}
+          </div>
+        </div>
+        {usage.bonusCredits.length > 0 && <BonusCredits grants={usage.bonusCredits} />}
+      </>)}
       {creditsShown && (<>
         <div>
           <div className="mb-2 flex items-baseline gap-2">
@@ -900,6 +915,47 @@ export function CreditUsage({
         </div>
         {usage.bonusCredits && <BonusCredits grants={usage.bonusCredits} />}
       </>)}
+      {addOn && (
+        <div className="rounded-lg border border-border px-3" data-testid="kiro-credits-add-on">
+          <DetailRow
+            label={i18nT('components.kiroAccountModal.additional_credits')}
+            value={i18nT('components.kiroAccountModal.additional_credits_value', {
+              left: fmtNumber(addOn.left),
+              total: fmtNumber(addOn.total),
+            })}
+          />
+        </div>
+      )}
+      {usage.creditPool && (
+        <div className="rounded-lg border border-border px-3 pb-2" data-testid="kiro-credits-organization-pool">
+          <DetailRow
+            label={i18nT('components.kiroAccountModal.organization_pool')}
+            value={usage.creditPool.total != null
+              ? i18nT('components.kiroAccountModal.organization_pool_value', {
+                used: fmtNumber(usage.creditPool.used),
+                total: fmtNumber(usage.creditPool.total),
+              })
+              : i18nT('components.kiroAccountModal.organization_pool_used', {
+                used: fmtNumber(usage.creditPool.used),
+              })}
+          />
+          {usage.creditPool.total != null && (
+            <div
+              role="progressbar"
+              aria-label={i18nT('components.kiroAccountModal.organization_pool')}
+              aria-valuemin={0}
+              aria-valuemax={usage.creditPool.total}
+              aria-valuenow={Math.min(usage.creditPool.used, usage.creditPool.total)}
+              className="h-1.5 w-full overflow-hidden rounded-full bg-border"
+            >
+              <div
+                className="h-full rounded-full bg-accent"
+                style={{ width: `${Math.min((usage.creditPool.used / usage.creditPool.total) * 100, 100)}%` }}
+              />
+            </div>
+          )}
+        </div>
+      )}
       {/* A compact Refresh beside every reading, with when this session last
           refreshed it. A dimmed (stale) reading says so plainly: the gateway is
           showing an earlier value because its latest refresh returned none.

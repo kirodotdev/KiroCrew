@@ -37,7 +37,7 @@ from kiro_crew.agent_sdk.backends import (
 # Claude's consumed projection is captured live on claude-agent-acp 0.115.0
 # (``test/fixtures/acp_frames/claude/saved-spec-projection-live.jsonl``): the
 # server the mirror projected out of a saved spec ran in the session. Codex's is
-# captured live on codex-acp 2.13.0, the lane's pin
+# captured live on codex-acp 2.15.0, the lane's pin
 # (``test/fixtures/acp_frames/codex/saved-spec-projection-live.jsonl``): the
 # element codex's mirror projected out of a saved spec, on a session armed
 # read-only, answered the model's call with the server's own result after one
@@ -199,7 +199,7 @@ ACP_BACKENDS_MATE_WORKER_NATIVE_TOOL_LIMITS = ACP_BACKENDS_MATE_WORKER_TOOL_LIMI
 # ``test/fixtures/acp_frames/claude/saved-spec-projection-live.jsonl``. The server a
 # spec declares, projected into the ``session/new`` array, ran in the session; the
 # worker's spec reaches claude through that same array.
-# codex is captured live on codex-acp 2.13.0:
+# codex is captured live on codex-acp 2.15.0:
 # ``test/fixtures/acp_frames/codex/worker-kit-live.jsonl``. A worker session's array,
 # built by ``codex_projection`` with the worker's session key, carried the server its
 # crewmate's file adds (the bare base carries none), and the worker called it and
@@ -252,12 +252,12 @@ ACP_BACKENDS_MATE_WORKER_PROMPT_IN_CONTEXT = frozenset(
 #     structurally stronger than claude's ``settings.local.json`` ownership check,
 #     which covers a routing this core declares and does not enforce.
 #
-# Captured live on codex-acp 2.13.0, the lane's pin:
+# Captured live on codex-acp 2.15.0, the lane's pin:
 # ``test/fixtures/acp_frames/codex/member-dispatch-live.jsonl``. With the member
 # entry as the session's one ``session/new`` element and ``mode`` set to
 # ``read-only``, the model's ``session_status`` call raised one permission request
-# and then reached the server, which answered it (it refuses, as the probe key
-# names no live session).
+# and then reached the server, which answered it (it refuses, as it cannot reach
+# the gateway to read the probe key's tool policy).
 #
 # Membership is a DECISION on top of those two rather than a consequence of them:
 # mounting session control into a codex DM thread is a capability separate from
@@ -329,7 +329,7 @@ ACP_BACKENDS_MATE_WORKER_PROMPT_IN_CONTEXT = frozenset(
 #
 #   * the per-session mount exists, on a RECORDED ROUND TRIP rather than on an
 #     advertisement -- ``test/fixtures/acp_frames/goose/mcp-stdio-mount-live.jsonl``
-#     (measured on goose 1.62.0) carries one ``session/new`` element shaped as
+#     (measured on goose 1.63.0) carries one ``session/new`` element shaped as
 #     ``acp.session_mcp`` emits, and the named child is asked ``initialize``,
 #     ``notifications/initialized``, ``tools/list`` and ``tools/call`` with the tool's
 #     own result coming back. So the element is MOUNTED and its tools are REACHABLE,

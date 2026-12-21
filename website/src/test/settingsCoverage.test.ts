@@ -280,6 +280,12 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
     counts: { Input: 4 },
     reason: 'add-a-custom-sound forms (tone card: name + per-tone number fields; audio-file card: name + file picker) — they create entries, not persistent settings',
   },
+  'NotificationsBatteryLevel.tsx': {
+    counts: { Select: 1 },
+    reason:
+      'the Host battery level Select renders on the runtime-fetched system.battery ' +
+      'channel row and writes power.low_battery_pct (manual: notifications.sources)',
+  },
   'NotificationsBridgeRoute.tsx': {
     counts: { Select: 1, input: 1 },
     reason:

@@ -699,7 +699,7 @@ HEARTBEAT_STALE_COUNTS = (
 
 def stale_line_for(slug: str, member: str) -> str:
     """The out-of-date fields line for crewmate *member*'s check-in wake, or ``""``
-    (``dashboard_agentic.member_stale_line``, preview ``dashboard_stale_fields``).
+    (``dashboard_agentic.member_stale_line``; never in an LTS build).
     Blocking IO. TOTAL."""
     from kiro_crew import dashboard_agentic
 
@@ -954,7 +954,7 @@ async def fire(state: Any, job: Any) -> str:
         dashboard = await asyncio.to_thread(
             lambda: dashboard_line(slug, rec, has_mate_tools=member_has_mate_tools(member))
         )
-        # The out-of-date fields (preview `dashboard_stale_fields`), said in the
+        # The out-of-date fields (`dashboard_agentic.stale_line`), said in the
         # review it asks for rather than left to the turn block alone.
         stale = await asyncio.to_thread(stale_line_for, slug, member)
         dashboard = "\n\n".join(part for part in (dashboard, stale) if part)

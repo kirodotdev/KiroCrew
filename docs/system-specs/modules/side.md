@@ -562,6 +562,22 @@ Six prompt constants, two lifted from the upstream protocol:
 - `_format_side_history(slot)` — renders prior side turns for session
   cold-start recovery.
 
+### `dashboard/side_turn_usage.py`
+
+- `persist_side_turn_usage(provider, session_key, slot, kiro_agent, t0)` — the
+  usage row of a side turn and of a reply-thread turn, written right after
+  `stream_and_collect` returns and before the answer is stored. It reads the
+  turn's billing back off the provider (`provider_last_turn_usage`) and calls
+  `persist_token_record_async` with the metric samples on, keyed by the turn's
+  own session (`side:<slot>:<gen>`, `thread:<slot>:<mid>`), the resolved agent
+  (never the derived read-only spec name), the slot's app and trigger `other`.
+  A turn cancelled before its stream returns, or whose stream raises or runs out
+  of prompt-busy retries, writes no row. Once the stream has returned (a stop the
+  harness ends as `cancelled` included), the row is written even if storing the
+  answer then fails. The write is shielded, as the main chat's is, so a Side Chat
+  stop that lands during it still ends the turn as a stop and the row is still
+  written.
+
 ### `dashboard/handlers/side.py`
 
 Eight aiohttp route handlers (`api_side_state`, `api_side_open`, `api_side_turn`,
@@ -1259,6 +1275,7 @@ Backend invariants are covered by `test/test_side.py`:
 | A claude read tool is proven by its adapter stamp | `test_read_only_policy_approves_a_claude_read_tool`, `test_read_only_policy_rejects_a_claude_search_kind`, `test_read_only_policy_rejects_a_claude_builtin_name_with_a_server`, `test_read_only_policy_denies_a_claude_web_tool_an_operator_denied` (`test/test_llm_helpers_tool_gate.py`); `test_a_claude_permission_event_names_the_read_builtin_its_frame_stamped`, `test_a_claude_frame_without_its_stamp_is_not_named_by_its_title`, `test_a_main_chat_claude_permission_event_names_no_builtin` (`test/test_harness_tool_names.py`); `test_only_a_side_read_only_session_names_a_claude_read_builtin` (`test/test_acp_session_mcp_client_seam.py`) |
 | goose side turns run on their own goose home and prove only the builtin pair | `test_side_readonly_goose.py`; `test_side_turn_on_goose_runs_read_only_on_its_own_goose_home`, `test_side_tools_answers_what_a_side_turn_runs` (`test/test_side_turn_confinement.py`); `test_a_goose_turn_runs_read_only_on_its_own_goose_home` (`test/test_chat_threads.py`) |
 | A spec PreToolUse guard is asked before the read-only gate on a side or reply-thread turn | `test/test_side_thread_turn_spec_gate.py`: `test_a_read_only_turn_asks_its_sessions_guard`, `test_a_kas_turn_runs_the_users_hook_file_guard_not_the_base_specs`, `test_a_guard_a_dashboard_profile_does_not_let_run_refuses_the_call` |
+| A completed side or reply-thread turn writes one usage row keyed by its own session, with only its own credits, a Side Chat stop during the write included | `test/test_side_thread_turn_usage_row.py`: `test_a_reply_thread_turn_writes_its_usage_row`, `test_each_side_chat_turn_writes_its_own_usage_row`, `test_a_stop_during_the_usage_write_still_writes_the_row` |
 
 Busy-send invariants live in `test/test_side_steer_queue.py`:
 

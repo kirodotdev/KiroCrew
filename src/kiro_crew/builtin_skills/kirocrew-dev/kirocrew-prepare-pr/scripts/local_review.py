@@ -121,7 +121,8 @@ def run(args: list[str], cwd: Optional[str] = None) -> tuple[int, str, str]:
         )
         return p.returncode, p.stdout, p.stderr
     except OSError as exc:
-        return 127, "", "{}: {}".format(args[0], exc)
+        # ``resolve`` answered a missing tool with 127: a resolved one that did not start is 126.
+        return _tool_argv.RC_REFUSED, "", "{}: {}".format(args[0], exc)
 
 
 def _load_sibling(module_name: str, filename: str) -> Any:
@@ -170,6 +171,8 @@ _bounded_run = _load_sibling("_lr_bounded_run", "_bounded_run.py")
 _action = _load_sibling("_lr_action_lanes", "_review_action_lanes.py")
 # Why a parity failure may be a stale installed copy of this script.
 _stale = _load_sibling("_lr_stale_copy", "_review_stale_copy.py")
+# The patch every lane reads, rendered with the target branch tip's attributes.
+_patch = _load_sibling("_lr_patch", "_review_patch.py")
 
 
 def _show_base(worktree: str, base_sha: str, relpath: str, base: Any = None) -> tuple[int, str, str]:
@@ -720,11 +723,9 @@ def stage_files(
     return written
 
 
-def stage_diff(worktree: str, base_sha: str, head_sha: str, stage_dir: str) -> tuple[str, int]:
-    """Prefetch the reviewable diff exactly as the workflow does."""
-    rc, out, errtext = run(
-        ["git", "diff", "--no-color", "{}...{}".format(base_sha, head_sha)], cwd=worktree
-    )
+def stage_diff(worktree: str, base_sha: str, head_sha: str, stage_dir: str, base_ref: str = "") -> tuple[str, int]:
+    """Prefetch the reviewable diff as the workflow does, from the merge base ``base_sha``."""
+    rc, out, errtext = _patch.review_diff(run, worktree, base_sha, head_sha, base_ref)
     if rc != 0:
         raise ParityError("git diff {}...{} failed: {}".format(base_sha, head_sha, errtext.strip()))
     path = os.path.join(stage_dir, "pr.diff")
@@ -1556,7 +1557,7 @@ def _assemble(
             "files it did not stage.".format(stage_dir)
         )
 
-    diff_path, diff_bytes = stage_diff(worktree, base_sha, head_sha, stage_dir)
+    diff_path, diff_bytes = stage_diff(worktree, base_sha, head_sha, stage_dir, base_ref)
     if diff_bytes == 0:
         raise EnvironmentError(
             "the diff {}...{} is empty - there is nothing to review.".format(
@@ -1590,6 +1591,7 @@ def _assemble(
     pinned: dict[str, bool] = {}
     host, actions, skipped, samples = _action.Host(globals()), {}, {}, {}
     touched = _action.changed_paths(host, worktree, base_sha, head_sha)
+    unpaired = _action.changed_paths(host, worktree, base_sha, head_sha, renames=False)
     read_labels = _action.lazy_labels(host, worktree, pr_number)
 
     for index, reviewer in enumerate(reviewers, 1):
@@ -1610,7 +1612,7 @@ def _assemble(
         scalars = block_scalars(workflow_text)
         action = reviewer.get("shape") == _action.SHAPE
         scope = _action.scope_of(host, workflow_text, scalars, contract_relpath) if action else None
-        if scope is not None and not _action.in_scope(scope, touched, read_labels):
+        if scope is not None and not _action.in_scope(scope, touched, read_labels, unpaired):
             skipped[name] = _action.skip_reason(scope, read_labels)
             continue
 

@@ -83,7 +83,11 @@ from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.paths import config_dir
 from kiro_crew.executors import subprocess_executor
-from kiro_crew.owner_only_files import ensure_directory, owner_only_opener_for
+from kiro_crew.owner_only_files import (
+    ensure_directory,
+    open_append_only,
+    owner_only_opener_for,
+)
 from kiro_crew.security import redact
 
 # service.* is import-safe on every platform (it only touches launchctl/systemctl
@@ -770,9 +774,19 @@ def default_detached_spawn(argv: list[str]) -> None:
     try:
         log_path = config_dir() / "gateway.log"
         ensure_directory(log_path.parent)
+        # Windows: an append-only handle that shares delete, as
+        # ``cli_server._spawn_detached_gateway`` gives its child, so the restart
+        # holding it as stdout never blocks the new gateway's rename of this file.
+        append_only: "IO[str] | None" = open_append_only(
+            log_path, "a", encoding="utf-8", share_delete=True
+        )
         # 0600 if this creates it: the same file the gateway's own handler writes.
-        stdout = open(  # noqa: SIM115 — closed below
-            log_path, "a", encoding="utf-8", opener=owner_only_opener_for(log_path)
+        stdout = (
+            append_only
+            if append_only is not None
+            else open(  # noqa: SIM115 — closed below
+                log_path, "a", encoding="utf-8", opener=owner_only_opener_for(log_path)
+            )
         )
     except OSError:
         stdout = subprocess.DEVNULL

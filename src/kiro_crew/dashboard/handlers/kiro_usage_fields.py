@@ -53,20 +53,28 @@ def names_reading(usage: object) -> TypeGuard[dict[str, Any]]:
     """
     if not isinstance(usage, dict):
         return False
-    return usage.get("credits_plan") is not None or bool(usage.get("windows"))
+    return _credit_reading(usage) or bool(usage.get("windows"))
+
+
+def _credit_reading(usage: dict[str, Any]) -> bool:
+    """True when *usage* carries a credit plan, or a shared pool's used amount with no limit."""
+    return usage.get("credits_plan") is not None or (
+        usage.get("credits_no_limit") is True and usage.get("credits_used") is not None
+    )
 
 
 def has_reading(usage: object) -> TypeGuard[dict[str, Any]]:
     """True when *usage* is a reading to keep, preserve or publish.
 
-    A credit plan always is; a reading of usage windows alone is only while the
-    ``usage_limit_windows`` preview is on, so once it is off a cached windows-only
-    reading is not kept and the next refresh replaces it. Whose reading it is stays
-    :func:`names_reading`'s question.
+    A credit plan, or a shared pool's used amount with no limit, always is; a
+    reading of usage windows alone is only while the ``usage_limit_windows``
+    preview is on, so once it is off a cached windows-only reading is not kept and
+    the next refresh replaces it. Whose reading it is stays :func:`names_reading`'s
+    question.
     """
     if not names_reading(usage):
         return False
-    return usage.get("credits_plan") is not None or contract.usage_limit_windows_on()
+    return _credit_reading(usage) or contract.usage_limit_windows_on()
 
 
 def plan_fields(data: Mapping[str, Any]) -> dict[str, object]:

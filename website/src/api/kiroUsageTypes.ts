@@ -24,6 +24,18 @@ export interface KiroUsageWindowPayload {
   resets_at?: number
 }
 
+/** The purchased credit packs (`overageCredits`), summed: credits left and the total. */
+export interface KiroAddOnCreditsPayload {
+  left: number
+  total: number
+}
+
+/** The organization's shared credit pool (`dimensionType: POOLED`). */
+export interface KiroCreditPoolPayload {
+  used: number
+  total?: number
+}
+
 /** An add-on credit pack: the share used, and when it ends (epoch seconds). */
 export interface KiroUsagePackPayload {
   percent: number
@@ -46,6 +58,11 @@ export interface KiroUsagePayload {
   credits_covered?: number
   credits_overage?: number
   credits_plan?: number
+  /** A shared credit pool's user with no personal limit: `credits_used` is the whole reading. */
+  credits_no_limit?: boolean
+  add_on_credits?: KiroAddOnCreditsPayload
+  /** The shared credit pool's own entry: the whole pool's use, and its limit when it has one. */
+  credit_pool?: KiroCreditPoolPayload
   resets?: string
   plan?: string
   cost_usd?: number
@@ -91,10 +108,29 @@ export interface KiroUsageWindow extends KiroUsageBar {
   window: 'five_hour' | 'weekly' | 'monthly'
 }
 
+export interface KiroAddOnCredits {
+  left: number
+  total: number
+}
+
+export interface KiroCreditPool {
+  used: number
+  total?: number
+}
+
 export interface KiroCreditUsage {
   used: number
   limit: number
   overage: number
+  /**
+   * A shared credit pool's user with no personal limit: `used` is the reading,
+   * and `limit` is 0 because there is no balance to draw it against.
+   */
+  noLimit?: boolean
+  /** Purchased credit packs; absent when the service lists none. */
+  addOnCredits?: KiroAddOnCredits
+  /** The organization's shared pool, never the user's own figure; absent when the service lists none. */
+  creditPool?: KiroCreditPool
   resets?: string
   plan?: string
   costUsd?: number

@@ -29,6 +29,7 @@ from kiro_crew.cloud.fargate.taskdef import (
 from kiro_crew.cloud.fargate_engine import TaskBounds
 from kiro_crew.cloud.microvm.config import MicroVmConfig
 from kiro_crew.config.loader import config_dir
+from kiro_crew.user_json import MAX_DOCUMENT_NESTING, exceeds_nesting
 
 logger = logging.getLogger(__name__)
 
@@ -654,6 +655,11 @@ class CloudConfig:
         # defaults on any non-object shape.
         if not isinstance(data, dict):
             return None, f"{p} holds a JSON {type(data).__name__}, not an object"
+        # The parse-side bound above depends on the interpreter: a decoder that builds
+        # deep nesting without raising hands it here, so the shared document bound is
+        # applied to the parsed result as well.
+        if exceeds_nesting(data):
+            return None, f"{p} nests deeper than {MAX_DOCUMENT_NESTING} levels"
         # Sanitize last_tag at the boundary: a hand-edited/corrupt cloud.json
         # must not carry a malformed tag into the resume path (downstream
         # validate_tag would raise; an empty tag just means "no last launch").

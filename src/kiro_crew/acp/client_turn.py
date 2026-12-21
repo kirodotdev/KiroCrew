@@ -918,7 +918,7 @@ async def send_message_stream(
                     self._last_stop_reason = reason
                     self._turn_done.set()
                     return
-                _raise_acp_error(msg.error, self._advertised_model_ids(), backend=self.backend)
+                pi_steer_turn.raise_prompt_error(self, msg.error, _pi_model_error)
             if action == "permission":
                 await self._handle_permission(msg)
             elif action == "elicitation":
@@ -1193,8 +1193,8 @@ async def _dispatch_events(
         None if extract_agent_from_result or req_id == _AGENT_STARTED_REQUEST_ID else req_id
     )
 
-    # pi's report of a failed model call (``pi_steer_turn.model_error``); pi-acp
-    # still ends that turn ``end_turn``, which then fails with it.
+    # pi's report of a failed model call (``pi_steer_turn.model_error``); the turn fails
+    # with it when pi-acp ends it ``end_turn`` or -32603 (``raise_prompt_error``).
     _pi_model_error: str | None = None
     _prompt_events = self._prompt_loop(req_id, timeout)
     async for action, msg in _prompt_events:
@@ -1308,7 +1308,7 @@ async def _dispatch_events(
             # lock, _turn_done) runs before the error reaches a caller that acts on
             # it at once (a fallback switch), not at deferred generator finalization.
             await _prompt_events.aclose()
-            _raise_acp_error(msg.error, self._advertised_model_ids(), backend=self.backend)
+            pi_steer_turn.raise_prompt_error(self, msg.error, _pi_model_error)
         if action == "permission":
             permission_event = self._build_permission_event(msg)
             if permission_event is None:
@@ -1886,7 +1886,7 @@ async def _read_prompt_response(self: AcpClient, req_id: int, timeout: float) ->
                 self._last_stop_reason = reason
                 self._turn_done.set()
                 return "".join(output)
-            _raise_acp_error(msg.error, self._advertised_model_ids(), backend=self.backend)
+            pi_steer_turn.raise_prompt_error(self, msg.error, _pi_model_error)
         if action == "permission":
             await self._handle_permission(msg)
         elif action == "elicitation":

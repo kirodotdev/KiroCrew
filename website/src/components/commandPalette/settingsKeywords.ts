@@ -315,7 +315,6 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.summarize-long-kiro-agent-chats-ahead-of-time': ['background compaction', 'compact in background', 'context full', 'auto compact', 'summarize conversation'],
   'developer.kiro-managed-environments': ['sso', 'company login', 'single sign-on', 'idc portal', 'remote machine', 'cloud machine'],
   'developer.let-agents-control-your-other-sessions': ['agents message other sessions', 'cross session control', 'agents close my chats', 'session control tools'],
-  'developer.mark-out-of-date-dashboard-fields-and-wake-bots-to-update-them': ['stale fields', 'outdated dashboard', 'stale dashboard fields', 'refresh stale fields', 'wake bots', 'update dashboard fields'],
   'developer.mcp-sign-in-by-kiro-crew': ['mcp oauth', 'connect github mcp', 'mcp server login', 'sign in to mcp servers'],
   'developer.model-for-the-small-model-judge': ['judge model', 'small judge model', 'cheap judge'],
   'developer.phone-widgets': ['mobile widgets', 'home screen widgets', 'kiro mobile widgets', 'ios widgets'],

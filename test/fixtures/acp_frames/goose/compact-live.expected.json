@@ -24,7 +24,7 @@
         "list": {}
       }
     },
-    "agent_version": "1.62.0",
+    "agent_version": "1.63.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -131,7 +131,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      1167,
+      1172,
       128000
     ],
     "usage_cost": null
@@ -142,7 +142,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      1167,
+      1172,
       128000
     ],
     "usage_cost": null
@@ -151,7 +151,7 @@
     "frame": "response",
     "id": 3,
     "prompt_tokens": [
-      1166,
+      1171,
       1,
       0,
       0
@@ -180,7 +180,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      1241,
+      1248,
       128000
     ],
     "usage_cost": null
@@ -191,7 +191,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      1241,
+      1248,
       128000
     ],
     "usage_cost": null
@@ -200,7 +200,7 @@
     "frame": "response",
     "id": 4,
     "prompt_tokens": [
-      1240,
+      1247,
       1,
       0,
       0
@@ -229,7 +229,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      1315,
+      1324,
       128000
     ],
     "usage_cost": null
@@ -240,7 +240,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      1315,
+      1324,
       128000
     ],
     "usage_cost": null
@@ -249,7 +249,7 @@
     "frame": "response",
     "id": 5,
     "prompt_tokens": [
-      1314,
+      1323,
       1,
       0,
       0
@@ -278,7 +278,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      1390,
+      1400,
       128000
     ],
     "usage_cost": null
@@ -289,7 +289,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      1390,
+      1400,
       128000
     ],
     "usage_cost": null
@@ -298,7 +298,7 @@
     "frame": "response",
     "id": 6,
     "prompt_tokens": [
-      1389,
+      1399,
       1,
       0,
       0
@@ -311,7 +311,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      2326,
+      2338,
       128000
     ],
     "usage_cost": null
@@ -338,7 +338,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      68,
+      70,
       128000
     ],
     "usage_cost": null
@@ -349,7 +349,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      68,
+      70,
       128000
     ],
     "usage_cost": null
@@ -358,7 +358,7 @@
     "frame": "response",
     "id": 7,
     "prompt_tokens": [
-      68,
+      70,
       0,
       0,
       0
@@ -387,7 +387,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      1265,
+      1275,
       128000
     ],
     "usage_cost": null
@@ -398,7 +398,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      1265,
+      1275,
       128000
     ],
     "usage_cost": null
@@ -407,7 +407,7 @@
     "frame": "response",
     "id": 8,
     "prompt_tokens": [
-      1264,
+      1274,
       1,
       0,
       0

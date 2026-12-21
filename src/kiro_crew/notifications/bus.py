@@ -112,6 +112,11 @@ SYSTEM_CHANNELS: dict[str, str] = {
     # (relay_viewer/crew_notices.py), once per Crew. Its own channel so muting
     # it leaves system.agent alone. Default priority: it blocks nothing.
     "system.relay": _DEFAULT_PRIORITY,
+    # The opt-in note that the host runs on battery at or below
+    # power.low_battery_pct (dashboard/low_battery_notice.py). Its own channel so
+    # muting memory or agent notes never silences it; the setting is its on
+    # switch. Default priority: it blocks nothing.
+    "system.battery": _DEFAULT_PRIORITY,
 }
 
 # The channel the gateway's monitor-loop stop/finish notices use. Their legacy

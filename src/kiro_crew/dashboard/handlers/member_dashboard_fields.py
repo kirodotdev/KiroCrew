@@ -205,10 +205,10 @@ class LivePage:
         #: would describe the same read in a different language from the first paint,
         #: and `dashboard_frame.page_locale` would answer English for all of them.
         self._locale = locale
-        #: The ``dashboard_stale_fields`` preview, read once by :meth:`arm` (which runs
-        #: off the loop): `_payload` runs on the fold worker, which does no I/O, so it
-        #: never reads config itself. A toggle reaches an open page when it is re-armed.
-        self._stale_preview = False
+        #: ``dashboard_agentic.stale_fields_enabled``, read once by :meth:`arm` (which
+        #: runs off the loop): `_payload` runs on the fold worker, which does no I/O, so
+        #: it never reads it itself.
+        self._stale_on = False
         # REENTRANT, because the read below runs INSIDE this lock and `_resolve_trees`
         # takes it again for the tree cache. A plain lock would deadlock there, and
         # reading outside the lock is what let a stale snapshot win -- see `_full_read`.
@@ -255,7 +255,7 @@ class LivePage:
         from kiro_crew import dashboard_agentic
 
         # Before the subscribe, so no frame is built ahead of it.
-        self._stale_preview = dashboard_agentic.stale_fields_enabled()
+        self._stale_on = dashboard_agentic.stale_fields_enabled()
         unavailable = [
             fold
             for fold in self._feed.subscribe(self._manifest, bool(self._agentic))
@@ -411,12 +411,12 @@ class LivePage:
             missing=sorted(getattr(read, "missing", ()) or ()),
             written_at={name: str(self._redact(at)) for name, at in written_at.items()},
             locale=self._locale,
-            # Preview `dashboard_stale_fields` only; `None` leaves the key out. Sent on
-            # every frame, patch or full, as `written_at` is: it describes the read whole.
-            # No I/O: the preview was read when this page was built.
+            # Never in an LTS build; `None` leaves the key out. Sent on every frame,
+            # patch or full, as `written_at` is: it describes the read whole. No I/O:
+            # the gate was read when this page was built.
             stale_after=(
                 dashboard_agentic.stale_after_map(self._manifest, written_at)
-                if self._stale_preview
+                if self._stale_on
                 else None
             ),
         )

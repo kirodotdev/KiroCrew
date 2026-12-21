@@ -730,6 +730,22 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 },
                 status=409,
             )
+        if "default_approval_mode" in updates:
+            # Newer than an old-YOLO move still waiting for the chats: dropped under
+            # the All chats lock the move runs under, so the move either finished
+            # before this save or never runs. A drop the disk refused writes nothing.
+            from kiro_crew.dashboard import mode_scope, yolo_migration
+
+            async with mode_scope._all_chats_lock(request.app["state"]):
+                move_dropped = await asyncio.to_thread(yolo_migration.cancel)
+            if not move_dropped:
+                _sel().log_tool_invocation(
+                    session_key="dashboard",
+                    tool_name="dashboard_config_write",
+                    outcome="failure",
+                    error="mode_not_saved",
+                )
+                return mode_scope.not_saved_response()
         # Serialize the read-modify-write under BOTH config locks so no concurrent
         # writer -- in-process OR another process -- can clobber it:
         #  * update_config_locked holds the cross-process advisory file lock

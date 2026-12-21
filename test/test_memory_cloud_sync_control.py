@@ -288,6 +288,32 @@ def test_config_set_refuses_to_turn_sync_on_under_a_policy_that_forbids_it(
     assert _stored(home) is None and not (home / "config.local.json").exists()
 
 
+@pytest.mark.parametrize("local", [False, True])
+def test_config_set_refuses_sync_turned_on_inside_an_object_under_that_policy(
+    home, monkeypatch, capsys, local
+) -> None:
+    """A ``true`` inside an object written at the section key is the same write."""
+    from kiro_crew.cli_config import _config_cmd
+
+    install_sync_policy(monkeypatch, False)
+    section, _, name = control.SETTING.partition(".")
+
+    with pytest.raises(SystemExit) as stopped:
+        _config_cmd(
+            argparse.Namespace(
+                config_action="set",
+                key=section,
+                value=json.dumps({name: True}),
+                local=local,
+                file=None,
+            )
+        )
+
+    assert stopped.value.code == 1
+    assert control.SCOPE in capsys.readouterr().err
+    assert _stored(home) is None and not (home / "config.local.json").exists()
+
+
 def test_config_set_still_turns_sync_off_under_that_policy(home, monkeypatch) -> None:
     install_sync_policy(monkeypatch, False)
 

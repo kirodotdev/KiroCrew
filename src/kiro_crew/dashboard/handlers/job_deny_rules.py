@@ -29,6 +29,7 @@ from kiro_crew.dashboard.handlers.cron import (  # the cron family's facade
 )
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.loop_lock import LoopBoundLock
+from kiro_crew.shared_crew.admission_gate import actor_budget
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.cron")
 
@@ -171,7 +172,8 @@ async def _decide(
             return _refused(
                 "the gateway is restarting; connect again once it is back", "restarting", 409
             )
-        if not state.crons.trigger_run(job_id, on_done=_drop):
+        # Admitted under the owner who allowed it, as Run now is.
+        if not state.crons.trigger_run(job_id, on_done=_drop, initiator=actor_budget(request)):
             return _refused("job is already running", "already_running", 409)
         granted.append(cron_deny_allow.allow_once(job, key))
         state.push_refresh("crons")

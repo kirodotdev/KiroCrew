@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import stat
+import struct
 import tarfile
 import zipfile
 import zlib
@@ -120,9 +121,60 @@ def _zip_attrs(info: zipfile.ZipInfo) -> str:
     return f"{letter} {stat.S_IMODE(mode):04o}"
 
 
+#: The ZIP64 end record plus its locator (56 + 20 bytes), which sit between the
+#: central directory and the classic end record.
+_ZIP64_TAIL = 76
+
+
+def _count_zip_records(fh: IO[bytes], sink: Sink) -> None:
+    """Refuse a central directory holding more than :data:`LISTING_MAX_MEMBERS` records.
+
+    ``zipfile`` builds one ``ZipInfo`` per record it finds in the directory's
+    declared bytes, whatever count the end record declares, and the vet caps those
+    bytes only at 512 per member: a directory of bare 46-byte records holds about
+    eleven times the member cap. So the records are counted here, from the same
+    end record and in the same way ``zipfile`` walks them, before it builds any.
+    A directory ``zipfile`` would refuse is left for it to refuse.
+    """
+    try:
+        endrec = zipfile._EndRecData(fh)  # type: ignore[attr-defined]
+    except OSError as exc:
+        raise NormalizeStop("unreadable") from exc
+    if not endrec:
+        raise NormalizeStop("unreadable")
+    size = endrec[zipfile._ECD_SIZE]  # type: ignore[attr-defined]
+    location = endrec[zipfile._ECD_LOCATION]  # type: ignore[attr-defined]
+    fh.seek(location)
+    if (
+        endrec[zipfile._ECD_SIGNATURE] == b"PK\x06\x06"  # type: ignore[attr-defined]
+        and fh.read(4) == b"PK\x05\x06"
+    ):
+        # A ``zipfile`` from before its ZIP64 end-record fix leaves the location at
+        # the classic end record of a ZIP64 archive and subtracts the ZIP64 record
+        # and locator itself: the directory ends that much earlier.
+        location -= _ZIP64_TAIL
+    start = location - size
+    if start < 0:
+        raise NormalizeStop("unreadable")
+    fh.seek(start)
+    directory = fh.read(size)
+    record = zipfile.sizeCentralDir  # type: ignore[attr-defined]
+    pos = count = 0
+    while pos + record <= len(directory) and directory[pos : pos + 4] == b"PK\x01\x02":
+        count += 1
+        if count > LISTING_MAX_MEMBERS:
+            raise NormalizeStop("too_large")
+        if count % 4096 == 0:
+            sink.check()
+        name_len, extra_len, comment_len = struct.unpack_from("<3H", directory, pos + 28)
+        pos += record + name_len + extra_len + comment_len
+
+
 def _zip_entries(src: Path, sink: Sink) -> list[_Entry]:
     with safe_open.open_read(src) as fh:
         vet_zip_handle(fh, max_members=LISTING_MAX_MEMBERS)
+        _count_zip_records(fh, sink)
+        fh.seek(0)
         try:
             with zipfile.ZipFile(fh) as archive:
                 infos = archive.infolist()
@@ -454,8 +506,10 @@ def _path_key(name: str) -> tuple[str, ...]:
 
     A directory's trailing slash, a leading ``./`` or ``/``, a doubled slash and a
     ``.`` component are spellings of one path: ``./item``, ``item/`` and ``a//./b``
-    sort as ``item`` and ``a/b``. A ``..`` component is kept as written. An archive
-    path is always ``/`` separated, so it is read as a POSIX path on every platform.
+    sort as ``item`` and ``a/b``. A ``..`` component is kept as written: where an
+    extract puts such a member depends on the tool (a tar tool, ``ZipFile.extractall``),
+    so a name with one is its own path here. An archive path is always ``/``
+    separated, so it is read as a POSIX path on every platform.
     """
     return tuple(part for part in PurePosixPath(name).parts if part.strip("/"))
 

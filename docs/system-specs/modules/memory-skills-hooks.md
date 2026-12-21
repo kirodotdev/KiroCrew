@@ -1673,7 +1673,7 @@ injection-refusal snippet is redacted.
 
 ### Live reconfiguration (`VectorMemoryStore.reconfigure`)
 
-The store subscribes to the `memory` section in `__init__`, and `reconfigure(memory_cfg)` pushes the retrieval settings onto the running instance: `semantic_confidence_threshold`, `episodic_dedup_threshold`, `episodic_max_results`, `episodic_max_count`, the `decay_rates` table (re-sanitized, not copied) and the `semantic_keys` prefix list (rebuilt from the built-ins plus the configured extras). Everything the class copies out of config at construction is covered, so none of it waits for a gateway restart. Changing a decay rate also invalidates the resident episodic scoring set, which carries the rates it was built with and would otherwise keep ranking on the old curve with no row having moved.
+The store subscribes to the `memory` section in `__init__`, and `reconfigure(memory_cfg)` pushes the retrieval settings onto the running instance: `semantic_confidence_threshold`, `episodic_dedup_threshold`, `episodic_max_results`, `episodic_max_count`, the `decay_rates` table (re-sanitized, not copied) and the `semantic_keys` prefix list (rebuilt from the built-ins plus the configured extras that are strings: a config load keeps an entry of another kind for this reader, and a key is matched against strings only). Everything the class copies out of config at construction is covered, so none of it waits for a gateway restart. Changing a decay rate also invalidates the resident episodic scoring set, which carries the rates it was built with and would otherwise keep ranking on the old curve with no row having moved.
 
 Embedding width is deliberately NOT touched. Changing `memory.embedding_dim` invalidates every stored vector, which is a re-embed rather than a value swap, so it stays boot-only and its apply path is the dashboard's embedding-model route.
 
@@ -7097,6 +7097,16 @@ whose `repo_scope` is present but unusable counts as neither.
   drop the rule from every turn off that topic, and a legacy `lessons.jsonl` import
   (`source="migration"`), which carries a lesson the user already has. The authority pre-pass declines a pure
   semantic near-duplicate the same way (`semantic_similarity`)
+- A `user_explicit` submission with no NOT-clause that reaches the 50% keyword rule
+  against a `user_explicit` row with a NOT-clause, or contains that row's rule and adds no
+  significant word to it, is declined (`deduped` / `stored_clause_kept`, the row named as
+  the winner) instead of retiring the row. A re-added "always run the formatter before you
+  commit" therefore leaves "Run the formatter before you commit — NOT: committing straight
+  to main" in effect. A submission that carries its own clause, a containing rule that adds
+  a word and a row of another source keep the rules above, and so do the two tier cases
+  (`tier_permissions`): an `on_topic` submission over a standing or unstated row is stored
+  beside it, and a standing submission over an `on_topic` row retires it. The cosine rule
+  is unchanged
 - Allowlist validation, injection scanning, audit logging, and the lesson length cap
   (`rule_too_long` / `negative_too_long`, "Lesson length cap" below)
 
@@ -7177,7 +7187,7 @@ copy of the removed rule.
 A `deduped` result also names the stored lesson that claimed the write: `winner` is
 that row's display text (rule plus NOT-clause) and `winner_repo_scope` its stored
 scope, `None` when global. Every `deduped` reason (`substring_covered`,
-`semantic_similarity`, `higher_authority_overlap`) fills them; every other outcome leaves
+`semantic_similarity`, `higher_authority_overlap`, `stored_clause_kept`) fills them; every other outcome leaves
 them `None`.
 `POST /api/lessons` adds `winner` (redacted through `_redact_memory_field`, like
 `superseded`) and `winner_repo_scope` only when a winner exists. On the wire the scope
@@ -7188,10 +7198,18 @@ verbatim; with a string selector the replace path names `learn_remove` with that
 `repo_scope`, so the remove reaches only the winner's scope, and without one it keeps
 the `learn_list` wording. The `semantic_similarity` and `higher_authority_overlap`
 replies, whose winner outranks the write, never suggest removing the protected lesson;
-the `higher_authority_overlap` reply names it as the lesson kept, since a keyword match
-can say the opposite of the submission. The `learn add` CLI prints no winner text; for
-that reason it says a higher-authority lesson was kept, not that one covers the
-submission.
+the `higher_authority_overlap` and `stored_clause_kept` replies name it as the lesson kept,
+since a keyword match can say the opposite of the submission. The `learn add` CLI prints no
+winner text; for those two reasons it says the stored lesson was kept, not that one covers
+the submission. The `learn_add` tool's `stored_clause_kept` reply says the lesson was kept,
+NOT-clause included, and not to remove or replace it on the user's behalf; it does not
+coach the remove-and-re-add path the reply names for a covering lesson
+(`substring_covered`). For `stored_clause_kept` the Memory page's lesson adds, which have
+no NOT-clause field, show a note that names the kept lesson; every other `deduped` reason
+keeps the "already covers this" note. No surface names a way to replace the kept lesson,
+because a re-add with a NOT-clause retires every row the 50% keyword rule matches, a
+delete-then-add can meet a second overlapping lesson's decline after the named one is
+gone, and the Memory page's Edit of a string-backed lesson replaces its whole value.
 
 A stored lesson that carries a `repo_scope` is also checked against the saving
 session's own project. When that session's slot has a project and
@@ -7822,7 +7840,7 @@ preference in the same prompt.
 | Lesson contradicts a preference | Lesson wins via the `[Learned corrections]` framing | `context.py` |
 | Two semantic writes to one key in V1 | User-explicit writes win; automated writes cannot replace a user-explicit fact, and otherwise use the existing confidence precedence | `vector_memory._write_semantic()` |
 | Two semantic writes to one key in V2 | Owner correction or verified transcript correction with matching revision replaces the fact; other changed automated assertions remain reviewable proposals | `vector_memory._write_semantic()` |
-| Duplicate lessons in V1 | Substring dedup (contained-in-stored declines; contains-a-stored-one deletes it, longer wins), then topic-overlap dedup (shared keywords cover at least 50% of the LARGER keyword set; newer replaces older), then embedding dedup (cosine > 0.85; newer replaces older unless a stored near-duplicate outranks the write: `user_explicit` over a lower-authority source, or strictly higher stored confidence). No branch deletes a row that outranks the write by that same rule: a submission that contains such a row or reaches the 50% keyword rule against it is declined (`deduped` / `higher_authority_overlap`, naming the row), so a consolidation rewording neither retires the user's own lesson nor is stored beside it; a standing submission over an `on_topic` row and a legacy `lessons.jsonl` import (`source="migration"`) are the lexical matches still stored beside it. A non-mutating authority pre-pass decides semantic-match refusals before the scan; it skips the rows the earlier substring/topic branches claim. Every branch's deletions are deferred and execute only after the semantic write commits, so a call that stores nothing deletes nothing: a `deduped` verdict from any branch and a `refused` from the semantic write each preserve every live lesson row and report empty `superseded` (a lazy embedding backfill for a row the call read may still have flushed, which changes a vector and no lesson). `delete_semantic` takes an optional `expect_value_json`, carrying the comparison inside its own UPDATE, so a queued row is tombstoned only while its stored body is still the version the scan read and one a competing writer changed is skipped -- the same compare-and-write contract the lazy embedding backfill applies, atomic against another process, and what covers the write's own key once `set_semantic` has committed under it. A drain that stops partway (raised error, killed process) keeps the submission and leaves the rows it had not reached: the residue is a duplicate, never a lost lesson, and the next write matching those rows retires them. Every completed deletion is named in `LessonWriteResult.superseded` | `vector_memory.write_lesson()` |
+| Duplicate lessons in V1 | Substring dedup (contained-in-stored declines; contains-a-stored-one deletes it, longer wins), then topic-overlap dedup (shared keywords cover at least 50% of the LARGER keyword set; newer replaces older), then embedding dedup (cosine > 0.85; newer replaces older unless a stored near-duplicate outranks the write: `user_explicit` over a lower-authority source, or strictly higher stored confidence). No branch deletes a row that outranks the write by that same rule: a submission that contains such a row or reaches the 50% keyword rule against it is declined (`deduped` / `higher_authority_overlap`, naming the row), so a consolidation rewording neither retires the user's own lesson nor is stored beside it; a standing submission over an `on_topic` row and a legacy `lessons.jsonl` import (`source="migration"`) are the lexical matches still stored beside it. A `user_explicit` submission with no NOT-clause that reaches the 50% keyword rule against a `user_explicit` row with one, or contains its rule and adds no significant word, is declined (`deduped` / `stored_clause_kept`, naming the row) rather than retiring it; the two tier cases are outside this: an `on_topic` submission over a standing or unstated row is stored beside it, and a standing submission over an `on_topic` row retires it (newest wins). A non-mutating authority pre-pass decides semantic-match refusals before the scan; it skips the rows the earlier substring/topic branches claim. Every branch's deletions are deferred and execute only after the semantic write commits, so a call that stores nothing deletes nothing: a `deduped` verdict from any branch and a `refused` from the semantic write each preserve every live lesson row and report empty `superseded` (a lazy embedding backfill for a row the call read may still have flushed, which changes a vector and no lesson). `delete_semantic` takes an optional `expect_value_json`, carrying the comparison inside its own UPDATE, so a queued row is tombstoned only while its stored body is still the version the scan read and one a competing writer changed is skipped -- the same compare-and-write contract the lazy embedding backfill applies, atomic against another process, and what covers the write's own key once `set_semantic` has committed under it. A drain that stops partway (raised error, killed process) keeps the submission and leaves the rows it had not reached: the residue is a duplicate, never a lost lesson, and the next write matching those rows retires them. Every completed deletion is named in `LessonWriteResult.superseded` | `vector_memory.write_lesson()` |
 | Distinct lessons in V2 | Different rule text coexists without substring, topic or embedding deduplication. Exact-rule enrichment remains; key-targeted corrections use the owner/revision machinery | `vector_memory.write_lesson()` |
 | Contradicting episodic fragments | No explicit resolution: time decay plus MMR surfaces the newer/more relevant fragment | `VectorMemoryStore.search_episodic()` (`vector_memory_runtime/episodic_search.py`) |
 | A semantic value is superseded | `_retire_stale_episodic()` tombstones episodic rows that quote the old value | the publication tail of `vector_memory._write_semantic()` (`vector_memory_runtime/semantic.py`), after the write commits |

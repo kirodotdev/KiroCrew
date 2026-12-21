@@ -291,7 +291,9 @@ def open_log_for_append_owner_only(path: str | os.PathLike[str]) -> TextIO:
     return handle
 
 
-def open_append_only_fd(path: str | os.PathLike[str], *, text: bool = False) -> int | None:
+def open_append_only_fd(
+    path: str | os.PathLike[str], *, text: bool = False, share_delete: bool = False
+) -> int | None:
     """On Windows, a descriptor on *path* with append-only access; else None.
 
     The Windows C runtime emulates ``O_APPEND`` and ``open(path, "a")`` with a
@@ -303,6 +305,12 @@ def open_append_only_fd(path: str | os.PathLike[str], *, text: bool = False) -> 
     when absent; release the descriptor with ``os.close``. The descriptor is in
     binary mode, as Python's own ``open`` gives; *text* puts it in the C runtime's
     text mode instead, as ``os.open`` without ``O_BINARY`` gives.
+
+    *share_delete* opens it sharing delete as well, so another open may rename
+    the file while this descriptor lives and the descriptor's writes follow it.
+    A log rotated by rename (``gateway.log``) asks for it: without it, Windows
+    refuses that rename for as long as the descriptor lives, and a detached
+    gateway holds one on its own stdout and stderr for its whole run.
 
     None off Windows, where ``O_APPEND`` is already one kernel step, and when the
     append-only open fails for any reason (a link or anything but a regular file
@@ -319,7 +327,7 @@ def open_append_only_fd(path: str | os.PathLike[str], *, text: bool = False) -> 
         if not platform_compat.IS_WINDOWS:
             return None
         fd = platform_compat.win_open_no_reparse(
-            path, directory=False, links_only=True, append=True
+            path, directory=False, links_only=True, append=True, share_delete=share_delete
         )
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError(errno.EINVAL, "not a regular file", os.fspath(path))
@@ -342,6 +350,7 @@ def open_append_only(
     mode: str,
     *,
     open_func: Callable[..., Any] = open,
+    share_delete: bool = False,
     **kwargs: object,
 ) -> Any:
     """``open_func(path, mode, opener=..., **kwargs)`` on :func:`open_append_only_fd`'s descriptor.
@@ -350,9 +359,10 @@ def open_append_only(
     then opens *path* the way it always did. The descriptor reaches ``open_func``
     through its ``opener``: once the opener has handed it over, ``io.open`` closes
     it on any later failure, and before that this helper does, so it is closed
-    exactly once. Like :func:`open_append_only_fd`, it never logs.
+    exactly once. *share_delete* is :func:`open_append_only_fd`'s. Like
+    :func:`open_append_only_fd`, it never logs.
     """
-    fd = open_append_only_fd(path)
+    fd = open_append_only_fd(path, share_delete=share_delete)
     if fd is None:
         return None
     handed = False

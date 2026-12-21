@@ -561,7 +561,25 @@ async def test_model_text_that_spells_the_failure_report_is_text(tmp_path: Path)
     assert events[-1].stop_reason == "end_turn"
 
 
-def _model_error_turn(tmp_path: Path) -> tuple[AcpClient, int]:
+# How pi-acp answers the failing turn's prompt: 0.0.35, as captured, with ``end_turn``;
+# 0.0.36 with this JSON-RPC error, its live capture's last frame.
+_PI_ACP_0036_PROMPT_ERROR = {
+    "code": -32603,
+    "message": "Internal error: Could not load credentials from any providers",
+}
+
+
+#: pi-acp 0.0.36's answer when pi's error text reads as a refused credential.
+_PI_ACP_0036_AUTH_ERROR = {
+    "code": -32000,
+    "message": "Authentication required: 401: invalid x-api-key",
+    "data": {"authMethods": [{"id": "pi_terminal_login", "type": "terminal"}]},
+}
+
+
+def _model_error_turn(
+    tmp_path: Path, pi_acp: str = "0.0.35", error: dict[str, Any] = _PI_ACP_0036_PROMPT_ERROR
+) -> tuple[AcpClient, int]:
     """A pi client fed the capture's failing turn, and that turn's prompt id."""
     lines = _MODEL_ERROR_FIXTURE.read_text().splitlines()
     meta = json.loads(lines[0])["_meta"]
@@ -570,6 +588,8 @@ def _model_error_turn(tmp_path: Path) -> tuple[AcpClient, int]:
     start = next(i for i, f in enumerate(frames) if f.get("id") == 3) + 1
     turn = frames[start:]
     assert turn[-1]["result"] == {"stopReason": "end_turn"}
+    if pi_acp == "0.0.36":
+        turn[-1] = {"jsonrpc": "2.0", "id": turn[-1]["id"], "error": error}
     client, reader = _client(tmp_path, None)
     client._pi_gate_nonce = meta["gate_envelope_nonce"]
     client._session_id = "pi-session-1"
@@ -580,10 +600,11 @@ def _model_error_turn(tmp_path: Path) -> tuple[AcpClient, int]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pi_acp", ["0.0.35", "0.0.36"])
 async def test_the_live_model_error_capture_fails_the_turn_and_shows_no_envelope(
-    tmp_path: Path,
+    tmp_path: Path, pi_acp: str
 ) -> None:
-    client, prompt_id = _model_error_turn(tmp_path)
+    client, prompt_id = _model_error_turn(tmp_path, pi_acp)
     events: list[Any] = []
     with pytest.raises(AcpError) as raised:
         async for event in client._dispatch_events(prompt_id, timeout=FALLBACK_TIMEOUT_SECS):
@@ -593,6 +614,23 @@ async def test_the_live_model_error_capture_fails_the_turn_and_shows_no_envelope
     assert not [e for e in events if e.kind in (EVENT_TEXT_CHUNK, EVENT_COMPLETE)]
     assert client._last_stop_reason == ""
     assert client._turn_done.is_set()
+
+
+@pytest.mark.asyncio
+async def test_a_refused_credential_on_0036_still_reads_as_a_sign_in_error(
+    tmp_path: Path,
+) -> None:
+    """pi-acp's authentication-required answer fails the turn, not the report."""
+    client, prompt_id = _model_error_turn(tmp_path, "0.0.36", _PI_ACP_0036_AUTH_ERROR)
+    with pytest.raises(AcpError) as raised:
+        async for _event in client._dispatch_events(prompt_id, timeout=FALLBACK_TIMEOUT_SECS):
+            pass
+    with pytest.raises(AcpError) as expected:
+        _raise_acp_error(
+            _PI_ACP_0036_AUTH_ERROR, client._advertised_model_ids(), backend=ACP_BACKEND_PI
+        )
+    assert str(raised.value) == str(expected.value)
+    assert raised.value.sign_in_needed is True
 
 
 _MANY_IMAGE_REFUSAL = (
@@ -629,11 +667,12 @@ async def test_the_many_image_cap_shows_codexs_message_and_is_not_retried(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pi_acp", ["0.0.35", "0.0.36"])
 @pytest.mark.parametrize("api", ["send_message", "send_message_stream"])
 async def test_the_text_only_readers_fail_the_same_turn_and_return_no_envelope(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, api: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, api: str, pi_acp: str
 ) -> None:
-    client, prompt_id = _model_error_turn(tmp_path)
+    client, prompt_id = _model_error_turn(tmp_path, pi_acp)
 
     async def _ready() -> None:
         return None
@@ -651,5 +690,6 @@ async def test_the_text_only_readers_fail_the_same_turn_and_return_no_envelope(
             async for chunk in client.send_message_stream("hi", timeout=FALLBACK_TIMEOUT_SECS):
                 chunks.append(chunk)
     assert "Could not load credentials from any providers" in str(raised.value)
+    assert "amazon-bedrock/amazon.nova-micro-v1:0" in str(raised.value)
     assert chunks == []
     assert client._last_stop_reason == ""

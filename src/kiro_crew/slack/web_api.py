@@ -17,6 +17,7 @@ relay. Its rules, mirrored here so a refusal is clean and local:
   Home tab, direct messages, lookups by email, the channel list, the code-channel
   calls) fails at once with :data:`RELAY_MODE_OFF`, in Slack's own error shape,
   so the caller's existing Slack-error handling answers it.
+- ``agents.sessions.setStatus`` and ``rename`` go out only with a ``channel_id``.
 - Arguments go in one ``POST`` body (JSON when the caller sent JSON, else a form):
   the relay reads them from the body only.
 - Nothing goes to Slack's file host (:class:`SlackRelayModeOff`): a download there
@@ -85,12 +86,17 @@ RELAY_METHODS = frozenset(
         "assistant.threads.setStatus",
         "assistant.threads.setTitle",
         "assistant.threads.setSuggestedPrompts",
+        "agents.sessions.setStatus",
+        "agents.sessions.rename",
         "auth.test",
         "users.info",
     }
 )
 #: Methods the door checks against a channel the call itself does not name.
 _GATE_CHANNEL_METHODS = frozenset({"auth.test", "users.info"})
+#: Methods Slack lets run with no ``channel_id`` (a direct message's session) and
+#: the door does not: its check needs the channel.
+_CHANNEL_ID_REQUIRED = frozenset({"agents.sessions.setStatus", "agents.sessions.rename"})
 
 
 class SlackRelayModeOff(RuntimeError):
@@ -174,6 +180,9 @@ def _relay_call(
     body: dict = dict(json if json is not None else (data or {}))
     body.update(params or {})
     body.pop("team_id", None)
+    if api_method in _CHANNEL_ID_REQUIRED and not body.get("channel_id"):
+        logger.info("Slack %s with no channel_id is off in relay mode; not sent", api_method)
+        return RELAY_MODE_OFF, None, None
     if api_method in _GATE_CHANNEL_METHODS and "channel" not in body:
         channel = route.gate_channel()
         if channel:

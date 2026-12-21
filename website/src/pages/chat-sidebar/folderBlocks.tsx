@@ -981,10 +981,18 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
      * order (recency, or the search ranking), and pinning by sorting would mean
      * teaching that comparator what a folder is.
      *
-     * Same lane scope and hold container as its siblings, so keyboard roving
-     * reaches it as the folder's first row. Kept OUT of `heldLane`'s list
-     * because that list is the one a hover-hold displaces, and this row's
-     * position is the one thing about it that is fixed.
+     * Same lane scope as its siblings, so keyboard roving reaches it as the
+     * folder's first row. Kept OUT of `heldLane`'s list because that list is
+     * the one a hover-hold displaces, and this row's position is the one thing
+     * about it that is fixed.
+     *
+     * A hold container of its OWN (`folderConductorContainer`), for the same
+     * reason. The hold captures every row stamped with a container as the
+     * frame of the one list `heldLane` seats rows in, so a row outside that
+     * list must not carry the list's container: counted there, its height
+     * enters the anchor of every row below it and seats the hovered row one
+     * place too low on the next render. Its open crew workers stay keyed off
+     * the lane's container, as every other conductor's are.
      *
      * The accent bar is drawn OUT OF FLOW -- an absolutely positioned 2px span
      * in a `relative` wrapper -- for the same alignment reason. A `border-l-2`
@@ -994,10 +1002,11 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
      * while the text stays on the shared column. `inset-y-1` keeps it off the
      * row divider above and below.
      */
+    const folderConductorContainer = `${treeChildContainer}:conductor`
     const folderConductorNode = folderConductorSlot && (
       <div key={`folder-conductor-${folder.id}`} data-folder-conductor={folder.id} className="relative">
         <span aria-hidden="true" className="absolute left-0 inset-y-1 w-0.5 rounded-full bg-accent" />
-        {renderSessionRow(folderConductorSlot, depth + 1, null, treeChildScope, treeChildScope, treeChildContainer, undefined, true, crewViewOf(folderConductorSlot))}
+        {renderSessionRow(folderConductorSlot, depth + 1, null, treeChildScope, treeChildScope, folderConductorContainer, undefined, true, crewViewOf(folderConductorSlot))}
         {crewWorkerNodes(folderConductorSlot, treeChildScope, treeChildContainer)}
       </div>
     )

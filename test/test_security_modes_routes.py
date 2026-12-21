@@ -121,7 +121,12 @@ class TestAllChats:
         a = _slot(SESSION)
         state = SimpleNamespace(_slots={a.key: a})
         resp = await mode_scope.api_all_chats_mode(_Req(state, {"mode": "trust", "slot": a.key}))
-        assert resp.status == 200 and _body(resp) == {"ok": True, "mode": "trust", "applied": 2}
+        assert resp.status == 200 and _body(resp) == {
+            "ok": True,
+            "mode": "trust",
+            "applied": 2,
+            "saved": True,
+        }
         assert route.defaults == ["trust"]
         assert [(m, p) for m, p, _plan in route.applied] == [("trust", a)]
         assert isinstance(route.applied[0][2], list)
@@ -140,7 +145,12 @@ class TestAllChats:
         a = _slot(SESSION)
         state = SimpleNamespace(_slots={a.key: a})
         resp = await mode_scope.api_all_chats_mode(_Req(state, {"mode": "off", "slot": a.key}))
-        assert resp.status == 200 and _body(resp) == {"ok": True, "mode": "off", "applied": 0}
+        assert resp.status == 200 and _body(resp) == {
+            "ok": True,
+            "mode": "off",
+            "applied": 0,
+            "saved": True,
+        }
         assert route.defaults == ["off"]
         assert route.applied == []
         assert cancelled == [True]
@@ -272,7 +282,7 @@ class TestARefusedDirectorySyncIsNotAFailedSave:
         a = _slot(SESSION)
         state = SimpleNamespace(_slots={a.key: a}, notify=lambda _k, _t, body: notes.append(body))
         resp = await mode_scope.api_all_chats_mode(_Req(state, {"mode": "normal", "slot": a.key}))
-        assert resp.status == 200
+        assert resp.status == 200 and _body(resp)["saved"] is False
         assert route.defaults == ["normal"] and route.applied
         assert notes == [kept_grants.NOT_SAVED]
 
@@ -1352,10 +1362,11 @@ class TestTheOldYoloMove:
         monkeypatch.setattr(kept_grants, "commit_then_publish", lambda *_a, **_k: False)
         state = SimpleNamespace(_slots={}, push_slots_update=lambda: None, notify=lambda *_a: None)
         # The owner presses All chats Normal while the chats are still restoring.
-        await mode_scope._press_all_chats(state, "normal", None, None)
+        answer = await mode_scope._press_all_chats(state, "normal", None, None)
+        assert answer.status == 503
         state._chat_trust_restored = True
         assert await yolo_migration.apply_pending(state) is False
-        assert applied == ["normal"]
+        assert applied == []
 
     @pytest.mark.asyncio
     async def test_a_cancel_the_disk_refused_says_not_saved(
@@ -1370,9 +1381,11 @@ class TestTheOldYoloMove:
         state = SimpleNamespace(
             _slots={}, push_slots_update=lambda: None, notify=lambda *a: notes.append(a)
         )
+        # Refused like Off: a restart could move every chat to Trust over this press.
         answer = await mode_scope._press_all_chats(state, "normal", None, None)
-        assert answer.status == 200
-        assert notes and notes[0][2] == kept_grants.NOT_SAVED
+        assert answer.status == 503 and _body(answer)["code"] == mode_scope.NOT_SAVED_CODE
+        mode_scope._write_default.assert_not_awaited()
+        mode_scope.apply_all_chats.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_an_off_after_a_refused_drop_retries_the_drop(

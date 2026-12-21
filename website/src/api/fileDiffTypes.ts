@@ -70,11 +70,15 @@ export interface FileDiffHunk {
   /** The unified hunk text, header line included. */
   patch: string
   /** True when this segment's one line is longer than 4 MiB and `patch` holds
-   *  only its first 4 MiB; the viewer offers the file download instead. */
+   *  only its first 4 MiB; the viewer reads the rest in parts (`line_next_offset`)
+   *  and offers the file download. */
   line_cut?: boolean
   /** The full byte length of the cut line (its text, without the `+`/`-`/` `
    *  marker or the newline); present with `line_cut`. */
   line_bytes?: number
+  /** The bytes of the cut line `patch` holds: the `offset` its next part is read
+   *  from (`fetchFileDiffLinePart`); present with `line_cut`. */
+  line_next_offset?: number
   /** In a `cells` diff, the worksheet the segment's first line belongs to (the
    *  `### Sheet: <name>` header before it, on the new side, or the old side when
    *  the segment only removes); null when no header precedes it, as in a CSV. */
@@ -92,6 +96,11 @@ export interface FileDiffLinesPage {
   lines: string[]
   total_lines: number
   /** Lines of this page longer than 4 MiB, which `lines` holds cut: each one's
-   *  1-based number and full byte length (without the newline). Absent when none. */
-  cut_lines?: { line: number; bytes: number }[]
+   *  1-based number, full byte length (without the newline) and the bytes `lines`
+   *  holds of it, where its next part starts. Absent when none. */
+  cut_lines?: { line: number; bytes: number; next_offset?: number }[]
+  /** A part read (`fetchFileDiffLinePart`): the byte of line `start` it starts at. */
+  offset?: number
+  /** A part read: the byte its following part starts at, null at the line's end. */
+  next_offset?: number | null
 }

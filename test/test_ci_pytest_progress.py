@@ -442,6 +442,11 @@ class TestCIProgress(unittest.TestCase):
         self.assertGreater(int(dump_after.group(1)), 0)
         self.assertEqual(command.count('-n "$WORKERS"'), 4)
         self.assertNotIn("-n auto", command)
+        # One worker per 2.5 GiB after 2 GiB for the host: 5 on the 15,738 MiB
+        # fleet runner. At 2 GiB (6 workers) shard 6 peaked at 15,101 MiB and
+        # the host stalled every worker at once.
+        self.assertIn("by_mem=$(( (mem_mib - 2048) / 2560 ))", command)
+        self.assertIn("WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))", command)
         self.assertEqual(command.count("-p scripts.ci_file_shards"), 3)
         self.assertIn("--cov=kiro_crew", command.split())
         self.assertIn("--cov=src/kiro_crew/crew_packaging", command)

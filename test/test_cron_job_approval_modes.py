@@ -468,3 +468,61 @@ async def test_the_owner_creates_a_reads_job_from_the_schedule_page(tmp_path):
     assert status in (200, 201), payload
     (job,) = svc.list_jobs(include_disabled=True)
     assert job.approval_mode == "trust_reads"
+
+
+# ── a running job reads its current mode per request ────────────────
+
+
+def _answers_across_an_edit(agent_sequence: list, mode: str, edited) -> list:
+    """Fire a *mode* job and answer one call before and one after an edit mid-run.
+
+    *edited* is the mode the scheduler's record holds once the owner saves the
+    change, or None when the job is removed. Returns the two answers: the
+    approver's for Trust, the ``trust_reads`` predicate's for Reads.
+    """
+    import copy
+    from unittest.mock import AsyncMock
+
+    from test_cron_sequence_delivery import _Gateway, _job
+
+    job = _job(agent_sequence, approval_mode=mode)
+    store = {job.id: job}
+    answers: list = []
+
+    async def _answer(kwargs: dict) -> bool:
+        if mode == job_modes.READS:
+            return bool(kwargs["trust_reads"]())
+        return bool(await kwargs["on_tool_approval"](MagicMock()))
+
+    async def _turn(_client, _message, **kwargs):
+        if not answers:
+            gateway.gw.cron_svc.get_job = store.get
+            answers.append(await _answer(kwargs))
+            if edited is None:
+                del store[job.id]
+            else:
+                saved = copy.copy(job)
+                saved.approval_mode = edited
+                store[job.id] = saved
+            answers.append(await _answer(kwargs))
+        return "reply"
+
+    gateway = _Gateway(_turn)  # type: ignore[arg-type]
+    # The prompt nobody answers: a call that reaches it is declined.
+    gateway.gw._interactive_approval = MagicMock(return_value=AsyncMock(return_value=False))
+    gateway.fire(job)
+    return answers
+
+
+@pytest.mark.parametrize("agent_sequence", [[], ["alpha", "beta"]], ids=["single", "multi"])
+@pytest.mark.parametrize("mode", [job_modes.TRUST, job_modes.READS])
+@pytest.mark.parametrize("edited", [job_modes.NORMAL, None], ids=["normal", "removed"])
+def test_a_running_job_switched_off_its_mode_asks_at_its_next_call(agent_sequence, mode, edited):
+    assert _answers_across_an_edit(agent_sequence, mode, edited) == [True, False]
+
+
+@pytest.mark.parametrize("agent_sequence", [[], ["alpha", "beta"]], ids=["single", "multi"])
+def test_a_running_reads_job_switched_to_trust_gains_nothing(agent_sequence):
+    # The turn was taken under Reads: a save to Trust reaches the next fire only.
+    answers = _answers_across_an_edit(agent_sequence, job_modes.READS, job_modes.TRUST)
+    assert answers == [True, False]

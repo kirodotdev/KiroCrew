@@ -184,6 +184,16 @@ describe('CrewScheduleList rows', () => {
     expect(screen.queryByTestId('crew-schedule-run-error')).toBeNull()
   })
 
+  it('names a run stopped at its time limit as timed out, not failed', () => {
+    setup([
+      job({ id: 't', name: 'hanger', enabled: false, user_paused: false, last_run_ts: NOW - 60, last_status: 'error', last_error: 'Timed out after 120s', consecutive_failures: 5 }),
+      job({ id: 'f', name: 'crasher', last_run_ts: NOW - 60, last_status: 'error', last_error: 'command failed (exit_code=1)' }),
+    ])
+    expect(rowByName('hanger')).toHaveTextContent('· timed out')
+    expect(rowByName('hanger')).not.toHaveTextContent('· failed')
+    expect(rowByName('crasher')).toHaveTextContent('· failed')
+  })
+
   it('shows the next run only for an enabled schedule with a future time', () => {
     setup([
       job({ id: 'soon', name: 'soon', next_run_ts: NOW + 90 * 60 }),

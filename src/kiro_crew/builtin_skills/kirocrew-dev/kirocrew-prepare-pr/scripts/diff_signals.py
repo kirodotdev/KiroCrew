@@ -69,6 +69,16 @@ With ``--check-body`` it also reads the PR body the skill writes --
   output really shows red then green is the reviewers' call; this checks only that the
   run was recorded. A base whose template has no such section skips it.
 
+* **Adopted app wheel copy (hard).** ``.github/scripts/adopted_wheel_copy_check.py``, read
+  from ``origin/<base>``, runs with the inputs PR Hygiene gives it: the change's
+  name-status, the pin table at the merge base, the base tip and HEAD, the base tip and
+  the body, every file path in them relative to the repository root. Any failure it
+  reports prints CI's message and is exit 28: a pinned app's wheel copy changed with no
+  ``App repo:`` line, a pin row added or changed with no ``Wheel-copy base:`` line or one
+  the wheel copy has moved past, or a file added to a wheel copy core deleted. A base
+  without the script skips it. On Windows, a Git batch launcher also warns and skips the
+  local check; CI still runs it.
+
 A branch title git cannot read is exit 2 from the three checks that need it (sibling
 sweep, proof line, Pattern harvest), never a skip or an exemption.
 
@@ -88,6 +98,7 @@ Exit:   0 printed / body passes | 20 unaccounted area(s) | 21 What changed too l
         25 a Gate proof: line the recorded proof contradicts |
         26 Pattern harvest heading or line missing on a fix/revert |
         27 Real-machine verification section missing, empty or not filled in |
+        28 PR Hygiene's adopted-app wheel-copy check fails |
         2 environment error
 """
 
@@ -166,6 +177,12 @@ SIBLING_CHECK = ".github/scripts/sibling_list_check.py"
 # prove.py writes for it to compare against (inside the git directory).
 PROOF_CHECK = ".github/scripts/proof_line_check.py"
 PROVE_RECORD = "prepare-pr-prove.json"
+
+# CI's adopted-app wheel-copy check, read from origin/<base> by --check-body, and the
+# pin table it reads at the merge base, the base tip and the head.
+ADOPTED_CHECK = ".github/scripts/adopted_wheel_copy_check.py"
+ADOPTION_PINS = "src/kiro_crew/apps/adoption-pins.json"
+_WORKFLOW_ERROR = "::error::"
 
 # CI's Pattern harvest rule, copied from PR Hygiene in .github/workflows/pr-hygiene.yml
 # (grep -qiE there, re.IGNORECASE | re.MULTILINE here). A test pins each to the workflow.
@@ -746,6 +763,75 @@ def real_machine_check(body, base):
     return 27
 
 
+def _bash_from_absolute_path():
+    """Resolve bash without searching the current directory or relative PATH entries."""
+    if not IS_WINDOWS:
+        return _tool_argv().which("bash"), False
+    launcher_dirs = {
+        ntpath.normcase(ntpath.normpath(path))
+        for path in (
+            ntpath.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32"),
+            ntpath.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WindowsApps"),
+        )
+    }
+    exts = [ext for ext in (os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(";") if ext]
+    launcher_found = False
+    for entry in os.environ.get("PATH", "").split(";"):
+        if not entry or not ntpath.isabs(entry):
+            continue
+        is_launcher_dir = ntpath.normcase(ntpath.normpath(entry)) in launcher_dirs
+        for ext in exts:
+            found = shutil.which(ntpath.join(entry, "bash" + ext))
+            if not found:
+                continue
+            if is_launcher_dir:
+                launcher_found = True
+                break
+            return found, launcher_found
+    return None, launcher_found
+
+
+class _GitBatchLauncherError(OSError):
+    """Git resolved to a batch launcher that a base-ref script must not start."""
+
+
+def _checkout_script_env(top, gitdir, **values):
+    """Environment for a base-ref script whose nested git must never come from the checkout.
+
+    PATH is the resolved git's directory, then the inherited absolute entries (a git
+    shim may start other programs); the Python child writes UTF-8, as it is decoded.
+    """
+    tool = _tool_argv()
+    git_argv, refused = tool.resolve(["git"])
+    if refused:
+        raise OSError(refused[2])
+    git_path = os.path.abspath(git_argv[0])
+    if os.name == "nt" and git_path.lower().endswith((".cmd", ".bat")):
+        raise _GitBatchLauncherError("git resolved to a batch launcher")
+    if os.name == "nt" and not git_path.lower().endswith(".exe"):
+        raise OSError("git did not resolve to an executable .exe file")
+    inherited = os.environ.get("PATH", "").split(os.pathsep)
+    search = [os.path.dirname(git_path)] + [d for d in inherited if d and os.path.isabs(d)]
+    return dict(
+        tool.git_output_env(os.environ),
+        GIT_DIR=os.path.abspath(gitdir),
+        GIT_WORK_TREE=os.path.abspath(top),
+        PATH=os.pathsep.join(search),
+        PYTHONIOENCODING="utf-8",
+        **values,
+    )
+
+
+def _inside_work_tree(path, top):
+    """Whether ``path`` resolves to ``top`` or one of its descendants."""
+    resolved_path = os.path.normcase(os.path.realpath(path))
+    resolved_top = os.path.normcase(os.path.realpath(top))
+    try:
+        return os.path.commonpath([resolved_path, resolved_top]) == resolved_top
+    except ValueError:
+        return False
+
+
 def template_check(body, base):
     """Run the base ref's ``TEMPLATE_CHECK`` on ``body``; return 0 or 22.
 
@@ -754,30 +840,14 @@ def template_check(body, base):
     rc, script, _ = run(["git", "show", "{}:{}".format(remote_ref(base), TEMPLATE_CHECK)])
     if rc != 0:
         return 0
-    bash = shutil.which("bash")
-    if bash and IS_WINDOWS:
-        # System32 and WindowsApps hold the WSL launcher, which is not a shell.
-        launcher_dirs = {
-            ntpath.normcase(ntpath.normpath(d))
-            for d in (
-                ntpath.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32"),
-                ntpath.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WindowsApps"),
-            )
-        }
-        dirs = os.environ.get("PATH", "").split(";")
-        bash = shutil.which(
-            "bash",
-            path=";".join(
-                d for d in dirs if d and ntpath.normcase(ntpath.normpath(d)) not in launcher_dirs
-            ),
-        )
-        if not bash:
+    bash, wsl_launcher = _bash_from_absolute_path()
+    if not bash:
+        if wsl_launcher:
             print(
                 "WARN: only the WSL bash launcher is on PATH - template check skipped; CI still runs it"
             )
-            return 0
-    if not bash:
-        print("WARN: bash not found - template check skipped; CI still runs it")
+        else:
+            print("WARN: bash not found - template check skipped; CI still runs it")
         return 0
     with tempfile.TemporaryDirectory() as tmp:
         script_path = os.path.join(tmp, "check.sh")
@@ -787,7 +857,7 @@ def template_check(body, base):
         env = dict(os.environ, PR_BODY=body, PR_DRAFT="false", GITHUB_OUTPUT=out_path)
         env.setdefault("GITHUB_REPOSITORY", "")
         try:
-            subprocess.run([bash, script_path], env=env, capture_output=True)
+            subprocess.run([bash, script_path], cwd=tmp, env=env, capture_output=True)
             with open(out_path, encoding="utf-8", errors="replace") as fh:
                 out = fh.read()
         except OSError as exc:
@@ -822,30 +892,53 @@ def sibling_check(body, base):
         return 2
     merge_base = run(["git", "merge-base", remote_ref(base), "HEAD"])[1].strip()
     head = run(["git", "rev-parse", "HEAD"])[1].strip()
-    if not (title and merge_base and head):
-        print("WARN: cannot resolve HEAD or the merge-base - sibling sweep check skipped")
+    top = run(["git", "rev-parse", "--show-toplevel"])[1].removesuffix("\n")
+    gitdir = run(["git", "rev-parse", "--absolute-git-dir"])[1].removesuffix("\n")
+    if not (title and merge_base and head and top and gitdir):
+        print(
+            "WARN: cannot resolve HEAD, the merge-base, the work tree root or the git "
+            "directory - sibling sweep check skipped"
+        )
         return 0
-    with tempfile.TemporaryDirectory() as tmp:
-        script_path = os.path.join(tmp, "sibling_list_check.py")
-        with open(script_path, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(script)
-        env = dict(os.environ, PR_TITLE=title, PR_BODY=body, MERGE_BASE=merge_base, HEAD_SHA=head)
-        env.pop("GITHUB_ACTIONS", None)  # plain lines here, not workflow annotations
-        env.pop("PR_CREATED_AT", None)
-        try:
+    try:
+        env = _checkout_script_env(
+            top,
+            gitdir,
+            PR_TITLE=title,
+            PR_BODY=body,
+            MERGE_BASE=merge_base,
+            HEAD_SHA=head,
+        )
+    except OSError as exc:
+        print("WARN: cannot run {} ({}) - sibling sweep check skipped".format(SIBLING_CHECK, exc))
+        return 0
+    env.pop("GITHUB_ACTIONS", None)  # plain lines here, not workflow annotations
+    env.pop("PR_CREATED_AT", None)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            script_path = os.path.join(tmp, "sibling_list_check.py")
+            with open(script_path, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(script)
+            # The script's git drops GIT_DIR and finds the repository from its cwd. Windows
+            # searches the cwd for a program before PATH, so there it is this folder via a
+            # gitfile; elsewhere the work tree root, where safe.directory trust applies.
+            cwd = top
+            if IS_WINDOWS:
+                with open(os.path.join(tmp, ".git"), "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write("gitdir: {}\n".format(os.path.abspath(gitdir)))
+                cwd = tmp
             p = subprocess.run(
                 [sys.executable, script_path],
+                cwd=cwd,
                 env=env,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
             )
-        except OSError as exc:
-            print(
-                "WARN: cannot run {} ({}) - sibling sweep check skipped".format(SIBLING_CHECK, exc)
-            )
-            return 0
+    except OSError as exc:  # the temp folder, a write, or the child's start
+        print("WARN: cannot run {} ({}) - sibling sweep check skipped".format(SIBLING_CHECK, exc))
+        return 0
     for line in p.stdout.splitlines():
         print(line)
     if p.returncode == 1:
@@ -884,6 +977,7 @@ def proof_check(body, base, gitdir):
             PR_BODY=body,
             TREE_ID=tree,
             PROVE_RECORD=os.path.join(gitdir, PROVE_RECORD),
+            PYTHONIOENCODING="utf-8",
         )
         env.pop("GITHUB_ACTIONS", None)  # plain lines here, not workflow annotations
         env.pop("PR_CREATED_AT", None)
@@ -908,6 +1002,132 @@ def proof_check(body, base, gitdir):
     return 0
 
 
+def _pins_bytes(top, revision):
+    """The bytes of ``ADOPTION_PINS`` at ``revision``, as CI copies them undecoded for
+    the check's own UTF-8 read, or b"" when that revision has no such table."""
+    listed = parse_git(["git", "-C", top, "ls-tree", "--name-only", revision, "--", ADOPTION_PINS])
+    if listed[0] != 0:
+        # An unreadable tree is not an absent table: the check would pass unpinned.
+        raise OSError("git ls-tree {}: {}".format(revision, listed[2].strip()))
+    if not listed[1].strip():
+        return b""
+    tool = _tool_argv()
+    spec = "{}:{}".format(revision, ADOPTION_PINS)
+    argv, refused = tool.resolve(["git", "-C", top, "show", spec])
+    if refused:
+        raise OSError(refused[2])
+    blob = subprocess.run(argv, capture_output=True, env=tool.git_output_env(os.environ))
+    if blob.returncode != 0:
+        stderr = blob.stderr.decode("utf-8", "replace").strip()
+        raise OSError("git show {}: {}".format(spec, stderr))
+    return blob.stdout
+
+
+def adopted_wheel_copy_check(body, base):
+    """Run the base ref's ``ADOPTED_CHECK`` as PR Hygiene does; return 0, 28 or 2.
+
+    The same inputs as the workflow step: the merge base to HEAD name-status without
+    renames, the pin table at the merge base, the base tip and HEAD (an empty file for a
+    revision without one), ``BASE_TIP`` and ``PR_BODY``. Absent on the base (another
+    repo, or before the check landed) is a silent skip. A Git batch launcher on Windows
+    warns and skips this local check because the child must not start it; CI still runs
+    the check.
+
+    Every path the step and the script name is relative to the repository root, as on
+    the runner. When the script runs, it starts from its extracted directory with git
+    pinned to the repository, so its nested program lookup never starts in the checkout.
+    """
+    rc, script, stderr = run(["git", "show", "{}:{}".format(remote_ref(base), ADOPTED_CHECK)])
+    if rc != 0:
+        # --full-tree: ls-tree reads a path relative to the current directory.
+        listed = parse_git(
+            ["git", "ls-tree", "--full-tree", "--name-only", remote_ref(base), "--", ADOPTED_CHECK]
+        )
+        if listed[0] == 0 and not listed[1].strip():
+            return 0  # absent on the base
+        err(
+            "ERROR: cannot read {} from {}: {}".format(
+                ADOPTED_CHECK, remote_ref(base), stderr.strip()
+            )
+        )
+        return 2
+    merge_base = run(["git", "merge-base", remote_ref(base), "HEAD"])[1].strip()
+    tip = run(["git", "rev-parse", remote_ref(base)])[1].strip()
+    head = run(["git", "rev-parse", "HEAD"])[1].strip()
+    top = run(["git", "rev-parse", "--show-toplevel"])[1].removesuffix("\n")
+    gitdir = run(["git", "rev-parse", "--absolute-git-dir"])[1].removesuffix("\n")
+    if not (merge_base and tip and head and top and gitdir):
+        err(
+            "ERROR: cannot resolve HEAD, the base tip, the merge-base, the work tree root "
+            "or the git directory for " + ADOPTED_CHECK
+        )
+        return 2
+    try:
+        env = _checkout_script_env(top, gitdir, PR_BODY=body, BASE_TIP=tip)
+    except _GitBatchLauncherError:
+        print(
+            "WARN: git resolved to a batch launcher - adopted-app wheel-copy check "
+            "skipped; CI still runs it"
+        )
+        return 0
+    except OSError as exc:
+        err("ERROR: cannot resolve git for {}: {}".format(ADOPTED_CHECK, exc))
+        return 2
+    rc, changes, stderr = parse_git(
+        ["git", "-C", top, "diff", "--name-status", "--no-renames", merge_base, head]
+    )
+    if rc != 0:
+        err("ERROR: cannot list the change for {}: {}".format(ADOPTED_CHECK, stderr.strip()))
+        return 2
+    try:
+        pin_blobs = [_pins_bytes(top, rev) for rev in (merge_base, tip, head)]
+    except OSError as exc:
+        err("ERROR: cannot read {} for {}: {}".format(ADOPTION_PINS, ADOPTED_CHECK, exc))
+        return 2
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            if _inside_work_tree(tmp, top):
+                err(
+                    "ERROR: cannot run {} from a temporary directory inside the work tree: "
+                    "{}".format(ADOPTED_CHECK, os.path.realpath(tmp))
+                )
+                return 2
+            script_path = os.path.join(tmp, "adopted_wheel_copy_check.py")
+            names = ("changes", "pins-0", "pins-1", "pins-2")
+            files = [os.path.join(tmp, name) for name in names]
+            for path, text in ((script_path, script), (files[0], changes)):
+                with open(path, "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write(text)
+            for path, blob in zip(files[1:], pin_blobs):
+                with open(path, "wb") as fh:
+                    fh.write(blob)
+            p = subprocess.run(
+                [sys.executable, script_path, *files],
+                cwd=tmp,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+    except OSError as exc:  # the temp folder, an input write, or the child's start
+        err("ERROR: cannot run {} ({})".format(ADOPTED_CHECK, exc))
+        return 2
+    for line in p.stdout.splitlines():
+        if line.startswith(_WORKFLOW_ERROR):
+            line = "ADOPTED APP: " + line[len(_WORKFLOW_ERROR) :]
+        print(line)
+    if p.returncode == 0:
+        return 0
+    if p.returncode == 1:
+        # CI fails the step on any exit 1, a traceback included, so this does too.
+        if p.stderr.strip():
+            err(p.stderr.strip())
+        return 28
+    err("ERROR: {} exited {}: {}".format(ADOPTED_CHECK, p.returncode, p.stderr.strip()))
+    return 2
+
+
 def parse_args(argv):
     ap = argparse.ArgumentParser(add_help=False)
     ap.add_argument("base", nargs="?", default="")
@@ -917,6 +1137,9 @@ def parse_args(argv):
 
 
 def main(argv):
+    # A name the output encoding cannot spell is printed escaped, not a crash.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
     try:
         args = parse_args(argv)
     except SystemExit:
@@ -953,7 +1176,7 @@ def main(argv):
 
     body = gitdir = None
     if args.check_body:
-        gitdir = run(["git", "rev-parse", "--absolute-git-dir"])[1].strip()
+        gitdir = run(["git", "rev-parse", "--absolute-git-dir"])[1].removesuffix("\n")
         if not gitdir:
             err("ERROR: git rev-parse --absolute-git-dir returned nothing")
             return 2
@@ -1013,7 +1236,8 @@ def main(argv):
         gate_proof = gate_proof_check(body, gitdir)
         harvest = harvest_check(body, base)
         machine = real_machine_check(body, base)
-        return rc or tpl or sibling or proof or gate_proof or harvest or machine
+        adopted = adopted_wheel_copy_check(body, base)
+        return rc or tpl or sibling or proof or gate_proof or harvest or machine or adopted
     return 0
 
 

@@ -34,7 +34,7 @@
 > route) Crew spawns its own installed engine and is the auth owner: the callback
 > reaches Crew, and there is no `--auth-method cli` to fall back to. The one
 > exception is `agent.kas_api_key_sign_in` (default on, `restart=True`; a `false` a
-> 0.17 or older release wrote on its own is removed once on load as a superseded default,
+> 0.17.0-rc.3 or older release wrote on its own is removed once on load as a superseded default,
 > and the operator's own `false` turns it off): when
 > it is on, KAS machine mode is off (`agent.kas_auth` `machine`
 > under the `crew_client` preview wins: the engine reads its token file and the key
@@ -61,7 +61,7 @@
 > v0.14.0 to v0.17.0-rc.3 wrote `false` on a whole-document save, so the
 > `agent.kas_api_key_sign_in` row of `config/superseded_defaults.py` (`auto_adopt`)
 > removes a stored `false` from `config.json` once, recorded in the adoption ledger,
-> but only from a file whose `meta.lastTouchedVersion` names a 0.17 or older build
+> but only from a file whose `meta.lastTouchedVersion` names a 0.17.0-rc.3 or older build
 > (`_written_before_key_controls`). A 0.18.0 nightly or insider build already had Stop
 > using key, which wrote its `false` with no ack, so a file one last wrote keeps its
 > `false`, even one an earlier pre-release wrote on its own: the two cannot be told

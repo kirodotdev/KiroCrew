@@ -54,6 +54,14 @@ _TAIL_CHUNK_BYTES = 256 * 1024
 _MAX_LINE_BYTES = 4 * 1024 * 1024
 
 
+#: Walks ``verify_integrity`` makes before a log whose segment listing changes during
+#: each one reads unverifiable with :data:`_ROTATED_DURING_WALK` as the reason.
+_VERIFY_WALKS = 3
+
+#: A walk's reason when its segment listing changed during it, as :func:`verify_integrity` decides.
+_ROTATED_DURING_WALK = "the log kept rotating while it was verified"
+
+
 @overload
 def verify_integrity(self: SecurityEventLog) -> tuple[int, int]: ...
 
@@ -72,14 +80,32 @@ def verify_integrity(
     deleted by retention cannot make a surviving one look tampered — which is
     the property rotation had to preserve.
 
-    There is deliberately no cross-file assertion. Forgery is caught per
-    RECORD: a planted or rewritten segment cannot produce a valid HMAC because
-    the key lives outside the log directory, so its entries are counted invalid
-    here regardless of what any boundary record says. An earlier revision also
-    checked a predecessor-hash claim carried in the rotation record; see
-    :meth:`_rotation_event` for why that claim cannot be made true without
-    serializing every append, and why a check that can fire on a benign cause
-    is worse than no check.
+    Forgery is caught per RECORD: a planted or rewritten segment cannot produce
+    a valid HMAC because the key lives outside the log directory, so its
+    entries are counted invalid here regardless of what any boundary record
+    says. An earlier revision also checked a predecessor-hash claim carried in
+    the rotation record; see :meth:`_rotation_event` for why that claim cannot
+    be made true without serializing every append, and why a check that can
+    fire on a benign cause is worse than no check.
+
+    What crosses files is the rotation record's NAME and SIZE, which cannot go
+    stale: a rotated log opens with a signed record naming the segment closed
+    just before it and that segment's size at the rename. Nothing rewrites or
+    shortens a closed segment (:meth:`_rotation_event` says why it can still
+    gain a record), so :func:`_history_gap` holds each record to the file
+    walked just before its own and to those bytes, and passes only the
+    absences retention leaves. After each walk the pinned directory is listed
+    again. A change in the listing (a newest segment not listed before the
+    walk, a listing that comes back empty after a non-empty one, or a segment
+    directory that was absent when the walk began and exists now) in a
+    directory the pin still matches makes verification walk again from a
+    fresh listing, up to ``_VERIFY_WALKS``
+    walks in all, and a log whose listing changes during every walk
+    reads as unverifiable. A crash that lost a closed segment's last writes or
+    tore one inside its line end, a segment that cannot be opened at that
+    moment, an I/O error in the middle of the segment listing or of a file read
+    (``detailed=False`` raises it instead), and a log written on Windows and
+    read on another OS (shorter line ends) read as unverifiable too.
 
     Segments are enumerated under a read-side directory pin: the
     segment dir that refused to pin (a planted link, or not a directory)
@@ -91,34 +117,62 @@ def verify_integrity(
     ``history_verifiable=False`` with a ``reason`` when the
     directory refused to pin or was replaced mid-verification, because
     the rotated segments were not checked and "intact over the live log
-    alone" must not be able to hide that. A directory that simply does
-    not exist yet stays verifiable — a fresh install has no history to
-    vouch for.
+    alone" must not be able to hide that, and when the cross-file check
+    above fails. A directory that simply does not exist yet stays
+    verifiable — a fresh install has no history to vouch for.
     """
     self.flush()  # ensure all queued events are on disk before verifying
-    total = 0
-    valid = 0
-    pin, absent = _open_segment_dir(self._segment_dir)
-    try:
-        # Enumerate INSIDE the try: a mid-readdir I/O error must still
-        # unwind through the finally that releases the pin, not strand
-        # the descriptor on every failed request.
-        segments = self._segments_oldest_first(pin=pin) if pin is not None else []
-        for path in segments + [self._path]:
-            if pin is None or pin.fd is None:
-                # Pathname walks may see a segment retention-deleted
-                # between enumeration and here; that is benign. An
-                # fd-pinned walk must not re-touch the PATH at all — a
-                # swap racing the recheck would skip real segments here
-                # and the fd-relative open below handles absence itself.
-                if not path.exists():
-                    continue
-            file_total, file_valid = self._verify_file(path, pin=pin)
-            total += file_total
-            valid += file_valid
-    finally:
-        if pin is not None:
-            pin.close()
+    for _walk in range(_VERIFY_WALKS):
+        total = 0
+        valid = 0
+        walked: list[tuple[Path, int, dict]] = []
+        gap = ""
+        pin, absent = _open_segment_dir(self._segment_dir)
+        try:
+            # Enumerate INSIDE the try: a mid-readdir I/O error reaches the
+            # except below, and the finally still releases the pin rather than
+            # strand the descriptor on every failed request.
+            segments = self._segments_oldest_first(pin=pin) if pin is not None else []
+            for path in segments + [self._path]:
+                if pin is None or pin.fd is None:
+                    # Pathname walks may see a segment retention-deleted
+                    # between enumeration and here; that is benign. An
+                    # fd-pinned walk must not re-touch the PATH at all — a
+                    # swap racing the recheck would skip real segments here
+                    # and the fd-relative open below handles absence itself.
+                    if not path.exists():
+                        continue
+                file_total, file_valid = self._verify_file(path, pin=pin, walked=walked)
+                total += file_total
+                valid += file_valid
+            # A refused directory is the verdict, and is never listed again or probed.
+            if pin is not None or absent:
+                names = [path.name for path in segments]
+                if pin is not None:
+                    # Rotation renames the live log to a name newer than every segment.
+                    # A listing that cannot be opened reads as empty, so an empty listing
+                    # after a non-empty one is a change too. A directory the pin does not
+                    # match is not walked again.
+                    again = self._segments_oldest_first(pin=pin)
+                    changed = again[-1].name not in names if again else bool(names)
+                    changed = changed and pin.matches(self._segment_dir)
+                else:
+                    # A segment directory absent when the walk began exists now.
+                    changed = os.path.lexists(self._segment_dir)
+                if changed:
+                    gap = _ROTATED_DURING_WALK
+                else:
+                    gap = _history_gap(walked, names, pin, self._segment_dir)
+        except OSError:
+            if not detailed:
+                raise  # (total, valid) cannot say the check stopped short
+            logger.warning("SEL could not read the log in full", exc_info=True)
+            gap = "the log could not be read in full"
+        finally:
+            if pin is not None:
+                pin.close()
+        if gap != _ROTATED_DURING_WALK:
+            break
     if not detailed:
         return total, valid
     reason = ""
@@ -133,7 +187,71 @@ def verify_integrity(
         # a mid-verification swap leaves the totals computed from the
         # pinned directory while the tree on disk is now a different one.
         reason = "segment directory was replaced during verification"
+    reason = reason or gap
     return SelVerification(total=total, valid=valid, history_verifiable=not reason, reason=reason)
+
+
+def _history_gap(
+    walked: list[tuple[Path, int, dict]],
+    listed: list[str],
+    pin: _SegmentDirPin | None,
+    segment_dir: Path,
+) -> str:
+    """Why the rotation records do not account for the segments walked, or ``""``.
+
+    *walked* is what :func:`_verify_file` read, oldest first; *listed* the segment
+    names enumerated before the walk. A record must name the file walked just
+    before its own, which must still hold the bytes it held at the rename. Two
+    absences are benign and pass: the predecessor of the oldest file walked when
+    it does not exist (retention deletes the oldest first), and a listed segment
+    that is gone now with every older one (deleted by retention while the walk
+    ran). Any other named segment the walk did not read is a gap. Before any
+    record is held to the files, every listed segment must have been read or be
+    gone now: one still there that the walk could not open is a gap.
+    """
+    names = [path.name for path, _size, _claim in walked]
+
+    def absent(name: str) -> bool:
+        try:
+            if pin is not None and pin.fd is not None:
+                os.stat(name, dir_fd=pin.fd, follow_symlinks=False)
+            else:
+                os.lstat(segment_dir / name)
+        except FileNotFoundError:
+            return True
+        except ValueError:
+            return True  # a name no file can carry (a NUL, a lone surrogate)
+        except OSError:
+            return False
+        return False
+
+    def gone_with_older(name: str) -> bool:
+        return all(absent(older) for older in listed[: listed.index(name) + 1])
+
+    for name in listed:
+        if name not in names and not absent(name):
+            return f"segment {name} is listed but could not be read"
+    for index, (_path, _size, claim) in enumerate(walked):
+        named, closed_bytes = claim.get("previous_segment"), claim.get("previous_bytes")
+        if not isinstance(named, str):
+            continue
+        if not isinstance(closed_bytes, int):
+            closed_bytes = 0
+        if index and named == names[index - 1]:
+            if walked[index - 1][1] < closed_bytes:
+                return f"segment {named} is shorter than when it was rotated"
+            continue
+        if named not in names:
+            if named in listed:
+                if gone_with_older(named):
+                    continue
+            elif index == 0 and absent(named):
+                continue
+        return (
+            f"segment {named}, named by a later rotation record, "
+            "is missing, unreadable or out of order"
+        )
+    return ""
 
 
 @overload
@@ -181,7 +299,11 @@ def _reader_handle(
 
 
 def _verify_file(
-    self: SecurityEventLog, path: Path, *, pin: _SegmentDirPin | None = None
+    self: SecurityEventLog,
+    path: Path,
+    *,
+    pin: _SegmentDirPin | None = None,
+    walked: list[tuple[Path, int, dict]] | None = None,
 ) -> tuple[int, int]:
     """Verify one log file's chain. Returns (total, valid).
 
@@ -191,9 +313,17 @@ def _verify_file(
     refused file is not audit history and counts as (0, 0). Each line is
     decoded inside its own entry's ``try``, so a byte that is not UTF-8 makes
     that entry not valid instead of ending the whole verification.
+
+    A file it opened is appended to *walked* as ``(path, size, claim)`` for
+    :func:`_history_gap`: *size* counts each valid record's body as the writer
+    wrote it and its line end as read, up to one ``os.linesep``, and every other
+    non-blank line as read; *claim* is the first non-empty metadata object among the file's
+    valid rotation records (``{}`` when there is none).
     """
     total = 0
     valid = 0
+    size = 0
+    claim: dict = {}
     prev_hash = ""
     handle = self._reader_handle(path, binary=True, pin=pin)
     if handle is None:
@@ -204,6 +334,7 @@ def _verify_file(
             if not line:
                 continue
             total += 1
+            size += len(raw_line)
             try:
                 data = json.loads(line.decode("utf-8"))
                 stored_hash = data.pop("entry_hash", "")
@@ -215,11 +346,24 @@ def _verify_file(
                 # payload/compare implementation both readers use.
                 if self._record_signature_matches({**data, "entry_hash": stored_hash}):
                     valid += 1
+                    # The body is counted as the writer wrote it and its line end as
+                    # read, up to one os.linesep, so a valid record's whitespace or extra
+                    # "\r" bytes cannot pad a segment that lost a record back to its
+                    # rotated size, and a line end a crash lost or tore counts short.
+                    record = json.dumps({**data, "entry_hash": stored_hash})
+                    ending = len(raw_line) - len(raw_line.rstrip(b"\r\n"))
+                    size += len(record.encode()) + min(ending, len(os.linesep)) - len(raw_line)
+                    if not claim and data.get("event_type") == "sel_rotation":
+                        # Only an object names a segment, as only a string name does.
+                        metadata = data.get("metadata")
+                        claim = metadata if isinstance(metadata, dict) else {}
                 else:
                     logger.warning("SEL HMAC mismatch at entry %d of %s", total, path.name)
                 prev_hash = stored_hash
             except (json.JSONDecodeError, Exception):
                 logger.warning("SEL parse error at entry %d of %s", total, path.name)
+    if walked is not None:
+        walked.append((path, size, claim))
     return total, valid
 
 
@@ -716,9 +860,11 @@ class SelVerification(NamedTuple):
     ``total``/``valid`` keep the plain two-number contract; the added pair
     states whether the audit HISTORY was verifiable at all. A segment
     directory that refused to pin (a planted link) or was replaced
-    mid-verification leaves the rotated segments UNCHECKED, and a caller
-    whose job is to surface tampering must not report that run as "intact"
-    over the live log alone. A directory that simply does not exist yet
+    mid-verification leaves the rotated segments UNCHECKED, a segment a
+    later rotation record names may be missing, unreadable, out of order or shorter than
+    when it was closed, a listed segment may not open, and an I/O error may stop the
+    check; a caller whose job is to surface tampering must not
+    report any such run as "intact". A directory that simply does not exist yet
     stays verifiable — a fresh install has no history to vouch for.
     """
 

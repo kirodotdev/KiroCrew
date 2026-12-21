@@ -13,6 +13,7 @@ and patch; this module never imports it.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from dataclasses import dataclass, field, replace
@@ -668,7 +669,7 @@ def _subordinate_ceiling(
             _warn_home_unreadable_beneath_authority_once(home_path, home_error)
             return None
         raise PlatformCompositionError(
-            f"security policy at {home_path} is unreadable: {home_error}"
+            f"security policy at {home_path} is unreadable: {_unreadable_reason(home_error)}"
         ) from home_error
     if home_data is not None:
         try:
@@ -690,6 +691,16 @@ def _subordinate_ceiling(
     return None
 
 
+def _unreadable_reason(error: Exception) -> str:
+    """The text after "is unreadable:" in a policy refusal: plain words for a JSON error."""
+    if isinstance(error, json.JSONDecodeError):
+        return (
+            f"it is not valid JSON (line {error.lineno}, column {error.colno}) and may be "
+            "cut off; fix or restore it, then restart"
+        )
+    return str(error)
+
+
 def _read_env_policy() -> Tuple[Optional[Dict[str, object]], Optional[Path]]:
     """Read the env tier eagerly, for the central tier's declaration peek.
 
@@ -699,7 +710,6 @@ def _read_env_policy() -> Tuple[Optional[Dict[str, object]], Optional[Path]]:
     failure could have taken precedence over it, and hoisting the read only moves the
     refusal earlier than the central fetch -- a fleet that pointed this variable at a
     file it cannot read is misconfigured whether or not the poll would have answered.
-    The message is the one this path has always produced.
     """
     raw_env = os.environ.get(_POLICY_ENV, "").strip()
     if not raw_env:
@@ -709,7 +719,8 @@ def _read_env_policy() -> Tuple[Optional[Dict[str, object]], Optional[Path]]:
         return _read_json_file(env_path), env_path
     except Exception as exc:  # fail-closed: a fleet pointed here on purpose.
         raise PlatformCompositionError(
-            f"security policy at {env_path} (from {_POLICY_ENV}) is unreadable: {exc}"
+            f"security policy at {env_path} (from {_POLICY_ENV}) is unreadable: "
+            f"{_unreadable_reason(exc)}"
         ) from exc
 
 
