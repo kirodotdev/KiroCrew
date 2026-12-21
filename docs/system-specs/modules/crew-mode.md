@@ -2561,9 +2561,11 @@ list with focus in its search, also when hover or Tab already shows it.
 Focus moving into a hover-opened list holds it open until it is dismissed.
 While a guide step waits for this list to open (`menu:members.switcher`, the
 New Bot and Import from file guides), a click on the chip opens the list
-instead and holds it up, so the step can finish. On a phone (where a channel
-header can host the switcher) the page passes no `onShowRoster`, so a tap
-opens the list. The pin (`rosterPinned`) is kept per browser,
+instead and holds it up, and hover stands down, so only the press finishes the
+step. On a phone (where a channel header can host the switcher) the page passes
+no `onShowRoster`, so a tap opens the list; a press on a list hover or Tab
+shows holds it and focuses its search. Every close, the chip's roster press
+included, clears the search. The pin (`rosterPinned`) is kept per browser,
 under `mc-members-roster-pinned` in localStorage, so the roster opens as it
 was last left after a reload and in a new tab; the roster header's close
 control (`member-roster-hide`) lifts it the same way. The old Settings →

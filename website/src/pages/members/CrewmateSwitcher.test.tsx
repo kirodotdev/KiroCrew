@@ -205,17 +205,37 @@ describe('CrewmateSwitcher roster action', () => {
     expect(onShowRoster).not.toHaveBeenCalled()
   })
 
-  it('during that guide step, a click on a hover-opened list keeps it open', async () => {
+  it('during that guide step, hover shows nothing: only the press opens the list', async () => {
     vi.useFakeTimers()
     onTestFinished(() => { vi.useRealTimers(); guideState.view = null })
     guideState.view = { ownedHere: true, step: { complete: { kind: 'reach', targets: [], scope: 'menu:members.switcher' } } }
     render(<CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} onShowRoster={vi.fn()} />)
     fireEvent.mouseEnter(chip())
     await act(async () => { vi.advanceTimersByTime(HOVER_OPEN_MS) })
-    expect(screen.getByTestId('crewmate-switcher-list')).toBeInTheDocument()
+    expect(screen.queryByTestId('crewmate-switcher-list')).toBeNull()
     fireEvent.click(chip())
     await act(async () => { vi.advanceTimersByTime(HOVER_CLOSE_MS) })
     expect(screen.getByTestId('crewmate-switcher-list')).toBeInTheDocument()
+  })
+
+  it('without a roster to open, a press on a Tab-shown list holds it and focuses its search', async () => {
+    render(<CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} />)
+    chip().focus()
+    fireEvent.keyUp(chip(), { key: 'Tab' })
+    await screen.findByTestId('crewmate-switcher-list')
+    fireEvent.click(chip())
+    await waitFor(() => expect(screen.getByTestId('crewmate-switcher-search')).toHaveFocus())
+    expect(screen.getByTestId('crewmate-switcher-list')).toBeInTheDocument()
+  })
+
+  it('opening the roster from the chip forgets the search typed in the list', async () => {
+    render(<CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} onShowRoster={vi.fn()} />)
+    await openByKey()
+    fireEvent.change(screen.getByTestId('crewmate-switcher-search'), { target: { value: 'zzz' } })
+    fireEvent.click(chip())
+    await waitFor(() => expect(screen.queryByTestId('crewmate-switcher-list')).toBeNull())
+    await openByKey()
+    expect(screen.getByTestId('crewmate-switcher-search')).toHaveValue('')
   })
 
   it('ArrowDown opens the list with focus in its search', async () => {

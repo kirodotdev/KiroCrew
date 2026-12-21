@@ -167,25 +167,27 @@ export default function CrewmateSwitcher({
   const [held, setHeld] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const surfaceRef = useRef<HTMLDivElement>(null)
-  const hover = useHoverIntent({ enabled: !held, triggerRef, surfaceRef })
+  // A guide step that reveals this list (New bot, Import from file) asks for a
+  // press on the chip; while it is on screen the press opens the list, so the
+  // guide sees the menu it waits for instead of the roster column. Hover stands
+  // down meanwhile: a hover-opened list would finish the step before the press.
+  const guideView = useGuide()?.view
+  const guideComplete = guideView?.ownedHere ? guideView.step?.complete : undefined
+  const guideRevealsList = guideComplete?.kind === 'reach' && guideComplete.scope === 'menu:members.switcher'
+  const hover = useHoverIntent({ enabled: !held && !guideRevealsList, triggerRef, surfaceRef })
   const open = held || hover.open
   // Focus goes into the list only when it was asked for: a hover must not take
   // focus from wherever the user is typing.
   const focusInto = held || hover.openedBy === 'keyboard'
   const focusInsideRef = useRef(false)
   const searchRef = useRef<HTMLInputElement>(null)
-  // A guide step that reveals this list (New bot, Import from file) asks for a
-  // press on the chip; while it is on screen the press opens the list, so the
-  // guide sees the menu it waits for instead of the roster column.
-  const guideView = useGuide()?.view
-  const guideComplete = guideView?.ownedHere ? guideView.step?.complete : undefined
-  const guideRevealsList = guideComplete?.kind === 'reach' && guideComplete.scope === 'menu:members.switcher'
   const [importing, setImporting] = useState(false)
   const [query, setQuery] = useState('')
   const setOpen = (next: boolean) => {
     if (next) { setHeld(true); return }
     setHeld(false)
     hover.close()
+    setQuery('')
   }
   // An outside request opens the list; the first render's 0 is not a request.
   const seenRequest = useRef(openRequest)
@@ -287,11 +289,17 @@ export default function CrewmateSwitcher({
           // A click opens the roster column; preventDefault stops the Radix
           // trigger toggling the list as well.
           onClick={(e: MouseEvent<HTMLButtonElement>) => {
-            if (!onShowRoster) return
+            // With no roster to open (a phone), or while a guide waits for the
+            // list, the press opens the list. A list hover or Tab shows is held
+            // and focused rather than toggled shut; a held one toggles closed.
+            if (!onShowRoster || guideRevealsList) {
+              if (held) return
+              e.preventDefault()
+              setHeld(true)
+              searchRef.current?.focus()
+              return
+            }
             e.preventDefault()
-            // The guide's step is finished by the list opening, so hold it up
-            // (a hover may already show it; the Radix toggle would close it).
-            if (guideRevealsList) { setHeld(true); return }
             // Only a list that is up hands focus back on close; flag only then.
             if (open) toRosterRef.current = true
             setOpen(false)
