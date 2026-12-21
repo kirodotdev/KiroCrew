@@ -1649,8 +1649,8 @@ class IngestionPipeline:
         # reader of the document already reads that entity (knowledge/audience.py).
         readers = document_readers(self.store.db, item_id)
 
-        def readable(entity: dict) -> bool:
-            return entity_readable_by_all(self.store.db, entity['id'], readers)
+        def readable(entity: dict, text: bool) -> bool:
+            return entity_readable_by_all(self.store.db, entity['id'], readers, text=text)
 
         for ent in extraction.get('entities', []):
             raw_name = ent.get('name', '')

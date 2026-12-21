@@ -22,10 +22,13 @@ from uuid import uuid4
 
 from kiro_crew import _sqlite_compat
 from kiro_crew.knowledge.audience import (
+    GLOBAL_ONLY,
     UNKNOWN_WRITER,
     _has_text_writers,
     normalize_audience,
     outside_reserved_space,
+    scope_for,
+    visible_entities,
 )
 from kiro_crew.knowledge.store_parts.entity_graph import index_entity_aliases
 from kiro_crew.knowledge.store_parts.item_ownership import _DOC_STATE_KEY_COL
@@ -38,6 +41,8 @@ from kiro_crew.knowledge.store_parts.source_rows import (
 )
 
 if TYPE_CHECKING:
+    import sqlite3
+
     from kiro_crew.knowledge.store import KnowledgeStore
 
 
@@ -64,37 +69,68 @@ KnowledgeBundleError.__module__ = "kiro_crew.knowledge.store"
 #: holding one bot's documents is refused there whole, instead of restored with
 #: no audience, which that release reads as Global.
 BOT_SOURCES_KEY = "bot_sources"
+#: Where a bundle carries the entity rows a Global reader may not read whole:
+#: one only a bot's documents name, or one whose text a bot's document wrote.
+#: That release ignores this key, so it restores the first not at all and the
+#: second with its name and type only; ``entity_text_writers``, which says
+#: whose text it is, means nothing to it.
+BOT_ENTITIES_KEY = "bot_entities"
 
 
-def split_bot_sources(bundle: dict) -> dict:
-    """*bundle* (an export) with its sources for one bot moved under :data:`BOT_SOURCES_KEY`."""
+def split_bot_sources(bundle: dict, db: sqlite3.Connection) -> dict:
+    """*bundle* (an export) with what is for one bot moved where an older release never reads it.
+
+    Its sources for one bot go under :data:`BOT_SOURCES_KEY`; each entity row a
+    Global reader of *db* may not read whole goes under :data:`BOT_ENTITIES_KEY`,
+    leaving in ``entities`` only the name and type of one that reader may see.
+    """
+    out = dict(bundle)
     sources = bundle.get("sources")
-    if not isinstance(sources, list):
-        return bundle
-    bots = [s for s in sources if isinstance(s, dict) and normalize_audience(s.get("audience"))]
-    if not bots:
-        return bundle
-    return {
-        **bundle,
-        "sources": [s for s in sources if not any(s is b for b in bots)],
-        BOT_SOURCES_KEY: bots,
-    }
+    if isinstance(sources, list):
+        bots = [s for s in sources if isinstance(s, dict) and normalize_audience(s.get("audience"))]
+        if bots:
+            out["sources"] = [s for s in sources if not any(s is b for b in bots)]
+            out[BOT_SOURCES_KEY] = bots
+    entities = bundle.get("entities")
+    if isinstance(entities, list) and entities:
+        clean = visible_entities(db, scope_for(GLOBAL_ONLY))
+        kept, held = [], []
+        for ent in entities:
+            seen = clean.get(str(ent.get("id"))) if isinstance(ent, dict) else True
+            if seen is True:
+                kept.append(ent)
+                continue
+            held.append(ent)
+            if seen is False:
+                kept.append({**ent, "description": None, "aliases": "[]"})
+        if held:
+            out["entities"] = kept
+            out[BOT_ENTITIES_KEY] = held
+    return out
 
 
 def join_bot_sources(bundle: dict) -> dict:
-    """*bundle* with :data:`BOT_SOURCES_KEY` read back into ``sources``, before any check.
+    """*bundle* with :data:`BOT_SOURCES_KEY` and :data:`BOT_ENTITIES_KEY` read back, before any check.
 
-    A value of the wrong shape is left in ``sources``, where the bundle checks
-    refuse it as they refuse a malformed ``sources``.
+    A held entity row replaces the bare one of the same id. A value of the wrong
+    shape is left in ``sources`` or ``entities``, where the bundle checks refuse
+    it as they refuse a malformed list.
     """
-    if BOT_SOURCES_KEY not in bundle:
-        return bundle
-    out = {k: v for k, v in bundle.items() if k != BOT_SOURCES_KEY}
-    bots, sources = bundle[BOT_SOURCES_KEY], bundle.get("sources", [])
-    if isinstance(bots, list) and isinstance(sources, list):
-        out["sources"] = [*sources, *bots]
-    else:
-        out["sources"] = bots if isinstance(sources, list) else sources
+    out = dict(bundle)
+    if BOT_SOURCES_KEY in bundle:
+        bots, sources = out.pop(BOT_SOURCES_KEY), bundle.get("sources", [])
+        if isinstance(bots, list) and isinstance(sources, list):
+            out["sources"] = [*sources, *bots]
+        else:
+            out["sources"] = bots if isinstance(sources, list) else sources
+    if BOT_ENTITIES_KEY in bundle:
+        held, entities = out.pop(BOT_ENTITIES_KEY), bundle.get("entities", [])
+        if isinstance(held, list) and isinstance(entities, list):
+            ids = {e.get("id") for e in held if isinstance(e, dict)}
+            bare = [e for e in entities if not (isinstance(e, dict) and e.get("id") in ids)]
+            out["entities"] = [*bare, *held]
+        else:
+            out["entities"] = held if isinstance(entities, list) else entities
     return out
 
 

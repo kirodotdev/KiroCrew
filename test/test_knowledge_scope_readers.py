@@ -476,35 +476,73 @@ def test_a_non_string_member_id_is_no_bot(bad_id):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("slot", "seen"),
+    ("query", "seen"),
     [
-        ("chat-for-b", {"global", "b"}),
-        ("chat-no-bot", {"global"}),
-        ("chat-unreadable", {"global"}),
+        ("&slot=chat-for-b", {"global", "b"}),
+        ("&slot=chat-no-bot", {"global"}),
+        ("&slot=chat-unreadable", {"global"}),
+        ("&slot=chat-b-grant-none", {"global"}),
+        ("&slot=chat-b-grant-read", {"global", "b"}),
+        ("&slot=chat-not-open", {"global"}),
+        ("&slot=", {"global"}),
         ("", {"global", "a", "b"}),
     ],
-    ids=["bot B's chat", "a chat that is no bot's", "a record that cannot be read", "no chat"],
+    ids=[
+        "bot B's chat",
+        "a chat that is no bot's",
+        "a record that cannot be read",
+        "bot B's app chat whose grant withholds memory",
+        "bot B's app chat whose grant reads memory",
+        "a chat that is not open",
+        "a new chat before its first send",
+        "no chat (the palette)",
+    ],
 )
 async def test_the_owners_kb_picker_searches_what_the_destination_chat_may_read(
-    library, slot, seen
+    library, query, seen
 ):
-    """``@kb`` in bot B's chat never offers bot A's document; the owner's own search reads all."""
+    """``@kb`` in bot B's chat never offers bot A's document; a search for no chat reads all."""
     from aiohttp.test_utils import TestClient, TestServer
 
+    from kiro_crew.dashboard import local_authorization as la
+
     store, _ids = library
-    members = {"chat-for-b": "member-b", "chat-no-bot": None}
+    # Records are filed under the slot's history key, never the bare slot key.
+    records = {
+        "dashboard:chat-for-b": ("member-b", ""),
+        "dashboard:chat-no-bot": (None, ""),
+        "dashboard:chat-b-grant-none": ("member-b", "local-grant:g-none"),
+        "dashboard:chat-b-grant-read": ("member-b", "local-grant:g-read"),
+    }
+    live = {
+        "chat-for-b",
+        "chat-no-bot",
+        "chat-unreadable",
+        "chat-b-grant-none",
+        "chat-b-grant-read",
+    }
 
     def read_execution(key):
-        if key == "chat-unreadable":
+        if key == "dashboard:chat-unreadable":
             raise ValueError("unreadable record")
-        return SimpleNamespace(member_id=members[key])
+        member, app = records[key]
+        return SimpleNamespace(member_id=member, app=app)
+
+    def get_slot(key):
+        if key not in live:
+            return None
+        return SimpleNamespace(key=key, linked_session_key="", channel_origin=False)
 
     async def owner_gate(_request, _operation):
         return None
 
+    settings = {"g-none": "none", "g-read": "read"}
+    authorization = SimpleNamespace(memory_setting=settings.__getitem__)
     app = _page_app(store, {"app": ""})
+    app["state"].get_slot = get_slot
     with (
         patch("kiro_crew.execution_context.read_session_execution", read_execution),
+        patch.object(la, "gateway_local_authorization", lambda: authorization),
         patch(
             "kiro_crew.dashboard.handlers.knowledge_agent_context."
             "require_owner_for_dashboard_caller",
@@ -512,7 +550,7 @@ async def test_the_owners_kb_picker_searches_what_the_destination_chat_may_read(
         ),
     ):
         async with TestClient(TestServer(app)) as client:
-            resp = await client.get(f"/api/knowledge/search-for-context?q={WORD}&slot={slot}")
+            resp = await client.get(f"/api/knowledge/search-for-context?q={WORD}{query}")
             assert resp.status == 200
             body = await resp.json()
     assert {r["title"].split()[0] for r in body["results"]} == seen

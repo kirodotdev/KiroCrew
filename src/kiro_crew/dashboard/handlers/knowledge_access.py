@@ -96,7 +96,7 @@ async def knowledge_reader(request: web.Request) -> KnowledgeReader:
         scope = await member_request_scope(request)
         execution = scope.execution if scope.verified else None
         member = execution.member_id if execution is not None else None
-        if member and await _grant_withholds_memory(request):
+        if member and await _grant_withholds_memory(_grant_of(request.get("app"))):
             member = None
         return audience.for_member(member)
     if request.get("app") != "":
@@ -104,16 +104,21 @@ async def knowledge_reader(request: web.Request) -> KnowledgeReader:
     return audience.OWNER
 
 
-async def _grant_withholds_memory(request: web.Request) -> bool:
-    """Whether the calling session is an app grant's that may not read the Bot's memory.
+def _grant_of(app: object) -> str:
+    """The app grant id a session's ``app`` names, or ``""``."""
+    from kiro_crew.dashboard.crew_api_app_turn import grant_of_request
+
+    return grant_of_request({"app": app})
+
+
+async def _grant_withholds_memory(grant_id: str) -> bool:
+    """Whether app grant *grant_id*'s session may not read the Bot's memory.
 
     A grant whose memory setting is ``none`` runs its session without the Bot's
     memory, so it reads Global documents only, not the Bot's own. ``read`` and
-    ``read_write`` read them. A grant that cannot be read withholds them.
+    ``read_write`` read them. A grant that cannot be read withholds them; no
+    grant (``""``) withholds nothing.
     """
-    from kiro_crew.dashboard.crew_api_app_turn import grant_of_request
-
-    grant_id = grant_of_request(request)
     if not grant_id:
         return False
     from kiro_crew.dashboard import local_authorization as la
@@ -127,28 +132,43 @@ async def _grant_withholds_memory(request: web.Request) -> bool:
     return setting not in ("read", "read_write")
 
 
-async def destination_reader(request: web.Request, slot: str) -> KnowledgeReader:
+async def destination_reader(request: web.Request, slot: str | None) -> KnowledgeReader:
     """The reader a chat's own agent is, for a search whose result goes into that chat.
 
     The owner's ``@kb`` picker puts a document into one chat's next turn, so it
     searches what that chat's agent may read: Global plus the chat's bot's own,
-    or Global only for a chat that is no bot's. A chat whose record cannot be
-    read searches Global only. Another caller keeps its own reader: a slot never
-    widens what it reads.
+    or Global only for a chat that is no bot's, whose grant withholds the bot's
+    memory, that is not open (a new chat before its first send), or whose
+    record cannot be read. ``slot`` is None only for a search that goes into
+    no chat (the palette), which reads as the caller. Another caller keeps its
+    own reader: a slot never widens what it reads.
     """
     reader = await knowledge_reader(request)
-    if not reader.owner or not slot:
+    if not reader.owner or slot is None:
         return reader
-    from kiro_crew.execution_context import read_session_execution
+    if not slot:
+        return audience.GLOBAL_ONLY
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+    from kiro_crew.dashboard.state import _normalize_slot_key
+    from kiro_crew.execution_context import ExecutionContext, read_session_execution
 
-    def _member() -> str | None:
+    state = request.app.get("state")
+    live = state.get_slot(_normalize_slot_key(slot)) if state is not None else None
+    if live is None:
+        return audience.GLOBAL_ONLY
+
+    def _execution() -> ExecutionContext | None:
         try:
-            execution = read_session_execution(slot)
+            return read_session_execution(slot_history_key(live))
         except (OSError, ValueError):
             return None
-        return execution.member_id if execution is not None else None
 
-    return audience.for_member(await asyncio.to_thread(_member))
+    execution = await asyncio.to_thread(_execution)
+    member = execution.member_id if execution is not None else None
+    grant = _grant_of(execution.app) if execution is not None else ""
+    if member and await _grant_withholds_memory(grant):
+        member = None
+    return audience.for_member(member)
 
 
 async def knowledge_writer(request: web.Request) -> tuple[str | None, web.Response | None]:

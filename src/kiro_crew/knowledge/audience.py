@@ -732,8 +732,12 @@ def document_readers(db: sqlite3.Connection, item_id: str) -> list[Scope]:
     return [scope_for(for_member(a)) for a in sorted(a for a in audiences if a)]
 
 
-def entity_readable_by_all(db: sqlite3.Connection, entity_id: str, scopes: list[Scope]) -> bool:
+def entity_readable_by_all(
+    db: sqlite3.Connection, entity_id: str, scopes: list[Scope], *, text: bool = False
+) -> bool:
     """Whether every one of *scopes* already reads entity *entity_id* through a document.
+
+    With *text*, each must read the entity's own text (its aliases) too.
 
     A document's mention may join an entity by one of its aliases only then: the
     join would show every reader of the document that entity's name, which a
@@ -748,7 +752,18 @@ def entity_readable_by_all(db: sqlite3.Connection, entity_id: str, scopes: list[
             ).fetchone()
             is None
         )
-    return all(entity_id in visible_among_entities(db, [entity_id], s) for s in scopes)
+    if not text:
+        return all(entity_id in visible_among_entities(db, [entity_id], s) for s in scopes)
+    for scope in scopes:
+        mention, params = entity_mention_sql(scope, alias=True)
+        own_text, text_params = entity_text_sql(db, scope)
+        row = db.execute(
+            f"SELECT 1 FROM entities e WHERE e.id = ? AND {mention} AND {own_text}",  # noqa: S608
+            [entity_id, *params, *text_params],
+        ).fetchone()
+        if row is None:
+            return False
+    return True
 
 
 def mention_readers(db: sqlite3.Connection, entity_id: str) -> list[Scope]:

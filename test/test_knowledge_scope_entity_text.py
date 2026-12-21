@@ -9,6 +9,7 @@ one path class (page reads, alias lookup, export) and fails without that record.
 
 from __future__ import annotations
 
+import json
 from unittest.mock import MagicMock
 
 import pytest
@@ -478,3 +479,84 @@ def test_a_split_merge_never_names_a_global_entity_after_a_bot_only_one(tmp_path
         assert store.find_entity("Москва", scope=APP)["id"] == target
     finally:
         store._close_all_for_tests()
+
+
+def test_an_alias_a_bot_document_gave_a_global_entity_never_joins_a_global_mention(tmp_path):
+    """Bot A's alias on a Global entity must not tell Global readers what it means."""
+    store, ids, items = _two_audiences(tmp_path)
+    try:
+        later = store.add_item("later note", "a later Global note", "chunk", ids["global"])
+        store.db.commit()
+        _ingest(store, items["global"], {"name": "Москва", "type": "place"})
+        _ingest(store, items["a"], {"name": "Asecretname", "type": "place", "aliases": ["Москва"]})
+        moscow = store.find_entity("Москва")["id"]
+        assert store.find_entity("Asecretname")["id"] == moscow  # bot A joined by its alias
+        _ingest(store, later, {"name": "Asecretname", "type": "place"})
+        joined = store.db.execute(
+            "SELECT entity_id FROM mentions WHERE item_id = ?", (later,)
+        ).fetchone()[0]
+        assert joined != moscow
+    finally:
+        store._close_all_for_tests()
+
+
+def test_a_split_merge_never_bridges_by_an_alias_a_bot_document_wrote(tmp_path):
+    from kiro_crew.knowledge.entity_resolution import merge_split_entities
+
+    store, ids, items = _two_audiences(tmp_path)
+    try:
+        later = store.add_item("later note", "a later Global note", "chunk", ids["global"])
+        store.db.commit()
+        keep = store.add_entity("Moscow", "place", item_id=items["global"])
+        store.add_mention(items["global"], keep)
+        store.add_entity_aliases(keep, ["Москва"], items["a"])
+        store.add_mention(items["a"], keep)
+        target = store.add_entity("Москва", "place", item_id=later)
+        store.add_mention(later, target)
+        store.db.commit()
+        assert merge_split_entities(store) == 0
+    finally:
+        store._close_all_for_tests()
+
+
+def _older_release_view(bundle: dict) -> dict:
+    """What a release before per-bot audiences reads of an export."""
+    from kiro_crew.knowledge.store_parts.bundle_transfer import BOT_ENTITIES_KEY, BOT_SOURCES_KEY
+
+    return {k: v for k, v in bundle.items() if k not in (BOT_SOURCES_KEY, BOT_ENTITIES_KEY)}
+
+
+@pytest.mark.parametrize("kind", ["full, the bot's document gone", "one Global document"])
+def test_an_owner_export_carries_no_bot_entity_text_an_older_release_would_read(tmp_path, kind):
+    """Entity text and bot-only names travel where an older release never reads them."""
+    from kiro_crew.knowledge.store_parts.bundle_transfer import split_bot_sources
+
+    origin, ids, items = _library(tmp_path, "member-a")
+    try:
+        hidden = origin.add_entity("Asecretentity", "thing", item_id=items["writer"])
+        origin.add_mention(items["writer"], hidden)
+        origin.db.commit()
+        if kind.startswith("full"):
+            # The entity text outlives its writer; no bot document is left to refuse.
+            origin.delete_item(items["writer"])
+            raw = origin.export_all()
+        else:
+            raw = origin.export_item(items["global"])
+        bundle = split_bot_sources(raw, origin.db)
+        old = _restore(tmp_path, _older_release_view(bundle))
+        try:
+            rows = old.db.execute("SELECT name, description, aliases FROM entities").fetchall()
+            assert {r[0] for r in rows} == {"Driftwood"}
+            assert not any(s in json.dumps([tuple(r) for r in rows]) for s in SECRETS)
+        finally:
+            old._close_all_for_tests()
+        target = KnowledgeStore(str(tmp_path / "head.db"))
+        try:
+            target.import_bundle(bundle)
+            entity = target.find_entity("Driftwood")
+            assert entity["description"] == SECRETS[0]
+            assert audience.visible_entities(target.db, APP) == {entity["id"]: False}
+        finally:
+            target._close_all_for_tests()
+    finally:
+        origin._close_all_for_tests()

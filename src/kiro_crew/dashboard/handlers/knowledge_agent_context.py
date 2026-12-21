@@ -178,9 +178,10 @@ async def search_for_context(request: web.Request) -> web.Response:
     except ValueError:
         limit = top_n
 
-    # A search for a chat (``slot``) reads what that chat's agent may; the owner's
-    # search with no chat reads every source; an app or a tool reads its own view.
-    reader = await destination_reader(request, request.query.get("slot", ""))
+    # A search for a chat (``slot``, empty for a chat not opened yet) reads what
+    # that chat's agent may; the owner's search for no chat reads every source;
+    # an app or a tool reads its own view.
+    reader = await destination_reader(request, request.query.get("slot"))
     results = await ranked_results(request, q, limit, reader=reader)
 
     cards = []

@@ -492,6 +492,18 @@ async def test_an_app_reads_the_global_view_of_every_page_route_and_never_a_bots
             },
         )
         assert resp.status == 400
+        named_hidden_item = await resp.json()
+        # A source at a bot source's uri gets the same answer, naming no uri.
+        a_uri = store.db.execute("SELECT uri FROM sources WHERE id = ?", (ids["a"],)).fetchone()[0]
+        resp = await client.post(
+            "/api/knowledge/import",
+            json={
+                "sources": [{"id": "s2", "uri": a_uri, "name": "x", "source_type": "local_folder"}]
+            },
+        )
+        assert resp.status == 400
+        assert await resp.json() == named_hidden_item
+        assert a_uri not in named_hidden_item["error"]
         assert (await client.get(f"/api/knowledge/items/{a_item}")).status == 404
         stats = await (await client.get("/api/knowledge/stats")).json()
         assert stats["items"] == 1 and stats["sources"] == 1
@@ -590,15 +602,21 @@ def test_an_importer_that_reads_sources_only_refuses_a_bundle_with_bot_documents
 ):
     """A release before audiences reads ``sources`` only: it must refuse, never restore as Global."""
     from kiro_crew.knowledge.store import KnowledgeBundleError
-    from kiro_crew.knowledge.store_parts.bundle_transfer import BOT_SOURCES_KEY, split_bot_sources
+    from kiro_crew.knowledge.store_parts.bundle_transfer import (
+        BOT_ENTITIES_KEY,
+        BOT_SOURCES_KEY,
+        split_bot_sources,
+    )
 
     store, ids, _ = library
     a_item = store.db.execute("SELECT id FROM items WHERE source_id = ?", (ids["a"],)).fetchone()[0]
-    bundle = split_bot_sources(store.export_all() if kind == "all" else store.export_item(a_item))
+    bundle = split_bot_sources(
+        store.export_all() if kind == "all" else store.export_item(a_item), store.db
+    )
     assert all(s.get("audience") is None for s in bundle["sources"])
     assert {s["audience"] for s in bundle[BOT_SOURCES_KEY]} <= {"member-a", "member-b"}
     # What a release that reads ``sources`` only sees of this bundle.
-    old_view = {k: v for k, v in bundle.items() if k != BOT_SOURCES_KEY}
+    old_view = {k: v for k, v in bundle.items() if k not in (BOT_SOURCES_KEY, BOT_ENTITIES_KEY)}
     target = KnowledgeStore(str(tmp_path / "old.db"))
     try:
         with pytest.raises(KnowledgeBundleError, match="does not carry"):

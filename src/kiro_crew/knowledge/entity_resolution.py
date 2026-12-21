@@ -107,13 +107,16 @@ def resolve_entity(
     aliases: list[str],
     *,
     aliases_complete: bool = True,
-    readable: Callable[[dict], bool] | None = None,
+    readable: Callable[[dict, bool], bool] | None = None,
 ) -> tuple[dict | None, int]:
     """Canonical priority, otherwise exactly one eligible target across both routes.
 
     *readable* is asked of an alias route's target: one the incoming document's
     readers do not already read is no target, since joining it would show them
-    the name another audience's document gave it.
+    the name another audience's document gave it. Its second argument is True
+    when the bridge is the target's own stored alias (tier 2): that alias is
+    the target's text, so its readers must read that text as well, or a bot's
+    alias would tell them which Global entity a bot-only name means.
     """
     resolved = None
     tier = 0
@@ -126,7 +129,7 @@ def resolve_entity(
             continue
         if not alias_merge_allowed(name, candidate["name"], bridge):
             continue
-        if readable is not None and not readable(candidate):
+        if readable is not None and not readable(candidate, candidate_tier == 2):
             continue
         if resolved is not None and candidate["id"] != resolved["id"]:
             return None, 0
@@ -146,7 +149,7 @@ def resolve_or_add_entity(
     aliases_complete: bool = True,
     description: str | None = None,
     item_id: str | None = None,
-    readable: Callable[[dict], bool] | None = None,
+    readable: Callable[[dict, bool], bool] | None = None,
 ) -> tuple[dict | None, int, str | None]:
     """Resolve again under the writer lock, then add the entity if still absent.
 
@@ -217,10 +220,11 @@ def merge_split_entities(store: KnowledgeStore) -> int:
             continue
         if not alias_merge_allowed(keeper["name"], target["name"], bridge):
             continue
-        # The keeper's name and type survive the merge, so every reader of the
-        # target's documents must already read the keeper (knowledge/audience.py).
+        # The keeper's name and type survive the merge, and the bridge is the
+        # keeper's own alias, so every reader of the target's documents must
+        # already read the keeper and its text (knowledge/audience.py).
         if not entity_readable_by_all(
-            store.db, keeper["id"], mention_readers(store.db, target["id"])
+            store.db, keeper["id"], mention_readers(store.db, target["id"]), text=True
         ):
             continue
         # Such an alias finds the keeper by its canonical name in upper or lower

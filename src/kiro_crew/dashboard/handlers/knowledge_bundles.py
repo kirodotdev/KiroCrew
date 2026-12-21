@@ -154,7 +154,24 @@ def _validate_knowledge_bundle(body: object) -> str | None:
 
 
 def _names_hidden_item(store, body: dict, scope: audience.Scope) -> bool:
-    """Whether a bundle row links to, or writes on, an item the caller may not read."""
+    """Whether a bundle row links to, or writes on, an item or a source the caller may not read.
+
+    A source whose uri a hidden source holds counts too: the store would refuse
+    it in words that say a source is there for other readers, which tells the
+    caller what it may not read. Both answer with one message.
+    """
+    hidden = scope.source_ids(store.db)
+    uris = sorted(
+        {str(s.get("uri")) for s in body.get("sources", []) if isinstance(s, dict) and s.get("uri")}
+    )
+    for start in range(0, len(uris), 500):
+        chunk = uris[start : start + 500]
+        marks = ",".join("?" * len(chunk))
+        rows = store.db.execute(
+            f"SELECT id FROM sources WHERE uri IN ({marks})", chunk  # noqa: S608
+        ).fetchall()
+        if any(row[0] in hidden for row in rows):
+            return True
     named = {
         str(row.get(key))
         for field, key in (
@@ -189,8 +206,10 @@ async def export_item(request: web.Request) -> web.Response:
     if scope:
         bundle = await asyncio.to_thread(_visible_bundle, store, bundle, scope)
     _sel_log("export_item", item_id=item_id)
+    # The store's connection belongs to the thread that reads it.
+    bundle = await asyncio.to_thread(lambda: split_bot_sources(bundle, store.db))
     return web.json_response(
-        split_bot_sources(bundle),
+        bundle,
         headers={"Content-Disposition": "attachment; filename=item.knowledge"},
     )
 
@@ -209,9 +228,9 @@ async def export_all(request: web.Request) -> web.Response:
         bundle = await asyncio.to_thread(_visible_bundle, store, bundle, scope)
     safe_ns = re.sub(r"[^\w.-]", "_", namespace) if namespace else None
     filename = f"{safe_ns}.knowledge" if safe_ns else "knowledge.knowledge"
-    return web.json_response(
-        split_bot_sources(bundle), headers={"Content-Disposition": content_disposition(filename)}
-    )
+    # The store's connection belongs to the thread that reads it.
+    bundle = await asyncio.to_thread(lambda: split_bot_sources(bundle, store.db))
+    return web.json_response(bundle, headers={"Content-Disposition": content_disposition(filename)})
 
 
 async def import_bundle(request: web.Request) -> web.Response:
@@ -241,7 +260,7 @@ async def import_bundle(request: web.Request) -> web.Response:
         if names_hidden:
             return web.json_response(
                 {
-                    "error": "malformed bundle: it names an item that is not in it",
+                    "error": "malformed bundle: it names an item or a source that is not in it",
                     "code": "malformed_knowledge_bundle",
                 },
                 status=400,
