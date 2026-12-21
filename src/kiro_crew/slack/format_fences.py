@@ -139,9 +139,10 @@ def _dedent_nested_fences(source: str) -> str:
         )
         pos = len(lines)
         for j in range(at + 1, len(lines)):
-            # A closing line sits no deeper than its opener; a deeper one is body.
+            # A closing line sits within three columns of its opener (the list body's own
+            # indent allowance); a line deeper than that is body.
             deeper = len(lines[j].expandtabs(4)) - len(lines[j].expandtabs(4).lstrip())
-            if closer and closer.fullmatch(lines[j]) and deeper <= opener_indent:
+            if closer and closer.fullmatch(lines[j]) and deeper <= opener_indent + 3:
                 lines[j] = lines[j].lstrip()
                 pos = j + 1
                 break

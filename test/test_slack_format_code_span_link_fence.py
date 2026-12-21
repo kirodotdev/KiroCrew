@@ -180,3 +180,8 @@ def test_a_destination_that_is_not_a_link_once_its_code_span_returns_stays_as_ty
     ):
         assert to_slack_mrkdwn(text) == text
     assert to_slack_mrkdwn("[ok](https://example.com/`a(b)`)") == "<https://example.com/`a(b)`|ok>"
+
+
+def test_a_list_nested_closer_within_three_columns_of_its_opener_closes_it():
+    text = "10. Sample\n    ```python\n    x = 1\n      ```\n\n**Next**"
+    assert to_slack_mrkdwn(text) == "10. Sample\n    ```python\n    x = 1\n      ```\n\n*Next*"
