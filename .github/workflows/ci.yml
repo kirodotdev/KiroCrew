@@ -1763,10 +1763,10 @@ jobs:
         run: |
           set -euo pipefail
           echo "::remove-matcher owner=python::"
-          # Worker count as in Backend Tests: one per 2 GiB after 2 GiB for the
-          # host, capped at the core count.
+          # Worker count as in Backend Tests: one per 2.5 GiB after 2 GiB for
+          # the host, capped at the core count.
           mem_mib=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo)
-          by_mem=$(( (mem_mib - 2048) / 2048 ))
+          by_mem=$(( (mem_mib - 2048) / 2560 ))
           WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))
           [ "$WORKERS" -ge 1 ] || WORKERS=1
           echo "pytest workers: $WORKERS"
@@ -2065,13 +2065,15 @@ jobs:
           # An explicit worker count, like the macOS lane's `-n 2`, instead of the
           # xdist budget: that budget reserves 5 GiB a worker for a FULL-suite
           # collection (at 3 GiB it granted a file shard 4 of the fleet runner's 8 cores).
-          # Sized from this shard's own measurement instead: at 8 workers the
-          # heaviest shard peaked at 15,050 of 15,738 MiB (~1.8 GiB a worker), so
-          # one worker per 2 GiB after 2 GiB for the host, capped at the core
-          # count: 6 on the 15 GiB fleet runner, 4 on a 4-core hosted runner.
+          # Sized from the shards' own measurement instead: at 6 workers the
+          # heaviest shard (6) peaked at 14,695-15,101 of 15,738 MiB on pull
+          # requests (~2.3 GiB a worker), and with that little left the host
+          # stalled every worker at once and killed one. So one worker
+          # per 2.5 GiB after 2 GiB for the host, capped at the core count: 5 on
+          # the 15 GiB fleet runner, 4 on a 4-core hosted runner.
           # The step prints its peak memory after the run.
           mem_mib=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo)
-          by_mem=$(( (mem_mib - 2048) / 2048 ))
+          by_mem=$(( (mem_mib - 2048) / 2560 ))
           WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))
           [ "$WORKERS" -ge 1 ] || WORKERS=1
           echo "pytest workers: $WORKERS"
