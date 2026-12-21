@@ -63,15 +63,22 @@ def _kind_and_route(body: Any) -> Optional[tuple[str, str, str]]:
     """``(kind, team, channel)`` for a body the relay carries, else ``None``.
 
     The same fields the relay's delivery table reads: an event's outer
-    ``team_id`` and ``event.channel``; a click's ``team.id`` and ``channel.id``.
+    ``team_id`` and ``event.channel`` (a reaction's ``event.item.channel``, only
+    on a message: a reaction to a file names no channel); a click's ``team.id``
+    and ``channel.id``.
     """
     if not isinstance(body, dict):
         return None
     if body.get("type") == "event_callback":
         event = body.get("event")
-        team, channel = body.get("team_id"), (
-            event.get("channel") if isinstance(event, dict) else None
-        )
+        event = event if isinstance(event, dict) else {}
+        if event.get("type") == "reaction_added":
+            item = event.get("item")
+            on_message = isinstance(item, dict) and item.get("type") == "message"
+            channel = item.get("channel") if isinstance(item, dict) and on_message else None
+        else:
+            channel = event.get("channel")
+        team = body.get("team_id")
         kind = "events_api"
     elif body.get("type") == "block_actions":
         team_obj, channel_obj = body.get("team"), body.get("channel")

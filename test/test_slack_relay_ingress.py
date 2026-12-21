@@ -240,6 +240,64 @@ async def test_the_door_answers_at_once_and_routes_like_the_socket(dispatched, b
     assert dispatched == [(orch, seen, kind, body)]
 
 
+def _event(event: Dict[str, Any]) -> Dict[str, Any]:
+    return {**EVENT, "event": event}
+
+
+REACTION = _event(
+    {
+        "type": "reaction_added",
+        "user": "U0OWNER",
+        "reaction": "eyes",
+        "item": {"type": "message", "channel": CHANNEL, "ts": "1.1"},
+        "event_ts": "3.3",
+    }
+)
+STOPPED = _event(
+    {"type": "agent_session_stopped", "user": "U0OWNER", "channel": CHANNEL, "thread_ts": "1.1"}
+)
+RENAMED = _event(
+    {
+        "type": "agent_session_title_changed",
+        "user": "U0OWNER",
+        "channel": CHANNEL,
+        "thread_ts": "1.1",
+        "title": "t",
+    }
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [REACTION, STOPPED, RENAMED])
+async def test_a_reaction_and_agent_session_events_route_by_their_channel(dispatched, body) -> None:
+    orch, seen = _orch(), SeenCache()
+    assert await asyncio.wait_for(SlackRelayDoor(orch, seen)(_request(body)), timeout=30) == 200
+    await asyncio.wait_for(asyncio.gather(*orch._handler_tasks), timeout=30)
+    assert dispatched == [(orch, seen, "events_api", body)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "event",
+    [
+        # A reaction's channel is its item's, never another field's.
+        {
+            **REACTION["event"],
+            "channel": CHANNEL,
+            "item": {**REACTION["event"]["item"], "channel": "C0OTHER"},
+        },
+        # A reaction to a file names no channel.
+        {**REACTION["event"], "item": {"type": "file", "file": "F0FILE"}},
+        {**REACTION["event"], "item": {"type": "file", "channel": CHANNEL}},
+        {k: v for k, v in REACTION["event"].items() if k != "item"},
+    ],
+)
+async def test_a_reaction_off_its_callers_channel_is_refused(dispatched, event) -> None:
+    orch = _orch()
+    assert await SlackRelayDoor(orch, SeenCache())(_request(_event(event))) == 400
+    assert not orch._handler_tasks and not dispatched
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("request_", "status"),
