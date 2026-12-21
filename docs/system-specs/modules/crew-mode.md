@@ -2545,23 +2545,29 @@ the per-crew star, the filters and the sort live on the roster
 column, and on desktop nothing else reaches them once a DM is open (the Back
 control is `md:hidden` and a bare `/members` reopens a Bot). So the
 popover's footer carries a second action beside **New Bot**: **Show the
-full roster** (`roster_show`) pins the roster column back beside the thread —
-kept for the tab only (`rosterPinned`, saved under `mc-members-roster-pinned`
-in sessionStorage, so it survives leaving the page and coming back but not a
-new tab or window), since the folded roster is the desktop norm and a pin is a
-detour from it. A person who wants the pin as their norm turns on Settings →
-Display → Sidebar → **Keep the roster open on the Bots page**
-(`KeepBotsRosterOpenSetting`, localStorage `mc-members-roster-keep-open`, off
-by default, kept per browser like the Discover switch beside it). Until it is
-on, the popover draws a small **Always keep it open** (`roster_keep_open`)
-under **Show the full roster**: it turns the setting on through the same
-`usePersistedBool` key and pins the column at once (`turnOnKeepRosterOpen` in
-`useMembersPageLayout`). While it is on, every mount of the page off the phone
-layout starts pinned, so the roster
-header's close control (`member-roster-hide`) folds the column only until the
-page mounts again. A phone mount ignores it: below `md` the roster is a drawer
-with no pinned column, and a pin at mount would draw the roster as the whole
-page on the landing's first frame. While pinned the aside is `hidden
+full roster** (`roster_show`) pins the roster column back beside the thread.
+A click (or Enter) on the chip itself does the same (#56353), so the chip's
+own press opens the column; hovering it, or Tabbing onto it, shows the list
+as a popover without moving focus (`useHoverIntent`), and ArrowDown opens the
+list with focus in its search, also when hover or Tab already shows it.
+Focus moving into a hover-opened list holds it open until it is dismissed.
+While a guide step waits for this list to open (`menu:members.switcher`, the
+New Bot and Import from file guides), a click on the chip opens the list
+instead and holds it up, and hover stands down, so only the press finishes the
+step. On a phone (where a channel header can host the switcher) the page passes
+no `onShowRoster`, so a tap opens the list; a press on a list hover or Tab
+shows holds it and focuses its search. Every close, the chip's roster press
+included, clears the search. The pin (`rosterPinned`) is kept per browser,
+under `mc-members-roster-pinned` in localStorage, so the roster opens as it
+was last left after a reload and in a new tab; the roster header's close
+control (`member-roster-hide`) lifts it the same way. The old Settings →
+Display → Sidebar switch "Keep the roster open on the Bots page" and the
+popover's "Always keep it open" link are gone: `useMembersPageLayout` reads
+their key (`mc-members-roster-keep-open`) once, pins the roster when it was
+on and no pin is saved yet, and drops it; a tab still holding the old
+sessionStorage pin carries it over the same way. A phone mount ignores the pin:
+below `md` the roster is a drawer with no pinned column, and a pin at mount
+would draw the roster as the whole page on the landing's first frame. While pinned the aside is `hidden
 md:flex` (still folded below `md`, where Back is the way), it reserves its width
 again for `panelSitsBeside`, and its resize handle returns. The switcher chip
 fades out in place (`opacity-0 invisible`, 200ms, a cut under reduced motion)
