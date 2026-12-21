@@ -327,6 +327,16 @@ def test_a_stored_switch_for_conductor_mode_is_ignored(tmp_config):
     assert KiroCrewConfig.load().dashboard.feature_previews == {"webhooks": True, **DEFAULTS}
 
 
+@pytest.mark.parametrize("name", ["worker_grill", "conductor_worker_guidance"])
+def test_a_stored_switch_for_a_graduated_conductor_preview_is_ignored(tmp_config, name):
+    """Both left Feature previews and are always on, so an old switch reads as nothing."""
+    tmp_config.write_text(
+        json.dumps({"dashboard": {"feature_previews": {name: False, "webhooks": True}}}),
+        encoding="utf-8",
+    )
+    assert KiroCrewConfig.load().dashboard.feature_previews == {"webhooks": True, **DEFAULTS}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name", FEATURE_PREVIEW_FLAGS)
 async def test_each_known_switch_is_writable(tmp_config, name):

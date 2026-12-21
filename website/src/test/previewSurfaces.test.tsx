@@ -58,7 +58,6 @@ import {
   PREVIEW_DASHBOARD_STALE_FIELDS,
   PREVIEW_DASHBOARD_STALE_WAKE,
   PREVIEW_BRIDGE_APPROVALS,
-  PREVIEW_WORKER_GRILL,
   PREVIEW_APP_BROWSER_SDK,
   PREVIEW_WIDGETS,
   readPreviewFlag,
@@ -687,12 +686,10 @@ describe('Settings > Developer > Feature Previews', () => {
     expect(localStorage.getItem(PREVIEW_BRIDGE_APPROVALS)).toBe('1')
   })
 
-  it('offers the worker grill switch, off by default', async () => {
+  it('offers no switch for the worker grill or worker guidance, which are always on', () => {
     renderTab()
-    const grill = screen.getByRole('switch', { name: /^quick worker check before a hard choice$/i })
-    expect(grill.getAttribute('aria-checked')).toBe('false')
-    await act(async () => { grill.click() })
-    expect(localStorage.getItem(PREVIEW_WORKER_GRILL)).toBe('1')
+    expect(screen.queryByRole('switch', { name: /^quick worker check before a hard choice$/i })).toBeNull()
+    expect(screen.queryByRole('switch', { name: /^worker guidance for conductor chats$/i })).toBeNull()
   })
 
   it('offers the app browser access switch, off by default', async () => {

@@ -145,7 +145,6 @@ export const PREVIEW_FLAG_SETTING_IDS: ReadonlySet<string> = new Set([
   'developer.visual-refresh',
   'developer.worker-status-under-the-reply',
   'developer.artifacts-via-crew-api',
-  'developer.worker-guidance-for-conductor-chats',
   'developer.session-environments',
   'developer.kiro-managed-environments',
 ])

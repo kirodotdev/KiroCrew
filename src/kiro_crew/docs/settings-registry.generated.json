@@ -2113,14 +2113,6 @@
       "guidable": true
     },
     {
-      "id": "developer.quick-worker-check-before-a-hard-choice",
-      "label": "Quick worker check before a hard choice",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.quick-worker-check-before-a-hard-choice",
-      "hint": "Before a hard-to-undo choice, a conductor can have two or three workers check the facts and hand you a short brief.",
-      "guidable": true
-    },
-    {
       "id": "developer.remote-dispatch",
       "label": "Remote dispatch",
       "tab": "developer",
@@ -2219,13 +2211,6 @@
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Adecisions.nudge_wake.provider",
       "configKey": "decisions.nudge_wake.provider",
-      "guidable": true
-    },
-    {
-      "id": "developer.worker-guidance-for-conductor-chats",
-      "label": "Worker guidance for conductor chats",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.worker-guidance-for-conductor-chats",
       "guidable": true
     },
     {
