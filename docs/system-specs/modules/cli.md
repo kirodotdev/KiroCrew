@@ -4764,9 +4764,15 @@ unexpected body.
 `kirocrew usage` prints the install's recent spend from the terminal, for a host with
 no browser and for a script. Its population is the whole install's: every billed
 turn in the per-turn usage shards, background and subagent turns included, read
-through `usage_series.load_rows()` -- the rows the Usage tab's "Spend over time" chart
+through `usage_rows.load_rows()` -- the rows the Usage tab's "Spend over time" chart
 reads -- not the Spend panel's narrower session population. It reads the store
-directly, needs no running gateway, and writes nothing.
+directly, needs no running gateway, and writes nothing. `kiro_crew/usage_rows.py` holds
+the read path (the shard walk, the row parser, the bounded scan and `build_report`)
+outside `kiro_crew.dashboard.handlers`, so no view of the command imports that package,
+whose `__init__` alone loads about 1,800 modules; `test/test_usage_rows.py` holds every
+view to that in a fresh interpreter. The command reads the data home's shard directory:
+the usage facade's `_TOKEN_USAGE_DIR` override, which the dashboard's own reads follow,
+is a test seam of the facade the command never loads.
 
 `kirocrew usage models` is a second view of the same shards for one question: what sub-agent runs on each model cost and how they ended. `usage_model_outcomes.model_outcomes` folds the rows whose `surface` is `subagent` into one row per canonical model id. A run is the rows of one `slot` on one model, and it ends as its newest row's `stop_reason` classifies through `classify_stop_reason`: clean (`succeeded`), partial (`stalled`, `recovering`, `cancelled`) or error (`failed`); a newest row with no stop reason counts in runs only. With `--by-effort` the fold gives one row per model and reasoning effort (the row's `reasoning_effort` read as `kirocrew usage --by effort` reads it, a blank one printed `(unattributed)` and sorted last within its model), so a conversation continued at another effort is one run per effort, and the JSON rows carry `effort` only with the flag. With `--by-kind` the fold also splits by the row's `task_kind`, the kind of work the spawn named, kept on the row only when it is one of `config.sections.TASK_KINDS` (a spawn that named none and a row written before the stamp read as blank, printed `(unattributed)` and sorted last), and the JSON rows carry `task_kind` only with the flag. With `--by-tier` the fold also splits by the row's `routed_tier`, the difficulty tier `model.route` put a routed sub-agent start in, kept on the row only when it is one of that point's `TIERS` (a start that was not routed and a row written before the stamp read as blank, printed `(unattributed)`); tiers sort easiest first with the blank one last, and the JSON rows carry `routed_tier` only with the flag. With `--by-tier` each row also carries `limit_stops`, printed as a `Limit` column after `Error`: how many of the row's error runs ended at a limit stop, a newest row whose `stop_reason` is `max_tokens` or `max_turn_requests` (the model ran out of output room, or of requests in one turn). Those are the two endings `model.route`'s escalation reads as a tier set too low (`_JEV_ROUTE_CAPABILITY_STOPS`), so the column tells a tier whose target keeps running out of room from one whose errors are refusals or provider errors. Both are stops the backend reports. A run Kiro Crew itself ends at its own turn limit is not counted here for that: Kiro Crew cancels the prompt (`limit_bail.end_limited_prompt`) and writes its usage row only when the prompt's terminal reports billing. The run ends as its newest stored row's stop reason classifies, as any run does: `Partial` when that is the cancelled prompt's `cancelled` row, the earlier row's ending when the prompt left none, and a run with no stored row is not in the view. The three flags combine and each adds its own column. Each row gives runs, the three endings, credits, credits per clean run (a dash with none; both credit figures are dashes when a model's runs carry zero credits beside a cost, as the report's own cells print dollar billing) and the median of the runs' summed `duration_ms`; the window is the parent's `--days` or `--since` (given before `models`), `--json` works on either side, and the module loads only when the view runs. Clean says how a run's last prompt ended, not whether its result was right.
 
@@ -4776,7 +4782,7 @@ YYYY-MM-DD` (mutually exclusive; both together exit 2), clamped to `[1, WINDOW_D
 `--by` there is one row per day, oldest first, zero-filled; `--by model|agent|channel|session|effort`
 gives one row per bucket, credits descending then key, with every bucket shown and no
 top-N fold. `effort` is the row's `reasoning_effort` (see [metrics](metrics.md)), taken
-only when it has a level's shape (`chat_persistence._SAFE_EFFORT_RE`), since the reading process lacks the gateway's set of levels;
+only when it has a level's shape (`effort.EFFORT_LEVEL_SHAPE_RE`, the pattern `chat_persistence` checks a level read back from disk against), since the reading process lacks the gateway's set of levels;
 any other value, and a row written before the key, is unattributed. `session` is the report's own dimension (the series route does not offer
 it): a row keys by its session slot, and a slot that is not a session in its own right
 (a `subagent:*` fragment) keys by its channel, so all subagent turns form one
@@ -4794,7 +4800,7 @@ write both as a hard zero. The table prints `null` as `-` and shows the Cost and
 Tokens columns only when some row carries one. The decision is made from the rows,
 never from config, because a crew member on another harness writes to the same store.
 
-`--json` prints one JSON document, `usage_series.build_report`'s payload (`by`, `days`,
+`--json` prints one JSON document, `usage_rows.build_report`'s payload (`by`, `days`,
 `from`, `to`, `totals`, `rows`, `truncated`, `complete_from`), and nothing else. When
 the reader's row cap may have shortened this window (`truncated`), the table says the
 window may undercount and that every turn from `complete_from` on is counted (no day
