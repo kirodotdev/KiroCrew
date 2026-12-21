@@ -3454,7 +3454,8 @@ entry when only `lstat` works), so a file that stays listed but cannot be stat'e
 (a WSL data home under `/mnt/c`) hides every later edit. The poll's two
 `asyncio.to_thread` reads go through `config/unstatable.py`'s `polled`, which
 re-stats only the entries whose `stat` failed and logs one warning per process,
-path and errno when the name is still in the folder listing. The fingerprint value
+path and errno when `lstat` or the folder listing still finds the entry and a
+second `stat` still fails. The fingerprint value
 is unchanged, and the on-loop read in `replay()` does no extra I/O.
 
 **One kick.** An in-process writer does not wait for the tick: it calls

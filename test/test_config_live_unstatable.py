@@ -123,6 +123,53 @@ async def test_poll_warns_for_a_listed_but_unstatable_env_file(
     assert len(messages) == 1 and str(env_file) in messages[0]
 
 
+def test_an_entry_lstat_finds_warns_without_a_listing_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # On a case-insensitive volume the listing can spell the name differently;
+    # a successful lstat on the lookup path is enough to know the entry exists.
+    link = tmp_path / "config.json"
+    try:
+        link.symlink_to(tmp_path / "unmounted" / "config.json")
+    except OSError as exc:  # Windows without the symlink privilege
+        pytest.skip(f"cannot create a symlink here: {exc}")
+    monkeypatch.setattr(unstatable, "_listed", lambda p: False)
+    caplog.set_level(logging.WARNING, logger=unstatable.logger.name)
+
+    unstatable.warn_unstatable(((str(link), "link"),))
+
+    assert len(_warnings(caplog)) == 1
+
+
+def test_a_file_that_appears_during_the_check_is_not_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # The first stat misses the file, then it is published before the presence check.
+    overlay = tmp_path / "config.local.json"
+    real_stat = Path.stat
+    misses = [overlay]
+
+    def stat_once_missing(self: Path, *args, **kwargs):
+        if misses and self == misses[0]:
+            misses.pop()
+            overlay.write_text("{}\n", encoding="utf-8")
+            raise OSError(errno.ENOENT, "injected", str(self))
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat_once_missing)
+    caplog.set_level(logging.WARNING, logger=unstatable.logger.name)
+
+    unstatable.warn_unstatable(((str(overlay), None),))
+    assert _warnings(caplog) == []
+
+    # Its warn-once key was not used up: a real failure later is still reported.
+    _fail_stat_on(monkeypatch, {overlay}, errno.ENOENT)
+    unstatable.warn_unstatable(((str(overlay), None),))
+
+    messages = _warnings(caplog)
+    assert len(messages) == 1 and str(overlay) in messages[0]
+
+
 def test_the_on_loop_fingerprint_read_does_no_listing(
     cfg_file: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

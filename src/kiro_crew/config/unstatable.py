@@ -25,8 +25,17 @@ from pathlib import Path
 
 logger = logging.getLogger("kiro_crew.config.loader")
 
-_warned: set[tuple[str, int | None]] = set()
+_warned: set[tuple[str, int]] = set()
 _warned_lock = threading.Lock()
+
+
+def _stat_errno(path: Path) -> int | None:
+    """``None`` when ``stat`` works, else its errno (``0`` when the error carries none)."""
+    try:
+        path.stat()
+    except OSError as exc:
+        return exc.errno or 0
+    return None
 
 
 def _listed(path: Path) -> bool:
@@ -36,25 +45,34 @@ def _listed(path: Path) -> bool:
         return False
 
 
+def _present(path: Path) -> bool:
+    """The entry exists: ``lstat`` finds it (any case rule), else its name is in the listing."""
+    try:
+        path.lstat()
+    except OSError:
+        return _listed(path)
+    return True
+
+
 def warn_unstatable(entries: tuple) -> None:
-    """Log each fingerprint entry whose ``stat`` failed while its name is still listed."""
+    """Log each fingerprint entry whose ``stat`` fails while the entry itself exists."""
     for entry in entries:
         if not isinstance(entry, tuple) or len(entry) < 2 or entry[1] not in (None, "link"):
             continue
         path = Path(entry[0])
-        try:
-            path.stat()
+        if _stat_errno(path) is None or not _present(path):
             continue
-        except OSError as exc:
-            code = exc.errno
-        if not _listed(path):
+        # Stat again once the entry is known to exist: a file created between the
+        # first stat and the presence check is readable, not broken.
+        code = _stat_errno(path)
+        if code is None:
             continue
         key = (str(path), code)
         with _warned_lock:
             if key in _warned:
                 continue
             _warned.add(key)
-        name = errno.errorcode.get(code or 0, str(code))
+        name = errno.errorcode.get(code, str(code))
         logger.warning(
             "%s is listed in its folder but cannot be read (stat failed with %s); "
             "edits to it are not picked up until it can be read again. A data home "
