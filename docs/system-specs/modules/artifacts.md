@@ -3386,7 +3386,11 @@ each before it navigates, and publishes a forwarded `pendingInput` only on that
 navigation's own commit (`takeDeferredPendingInput`). When no main window claims
 an intent within `NAV_CLAIM_MS`, the engine's fallback (`navFallbackUrl` in
 `utils/popoutController.ts`) opens the destination in a new tab under the build
-base, with the session as `?sid=` and the first prompt as `?prefill=`, or as
+base, with the session as `?sid=` and the first prompt in a one-time localStorage
+hand-off the tab's `?prefillFrom=` names (`stagePrefillHandoff` in
+`utils/navIntent.ts`; `?prefill=` when storage refuses it, the pop-out runs in a
+frame, whose new tab may not share its storage (a crew's pop-out in the desktop
+app), or the replayed query already has `?new=1`), or as
 `?new=1&prefill=` when no session is named or the prompt is an error hand-off. An
 artifact pop-out's fallback is built the same way.
 
