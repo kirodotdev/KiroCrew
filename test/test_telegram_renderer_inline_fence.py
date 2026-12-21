@@ -97,4 +97,11 @@ def test_a_body_backtick_in_a_nested_span_cannot_guard_a_split_key() -> None:
     source = f"` ```a`{key[:10]}```{key[10:]}`"
     shown = _on_screen(source)
     assert "`" not in shown
-    assert shown[shown.index(key) - 1].isalnum()
+    assert _default_redactor(shown) == shown
+
+
+def test_a_padded_body_backtick_in_a_nested_span_keeps_a_three_part_key_apart() -> None:
+    secret = github_classic()
+    source = f"` ``` `{secret[:12]} ```{secret[12:14]}`{secret[14:]}"
+    assert _default_redactor(source) == source
+    assert secret not in _on_screen(source)
