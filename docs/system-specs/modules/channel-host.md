@@ -844,7 +844,8 @@ Bot session -> harness has events? --no--> kit server has events? --yes--> liste
   `config.loader._session_work_dir`; the probe cached per entry and dir), `KIROCREW_` keys dropped,
   and set on the child after the wrap. The loader keys
   `sanitize_spec_env` refuses (such as `PYTHONPATH`) are set inside the sandbox
-  through `env`. Any probe error is a cached failed probe, so one bad entry never
+  through `env`; with no `env` program, or for a Windows `.cmd` or `.bat` server, which
+  must head its `cmd.exe` line, they go on the child's own environment. Any probe error is a cached failed probe, so one bad entry never
   stops the pass for the others. A server that should poll its upstream once
   shares state between copies itself: the GitHub server does when the entry sets
   `CHANNEL_STATE_DIR` (one leader polls GitHub; the shim's copy follows and reads
