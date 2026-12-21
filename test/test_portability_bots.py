@@ -562,6 +562,90 @@ class TestMerge:
         assert summary["bots"] == []
 
 
+class TestSkippedBotStores:
+    """A Merge takes back the private store it installed for an archive Bot it skipped."""
+
+    ARCHIVE = {"Atlas": {"memory_store": "atlas-store"}, "Bea": {"memory_store": "atlas-store"}}
+    ADDED = frozenset({"atlas-store"})
+
+    @pytest.fixture
+    def store(self, dest) -> Path:
+        from kiro_crew.config.loader import _invalidate_config_cache
+        from kiro_crew.memory_stores import memory_stores_root
+
+        (dest / "config.json").write_text(json.dumps({"agents": {}}), encoding="utf-8")
+        _invalidate_config_cache()
+        store = memory_stores_root() / "atlas-store"
+        (store / "memory").mkdir(parents=True)
+        (store / "memory" / "preferences.md").write_text("from the archive\n", encoding="utf-8")
+        return store
+
+    @staticmethod
+    def _step(*imported: str) -> portability_bots.RosterStep:
+        return portability_bots.RosterStep(
+            names=list(imported),
+            skipped=[PartOutcome("Atlas", "roster", "skipped", "name_taken")],
+        )
+
+    def test_the_store_of_a_skipped_bot_goes_back_out(self, store):
+        out = portability_bots._withdraw_skipped_stores(self.ARCHIVE, self._step(), self.ADDED)
+        assert out == ["atlas-store"]
+        assert not store.exists()
+
+    def test_a_store_this_import_did_not_install_stays(self, store):
+        out = portability_bots._withdraw_skipped_stores(self.ARCHIVE, self._step(), frozenset())
+        assert out == [] and store.is_dir()
+
+    def test_a_store_an_imported_bot_names_stays(self, store):
+        step = self._step("Bea")
+        assert portability_bots._withdraw_skipped_stores(self.ARCHIVE, step, self.ADDED) == []
+        assert store.is_dir()
+
+    @pytest.mark.parametrize("file", ["config.json", "config.local.json"])
+    def test_a_store_this_installs_config_names_stays(self, store, dest, file):
+        from kiro_crew.config.loader import _invalidate_config_cache
+
+        entry = {"owner_member": "Zed", "owner_member_id": "zed", "memory_version": 2}
+        doc = {"memory_stores": {"atlas-store": entry}}
+        if file == "config.json":
+            doc["agents"] = {}
+        (dest / file).write_text(json.dumps(doc), encoding="utf-8")
+        _invalidate_config_cache()
+        out = portability_bots._withdraw_skipped_stores(self.ARCHIVE, self._step(), self.ADDED)
+        assert out == [] and store.is_dir()
+
+    def test_a_config_that_cannot_be_read_withdraws_nothing(self, store, monkeypatch):
+        def unread() -> None:
+            raise OSError("config.json is locked")
+
+        monkeypatch.setattr(portability_bots, "_installed_config", unread)
+        out = portability_bots._withdraw_skipped_stores(self.ARCHIVE, self._step(), self.ADDED)
+        assert out == [] and store.is_dir()
+
+    def test_a_merge_takes_back_the_store_of_a_bot_it_skipped_and_says_so(
+        self, tmp_path, dest, monkeypatch
+    ):
+        (dest / "config.json").write_text(_config("Local"))
+        units = Units(monkeypatch, [])
+        units.added = []
+        units.skipped = [PartOutcome("Atlas", "roster", "skipped", "name_taken")]
+        agents = {"Atlas": {"member_id": "atlas", "memory_store": "atlas-store"}}
+        members = {
+            "MANIFEST.json": _manifest(),
+            "config.json": json.dumps({"agents": agents}),
+            "memory_stores/atlas-store/manifest.json": "{}",
+            "memory_stores/shared-store/manifest.json": "{}",
+        }
+        summary = portability.apply_import_zip(_archive(tmp_path, members), mode="merge")
+        added = units.args["merge_roster"]["stores_added"]
+        assert added == frozenset({"atlas-store", "shared-store"})
+        assert not (dest / "memory_stores" / "atlas-store").exists()
+        # A store no archive Bot names is merged as before.
+        assert (dest / "memory_stores" / "shared-store" / "manifest.json").is_file()
+        line = "memory_stores/atlas-store (not installed: its Bot was not added)"
+        assert line in summary["items"]
+
+
 class TestTemplateWarning:
     def test_the_template_lookup_sees_crewmate_files_as_the_loader_does(
         self, tmp_path, monkeypatch

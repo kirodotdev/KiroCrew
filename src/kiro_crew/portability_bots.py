@@ -434,6 +434,110 @@ def merge_roster_step(
     config_installed: bool,
     teams_installed: bool = False,
 ) -> RosterStep:
+    """Decide the roster of a Merge, then take back the stores of the Bots it skipped.
+
+    :func:`_roster_step` decides which archive Bots are imported. The named-store merge
+    ran before it and installed every archive store this install lacked, each Bot's
+    private store included, so :func:`_withdraw_skipped_stores` then removes the ones
+    whose Bot was not imported; each gets an ``items`` line saying it was not installed.
+    """
+    from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
+
+    added = frozenset(s for s in stores_added if isinstance(s, str))
+    step = _roster_step(
+        mc,
+        vetted_settings,
+        summary,
+        stores_added=added,
+        config_installed=config_installed,
+        teams_installed=teams_installed,
+    )
+    archive = {
+        **_archive_agents(archive_config_to_install(vetted_settings)),
+        **_archive_agents(archive_effective_config(vetted_settings)),
+    }
+    for store in _withdraw_skipped_stores(archive, step, added):
+        summary["items"].append(
+            f"{MEMORY_STORES_DIR_NAME}/{_clip(store)} (not installed: its Bot was not added)"
+        )
+    return step
+
+
+def _private_store(entry: Any) -> str:
+    """The memory store an archive agent entry names as its own, or ``""``."""
+    store = entry.get("memory_store") if isinstance(entry, Mapping) else None
+    return store if isinstance(store, str) else ""
+
+
+def _withdraw_skipped_stores(
+    archive: Mapping[str, Any], step: RosterStep, stores_added: frozenset[str]
+) -> list[str]:
+    """Take back the private stores a Merge installed for archive Bots it did not import.
+
+    A Bot the roster skips would otherwise leave its store here with no entry naming
+    it, and the next import of the same archive would find that directory and skip the
+    Bot with ``store_taken`` however the first conflict was cleared. A store goes back
+    out when all of these hold: this import created it (*stores_added*); an archive Bot
+    the step skipped names it as its ``memory_store`` (*archive*: every Bot either
+    archive config file names); no Bot the step imports does; its name has the shape of
+    a named store; and this install's config view (:func:`_installed_config`:
+    ``config.json`` with the overlay, read after the roster write) names it in no
+    ``memory_stores`` entry and no agent.
+
+    The removal is the product's own for a store one attempt allocated and never
+    published (``memory_stores.retire_unpublished_allocation``): under the store
+    namespace lock, with ``config.json`` read again under its own lock, and a config
+    that cannot be read keeps the store. Returns the names withdrawn, sorted. Never
+    raises: a store that stays is logged.
+    """
+    from kiro_crew.memory_stores import (
+        DEFAULT_MEMORY_STORE,
+        memory_store_name_defect,
+        retire_unpublished_allocation,
+    )
+
+    imported = {_private_store(archive.get(name)) for name in step.names or ()}
+    candidates = {
+        store
+        for outcome in step.skipped
+        if (store := _private_store(archive.get(outcome.bot))) in stores_added
+        and store not in imported
+        and store != DEFAULT_MEMORY_STORE
+        and memory_store_name_defect(store) is None
+    }
+    if not candidates:
+        return []
+    try:
+        config = _installed_config()
+        named = set(config.memory_stores) | {a.memory_store for a in config.agents.values()}
+    except Exception:  # noqa: BLE001 - an unread config proves no store unreferenced
+        logger.warning("Could not read the config to withdraw skipped Bots' stores", exc_info=True)
+        return []
+    withdrawn: list[str] = []
+    for store in sorted(candidates - named):
+        try:
+            removed = retire_unpublished_allocation(
+                config, "", store, previous_store="", previous_member_id=""
+            )
+        except Exception:  # noqa: BLE001 - the import goes on; the store stays
+            logger.warning("Could not withdraw a skipped Bot's store", exc_info=True)
+            removed = False
+        if removed:
+            withdrawn.append(store)
+        else:
+            logger.warning("import: a skipped Bot's store %r stayed installed", store)
+    return withdrawn
+
+
+def _roster_step(
+    mc: Path,
+    vetted_settings: Mapping[str, object],
+    summary: dict,
+    *,
+    stores_added: Iterable[str],
+    config_installed: bool,
+    teams_installed: bool = False,
+) -> RosterStep:
     """Decide the roster of a Merge, after its settings and named-store merges ran.
 
     When the destination kept its own ``config.json`` (`_merge_settings` named it in

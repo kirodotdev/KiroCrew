@@ -297,6 +297,47 @@ async def test_merge_skips_a_bot_whose_name_has_an_earlier_bots_file_with_grants
     assert not (mc / "members" / atlas.slug).exists()
 
 
+@pytest.mark.asyncio
+async def test_a_bot_skipped_for_its_name_is_added_by_the_next_import_once_the_name_is_free(
+    homes, tmp_path
+) -> None:
+    # The store merge runs before the roster and installs the archive Bot's private
+    # store. The roster then skips the Bot, whose name another Bot here has. That store
+    # must not stay behind: the next import would find it and skip the Bot again.
+    from kiro_crew.config.loader import update_config_locked
+    from kiro_crew.memory_stores import memory_stores_root
+
+    atlas, board, archive = await _source(homes, tmp_path)
+    mc = homes.use("b")
+    create_bot("Nova")
+
+    def _take_the_name(doc: dict[str, Any]) -> dict[str, Any]:
+        doc["agents"]["Atlas"] = {"kiro_agent": "Atlas", "member_id": "another-atlas"}
+        return doc
+
+    update_config_locked(mc / "config.json", mutate=_take_the_name)
+    _invalidate_config_cache()
+
+    first = apply_import_zip(archive, mode="merge")
+
+    row = _row(first, "Atlas")
+    assert (row["roster"], row["reasons"]) == ("skipped", ["name_taken"]), row
+    left_behind = (memory_stores_root() / atlas.store).exists()
+    update_config_locked(
+        mc / "config.json", mutate=lambda doc: (doc["agents"].pop("Atlas"), doc)[1]
+    )
+    _invalidate_config_cache()
+
+    second = apply_import_zip(archive, mode="merge")
+
+    row = _row(second, "Atlas")
+    assert (row["roster"], row["reasons"]) == ("added", []), row
+    assert not left_behind, "the skipped Bot's store stayed installed after the first import"
+    assert f"memory_stores/{atlas.store} (not installed: its Bot was not added)" in first["items"]
+    assert (memory_stores_root() / atlas.store).is_dir()
+    await _assert_bot_usable(atlas, board, "hello from the first install")
+
+
 # --------------------------------------------------------------------------- #
 # S1b: the previous release imports a head-built archive (amendment A23)
 # --------------------------------------------------------------------------- #

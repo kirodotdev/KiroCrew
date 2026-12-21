@@ -2116,7 +2116,21 @@ summary are byte-identical to one built without the Bot work.
   the archive's Bots are added by `portability_bot_roster.merge_roster`, which runs
   AFTER the named-store merge and takes the set of stores that merge created here
   (`_merge_named_stores` returns the stores it kept and added; the added ones are
-  `stores_added`).
+  `stores_added`). That merge installs every archive store this install lacks, each
+  Bot's private store included, before any Bot is judged. So once the roster is decided
+  `portability_bots.merge_roster_step` takes back the private store of each archive Bot
+  it skipped (`_withdraw_skipped_stores`): a store goes back out when this import
+  created it, a skipped archive Bot names it as its `memory_store`, no imported Bot
+  does, its name has the shape of a named store, and this install's config view
+  (`_installed_config`, read after the roster write) names it in no `memory_stores`
+  entry and no agent. The removal is `memory_stores.retire_unpublished_allocation`,
+  the one every creation path uses for a store it allocated and did not publish: under
+  the store namespace lock, with `config.json` read again under its own lock, and a
+  config that cannot be read keeps the store. Each store taken back adds the `items`
+  line `memory_stores/<store> (not installed: its Bot was not added)`. Left in place,
+  the store would make the next import of the same archive skip the Bot with
+  `store_taken` however the first conflict was cleared, since that import did not
+  create the directory.
   The archive's Bots are those its two vetted config files name together
   (`portability_bots.archive_effective_config`, the loader's merge); when its overlay's
   `agents` is not an object, each Bot of its `config.json` is skipped `config_rejected`.
