@@ -23,6 +23,7 @@ from test_work_ledger_tools import (  # noqa: F401 -- the autouse fixtures regis
     _read,
     _record,
     _report,
+    _req,
     two_by_two,
 )
 
@@ -101,3 +102,45 @@ async def test_a_bound_restricted_session_that_is_not_private_is_still_refused(p
     status, body = await _report(WORKER_A, {"status": "done", "summary": "x"})
     assert status == 403, body
     assert body["code"] == "restricted_session"
+
+
+@pytest.mark.asyncio
+async def test_an_incognito_worker_is_not_admitted(private_sessions):
+    await two_by_two()
+    _SLOTS[WORKER_A].memory_mode = "incognito"
+
+    status, body = await _brief(WORKER_A)
+    assert status == 403, body
+    assert body["code"] == "restricted_session"
+
+
+@pytest.mark.asyncio
+async def test_a_private_worker_report_is_readmitted_for_its_replay(private_sessions):
+    await two_by_two()
+    _make_private(WORKER_A)
+    request = _req("POST", "/api/work-ledger/report", body={}, sk=WORKER_A)
+
+    refusal = await routes._readmit_caller(request, "work_report", {})
+
+    assert refusal is None
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_binding_is_a_retryable_503_not_a_privacy_refusal(
+    private_sessions, monkeypatch
+):
+    await two_by_two()
+    _make_private(WORKER_A)
+
+    def _unreadable(_sk: str) -> bool:
+        raise OSError("EIO")
+
+    monkeypatch.setattr(routes, "session_is_bound_worker", _unreadable, raising=False)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers.work_ledger_caller.session_is_bound_worker", _unreadable
+    )
+
+    for call in (_brief(WORKER_A), _report(WORKER_A, {"status": "done", "summary": "x"})):
+        status, body = await call
+        assert status == 503, body
+        assert body["code"] == "ledger_unreadable"

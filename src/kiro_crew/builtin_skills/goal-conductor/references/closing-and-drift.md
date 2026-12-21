@@ -15,7 +15,7 @@ Moved verbatim from the goal-conductor `SKILL.md` core; the core says when to re
    has nothing left to re-arm. That `session_close`, the item's close write
    (step 3's pass write or this `action=close`) and your next `work_dispatch`
    may go out in one step: none needs another's reply. A stuck child (stale, no progress, item
-   abandoned) is `session_stop`ped first, then closed. `session_close` archives
+   abandoned) is `session_stop`ped first, then closed. An incognito or temporary worker cannot be stopped, so it is closed directly: its creator may `session_close` it, and nobody else can. `session_close` archives
    (reopenable); it never deletes. Never close a child that waits on a person
    (a pending approval or an open question to them) or an unmerged PR it is
    actively driving, and never a session you did not dispatch. **Closing an item cuts its worker's

@@ -1533,7 +1533,7 @@ that is out of bounds is visible after the fact even though nothing happened.
 | Caller changes history key, agent or memory store during creation | 400 | `caller_memory_changed`; the live caller must still match the identity checked before awaited preparation |
 | Target is the caller | 403 | A session controlling itself has no exit |
 | Target is unattended (`cron-*`, `workflow-*`) | 403 | A `workflow-<run_id>` slot is display-only and a cron's turns are driven by a schedule. Not exempted for a cron CALLER: a cron may create and drive its own children, never another job's tab |
-| Target is incognito or temporary | 403 | Never addressable, matching `list_sessions`. **One exception:** its creator's first message, while the child has no message and no running turn (`authorize_target(allow_creator_seed=True)`, passed only by `session_create`'s `message` and the single-target send route that carries `work_dispatch`'s seed). It carries text INTO the private session and nothing out; every later send, steer, read and stop, and every other sender, is still refused `ephemeral_target` |
+| Target is incognito or temporary | 403 | Never addressable, matching `list_sessions`. **Two exceptions, both for a temporary target's creator alone.** (1) The first message, while the child has no message, no running turn and no claimed seed (`authorize_target(allow_creator_seed=True)`, passed only by `session_create`'s `message` and by `work_dispatch`'s seed, which the send route marks `dispatch_seed: true`; a plain `session_send` never passes it). `send_to_target` claims the seed in the same synchronous stretch as the gate, so a second send cannot pass while the first is only queued; the claim is not given back. (2) `close` of a session whose `_created_by` is the caller (`may_close_own_child`), at the initial gate and at `close_target`'s re-check, so a conductor can end its worker and `work_dispatch` can undo the slot it just made. The child still cannot close itself (`ephemeral_caller`). Every later send, steer, read and stop, and every other caller, is still refused `ephemeral_target` |
 | Target is app-scoped | 403 | App sessions are the app's, not a peer's. **Exception:** see "App sessions the owner's chats may reach" below |
 | Target is channel-linked (`linked_session_key` set) | 403 | Its conversation is mirrored to Slack/Telegram, so reaching it crosses a surface boundary both ways — and its stop cannot be honoured, because the stop path addresses `dashboard:<slot>` while a linked slot's turns run under its linked key |
 | Target or caller has an outbound channel mirror (`get_mirror_link`) | 403 | The same boundary reached by the other mechanism. `linked_session_key` marks a channel-BORN slot; a dashboard-born slot given a mirror link republishes its turns to a channel just as surely, and the link lives in the session store rather than on the slot, so the slot-side check reads empty on exactly the session that mirrors. **Caller-side exception, two shapes:** an owner DM whose mirror IS its own conversation, and a dashboard-born caller whose outbound mirror IS the owner's own 1:1 DM (the conductor tab the operator linked to their phone) — the same audience either way, established by `owner_dm_refusal` before either caller-side channel refusal runs; the threadless Slack row every unlinked channel session carries reads as no mirror from the store itself (`SessionMap.get_mirror_link` never synthesizes a Slack mirror without a thread), and a Slack thread bound beside the mirror row (`get_slack_link`) counts as a second audience. **A paused mirror refuses exactly like a live one.** `_has_channel_mirror` reads the binding, never `mirror_paused`: the dashboard's Disconnect row mutes outbound delivery and keeps the binding, inbound from that conversation still routes into the session (`SessionBinder.resolve_inbound` does not read the flag either), and one click on the same row resumes delivery — so a paused binding is a latent audience that returns without any further authorization, and admitting the session while it stands would let a session control peers between two clicks of the same toggle. Fail-closed here means the way back into session control is to **sever** the binding: the menu's `Unlink from X` item (`mirror-unlink` / `slack-unlink`) or an in-channel `/unlink`, both of which drop the row and the pause flag with it (pinned in `test_session_control_boundaries.py::test_a_paused_mirror_still_refuses`). The exemption reads the binding the same way, so a paused mirror to the owner's own DM is admitted exactly as a live one is — the audience did not change. A dashboard-born session mirroring to the owner's OWN DM is that contained audience, on the same clauses, with the peer read off the transport's own record of the DM (see "Owner-DM channel callers" below) |
@@ -1864,16 +1864,21 @@ authorization below is. The existing session-control switches, creator ownership
 fence, application scope and approval policy remain independent. Memory identity
 failure is explicit and never substitutes Global.
 Incognito and temporary children inherit the stricter retention mode. A create's
-`memory_mode` (`session_create`, `work_dispatch`; one of
-`execution_context.MEMORY_MODES`, else `invalid_memory_mode`) is applied to the
+`memory_mode` (`session_create`, `work_dispatch`; only
+`execution_context.CONDUCTOR_MEMORY_MODES`, that is `temporary`, else
+`invalid_memory_mode`; incognito does not fit conductor mode) is applied to the
 child's execution record through `ExecutionContext.with_mode`, so it only ever
 tightens the caller's mode (`session_create_memory_mode`). A ready worker opened
-without one is never handed to a create that names one. Such a child, once bound
+without one is never handed to a create that names one. Such a (temporary) child, once bound
 to a work item, may call `work_brief` and `work_report`
 (`work_ledger_caller._caller_key(private_worker=True)`): its short status is the
 one thing that leaves the private session, stored durably in the conductor's
 ledger, and the conductor opted into that by choosing the mode. Every other
 ledger route, and an unbound private session, is refused `restricted_session`.
+A private worker's turn ends are not forwarded to its creator
+(`mate_thread_wakes.reporting_creator`); only its explicit `work_report` is. A
+binding that cannot be read answers the retryable `503 ledger_unreadable`, and a
+replayed `work_report` is readmitted with the same private-worker allowance.
 
 #### Who may bind a child to a private store
 

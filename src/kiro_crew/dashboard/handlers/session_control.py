@@ -1140,6 +1140,11 @@ async def _send(request: web.Request) -> web.Response:
         # The waiting item this send would answer, read BEFORE delivery so the
         # hand-back below answers the report the conductor saw, never one the
         # worker files while the message is in flight.
+        dispatch_seed = body.get("dispatch_seed", False)
+        if not isinstance(dispatch_seed, bool):
+            raise sc.SessionControlError(
+                "dispatch_seed must be a boolean", code="invalid_dispatch_seed"
+            )
         handback = await work_ledger_routes.read_send_handback(
             _read_session_key(request), _target(body)
         )
@@ -1158,9 +1163,9 @@ async def _send(request: web.Request) -> web.Response:
             message=message,
             steer=steer,
             caller_fenced=_carried_fence(request),
-            # A work_dispatch seed, or a session_send, to an unstarted incognito
-            # or temporary child of this caller's own (``authorize_target``).
-            allow_creator_seed=True,
+            # Only work_dispatch's seed (``dispatch_seed``); a plain session_send
+            # cannot seed a private child (``authorize_target``).
+            allow_creator_seed=dispatch_seed,
         )
     except sc.SessionControlError as exc:
         return _refusal(exc)

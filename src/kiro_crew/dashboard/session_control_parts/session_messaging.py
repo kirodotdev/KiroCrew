@@ -39,6 +39,9 @@ from kiro_crew.dashboard.session_control_parts.delivery_containment import (
     newly_held_constraints,
     send_origin_meta,
 )
+from kiro_crew.dashboard.session_control_parts.session_create_memory_mode import (
+    claim_creator_seed,
+)
 from kiro_crew.dashboard.session_control_parts.target_authorization import (
     _broadcast_resolution_slots,
     _deny_factory,
@@ -261,7 +264,7 @@ async def send_to_target(
     """Deliver *message* to *target* as its next agent turn.
 
     ``allow_creator_seed`` lets the target's creator send the first message to its
-    own unstarted incognito or temporary child (``authorize_target``).
+    own unstarted temporary child (``authorize_target``).
 
     ``via`` names the VERB in the provenance envelope the target reads. It exists
     because :func:`broadcast_to_targets` delivers through this function, and a
@@ -360,6 +363,10 @@ async def send_to_target(
         precomputed_ownership_fenced=caller_fenced,
         allow_creator_seed=allow_creator_seed,
     )
+    if allow_creator_seed and getattr(slot, "memory_mode", "persistent") == "temporary":
+        # Same synchronous stretch as the gate: no await lets a second creator
+        # send pass it while this one is only queued.
+        claim_creator_seed(slot)
 
     # A relay archive is read-only: the delivery below would run the crew's old
     # session on THIS machine, the same thing the send / regenerate / rewind /

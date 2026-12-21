@@ -459,7 +459,7 @@ def _run_session_create(args: dict[str, Any], ctx: ToolContext) -> str:
             " (your Bot profile's worker model is not usable here, so the "
             "session starts on the default model; fix the profile or pass `model`)"
         )
-    if resp.get("memory_mode") in ("incognito", "temporary"):
+    if resp.get("memory_mode") == "temporary":
         on_model += (
             f", in {resp['memory_mode']} memory mode (private: after its first message "
             "you cannot send to, read or stop it)"
@@ -1687,7 +1687,7 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
         return _dispatch_failed("bind", outcome, code, refused.error, (item_id, target), tail)
 
     # Step 4: seed. Only reached once the bind succeeded.
-    seed = {"target": target, "message": args["seed"], "steer": False}
+    seed = {"target": target, "message": args["seed"], "steer": False, "dispatch_seed": True}
     try:
         seeded = _post_once(ctx, "/api/session-control/send", seed)
     except DashboardError as refused:

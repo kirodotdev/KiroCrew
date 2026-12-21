@@ -21,7 +21,7 @@ Writes: ``_app``, ``_auto_tagged``, ``_binding``, ``_channel_runtime_origin``, `
 ``_pending_discard_from_wake``, ``_pending_discard_drops_plan``,
 ``_pending_memory_mode``, ``_pending_model_pick``,
 ``_pending_reset_history_key``, ``_prefetch_ttl_task``, ``_project_hook_files_notice_shown``,
-``_reports_to_creator``, ``_revived_by``, ``_saved_created_by``, ``_session_notice_marks``,
+``_reports_to_creator``, ``_creator_seed_claim``, ``_revived_by``, ``_saved_created_by``, ``_session_notice_marks``,
 ``_session_requested_model``,
 ``_slack_channel``, ``_slack_linked``, ``_slack_thread_ts``, ``_summary_in_flight``,
 ``_summary_pass_owed``, ``_summary_turn_generation``, ``_summary_turn_mark``, ``_tab_id``, ``_telemetry_notice_shown``, ``_title_epoch``, ``_title_in_flight``,
@@ -368,6 +368,7 @@ def init_session_fields(self: _ChatSlot) -> None:
     #: crewmate's worker report may wake its creator
     #: (``dashboard.mate_thread_wakes``); never persisted or restored.
     self._reports_to_creator = False
+    self._creator_seed_claim = False
     #: A code-channel conductor's work at a glance (``work_aggregate``), written by
     #: the channel's work board on each refresh; ``None`` when it has no workers.
     self._work_aggregate = None

@@ -23,6 +23,8 @@ from kiro_crew.history_metadata_line import (
 
 EXECUTION_CONTEXT_KEY = "execution_context"
 MEMORY_MODES = ("persistent", "incognito", "temporary")
+# What a conductor may ask of a session it creates (``session_create``, ``work_dispatch``).
+CONDUCTOR_MEMORY_MODES = ("temporary",)
 # Restricted sessions own their record in memory for their lifetime.
 _LIVE_EXECUTIONS: dict[tuple[str, str], ExecutionContext] = {}
 # What THIS process committed as a session's identity, for the one question the

@@ -494,8 +494,8 @@ def test_a_padded_create_entry_still_counts_as_granting_create(tmp_path, turns, 
     assert task is None and turns == []
 
 
-@pytest.mark.parametrize("mode", ["incognito", "temporary"])
-def test_a_private_child_takes_its_creators_first_message(tmp_path, turns, mode):
+def test_a_private_child_takes_its_creators_first_message(tmp_path, turns):
+    mode = "temporary"
     status, body, state, task = _create(
         tmp_path, {"title": "worker", "memory_mode": mode, "message": "do the thing"}
     )
@@ -516,32 +516,32 @@ def test_no_memory_mode_keeps_the_callers(tmp_path, turns):
     assert "memory_mode" not in body
 
 
-@pytest.mark.parametrize("mode", ["normal", "", "TEMPORARY", 1, True])
+@pytest.mark.parametrize("mode", ["incognito", "persistent", "normal", "", "TEMPORARY", 1, True])
 def test_an_unknown_memory_mode_is_refused_and_creates_nothing(tmp_path, turns, mode):
     status, body, state, _task = _create(tmp_path, {"title": "worker", "memory_mode": mode})
 
     assert status == 400, body
     assert body["code"] == "invalid_memory_mode"
+    assert "'temporary'" in body["error"]
     assert [s for s in state._slots if s != "chat-1"] == []
     with pytest.raises(sc.SessionControlError) as exc:
         asyncio.run(sc.create_session(state, caller_session_key="chat-1", memory_mode="normal"))
     assert exc.value.code == "invalid_memory_mode"
 
 
-def test_the_tool_schemas_take_only_the_three_memory_modes():
+def test_the_tool_schemas_take_only_temporary():
     from kiro_crew.validation import ValidationError
     from kiro_crew.validation_parts.messaging_session_schemas import WORK_DISPATCH_SCHEMA
 
     base = {"title": "t", "acceptance": {}, "agent": "kirocrew-worker", "seed": "go"}
-    for mode in ("persistent", "incognito", "temporary"):
-        assert (
-            validate_tool_args({"memory_mode": mode}, SESSION_CREATE_SCHEMA)["memory_mode"] == mode
-        )
-        assert validate_tool_args({**base, "memory_mode": mode}, WORK_DISPATCH_SCHEMA)
-    with pytest.raises(ValidationError):
-        validate_tool_args({"memory_mode": "normal"}, SESSION_CREATE_SCHEMA)
-    with pytest.raises(ValidationError):
-        validate_tool_args({**base, "memory_mode": "normal"}, WORK_DISPATCH_SCHEMA)
+    mode = "temporary"
+    assert validate_tool_args({"memory_mode": mode}, SESSION_CREATE_SCHEMA)["memory_mode"] == mode
+    assert validate_tool_args({**base, "memory_mode": mode}, WORK_DISPATCH_SCHEMA)
+    for refused in ("persistent", "incognito", "normal"):
+        with pytest.raises(ValidationError):
+            validate_tool_args({"memory_mode": refused}, SESSION_CREATE_SCHEMA)
+        with pytest.raises(ValidationError):
+            validate_tool_args({**base, "memory_mode": refused}, WORK_DISPATCH_SCHEMA)
 
 
 def _private_child(tmp_path):
@@ -604,3 +604,148 @@ def test_the_tool_forwards_memory_mode_and_names_what_it_costs():
 
     assert client.posts[-1]["memory_mode"] == "temporary"
     assert "temporary memory mode" in out
+
+
+def _paused_delivery(monkeypatch):
+    """A delivery that is accepted and queued: no message, no turn."""
+    from kiro_crew.dashboard import session_deliver
+
+    accepted: list[str] = []
+
+    async def _queued(_state, slot, *_a, **_k):
+        accepted.append(slot.key)
+
+    monkeypatch.setattr(session_deliver, "deliver", _queued)
+    return accepted
+
+
+def _send(state, creator, child, **kw):
+    return asyncio.run(
+        sc.send_to_target(
+            state,
+            caller_session_key=slot_history_key(creator),
+            target=child.key,
+            message="seed",
+            **kw,
+        )
+    )
+
+
+def test_a_second_creator_send_is_refused_while_the_first_is_only_queued(tmp_path, monkeypatch):
+    state, creator, child = _private_child(tmp_path)
+    accepted = _paused_delivery(monkeypatch)
+
+    _send(state, creator, child, allow_creator_seed=True)
+    assert accepted == [child.key]
+    assert not child.messages and not child.running
+    with pytest.raises(sc.SessionControlError) as exc:
+        _send(state, creator, child, allow_creator_seed=True)
+
+    assert exc.value.code == "ephemeral_target"
+    assert accepted == [child.key]
+
+
+def test_a_plain_send_cannot_seed_a_private_child(tmp_path, monkeypatch):
+    state, creator, child = _private_child(tmp_path)
+    request = _request(
+        state, creator, "/api/session-control/send", {"target": child.key, "message": "seed"}
+    )
+    accepted = _paused_delivery(monkeypatch)
+
+    resp = asyncio.run(handlers_sc.api_session_control_send(request))
+    assert resp.status == 403
+    assert json.loads(resp.body.decode())["code"] == "ephemeral_target"
+    assert accepted == []
+
+    request = _request(
+        state,
+        creator,
+        "/api/session-control/send",
+        {"target": child.key, "message": "seed", "dispatch_seed": True},
+    )
+    resp = asyncio.run(handlers_sc.api_session_control_send(request))
+    assert resp.status == 200, resp.body
+    assert accepted == [child.key]
+
+
+def test_the_work_dispatch_seed_is_marked_as_the_dispatch_seed():
+    class _Routes:
+        def __init__(self) -> None:
+            self.posts: list[tuple[str, dict[str, Any]]] = []
+
+        def post(self, path, payload, **_kw):
+            self.posts.append((path, payload))
+            if path.endswith("/create"):
+                return {"target": "chat-7", "title": "w"}
+            if "work" in path and payload.get("action") == "create":
+                return {"item": {"item_id": "i1"}}
+            return {"ok": True}
+
+    client = _Routes()
+    ctx = SimpleNamespace(client=client, caller="chat-1", caller_key="chat-1")
+
+    mcp_dashboard_session_runs._run_work_dispatch(
+        {
+            "title": "t",
+            "acceptance": {"kind": "human_approval"},
+            "agent": "kirocrew-worker",
+            "seed": "go",
+        },
+        ctx,
+    )
+
+    sends = [p for path, p in client.posts if path == "/api/session-control/send"]
+    assert sends and sends[0]["dispatch_seed"] is True
+
+
+def test_the_creator_closes_its_private_child_and_nobody_else_does(tmp_path):
+    state, creator, child = _private_child(tmp_path)
+    other = state.get_or_create_slot("chat-2")
+
+    with pytest.raises(sc.SessionControlError) as exc:
+        asyncio.run(
+            sc.close_target(state, caller_session_key=slot_history_key(other), target=child.key)
+        )
+    assert exc.value.code in ("ephemeral_target", "not_creator", "creator_fence")
+    assert state.get_slot(child.key) is child
+
+    asyncio.run(
+        sc.close_target(state, caller_session_key=slot_history_key(creator), target=child.key)
+    )
+    assert state.get_slot(child.key) is None
+
+
+def test_an_incognito_child_gets_neither_creator_allowance(tmp_path):
+    state, creator, child = _private_child(tmp_path)
+    child.memory_mode = "incognito"
+
+    with pytest.raises(sc.SessionControlError) as exc:
+        _authorize_seed(state, creator, child, allow_creator_seed=True)
+    assert exc.value.code == "ephemeral_target"
+    with pytest.raises(sc.SessionControlError) as exc:
+        asyncio.run(
+            sc.close_target(state, caller_session_key=slot_history_key(creator), target=child.key)
+        )
+    assert exc.value.code == "ephemeral_target"
+
+
+def test_the_private_child_cannot_close_itself(tmp_path):
+    state, _creator, child = _private_child(tmp_path)
+
+    with pytest.raises(sc.SessionControlError):
+        asyncio.run(
+            sc.close_target(state, caller_session_key=slot_history_key(child), target=child.key)
+        )
+    assert state.get_slot(child.key) is child
+
+
+def test_a_private_workers_turn_end_is_not_forwarded_to_its_creator(tmp_path, monkeypatch):
+    from kiro_crew.dashboard import mate_thread_wakes
+
+    state, creator, child = _private_child(tmp_path)
+    monkeypatch.setattr(mate_thread_wakes, "is_crewmate_thread", lambda slot: slot is creator)
+    child._reports_to_creator = True
+
+    assert mate_thread_wakes.reporting_creator(state, child) is None
+    child.memory_mode = "persistent"
+    assert mate_thread_wakes.reporting_creator(state, child) is creator

@@ -18,7 +18,7 @@ import copy
 from typing import Any
 
 from kiro_crew.config.sections import AUTOCOMPACT_PCT_MAX, AUTOCOMPACT_PCT_MIN
-from kiro_crew.execution_context import MEMORY_MODES
+from kiro_crew.execution_context import CONDUCTOR_MEMORY_MODES
 from kiro_crew.mcp_instructions import SESSION_CONTROL
 from kiro_crew.mcp_shared_listing import StdioServer
 from kiro_crew.mcp_tool_titles import with_titles
@@ -49,9 +49,9 @@ _TRIGGER_SKILLS_PROPERTY = {
 #: ``session_create``'s ``memory_mode``, which ``work_dispatch`` passes on.
 _MEMORY_MODE_PROPERTY = {
     "type": "string",
-    "enum": list(MEMORY_MODES),
+    "enum": list(CONDUCTOR_MEMORY_MODES),
     "description": (
-        "Omit to keep yours. incognito saves no memory; temporary reads and saves none. "
+        "Omit to keep yours. temporary reads and saves no memory. "
         "Private after its first message: no send, read or stop; it reports by work_report."
     ),
 }

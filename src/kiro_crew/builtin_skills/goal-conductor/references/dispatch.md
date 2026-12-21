@@ -19,7 +19,7 @@ refused `no_ledger`. A reply with
 `outcome=outcome_unknown` lost a reply rather than being refused: read the board
 and the sidebar (or, for a lost seed, the session) before dispatching again.
 
-**`memory_mode` picks the worker's memory.** Omit it and the worker runs on yours. Pass `temporary` (reads and saves no memory) or `incognito` (reads memory, saves none) when the person asks for a worker that starts fresh or leaves nothing behind. Such a worker is private: the seed is the only message it gets from you, and you cannot `session_send`, steer, read or stop it afterwards. Put the whole task in the seed and follow it through its `work_report`.
+**`memory_mode` picks the worker's memory.** Omit it and the worker runs on yours. Pass `temporary` (reads and saves no memory) when the person asks for a stateless worker that starts fresh and leaves nothing behind, for example one that reviews a design you built. It is the only value; anything else is refused `invalid_memory_mode`. Such a worker is private: the seed is the only message it gets from you, and you cannot `session_send`, steer, read or stop it afterwards. Its replies are not forwarded to you, only its `work_report`. You can still `session_close` it once it has reported. Put the whole task in the seed and follow it through its `work_report`.
 
 ## Seed details
 

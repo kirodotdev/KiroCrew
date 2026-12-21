@@ -115,7 +115,7 @@ async def _caller_key(
     record while two distinct channel keys can never collide.
 
     ``private_worker`` (``work_brief`` and ``work_report`` only) admits an open
-    incognito or temporary session that is the bound worker of an item, which a
+    temporary session that is the bound worker of an item, which a
     conductor created in that mode (``session_create_memory_mode``). Its short
     status is the one thing that leaves the private session, into the conductor's
     ledger. Every other ledger route, and an unbound private session, is still
@@ -138,7 +138,15 @@ async def _caller_key(
         _refused_as_restricted(refusal)
         or (refusal is None and _is_restricted_session(state, request))
     ):
-        bound_private = await _is_bound_private_worker(state, sk)
+        try:
+            bound_private = await _is_bound_private_worker(state, sk)
+        except OSError:
+            _audit(sk, operation, "denied", error="ledger_unreadable")
+            return None, _refuse_503(
+                "ledger_unreadable",
+                "This session's work-ledger binding could not be read right now "
+                "(a transient I/O error). Retry; it was not interpreted as unbound.",
+            )
         if bound_private:
             _audit(sk, operation, "allowed", resources="bound_private_worker")
     if refusal is not None and not bound_private:
@@ -233,7 +241,7 @@ async def _readmit_caller(
     from before that route admitted it, when it was not cut to the published fields.
     The tool then reports the first post's outcome as unknown.
     """
-    _key, refusal = await _caller_key(request, operation)
+    _key, refusal = await _caller_key(request, operation, private_worker=operation == "work_report")
     if refusal is not None:
         return refusal
     if operation == "work_ledger_record" and _code_channel_caller(request):
@@ -456,17 +464,15 @@ def _refused_as_restricted(refusal: web.Response | None) -> bool:
 
 
 async def _is_bound_private_worker(state: DashboardState, sk: str) -> bool:
-    """Whether *sk* is an open incognito or temporary slot bound to a work item."""
+    """Whether *sk* is an open temporary slot bound to a work item.
+
+    A binding that cannot be read raises ``OSError``, so the caller answers the
+    retryable ``ledger_unreadable`` and never reads the fault as unbound.
+    """
     slot = state.get_slot(sk.split(":", 1)[-1]) if sk else None
-    if slot is None or getattr(slot, "memory_mode", "persistent") not in (
-        "incognito",
-        "temporary",
-    ):
+    if slot is None or getattr(slot, "memory_mode", "persistent") != "temporary":
         return False
-    try:
-        return await asyncio.to_thread(session_is_bound_worker, sk)
-    except OSError:
-        return False
+    return await asyncio.to_thread(session_is_bound_worker, sk)
 
 
 def session_is_bound_worker(session_key: str) -> bool:

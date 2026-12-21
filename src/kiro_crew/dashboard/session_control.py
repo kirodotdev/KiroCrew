@@ -324,7 +324,9 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         say_create_line,
     )
     from kiro_crew.dashboard.session_control_parts.session_create_memory_mode import (  # noqa: F401
+        claim_creator_seed,
         is_creator_first_message,
+        may_close_own_child,
         requested_memory_mode,
     )
     from kiro_crew.dashboard.session_control_parts.session_create_pins import (  # noqa: F401
@@ -605,7 +607,7 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.dashboard.stop_retry import allow_escalation  # noqa: F401
     from kiro_crew.effort import EFFORT_LEVELS  # noqa: F401
     from kiro_crew.effort import is_valid_effort  # noqa: F401
-    from kiro_crew.execution_context import MEMORY_MODES  # noqa: F401
+    from kiro_crew.execution_context import CONDUCTOR_MEMORY_MODES  # noqa: F401
     from kiro_crew.execution_context import ExecutionContext  # noqa: F401
     from kiro_crew.execution_context import MemoryStoreRef  # noqa: F401
     from kiro_crew.execution_context import bind_session_execution  # noqa: F401

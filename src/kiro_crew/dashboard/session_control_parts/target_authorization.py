@@ -60,6 +60,7 @@ from kiro_crew.dashboard.session_control_parts.delivery_containment import (
 )
 from kiro_crew.dashboard.session_control_parts.session_create_memory_mode import (
     is_creator_first_message,
+    may_close_own_child,
 )
 from kiro_crew.dashboard.session_control_parts.slack_owner_dm_clause import (
     is_slack_thread,
@@ -1183,6 +1184,11 @@ def authorize_target(
     turn (``session_create_memory_mode.is_creator_first_message``). Only the
     create's first message and ``work_dispatch``'s seed pass it; every other rule
     still runs, and any later send, read or stop is refused as before.
+
+    A ``close`` of a session the caller itself created waives the same refusal
+    (``session_create_memory_mode.may_close_own_child``), at the initial gate and at
+    ``close_target``'s re-check alike, because both come through here. The child
+    still cannot close itself, and no other caller can address it.
     """
 
     deny = _deny_factory(caller_session_key=caller_session_key, operation=operation, target=target)
@@ -1210,8 +1216,9 @@ def authorize_target(
     # Reads the verdict `prewarm_app_reach` resolved off the loop, never a file.
     app_reachable = app_admits_reach(slot, operation)
     seeds_own_child = allow_creator_seed and is_creator_first_message(slot, caller_key)
+    closes_own_child = may_close_own_child(slot, caller_key, operation)
     refusal = _live_target_refusal(
-        slot, allow_ephemeral=seeds_own_child, app_reachable=app_reachable
+        slot, allow_ephemeral=seeds_own_child or closes_own_child, app_reachable=app_reachable
     )
     if refusal is not None:
         raise deny(refusal[0], refusal[1])

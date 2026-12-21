@@ -21,7 +21,7 @@ from kiro_crew.constants import (
     SLACK_NAMESPACE,
     WAIT_TOOL_MAX_SECS,
 )
-from kiro_crew.execution_context import MEMORY_MODES
+from kiro_crew.execution_context import CONDUCTOR_MEMORY_MODES
 from kiro_crew.instances.crew_ref import MAX_CREW_REF_LEN
 from kiro_crew.validation_parts.artifact_schemas import _ARTIFACT_FOLDER_REF_MAX
 from kiro_crew.validation_parts.field_engine import FieldSpec, ToolSchema, ValidationError
@@ -478,7 +478,7 @@ SESSION_CREATE_SCHEMA = ToolSchema(
         FieldSpec("include_memory", bool, required=False),
         FieldSpec("include_lessons", bool, required=False),
         # Absent keeps the caller's mode (``session_create_memory_mode``).
-        FieldSpec("memory_mode", str, required=False, allowed=frozenset(MEMORY_MODES)),
+        FieldSpec("memory_mode", str, required=False, allowed=frozenset(CONDUCTOR_MEMORY_MODES)),
     ],
 )
 
@@ -687,7 +687,7 @@ WORK_DISPATCH_SCHEMA = ToolSchema(
         FieldSpec("backend", str, required=False, max_len=MAX_SHORT_STRING),
         _TRIGGER_SKILLS_FIELD,
         # Absent keeps the caller's mode (``session_create_memory_mode``).
-        FieldSpec("memory_mode", str, required=False, allowed=frozenset(MEMORY_MODES)),
+        FieldSpec("memory_mode", str, required=False, allowed=frozenset(CONDUCTOR_MEMORY_MODES)),
         # A worker guidance file's name (``kiro_crew.worker_guidance``). Accepted here
         # in every edition, so an LTS build answers a call carrying it with the typed
         # ``guidance_off_in_lts`` rather than this schema's unknown-field error.
