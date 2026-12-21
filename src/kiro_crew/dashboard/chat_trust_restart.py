@@ -426,13 +426,20 @@ class SavedPick:
         self._release()
 
 
-def drop_proposals(state: Any, session: str, keep: tuple[HeldMode, ...] = ()) -> None:
+def drop_proposals(
+    state: Any,
+    session: str,
+    keep: tuple[HeldMode, ...] = (),
+    still: Callable[[], bool] | None = None,
+) -> None:
     """A newer pick began in chat *session*: an older pick's saved entries for it go.
 
     Called by ``mode_scope.begin_pick`` before the newer pick writes anything, and
     by an All chats press as it claims a chat (keeping the entries it saved itself,
     *keep*), so the newer write (a Normal included) never keeps an older Trust it
-    overtook. The older pick is refused at its own apply (``still_live``). Never
+    overtook. The older pick is refused at its own apply (``still_live``). *still*,
+    when given, is asked under the record lock: False drops nothing, so a press
+    whose drop waited for the lock never removes a newer pick's entries. Never
     raises.
     """
     writer = getattr(state, _WRITER_ATTR, None)
@@ -447,6 +454,8 @@ def drop_proposals(state: Any, session: str, keep: tuple[HeldMode, ...] = ()) ->
         # Always under the lock, even with nothing proposed yet: a save that read its
         # fence just before this pick moved the count is then ordered against it.
         with writer.commit:
+            if still is not None and not still():
+                return
             for key in keys & set(writer.proposed):
                 if not any(writer.proposed[key] is entry for entry in keep):
                     del writer.proposed[key]

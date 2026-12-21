@@ -63,6 +63,7 @@ if TYPE_CHECKING:
         consume_reinjection,
         context_meter_reading,
         cron_tab_name,
+        current_job,
         declared_mcp_not_ready_note,
         declared_mcp_note_change,
         engine_attributed_model,
@@ -334,9 +335,9 @@ async def _cron_run_single(
 
         _fire_execution = cron_execution
 
-        def _fire_mode() -> str:
+        def _fire_mode(of: Any = job) -> str:
             return fire_approval_mode(
-                job, _fire_execution, live.snapshot() or getattr(self, "_cfg", None)
+                of, _fire_execution, live.snapshot() or getattr(self, "_cfg", None)
             )
 
         _single_mode = _fire_mode()
@@ -551,7 +552,9 @@ async def _cron_run_single(
                             + f": {job.name}",
                             on_host_decision=cancelled_wait_raises,
                         ),
-                        holds=lambda: _fire_mode() == "auto",
+                        # Read from the scheduler's current record of the job,
+                        # so a switch off Trust asks at the next call.
+                        holds=lambda: _fire_mode(current_job(self.cron_svc, job)) == "auto",
                     )
                     if _single_mode == "auto"
                     else self._interactive_approval(
@@ -566,8 +569,12 @@ async def _cron_run_single(
             on_tool_gate=_gate.note,
             # The job's own Reads as the prompt was taken (``cap.reads_at_capture``),
             # which a later change or a policy deny can withdraw per request but
-            # never add (``reads_job_holds``).
-            trust_reads=(lambda: reads_job_holds(job)) if cap.reads_at_capture else None,
+            # never add (``reads_job_holds`` on the scheduler's current record).
+            trust_reads=(
+                (lambda: reads_job_holds(current_job(self.cron_svc, job)))
+                if cap.reads_at_capture
+                else None
+            ),
             on_complete=_note_complete,
             on_compaction=_note_compaction,
             fallback_models=configured_fallback_chain(),

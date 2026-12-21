@@ -932,6 +932,14 @@ def validate_config_data(data: dict) -> dict:
         for name in SHADOW_RETIRED_STAGES:
             if memory.get(name) == "shadow":
                 memory[name] = "enforce"
+    # 3g. A bare ``normal`` in ``dashboard.default_approval_mode`` is the old default
+    # every full save wrote; the loader reads it as All chats off
+    # (``_default_approval_mode_from``), so it is checked as ``off`` and loads quietly.
+    dashboard = data.get("dashboard")
+    if isinstance(dashboard, dict) and dashboard.get("default_approval_mode") == "normal":
+        from kiro_crew.config.sections_dashboard import ALL_CHATS_OFF
+
+        dashboard["default_approval_mode"] = ALL_CHATS_OFF
 
     # 4. Preserve numeric values written by older config writers.
     _coerce_legacy_numeric_values(data, JSON_SCHEMA)

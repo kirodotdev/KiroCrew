@@ -59,7 +59,8 @@ CI loads `pr_status.py` too: copy the whole `kirocrew-prepare-pr/` directory, ne
 entry point. `local_review.py` needs the siblings `_review_base_files.py`,
 `_review_models.py` (which model each review lane runs on), `_review_action_lanes.py`
 (the UX, First Principles, Design and Security Scope lanes), `_review_stale_copy.py`
-(the stale-copy hint on a parity failure) and
+(the stale-copy hint on a parity failure), `_review_patch.py` (the patch each lane
+reads, rendered with the target branch tip's attributes) and
 `_review_quoting.py` (the commands that run the base commit's copy, and their POSIX,
 PowerShell and cmd.exe lines, which `resolve_profile.py` needs for its refusal too,
 `push_guard.py` for its refusals and `regen_shared.py` for its amend hint). The first reads a
