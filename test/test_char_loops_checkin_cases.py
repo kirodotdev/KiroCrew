@@ -33,6 +33,7 @@ from kiro_crew.cron_service.model import CronSchedule
 from kiro_crew.cron_service.schedule import compute_next_run_ts
 from kiro_crew.dashboard import goal_reminder, mate_welcome
 from kiro_crew.monitoring.models import MonitorBudgets
+from kiro_crew.testing.wait import finished
 
 _NY = ZoneInfo("America/New_York")
 
@@ -348,7 +349,7 @@ async def test_run_now_hands_a_managed_check_in_to_the_same_callback(tmp_path: P
     try:
         first = asyncio.ensure_future(svc.run_job(job.id))
         assert svc.is_running(job.id)
-        assert await svc.run_job(job.id) is False
+        assert await finished(svc.run_job(job.id), "the duplicate Run Now refusal") is False
         release.set()
         assert await asyncio.wait_for(first, 30) is True
         assert seen == [key]
@@ -356,4 +357,5 @@ async def test_run_now_hands_a_managed_check_in_to_the_same_callback(tmp_path: P
         assert total == 1
         assert "skipped: the Bot is busy" in str(runs[0])
     finally:
+        release.set()
         await svc.stop()
