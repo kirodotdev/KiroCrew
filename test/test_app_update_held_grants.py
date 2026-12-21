@@ -624,3 +624,14 @@ def test_a_first_registration_whose_record_write_fails_is_refused(monkeypatch):
     assert not result.ok
     assert result.error_code == "app_update_grants_record"
     assert get_app(APP) is None
+
+
+def test_a_re_registration_publishes_frame_origins_before_it_returns(monkeypatch):
+    from kiro_crew.apps import frame_sources
+
+    calls = []
+    monkeypatch.setattr(frame_sources, "refresh_frame_sources", lambda: calls.append(1) or "")
+    manifest = {"name": APP, "version": "1.0.0", "permissions": {"events": []}}
+    assert register_external_app(APP, "1.0.0", "Test App", manifest_data=manifest).ok
+
+    assert calls

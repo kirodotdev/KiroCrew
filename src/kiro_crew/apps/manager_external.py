@@ -463,8 +463,6 @@ def register_external_app(
                     # The set first, exactly as it was before this registration.
                     if manifest_data:
                         _restore_approved_grants(name, prior_grants_text)
-                    if declared_recorded:
-                        protected_app_state.restore_declared_before(name, prior_declared_text)
                     # A widening write that turned the app off recorded a disable; the
                     # rollback puts the record back, so it puts that mark back too.
                     protected_app_state.set_owner_disabled(name, prior_owner_disabled)
@@ -472,6 +470,9 @@ def register_external_app(
                         atomic_write(meta_path, prior_meta_text)
                     else:
                         _write_installed(name, existing)
+                    # Last, as ``restore_app``: a fault here leaves the app put back.
+                    if declared_recorded:
+                        protected_app_state.restore_declared_before(name, prior_declared_text)
                 except OSError as rollback_exc:
                     rollback_errors.append(f"metadata rollback failed: {rollback_exc}")
                 try:
@@ -568,6 +569,20 @@ def register_external_app(
             manifest_path = dest / APP_MANIFEST_FILENAME
             atomic_write(manifest_path, json.dumps(manifest_data, indent=2) + "\n")
 
+    # Audited as soon as the grants are stored, before any later step can fail.
+    if update_approved:
+        sel().log_api_access(
+            caller="app_register",
+            operation="grants_approved",
+            outcome="auto_on_update",
+            resources=f"name={name!r} {update_approved}",
+        )
+    if manifest_data:
+        # Before the caller announces app_reload: an approved frame origin must be in
+        # the published CSP the reloaded dashboard is served (``frame_sources``).
+        from kiro_crew.apps.frame_sources import refresh_frame_sources  # noqa: PLC0415
+
+        refresh_frame_sources()
     # Ensure data directory exists
     app_data_dir(name)
 
@@ -618,13 +633,6 @@ def register_external_app(
             secret = ""
 
     action = "updated" if existing else "registered"
-    if update_approved:
-        sel().log_api_access(
-            caller="app_register",
-            operation="grants_approved",
-            outcome="auto_on_update",
-            resources=f"name={name!r} {update_approved}",
-        )
     logger.info(
         "External app %s %s: v%s (origin=%s, resources=%s, lifecycle=%s)",
         name,

@@ -1230,6 +1230,17 @@ def update_app(
         _remove_tree(new_pin)
         protected_app_ui.discard(previous_ui)
 
+    # Audited as soon as the swap commits, before any later step can fail.
+    from kiro_crew.apps.update_held_grants import approved_by_update
+
+    update_approved = "" if _adoption else approved_by_update(prior_approved, approved_grants)
+    if update_approved:
+        sel().log_api_access(
+            caller="app_update",
+            operation="grants_approved",
+            outcome="auto_on_update",
+            resources=f"name={name!r} {update_approved}",
+        )
     # The record write inside the swap left the Crew API grant alone (the approved
     # set reads as empty while the swap is open); narrow it now, on the live manifest.
     # Deferred: keeps the Crew API grant code off the facade's import path.
@@ -1256,16 +1267,6 @@ def update_app(
         manifest.version,
         source,
     )
-    from kiro_crew.apps.update_held_grants import approved_by_update
-
-    update_approved = "" if _adoption else approved_by_update(prior_approved, approved_grants)
-    if update_approved:
-        sel().log_api_access(
-            caller="app_update",
-            operation="grants_approved",
-            outcome="auto_on_update",
-            resources=f"name={name!r} {update_approved}",
-        )
     from kiro_crew.apps.startup_modules import withdrawal_notice
 
     startup_notice = (
