@@ -55,7 +55,7 @@ Google has no API for these. The script prints each link with your project alrea
 
 ### 3. Paste once
 
-In Kiro Crew open **Settings → Connections** and click the **Google** entry open. Paste the Client ID and Client secret, leave **Also save on Google Drive, …** on, and click **Save**. All six Google products now show **Configured**. (To change the Client ID later, enter the secret again too: while **Also save on** is on, **Save** stays off until you do, so every product listed under **Also save on** gets the same ID and secret. A Google product saved earlier with a different Client ID shows its own form below and is not changed by this **Save**; update it in that form.) Then click **Connect** on each product you want, in the same entry.
+In Kiro Crew open **Settings → Connections** and click the **Google** entry open. Paste the Client ID and Client secret, leave **Also save on Google Drive, …** on, and click **Save**. All six Google products now show **Configured**. (To change the Client ID later, enter the secret again too. The shared **Save** writes the new pair to each product under **Also save on** whose credentials are not set by environment variables, and while at least one such product is listed, **Save** stays off until you enter the secret. A product whose ID and secret both come from environment variables keeps them. A Google product saved earlier with a different Client ID shows its own form below and is not changed by this **Save**; update it in that form.) Then click **Connect** on each product you want, in the same entry.
 
 On **External / Testing** Google shows "Google hasn't verified this app" at sign-in; click **Continue**. That is expected for a private app.
 
