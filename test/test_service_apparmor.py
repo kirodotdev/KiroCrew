@@ -116,15 +116,16 @@ class TestAppArmorGate:
         assert "apparmor-utils" in stale
         assert "same options as before" in stale
 
-    def test_remedy_names_the_command_the_caller_ran(self, monkeypatch):
-        """A service install re-runs service install; a launcher install keeps its --path."""
+    def test_install_remedy_says_to_repeat_the_command(self, monkeypatch):
+        """An install cannot know how it was started, so it never names a bare command."""
         aa = self._gate(monkeypatch, parser=None)
         nop = None
-        service = aa.install(nop, nop, nop, 1000, 1000, "/opt/kiro/App.AppImage")
-        assert "`kirocrew service install`" in service.message
-        launcher = aa.install_launcher(nop, nop, nop, 1000, 1000, "/opt/kiro/App.AppImage")
-        expected = "`kirocrew sandbox install-profile --path /opt/kiro/App.AppImage`"
-        assert expected in launcher.message
+        for outcome in (
+            aa.install(nop, nop, nop, 1000, 1000, "/opt/kiro/App.AppImage"),
+            aa.install_launcher(nop, nop, nop, 1000, 1000, "/opt/kiro/App.AppImage"),
+        ):
+            assert "run the same command again" in outcome.message
+            assert "`kirocrew" not in outcome.message
 
     def test_unrestricted_host_stays_not_needed(self, monkeypatch):
         aa = self._gate(monkeypatch, sysctl="0", parser=None)

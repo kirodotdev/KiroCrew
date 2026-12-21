@@ -215,12 +215,17 @@ class BlockedReason(str):
     """A ``should_install`` reason for a host that needs the profile but cannot get it."""
 
 
-def parser_remedy(rerun: str) -> str:
-    """The fix for an unusable parser, ending in the command that fits the caller."""
-    return (
-        "Install apparmor-utils (apparmor_parser 4.x or newer), then re-run "
-        f"`{rerun}` with the same options as before."
-    )
+def parser_remedy(rerun: str | None = None) -> str:
+    """The fix for an unusable parser.
+
+    An install caller passes no *rerun*: it cannot know how the operator started the
+    command (bundled CLI path, port override), so it says to repeat that command.
+    Status names the command to run.
+    """
+    again = "run the same command again"
+    if rerun:
+        again = f"re-run `{rerun}` with the same options as before"
+    return f"Install apparmor-utils (apparmor_parser 4.x or newer), then {again}."
 
 _LAUNCHER_RERUN = "kirocrew sandbox install-profile"
 
@@ -230,16 +235,12 @@ def _launcher_rerun(exec_path: str | None) -> str:
     return f"{_LAUNCHER_RERUN} --path {shlex.quote(exec_path)}" if exec_path else _LAUNCHER_RERUN
 
 
-def skipped_outcome(reason: str, rerun: str = _LAUNCHER_RERUN) -> ProfileOutcome:
-    """The outcome for ``should_install`` saying no: not needed, or needed but blocked.
-
-    *rerun* is the command the caller was run as, so the remedy does not send a
-    service install to the launcher command or drop an explicit ``--path``.
-    """
+def skipped_outcome(reason: str) -> ProfileOutcome:
+    """The outcome for ``should_install`` saying no: not needed, or needed but blocked."""
     if isinstance(reason, BlockedReason):
         return ProfileOutcome(
             False,
-            f"AppArmor profile cannot be installed: {reason}. {parser_remedy(rerun)}",
+            f"AppArmor profile cannot be installed: {reason}. {parser_remedy()}",
             ok=False,
         )
     return ProfileOutcome(False, f"AppArmor profile not needed: {reason}")
@@ -552,7 +553,7 @@ def install(
     """
     needed, reason = should_install()
     if not needed:
-        return skipped_outcome(reason, "kirocrew service install")
+        return skipped_outcome(reason)
     parser = parser_path()
     version = parser_version(parser) if parser else None
     if parser is None or version is None:  # pragma: no cover - should_install covers
@@ -1240,7 +1241,7 @@ def install_launcher(
     """
     needed, reason = should_install()
     if not needed:
-        return skipped_outcome(reason, _launcher_rerun(exec_path))
+        return skipped_outcome(reason)
 
     target = exec_path or default_exec_path()
     if not target:

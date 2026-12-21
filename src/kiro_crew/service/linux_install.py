@@ -480,7 +480,7 @@ def install(*, headless: bool = False) -> apparmor.ProfileOutcome:
     profile_outcome = (
         install_apparmor_profile(_current_uid(user))
         if needs_profile
-        else apparmor.skipped_outcome(profile_reason, "kirocrew service install")
+        else apparmor.skipped_outcome(profile_reason)
     )
 
     reload_res = _systemctl("daemon-reload")
