@@ -599,6 +599,11 @@ WINDOWS_MASK_STATE_FOLDERS: dict = {
         {"env": "COPILOT_HOME", "home": [".copilot"], "leaf": ""},
         {"env": "LOCALAPPDATA", "home": ["AppData", "Local"], "leaf": "copilot"},
     ),
+    ACP_BACKEND_PI: (
+        {"env": "PI_CODING_AGENT_DIR", "home": [".pi", "agent"], "leaf": ""},
+        {"env": "PI_CODING_AGENT_SESSION_DIR", "home": None, "leaf": ""},
+        {"env": "", "home": [".pi", "pi-acp"], "leaf": ""},
+    ),
     ACP_BACKEND_OPENCODE: (
         {"env": "XDG_DATA_HOME", "home": [".local", "share"], "leaf": "opencode"},
         {"env": "XDG_STATE_HOME", "home": [".local", "state"], "leaf": "opencode"},

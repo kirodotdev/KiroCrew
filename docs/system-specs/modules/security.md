@@ -4124,8 +4124,8 @@ under `(allow default)`, never an edition-resolved or user-writable executable.
 Native Windows has no sandbox backend: `detect_backend()` answers `none`,
 `credential_mask_applies` answers False and `wrap_argv` is unchanged, so every
 cron, hook, app backend and MCP probe keeps the Windows default described above.
-Four enforced harnesses are masked there by a narrower mechanism, so they can
-start: Codex, OpenCode, Copilot CLI and Strands, the keys of
+Five enforced harnesses are masked there by a narrower mechanism, so they can
+start: Codex, OpenCode, Copilot CLI, Pi and Strands, the keys of
 `tool_gate.WINDOWS_MASK_STATE_FOLDERS`. Membership is a claim that the harness was
 driven live under the mask on a Windows host; an enforced harness that is not
 listed keeps the refusal.
@@ -4333,6 +4333,16 @@ any other folder keeps its check.
   leaf, so a label one of them left would stop every later Strands session. A
   host where an earlier version already labelled it needs the label taken off
   once by hand.
+- Pi keeps its sign-in in `auth.json` inside its own state folder. Pi's mask spares
+  it (`ADAPTER_OWN_CREDENTIAL_LEAVES`), every other masked harness of the same
+  release leaves it alone once Pi's folder is Low (`other_state`), and each Pi spawn
+  relabels the folder writable. A concurrent gateway of a release that does not list
+  Pi in `WINDOWS_MASK_STATE_FOLDERS` still hides it, so Pi reports that it is not
+  signed in until that gateway stops. Pi's `bash` tool runs MSYS Git Bash, which
+  fails at Low integrity (`NtCreateDirectoryObject` returns `0xC0000022`), so on
+  Windows the gate extension's `session_start` swaps an active `bash` for
+  `powershell` and leaves a selection without `bash` as it is. The version floor on
+  Windows is `PI_WINDOWS_MIN_VERSION` (1.1.0).
 - On Windows a Strands launch that needs provider keys (from Kiro Crew's vault
   or a preset's flags) is refused. The one-time key file sits in the session's
   scratch window, which another masked session of the same user can read at Low

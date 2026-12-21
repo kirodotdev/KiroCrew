@@ -1473,6 +1473,15 @@ this build has not classified is refused as an unreadable identity. "Always
 allow" stays Crew's own grant; Strands offers only `allow` / `deny`, and Crew
 answers `allow` (one call) for both choices, never writing Strands' config.
 
+**Pi: the shell verdict comes from the gate envelope's kind.** pi-acp cards
+every tool but `bash` as `other`, so the shell verdict cached from its
+`tool_call` card would classify pi's `powershell` tool, the model's shell on
+Windows, as a non-command. On Pi the envelope decides instead: a call is a
+command when its `kind` is `execute` or its tool is `bash` or `powershell`
+(`_PI_SHELL_TOOLS`). The gate extension maps both tools to `execute`
+(`KIND_BY_TOOL`) and forwards their `command` whole (`WHOLE_KEYS`), so both
+reach the command tiers.
+
 Both the shared runtime and the legacy direct `AcpClient` route permission
 frames through `_dispatch.build_permission_event`, including the same provenance
 flags. The builder accepts string, integer, and float request ids, with booleans

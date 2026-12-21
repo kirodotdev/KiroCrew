@@ -271,6 +271,9 @@ _DENY_OPTION_IDS: frozenset[str] = frozenset(
 GATE_ENVELOPE_MARKER = "kiro-crew-gate"
 
 
+_PI_SHELL_TOOLS = frozenset({"bash", "powershell"})
+
+
 def gate_envelope(tool_call: dict[str, Any], nonce: str | None) -> dict[str, Any] | None:
     """The tool call a gate-extension confirm dialog is asking about, or ``None``.
 
@@ -1182,6 +1185,8 @@ def build_permission_event(
         # envelope's owner decides: only the harness's own ``shell`` built-in is a
         # command. An unclassified call resolves nothing (and is refused).
         cached_shell = strands_identity.is_shell if strands_identity is not None else None
+    elif harness_backend == ACP_BACKEND_PI and envelope is not None:
+        cached_shell = is_shell_kind(envelope["kind"]) or envelope["title"] in _PI_SHELL_TOOLS
     elif cached_shell is None and envelope is not None:
         # The envelope's kind is the gate extension's own rendering of the
         # harness's tool name -- Kiro Crew's code reading the harness's event, the
