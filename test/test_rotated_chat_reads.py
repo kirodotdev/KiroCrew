@@ -541,40 +541,6 @@ async def test_a_header_written_after_a_headerless_rotation_still_refuses_the_ed
 
 
 @pytest.mark.asyncio
-async def test_a_rewind_that_keeps_sub_agents_refuses_a_headerless_transcript(
-    tmp_path, monkeypatch
-):
-    """A file with no metadata line cannot show a rotation during the swap, so none starts."""
-    import kiro_crew.history as history
-
-    state, slot, key = await _open_chat_at_the_cap(tmp_path, monkeypatch, turns=150)
-    held = next(m for m in slot.messages if m.get("content") == "question 149")
-    log = state.conversation_log
-    path = log._path(key)
-    monkeypatch.setattr(history, "_SESSION_MAX_BYTES", path.stat().st_size * 100)  # far from it
-    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
-    assert '"_type"' in lines[0]
-    path.write_text("".join(lines[1:]), encoding="utf-8")  # a legacy channel transcript
-    log._invalidate_cache(key)
-    monkeypatch.setattr(
-        "kiro_crew.dashboard.chat_utils_completion.subagents_attached_async",
-        AsyncMock(return_value=True),
-    )
-    state.sessions.swap_conversation = AsyncMock(return_value="swapped")
-    state.sessions.discard_conversation = AsyncMock(return_value=True)
-    async with TestClient(TestServer(_make_app(state))) as client:
-        resp = await client.post(
-            "/api/chat/slots/s1/rewind", json={"ts": held["ts"], "content": "edited"}
-        )
-        body = await resp.json()
-    assert resp.status == 409, body
-    assert body["code"] == "rewind_rotated_chat"
-    state.sessions.swap_conversation.assert_not_awaited()
-    state.sessions.discard_conversation.assert_not_awaited()
-    assert "edited" not in _corpus(state, key)
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("route", ["edit-resend", "rewind"])
 async def test_a_hand_off_that_fails_after_the_commit_keeps_the_edit(tmp_path, monkeypatch, route):
     """The edit is on disk, so the cleared resume id is not put back."""

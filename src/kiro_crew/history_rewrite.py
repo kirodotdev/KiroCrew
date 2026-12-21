@@ -689,15 +689,16 @@ class HistoryRewriteCoordinator:
         # Retained row offsets have changed.  Reset consolidation progress and
         # advance the content identity so any in-flight consolidation or derived
         # sidecar tied to the old body is rejected even though mtime is restored.
-        if metadata_line:
-            try:
-                metadata = json.loads(metadata_line)
-                metadata["last_consolidated"] = 0
-                metadata["rotated_at"] = _history_facade().metadata_now_iso()
-                metadata["rotation_generation"] = _rotation_generation(metadata) + 1
-                metadata_line = json.dumps(metadata) + "\n"
-            except json.JSONDecodeError:
-                pass
+        # A file with no metadata line gets one here, so a truncating save pinned
+        # at generation 0 sees this rotation too.
+        try:
+            metadata = json.loads(metadata_line) if metadata_line else {"_type": "metadata"}
+            metadata["last_consolidated"] = 0
+            metadata["rotated_at"] = _history_facade().metadata_now_iso()
+            metadata["rotation_generation"] = _rotation_generation(metadata) + 1
+            metadata_line = json.dumps(metadata) + "\n"
+        except json.JSONDecodeError:
+            pass
 
         # Synced before the rename, as compaction is: an unsynced replacement can
         # come back empty after a power loss, and the kept rows are in no archive.

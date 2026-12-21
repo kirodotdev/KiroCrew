@@ -620,9 +620,7 @@ def _save_slot_to_history(
                 _write_guards.rotation_generation(existing_meta) != expected_rotation_generation
                 or (
                     expected_rotation_generation == 0
-                    and _write_guards.may_have_rotated_unseen(
-                        state.conversation_log, history_key, has_header=bool(existing_meta)
-                    )
+                    and _write_guards.may_have_rotated_unseen(state.conversation_log, history_key)
                 )
             ):
                 logger.warning(

@@ -175,30 +175,35 @@ def _near_rotation(conv_log, key: str) -> bool:
     return size * 2 >= history._SESSION_MAX_BYTES
 
 
-def _headerless(conv_log, key: str) -> bool:
-    """Whether *key*'s transcript file has no metadata line; an unreadable one counts.
-
-    No file yet is not headerless: nothing on disk can rotate, and the save
-    writes a new file with its metadata line.
-    """
-    if conv_log is None:
-        return False
-    try:
-        return conv_log._path(key).exists() and not conv_log.get_metadata(key)
-    except Exception:  # noqa: BLE001 - unreadable metadata refuses the swap
-        logger.warning("rewind: metadata of %s unreadable", key, exc_info=True)
-        return True
-
-
 def _save_refused_by_rotation(conv_log, key: str) -> bool:
-    """Whether a refused truncating save was the rotation guard's; unreadable counts."""
-    if _rotated(conv_log, key):
-        return True
-    try:
-        headerless = conv_log is not None and not conv_log.get_metadata(key)
-    except Exception:  # noqa: BLE001 - unreadable metadata refuses as rotated
-        return True
-    return headerless and _near_rotation(conv_log, key)
+    """Whether a refused truncating save was the rotation guard's; unreadable counts.
+
+    Every rotation advances the generation, a file with no metadata line included,
+    and leaves archived rows, so the rows tell.
+    """
+    return _rotated(conv_log, key)
+
+
+async def refused_save_answer(
+    conv_log, slot, expected_history_key: str, rebound_code: str
+) -> web.Response | None:
+    """The answer to a refused truncating save, or ``None`` for the caller's generic 503.
+
+    A tab that now points at another transcript was rebound while saving, whatever
+    that file holds: the route's *rebound_code*, as its commit-side check answers.
+    Otherwise the rotation is read on the transcript the edit pinned.
+    """
+    if slot_history_key(slot) != expected_history_key:
+        return web.json_response(
+            {
+                "error": "the conversation changed while saving; retry the edit",
+                "code": rebound_code,
+            },
+            status=503,
+        )
+    if await asyncio.to_thread(_save_refused_by_rotation, conv_log, expected_history_key):
+        return _rotated_chat_refusal()
+    return None
 
 
 def _slot_rebound_refusal() -> web.Response:
@@ -345,12 +350,6 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
         # The generation is read first: a rotation between the two reads then
         # shows in one of them, and the truncating save refuses on a newer one.
         rotation_key = slot_history_key(slot)
-        # A swap cannot be undone if the save then refuses. A file with no
-        # metadata line records no generation, so a rotation of it during the
-        # swap could not be seen: read that before anything else.
-        swap_headerless = keep_children and await asyncio.to_thread(
-            _headerless, state.conversation_log, rotation_key
-        )
         rotation_basis, rotated = await asyncio.to_thread(
             _rotation_probe, state.conversation_log, rotation_key
         )
@@ -375,11 +374,6 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
             return slot_not_found()
         if rotated:
             return _rotated_chat_refusal()
-        if swap_headerless:
-            return _rotated_chat_refusal(
-                "this chat can't be edited while its sub-agents are running; "
-                "fork the chat to edit it"
-            )
         if near_rotation:
             return _rotated_chat_refusal(
                 "this chat is too long to edit while its sub-agents are running; "
@@ -1342,11 +1336,12 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                     "history_save_refused", native_cleared=await _restore_native_pointer()
                 )
                 state.push_slots_update()
-                if await asyncio.to_thread(
-                    _save_refused_by_rotation, state.conversation_log, slot_history_key(slot)
-                ):
-                    # A rotation won the race with this rewind.
-                    return _rotated_chat_refusal()
+                answer = await refused_save_answer(
+                    state.conversation_log, slot, expected_history_key, "rewind_slot_rebound"
+                )
+                if answer is not None:
+                    # The tab was rebound, or a rotation won the race with this rewind.
+                    return answer
                 return web.json_response(
                     {
                         "error": "could not save edited conversation; retry the edit",
