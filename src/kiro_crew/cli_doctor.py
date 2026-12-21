@@ -555,10 +555,10 @@ def _is_native_executable(binary: str) -> bool:
     ``node`` on PATH, or a file that cannot be read, is not taken as native. Only a
     regular file is opened, so a named pipe on PATH cannot block the read.
     """
-    real = Path(os.path.realpath(binary))
-    if not real.is_file():
-        return False
     try:
+        real = Path(os.path.realpath(binary))
+        if not real.is_file():
+            return False
         with real.open("rb") as fh:
             magic = fh.read(4)
     except OSError:

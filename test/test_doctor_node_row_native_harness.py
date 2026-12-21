@@ -90,6 +90,13 @@ def test_an_unreadable_resolved_binary_needs_node(monkeypatch, tmp_path: Path) -
     assert _need(monkeypatch, [ACP_BACKEND_OPENCODE], str(binary))
 
 
+def test_a_failed_stat_of_the_resolved_binary_needs_node(monkeypatch, tmp_path: Path) -> None:
+    binary = tmp_path / "opencode"
+    binary.write_bytes(b"\x7fELF")
+    monkeypatch.setattr(Path, "is_file", lambda self: (_ for _ in ()).throw(OSError))
+    assert _need(monkeypatch, [ACP_BACKEND_OPENCODE], str(binary))
+
+
 def test_a_windows_pe_binary_needs_no_node(monkeypatch, tmp_path: Path) -> None:
     binary = tmp_path / "opencode.exe"
     binary.write_bytes(b"MZ\x90\x00")
