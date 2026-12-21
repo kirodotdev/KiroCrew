@@ -100,6 +100,15 @@ SAFE_SITES: dict[str, str] = {
     f"{_PREPARE_PR}diff_signals.py::main::names:diff": (
         "printed as git prints it; the signals read -z records and changed_paths unquotes each name"
     ),
+    f"{_PREPARE_PR}diff_signals.py::adopted_wheel_copy_check::names:diff": (
+        "the line form PR Hygiene feeds adopted_wheel_copy_check.py, which reads it as such"
+    ),
+    f"{_PREPARE_PR}diff_signals.py::_pins_bytes::names:ls-tree": (
+        "existence only; ls-tree takes its paths literally"
+    ),
+    f"{_PREPARE_PR}diff_signals.py::adopted_wheel_copy_check::names:ls-tree": (
+        "existence only; ls-tree takes its paths literally"
+    ),
     # Read in line form, each name unquoted.
     "scripts/ci_test_map.py::git_name_status::names:diff": "parse_name_status unquotes each name",
     "src/kiro_crew/dashboard/file_api/git_panel.py::api_project_git_status._run::names:status": (
