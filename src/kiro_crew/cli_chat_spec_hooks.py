@@ -10,7 +10,7 @@ runner, a channel turn and a cron turn already do. ``kirocrew chat`` does throug
   backend receives, into the prompt's ``[Hook context]`` block;
 * the spec's ``PreToolUse`` on each permission request, before the y/n prompt
   (``cli_chat._spec_hook_refusal``, which reads :attr:`ChannelTurnHooks.spec`),
-  re-read for the new agent after a mid-turn switch (:func:`switched`);
+  re-read for the new agent after a mid-turn switch (``ChannelTurnHooks.switched``);
 * ``PostToolUse`` on each call's terminal result;
 * ``Stop`` with the reply once the turn landed (``channel_spec_hooks.fire_stop``).
 
@@ -26,7 +26,6 @@ import string
 import sys
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.prompt_segments import SOURCE_USER, PromptSegment, SegmentedPrompt
 from kiro_crew.terminal_safe import safe_terminal_line
 
 if TYPE_CHECKING:
@@ -61,37 +60,20 @@ async def start(
     On a new session prints the spec's notices and fires ``AgentSpawn``; always
     fires ``UserPromptSubmit``. Their output goes in front of *prompt*.
     """
+    from kiro_crew.channel_spec_hooks import open_prompt
     from kiro_crew.cli_chat_context import _is_harness_command
-    from kiro_crew.messaging.script_hooks import with_hook_context
 
     hooks = await turn_hooks(provider, session_key, kiro_agent, prompt)
     if hooks is None:
         return None, prompt
     if new_session:
         print_session_notices(provider, hooks, kiro_agent)
-    injected = await hooks.prompt_context(is_new=new_session)
-    # A harness runs a slash command (``/compact``) only when it opens the prompt.
+    # A harness runs a slash command (``/compact``) only when it opens the prompt:
+    # the hooks still fire, and their output stays out of it.
     if await _is_harness_command(prompt):
+        await hooks.prompt_context(is_new=new_session)
         return hooks, prompt
-    if injected and not isinstance(prompt, SegmentedPrompt):
-        # The typed text stays the user's own, so a path the hook printed is read as
-        # injected text, never as an image the user attached.
-        prompt = SegmentedPrompt([PromptSegment(SOURCE_USER, prompt)])
-    return hooks, await with_hook_context(prompt, injected)
-
-
-async def switched(provider: Any, hooks: ChannelTurnHooks, event: Any) -> ChannelTurnHooks:
-    """The hooks of the agent a mid-turn switch moved the session to.
-
-    Its ``preToolUse`` guard answers the turn's later permission requests, and its
-    other hooks the turn's later events. Nothing fires on the switch itself.
-    """
-    from kiro_crew.agent_sdk.spec_hooks import session_agent
-
-    agent = session_agent(provider, str(getattr(event, "text", "") or ""))
-    turn = hooks.turn
-    renewed = await turn_hooks(provider, turn.session_key, agent, turn.prompt)
-    return renewed if renewed is not None else hooks
+    return hooks, await open_prompt(hooks, prompt, is_new=new_session)
 
 
 #: What a printed notice is rebuilt from: printable ASCII without line breaks, and

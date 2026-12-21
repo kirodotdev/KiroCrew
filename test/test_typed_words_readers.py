@@ -89,11 +89,6 @@ READERS: dict[str, Reader] = {
         "writes the user segment of an agent-channel or Slack turn's own message; no "
         "dashboard turn",
     ),
-    "src/kiro_crew/cli_chat_spec_hooks.py::start": Reader(
-        {"SOURCE_USER": 1},
-        0,
-        "writes the user segment of the CLI chat's own typed prompt; no dashboard turn",
-    ),
     "src/kiro_crew/dashboard/chat_delivery.py::steer_into_running_turn": Reader(
         {"_shown_as_typed": 3},
         1,

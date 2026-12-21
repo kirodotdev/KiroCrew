@@ -289,6 +289,29 @@ class TestCliChatSpecObserverHooks:
         assert provider.rejected == ["r1"]
 
     @pytest.mark.asyncio
+    async def test_a_call_started_before_a_switch_fires_the_new_agents_post_tool_use(
+        self, tmp_path, runs, monkeypatch
+    ):
+        """The switch swaps the hooks in place, so the call noted before it keeps its
+        names. Fails when the switch builds new hooks: the call is unknown to them."""
+        import kiro_crew.cli_chat as cli_chat
+
+        monkeypatch.setattr(
+            cli_chat, "sel", lambda: types.SimpleNamespace(log_tool_invocation=lambda **kw: None)
+        )
+        _write_spec(hooks={})
+        _write_spec(
+            name="strict",
+            hooks={"postToolUse": [{"matcher": "execute_bash", "command": "post-strict"}]},
+        )
+
+        await self._send(
+            tmp_path, new_session=False, provider=_CallThenSwitchProvider(str(tmp_path))
+        )
+
+        assert [command for command, _ in runs] == ["post-strict"]
+
+    @pytest.mark.asyncio
     async def test_a_native_child_calls_post_tool_use_runs(self, tmp_path, runs):
         """A KAS sub-agent's finished shell call reaches the turn only as activity."""
         _write_spec(hooks={"postToolUse": [{"matcher": "execute_bash", "command": "post"}]})
@@ -377,6 +400,34 @@ class _SwitchProvider(_ScriptedKasProvider):
                 shell_classified=True,
                 tool_input=json.dumps({"command": "echo hi"}),
                 harness_tool_id="run_command",
+            ),
+        ]
+
+
+class _CallThenSwitchProvider(_SwitchProvider):
+    """A shell call starts, the session switches to ``strict``, then the call ends."""
+
+    def _frames(self) -> list:
+        from kiro_crew.providers.base import (
+            EVENT_AGENT_SWITCHED,
+            EVENT_TOOL_CALL,
+            EVENT_TOOL_RESULT,
+            LLMEvent,
+        )
+
+        return [
+            LLMEvent(
+                kind=EVENT_TOOL_CALL,
+                tool_call_id="t1",
+                title="Running: echo hi",
+                tool_kind="execute",
+                is_shell=True,
+                harness_tool_id="run_command",
+            ),
+            self._switch,
+            LLMEvent(kind=EVENT_AGENT_SWITCHED, text="strict"),
+            LLMEvent(
+                kind=EVENT_TOOL_RESULT, tool_call_id="t1", tool_status="completed", tool_output="hi"
             ),
         ]
 
