@@ -524,6 +524,9 @@ async def _execute_with_timeout(
             job.last_run_ts = seams.time.time()
             job.last_failure_hash = ""
             job.last_failure_at = 0.0
+            # The run ended on its deadline, not on the usage limit it may have met
+            # first: its row is a timeout. The job's hold for the reset stays.
+            job.usage_limit_held_run = False
             # Not counted when the run already recorded its failure (one run, one
             # failure), nor when the payload never started: a loop stall during
             # the fire-time gate would otherwise auto-pause a job that ran nothing.
@@ -646,6 +649,7 @@ async def _execute(self: CronService, job: CronJob, claim: _RunClaim | None = No
     job.quiet_run = False
     job.idle_run = False
     job.run_skipped = False
+    job.usage_limit_held_run = False
     # The callback only increments `_transient_attempts`; this method reads,
     # clears and persists it, in a `finally` so a cancelled run cannot leak a
     # half-spent retry budget into the next run.

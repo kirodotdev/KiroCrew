@@ -22,6 +22,7 @@ import math
 from typing import TYPE_CHECKING
 
 from kiro_crew.executors import _CRON_QUEUE_WAIT_SECS, cron_gate_budget
+from kiro_crew.usage_limit_cron_hold import USAGE_LIMIT_HELD_KIND
 
 if TYPE_CHECKING:
     from kiro_crew.cron_service.model import CronJob
@@ -278,6 +279,11 @@ def close_run(
     else:
         # A skipped run keeps the previous run's last_status; its row is the skip's.
         status = "success" if job.last_status == "ok" or job.run_skipped else "failure"
+        if status == "failure" and job.usage_limit_held_run:
+            # This run met a spent usage limit and held the job for its reset
+            # (``usage_limit_cron_hold``): a wait, not a failure of the job.
+            status = "held"
+            job.last_error_kind = USAGE_LIMIT_HELD_KIND
     # Attribute last_result to this run only if the run actually
     # produced it (set_run_result sets the marker). Reading it
     # unconditionally would record the PREVIOUS run's result as this

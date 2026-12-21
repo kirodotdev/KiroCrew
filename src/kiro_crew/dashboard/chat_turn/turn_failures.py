@@ -243,6 +243,10 @@ _POISON_CANARY_TIMEOUT_SECS = 30.0
 async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
     """Any other ACP error: the error card and the turn's failure record."""
     from kiro_crew.dashboard import gateway_notice as gn
+    from kiro_crew.usage_limit_pause import CHAT_RESOLVE_SECS, resolve_reset
+
+    # A Kiro 402 names no reset: read usage first, so the saved row carries it.
+    await resolve_reset(exc, timeout=CHAT_RESOLVE_SECS)
 
     _directive_loop_gen = turn._directive_loop_gen
     _directive_loop_id = turn._directive_loop_id
@@ -879,6 +883,9 @@ def _unsent_resend(turn: _ChatTurn) -> tuple[str, dict[str, Any]] | None:
 
 async def _on_error(turn: _ChatTurn, exc) -> None:
     """Any other error the turn raised."""
+    from kiro_crew.usage_limit_pause import CHAT_RESOLVE_SECS, resolve_reset
+
+    await resolve_reset(exc, timeout=CHAT_RESOLVE_SECS)  # as in _on_acp_error_card
     # As in _on_acp_error_card: a recovery the loop's cycle queued, or a turn that
     # carries its steered wake, is that cycle.
     _wake_id, _wake_gen = turn._wake_cycle or ("", 0)

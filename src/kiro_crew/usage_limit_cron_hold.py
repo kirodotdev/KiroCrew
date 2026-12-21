@@ -3,13 +3,13 @@
 The cron half of :mod:`kiro_crew.usage_limit_pause`, called by the agent run's one
 failure path (``slack/gateway_runtime/cron_failure._cron_single_failure``) before
 it alerts and charges. When the rule applies (an agent job, a spent limit that
-names its reset, the ``usage_limit_pause`` preview on), the run:
+whose reset is known), the run:
 
 - is not charged: ``consecutive_failures`` does not move, so the job does not
   march toward auto-pause or the failure backoff;
 - holds the job until the reset (``CronJob.limit_hold_until``), which every
-  schedule reader honours through ``CronJob.failure_backoff_until`` (read only
-  while the preview is on; the Schedule board does not show it as failures);
+  schedule reader honours through ``CronJob.failure_backoff_until`` (the
+  Schedule board does not show it as failures);
 - writes its ending into the job's tab, and rings the bell once per window,
   not once per job (:func:`kiro_crew.usage_limit_pause.first_notice`).
 
@@ -24,6 +24,9 @@ from datetime import datetime
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+#: ``CronJob.last_error_kind`` of a run that met a spent usage limit and held its job.
+USAGE_LIMIT_HELD_KIND = "usage_limit_held"
 
 
 def _when(reset_at: float) -> str:
@@ -48,6 +51,8 @@ def hold_for_usage_limit(job: Any, exc: BaseException, dashboard_state: Any) -> 
     current = job.limit_hold_until
     if isinstance(current, bool) or not isinstance(current, (int, float)) or current < reset_at:
         job.limit_hold_until = reset_at
+    # This run's own outcome: its history row reads ``held`` (``execution.close_run``).
+    job.usage_limit_held_run = True
     note_hold(reset_at)
     when = _when(reset_at)
     logger.warning(
@@ -79,4 +84,23 @@ def hold_for_usage_limit(job: Any, exc: BaseException, dashboard_state: Any) -> 
     return reset_at
 
 
-__all__ = ["hold_for_usage_limit"]
+def usage_limit_wait(job: Any, now: float) -> tuple[bool, float | None]:
+    """Whether *job*'s last run met a spent usage limit, and the reset it still waits for.
+
+    ``(held, until)``: *held* when the last run ended ``usage_limit_held`` (that run,
+    not an earlier one, held the job), so the Schedule list never shows it as a
+    failure; *until* is the reset while it is still ahead of *now* and the job is
+    enabled, else ``None``.
+    """
+    held = (
+        getattr(job, "last_status", None) == "error"
+        and getattr(job, "last_error_kind", "") == USAGE_LIMIT_HELD_KIND
+    )
+    at = getattr(job, "limit_hold_until", 0.0)
+    ahead = isinstance(at, (int, float)) and not isinstance(at, bool) and at > now
+    # A paused job runs at no reset, so it names none; its held outcome stays.
+    waits = held and ahead and getattr(job, "enabled", True) is not False
+    return held, (float(at) if waits else None)
+
+
+__all__ = ["USAGE_LIMIT_HELD_KIND", "hold_for_usage_limit", "usage_limit_wait"]

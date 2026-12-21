@@ -2,18 +2,20 @@
 
 Spec: ``docs/system-specs/common/error-handling.md``, "Usage limit mid-turn". The
 sub-agent half runs through the real run loop in ``test_usage_limit_pause_subagent.py``.
-Pinned here, each with the ``usage_limit_pause`` preview on and off:
+Pinned here:
 
-* which errors the rule takes: a spent limit that names a reset ahead; not a limit
-  with no reset (today's monthly/overage KAS sentences), not a throttle 429, and
-  nothing at all with the preview off;
+* which errors the rule takes: a spent limit whose reset is known, from its own
+  clause or, for a Kiro 402, from the spent windows of the newest usage reading;
+  not a limit with no known reset, not a non-Kiro limit through the windows, not a
+  throttle 429;
+* the usage reading holds background passes only after a Kiro 402 asked for it;
 * the dependency adapter: a retryable ``quota_exhausted`` on one scope with the
-  reset as ``retry_at``, or today's terminal verdict;
+  reset as ``retry_at``, or the terminal verdict;
 * the coordinator: a 5-hour wait outlives the one-hour budget and wakes one probe
   at the reset;
-* the main turn: one limit row, as today, and background passes held to the reset;
+* the main turn: one limit row, and background passes held to the reset;
 * a cron agent job: no charge, held to the reset, one bell per window for several
-  jobs, a tab row each; with the preview off, today's alert and charge.
+  jobs, a tab row each; with no known reset, the alert and charge.
 """
 
 from __future__ import annotations
@@ -36,11 +38,20 @@ from kiro_crew.taskq.dependency import (
     DependencyCoordinator,
     DependencySignal,
 )
+from kiro_crew.testing.clock import ManualClock
+from kiro_crew.usage_limit_contract import UsageWindowReading
 from kiro_crew.usage_limit_cron_hold import hold_for_usage_limit
 
 FIVE_HOUR_WITH_RESET = "Your 5-hour limit is reached. It resets in 2 hours."
 MONTHLY_NO_RESET = "The monthly usage limit has been reached"
 MONTHLY_WITH_RESET = "You've reached your monthly usage limit. It resets in 3 days."
+
+
+@pytest.fixture(autouse=True)
+def _fresh_pause_state():
+    usage_limit_pause.reset_state()
+    yield
+    usage_limit_pause.reset_state()
 
 
 def _raised(error: dict[str, Any]) -> AcpError:
@@ -59,26 +70,58 @@ def _throttle() -> AcpError:
     )
 
 
-@pytest.fixture
-def preview(monkeypatch):
-    def _set(on: bool) -> None:
-        monkeypatch.setattr(usage_limit_pause, "usage_limit_pause_on", lambda cfg=None: on)
+def _other_limit() -> AcpError:
+    """A spent limit that is not Kiro's and names no reset."""
+    exc = AcpError("You've hit your usage limit.")
+    exc.usage_limit = True
+    return exc
 
-    return _set
+
+def _windows(now: float, *, spent_in: float = 3600.0) -> list[UsageWindowReading]:
+    return [
+        UsageWindowReading("5-hour limit", 100.0, now + spent_in),
+        UsageWindowReading("Weekly limit", 40.0, now + 3 * 86400),
+    ]
 
 
 # ── which errors the rule takes ─────────────────────────────────────────────
 
 
 class TestLimitResetAt:
-    def test_a_limit_that_names_its_reset(self, preview):
-        preview(True)
+    def test_a_limit_that_names_its_reset(self):
         exc = _limit()
+        assert exc.kiro_usage_limit is True
         assert usage_limit_pause.limit_reset_at(exc) == exc.usage_limit_reset_at
 
-    def test_a_monthly_limit_that_names_its_reset_is_taken_too(self, preview):
-        preview(True)
+    def test_a_monthly_limit_that_names_its_reset_is_taken_too(self):
         assert usage_limit_pause.limit_reset_at(_limit(MONTHLY_WITH_RESET)) is not None
+
+    def test_its_own_reset_outranks_the_windows(self):
+        exc = _limit()
+        now = time.time()
+        usage_limit_pause.note_usage_windows(_windows(now, spent_in=5 * 3600))
+        assert usage_limit_pause.limit_reset_at(exc, now) == exc.usage_limit_reset_at
+
+    def test_a_kiro_limit_with_no_reset_takes_the_latest_spent_window(self):
+        exc = _limit(MONTHLY_NO_RESET)
+        assert exc.kiro_usage_limit is True and exc.usage_limit_reset_at is None
+        now = 1_800_000_000.0
+        usage_limit_pause.note_usage_windows(
+            [*_windows(now), UsageWindowReading("Weekly spent", 100.0, now + 86400)]
+        )
+        assert usage_limit_pause.limit_reset_at(exc, now) == now + 86400
+
+    def test_the_newest_reading_replaces_the_last(self):
+        exc = _limit(MONTHLY_NO_RESET)
+        now = 1_800_000_000.0
+        usage_limit_pause.note_usage_windows(_windows(now))
+        usage_limit_pause.note_usage_windows([])
+        assert usage_limit_pause.limit_reset_at(exc, now) is None
+
+    def test_a_non_kiro_limit_never_reads_the_windows(self):
+        now = 1_800_000_000.0
+        usage_limit_pause.note_usage_windows(_windows(now))
+        assert usage_limit_pause.limit_reset_at(_other_limit(), now) is None
 
     @pytest.mark.parametrize(
         "make",
@@ -87,16 +130,20 @@ class TestLimitResetAt:
             pytest.param(lambda: _limit("You've reached your usage limit."), id="generic"),
             pytest.param(_throttle, id="throttle-429"),
             pytest.param(lambda: AcpError("boom"), id="plain"),
+            pytest.param(_other_limit, id="other-limit"),
         ],
     )
-    def test_nothing_else(self, preview, make):
-        preview(True)
+    def test_nothing_else(self, make):
         assert usage_limit_pause.limit_reset_at(make()) is None
 
-    def test_a_reset_not_ahead_or_too_far(self, preview):
-        preview(True)
+    def test_a_throttle_never_reads_the_windows(self):
+        now = 1_800_000_000.0
+        usage_limit_pause.note_usage_windows(_windows(now))
+        assert usage_limit_pause.limit_reset_at(_throttle(), now) is None
+
+    def test_a_reset_not_ahead_or_too_far(self):
         exc = _limit()
-        now = time.time()
+        now = 1_800_000_000.0
         exc.usage_limit_reset_at = now - 1
         assert usage_limit_pause.limit_reset_at(exc, now) is None
         exc.usage_limit_reset_at = now + usage_limit_pause.MAX_RESET_AHEAD_SECS + 60
@@ -104,39 +151,152 @@ class TestLimitResetAt:
         exc.usage_limit_reset_at = True
         assert usage_limit_pause.limit_reset_at(exc, now) is None
 
-    def test_preview_off(self, preview):
-        preview(False)
-        assert usage_limit_pause.limit_reset_at(_limit()) is None
 
-    def test_the_preview_is_read_only_for_a_limit_with_a_reset(self, monkeypatch):
-        reads: list[object] = []
-        monkeypatch.setattr(
-            usage_limit_pause, "usage_limit_pause_on", lambda cfg=None: reads.append(cfg)
-        )
-        usage_limit_pause.limit_reset_at(_throttle())
-        usage_limit_pause.limit_reset_at(_limit(MONTHLY_NO_RESET))
-        assert reads == []
+class TestUsageRefresh:
+    def test_a_kiro_402_asks_for_one_refresh(self):
+        assert usage_limit_pause.take_refresh_request() is False
+        _limit(MONTHLY_NO_RESET)
+        assert usage_limit_pause.take_refresh_request() is True
+        assert usage_limit_pause.take_refresh_request() is False
 
-    def test_the_real_switch_is_the_registered_preview(self):
-        from kiro_crew.config.sections_dashboard import FEATURE_PREVIEW_FLAGS
+    def test_a_throttle_asks_for_none(self):
+        _throttle()
+        assert usage_limit_pause.take_refresh_request() is False
 
-        assert usage_limit_pause.USAGE_LIMIT_PAUSE_PREVIEW in FEATURE_PREVIEW_FLAGS
+    def test_a_spent_window_alone_holds_nothing(self):
+        now = time.time()
+        usage_limit_pause.note_usage_windows(_windows(now))
+        assert usage_limit_pause.hold_until(now) is None
+
+    def test_after_a_kiro_402_the_reading_holds_until_the_spent_window_resets(self, monkeypatch):
+        clock = ManualClock()
+        clock.install(monkeypatch, usage_limit_pause)
+        now = clock.time()
+        usage_limit_pause.request_usage_refresh()
+        # A reading with no spent window keeps the request for the next one.
+        usage_limit_pause.note_usage_windows([UsageWindowReading("5-hour limit", 90.0, now + 60)])
+        assert usage_limit_pause.hold_until(now) is None
+        usage_limit_pause.note_usage_windows(_windows(now))
+        assert usage_limit_pause.hold_until(now) == now + 3600
+        # One 402, one hold: a later reading does not move it.
+        usage_limit_pause.note_usage_windows(_windows(now, spent_in=7200))
+        assert usage_limit_pause.hold_until(now) == now + 3600
+
+    def test_a_402_too_long_ago_holds_nothing(self, monkeypatch):
+        clock = ManualClock()
+        clock.install(monkeypatch, usage_limit_pause)
+        usage_limit_pause.request_usage_refresh()
+        clock.advance(usage_limit_pause._LIMIT_MET_SECS + 1)
+        now = clock.time()
+        usage_limit_pause.note_usage_windows(_windows(now))
+        assert usage_limit_pause.hold_until(now) is None
+
+    def test_a_far_reset_holds_nothing_as_it_waits_for_nothing(self, monkeypatch):
+        clock = ManualClock()
+        clock.install(monkeypatch, usage_limit_pause)
+        now = clock.time()
+        far = now + usage_limit_pause.MAX_RESET_AHEAD_SECS + 3600
+        usage_limit_pause.request_usage_refresh()
+        usage_limit_pause.note_usage_windows([UsageWindowReading("Monthly limit", 100.0, far)])
+        assert usage_limit_pause.hold_until(now) is None
+
+    def test_the_card_shows_the_reset_the_rule_resolved(self):
+        from kiro_crew.dashboard.chat_turn.recovery import _limit_reset_meta
+
+        exc = _limit(MONTHLY_NO_RESET)
+        assert _limit_reset_meta(exc) == {}
+        assert _limit_reset_meta(exc, 1_797_400_000.0) == {"reset_at": "2026-12-16T05:46:40+00:00"}
+
+    def test_resolve_reset_reads_usage_before_the_caller_decides(self):
+        import asyncio
+
+        exc = _limit(MONTHLY_NO_RESET)
+        exc.kiro_usage_limit = True
+        now = time.time()
+        calls: list[int] = []
+
+        async def refresher() -> None:
+            calls.append(1)
+            usage_limit_pause.note_usage_windows(_windows(now))
+
+        usage_limit_pause.request_usage_refresh()
+        assert usage_limit_pause.limit_reset_at(exc, now) is None
+        usage_limit_pause.set_usage_refresher(refresher)
+        try:
+            asyncio.run(usage_limit_pause.resolve_reset(exc))
+            assert calls == [1]
+            assert usage_limit_pause.limit_reset_at(exc, now) == now + 3600
+            # Known now: no second read.
+            asyncio.run(usage_limit_pause.resolve_reset(exc))
+            assert calls == [1]
+        finally:
+            usage_limit_pause.set_usage_refresher(None)
+
+    def test_resolve_reset_reads_nothing_for_another_error_or_without_a_refresher(self):
+        import asyncio
+
+        calls: list[int] = []
+
+        async def refresher() -> None:
+            calls.append(1)
+
+        plain = _limit(MONTHLY_NO_RESET)
+        plain.kiro_usage_limit = False  # another harness's limit
+        asyncio.run(usage_limit_pause.resolve_reset(plain))
+        kiro = _limit(MONTHLY_NO_RESET)
+        kiro.kiro_usage_limit = True
+        asyncio.run(usage_limit_pause.resolve_reset(kiro))  # no refresher: returns at once
+        usage_limit_pause.set_usage_refresher(refresher)
+        try:
+            asyncio.run(usage_limit_pause.resolve_reset(plain))
+        finally:
+            usage_limit_pause.set_usage_refresher(None)
+        assert calls == []
+
+    def test_a_slow_read_is_bounded(self):
+        import asyncio
+
+        exc = _limit(MONTHLY_NO_RESET)
+        exc.kiro_usage_limit = True
+
+        async def never() -> None:
+            await asyncio.Event().wait()
+
+        usage_limit_pause.set_usage_refresher(never)
+        try:
+            asyncio.run(usage_limit_pause.resolve_reset(exc, timeout=0))
+        finally:
+            usage_limit_pause.set_usage_refresher(None)
+        assert usage_limit_pause.limit_reset_at(exc) is None
+
+    def test_reset_state_drops_the_refresher(self):
+        async def refresher() -> None:
+            return None
+
+        usage_limit_pause.set_usage_refresher(refresher)
+        usage_limit_pause.reset_state()
+        assert usage_limit_pause._refresher is None and not usage_limit_pause._refreshing
+
+    def test_reset_state_forgets_everything(self):
+        now = time.time()
+        usage_limit_pause.request_usage_refresh()
+        usage_limit_pause.note_usage_windows(_windows(now))
+        usage_limit_pause.first_notice(now)
+        usage_limit_pause.reset_state()
+        assert usage_limit_pause.hold_until(now) is None
+        assert usage_limit_pause.take_refresh_request() is False
+        assert usage_limit_pause.limit_reset_at(_limit(MONTHLY_NO_RESET), now) is None
+        assert usage_limit_pause.first_notice(now)
 
 
 class TestHoldAndNotice:
-    def test_the_hold_runs_to_the_latest_reset(self, preview):
-        preview(True)
+    def test_the_hold_runs_to_the_latest_reset(self):
         now = 1_000.0
         usage_limit_pause.note_hold(now + 100)
         usage_limit_pause.note_hold(now + 50)
         assert usage_limit_pause.hold_until(now) == now + 100
         assert usage_limit_pause.hold_in_force(now + 99)
         assert not usage_limit_pause.hold_in_force(now + 100)
-
-    def test_the_hold_reads_off_with_the_preview_off(self, preview):
-        usage_limit_pause.note_hold(time.time() + 100)
-        preview(False)
-        assert not usage_limit_pause.hold_in_force()
 
     def test_one_notice_per_window(self):
         assert usage_limit_pause.first_notice(10_000.0)
@@ -148,8 +308,7 @@ class TestHoldAndNotice:
 
 
 class TestDependencyAdapter:
-    def test_preview_on_a_limit_with_a_reset_waits_on_one_scope(self, preview):
-        preview(True)
+    def test_a_limit_with_a_reset_waits_on_one_scope(self):
         exc = _limit()
         signal = acp_provider.classify(exc)
         assert signal is not None
@@ -158,23 +317,22 @@ class TestDependencyAdapter:
         assert signal.retry_at == exc.usage_limit_reset_at
         assert not signal.terminal
 
-    @pytest.mark.parametrize("on", [True, False], ids=["preview-on", "preview-off"])
-    def test_a_monthly_limit_with_no_reset_stays_terminal(self, preview, on):
-        preview(on)
+    def test_a_monthly_limit_with_no_reset_stays_terminal(self):
         signal = acp_provider.classify(_limit(MONTHLY_NO_RESET))
         assert signal is not None and signal.kind == KIND_QUOTA_EXHAUSTED
         assert signal.terminal and signal.retry_at is None
         assert signal.dependency_scope != usage_limit_pause.SCOPE
 
-    def test_preview_off_a_limit_with_a_reset_is_todays_terminal_quota(self, preview):
-        preview(False)
-        signal = acp_provider.classify(_limit())
+    def test_a_kiro_limit_waits_for_the_spent_window_of_the_reading(self):
+        exc = _limit(MONTHLY_NO_RESET)
+        reset = time.time() + 3600
+        usage_limit_pause.note_usage_windows([UsageWindowReading("5-hour limit", 100.0, reset)])
+        signal = acp_provider.classify(exc)
         assert signal is not None and signal.kind == KIND_QUOTA_EXHAUSTED
-        assert signal.terminal and signal.retry_at is None
+        assert signal.dependency_scope == usage_limit_pause.SCOPE
+        assert signal.retry_at == reset and not signal.terminal
 
-    @pytest.mark.parametrize("on", [True, False], ids=["preview-on", "preview-off"])
-    def test_a_throttle_429_is_unchanged(self, preview, on):
-        preview(on)
+    def test_a_throttle_429_is_unchanged(self):
         signal = acp_provider.classify(_throttle())
         assert signal is not None and signal.kind == KIND_RATE_LIMITED
 
@@ -265,51 +423,40 @@ class TestCoordinatorBudget:
 
 
 class TestMainTurn:
-    def test_preview_on_one_limit_row_and_background_held(self, preview):
+    def test_one_limit_row_and_background_held(self):
         from kiro_crew.dashboard.chat_turn.recovery import _terminal_error_meta
 
-        preview(True)
         exc = _limit()
         meta = _terminal_error_meta(exc)
         assert meta is not None and meta["kind"] == "usage_limit" and "reset_at" in meta
         assert usage_limit_pause.hold_until() == exc.usage_limit_reset_at
 
-    @pytest.mark.parametrize(
-        ("on", "message"),
-        [(False, FIVE_HOUR_WITH_RESET), (True, MONTHLY_NO_RESET)],
-        ids=["preview-off", "no-reset"],
-    )
-    def test_otherwise_the_row_is_todays_and_nothing_is_held(self, preview, on, message):
+    def test_with_no_known_reset_the_row_is_plain_and_nothing_is_held(self):
         from kiro_crew.dashboard.chat_turn.recovery import _terminal_error_meta
 
-        preview(on)
-        exc = _limit(message)
+        exc = _limit(MONTHLY_NO_RESET)
         meta = _terminal_error_meta(exc)
-        assert meta is not None and meta["kind"] == "usage_limit"
+        assert meta == {"kind": "usage_limit"}
         assert usage_limit_pause.hold_until() is None
 
     @pytest.mark.parametrize("backend", ["kiro", "kas"])
-    def test_background_one_liners_wait_while_held_on_a_kiro_harness(self, preview, backend):
+    def test_background_one_liners_wait_while_held_on_a_kiro_harness(self, backend):
         from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
         from kiro_crew.agent_sdk.user_rate_limit_pause import user_rate_limit_pauses_background
 
         backend = {"kiro": ACP_BACKEND_KIRO, "kas": ACP_BACKEND_KAS}[backend]
 
-        preview(True)
         sessions = MagicMock()
         sessions._configured_bg_backend_raw = lambda: backend
         assert not user_rate_limit_pauses_background(sessions)
         usage_limit_pause.note_hold(time.time() + 3600)
         assert user_rate_limit_pauses_background(sessions)
-        preview(False)
-        assert not user_rate_limit_pauses_background(sessions)
 
     @pytest.mark.asyncio
-    async def test_consolidation_dispatches_nothing_while_held(self, preview):
+    async def test_consolidation_dispatches_nothing_while_held(self):
         from kiro_crew.history_consolidation_pass import _call_llm
         from kiro_crew.history_consolidation_span import _ConsolidationNotDispatched
 
-        preview(True)
         usage_limit_pause.note_hold(time.time() + 3600)
         consolidator = MagicMock()
         consolidator._sessions = MagicMock()
@@ -332,8 +479,7 @@ def _job(job_id: str = "j", **kwargs: Any) -> CronJob:
 
 
 class TestCronHold:
-    def test_preview_on_held_uncharged_and_one_bell_per_window(self, preview):
-        preview(True)
+    def test_held_uncharged_and_one_bell_per_window(self):
         exc = _limit()
         reset = exc.usage_limit_reset_at
         state = MagicMock()
@@ -352,8 +498,7 @@ class TestCronHold:
         assert tab.call_args.args[2].startswith("Usage limit reached. The next run starts after")
         assert usage_limit_pause.hold_until() == reset
 
-    def test_the_held_job_is_not_due_until_the_reset(self, preview):
-        preview(True)
+    def test_the_held_job_is_not_due_until_the_reset(self):
         job = _job(last_run_ts=1_000.0)
         job.limit_hold_until = 1_000.0 + 3 * 3600
         assert job.failure_backoff_until(1_400.0) == job.limit_hold_until
@@ -363,22 +508,94 @@ class TestCronHold:
         job.record_success()
         assert job.limit_hold_until == 0.0
 
-    def test_turning_the_preview_off_releases_a_held_job(self, preview):
-        preview(False)
+    def test_the_hold_always_applies_and_is_not_a_failure_streak(self):
         job = _job(last_run_ts=1_000.0)
         job.limit_hold_until = 1_000.0 + 3 * 3600
-        assert job.failure_backoff_until(1_400.0) is None
-        assert is_due(job, 1_400.0)
+        assert job.failure_backoff_until(1_400.0) == job.limit_hold_until
+        assert job.failure_backoff_until(1_400.0, hold=False) is None
 
-    def test_the_board_does_not_report_a_hold_as_failures(self, preview):
+    def test_the_board_does_not_report_a_hold_as_failures(self):
         from kiro_crew.cron_service.schedule import backoff_delaying_next_run, compute_next_run_ts
 
-        preview(True)
         now = time.time()
         job = _job(last_run_ts=now)
         job.limit_hold_until = now + 3 * 3600
         assert backoff_delaying_next_run(job, now=now) is None
         assert compute_next_run_ts(job, now) >= job.limit_hold_until
+
+    def test_a_run_that_held_its_job_is_recorded_as_held(self):
+        from kiro_crew.cron_service import execution
+        from kiro_crew.usage_limit_cron_hold import USAGE_LIMIT_HELD_KIND
+
+        exc = _limit()
+        job = _job(last_run_ts=1_000.0)
+        job.last_status = "error"
+        with patch("kiro_crew.dashboard.cron_run_ending.inject_cron_run_ending_to_dashboard"):
+            assert hold_for_usage_limit(job, exc, MagicMock()) is not None
+        assert job.usage_limit_held_run is True
+        _t, status, _r = execution.close_run(
+            job, started_at=1_000.0, generation=1, being_cancelled=False
+        )
+        assert status == "held" and job.last_error_kind == USAGE_LIMIT_HELD_KIND
+
+    def test_a_later_unrelated_failure_under_a_pending_hold_is_a_failure(self):
+        from kiro_crew.cron_service import execution
+
+        # An earlier run held the job; a manual run then fails for another reason.
+        job = _job(last_run_ts=1_000.0)
+        job.limit_hold_until = 1_000.0 + 3 * 3600
+        job.last_status = "error"
+        job.usage_limit_held_run = False
+        _t, status, _r = execution.close_run(
+            job, started_at=1_100.0, generation=1, being_cancelled=False
+        )
+        assert status == "failure"
+
+    def test_a_deadline_after_the_hold_is_a_timeout_not_held(self, tmp_path):
+        import asyncio
+        import contextlib
+
+        from kiro_crew import cron as cron_seams
+        from kiro_crew.cron import CronService
+        from kiro_crew.cron_service import execution
+        from kiro_crew.testing.wait import finished
+
+        svc = CronService(base_dir=tmp_path)
+        job = _job(timeout_secs=1)  # flake-ok: the deadline is the value under test
+
+        async def turn(run: CronJob) -> None:
+            # The run met the limit and held its job, then its cleanup outlived the deadline.
+            run.usage_limit_held_run = True
+            run.last_status = "error"
+            await asyncio.Event().wait()
+
+        svc._on_job = turn
+        with contextlib.ExitStack() as stack:
+            for name in ("_pool_queue_allowance", "_gate_budget_allowance", "_vet_allowance"):
+                stack.enter_context(patch.object(cron_seams, name, lambda job: 0))
+            asyncio.run(finished(svc._execute_with_timeout(job), "the job's own deadline"))
+        assert job.usage_limit_held_run is False
+        _t, status, _r = execution.close_run(
+            job, started_at=1_000.0, generation=1, being_cancelled=False
+        )
+        assert status == "failure"
+
+    def test_the_schedule_row_names_the_wait_and_keeps_it_no_failure_after_the_reset(self):
+        from kiro_crew.usage_limit_cron_hold import USAGE_LIMIT_HELD_KIND, usage_limit_wait
+
+        job = _job(last_run_ts=1_000.0)
+        job.last_status = "error"
+        job.last_error_kind = USAGE_LIMIT_HELD_KIND
+        job.limit_hold_until = 5_000.0
+        assert usage_limit_wait(job, 4_999.0) == (True, 5_000.0)
+        # The reset passed and the next run has not run yet: still no failure.
+        assert usage_limit_wait(job, 5_000.0) == (True, None)
+        # Paused before the reset: still no failure, and no run time it will not keep.
+        job.enabled = False
+        assert usage_limit_wait(job, 4_999.0) == (True, None)
+        job.enabled = True
+        job.last_error_kind = ""
+        assert usage_limit_wait(job, 4_999.0) == (False, None)
 
     def test_a_paused_job_waits_for_no_hold(self):
         job = _job(last_run_ts=1_000.0)
@@ -387,29 +604,22 @@ class TestCronHold:
         assert job.failure_backoff_until(1_400.0) is None
 
     @pytest.mark.parametrize(
-        ("on", "make"),
-        [
-            (False, lambda: _limit()),
-            (True, lambda: _limit(MONTHLY_NO_RESET)),
-            (True, _throttle),
-        ],
-        ids=["preview-off", "no-reset", "throttle"],
+        "make",
+        [lambda: _limit(MONTHLY_NO_RESET), _throttle, _other_limit],
+        ids=["no-reset", "throttle", "other-limit"],
     )
-    def test_otherwise_nothing_is_held(self, preview, on, make):
-        preview(on)
+    def test_otherwise_nothing_is_held(self, make):
         job = _job()
         assert hold_for_usage_limit(job, make(), MagicMock()) is None
         assert job.limit_hold_until == 0.0
 
-    def test_a_command_job_is_not_held(self, preview):
-        preview(True)
+    def test_a_command_job_is_not_held(self):
         job = _job(command="echo hi")
         assert hold_for_usage_limit(job, _limit(), MagicMock()) is None
 
     @pytest.mark.parametrize("one_shot", ["at", "delete_after_run"])
-    def test_a_one_shot_is_not_held(self, preview, one_shot):
+    def test_a_one_shot_is_not_held(self, one_shot):
         """A one-shot never runs again after a failed run, so it keeps its alert."""
-        preview(True)
         if one_shot == "at":
             job = CronJob(
                 id="o", name="o", message="m", schedule=CronSchedule(kind="at", at_ts=1.0)
@@ -454,8 +664,7 @@ class TestCronFailurePath:
             await orch._cron_single_failure(job, exc, f"cron:{job.id}", False, True, False)
 
     @pytest.mark.asyncio
-    async def test_preview_on_two_jobs_one_bell_no_slack_no_charge(self, preview):
-        preview(True)
+    async def test_two_jobs_one_bell_no_slack_no_charge(self):
         orch = self._orchestrator()
         exc = _limit()
         a, b = _job("a"), _job("b")
@@ -467,16 +676,10 @@ class TestCronFailurePath:
         assert a.limit_hold_until == b.limit_hold_until == exc.usage_limit_reset_at
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("on", "message"),
-        [(False, FIVE_HOUR_WITH_RESET), (True, MONTHLY_NO_RESET)],
-        ids=["preview-off", "no-reset"],
-    )
-    async def test_otherwise_todays_alert_and_charge(self, preview, on, message):
-        preview(on)
+    async def test_with_no_known_reset_the_alert_and_charge(self):
         orch = self._orchestrator()
         job = _job()
-        await self._fail(orch, job, _limit(message))
+        await self._fail(orch, job, _limit(MONTHLY_NO_RESET))
         orch.slack.post_message.assert_awaited_once()
         assert job.consecutive_failures == 1
         assert job.limit_hold_until == 0.0
@@ -578,3 +781,48 @@ class TestTaskRunnerWatchdog:
         assert seen == [2]
         assert run.__dict__["_usage_limit_waiting"] == 1
         assert run.last_task_time > 1.0
+
+
+class TestAccountChange:
+    def test_forget_account_drops_the_windows_the_hold_and_the_pending_402(self):
+        now = time.time()
+        exc = _limit(MONTHLY_NO_RESET)  # a Kiro 402: it asks for a refresh
+        exc.kiro_usage_limit = True
+        usage_limit_pause.note_usage_windows(_windows(now))
+        assert usage_limit_pause.hold_until(now) == now + 3600
+        usage_limit_pause.request_usage_refresh()
+        usage_limit_pause.forget_account()
+        assert usage_limit_pause.hold_until(now) is None
+        assert usage_limit_pause.limit_reset_at(exc, now) is None
+        # The 402 before the switch lets no later reading start a hold.
+        usage_limit_pause.note_usage_windows(_windows(now))
+        assert usage_limit_pause.hold_until(now) is None
+
+
+class TestLimitRefreshGates:
+    def test_a_signed_out_kiro_cli_is_never_read(self):
+        import asyncio
+        from types import SimpleNamespace
+
+        from kiro_crew.dashboard import usage_limit_refresh
+        from kiro_crew.dashboard.handlers import sessions
+
+        fetched: list[bool] = []
+
+        async def fetch(*, vault_owned: bool = False) -> None:
+            fetched.append(vault_owned)
+
+        async def not_vault() -> bool:
+            return False
+
+        async def not_ready(service: object, *, max_age_secs: float) -> bool:
+            return False
+
+        with (
+            patch.object(sessions, "_vault_owns_usage", not_vault),
+            patch.object(sessions, "_whoami_skip_allowed", lambda: False),
+            patch.object(sessions, "_fetch_usage_bg", fetch),
+            patch("kiro_crew.dashboard.kiro_readiness.kiro_verified_ready", not_ready),
+        ):
+            asyncio.run(usage_limit_refresh._read(SimpleNamespace()))
+        assert fetched == []

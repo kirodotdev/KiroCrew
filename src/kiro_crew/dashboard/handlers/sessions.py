@@ -320,6 +320,7 @@ from kiro_crew import workload_identity as _workload_identity
 from kiro_crew.acp.client import _resolve_kiro_bin_for_spawn
 from kiro_crew.agent_sdk import engine_sign_in
 from kiro_crew.agent_sdk.kas_machine import person_vault_fenced
+from kiro_crew.dashboard import usage_limit_refresh as _limit_refresh
 from kiro_crew.dashboard.handlers import kiro_usage_api, kiro_usage_api_key, plan_credit_alerts
 from kiro_crew.dashboard.handlers._shared import (
     guard_owner_surface_routes,
@@ -369,6 +370,7 @@ from kiro_crew.kiro_prerequisite import (
 )
 from kiro_crew.platform_compat import _SUBPROCESS_NO_WINDOW, kill_and_reap
 from kiro_crew.sandbox import cgroup_scope_argv
+from kiro_crew.usage_limit_pause import forget_account, note_published_windows, take_refresh_request
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.sessions")
 
@@ -629,11 +631,17 @@ def _publish_usage(
     """
     global _usage_cache, _usage_cache_ts, _usage_cache_vault_fp, _vault_signin_marker
     global _usage_cache_user_id
+    # A reading for another account than the one last read: its hold is not this one's.
+    before = (_usage_cache_vault_fp, _usage_cache_user_id)
+    if names_reading(payload) and any(before) and before != (vault_fp, user_id):
+        forget_account()
     _usage_cache = payload
     _usage_cache_ts = time.time()
     _usage_cache_vault_fp = vault_fp
     _usage_cache_user_id = user_id
     _vault_signin_marker = None
+    # Only a reading that passed the account checks tells the pause rule its windows.
+    note_published_windows(payload.get("windows"))
     from kiro_crew.shared_crew.owner import set_login_email  # owner_name follows it
 
     set_login_email(payload.get("email"))
@@ -644,6 +652,7 @@ def _drop_for_account_change() -> None:
     global _usage_cache_ts
     _publish_usage({})
     _usage_cache_ts = 0.0
+    forget_account()  # the old account's windows and hold say nothing of the new one's
 
 
 def _cache_vault_failure(
@@ -1803,6 +1812,7 @@ async def api_sessions_usage(request: web.Request) -> web.Response:
     # spawns no kiro-cli, so the gate (whose only risk is that spawn) does not
     # apply; the verdict travels into the refresh so it cannot fall back.
     vault_owned = await _vault_owns_usage()
+    _limit_refresh.bind(request.app["state"])  # the read a Kiro 402 waits for
     if not vault_owned:
         # A claude default with no slot routed to kiro or kas runs nothing on
         # kiro-cli's sign-in, so there is no kiro-cli reading to show. Answer "no
@@ -1825,7 +1835,8 @@ async def api_sessions_usage(request: web.Request) -> web.Response:
     # await between them, and _publish_usage writes both without yielding), so
     # the foreign check below judges exactly what this response serves.
     served, served_fp = _usage_cache, _usage_cache_vault_fp
-    refresh_now = account_moved
+    # A Kiro 402 since the last poll asks for a reading now (usage_limit_pause).
+    refresh_now = account_moved or take_refresh_request()
     not_servable = await _reading_not_servable(vault_owned, served, served_fp)
     if not_servable == "foreign":
         # The cached reading belongs to another identity (an earlier Crew
@@ -1833,6 +1844,7 @@ async def api_sessions_usage(request: web.Request) -> web.Response:
         # loading (``{}``), not as "no reading": the new account's is on its way.
         served = {}
         refresh_now = True
+        forget_account()  # its windows and hold are not the new account's
     elif vault_owned:
         if await _signin_marker_is_stale(served):
             # "Sign in again" from before the vault was last rewritten (or from

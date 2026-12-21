@@ -1771,7 +1771,8 @@
       "summary": "Summary",
       "timeout": "Timeout",
       "timestamp": "Timestamp",
-      "trigger": "Trigger"
+      "trigger": "Trigger",
+      "held": "Usage limit"
     },
     "exportSessionItem": {
       "export_json": "Export for import (JSON)",

@@ -607,6 +607,35 @@ class TestUsageGateBypass:
         fetch.assert_awaited_once_with(vault_owned=True)
 
     @pytest.mark.asyncio
+    async def test_a_sign_in_change_drops_the_old_accounts_usage_hold(self):
+        # A's spent window held background passes; B signed in between refreshes.
+        from kiro_crew import usage_limit_pause
+
+        usage_limit_pause.note_hold(10**12)
+        sessions_mod._usage_cache_ts = 10**12
+        sessions_mod._usage_cache = {"credits_plan": 5.0, "credits_used": 1.0}
+        sessions_mod._usage_cache_vault_fp = _FP_A
+        with (
+            patch.object(sessions_mod, "_vault_owns_usage", AsyncMock(return_value=True)),
+            patch("kiro_crew.auth.bridge.vault_identity_fingerprint", return_value=_FP_B),
+            patch.object(sessions_mod, "_fetch_usage_bg", AsyncMock(return_value=None)),
+        ):
+            await sessions_mod.api_sessions_usage(_request())
+        assert usage_limit_pause.hold_until() is None
+
+    def test_publishing_another_accounts_reading_drops_the_old_hold(self):
+        # A Refresh after the switch publishes B's reading with no foreign GET first.
+        from kiro_crew import usage_limit_pause
+
+        reading = {"credits_plan": 5.0, "credits_used": 1.0}
+        sessions_mod._publish_usage(dict(reading), vault_fp=_FP_A)
+        usage_limit_pause.note_hold(10**12)
+        sessions_mod._publish_usage(dict(reading), vault_fp=_FP_A)
+        assert usage_limit_pause.hold_until() == 10**12  # the same account keeps it
+        sessions_mod._publish_usage(dict(reading), vault_fp=_FP_B)
+        assert usage_limit_pause.hold_until() is None
+
+    @pytest.mark.asyncio
     async def test_sign_in_change_during_a_refresh_is_refreshed_by_the_next_poll(self):
         # The refresh read A, then the sign-in to B landed. The next poll must
         # show B loading and fetch B now, not serve "no reading" for ten minutes.

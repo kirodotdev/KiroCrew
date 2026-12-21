@@ -825,6 +825,13 @@ def admitted_agent_fn(
                 await handle.fail_async(f"{type(exc).__name__}: {exc}"[:500])
                 raise
             except Exception as exc:
+                from kiro_crew.usage_limit_pause import resolve_reset
+
+                try:
+                    await resolve_reset(exc)  # a Kiro 402 names no reset: read usage first
+                except asyncio.CancelledError:
+                    handle.cancel("workflow run cancelled")  # as the arm above
+                    raise
                 signal = classify_exception(exc)
                 waits += 1
                 if signal is None or not signal.retryable or waits > DEPENDENCY_MAX_ATTEMPTS:

@@ -257,6 +257,11 @@ class CronJob:
     # previous run's outcome and the failure count as they were. Reset at the
     # start of every run.
     run_skipped: bool = False
+    # Runtime-only (never serialized): set by ``usage_limit_cron_hold`` when THIS
+    # run met a spent usage limit and held the job for its reset, so the run's
+    # history row is ``held`` and its kind ``usage_limit_held``, not a failure.
+    # Reset at the start of every run.
+    usage_limit_held_run: bool = False
     # Runtime-only (never serialized): the end of what THIS script run printed,
     # already redacted, so its history row's trace shows it whatever the run's
     # outcome. Reset at the start of every run.
@@ -402,7 +407,7 @@ class CronJob:
     consecutive_failures: int = 0  # consecutive failed runs (any error); drives auto-pause
     # Epoch a spent usage limit opens again: an agent job's runs wait for it, as for a
     # failure backoff, and the run that met the limit counts toward no auto-pause
-    # (``kiro_crew.usage_limit_pause``; set only with its preview on). 0.0 = none.
+    # (``kiro_crew.usage_limit_pause``). 0.0 = none.
     limit_hold_until: float = 0.0
     # How many consecutive failed runs auto-pause this job. 0 = never auto-pause
     # (the job keeps running however often it fails, on the failure backoff of
@@ -674,9 +679,7 @@ class CronJob:
         The later of the failure-streak backoff (:meth:`_streak_backoff_until`) and,
         with *hold*, a usage-limit hold still ahead (``limit_hold_until``), so every
         schedule reader (``is_due``, ``next_wake_secs``, ``compute_next_run_ts``)
-        waits for a spent limit's reset too. The hold is read only while the
-        ``usage_limit_pause`` preview is on: turned off, a held job runs on its
-        schedule again. A disabled job waits for neither. *hold* False is the
+        waits for a spent limit's reset too. A disabled job waits for neither. *hold* False is the
         streak alone, which the Schedule board reports as failures.
         """
         streak = self._streak_backoff_until(now)
@@ -689,10 +692,6 @@ class CronJob:
             or not self.enabled
             or held <= (time.time() if now is None else now)
         ):
-            return streak
-        from kiro_crew.usage_limit_pause import usage_limit_pause_on
-
-        if not usage_limit_pause_on():
             return streak
         return float(held) if streak is None else max(streak, float(held))
 

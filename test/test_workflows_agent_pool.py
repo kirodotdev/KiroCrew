@@ -1730,3 +1730,45 @@ async def test_every_reuse_runs_the_account_check_and_a_healthy_session_stays_wa
     assert sessions.identity_checks == 7
     assert sessions.cold_starts == 1
     assert sessions.resets == 0
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_usage_read_settles_the_row(tmp_path):
+    """A Kiro 402 makes the step read usage first; a cancel during that read still
+    settles the admitted row as cancelled, as a cancel during the call does."""
+    import kiro_crew.taskq.model as m
+    from kiro_crew import usage_limit_pause
+    from kiro_crew.taskq.adapters.runner import RunnerAdmission, RunnerLane, workflow_task_id
+    from kiro_crew.taskq.store import TaskStore
+    from kiro_crew.workflows.agent_pool import admitted_agent_fn
+
+    class _Limit(Exception):
+        usage_limit = True
+        kiro_usage_limit = True
+        usage_limit_reset_at = None
+
+    reading = asyncio.Event()
+
+    async def refresher() -> None:
+        reading.set()
+        await asyncio.Event().wait()
+
+    async def agent_fn(prompt: str, opts: dict) -> str:
+        raise _Limit("usage limit")
+
+    store = TaskStore(tmp_path / "tasks.db", network_fs=False).open()
+    usage_limit_pause.set_usage_refresher(refresher)
+    try:
+        admission = RunnerAdmission(store, lane=RunnerLane(2, mode="aimd"))
+        fn = admitted_agent_fn(agent_fn, admission, run_id="ul1", session_key="parent")
+        task = asyncio.ensure_future(fn("x", {}))
+        await asyncio.wait_for(reading.wait(), 10.0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 10.0)
+        await settle_store_writes(store)
+        state = await asyncio.to_thread(store.state_of, workflow_task_id("ul1", 1))
+        assert state == m.CANCELLED, f"a cancel during the usage read settled as {state!r}"
+    finally:
+        usage_limit_pause.reset_state()
+        store.close()
