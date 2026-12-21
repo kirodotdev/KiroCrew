@@ -1127,7 +1127,9 @@ from a script cron's tool server whose command names the `.cmd` or `.bat` file
 (`cron_script_mcp.McpToolClient`), so each argument reaches the server as written in its
 config. An app backend whose program resolves to a `.cmd` or `.bat` (`apps.backend`, a `node`
 that `PATH` finds as a batch file) starts the same way, so its entry path reaches it as
-written.
+written. So does the MCP gateway's npm pre-resolve install (`mcp_gateway.resolve_once.install`,
+through `create_subprocess_command_line`, an `npm` that `PATH` finds as `npm.cmd`), so the
+package spec from an MCP server's `npx` arguments reaches npm as written.
 
 When a program the user chose goes through an OS opener that takes no environment, call
 `startfile_with_user_lookup(os.startfile, target)` or
