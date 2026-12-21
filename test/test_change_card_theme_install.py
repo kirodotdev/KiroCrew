@@ -136,10 +136,13 @@ def test_preview_reads_only_the_manifest_and_reports_install_or_update(tmp_path,
         "level": 0,
         "variables": {"dark": None, "light": None},
         "action": "install",
+        "installed": None,
     }
 
     (themes / "lcars").mkdir()
-    assert theme_handlers.preview_theme_install(_source(pack))["action"] == "update"
+    update = theme_handlers.preview_theme_install(_source(pack))
+    assert update["action"] == "update"
+    assert isinstance(update["installed"], str) and update["installed"]
 
 
 @requires_symlinks
@@ -408,6 +411,49 @@ def test_press_refuses_when_a_pack_appeared_after_an_install_preview(tmp_path, m
         assert pressed.status == 409, await pressed.text()
         assert (await pressed.json())["code"] == "changed_since_preview"
         assert (tmp_path / "themes" / "lcars" / "theme.json").read_bytes() == before
+
+    _run(state, go, monkeypatch, tmp_path)
+
+
+def test_press_refuses_an_update_after_a_settings_reinstall(tmp_path, monkeypatch):
+    original = _make_theme(tmp_path / "original", name="Original")
+    replacement = _make_theme(tmp_path / "replacement", name="Replacement")
+    newer = _make_theme(tmp_path / "newer", name="Newer")
+    state = _State()
+
+    async def go(client: TestClient):
+        installed = await client.post(
+            "/api/themes/install", json={"source": _source(original)}, headers=OWNER
+        )
+        assert installed.status == 200, await installed.text()
+        card = await (await _propose(client, replacement)).json()
+        assert card["title"] == "Update theme “Replacement”"
+        reinstalled = await client.post(
+            "/api/themes/install", json={"source": _source(newer)}, headers=OWNER
+        )
+        assert reinstalled.status == 200, await reinstalled.text()
+        before = (tmp_path / "themes" / "lcars" / "theme.json").read_bytes()
+
+        pressed = await client.post(
+            "/api/themes/install", json={"source": _source(replacement)}, headers=_step(card)
+        )
+        assert pressed.status == 409, await pressed.text()
+        assert (await pressed.json())["code"] == "changed_since_preview"
+        assert (tmp_path / "themes" / "lcars" / "theme.json").read_bytes() == before
+
+    _run(state, go, monkeypatch, tmp_path)
+
+
+def test_preview_refuses_a_slug_owned_by_an_editor_theme(tmp_path, monkeypatch):
+    pack = _make_theme(tmp_path / "source", name="Card Pack")
+    state = _State()
+
+    async def go(client: TestClient):
+        _write(tmp_path / "themes" / "lcars.json", {"name": "Editor LCARS"})
+        proposed = await _propose(client, pack)
+        assert proposed.status == 400, await proposed.text()
+        assert (await proposed.json())["code"] == "theme_name_taken"
+        assert state._change_card_store.pending(SLOT) == []
 
     _run(state, go, monkeypatch, tmp_path)
 

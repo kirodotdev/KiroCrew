@@ -652,5 +652,6 @@ The person's press runs Settings' local-folder install route as it exists at
 press time, including its full validation, staging, replacement and update
 behavior. The install checks its staged, validated copy and the destination
 under the slug lock, and answers `409 changed_since_preview` if the slug,
-declared level, name, emoji or install-or-update label no longer match the card. The card adds no private copy, stage, rename or
-lock path. After success the browser refreshes the theme catalog.
+declared level, name or emoji no longer match the card, or the slot no longer
+holds the install the card was shown (none for an install). The card adds no
+private copy, stage, rename or lock path. After success the browser refreshes the theme catalog.

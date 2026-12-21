@@ -321,19 +321,24 @@ Settings-only sources.
 - **Preview.** The path passes Settings' local-source screen. The gateway performs
   one pinned, no-link, size-capped read of `theme.json`; it does not walk, copy or
   digest the pack. The card shows the manifest name, slug, emoji and declared level,
-  labels `os.path.lexists(themes/<slug>)` as **install** or **update**, and states
-  that Settings checks variables at install. Declared Level 2 is `code_exec` and
-  carries a short **May run script** row. A refused proposal returns fixed
-  `invalid_theme` text and exposes no validator or manifest detail to the agent.
+  labels the destination **install** (empty) or **update** (an installed pack), and
+  states that Settings checks variables at install. It records which install holds
+  the slot (`_installed_theme_revision`: the directory's device, inode and
+  nanosecond mtime, from one `lstat` that follows no link). Declared Level 2 is
+  `code_exec` and carries a short **May run script** row. A refused proposal returns
+  fixed `invalid_theme` text and exposes no validator or manifest detail to the
+  agent; a slug an editor theme (`themes/<slug>.json`) already holds is refused as
+  `theme_name_taken`, since the press could never apply it.
 - **Apply.** The owner's press runs the existing `POST /api/themes/install` route
   under the card hook's exact-plan check, through Settings' local-folder install
   path (`_do_install`) with the card's preview passed in. The install checks its
   staged, validated copy against the previewed slug, level, name and emoji, and,
   under the destination's slug lock right before the swap, that the destination
-  is still the previewed slot in the previewed state (empty for install, occupied
-  for update). Any mismatch returns `409 changed_since_preview` and removes the
-  stage, so a card shown as a new install never replaces a pack that appeared
-  after the preview, and the agent cannot swap the manifest after the check. The
+  is still the previewed slot holding the previewed install (none for install).
+  Any mismatch returns `409 changed_since_preview` and removes the stage, so a
+  card shown as a new install never replaces a pack that appeared after the
+  preview, an update card never replaces a newer install made in Settings after
+  the preview, and the agent cannot swap the manifest after the check. The
   preview and the install share one destination rule, so a legacy `custom` pack
   is previewed as an update of `custom`. Settings installs pass no preview and
   behave as before. Updates use Settings' normal stage, validation, `_swap_onto`

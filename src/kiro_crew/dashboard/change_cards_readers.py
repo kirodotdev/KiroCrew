@@ -1311,6 +1311,7 @@ def _theme_install_context(params: dict[str, Any]) -> dict[str, Any]:
     press time.
     """
     from kiro_crew.dashboard.handlers.themes import (
+        _THEME_EDITOR_SLUG_TAKEN,
         _theme_install_admission,
         preview_theme_install,
     )
@@ -1333,6 +1334,12 @@ def _theme_install_context(params: dict[str, Any]) -> dict[str, Any]:
         raise catalog.CardCatalogError("theme_install_denied", message)
 
     result = preview_theme_install(params.get("source"))
+    if result.get("error") == _THEME_EDITOR_SLUG_TAKEN:
+        # A fixed text too: the pack is valid, but its slot is an editor theme's.
+        raise catalog.CardCatalogError(
+            "theme_name_taken",
+            "an editor theme already uses this pack's name; rename one in Settings",
+        )
     if isinstance(result.get("error"), str):
         raise catalog.CardCatalogError(
             "invalid_theme",

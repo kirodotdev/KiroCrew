@@ -101,6 +101,8 @@ logger = logging.getLogger(__name__)
 _THEME_GIT_SANDBOX_UNAVAILABLE = "theme install sandbox is unavailable on this server"
 # A card press whose staged pack or destination differs from its preview.
 _THEME_CHANGED_SINCE_PREVIEW = "theme changed since preview"
+#: A card preview's refusal when an editor theme (``themes/<slug>.json``) holds the slot.
+_THEME_EDITOR_SLUG_TAKEN = "an editor theme already uses this pack's name"
 
 
 def _read_listed_theme(path: Path, slug: str) -> Any:
@@ -390,6 +392,13 @@ def _read_theme_card_manifest(source: Any) -> tuple[dict[str, Any] | None, str |
     # The same destination rule the install applies, so the card names the slot
     # the press will write and labels install vs update from that slot.
     destination = _THEME_LEGACY_SLUG if _continues_legacy_pack(slug, identity, root) else slug
+    if (_themes_dir() / f"{destination}.json").exists():
+        # The press refuses this slot under its lock, so a card for it could never apply.
+        return None, _THEME_EDITOR_SLUG_TAKEN
+    try:
+        installed = _installed_theme_revision(destination)
+    except OSError:
+        return None, "invalid theme manifest"
     return (
         {
             "name": name.strip()[:_THEME_NAME_MAX_LEN] or "pack",
@@ -400,7 +409,9 @@ def _read_theme_card_manifest(source: Any) -> tuple[dict[str, Any] | None, str |
             # Preview reads the manifest only. Settings checks both palettes at
             # press time, so the card says that instead of claiming a count.
             "variables": {"dark": None, "light": None},
-            "action": "update" if os.path.lexists(_installed_theme_dir(destination)) else "install",
+            "action": "update" if installed is not None else "install",
+            # Which install the card was shown, checked again under the slot's lock.
+            "installed": installed,
         },
         None,
     )
@@ -631,6 +642,24 @@ def _path_is_at_or_under(path: Path, ancestor: Path) -> bool:
     return False
 
 
+def _installed_theme_revision(slug: str) -> str | None:
+    """Which install sits at ``themes/<slug>/``, or ``None`` for an empty slot.
+
+    Every install moves a freshly made stage into place (``_swap_onto``), so each
+    one gives the slot a new directory inode and mtime. A card records this at
+    preview and its press compares a fresh read under the slot's lock. The read
+    follows no link. ``FileNotFoundError`` means empty; any other ``OSError``
+    propagates to the caller.
+    """
+    try:
+        st = os.lstat(_installed_theme_dir(slug))
+    except FileNotFoundError:
+        return None
+    # shortcut: a filesystem without stable inodes or nanosecond mtimes (FAT, some SMB
+    # mounts) could miss a reinstall; bind a whole-pack digest if themes live on one.
+    return f"{st.st_dev}:{st.st_ino}:{st.st_mtime_ns}"
+
+
 def _installed_theme_identity(slug: str) -> str | None:
     """Identity of the pack installed at ``themes/<slug>/``, or ``None``.
 
@@ -822,13 +851,17 @@ def _do_install(
             """Whether a card press may promote onto ``target_slug`` now.
 
             The caller MUST hold ``_theme_install_lock(target_slug)``, so the
-            occupancy read here still holds when ``_swap_onto`` acts.
+            revision read here still holds when ``_swap_onto`` acts: the slot
+            must hold the install the card was shown (none for an Install card).
             """
             if expect is None:
                 return True
-            occupied = os.path.lexists(_installed_theme_dir(target_slug))
-            return target_slug == expect.get("destination_slug") and occupied == (
-                expect.get("action") == "update"
+            try:
+                current = _installed_theme_revision(target_slug)
+            except OSError:
+                return False
+            return target_slug == expect.get("destination_slug") and current == expect.get(
+                "installed"
             )
 
         def _swap_onto(target_slug: str) -> bool:
