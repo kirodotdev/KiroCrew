@@ -3618,13 +3618,14 @@ run holds no merge; `test/test_runtime_fabric_on_workflow.py` pins that absence.
 | Job | When | What |
 |---|---|---|
 | `scope` | every non-draft pull request whose diff passes the workflow's `paths:` filter (`src/kiro_crew/**`, `test/**`, the floor, the plugin, the lane script, the switch-guard scripts, the workflow); nightly at 04:47 UTC; `workflow_dispatch` | diffs the merge commit with its first parent and runs `scripts/ci_runtime_fabric_on_lane.py scope`: the lane runs when a changed path is a `*fabric*` source file, a module `test/runtime_fabric_guard_data.py` names, the ledger or its tables, the guard data, one of the lane's own test files, the floor (`conftest.py`, `test/conftest_limits_on.py`, `edition_locks.py`), the plugin, the lane script or the workflow. The guard data names a few hundred modules, more than a `paths:` filter should copy, so the job reads them; a test pins that the filter lets through every path the script would run for. Any event but a pull request always runs |
-| `on-lane` | when `scope` says so | the files `ci_runtime_fabric_on_lane.py files` names (every test file with `fabric` in its name, the `NEVER_LEDGER` files and every file the ledger names) with the plugin, `--no-cov`, workers sized as in Backend Tests, on `kirocrew-linux-4-core`; then `compare` |
+| `on-lane` | when `scope` says so | the files `ci_runtime_fabric_on_lane.py files` names (every test file with `fabric` in its name, the `NEVER_LEDGER` files and the files split out of them, and every file the ledger names) with the plugin, `--no-cov`, workers sized as in Backend Tests, on `kirocrew-linux-4-core`; then `compare` |
 
 `compare` reads the plugin's report and fails the job on a red no line of
-`test/runtime_fabric_on_differs.tsv` holds, on any red in a `NEVER_LEDGER` file (those
-are fixed, never ledgered), on a ledgered test that passed (delete its line) or did not
-run (renamed, deleted or deselected on main), and on a process that read the switch off
-or a run that did not finish. The verdict is the job summary, and the report, with the
+`test/runtime_fabric_on_differs.tsv` holds, on any red in a `NEVER_LEDGER` file or a file
+split out of one and named for it (those are fixed, never ledgered), on a ledgered test
+that passed (delete its line) or did not run (renamed, deleted or deselected on main),
+and on a process that read the switch off or a run that did not finish. The verdict is
+the job summary, and the report, with the
 JUnit file, is kept 14 days. A red scheduled run reaches a human through
 `scheduled-failure-watch.yml`, which lists the workflow. Advisory answers the cost: a
 contributor on main gets a signal, not a block.

@@ -96,7 +96,7 @@ jobs:
     needs: [scope]
     if: ${{ !cancelled() && needs.scope.outputs.run == 'true' }}
     runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
-    # About 200 test files on four workers.
+    # About 260 test files on four workers.
     timeout-minutes: 60
     env:
       KIROCREW_TMP_RESIDUE_STRICT: "1"

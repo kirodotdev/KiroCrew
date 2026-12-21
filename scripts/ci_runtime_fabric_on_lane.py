@@ -53,7 +53,8 @@ CLASSES = {
 #: Each switch-on row's ``why`` starts with one of these: what kind of difference it is.
 WHY_KINDS = ("Design:", "Test seam:", "Flake:")
 
-#: The test files no ledger line may name: a red in one is fixed, never explained.
+#: The test files no ledger line may name: a red in one is fixed, never explained. A
+#: file split out of one is held as it is (:func:`never_ledger`).
 NEVER_LEDGER = (
     "test/test_app_agent_readonly_dirs.py",
     "test/test_app_owner_ceilings.py",
@@ -61,9 +62,24 @@ NEVER_LEDGER = (
     "test/test_harness_parity.py",
     "test/test_mcp_tool_modules_stateless.py",
     "test/test_sandbox_governance_mask.py",
+    "test/test_sandbox_launcher_symlinked_protected_name.py",
     "test/test_sandbox_protected_name_holds.py",
+    "test/test_security_denied_commands.py",
     "test/test_x_feature_captures.py",
 )
+
+
+def never_ledger(path: str) -> bool:
+    """Whether no ledger line may name *path*: a ``NEVER_LEDGER`` file, or a file split out
+    of one, named for it and beside it (``test_denied_commands_security_cost.py``)."""
+    for pin in NEVER_LEDGER:
+        stem = pin[: -len(".py")] + "_"
+        if path == pin or (
+            path.startswith(stem) and path.endswith(".py") and "/" not in path[len(stem) :]
+        ):
+            return True
+    return False
+
 
 #: The roots pytest collects from (``testpaths`` in ``setup.cfg``).
 TEST_ROOTS = ("test", "src/kiro_crew/apps/builtins", "src/kiro_crew/crew_image")
@@ -128,7 +144,9 @@ def _test_files(root: Path) -> Iterator[str]:
 def lane_files(root: Path = ROOT, ledger: Iterable[LedgerLine] | None = None) -> list[str]:
     """The test files the lane runs, each one that exists, sorted."""
     lines = load_ledger(root / LEDGER.relative_to(ROOT)) if ledger is None else ledger
-    wanted = {path for path in _test_files(root) if "fabric" in Path(path).name}
+    wanted = {
+        path for path in _test_files(root) if "fabric" in Path(path).name or never_ledger(path)
+    }
     wanted |= set(NEVER_LEDGER) | {line.path for line in lines}
     return sorted(path for path in wanted if (root / path).is_file())
 
@@ -240,7 +258,7 @@ def compare(report_dir: Path, ledger: list[LedgerLine], pytest_exit: int = 0) ->
         probe_errors.append("the run reported no outcome")
     held = {line.test_id for line in ledger}
     reds = sorted(nodeid for nodeid, outcome in outcomes.items() if outcome in RED)
-    guarded = [n for n in reds if n.split("::", 1)[0] in NEVER_LEDGER]
+    guarded = [n for n in reds if never_ledger(n.split("::", 1)[0])]
     return Verdict(
         unexplained=[n for n in reds if n not in held and n not in guarded],
         never_ledger=guarded,

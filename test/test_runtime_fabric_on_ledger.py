@@ -73,8 +73,36 @@ def test_every_ledger_line_has_a_reason_and_a_known_class():
 
 
 def test_no_ledger_line_names_a_never_ledger_file():
-    held = [line.test_id for line in LEDGER if line.path in LANE.NEVER_LEDGER]
+    held = [line.test_id for line in LEDGER if LANE.never_ledger(line.path)]
     assert not held
+
+
+#: A file split out of a ``NEVER_LEDGER`` pin, and two pins of the same ceilings whose
+#: names do not start with one: each is held as the pin it belongs to is.
+_SPLIT_SIBLING = "test/test_denied_commands_security_cost.py"
+_HELD_BY_NAME = (
+    "test/test_sandbox_launcher_symlinked_protected_name.py",
+    "test/test_security_denied_commands.py",
+)
+
+
+def _split_siblings() -> list[str]:
+    """Every test file whose name is a ``NEVER_LEDGER`` pin's stem followed by ``_``."""
+    stems = tuple(Path(path).name[: -len(".py")] + "_" for path in LANE.NEVER_LEDGER)
+    return sorted(
+        path.relative_to(ROOT).as_posix()
+        for path in (ROOT / "test").glob("test_*.py")
+        if path.name.startswith(stems)
+    )
+
+
+def test_a_file_split_out_of_a_never_ledger_pin_is_held_as_the_pin():
+    siblings = _split_siblings()
+    assert _SPLIT_SIBLING in siblings, "re-point _SPLIT_SIBLING at a split-out pin"
+    assert [path for path in siblings if not LANE.never_ledger(path)] == []
+    assert all(LANE.never_ledger(path) for path in _HELD_BY_NAME)
+    assert not LANE.never_ledger("test/test_denied_commands_securityx.py")
+    assert not LANE.never_ledger("test/sub/test_denied_commands_security_cost.py")
 
 
 def test_the_ledger_is_one_sorted_line_per_test():
@@ -151,6 +179,13 @@ def test_a_ledgered_red_in_a_never_ledger_file_still_fails(tmp_path):
     assert verdict.never_ledger == [GUARDED]
 
 
+def test_a_red_in_a_split_out_pin_is_never_ledger(tmp_path):
+    red = f"{_SPLIT_SIBLING}::test_a_pin"
+    verdict = LANE.compare(_report(tmp_path, {red: "failed"}, ON), _ledger(red))
+    assert verdict.never_ledger == [red]
+    assert verdict.failed
+
+
 @pytest.mark.parametrize(
     ("probes", "pytest_exit"),
     [
@@ -175,6 +210,7 @@ def test_compare_fails_a_run_with_no_outcomes(tmp_path):
 def test_the_lane_runs_the_never_ledger_files_and_every_ledgered_file():
     files = set(LANE.lane_files())
     assert set(LANE.NEVER_LEDGER) <= files
+    assert set(_split_siblings()) | set(_HELD_BY_NAME) <= files
     assert {line.path for line in LEDGER if (ROOT / line.path).is_file()} <= files
     assert "test/test_runtime_fabric_switch.py" in files
 
