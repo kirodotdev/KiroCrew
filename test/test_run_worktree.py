@@ -10,6 +10,7 @@ root; ``remove_run_worktree`` removes it only while it is clean, and
 from __future__ import annotations
 
 import os
+import pathlib
 import shutil
 import subprocess
 
@@ -27,6 +28,8 @@ from path_identity import lists_worktree
 
 from kiro_crew import crewmate_worktree as cw
 from kiro_crew.platform.defaults import DefaultAgentRuntime
+from kiro_crew.platform_compat import is_link_or_junction
+from kiro_crew.testing.links import make_dir_link
 
 RUN_A = "0123456789abcdef"
 RUN_B = "fedcba9876543210"
@@ -388,6 +391,138 @@ def test_a_gitlink_staged_at_another_commit_keeps_the_worktree(projects, tmp_pat
     report = cw.remove_run_worktree(made.path, made.base, RUN_A)
     assert not report.removed
     assert report.kept_because == "it holds a staged submodule change (vendor/sub)"
+
+
+@pytest.mark.parametrize("walk", ["pinned", "by-name"])
+@pytest.mark.parametrize("outside", ["holds-a-file", "empty", "no-sub"])
+def test_a_linked_parent_of_a_submodule_folder_keeps_the_worktree_and_is_never_listed(
+    projects, tmp_path, monkeypatch, outside, walk
+):
+    """A worker that points ``vendor`` elsewhere must not have the gateway list that
+    place, or learn whether it holds the submodule's folder. ``by-name`` runs the
+    walk a platform with no descriptor-relative open (Windows) takes."""
+    from kiro_crew import pinned_fs
+
+    root, repo = projects
+    _add_submodules(repo, tmp_path, "vendor/sub")
+    made = cw.make_run_worktree(repo, RUN_A, [root])
+    if walk == "by-name":
+        monkeypatch.setattr(pinned_fs, "supports_pinned_walk", lambda: False)
+    target = outside
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    if target != "no-sub":
+        (outside / "sub").mkdir()
+    if target == "holds-a-file":
+        (outside / "sub" / "secret.txt").write_text("x\n", encoding="utf-8")
+    vendor = os.path.join(made.path, "vendor")
+    os.rmdir(os.path.join(vendor, "sub"))
+    os.rmdir(vendor)
+    make_dir_link(pathlib.Path(vendor), outside)
+    outside_ids = {(st.st_dev, st.st_ino) for st in map(os.stat, (outside, *outside.iterdir()))}
+    listed: list[object] = []
+    real_scandir = os.scandir
+
+    def spy(target=".", *args, **kwargs):
+        st = os.fstat(target) if isinstance(target, int) else os.stat(target)
+        if (st.st_dev, st.st_ino) in outside_ids:
+            listed.append(target)
+        return real_scandir(target, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "scandir", spy)
+        report = cw.remove_run_worktree(made.path, made.base, RUN_A)
+    assert not report.removed
+    assert report.kept_because == "it holds files in a submodule folder (vendor/sub)"
+    assert listed == []
+    assert is_link_or_junction(vendor) and os.path.isdir(outside)
+
+
+@pytest.mark.parametrize("holds", [True, False])
+def test_a_reparse_folder_that_keeps_its_own_contents_is_still_listed(
+    projects, tmp_path, monkeypatch, holds
+):
+    """The by-name (Windows) walk refuses every reparse point; a cloud-files
+    placeholder is no link, so its submodule folder is listed as main did."""
+    from kiro_crew import pinned_fs
+
+    root, repo = projects
+    _add_submodules(repo, tmp_path, "vendor/sub")
+    made = cw.make_run_worktree(repo, RUN_A, [root])
+    placeholder = os.path.join(made.path, "vendor")
+    if holds:
+        with open(os.path.join(placeholder, "sub", "notes.txt"), "w", encoding="utf-8") as fh:
+            fh.write("x\n")
+    monkeypatch.setattr(pinned_fs, "supports_pinned_walk", lambda: False)
+    monkeypatch.setattr(pinned_fs, "is_reparse_point", lambda p: os.fspath(p) == placeholder)
+    report = cw.remove_run_worktree(made.path, made.base, RUN_A)
+    if holds:
+        assert not report.removed
+        assert report.kept_because == "it holds files in a submodule folder (vendor/sub)"
+    else:
+        assert report.removed and report.kept_because == ""
+
+
+def test_a_control_character_in_a_submodule_path_is_escaped_in_the_reason(projects, caplog):
+    root, repo = projects
+    head = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-index", "--add", "--cacheinfo", f"160000,{head},odd\u2028name")
+    _git(repo, "commit", "-q", "-m", "gitlink")
+    made = cw.make_run_worktree(repo, RUN_A, [root])
+    folder = os.path.join(made.path, "odd\u2028name")
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "n.txt"), "w", encoding="utf-8") as fh:
+        fh.write("x\n")
+    with caplog.at_level("WARNING", logger="kiro_crew.crewmate_worktree"):
+        report = cw.remove_run_worktree(made.path, made.base, RUN_A)
+    assert not report.removed
+    assert report.kept_because == "it holds files in a submodule folder (odd\\u2028name)"
+    kept = [r.getMessage() for r in caplog.records if "kept:" in r.getMessage()]
+    assert kept and all("\u2028" not in line and "odd\\u2028name" in line for line in kept)
+
+
+class _PathTooLong(FileNotFoundError):
+    """What Windows raises for a path past its length limit (``ERROR_FILENAME_EXCED_RANGE``)."""
+
+    winerror = 206
+
+
+def test_a_submodule_folder_past_the_windows_path_limit_keeps_the_worktree(
+    projects, tmp_path, monkeypatch
+):
+    """A path-length failure is no proof the folder is missing, so the worker's
+    file in it is kept rather than removed with the tree."""
+    from kiro_crew import pinned_fs
+
+    root, repo = projects
+    _add_submodules(repo, tmp_path, "vendor/sub")
+    made = cw.make_run_worktree(repo, RUN_A, [root])
+    folder = os.path.join(made.path, "vendor", "sub")
+    with open(os.path.join(folder, "notes.txt"), "w", encoding="utf-8") as fh:
+        fh.write("x\n")
+    real_lstat, real_stat = os.lstat, os.stat
+
+    def too_long(target):
+        if os.fspath(target) == folder:
+            raise _PathTooLong(2, "The filename or extension is too long", os.fspath(target))
+
+    def lstat(target, *args, **kwargs):
+        too_long(target)
+        return real_lstat(target, *args, **kwargs)
+
+    def stat_(target, *args, follow_symlinks=True, **kwargs):
+        if not follow_symlinks:
+            too_long(target)
+        return real_stat(target, *args, follow_symlinks=follow_symlinks, **kwargs)
+
+    monkeypatch.setattr(pinned_fs, "supports_pinned_walk", lambda: False)
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "lstat", lstat)
+        mp.setattr(os, "stat", stat_)
+        report = cw.remove_run_worktree(made.path, made.base, RUN_A)
+    assert not report.removed
+    assert report.kept_because == "it holds files in a submodule folder (vendor/sub)"
+    assert os.path.isfile(os.path.join(folder, "notes.txt"))
 
 
 @pytest.mark.parametrize("reason", ["initializing", "kept by hand", None])

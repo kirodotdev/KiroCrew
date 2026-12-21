@@ -6343,7 +6343,10 @@ things here and leaves every other git step to the worker's prompt
    removed by hand), no submodule folder holds anything
    (a checked-out submodule, files written into an empty one, which `status`
    never lists and `git worktree remove` deletes, or a symlink or junction
-   standing in for the folder, which is never followed) and no gitlink is
+   standing in for the folder or for any parent of it, which is never followed:
+   each component is opened no-follow through
+   `pinned_fs.open_pinned_descendant_dir`, and a path shown in the reason
+   escapes characters that do not print) and no gitlink is
    staged at a
    commit other than `HEAD`'s, read before any `status` so no submodule's own
    commands run (an empty folder, as `git worktree add` leaves every submodule,

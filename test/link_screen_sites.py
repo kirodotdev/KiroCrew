@@ -164,7 +164,7 @@ DECLARED_SITES = frozenset(
         ("crewmate_worktree.py", "make_run_worktree"),
         ("crewmate_worktree.py", "remove_crewmate_worktrees"),
         ("crewmate_worktree.py", "remove_run_worktree"),
-        ("crewmate_worktree_disposable.py", "_holds_anything"),
+        ("crewmate_worktree_disposable.py", "_holds_by_name"),
         ("crewmate_worktree_disposable.py", "_own_git_folder"),
         ("cron_inflight.py", "_read_own_file"),
         ("cron_inflight.py", "_readable_running_dir"),
