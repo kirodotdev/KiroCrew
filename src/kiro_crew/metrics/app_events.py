@@ -312,7 +312,9 @@ def _claim(tdir: Path) -> None:
             >= 2 * MAX_CLAIMS_PER_PASS
         ):
             return
-        os.replace(outbox, tdir / f"{CLAIM_PREFIX}{time.time_ns()}-{os.getpid()}.jsonl")
+        from kiro_crew.atomic_write import rename_with_retry
+
+        rename_with_retry(outbox, tdir / f"{CLAIM_PREFIX}{time.time_ns()}-{os.getpid()}.jsonl")
     except OSError:
         logger.debug("app telemetry outbox claim failed; retrying next pass", exc_info=True)
 
