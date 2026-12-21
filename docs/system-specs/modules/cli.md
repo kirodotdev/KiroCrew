@@ -3069,10 +3069,17 @@ Without `--expect-pid` the command is unchanged:
    children are reaped too; its SEL row carries `via=tree_kill`. That walk is bounded by `_STOP_TREE_TIMEOUT_SECS`
    (600 s), not the helper's 5 s default: a tree of about 1,500 processes took
    11.9 s and one of about 2,300 took 158.8 s. A walk past the bound raises
-   `TimeoutError` and the command says the stop did not finish (exit 1), never
-   "No permission". `taskkill /T` exits 128 when any process of the tree is gone
-   by the time it reaches it, the gateway itself included, so a pid that was alive
-   just before the kill and answers 128 counts as stopped.
+   `TimeoutError`, as does the exact-handle drain after taskkill when it gives up
+   while the gateway itself still runs; the command prints that error, never
+   reports that pid as "No permission", and exits 1, saying the stop did not
+   finish unless another pid was refused. `taskkill /T` exits 128 when any
+   process of the tree is gone by the time it reaches it, the gateway itself
+   included, so a pid that was alive just before the kill and answers 128 counts
+   as stopped. A `PermissionError`
+   from the tree kill always reports "No permission" (exit 1). Any other
+   `OSError` from it, such as one naming descendants that outlived it, is
+   printed when the gateway pid is gone afterwards; that pid counts as stopped
+   when it was alive just before the kill.
    Liveness is probed with `platform_compat.pid_exists`
    (a raw `os.kill(pid, 0)` would *terminate* the process on Windows).
 5. Waits up to 1s for a signalled or tree-killed pid to exit.

@@ -53,7 +53,7 @@ def _readers() -> dict[str, bool]:
     return {
         "crew_oauth": crew_oauth.enabled(),
         "dashboard_stale_fields": dashboard_agentic.stale_fields_enabled(),
-        "dashboard_stale_wake": stale_wake.enabled(),
+        "dashboard_stale_fields (wake)": stale_wake.enabled(),
         "session_harness": session_harness_preview.session_harness_enabled(),
         "widgets": widgets_preview.widgets_enabled(),
     }

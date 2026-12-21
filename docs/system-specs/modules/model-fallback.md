@@ -472,7 +472,10 @@ characters), `origin=` (the turn's `_crew_log_actor`), `recovery=` (the turn
 is a queued recovery), `prompt_chars=` (the prompt's length in characters) and,
 only when the provider reports one, `context=<used>/<window>` (on the retry
 line, read before the swap, so it is the primary's window, not the fallback's).
-No prompt text reaches the line.
+`_decline_context_tokens` reads it: a used count of 0 that the provider marks
+unknown (`context_usage_unknown()`, as right after a compaction) leaves the
+field out, so the line never reads `context=0/<window>` for an unmeasured
+context. No prompt text reaches the line.
 
 ## Engine-side fallback (kiro-cli)
 

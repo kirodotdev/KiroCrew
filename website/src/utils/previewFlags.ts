@@ -239,10 +239,12 @@ export const PREVIEW_CREW_OAUTH = `${PREVIEW_FLAG_PREFIX}crew-oauth`
  * Out-of-date Bot-written Dashboard fields: the page marks each bound field a
  * Bot wrote and has not rewritten within its limit (24 hours unless the field
  * says otherwise) "may be out of date", and the Bot's turn names those fields
- * so it rewrites them (`dashboard_agentic.stale_line`). Server-only: the
- * gateway reads `dashboard.feature_previews.dashboard_stale_fields` per read,
- * so nothing in the dashboard reads this key. Default OFF, and OFF is every
- * page and every turn as before.
+ * so it rewrites them (`dashboard_agentic.stale_line`). It also wakes the Bot:
+ * the gateway starts one short turn in the Bot's own chat asking it to write
+ * those fields again (`dashboard/stale_wake.py`), even with no check-in on.
+ * Server-only: the gateway reads `dashboard.feature_previews.dashboard_stale_fields`
+ * per read and per wake tick, so nothing in the dashboard reads this key.
+ * Default OFF, and OFF is every page and every turn as before.
  */
 export const PREVIEW_DASHBOARD_STALE_FIELDS = `${PREVIEW_FLAG_PREFIX}dashboard-stale-fields`
 
@@ -255,15 +257,6 @@ export const PREVIEW_DASHBOARD_STALE_FIELDS = `${PREVIEW_FLAG_PREFIX}dashboard-s
  * harness setting and `spawn_run(backend=...)` work either way.
  */
 export const PREVIEW_SESSION_HARNESS = `${PREVIEW_FLAG_PREFIX}session-harness`
-
-/**
- * Wake a Bot for its out-of-date fields: when a field the Bot writes passes its
- * limit, the gateway starts one short turn in the Bot's own chat asking it to
- * write those fields again (`dashboard/stale_wake.py`), even with no check-in
- * on. Needs {@link PREVIEW_DASHBOARD_STALE_FIELDS}; its switch is shown only
- * while that one is on. Server-only, default OFF.
- */
-export const PREVIEW_DASHBOARD_STALE_WAKE = `${PREVIEW_FLAG_PREFIX}dashboard-stale-wake`
 
 /**
  * Chat runtime sharing: dashboard chats on kiro-cli or KAS share one agent
@@ -426,7 +419,6 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_BOT_MESSAGING,
   PREVIEW_DASHBOARD_STALE_FIELDS,
   PREVIEW_SESSION_HARNESS,
-  PREVIEW_DASHBOARD_STALE_WAKE,
   PREVIEW_BRIDGE_APPROVALS,
   PREVIEW_MCP_EVENTS,
   PREVIEW_SLACK_V2,

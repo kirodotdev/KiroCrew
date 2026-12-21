@@ -134,10 +134,20 @@ def stop_in_state(state: Any, key: str, edition_rules: Iterable[Any] = ()) -> st
     Each one reads its own entry or its default, raised to the policy's minimum
     for it (:func:`policy_min_stop`), and the strictest stop wins.
     """
+    scope = scope_map(state)
+    ids = rule_ids_in_state(state, key, edition_rules)
+    stops = [higher(scope.get(i) or default_stop(key), policy_min_stop(i)) for i in ids]
+    return max(stops, key=lambda stop: _RANK.get(stop, _RANK[STOP_YOLO]))
+
+
+def rule_ids_in_state(state: Any, key: str, edition_rules: Iterable[Any] = ()) -> set[str]:
+    """The ids of the rules that are on in *state* and that the refusal *key* names.
+
+    The rules :func:`stop_in_state` reads; never empty: *key* itself when none is on.
+    """
     from kiro_crew.config.fields import _coerce_bool
     from kiro_crew.security.denied_rules import owner_enabled_rule_ids
 
-    scope = scope_map(state)
     st = state if isinstance(state, dict) else {}
     lists = [
         v if isinstance(v, list) else [] for v in (st.get("enabled_ids"), st.get("disabled_ids"))
@@ -164,8 +174,7 @@ def stop_in_state(state: Any, key: str, edition_rules: Iterable[Any] = ()) -> st
         ):
             ids.add(rule["id"])
     # No rule resolved: *key* is a rule id itself (a git-publish tag, a floor id).
-    stops = [higher(scope.get(i) or default_stop(key), policy_min_stop(i)) for i in ids or {key}]
-    return max(stops, key=lambda stop: _RANK.get(stop, _RANK[STOP_YOLO]))
+    return ids or {key}
 
 
 def applies_under_yolo(key: str, *stops: str) -> bool:

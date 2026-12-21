@@ -369,8 +369,9 @@ def _register_config_watch(
         await stop_ended_grant_turns(state)
 
     async def _sync_stale_wake(change: ConfigChange) -> None:
-        # The `dashboard_stale_wake` preview's one cron job exists only while the
-        # preview is on, from whichever writer flipped it (dashboard, CLI, $EDITOR).
+        # The stale wake's one cron job (preview `dashboard_stale_fields`) exists only
+        # while the preview is on, from whichever writer flipped it (dashboard, CLI,
+        # $EDITOR).
         if not change.touched("dashboard.feature_previews"):
             return
         from kiro_crew.dashboard import stale_wake

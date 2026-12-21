@@ -1016,11 +1016,17 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
     (
         "Crew API responses",
         "dashboard/crew_api_responses.py",
+        "The input texts of a POST /v1/responses turn: each is redacted here before it "
+        "is written to the turn's record. `metadata`, the model name and the names of "
+        "ignored fields go back as the caller sent them, and the record holds them as "
+        "sent.",
+    ),
+    (
+        "Crew API response answer",
+        "dashboard/crew_api_response_answer.py",
         "The reply text and the failure reason of a POST /v1/responses turn, redacted "
-        "before the answer leaves. `metadata`, the model name and the names of ignored "
-        "fields go back as the caller sent them. The turn's record holds that answer, "
-        "with the same fields as sent, and each input text is redacted here before "
-        "it is written to the record.",
+        "before the answer leaves, as JSON or as the stream's final Response. The "
+        "turn's record holds that answer's reply alone.",
     ),
     (
         "Crew API json_schema result",
@@ -1070,6 +1076,24 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "is the concatenation of those deltas, including on failure. Held text is "
         "redacted at the turn's end; oversized sensitive runs are replaced and their "
         "continuations discarded. Approved links' token values are redacted too.",
+    ),
+    (
+        "Crew API response feed",
+        "dashboard/crew_api_response_feed.py",
+        "A POST /v1/responses turn's output as JSON: each run of reply text from the "
+        "turn's live record, already redacted on the chat's wire, passes the route's "
+        "_redact whole again. Tool call and approval texts pass the route's _redact, "
+        "whatever the dashboard setting, before they are charged or cut, and are given "
+        "only in the live answer: the kept record holds none.",
+    ),
+    (
+        "Crew API live turn record",
+        "dashboard/crew_api_chat_stream.py",
+        "The tool and approval texts a running turn's live record keeps for a POST "
+        "/v1/responses answer. A text the chat's frame or the engine already cut keeps "
+        "none of what a stream redactor would hold back at the cut, so no start of a "
+        "credential at the cut reaches the answer; a long label is redacted whole "
+        "before it is cut. The dashboard's own view is unchanged.",
     ),
     (
         "Crew API chat list",

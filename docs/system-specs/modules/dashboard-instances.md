@@ -485,8 +485,8 @@ on its bound element, from the read's `stale_after` map, while the Bot's `[DASHB
 turn names the same field. It covers only values the Bot itself asserts, which no fold
 keeps current; fold fields keep the rule above. That turn block, and the Daily Goal
 Reminder and Heartbeat wakes, reach only a Bot that has a turn; a Bot with neither
-check-in on would keep an out-of-date field until someone talks to it. A second opt-in
-preview, `dashboard_stale_wake` (it needs `dashboard_stale_fields`), closes that: one
+check-in on would keep an out-of-date field until someone talks to it. The same
+preview, `dashboard_stale_fields`, closes that too: one
 gateway-owned cron job (installer key `dashboard-stale-wake`, every 10 minutes, present
 only while the preview is on) looks at every Bot and starts one hidden turn in its own
 thread naming the stale fields and asking it to write them with `dashboard_write`

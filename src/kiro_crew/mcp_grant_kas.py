@@ -107,16 +107,6 @@ def persistence_enabled() -> bool:
     the field defaults, and the default here says "store tokens" -- the opposite of
     a ``false`` the owner may have written in the file that could not be read.
     """
-    return persistence_setting() is True
-
-
-def persistence_setting() -> bool | None:
-    """The switch :func:`persistence_enabled` reads, or ``None`` when the read failed.
-
-    ``False`` only from a healthy read that holds it off, so a caller that names the
-    setting to the owner does not send them to turn on a switch that is already on.
-    Blocking; call off the loop.
-    """
     try:
         from kiro_crew.config.loader import KiroCrewConfig
         from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
@@ -124,7 +114,7 @@ def persistence_setting() -> bool | None:
         cfg = KiroCrewConfig.load()
     except Exception as exc:  # noqa: BLE001
         _warn_saving_off(f"the config could not be read ({type(exc).__name__})")
-        return None
+        return False
     degraded = cfg.degraded_sections
     if (
         cfg._base_unreadable
@@ -133,7 +123,7 @@ def persistence_setting() -> bool | None:
         or DEGRADED_WHOLE_CONFIG in degraded
     ):
         _warn_saving_off("the config read was degraded")
-        return None
+        return False
     return cfg.agent.kas_persist_mcp_sign_in is True
 
 

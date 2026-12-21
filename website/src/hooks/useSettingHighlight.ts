@@ -106,6 +106,11 @@ const LEGACY_ID_EXACT: Record<string, string> = {
   // The engine previews name the engine Kiro Agent, not KAS (#55499).
   'developer.kas-background-jobs': 'developer.kiro-agent-background-jobs',
   'developer.kas-sub-agents': 'developer.kiro-agent-sub-agents',
+  // One Dashboard preview both marks out-of-date fields and wakes the Bot.
+  'developer.mark-out-of-date-dashboard-fields':
+    'developer.mark-out-of-date-dashboard-fields-and-wake-bots-to-update-them',
+  'developer.wake-bots-to-update-out-of-date-fields':
+    'developer.mark-out-of-date-dashboard-fields-and-wake-bots-to-update-them',
 }
 
 /** The ids `LEGACY_ID_EXACT` rewrites, for the test that none is live. */

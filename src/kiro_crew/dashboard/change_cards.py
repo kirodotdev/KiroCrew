@@ -1018,18 +1018,16 @@ class CardStore:
                 self._dirty()
                 return "poll"
             if outcome == "failed":
-                # A server that never asked for a sign-in fails every retry the
-                # same way, so the card names that reason; every other failed
-                # sign-in keeps the generic code.
-                no_sign_in = evidence.get("reason") == "mint_no_sign_in_request"
-                self._fail_now(
-                    rec,
-                    op,
-                    index,
-                    "mint_no_sign_in_request" if no_sign_in else "authorization_not_completed",
-                    "not completed",
-                    nothing_applied=True,
-                )
+                # A sign-in nothing saved, and a server that never asked for a
+                # sign-in (every retry fails the same way), each get their own
+                # code; every other failed sign-in keeps the generic one.
+                code, message = "authorization_not_completed", "not completed"
+                if evidence.get("not_saved") is True:
+                    code = "mint_sign_in_not_saved"
+                    message = "signed in, but the sign-in was not saved"
+                elif evidence.get("reason") == "mint_no_sign_in_request":
+                    code = "mint_no_sign_in_request"
+                self._fail_now(rec, op, index, code, message, nothing_applied=True)
                 return "done"
         rec["progress"] = {"op": op, "done": len(bucket), "total": len(plan)}
         self._dirty()
