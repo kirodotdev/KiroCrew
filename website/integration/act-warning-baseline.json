@@ -1,4 +1,3 @@
 [
-  "src/test/ArtifactsPageCoverage.test.tsx",
-  "src/test/ChatPage.sid.test.tsx"
+  "src/test/ArtifactsPageCoverage.test.tsx"
 ]
