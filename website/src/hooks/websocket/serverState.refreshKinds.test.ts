@@ -7,7 +7,7 @@
  */
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { QueryClient, QueryObserver, focusManager } from '@tanstack/react-query'
-import { invalidateRefreshQueries, refreshMayChangeRegistry, TURN_END_CRON_REFRESH_MS, __resetTurnEndCronRefreshForTests } from './serverState'
+import { invalidateRefreshQueries, refreshServerStateAfterReconnect, refreshMayChangeRegistry, TURN_END_CRON_REFRESH_MS, __resetTurnEndCronRefreshForTests } from './serverState'
 import { crewWebhooksQueryKey } from '../../components/crew/wakesCrew'
 
 const KEYS = [
@@ -74,6 +74,13 @@ describe('invalidateRefreshQueries', () => {
     await settle()
     expect(voiceReads).toBe(1)
     expect(refetched(fetches)).toEqual([])
+  })
+
+  it('marks the voice config stale after a reconnect, which missed any voice frame', () => {
+    qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    qc.setQueryData(['voiceConfig'], { autoSpeak: true })
+    refreshServerStateAfterReconnect(qc)
+    expect(qc.getQueryState(['voiceConfig'])?.isInvalidated).toBe(true)
   })
 
   it('refetches only the library and its folder list for a folder frame', async () => {

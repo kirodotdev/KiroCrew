@@ -649,8 +649,8 @@ export function useVoicePlayback(dispatch: AppDispatch): VoicePlayback {
         const onVoiceConfigChanged = (e: Event) => {
           const detail = (e as CustomEvent).detail
           if (typeof detail?.rate === 'string') speechRateRef.current = detail.rate
-          voiceConfigRead++
           if (!detail || !('autoSpeak' in detail)) return
+          voiceConfigRead++
           autoSpeakRef.current = !!detail.autoSpeak
           afterDictationRef.current = !!detail.autoSpeakAfterDictation
           if (!autoSpeakRef.current) stopVoice()
