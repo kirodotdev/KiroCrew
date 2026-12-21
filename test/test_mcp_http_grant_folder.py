@@ -31,6 +31,7 @@ from kiro_crew.mcp_gateway import (
     folder_scope_fabric,
     http_front,
     http_listener,
+    http_rule,
     http_session,
 )
 from kiro_crew.mcp_gateway import manager as manager_mod
@@ -89,7 +90,9 @@ async def front(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setattr(http_session, "_PASS_TOLD", {})
 
     async def _grant(_path: str, frame: dict[str, Any]) -> tuple:
-        answer = http_front.apply_grant(frame, ME, ME)
+        # No organization sandbox rule is in force for the chat (``http_rule``): in a
+        # gateway the verdict follows once the session's start succeeds.
+        answer = http_front.apply_grant(dict(frame, rule=http_rule.NOT_IN_FORCE), ME, ME)
         assert answer["type"] == "http-granted", answer
         return port, http_listener.serving_daemon(SOCK), answer["served"], answer["per_chat"]
 

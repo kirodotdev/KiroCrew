@@ -6,7 +6,8 @@ class body; this owner holds the bodies. With the runtime fabric off the replay 
 main's body and nothing here loads an HTTP front module; on, the replay and the
 spawn carry the loopback front (``http_session``, ``http_listener``). The ACP
 session starts take :func:`revoked_on_failed_start` and :func:`note_http_start` from
-here, under the same switch.
+here, under the same switch, and ``GatewayManager._repair_or_adopt`` its last answer
+from :func:`adopt_or_restart`.
 """
 
 from __future__ import annotations
@@ -170,3 +171,49 @@ def revoked_on_failed_start(start: Any) -> Any:
             co_name=start.__name__, co_qualname=start.__code__.co_qualname
         )
     return wrapper
+
+
+async def adopt_or_restart(self: GatewayManager) -> str:
+    """The answer to a drifted daemon that would not stand down: adopt it, or replace it.
+
+    Off, main's answer: adopt (``_repair_or_adopt``, the deliberate fail-open). On, a
+    daemon is adopted only when its pong says it runs with the switch on and its HTTP
+    front holds the organization rule's gate (``http_rule.FRONT_RULE_VERSION``). Any
+    other is stopped (``daemon_control.stop_daemon``: SIGTERM pinned on the process that
+    answered, after its command line is checked) and a daemon of this gateway's is
+    spawned. One that cannot be stopped is adopted, as main does; a daemon another live
+    gateway owns is never stopped.
+    """
+    from kiro_crew.mcp_gateway import manager as _manager  # noqa: PLC0415
+
+    if not runtime_fabric_on():
+        return _manager._ADOPT
+    from kiro_crew.mcp_gateway.daemon_control import stop_daemon  # noqa: PLC0415
+    from kiro_crew.mcp_gateway.http_rule import FRONT_RULE_VERSION  # noqa: PLC0415
+
+    pong = await self._ping_payload()
+    if pong is None or self._owned_by_a_live_other(pong):
+        return _manager._ADOPT
+    if pong.get("runtime_fabric") is True and pong.get("front_rule") == FRONT_RULE_VERSION:
+        return _manager._ADOPT
+    path = self._spec.socket_path
+    outcome = await asyncio.to_thread(stop_daemon, path)
+    if outcome in ("stopped", "absent"):
+        logger.warning(
+            "mcp-gateway: the daemon on %s (pid %s) does not hold this gateway's HTTP front "
+            "rule gate in the same Runtime Fabric mode and would not stand down; it was "
+            "stopped (%s) and a daemon of this gateway's is started",
+            path,
+            pong.get("pid"),
+            outcome,
+        )
+        return _manager._SPAWN
+    logger.error(
+        "mcp-gateway: the daemon on %s (pid %s) does not hold this gateway's HTTP front "
+        "rule gate in the same Runtime Fabric mode and could not be stopped (%s); adopting "
+        "it, so no session is served over its HTTP front. Run `kirocrew restart`.",
+        path,
+        pong.get("pid"),
+        outcome,
+    )
+    return _manager._ADOPT

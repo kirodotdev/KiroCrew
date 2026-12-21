@@ -168,6 +168,9 @@ def _frame(
         "stub_session_token": f"stub-{token[:4]}",
         "caller": {"session_key": "dashboard:chat-a", "session_type": "dashboard"},
         "servers": {name: [] for name in servers},
+        # No organization sandbox rule is in force for these sessions: the verdict
+        # the gateway names (``http_rule``), which a re-grant carries.
+        "rule": "not_in_force",
     }
     if regrant:
         frame["regrant"] = True
@@ -888,7 +891,7 @@ async def test_a_per_chat_rebuild_on_a_revoked_grant_runs_no_handshake(monkeypat
     monkeypatch.setattr(per_chat_record, "recorded_handshake", lambda key, method, params: None)
     started: list[str] = []
 
-    async def ensure(self: Any, open_virtual: Any = None) -> Optional[str]:
+    async def ensure(self: Any, open_virtual: Any = None, admit: Any = None) -> Optional[str]:
         started.append(self.key)
         return "not started in this test"
 

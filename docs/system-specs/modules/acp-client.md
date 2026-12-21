@@ -4861,6 +4861,11 @@ frames that name the starting session, after the request goes out:
 `_kiro/governance/state` (`policyState` is `in-force` when the rules were read) and
 `_kiro/sandbox/status` (`status` is `unavailable` when the sandbox is wanted and not
 running). The reader loop keeps their latest value per session (`note_sandbox_frame`).
+With the runtime fabric on it also hands both to the HTTP front's rule
+(`mcp_gateway.http_rule.note_frame`), and the turn boundary
+(`apply_pending_mcp_reinjection`) first asks `http_rule.hand_back_at_turn` whether the
+session's third-party servers go back to the engine as main's entries
+([mcp-gateway-daemon-lifecycle](mcp-gateway-daemon-lifecycle.md#the-organizations-sandbox-rule-on-the-http-front)).
 
 When the readiness barrier fails, `_wait_managed_mcp` asks `sandbox_rule_refused`: the
 frames say `in-force` and `unavailable`, and of Crew's stdio servers in the sent array

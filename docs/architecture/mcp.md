@@ -2955,6 +2955,13 @@ Kiro Crew's own servers a session start waits for. A re-grant after a restart (t
 frame carries `regrant`) serves every server in it, since that session already holds
 http elements, but opens none of them ahead (`_open_ahead`), so the rule above holds
 after a restart too.
+A server that is not Kiro Crew's gets main's answer under the organization's sandbox
+rule: each request on the front waits for the session's verdict (at most 20 s), is
+served only when no rule is in force, and is refused where main's engine would refuse
+it. Where the engine would start it inside Kiro's sandbox, the session's entries are
+sent again as main's before its turn. The gateway names the verdict from the two rule
+frames the engine sends before it answers `session/new` (`http_rule`); the full rule is
+in [mcp-gateway-daemon-lifecycle](../system-specs/modules/mcp-gateway-daemon-lifecycle.md#the-organizations-sandbox-rule-on-the-http-front).
 The front's listening socket is the gateway's (`mcp_gateway.http_listener`): bound on
 `127.0.0.1:0` with neither `SO_REUSEADDR` nor `SO_REUSEPORT`, held open for the
 gateway's whole life, and handed to each gatewayd it spawns (`pass_fds`,

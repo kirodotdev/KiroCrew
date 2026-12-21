@@ -6,13 +6,15 @@ here the test process plays both, with a ``dup`` standing for the handed copy.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import socket
+from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
 import pytest
 
-from kiro_crew.mcp_gateway import http_front, http_listener
+from kiro_crew.mcp_gateway import http_front, http_listener, http_rule
 
 #: A second front on one held listener is a gatewayd restart on the socket the gateway
 #: handed it. Only Linux and macOS hand one (``http_listener.spawn_args``); elsewhere no
@@ -57,3 +59,17 @@ def release() -> None:
     for held in http_listener._HELD.values():
         held.sock.close()
     http_listener._HELD.clear()
+
+
+async def name_no_rule(stub_session_token: str, session_id: str = "kas-session") -> None:
+    """Name "no organization sandbox rule in force" for a granted session, as a gateway does.
+
+    The engine's governance frame says so before it answers ``session/new``, the start
+    binds the session to its grant (``http_rule.bind``), and the gateway sends gatewayd
+    the ``http_rule`` frame over the control socket; this waits until it lands.
+    """
+    runtime = SimpleNamespace()
+    frame = {"sessionId": session_id, "isEnterprise": False}
+    http_rule.note_frame(runtime, http_rule.GOVERNANCE, frame)
+    http_rule.bind(runtime, session_id, stub_session_token)
+    await asyncio.gather(*list(http_rule._SENDS))

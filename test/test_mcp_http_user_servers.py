@@ -30,7 +30,7 @@ from kiro_crew.acp import fabric_runtime_session_setup
 from kiro_crew.acp import runtime as acp_runtime
 from kiro_crew.acp import runtime_session_setup
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS
-from kiro_crew.mcp_gateway import http_front, http_listener, http_session
+from kiro_crew.mcp_gateway import http_front, http_listener, http_rule, http_session
 from kiro_crew.testing.wait import finished
 
 # The Runtime Fabric's own behaviour: it runs with the fabric on.
@@ -69,6 +69,8 @@ def _frame(token: str, key: str, servers: dict[str, list[str]], stub: str) -> di
         "stub_session_token": stub,
         "caller": {"session_key": key, "session_type": "dashboard"},
         "servers": servers,
+        # No organization sandbox rule is in force for these sessions (``http_rule``).
+        "rule": http_rule.NOT_IN_FORCE,
     }
 
 
@@ -116,8 +118,12 @@ async def _daemon(reader, writer, identity) -> None:
 
 
 async def _grant_in_process(socket_path: str, frame: dict[str, Any]):
-    """What gatewayd's control handler does with an ``http_grant`` from its owner."""
-    answer = http_front.apply_grant(frame, ME, ME)
+    """What gatewayd's control handler does with an ``http_grant`` from its owner.
+
+    The session's verdict is in the frame: no organization sandbox rule is in force (in
+    a gateway it arrives with the ``http_rule`` frame once the session's start succeeds).
+    """
+    answer = http_front.apply_grant(dict(frame, rule=http_rule.NOT_IN_FORCE), ME, ME)
     if answer.get("type") != "http-granted":
         return 0, 0, [], []
     return answer["port"], answer["daemon_pid"], answer["served"], answer["per_chat"]

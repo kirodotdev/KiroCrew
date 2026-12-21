@@ -221,7 +221,7 @@ async def test_a_per_chat_copy_records_each_requests_sender_for_its_call():
     copy = http_per_chat.PerChatCopy("c", "git", "r", lambda: (None, None))
     copy.virtual = _Virtual()
 
-    async def _running(_open=None):
+    async def _running(_open=None, _admit=None):
         return None
 
     copy._ensure = _running  # type: ignore[method-assign]

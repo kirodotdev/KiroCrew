@@ -669,8 +669,8 @@ class GatewayManager:
         prior behaviour exactly: an incumbent that refuses is still SERVING, so
         adopting keeps every server it can resolve working, and the stubs for the
         stems it cannot resolve degrade to per-session exec rather than dying.
-        Refusing to adopt would instead leave the socket held by a daemon nobody
-        supervises and no working broker at all.
+        Refusing to adopt would leave the socket held by a daemon nobody supervises.
+        On, one without the front's rule gate is replaced (``adopt_or_restart``).
         """
         grounds: list[str] = []
         if missing:
@@ -748,7 +748,7 @@ class GatewayManager:
                 "`kirocrew restart` to replace it.",
                 self._spec.socket_path,
             )
-        return _ADOPT
+        return await _regrant.adopt_or_restart(self)
 
     async def _spawn_and_confirm(self) -> Optional[dict]:
         """Spawn a daemon and return the ``pong`` of whoever ends up serving.

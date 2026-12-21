@@ -33,7 +33,7 @@ from kiro_crew.acp import runtime as acp_runtime
 from kiro_crew.acp import runtime_session_load, runtime_session_setup
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import ACP_BACKEND_KAS, METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD
-from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
+from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV, runtime_fabric_on
 from kiro_crew.mcp_gateway import http_session
 
 SOCK = "/sock-keep-resident"
@@ -109,6 +109,13 @@ class _World:
                 self.sent.append(method)
             if method == METHOD_SESSION_LOAD:
                 self.last_servers = params.get("mcpServers") or []
+                if runtime_fabric_on():
+                    # The engine names the session's organization rule (none in force)
+                    # before it answers the load, as the reader loop records it.
+                    from kiro_crew.mcp_gateway import http_rule
+
+                    rule = {"sessionId": params.get("sessionId"), "isEnterprise": False}
+                    http_rule.note_frame(runtime, http_rule.GOVERNANCE, rule)
                 return {"modes": {"currentModeId": "kirocrew"}, "models": []}
             return {}
 

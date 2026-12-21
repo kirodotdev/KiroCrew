@@ -24,7 +24,7 @@ from typing import Any
 import aiohttp
 import pytest
 from fake_pool_mcp_server import recorded
-from mcp_http_front_helpers import hold, release
+from mcp_http_front_helpers import hold, name_no_rule, release
 
 from kiro_crew import code_fingerprint as cf
 from kiro_crew import platform_compat as pc
@@ -215,6 +215,7 @@ async def test_the_second_chat_gets_http_once_the_first_chats_stub_started_it(
             str(sock), os.getpid(), "dashboard:chat-b", "stub-b", [_stub_entry("person", work_dir)]
         )
         assert b["type"] == "http" and "command" not in b
+        await name_no_rule("stub-b")
         assert await _first_initialize(b) < _BOUND  # flake-ok: the delay is the defect under test
         # Both chats are served by the one backend the first chat's stub started.
         assert len(recorded(tmp_path / "launches.txt")) == 1

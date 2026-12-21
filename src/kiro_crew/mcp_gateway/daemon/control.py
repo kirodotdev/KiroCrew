@@ -109,10 +109,15 @@ def _pong_payload() -> dict[str, Any]:
         "opt2_launch": opt2_pycache.launch_decision(),
     }
     if runtime_fabric_on():
+        from kiro_crew.mcp_gateway.http_rule import FRONT_RULE_VERSION
+
         # The Runtime Fabric value frozen into this daemon's start environment, so a
         # gateway started with the other value replaces it instead of adopting it.
         # Absent reads off, so a daemon with the fabric off answers main's pong.
         pong["runtime_fabric"] = True
+        # Its HTTP front holds the organization rule's gate (``http_rule``): a gateway
+        # with the switch on replaces a daemon that does not name it.
+        pong["front_rule"] = FRONT_RULE_VERSION
     return pong
 
 
@@ -1178,14 +1183,20 @@ async def _serve_control_frame(
         await _write_json_line(writer, await _apply_agent_binding(register, writer))
         return True
 
-    # HTTP MCP grants (``mcp_gateway.http_front``): accepted only from the
+    # HTTP MCP grants (``mcp_gateway.http_front``) and a session's verdict under the
+    # organization's sandbox rule (``mcp_gateway.http_rule``): accepted only from the
     # process the kernel names as this daemon's owner, the gateway that minted
     # the token, not from any same-uid peer the socket admits. A runtime fabric
-    # frame: off, neither is a control frame, as on main.
-    if register.get("type") in ("http_grant", "http_revoke") and runtime_fabric_on():
-        from kiro_crew.mcp_gateway import http_front, socketsec
+    # frame: off, none is a control frame, as on main.
+    if register.get("type") in ("http_grant", "http_revoke", "http_rule") and runtime_fabric_on():
+        from kiro_crew.mcp_gateway import http_front, http_rule, socketsec
 
         peer_pid = socketsec.get_peer_pid(writer)
+        if register["type"] == "http_rule":
+            # It grants nothing, so no grant row is audited.
+            ruled = http_rule.apply_rule(register, peer_pid, facade._OWNER_PID)
+            await _write_json_line(writer, ruled)
+            return True
         if register["type"] == "http_grant":
             prepared = await http_front.prepare_per_chat(register, peer_pid, facade._OWNER_PID)
             answer = http_front.apply_grant(register, peer_pid, facade._OWNER_PID, prepared)
