@@ -167,6 +167,26 @@ def test_launchd_launcher_starts_the_gateway_through_the_app(monkeypatch, tmp_pa
 
 @pytest.mark.asyncio
 @_POSIX_ONLY
+async def test_launchd_stage_looks_up_the_app_off_the_event_loop(monkeypatch, tmp_path):
+    from kiro_crew.service import gateway_backends
+
+    loop_thread = threading.get_ident()
+    lookups: list[int] = []
+    monkeypatch.setattr(
+        gateway_backends, "service_app_executable", lambda: lookups.append(threading.get_ident())
+    )
+    monkeypatch.setattr(gateway_backends, "write_live_program", lambda *_a: None)
+    backend = gateway_backends.LaunchdBackend(
+        AsyncMock(), lambda: "dev.kirocrew.gateway", platform="darwin", which=lambda _n: None
+    )
+    wt = tmp_path / "wt"
+    assert await backend.stage(wt, wt / ".venv" / "bin" / "kirocrew") == (True, "", "")
+    assert len(lookups) == 1
+    assert lookups[0] != loop_thread
+
+
+@pytest.mark.asyncio
+@_POSIX_ONLY
 async def test_make_live_escapes_special_char_worktree(monkeypatch, tmp_path):
     """A worktree path with a space yields a valid plan and a real cutover
     writes the resolved path into the pointer file correctly."""

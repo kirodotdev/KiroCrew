@@ -663,7 +663,7 @@ class LaunchdBackend:
 
     async def stage(self, worktree: Path, kcbin: Path) -> tuple[bool, str, str]:
         try:
-            content = self._render(worktree, kcbin)
+            content = await _off_loop(self._render, worktree, kcbin)
         except _UnsafeTargetValue as exc:
             return False, "unsafe_path", f"unsafe value in live target: {exc}"
         try:
