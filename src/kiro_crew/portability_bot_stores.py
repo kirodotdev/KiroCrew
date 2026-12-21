@@ -79,6 +79,7 @@ refusal there never changes the record's row.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import logging
@@ -523,14 +524,6 @@ def _page_of(raw: Any, slug: str, digest: str) -> tuple[str, str]:
     return "", content
 
 
-def _page_refusal(raw_content: str, slug: str, digest: str) -> tuple[str, str]:
-    """:func:`_page_of` for stored text: ``artifact_rejected`` when it does not decode."""
-    raw = _decoded(raw_content)
-    if raw is None:
-        return "artifact_rejected", ""
-    return _page_of(raw, slug, digest)
-
-
 def _write_page(slug: str, content: str) -> str:
     """Write the checked page as *slug*'s gateway-owned snapshot; ``""`` or ``write_failed``."""
     from kiro_crew.dashboard_templates import instance
@@ -605,15 +598,43 @@ def _store_text(data: bytes) -> str:
     return io.TextIOWrapper(io.BytesIO(data), encoding="utf-8").read()
 
 
-def _envelope_bound_to(text: str, binding: str) -> bool:
-    """Whether *text* is a dashboard package envelope whose ``bound_to`` is *binding*.
+def _package_file_cap() -> int:
+    """The most bytes of a staged package page (``current.html``, a version) the gate reads.
 
-    Read off the decoded envelope, before any layout validation, the way the
+    The package decoder refuses text over ``dashboard_package.MAX_PACKAGE_BYTES``, and
+    a file decodes to at least half its bytes (the store reads with universal newlines,
+    so a CR LF pair is one character). A larger file is therefore no package whatever it
+    holds, and reading more of it would only spend memory on a refusal.
+    """
+    from kiro_crew.artifact_store import dashboard_package
+
+    return min(MAX_FILE_BYTES, 2 * dashboard_package.MAX_PACKAGE_BYTES)
+
+
+def _staged_version(
+    path: Path, binding: str, slug: str, digest: str | None
+) -> tuple[bytes, str, str] | None:
+    """Read and judge ONE staged version file; ``None`` when it is not *binding*'s.
+
+    The file must be a dashboard package envelope whose ``bound_to`` is *binding*. It
+    is read off the decoded envelope, before any layout validation, the way the
     dashboard's ownership readers read a stored record
     (``dashboard_package.resolve_bound_slug``, ``stored_package_binding``): a version
     the validator would reject still names an owner there, so it must name this Bot.
+
+    Returns ``(seal, reason, page)``: the SHA-256 of the file's bytes, and for the
+    pinned version (*digest* given) :func:`_page_of`'s verdict and canonical page, else
+    two empty strings. The file's bytes, its text and its decoded envelope are local to
+    this call, so a history is judged one version at a time and none of it is held
+    while the next is read. Raises one of :data:`_FAILURES` when the file cannot be
+    read or is over :func:`_package_file_cap`.
     """
-    return _envelope(text)[1] == binding
+    data = _read_staged(path, _package_file_cap())
+    raw, target = _envelope(_store_text(data))
+    if target != binding:
+        return None
+    reason, page = ("", "") if digest is None else _page_of(raw, slug, digest)
+    return hashlib.sha256(data).digest(), reason, page
 
 
 def _staged_versions(art_dir: Path, highest: int) -> list[int] | None:
@@ -661,15 +682,19 @@ def _check_staged_artifact(
       ``versions/v<n>.html`` for ``n`` in ``1..meta.version``
       (:func:`_staged_versions`).
     * EVERY version file is a dashboard package bound to ``crewmate:<slug>``, read
-      off its envelope (:func:`_envelope_bound_to`); the pinned one must also pass
-      :func:`_page_refusal` (validated, canonical bytes hashing to *digest*).
+      off its envelope (:func:`_staged_version`); the pinned one must also pass
+      :func:`_page_of` (validated, canonical bytes hashing to *digest*).
     * ``current.html`` is byte-equal to the highest version's file.
 
     The file rules (every point after the first) are the import's alone: the export
     applies only the metadata rule, so a package can still be carried and then refused
     for its files.
 
-    Each file is decoded the way the store reads it (UTF-8 text, universal newlines).
+    Each file is decoded the way the store reads it (UTF-8 text, universal newlines),
+    and none is read past :func:`_package_file_cap`. The versions are judged one at a
+    time (:func:`_staged_version`): what outlives a version is the pinned one's verdict
+    and checked page and the highest one's SHA-256, which ``current.html``'s is
+    compared with. So the length of a package's history costs time and never memory.
     A package that passes has its :data:`STRIPPED_META_FIELDS` removed from the staged
     ``meta.json`` (``write_failed`` when that rewrite fails).
     """
@@ -684,23 +709,30 @@ def _check_staged_artifact(
     if not 1 <= version <= meta.version:
         return "artifact_missing", ""
     binding = f"crewmate:{slug}"
+    reason, content = "artifact_rejected", ""
+    highest = b""
     try:
         versions = _staged_versions(art_dir, meta.version)
         if versions is None or version not in versions:
             return "artifact_rejected", ""
-        texts: dict[int, str] = {}
-        highest: bytes | None = None
         for number in versions:
-            data = _read_staged(art_dir / "versions" / f"v{number}.html", MAX_FILE_BYTES)
-            texts[number] = _store_text(data)
+            judged = _staged_version(
+                art_dir / "versions" / f"v{number}.html",
+                binding,
+                slug,
+                digest if number == version else None,
+            )
+            if judged is None:
+                return "artifact_rejected", ""
+            if number == version:
+                reason, content = judged[1], judged[2]
             if number == meta.version:
-                highest = data
-        current = _read_staged(art_dir / "current.html", MAX_FILE_BYTES)
+                highest = judged[0]
+        current = _read_staged(art_dir / "current.html", _package_file_cap())
     except _FAILURES:
         return "artifact_rejected", ""
-    if current != highest or not all(_envelope_bound_to(t, binding) for t in texts.values()):
+    if hashlib.sha256(current).digest() != highest:
         return "artifact_rejected", ""
-    reason, content = _page_refusal(texts[version], slug, digest)
     if reason or all(raw.get(name) is None for name in STRIPPED_META_FIELDS):
         return reason, content
     try:
@@ -786,7 +818,7 @@ def _staged_held(art_dir: Path, slug: str) -> str:
     otherwise; the gate (:func:`_check_staged_artifact`) judges the rest.
     """
     try:
-        text = _store_text(_read_staged(art_dir / "current.html", MAX_FILE_BYTES))
+        text = _store_text(_read_staged(art_dir / "current.html", _package_file_cap()))
     except _FAILURES:
         return ""
     target = _envelope(text)[1]

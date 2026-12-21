@@ -10,10 +10,12 @@ is :func:`portability_bot_stores.install_bot_stores` against that second home.
 from __future__ import annotations
 
 import contextlib
+import gc
 import json
 import os
 import shutil
 import stat
+import weakref
 from pathlib import Path, PurePath
 from typing import Any
 
@@ -1446,6 +1448,66 @@ def test_a_multi_version_dashboard_of_this_bot_restores(
         # The retained version that pinned version 1 gets its page back too.
         pages.append(f"{SLUG}.dashboard-page.{first_digest}.json")
     assert _page_snapshots() == sorted(pages)
+
+
+def test_a_long_history_is_judged_one_version_at_a_time(
+    world: tuple[_Source, _Import], _floor_monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The gate reads every version a package carries. Each is judged and let go
+    # before the next is decoded, so a long history costs time and never memory.
+    src, dst = world
+    store = ArtifactStore(src.home / "artifacts")
+    for number in range(2, 7):
+        store.update(
+            src.package,
+            content=dp.dump_package(_package(html=f"<p>page {number}</p>")),
+            snapshot=True,
+            expected_token=store.get(src.package).content_token,
+        )
+    snap = dst.snap_from(src)
+
+    class Decoded(str):
+        """A decoded store file the test can still ask about once the gate let it go."""
+
+    decoded: list[weakref.ReferenceType[Decoded]] = []
+    held: list[int] = []
+    real = stores._store_text
+
+    def store_text(data: bytes) -> str:
+        gc.collect()
+        held.append(sum(ref() is not None for ref in decoded))
+        text = Decoded(real(data))
+        decoded.append(weakref.ref(text))
+        return text
+
+    _floor_monkeypatch.setattr(stores, "_store_text", store_text)
+    assert _run(snap, dst.mc)["dashboard"] == PartOutcome(BOT.name, "dashboard", "restored")
+    assert len(decoded) >= 6, "every version the package carries is decoded"
+    # Nothing but the live page may be held while the history is read.
+    assert max(held) <= 1, f"{max(held)} decoded files were held when the next was decoded"
+
+
+def test_no_package_file_is_read_past_the_size_a_package_can_have(
+    world: tuple[_Source, _Import], _floor_monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, dst = world
+    snap = dst.snap_from(src)
+    caps: list[tuple[str, int]] = []
+    real = stores._read_staged
+
+    def read_staged(path: Path, cap: int) -> bytes:
+        caps.append((path.name, cap))
+        return real(path, cap)
+
+    _floor_monkeypatch.setattr(stores, "_read_staged", read_staged)
+    assert _run(snap, dst.mc)["dashboard"] == PartOutcome(BOT.name, "dashboard", "restored")
+    # The package decoder refuses text over MAX_PACKAGE_BYTES, and a file decodes to at
+    # least half its bytes (a CR LF pair reads as one character): a larger file is no
+    # package, so reading more of it would only spend memory on a refusal.
+    limit = 2 * dp.MAX_PACKAGE_BYTES
+    pages = [(name, cap) for name, cap in caps if name.endswith(".html")]
+    assert {name for name, _cap in pages} == {"current.html", f"v{src.version}.html"}
+    assert all(cap <= limit for _name, cap in pages), pages
 
 
 def test_rewriting_a_staged_meta_goes_through_the_shared_pinned_writer(
