@@ -9447,6 +9447,13 @@ needs the body most — one matching no metadata — would be the one that reads
 `SKILL.md` present, at a cost following total body bytes rather than the number of
 matches. Global metadata is persisted beside body terms with the same file identity
 fingerprint; a new loader can reuse both without reading unchanged skill files.
+Metadata rows are keyed by path and a listing only adds them, so after a catalog
+build has published, `SkillSearchIndex.prune_missing_metadata` drops the rows (and
+their `skill_meta_term` rows) whose `SKILL.md` is no longer a file. It checks only
+paths under the building loader's own roots or an app provider's skill roots, and
+leaves every other row alone, because loaders with other roots share the file. The
+stats run outside the index lock, and the delete names the fingerprint read with the
+row, so a row a listing rewrote in between keeps its new value.
 Metadata also stores a digest of the complete global skill file. Ranked search
 uses that digest to collapse byte-identical mirrors without reopening their bodies;
 paginated listing and exact-key reads retain every key. Schema changes rebuild this

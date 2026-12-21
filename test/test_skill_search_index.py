@@ -281,6 +281,78 @@ class TestIndexUnit:
         assert index.sync([], live_keys=["other"]).deferred == frozenset()
         assert index.body_hits(["gone"], ["terraform"]) == {}
 
+    def test_prune_missing_metadata_drops_only_admitted_rows_whose_file_is_gone(
+        self, tmp_path, opened
+    ):
+        live = tmp_path / "live" / "SKILL.md"
+        gone = tmp_path / "gone" / "SKILL.md"
+        foreign = tmp_path / "foreign" / "SKILL.md"
+        for path in (live, gone, foreign):
+            path.parent.mkdir()
+            path.write_text("x", encoding="utf-8")
+        index = opened(SkillSearchIndex(tmp_path / "index.sqlite3"))
+        assert index.store_metadata(
+            [
+                (str(p), "fp", {"name": p.parent.name, "description": "zirconium"})
+                for p in (live, gone, foreign)
+            ]
+        )
+        assert set(index.metadata_snapshot()) == {str(live), str(gone), str(foreign)}
+        gone.unlink()
+        foreign.unlink()
+        checked: list[str] = []
+
+        def admits(path: str) -> bool:
+            checked.append(path)
+            return path != str(foreign)
+
+        assert index.prune_missing_metadata(admits) == 1
+        # A row the caller does not admit is another loader's: kept, even though its file is gone.
+        assert set(index.metadata_snapshot()) == {str(live), str(foreign)}
+        assert index.metadata_matches(["zirconium"]) == {
+            str(live): {"zirconium"},
+            str(foreign): {"zirconium"},
+        }
+        assert set(checked) == {str(live), str(gone), str(foreign)}
+        assert index.prune_missing_metadata(admits) == 0
+
+    def test_prune_keeps_a_row_rewritten_after_it_was_read(self, tmp_path, monkeypatch, opened):
+        gone = tmp_path / "gone" / "SKILL.md"
+        index = opened(SkillSearchIndex(tmp_path / "index.sqlite3"))
+        assert index.store_metadata([(str(gone), "old", {"name": "gone", "description": "d"})])
+
+        def rewritten_between(path: str) -> bool:
+            # A listing rewrites the row after the prune read it, before the delete.
+            assert index.store_metadata([(path, "new", {"name": "gone", "description": "d"})])
+            return True
+
+        assert index.prune_missing_metadata(rewritten_between) == 0
+        assert index.metadata_snapshot()[str(gone)][0] == "new"
+
+    def test_catalog_rebuild_prunes_a_deleted_skills_metadata(self, tmp_path, opened):
+        import shutil
+        import sqlite3
+
+        root = tmp_path / "skills"
+        keep = _skill(root, "keep", body="procedure")
+        gone = _skill(root, "gone", body="procedure")
+        first = _loader(tmp_path, opened=opened)
+        first.list_skills()
+        # Another loader's row, outside this loader's roots: not ours to check or drop.
+        foreign = str(tmp_path / "elsewhere" / "other" / "SKILL.md")
+        assert first._search_index.store_metadata([(foreign, "fp", {"name": "other"})])
+        shutil.rmtree(gone.parent)
+
+        done = _loader(tmp_path, opened=opened)._request_catalog_refresh("")
+        assert done is not None and done.wait(timeout=30.0), "the catalog rebuild never finished"
+        with closing(sqlite3.connect(tmp_path / SKILL_SEARCH_INDEX_FILENAME)) as db:
+            assert sorted(r[0] for r in db.execute("SELECT path FROM skill_metadata")) == sorted(
+                [str(keep), foreign]
+            )
+            assert db.execute(
+                "SELECT count(*) FROM skill_meta_term WHERE path = ?", (str(gone),)
+            ).fetchone() == (0,)
+
     def test_refused_hardened_read_clears_stale_terms(self, tmp_path, monkeypatch, opened):
         path = tmp_path / "SKILL.md"
         path.write_text("oldterm", encoding="utf-8")

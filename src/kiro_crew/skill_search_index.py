@@ -51,10 +51,11 @@ import hashlib
 import json
 import logging
 import math
+import os
 import threading
 import time
 from pathlib import Path
-from typing import Iterable, NamedTuple, Sequence
+from typing import Callable, Iterable, NamedTuple, Sequence
 
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
@@ -437,8 +438,8 @@ class SkillSearchIndex:
         releases the GIL, so beside a busy thread a full read costs seconds. The
         rows are therefore kept from the last read and served again while nothing
         has written the table: ``PRAGMA data_version`` moves when another
-        connection (any process) commits, and :meth:`store_metadata`, this
-        connection's only writer, drops the memo. An unchanged table costs one
+        connection (any process) commits, and this connection's two writers,
+        :meth:`store_metadata` and :meth:`prune_missing_metadata`, drop the memo. An unchanged table costs one
         pragma instead of a row read per skill. Callers get fresh dicts each time,
         as before, so mutating a result cannot reach the memo.
         """
@@ -502,6 +503,63 @@ class SkillSearchIndex:
                 _rollback_quietly(db)
                 logger.debug("skill-search-index: metadata persistence unavailable", exc_info=True)
                 return False
+
+    def prune_missing_metadata(self, admits: Callable[[str], bool]) -> int:
+        """Delete admitted metadata rows whose skill file is gone; return how many went.
+
+        ``skill_metadata`` is a path-keyed parse cache and :meth:`store_metadata`
+        adds to it, so without this a deleted or archived skill's row, and its
+        ``skill_meta_term`` rows, stay for good. Called after a catalog rebuild has
+        published. Rows are pruned by "the file no longer exists", never by "this
+        walk did not list it": one index file is shared by loaders with different
+        roots and project scopes, and one scope's walk must not evict another's
+        rows. Only a row whose path *admits* (lexically, with no syscall) is
+        stat'ed or deleted; every other row is left alone, since agents can write
+        this file and a row is only a claim.
+
+        The stats run outside the lock, so a listing is not held up behind them.
+        The delete therefore names the fingerprint read with the row, and a row a
+        listing rewrote in between keeps its new value.
+        """
+        with self._lock:
+            db = self._db()
+            if db is None:
+                return 0
+            try:
+                rows = db.execute("SELECT path, fingerprint FROM skill_metadata").fetchall()
+            except sqlite3.Error:
+                return 0
+            finally:
+                _rollback_quietly(db)
+        gone = [
+            (path, fingerprint)
+            for path, fingerprint in rows
+            if isinstance(path, str) and admits(path) and not os.path.isfile(path)
+        ]
+        if not gone:
+            return 0
+        with self._lock:
+            db = self._db()
+            if db is None:
+                return 0
+            try:
+                pruned = 0
+                for path, fingerprint in gone:
+                    cursor = db.execute(
+                        "DELETE FROM skill_metadata WHERE path = ? AND fingerprint IS ?",
+                        (path, fingerprint),
+                    )
+                    if cursor.rowcount:
+                        db.execute("DELETE FROM skill_meta_term WHERE path = ?", (path,))
+                        pruned += 1
+                db.commit()
+                if pruned:
+                    self._metadata_memo = None
+                return pruned
+            except (sqlite3.Error, OSError):
+                _rollback_quietly(db)
+                logger.debug("skill-search-index: metadata prune unavailable", exc_info=True)
+                return 0
 
     def metadata_matches(self, terms: Iterable[str]) -> dict[str, set[str]] | None:
         """Lookup metadata candidates through term ranges, without scanning rows."""

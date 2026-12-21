@@ -940,6 +940,22 @@ def _run_catalog_build(loader: SkillsLoader, project_key: str, generation: int) 
                 str(path) for _name, path, within in rows if within is None
             )
             loader._read_vetted.clear()
+        if outcome == "stored" and index is not None:
+            # After the publish, so the new list does not wait on these stats. Only
+            # a SKILL.md under this loader's own or an app provider's roots is
+            # checked: other loaders' rows share this file and are not ours to drop.
+            # A walked row keeps the root's own spelling, which the resolved
+            # admitted roots miss when the skills dir is reached through a link.
+            from kiro_crew import skills as sk  # circular import: the facade imports this module
+
+            roots = (
+                *loader._snapshot_admitted_roots(),
+                str(loader._dir),
+                *(str(path) for path in loader._extra_paths),
+            )
+            index.prune_missing_metadata(
+                lambda path: os.path.basename(path) == "SKILL.md" and sk._within_any(path, roots)
+            )
     except Exception:  # noqa: BLE001 — a failed walk must not kill the worker
         logger.warning("skill catalog: background walk failed", exc_info=True)
     finally:
