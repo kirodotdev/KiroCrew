@@ -1,5 +1,7 @@
 # Config Module
 
+<!-- docs-lint: wrong-on-purpose crewmate_dynamic_capabilities -->
+
 ## Overview
 
 The config package loads runtime configuration from `~/.kiro/crew/config.json`
