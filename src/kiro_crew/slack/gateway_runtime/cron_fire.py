@@ -139,7 +139,7 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
         # its current goal record (dashboard.goal_reminder).
         from kiro_crew.dashboard import goal_reminder, stale_wake
 
-        # The stale-wake job (preview dashboard_stale_wake) takes the same path: it
+        # The stale-wake job (preview dashboard_stale_fields) takes the same path: it
         # starts hidden turns in Bots' own threads, so it passes the same gate.
         is_stale_wake = stale_wake.is_stale_wake_job(job)
         if is_stale_wake or goal_reminder.is_reminder_job(job):

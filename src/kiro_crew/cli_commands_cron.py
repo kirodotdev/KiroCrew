@@ -786,8 +786,8 @@ def _ownerless_hint(job: object) -> str:
         return "turned on and off by its switch on the bot's Schedules tab"
     if is_stale_wake_job(job):
         return (
-            "turned on and off by 'Wake bots to update out-of-date fields' "
-            "in Settings > Developer > Feature Previews"
+            "turned on and off by 'Mark out-of-date Dashboard fields and wake "
+            "bots to update them' in Settings > Developer > Feature Previews"
         )
     return "manage from CLI or the dashboard Schedule page"
 

@@ -37,7 +37,7 @@ import { crewModeEnabled } from '../../lib/crewMode'
 import { isStandaloneDisplay } from '../../lib/standaloneLastRoute'
 import { isTouchFirst } from '../../lib/touchLayoutForm'
 import { fuzzyMatch } from '../../utils/fuzzyMatch'
-import { PREVIEW_CREW_CLIENT, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_EXPLORE, PREVIEW_SESSION_ENVIRONMENTS, previewFlagsLocked, readPreviewFlag } from '../../utils/previewFlags'
+import { PREVIEW_CREW_CLIENT, PREVIEW_EXPLORE, PREVIEW_SESSION_ENVIRONMENTS, previewFlagsLocked, readPreviewFlag } from '../../utils/previewFlags'
 import { i18nT } from '../../i18n/t'
 import { isMac } from '../../utils/platform'
 import { KIRO_SIGN_IN_SETTING_ID } from './kiroSignInSettingId'
@@ -139,8 +139,7 @@ export const PREVIEW_FLAG_SETTING_IDS: ReadonlySet<string> = new Set([
   'developer.mcp-sign-in-by-kiro-crew',
   'developer.chat-on-a-crew',
   'developer.folder-conductor',
-  'developer.mark-out-of-date-dashboard-fields',
-  'developer.wake-bots-to-update-out-of-date-fields',
+  'developer.mark-out-of-date-dashboard-fields-and-wake-bots-to-update-them',
   'developer.agent-harness-for-worker-chats',
   'developer.visual-refresh',
   'developer.worker-status-under-the-reply',
@@ -290,10 +289,6 @@ export function settingEntryOffered(
   if (entry.configKey === 'dashboard.auto_open_conductor_board') return crewModeEnabled()
   // Slack > Behavior draws Always use conductor mode wherever conductor mode is offered.
   if (entry.configKey === 'slack.conductor_mode') return crewModeEnabled()
-  // Feature Previews draws the stale-wake switch only while the stale-fields mark is on.
-  if (entry.labelKey === 'pages.developer.featurePreviewsTab.dashboard_stale_wake') {
-    return readPreviewFlag(PREVIEW_DASHBOARD_STALE_FIELDS)
-  }
   if (entry.id === REOPEN_LAST_PAGE_SETTING_ID) return isStandaloneDisplay()
   if (entry.id === TOUCH_LAYOUT_SETTING_ID) return isTouchFirst()
   if (entry.id === FEATURE_TIPS_SETTING_ID) return governance.tipsEnabled

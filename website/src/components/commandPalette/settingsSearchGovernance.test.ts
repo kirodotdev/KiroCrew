@@ -166,11 +166,12 @@ describe('settingEntryOffered', () => {
     expect(settingEntryOffered(entry, ON)).toBe(false)
   })
 
-  it('offers the stale-wake switch only while the stale-fields mark draws it', () => {
-    const entry = SETTINGS_REGISTRY.find(e => e.labelKey === 'pages.developer.featurePreviewsTab.dashboard_stale_wake')
-    if (!entry) throw new Error('the stale-wake switch is missing from the registry')
+  it('offers the out-of-date fields switch with its mark off, since it is the one switch for the mark and the wake', () => {
+    const entry = SETTINGS_REGISTRY.find(e => e.labelKey === 'pages.developer.featurePreviewsTab.dashboard_stale_fields')
+    if (!entry) throw new Error('the out-of-date fields switch is missing from the registry')
+    expect(SETTINGS_REGISTRY.some(e => e.labelKey.startsWith('pages.developer.featurePreviewsTab.dashboard_stale_wake'))).toBe(false)
     localStorage.removeItem(PREVIEW_DASHBOARD_STALE_FIELDS)
-    expect(settingEntryOffered(entry, ON)).toBe(false)
+    expect(settingEntryOffered(entry, ON)).toBe(true)
     setPreviewFlag(PREVIEW_DASHBOARD_STALE_FIELDS, true)
     expect(settingEntryOffered(entry, ON)).toBe(true)
     localStorage.removeItem(PREVIEW_DASHBOARD_STALE_FIELDS)

@@ -166,8 +166,9 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "crew_client",
     "crew_oauth",
     "crew_reply_status",
+    # Has server behavior: dashboard_agentic.stale_fields_enabled marks and names a
+    # Bot's out-of-date fields, and dashboard.stale_wake wakes the Bot to rewrite them.
     "dashboard_stale_fields",
-    "dashboard_stale_wake",
     "explore",
     "folder_conductor",
     # Has server behavior: edition_locks.preview_on(crew_api_grant.PREVIEW_NAME) gates an
