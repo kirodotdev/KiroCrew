@@ -126,51 +126,119 @@ def test_a_value_is_expanded_as_botocore_expands_it(
     assert _refused(f"~/keys/{marker.name}")
 
 
-@pytest.mark.skipif(os.name == "nt", reason="the account database is POSIX's")
-def test_a_file_under_another_account_home_is_refused(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """``~account`` is looked up by the resolver child, not by the process asking.
+@pytest.fixture
+def account_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """The home of a made-up account, ``kc-account``, the only one the database knows.
 
-    The account is this test's own, so its home is the real one: the named file is never
-    written, which the gate fences all the same where its folder exists.
+    The resolver's requests are answered in this interpreter, as they are where no child
+    can start, so its file walk reads this account database and not the host's.
     """
-    import pwd
+    pwd = pytest.importorskip("pwd", reason="the account database is POSIX's")
+    home = tmp_path / "account-home"
+    home.mkdir()
 
-    try:
-        account = pwd.getpwuid(os.getuid())
-    except KeyError:
-        pytest.skip("this user has no account entry")
-    real_lookup = pwd.getpwnam
-    asked: list[str] = []
-
-    def lookup(name: str) -> pwd.struct_passwd:
-        asked.append(name)
-        return real_lookup(name)
+    def lookup(name: str) -> object:
+        if name != "kc-account":
+            raise KeyError(name)
+        return pwd.struct_passwd((name, "x", 1, 1, "", str(home), "/bin/sh"))
 
     monkeypatch.setattr(pwd, "getpwnam", lookup)
-    leaf = f"kc-test-never-written-{tmp_path.name}"
-    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", f"~{account.pw_name}/{leaf}")
-    named = os.path.join(os.path.realpath(account.pw_dir), leaf)
-    assert not os.path.lexists(named)
-    assert _refused(named)
-    assert not _refused(os.path.join(os.path.realpath(account.pw_dir), leaf + "-other"))
-    assert asked == []
+    monkeypatch.setattr(security_paths, "_child_batch", lambda _op, paths, inline: inline(paths))
+    return home
 
 
-@pytest.mark.skipif(os.name == "nt", reason="the account database is POSIX's")
-def test_an_account_not_found_fences_nothing(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+def test_a_file_under_an_account_home_is_refused(
+    account_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    marker = _marker(account_home / "keys")
+    neighbour = _marker(account_home / "keys", "notes.md")
+    monkeypatch.setenv(_ENVS[0], f"~kc-account/keys/{marker.name}")
+    assert _refused(str(marker))
+    assert _refused(f"~kc-account/keys/{marker.name}")
+    assert not _refused(str(neighbour))
+
+
+@requires_symlinks
+def test_an_account_home_name_stays_refused_when_its_link_moves(
+    account_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The resolver answers the name the account's home gives the value, beside its target."""
+    old = _marker(account_home / "gen1", "token")
+    (account_home / "current").symlink_to(old.parent)
+    monkeypatch.setenv(_ENVS[2], "~kc-account/current/token")
+    named = str(account_home / "current" / "token")
+    fenced = security._resolve_root_anchors(str(Path.home())).aws_files
+    assert set(fenced) == {os.path.realpath(old), named}
+    assert _refused(named)
+
+
+def test_an_account_not_found_fences_nothing(
+    account_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    marker = _marker(account_home / "keys")
+    monkeypatch.setenv(_ENVS[0], f"~kc-no-such-account/keys/{marker.name}")
+    assert security._resolve_root_anchors(str(Path.home())).aws_files == ()
+    assert not _refused(str(marker))
+
+
+def test_the_asking_process_makes_no_account_lookup(
+    account_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The account spelling goes to the resolver as written; only its file walk looks it up."""
     import pwd
 
-    def missing(name: str) -> None:
-        raise KeyError(name)
+    sent: list[str] = []
 
-    monkeypatch.setattr(pwd, "getpwnam", missing)
-    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", "~kc-no-such-account/credentials")
-    assert not _refused(str(_marker(tmp_path / "moved")))
-    assert not _refused(os.path.join(os.getcwd(), "~kc-no-such-account", "credentials"))
+    def no_lookup(name: str) -> None:
+        raise AssertionError(f"looked up the account {name!r} outside the resolver")
+
+    def resolver(paths: list[str]) -> list[str | None]:
+        sent.extend(paths)
+        return [None] * len(paths)
+
+    monkeypatch.setattr(pwd, "getpwnam", no_lookup)
+    monkeypatch.setattr(security_paths, "_realpaths_of_files_in_folders", resolver)
+    monkeypatch.setenv(_ENVS[0], "~kc-account/keys/credentials")
+    assert security._resolve_root_anchors(str(Path.home())).aws_files == ()
+    assert "~kc-account/keys/credentials" in sent
+
+
+def test_the_file_walk_answers_a_relative_path_as_the_kernel_walks_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A Windows drive-relative value reaches the walk unanchored, and is still answered."""
+    from kiro_crew.security import _child_realpath
+
+    marker = _marker(tmp_path / "moved")
+    monkeypatch.chdir(tmp_path)
+    spellings = [os.path.join("moved", marker.name)]
+    if os.name == "nt":
+        spellings.append(os.path.splitdrive(os.getcwd())[0] + spellings[0])
+    answers = _child_realpath.realpaths_of_files_in_folders(spellings)
+    assert answers == [os.path.realpath(marker)] * len(spellings)
+
+
+def test_a_value_with_a_parent_step_names_the_file_the_kernel_walks_to(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    marker = _marker(tmp_path / "moved")
+    monkeypatch.setenv(_ENVS[0], os.path.join(str(marker.parent), os.pardir, "moved", marker.name))
+    assert _refused(str(marker))
+
+
+@requires_symlinks
+@pytest.mark.skipif(os.name == "nt", reason="a link to the POSIX null device")
+def test_a_link_to_the_null_device_fences_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A file switched off through a link must not make the null device a credential file."""
+    link = tmp_path / "switched-off"
+    link.symlink_to(os.devnull)
+    for env in _ENVS:
+        monkeypatch.setenv(env, str(link))
+    assert security._resolve_root_anchors(str(Path.home())).aws_files == ()
+    assert not _refused(os.devnull)
+    assert not _refused(str(link))
 
 
 def test_a_windows_alias_is_fenced_by_its_plain_spelling(
@@ -279,7 +347,9 @@ def test_the_name_as_set_stays_refused_when_its_link_moves(
     assert _refused(str(new))
 
 
-@pytest.mark.parametrize("value", ["folder", "devnull", "missing-folder", "empty"])
+@pytest.mark.parametrize(
+    "value", ["folder", "devnull", "missing-folder", "trailing-separator", "empty"]
+)
 def test_a_value_that_names_no_file_fences_nothing(
     value: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -290,6 +360,7 @@ def test_a_value_that_names_no_file_fences_nothing(
         "folder": str(folder),
         "devnull": os.devnull,
         "missing-folder": str(tmp_path / "gone" / "credentials"),
+        "trailing-separator": str(inside) + os.sep,
         "empty": "",
     }[value]
     for env in _ENVS:
