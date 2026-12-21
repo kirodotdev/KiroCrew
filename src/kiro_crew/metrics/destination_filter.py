@@ -83,6 +83,12 @@ APP_METRIC_PREFIX = "kirocrew.app."
 #: describe the app, under a name nobody can group them by.
 DROP_HIDDEN_ENTITY_METRICS = frozenset({"kirocrew.app.event", "kirocrew.app.amount"})
 
+#: How the recorder's attribute guard (``metrics/schema.py``) replaces a value it
+#: judges secret-shaped, spelled here so this module stays import-light. On a
+#: :data:`DROP_HIDDEN_ENTITY_METRICS` point such an ``Entity`` names no namespace,
+#: so no destination that hides names can be told whether it may see the app.
+REDACTED_PREFIX = "[REDACTED"
+
 
 def validate_point_attributes(attributes: Optional[Mapping[str, str]]) -> "dict[str, str]":
     """Return *attributes* as a plain dict, or raise on an unreviewed key.
@@ -312,7 +318,9 @@ class FilteredMetricExporter:
         """*metric* with each hidden ``Entity`` sent as ``private``, or *metric* itself.
 
         On a :data:`DROP_HIDDEN_ENTITY_METRICS` metric a hidden point is dropped
-        instead, and ``None`` is returned when no point is left.
+        instead, as is one whose ``Entity`` is missing or was replaced by the
+        recorder's guard (:data:`REDACTED_PREFIX`), and ``None`` is returned when no
+        point is left.
 
         A point whose ``Entity`` is namespaced and not named by this destination gets ``Entity`` and
         ``entity_version`` set to ``private``. It can then share its attributes
@@ -330,6 +338,11 @@ class FilteredMetricExporter:
         for point in points:
             attrs = getattr(point, "attributes", None) or {}
             entity = attrs.get("Entity")
+            if metric.name in DROP_HIDDEN_ENTITY_METRICS and (
+                not isinstance(entity, str) or entity.startswith(REDACTED_PREFIX)
+            ):
+                hidden = True
+                continue  # no label left to classify: dropped, never sent as it stands
             sent = self._entity_sent(entity)
             if sent == entity:
                 out.append(point)

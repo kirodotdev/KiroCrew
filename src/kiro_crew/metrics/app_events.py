@@ -70,7 +70,6 @@ from typing import Any, Iterator, Mapping
 
 from kiro_crew.apps.telemetry_block import UNITS
 from kiro_crew.metrics import feature_usage
-from kiro_crew.metrics.schema import redact
 
 logger = logging.getLogger(__name__)
 
@@ -144,14 +143,13 @@ def _spec_of(block: Any) -> Any:
 
 
 def _label(app: object) -> str | None:
-    """*app*'s exported ``Entity``, or ``None`` when no point may carry it.
+    """*app*'s exported ``Entity``, or ``None`` for a private app (no point may carry it).
 
-    ``None`` for a private app, and for a label the recorder's redaction would
-    change: a redacted label has no namespace, so a destination could not tell
-    whether it may see the app, and the event's names would reach it anyway.
+    A label the recorder redacts is dropped at each destination that hides names
+    (``destination_filter.DROP_HIDDEN_ENTITY_METRICS``), since it has no namespace.
     """
     label = feature_usage.app_public_id(app)
-    if label in (feature_usage.APP_PRIVATE, OTHER) or redact(label) != label:
+    if label in (feature_usage.APP_PRIVATE, OTHER):
         return None
     return label
 

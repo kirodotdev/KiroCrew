@@ -18922,8 +18922,9 @@ Windows junction at either name and, on Windows, stops either from being renamed
 meanwhile (a full descriptor-pinned walk on POSIX is a possible follow-up). The
 drain makes the telemetry folder of an enabled app with a valid block, and refuses a data or
 telemetry folder that is a link or a junction or resolves outside the app's own folder, so the
-gateway never writes or deletes elsewhere. An app whose label the recorder's redaction would
-change counts nothing, since a destination could not classify it. The block is part of `AppManifest.signing_payload` when present.
+gateway never writes or deletes elsewhere. A destination that hides names drops a point whose
+`Entity` the recorder's attribute guard replaced (`destination_filter.REDACTED_PREFIX`), since
+no namespace is left to classify it. The block is part of `AppManifest.signing_payload` when present.
 
 **Consent.** While the recorder is off the drain counts nothing and deletes the outbox and
 every claim at once, unread and settled or not; the first pass after it comes back on deletes

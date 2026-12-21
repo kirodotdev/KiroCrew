@@ -671,16 +671,6 @@ def test_a_consent_file_that_cannot_be_read_now_deletes_nothing(tmp_path, spec, 
     assert claim.exists()
 
 
-def test_a_label_the_recorder_would_redact_records_nothing(spec, rec, monkeypatch):
-    noisy = "acme.Zq8Xv3Lp0Rt7Wy2Nb5Kc9Hd4Mf6Gj1"
-    monkeypatch.setattr(fu, "_public_app_ids", {"store-app": "1.0.0"})
-    monkeypatch.setattr(fu, "app_public_id", lambda app, ids=None: noisy)
-    assert ae.redact(noisy) != noisy
-    assert not ae.record_app_event("store-app", spec, "el.run_started", {"kind": "search"})
-    assert not ae.record_app_amount("store-app", spec, "el.run_credits", 1, {})
-    assert rec.counters == []
-
-
 def test_the_spec_cache_keeps_only_fixed_size_keys(monkeypatch):
     monkeypatch.setattr(ae, "_SPECS", {})
     huge = {"events": {f"e{i}": {} for i in range(5000)}}
@@ -789,3 +779,27 @@ def test_a_hidden_personal_app_has_its_event_points_dropped_not_relabelled(
     assert [a["Entity"] for a in keep.attrs(ae.APP_EVENT)] == sent
     # Another app metric is still sent, as ``private`` when the id is hidden.
     assert [a["Entity"] for a in keep.attrs(fu.APP_PRESENT)] == (sent or ["private"])
+
+
+def test_an_event_point_whose_label_the_recorder_replaced_is_dropped(monkeypatch):
+    monkeypatch.setattr("kiro_crew.apps.store_origin.edition_names_apps", lambda: True)
+    dest = OtlpDestination(
+        "d",
+        "https://d.example/v1/metrics",
+        frozenset({"metrics"}),
+        named_entity_namespaces=frozenset({"acme"}),
+    )
+    keep = _Keep()
+    reader = PeriodicExportingMetricReader(
+        df.wrap_if_narrowed(dest, keep), export_interval_millis=math.inf
+    )
+    provider = MeterProvider(metric_readers=[reader])
+    counter = provider.get_meter("kiro.crew").create_counter(ae.APP_EVENT)
+    # The recorder's guard turns a secret-shaped label into "[REDACTED]": no dot, so it
+    # would pass as a plain name although no namespace says this destination may see it.
+    counter.add(1, attributes={"Entity": "[REDACTED]", "Activity": "el.a", "kind": "search"})
+    counter.add(1, attributes={"Activity": "el.a", "kind": "search"})
+    counter.add(1, attributes={"Entity": "acme.loop", "Activity": "el.a", "kind": "search"})
+    provider.force_flush()
+    provider.shutdown()
+    assert [a.get("Entity") for a in keep.attrs(ae.APP_EVENT)] == ["acme.loop"]
