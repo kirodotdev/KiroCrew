@@ -10,7 +10,7 @@ from __future__ import annotations
 import functools
 import re
 
-from kiro_crew.messaging.split import FENCE_OPEN, FENCE_OUTSIDE, iter_fence_lines
+from kiro_crew.messaging.split import FENCE_BODY, FENCE_OPEN, FENCE_OUTSIDE, iter_fence_lines
 
 
 def ends_inside_code_fence(text: str, start: bool | str = False) -> bool:
@@ -85,7 +85,9 @@ def _dedent_nested_fences(source: str) -> str:
 
     def _read(rows: list[str]) -> list[str]:
         found = [role for _line, role in iter_fence_lines("\n".join(rows))]
-        return found + [FENCE_OUTSIDE] * (len(rows) - len(found))
+        # The reader yields nothing for a trailing empty row; it leaves the state as it was.
+        inside = bool(found) and found[-1] in (FENCE_OPEN, FENCE_BODY)
+        return found + [FENCE_BODY if inside else FENCE_OUTSIDE] * (len(rows) - len(found))
 
     for at in candidates:
         if at < pos:

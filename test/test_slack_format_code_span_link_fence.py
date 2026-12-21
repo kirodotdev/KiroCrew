@@ -162,3 +162,12 @@ def test_indented_fence_lines_inside_one_open_fence_are_read_once(monkeypatch):
     text = f"````md\n{body}````\n**after**"
     assert to_slack_mrkdwn(text) == text.replace("**after**", "*after*")
     assert sum(read) < 12 * len(text)
+
+
+def test_a_blank_row_at_the_read_ahead_edge_does_not_end_the_outer_fence():
+    rows = ["```markdown", "    ```sh", "    echo **x**", "    ```"]
+    rows += ["text"] * 59 + [""]
+    rows += ["    ```sh", "    echo **y** [a](http://b.c)", "    ```", "```", "**after**"]
+    text = "\n".join(rows)
+    expected = text.replace("**after**", "*after*")
+    assert to_slack_mrkdwn(text) == expected
