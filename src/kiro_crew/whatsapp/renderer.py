@@ -228,16 +228,6 @@ def _sub_outside_code(
     return pattern.sub(_guard, line)
 
 
-def _break_triple_ticks(line: str) -> str:
-    """*line* with every run of three backticks split by a zero-width space.
-
-    WhatsApp pairs ``` markers anywhere in the text, so a ``` line inside a
-    ````-fenced or ~~~-fenced block would close the block early and pair with
-    every later marker.
-    """
-    return re.sub(r"`(?=``)", "`\u200b", line)
-
-
 def _convert_line(line: str) -> str:
     heading = _HEADING_RE.match(line)
     if heading:
@@ -348,7 +338,7 @@ def to_whatsapp_text(content: str) -> str:
         # the heading: showing it as code is honest, inventing a reading is not.
         flush_prose()
         out.append(WHATSAPP_FENCE)
-        out.extend(_break_triple_ticks(body_line) for body_line in fence_body)
+        out.extend(fence_body)
         out.append(WHATSAPP_FENCE)
         fence_body.clear()
 
