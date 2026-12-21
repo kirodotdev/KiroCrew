@@ -205,7 +205,27 @@ class TestTheSpecIsSpelledInKasToolIds:
         """A Bot worker's spec names only ``execute_bash``; on KAS it must still
         be able to keep a long-running command (a dev server) up."""
         out = to_client_custom_agent("a", _spec(tools=["execute_bash"]), "p")
-        assert out["tools"] == ["execute_bash", "control_bash_process", "control_pwsh_process"]
+        assert out["tools"][:3] == ["execute_bash", "control_bash_process", "control_pwsh_process"]
+
+    def test_execute_bash_names_the_job_tools(self):
+        """KAS's Default v2 deferral drops the job tools unless the allowlist names
+        them, so the model in a chat with jobs had no ``job_cancel``."""
+        out = to_client_custom_agent("a", _spec(tools=["execute_bash"]), "p")
+        assert out["tools"] == [
+            "execute_bash",
+            "control_bash_process",
+            "control_pwsh_process",
+            "job_list",
+            "job_cancel",
+        ]
+        for shell in ("shell", "execute_pwsh", "execute_*"):
+            tools = to_client_custom_agent("a", _spec(tools=["read", shell]), "p")["tools"]
+            assert tools[-2:] == ["job_list", "job_cancel"]
+        assert "job_list" not in to_client_custom_agent("a", _spec(tools=["fs_read"]), "p")["tools"]
+
+    def test_an_excluded_shell_brings_no_job_tools(self):
+        spec = _spec(tools=["execute_bash"], excludedTools=["execute_bash"])
+        assert "job_list" not in to_client_custom_agent("a", spec, "p")["tools"]
 
     def test_excluding_execute_bash_withholds_the_background_process_tools(self):
         from kiro_crew.platform.tool_names import expand_kiro_cli_tool_exclusions
@@ -991,9 +1011,14 @@ class TestAgainstTheRealBundledSpec:
         # name the ids the engine actually registers, or the agent runs
         # read-blind (the defect this projection now covers). Pinned EXACTLY --
         # the spec's own list with each kiro-cli name followed by its family and
-        # nothing else -- so an entry the projection starts injecting that the
-        # spec never wrote fails here rather than riding a subset check.
-        assert out["tools"] == expand_kiro_cli_tool_names(spec["tools"])
+        # nothing else but the job tools the shell brings -- so an entry the
+        # projection starts injecting that the spec never wrote fails here rather
+        # than riding a subset check.
+        assert out["tools"] == [
+            *expand_kiro_cli_tool_names(spec["tools"]),
+            "job_list",
+            "job_cancel",
+        ]
         assert {"read_file", "list_directory", "grep_search", "file_search"} <= set(out["tools"])
         assert "delete_file" not in out["tools"]
 
