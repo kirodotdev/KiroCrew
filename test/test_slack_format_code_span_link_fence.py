@@ -128,3 +128,9 @@ def test_a_link_label_holding_a_code_span_with_a_gt_stays_as_typed():
 def test_a_pipe_in_a_plain_link_label_still_makes_a_native_link():
     assert to_slack_mrkdwn("[A | B](https://example.com)") == "<https://example.com|A | B>"
     assert to_slack_mrkdwn("[`a|b`](https://example.com)") == "<https://example.com|`a|b`>"
+
+
+def test_a_label_whose_code_span_holds_a_bracket_is_not_linked():
+    text = "ghp_AAAAAAAAAAAA[BBBBBBBBBBBB `]`](https://u)"
+    assert "<https://u|" not in to_slack_mrkdwn(text)
+    assert "\x00" not in to_slack_mrkdwn(text)

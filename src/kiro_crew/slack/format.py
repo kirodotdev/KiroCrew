@@ -1213,7 +1213,14 @@ def _convert_inline_markup(line: str, *, bold: str) -> str:
         label = _restore_inline_code(m.group(1), spans)
         destination = _restore_inline_code(m.group(2), spans)
         touched = label != m.group(1) or destination != m.group(2)
-        if touched and ("|" in destination or ">" in destination or ">" in label):
+        # A label that a code span makes hold ``[``, ``]`` or a newline is not a link to
+        # the display-safety screen, so it is not linked here either.
+        if touched and (
+            "|" in destination
+            or ">" in destination
+            or ">" in label
+            or any(c in label for c in "[]\n")
+        ):
             return m.group(0)
         return f"<{m.group(2)}|{m.group(1)}>"
 
