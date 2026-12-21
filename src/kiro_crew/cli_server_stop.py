@@ -934,8 +934,9 @@ def _stop(
                 # just ended also lands here. Alive a moment ago means stopped.
                 if alive_before:
                     sent.add(pid)
-            except TimeoutError:
+            except TimeoutError as exc:
                 timed_out.append(pid)
+                print(f"⚠️  {exc}")
             except PermissionError as exc:
                 denied.append(pid)
                 denied_taskkill_exits.append(getattr(exc, "taskkill_exit", None))
@@ -945,6 +946,11 @@ def _stop(
                 if platform_compat.pid_exists(pid):
                     denied.append(pid)
                     denied_taskkill_exits.append(getattr(exc, "taskkill_exit", None))
+                else:
+                    # The gateway is gone; the error may name what outlived it.
+                    if alive_before:
+                        sent.add(pid)
+                    print(f"⚠️  {exc}")
             continue
         try:
             os.kill(pid, signal.SIGTERM)
@@ -995,8 +1001,8 @@ def _stop(
         print(f"❌ No permission to stop pid {', '.join(str(p) for p in denied)} — {remedy}")
         sys.exit(1)
     if timed_out:
-        # Not a refusal: taskkill was still walking the tree when its bound ran
-        # out, so the gateway may be half stopped. Saying "No permission" here
+        # Not a refusal: taskkill, or the drain after it, was still ending the tree
+        # when its bound ran out, so the gateway may be half stopped. Saying "No permission" here
         # sent operators to an Administrator terminal for nothing.
         sel().log_api_access(
             caller="cli",
@@ -1007,8 +1013,7 @@ def _stop(
         )
         print(
             f"❌ Stopping pid {', '.join(str(p) for p in timed_out)} did not finish within "
-            f"{_STOP_TREE_TIMEOUT_SECS:g} s (taskkill was still ending its processes). "
-            "Run kirocrew stop again."
+            "its time limit; its processes were still ending. Run kirocrew stop again."
         )
         sys.exit(1)
     if not sent and not graceful:

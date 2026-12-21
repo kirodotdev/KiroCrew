@@ -392,6 +392,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _STDLIB_RUN,
         REAP_TIMEOUT_SECS,
         _discard_output_until_exit,
+        _end_windows_tree_survivors,
         _isolated_group_of_live_child,
         _killpg,
         _pidfd_signal_pinned,
