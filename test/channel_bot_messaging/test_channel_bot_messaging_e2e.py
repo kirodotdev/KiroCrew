@@ -636,22 +636,17 @@ def test_an_app_posts_as_itself_and_relays_an_outside_message_once(
     url, _ = server
     C = "app-room"
     ui = Mcp(url, "ui-key")
+    mine = {"app": "bridge", "allowed": ["momo", "zezhen"]}
     roster = [{"member": "zezhen", "kind": "person"}, {"member": "momo", "kind": "bot"}]
-    made = ui.invoke("create_channel", conversation=C, members=roster, app="bridge")
+    made = ui.invoke("create_channel", conversation=C, members=roster, **mine)
     assert made["channel"]["app"] == "bridge"
     momo = FakeBot(url, "momo")
 
-    own = ui.invoke("post_as_app", app="bridge", conversation=C, text="from the app")
+    own = ui.invoke("post_as_app", conversation=C, text="from the app", **mine)
     assert own["message"]["user"] == "app:bridge"
     assert own["message"]["sender_kind"] == "app" and own["duplicate"] is False
-    relayed = ui.invoke(
-        "post_as_app",
-        app="bridge",
-        conversation=C,
-        text="hello from afar",
-        sender_name="Ana",
-        origin="crew-b:launch:9",
-    )
+    outside = {"text": "hello from afar", "sender_name": "Ana", "origin": "crew-b:launch:9"}
+    relayed = ui.invoke("post_as_app", conversation=C, **outside, **mine)
     msg = relayed["message"]
     assert (msg["sender_kind"], msg["sender_name"], msg["origin"]) == (
         "external",
@@ -659,32 +654,66 @@ def test_an_app_posts_as_itself_and_relays_an_outside_message_once(
         "crew-b:launch:9",
     )
     # The same origin again posts nothing and answers the first.
-    again = ui.invoke(
-        "post_as_app",
-        app="bridge",
-        conversation=C,
-        text="hello from afar",
-        sender_name="Ana",
-        origin="crew-b:launch:9",
-    )
+    again = ui.invoke("post_as_app", conversation=C, **outside, **mine)
     assert again["duplicate"] is True and again["message_id"] == relayed["message_id"]
     # Another app, and a channel not made for an app, are no channel of its own.
     with pytest.raises(ToolFailed, match="no channel"):
-        ui.invoke("post_as_app", app="other", conversation=C, text="x")
+        ui.invoke("post_as_app", conversation=C, text="x", app="other", allowed=mine["allowed"])
     _channel(url, "owner-room")
     with pytest.raises(ToolFailed, match="no channel"):
-        ui.invoke("post_as_app", app="bridge", conversation="owner-room", text="x")
+        ui.invoke("post_as_app", conversation="owner-room", text="x", **mine)
 
     events = momo.poll_until(lambda got: len(_named(got, "message.posted")) >= 2)
     posted = _named(events, "message.posted")
     assert [e["data"]["text"] for e in posted] == ["from the app", "hello from afar"]
-    first, outside = (e["data"] for e in posted)
+    first, relayed_event = (e["data"] for e in posted)
     assert (first["user_id"], first["sender_kind"]) == ("app:bridge", "app")
     assert "origin" not in first
-    assert (outside["sender_kind"], outside["user_name"], outside["origin"]) == (
-        "external",
-        "Ana",
-        "crew-b:launch:9",
-    )
+    assert (relayed_event["sender_kind"], relayed_event["user_name"]) == ("external", "Ana")
+    assert relayed_event["origin"] == "crew-b:launch:9"
     history = momo.tools.invoke("read_history", conversation=C)["messages"]
     assert [m.get("origin") for m in history] == ["crew-b:launch:9", None]
+    rows = ui.invoke("list_messages", conversation=C, **mine)["messages"]
+    assert [r["user"] for r in rows if not r["system"]] == ["app:bridge", "app:bridge"]
+
+
+def test_an_app_acts_only_while_every_member_is_allowed_it_and_is_named_for_it(
+    server: tuple[str, Path],
+) -> None:
+    url, _ = server
+    C = "app-scoped"
+    ui = Mcp(url, "ui-key")
+    # A name as long as the installer takes.
+    app = "b" * 128
+    mine = {"app": app, "allowed": ["momo", "zezhen"]}
+    roster = [{"member": "zezhen", "kind": "person"}, {"member": "momo", "kind": "bot"}]
+    with pytest.raises(ToolFailed, match="only the members allowed"):
+        ui.invoke("create_channel", conversation=C, members=[*roster, _bot("rusty")], **mine)
+    ui.invoke("create_channel", conversation=C, members=roster, **mine)
+    ui.invoke("set_listen_mode", conversation=C, bot="momo", mode="mentions", **mine)
+    with pytest.raises(ToolFailed, match="no person or Bot"):
+        ui.invoke("add_member", conversation=C, member="rusty", kind="bot", **mine)
+    # The owner adds a Bot the app was not given: the channel is out of its scope at
+    # once, for every call, inside the call's own transaction.
+    ui.invoke("add_member", conversation=C, member="rusty", kind="bot")
+    for tool, args in (
+        ("post_as_app", {"text": "x"}),
+        ("list_messages", {}),
+        ("remove_member", {"member": "momo"}),
+        ("set_listen_mode", {"bot": "momo", "mode": "all"}),
+    ):
+        with pytest.raises(ToolFailed, match="no channel"):
+            ui.invoke(tool, conversation=C, **args, **mine)
+    # Who did what: the app's own changes are the app's, the owner's the UI key's.
+    timeline = ui.invoke("list_messages", conversation=C)["messages"]
+    by = [(r["event"], r["member"], r["user"]) for r in timeline if r["system"]]
+    assert by == [
+        ("channel.created", "", "app:" + app),
+        ("member.added", "zezhen", "app:" + app),
+        ("member.added", "momo", "app:" + app),
+        ("member.added", "rusty", "crew-api"),
+    ]
+
+
+def _bot(member: str) -> dict[str, str]:
+    return {"member": member, "kind": "bot"}

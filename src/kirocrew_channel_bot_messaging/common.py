@@ -35,6 +35,9 @@ MAX_SENDER_NAME = 80
 #: Leads the sender id of an installed app's post. Member ids hold no ':', so no
 #: Bot or person ever posts under it.
 APP_PREFIX = "app:"
+#: An installed app's name, as the installer takes it (``apps.manifest_names``).
+APP_NAME_MAX = 128
+_APP_NAME = re.compile(rf"[a-z0-9][a-z0-9_-]{{0,{APP_NAME_MAX - 1}}}")
 HISTORY_MAX = 200
 #: Channel, person and bot ids: plain tokens, so they never carry markup.
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
@@ -49,6 +52,12 @@ Check = Callable[[], None]
 def valid_id(value: str, what: str) -> str:
     if not _ID.fullmatch(value):
         raise ToolError(f"{what} must be 1-80 letters, digits, '.', '_' or '-'")
+    return value
+
+
+def valid_app(value: str) -> str:
+    if not _APP_NAME.fullmatch(value):
+        raise ToolError(f"app must be 1-{APP_NAME_MAX} lowercase letters, digits, '_' or '-'")
     return value
 
 

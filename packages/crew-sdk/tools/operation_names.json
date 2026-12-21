@@ -27,6 +27,7 @@
   "get_v1_crew_bot_messaging_conversations": "listBotMessagingConversations",
   "get_v1_crew_bot_messaging_conversations_conversation_id_messages": "listBotMessagingMessages",
   "post_v1_crew_bot_messaging_conversations_conversation_id_messages": "createBotMessagingMessage",
+  "post_v1_crew_bot_messaging_conversations_conversation_id_external_messages": "createBotMessagingExternalMessage",
   "post_v1_crew_bot_messaging_conversations_conversation_id_read": "updateBotMessagingRead",
   "put_v1_crew_bot_messaging_conversations_conversation_id_messages_message_id_reactions_name": "createBotMessagingReaction",
   "delete_v1_crew_bot_messaging_conversations_conversation_id_messages_message_id_reactions_name": "deleteBotMessagingReaction",

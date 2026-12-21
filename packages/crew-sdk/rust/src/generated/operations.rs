@@ -46,6 +46,7 @@ pub const OPERATIONS: &[Operation] = &[
     Operation { name: "create_bot_messaging_channel", id: "createBotMessagingChannel", spec_id: "post_v1_crew_bot_messaging_channels", method: "POST", path: "/v1/crew/bot-messaging/channels", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_bot_messaging_conversations", id: "listBotMessagingConversations", spec_id: "get_v1_crew_bot_messaging_conversations", method: "GET", path: "/v1/crew/bot-messaging/conversations", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "update_bot_messaging_listen_mode", id: "updateBotMessagingListenMode", spec_id: "put_v1_crew_bot_messaging_conversations_conversation_id_bots_bot_listen", method: "PUT", path: "/v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen", tier: "public", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "create_bot_messaging_external_message", id: "createBotMessagingExternalMessage", spec_id: "post_v1_crew_bot_messaging_conversations_conversation_id_external_messages", method: "POST", path: "/v1/crew/bot-messaging/conversations/{conversation_id}/external-messages", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "create_bot_messaging_member", id: "createBotMessagingMember", spec_id: "put_v1_crew_bot_messaging_conversations_conversation_id_members_member", method: "PUT", path: "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "delete_bot_messaging_member", id: "deleteBotMessagingMember", spec_id: "delete_v1_crew_bot_messaging_conversations_conversation_id_members_member", method: "DELETE", path: "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}", tier: "public", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_bot_messaging_messages", id: "listBotMessagingMessages", spec_id: "get_v1_crew_bot_messaging_conversations_conversation_id_messages", method: "GET", path: "/v1/crew/bot-messaging/conversations/{conversation_id}/messages", tier: "public", phase: "1b", status: "available", stream_event: None },
@@ -546,6 +547,26 @@ pub async fn update_bot_messaging_listen_mode(crew: &Crew, conversation_id: &str
     call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
     let expect = Expect::Raw(&[204]);
     Ok(crew.send(call, expect).await?.into_response())
+}
+
+/// The optional parameters of [`create_bot_messaging_external_message`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CreateBotMessagingExternalMessageParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+}
+
+/// Relay a message from outside this crew into an app's channel
+///
+/// `POST /v1/crew/bot-messaging/conversations/{conversation_id}/external-messages`.
+///
+/// An installed app's relay of a message from outside this crew. Every Bot reads it as untrusted, with sender_kind external, the sender's name and the origin.
+pub async fn create_bot_messaging_external_message(crew: &Crew, conversation_id: &str, body: &serde_json::Value, params: &CreateBotMessagingExternalMessageParams) -> Result<serde_json::Value, Error> {
+    let mut call = Call::new("POST", "/v1/crew/bot-messaging/conversations/{conversation_id}/external-messages", vec![("conversation_id", conversation_id.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
+    let expect = Expect::Json(&[200, 201]);
+    crew.send(call, expect).await?.json().await
 }
 
 /// The optional parameters of [`create_bot_messaging_member`].

@@ -2,9 +2,12 @@
 
 The gateway's routes act for the owner, or for an installed app in a channel it
 made; these tools trust the ``person`` and the ``app`` they are given, because only
-the UI key reaches them. An app posts as ``app:<name>``, never as a person, and only
-in a channel made for it (``create_channel`` with ``app``). The answers are the
-store's own shapes; the gateway maps them to the page's.
+the UI key reaches them. A tool called with ``app`` acts as ``app:<name>``, never as
+a person, and only inside the app's scope, asked in the same transaction as the
+write (or the same read): a channel made for it (``create_channel`` with ``app``)
+whose members are all in ``allowed``, the owner and the Bots the gateway read from
+the app's grant. Anything else is answered as no channel at all. The answers are
+the store's own shapes; the gateway maps them to the page's.
 """
 
 from __future__ import annotations
@@ -23,8 +26,10 @@ from kirocrew_channel_bot_messaging.common import (
     MAX_SENDER_NAME,
     MAX_TITLE,
     READ_ONLY,
+    Check,
     Writer,
     checked_text,
+    valid_app,
     valid_id,
 )
 from kirocrew_channel_bot_messaging.guard import AUDIENCE, AUDIENCE_UI
@@ -61,6 +66,27 @@ def register(mcp: MCPServer[Any], w: Writer) -> None:
             row["unread"] = store.unread(person, c["id"])
         return row
 
+    def actor(label: str, app: str) -> str:
+        """Who an event is by: the app it is made for, else the UI key's label."""
+        return APP_PREFIX + valid_app(app) if app else label
+
+    def in_scope(conversation: str, app: str, allowed: list[str] | None) -> Check:
+        """Raise unless *conversation* is *app*'s: made for it, every member allowed.
+
+        A no-op without *app* (the owner's call). Run inside a write's transaction,
+        so a member added in between is seen by the write it would change."""
+
+        def check() -> None:
+            if not app:
+                return
+            made = store.channel(conversation)
+            if made is None or made.get("app") != app:
+                raise StoreError(f"no channel {conversation}")
+            if any(m["id"] not in (allowed or ()) for m in store.members(conversation)):
+                raise StoreError(f"no channel {conversation}")
+
+        return check
+
     def committed(conversation: str, seq: int) -> dict[str, Any] | None:
         """Message *seq* as committed, as list_messages gives a row: ``ts`` is the
         event's time, not the id. The caller then needs no second read that a
@@ -74,7 +100,8 @@ def register(mcp: MCPServer[Any], w: Writer) -> None:
     @mcp.tool(
         meta=ui,
         description="Crew API only: make a channel, with its first members "
-        "([{member, kind}]) in the same write; with app, the installed app it is made for.",
+        "([{member, kind}]) in the same write; with app, the installed app it is made for, "
+        "by it, with members only from allowed.",
     )
     async def create_channel(
         ctx: Context,
@@ -83,11 +110,10 @@ def register(mcp: MCPServer[Any], w: Writer) -> None:
         private: bool = False,
         members: list[dict[str, str]] | None = None,
         app: str = "",
+        allowed: list[str] | None = None,
     ) -> dict[str, Any]:
-        label = w.caller(ctx, AUDIENCE_UI)
+        label = actor(w.caller(ctx, AUDIENCE_UI), app)
         valid_id(conversation, "conversation")
-        if app:
-            valid_id(app, "app")
         roster: dict[str, str] = {}
         for m in members or []:
             member, kind = str(m.get("member", "")), str(m.get("kind", "bot"))
@@ -95,6 +121,8 @@ def register(mcp: MCPServer[Any], w: Writer) -> None:
             if kind not in KINDS:
                 raise ToolError("kind must be bot or person")
             roster.setdefault(member, kind)
+        if app and any(m not in (allowed or ()) for m in roster):
+            raise ToolError("an app's channel holds only the members allowed it")
 
         def check() -> None:
             if store.channel(conversation) is not None:
@@ -122,16 +150,29 @@ def register(mcp: MCPServer[Any], w: Writer) -> None:
             "channel": channel_row(made, owner) if made is not None else None,
         }
 
-    @mcp.tool(meta=ui, description="Crew API only: add a bot or a person to a channel.")
+    @mcp.tool(
+        meta=ui,
+        description="Crew API only: add a bot or a person to a channel; with app, by that "
+        "app in its own channel, a member of allowed only.",
+    )
     async def add_member(
-        ctx: Context, conversation: str, member: str, kind: str = "bot"
+        ctx: Context,
+        conversation: str,
+        member: str,
+        kind: str = "bot",
+        app: str = "",
+        allowed: list[str] | None = None,
     ) -> dict[str, Any]:
-        label = w.caller(ctx, AUDIENCE_UI)
+        label = actor(w.caller(ctx, AUDIENCE_UI), app)
         valid_id(member, "member")
         if kind not in KINDS:
             raise ToolError("kind must be bot or person")
+        if app and member not in (allowed or ()):
+            raise ToolError(f"no person or Bot {member!r}")
+        scoped = in_scope(conversation, app, allowed)
 
         def check() -> None:
+            scoped()
             if store.channel(conversation) is None:
                 raise StoreError(f"no channel {conversation}")
             have = store.member_kind(conversation, member)
@@ -148,11 +189,23 @@ def register(mcp: MCPServer[Any], w: Writer) -> None:
             pass
         return {"ok": True}
 
-    @mcp.tool(meta=ui, description="Crew API only: remove a member from a channel.")
-    async def remove_member(ctx: Context, conversation: str, member: str) -> dict[str, Any]:
-        label = w.caller(ctx, AUDIENCE_UI)
+    @mcp.tool(
+        meta=ui,
+        description="Crew API only: remove a member from a channel; with app, by that app "
+        "in its own channel.",
+    )
+    async def remove_member(
+        ctx: Context,
+        conversation: str,
+        member: str,
+        app: str = "",
+        allowed: list[str] | None = None,
+    ) -> dict[str, Any]:
+        label = actor(w.caller(ctx, AUDIENCE_UI), app)
+        scoped = in_scope(conversation, app, allowed)
 
         def check() -> None:
+            scoped()
             if store.member_kind(conversation, member) is None:
                 raise StoreError(f"{member} is not a member of {conversation}")
 
@@ -170,9 +223,9 @@ def register(mcp: MCPServer[Any], w: Writer) -> None:
     @mcp.tool(
         meta=ui,
         description="Crew API only: post an installed app's message in a channel made for "
-        "it, as app:<app>. With origin, a message from outside this crew that sender_name "
-        "sent: posted once per origin in the channel, a repeat answers the first "
-        "(duplicate).",
+        "it whose members are all in allowed, as app:<app>. With origin, a message from "
+        "outside this crew that sender_name sent: posted once per origin in the channel, "
+        "a repeat answers the first (duplicate).",
     )
     async def post_as_app(
         ctx: Context,
@@ -181,9 +234,11 @@ def register(mcp: MCPServer[Any], w: Writer) -> None:
         text: str,
         sender_name: str = "",
         origin: str = "",
+        allowed: list[str] | None = None,
     ) -> dict[str, Any]:
         w.caller(ctx, AUDIENCE_UI)
-        valid_id(app, "app")
+        by = APP_PREFIX + valid_app(app)  # required: without it no scope is asked
+        scoped = in_scope(conversation, app, allowed)
         if not text.strip():
             raise ToolError("text is empty")
         if bool(origin) != bool(sender_name.strip()):
@@ -199,10 +254,9 @@ def register(mcp: MCPServer[Any], w: Writer) -> None:
             data["sender_kind"] = "app"
 
         def check() -> None:
-            made = store.channel(conversation)
-            # Another app's channel, or the owner's, is answered as no channel at all.
-            if made is None or made.get("app") != app:
-                raise StoreError(f"no channel {conversation}")
+            # Another app's channel, the owner's, or one holding a member not allowed
+            # is answered as no channel at all.
+            scoped()
             if origin:
                 seq = store.by_origin(conversation, origin)
                 if seq is not None:
@@ -210,7 +264,7 @@ def register(mcp: MCPServer[Any], w: Writer) -> None:
 
         duplicate = False
         try:
-            seq = w.append(conversation, "message.posted", APP_PREFIX + app, data, check)
+            seq = w.append(conversation, "message.posted", by, data, check)
         except _AlreadyPosted as already:
             seq, duplicate = already.seq, True
         return {
@@ -234,20 +288,29 @@ def register(mcp: MCPServer[Any], w: Writer) -> None:
         w.caller(ctx, AUDIENCE_UI)
         return w.react(conversation, person, "person", message_id, emoji, not remove)
 
-    @mcp.tool(meta=ui, description="Crew API only: what a bot hears in a channel: all or mentions.")
+    @mcp.tool(
+        meta=ui,
+        description="Crew API only: what a bot hears in a channel: all or mentions; with "
+        "app, set by that app in its own channel.",
+    )
     async def set_listen_mode(
-        ctx: Context, conversation: str, bot: str, mode: str
+        ctx: Context,
+        conversation: str,
+        bot: str,
+        mode: str,
+        app: str = "",
+        allowed: list[str] | None = None,
     ) -> dict[str, Any]:
-        label = w.caller(ctx, AUDIENCE_UI)
+        label = actor(w.caller(ctx, AUDIENCE_UI), app)
         if mode not in LISTEN_MODES:
             raise ToolError("mode must be all or mentions")
-        w.append(
-            conversation,
-            "listen.set",
-            label,
-            {"bot": bot, "mode": mode},
-            w.must_be(conversation, bot, "bot"),
-        )
+        scoped, member = in_scope(conversation, app, allowed), w.must_be(conversation, bot, "bot")
+
+        def check() -> None:
+            scoped()
+            member()
+
+        w.append(conversation, "listen.set", label, {"bot": bot, "mode": mode}, check)
         return {"ok": True}
 
     @mcp.tool(
@@ -281,12 +344,27 @@ def register(mcp: MCPServer[Any], w: Writer) -> None:
         annotations=READ_ONLY,
         description="Crew API only: a channel's latest messages and membership changes, "
         "oldest first; with before, the ones older than that row; with person, each "
-        "message says whether that person has not read it (unread).",
+        "message says whether that person has not read it (unread); with app, only in "
+        "that app's own channel.",
     )
     async def list_messages(
-        ctx: Context, conversation: str, limit: int = 100, before: int = 0, person: str = ""
+        ctx: Context,
+        conversation: str,
+        limit: int = 100,
+        before: int = 0,
+        person: str = "",
+        app: str = "",
+        allowed: list[str] | None = None,
     ) -> dict[str, Any]:
         w.caller(ctx, AUDIENCE_UI)
+        if app:
+            valid_app(app)
+        try:
+            # With no await before the rows are read, so no write of this process
+            # lands between the scope and the read.
+            in_scope(conversation, app, allowed)()
+        except StoreError as exc:
+            raise ToolError(str(exc)) from None
         if store.channel(conversation) is None:
             raise ToolError(f"no channel {conversation}")
         if before < 0:

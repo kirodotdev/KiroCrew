@@ -56,6 +56,7 @@ from kiro_crew.dashboard.crew_api_bot_messaging_app import (
     APP_KEY,
     App,
     AppRefused,
+    channel_id,
     in_scope,
     resolve,
 )
@@ -293,11 +294,9 @@ async def _messages(request: web.Request) -> web.Response:
     args: dict[str, Any] = {"conversation": channel, "limit": TIMELINE_PAGE, "person": _owner()}
     app = _app(request)
     if app is not None:
-        # shortcut: scope is asked just before the read, not inside it; a member the
-        # owner adds in between shows the app that one page. Move the check into the
-        # server's read if an app channel ever holds what such a member must not see.
-        await _app_channel(channel, app)
+        # The server asks the app's scope in the same read as the rows.
         del args["person"]  # an app is no person: no read mark
+        args.update(app.scope(_owner()))
     before = request.query.get("before")
     if before is not None:
         # As through (_read): ASCII digits, at most 18 (an SQLite integer), above 0.
@@ -324,12 +323,14 @@ def _text(value: Any, field: str, limit: int | None = None) -> str:
 
 
 async def _post_as_app(app: App, channel: str, args: dict[str, Any]) -> web.Response:
-    await _app_channel(channel, app)
-    posted = await _call("post_as_app", {"app": app.name, "conversation": channel, **args})
+    # The server asks the app's scope in the post's own transaction.
+    posted = await _call("post_as_app", {"conversation": channel, **args, **app.scope(_owner())})
     row = posted.get("message")
     if not isinstance(row, dict):
         raise _Refused(503, "instance_unavailable", "the message was posted but not read back")
-    return web.json_response(message(row), status=200 if posted.get("duplicate") else 201)
+    if posted.get("duplicate"):
+        return web.json_response(message(row))  # the first post of this origin
+    return web.json_response(message(row), status=201)
 
 
 async def _post_external(request: web.Request) -> web.Response:
@@ -439,7 +440,8 @@ async def _resolve(who: list[str], app: App | None = None) -> dict[str, str]:
 
 async def _add(channel: str, who: str, app: App | None = None) -> None:
     kind = (await _resolve([who], app))[who]
-    await _call("add_member", {"conversation": channel, "member": who, "kind": kind})
+    args: dict[str, Any] = {"conversation": channel, "member": who, "kind": kind}
+    await _call("add_member", {**args, **(app.scope(_owner()) if app else {})})
 
 
 async def _create_channel(request: web.Request) -> web.Response:
@@ -454,9 +456,11 @@ async def _create_channel(request: web.Request) -> web.Response:
     channel = _CHANNEL_NAME_JUNK.sub("-", name.lower()).strip("-_")[:80].strip("-_")
     if not channel:
         raise _Refused(400, "invalid_request", "the name holds no letter or digit")
+    app = _app(request)
+    if app is not None:
+        channel = channel_id(app.name, channel)  # the app's own name space
     # Every member is resolved first: a Bot removed since the dialog loaded refuses
     # the request before the channel takes its name.
-    app = _app(request)
     kinds = await _resolve(list(dict.fromkeys([_owner(), *members])), app)
     args: dict[str, Any] = {
         "conversation": channel,
@@ -464,7 +468,8 @@ async def _create_channel(request: web.Request) -> web.Response:
         "members": [{"member": who, "kind": kind} for who, kind in kinds.items()],
     }
     if app is not None:
-        args["app"] = app.name  # made for it: the server lets only it post there
+        # Made for it and by it: the server lets only it post there.
+        args.update(title=name.strip()[:200], **app.scope(_owner()))
     # The channel and its roster in one write: all of it, or nothing and the name free.
     made = await _call("create_channel", args)
     # Committed: from here a failure must not read as "not made", or the retry
@@ -522,8 +527,9 @@ async def _remove_member(request: web.Request) -> web.Response:
         if who not in app.bots:
             # The owner stays in an app's channel, and no other Bot is the app's to name.
             raise _Refused(404, "not_found", f"no Bot {who!r} of this app")
+    args: dict[str, Any] = {"conversation": channel, "member": who}
     try:
-        await _call("remove_member", {"conversation": channel, "member": who})
+        await _call("remove_member", {**args, **(app.scope(_owner()) if app else {})})
     except _Refused as refused:
         if refused.status != 404:
             raise
@@ -537,16 +543,12 @@ async def _listen(request: web.Request) -> web.Response:
     if not isinstance(mode, str) or mode not in LISTEN_MODES:
         raise _Refused(400, "invalid_request", "mode must be all or mentions")
     app = _app(request)
-    if app is not None:
-        await _app_channel(request.match_info["conversation_id"], app)
-    await _call(
-        "set_listen_mode",
-        {
-            "conversation": request.match_info["conversation_id"],
-            "bot": request.match_info["bot"],
-            "mode": mode,
-        },
-    )
+    args: dict[str, Any] = {
+        "conversation": request.match_info["conversation_id"],
+        "bot": request.match_info["bot"],
+        "mode": mode,
+    }
+    await _call("set_listen_mode", {**args, **(app.scope(_owner()) if app else {})})
     return web.Response(status=204)
 
 

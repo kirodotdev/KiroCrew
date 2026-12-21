@@ -17,6 +17,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew.channel_host import bot_messaging
 from kiro_crew.dashboard import crew_api_bot_messaging, crew_api_grant_turn
+from kiro_crew.dashboard.crew_api_bot_messaging_app import channel_id
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
 from kiro_crew.dashboard.local_authorization import KIND_INSTALLED, KIND_LOCAL, LocalCredential
 
@@ -79,7 +80,17 @@ class _Chat:
         return {}
 
     async def call(self, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        from kiro_crew.channel_host.mcp_http import ChannelServerError
+
         self.calls.append((tool, args))
+        if args.get("app") and tool != "create_channel":
+            # The server's own scope check (ui_tools.in_scope), asked with the call.
+            row = next((c for c in CHANNELS if c["id"] == args["conversation"]), None)
+            members = [m["id"] for m in (row or {}).get("members", [])]
+            if row is None or row.get("app") != args["app"]:
+                raise ChannelServerError(f"no channel {args['conversation']}")
+            if any(m not in args["allowed"] for m in members):
+                raise ChannelServerError(f"no channel {args['conversation']}")
         if tool == "list_channels":
             return {"channels": CHANNELS}
         if tool == "create_channel":
@@ -183,7 +194,11 @@ async def test_a_channel_not_the_app_s_own_is_not_found_and_nothing_is_posted(
             json={"text": "hi", "sender_name": "Ana", "origin": "o-1"},
         )
         assert await _code(r) == (404, "not_found"), channel
-    assert "post_as_app" not in client.chat.tools() and "list_messages" not in client.chat.tools()
+    # Each call named the app and its members, so the server refused it in its own
+    # transaction; nothing was written.
+    for tool, args in client.chat.calls:
+        if tool in ("post_as_app", "list_messages"):
+            assert (args["app"], args["allowed"]) == ("bridge", ["momo", "owner"]), tool
 
 
 @pytest.mark.asyncio
@@ -192,9 +207,10 @@ async def test_an_app_posts_as_itself_never_as_the_owner(client: Any) -> None:
     assert r.status == 201
     body = await r.json()
     assert (body["by"], body["senderKind"]) == ("app:bridge", "app")
-    assert ("post_as_app", {"app": "bridge", "conversation": "room", "text": "hi"}) in (
-        client.chat.calls
-    )
+    assert (
+        "post_as_app",
+        {"conversation": "room", "text": "hi", "app": "bridge", "allowed": ["momo", "owner"]},
+    ) in client.chat.calls
     # No owner announcement, so the post never gets the owner's lead.
     assert not {"expect_owner_post", "post_as_person"} & set(client.chat.tools())
 
@@ -238,7 +254,10 @@ async def test_an_app_makes_a_channel_only_with_the_bots_ticked_for_it(client: A
     r = await client.post(f"{BASE}/channels", json={"name": "Talk", "members": ["momo"]})
     assert r.status == 201
     [made] = [a for t, a in client.chat.calls if t == "create_channel"]
-    assert made["app"] == "bridge"
+    assert (made["app"], made["allowed"], made["title"]) == ("bridge", ["momo", "owner"], "Talk")
+    # Its own name space: a name the owner or another app holds is never taken for it.
+    assert made["conversation"] == channel_id("bridge", "talk") != channel_id("other", "talk")
+    assert "." in made["conversation"] and len(made["conversation"]) <= 80
     assert made["members"] == [
         {"member": "owner", "kind": "person"},
         {"member": "momo", "kind": "bot"},
@@ -253,9 +272,12 @@ async def test_an_app_adds_and_removes_only_its_own_bots(client: Any) -> None:
     assert await _code(r) == (404, "not_found")
     r = await client.put(f"{BASE}/conversations/owner-room/bots/momo/listen", json={"mode": "all"})
     assert await _code(r) == (404, "not_found")
-    assert not {"add_member", "remove_member", "set_listen_mode"} & set(client.chat.tools())
+    assert not {"add_member", "remove_member"} & set(client.chat.tools())
     r = await client.delete(f"{BASE}/conversations/room/members/momo")
     assert r.status == 204
+    # By the app, in its scope: the server records the app, not the owner, as who did it.
+    [removed] = [a for t, a in client.chat.calls if t == "remove_member"]
+    assert (removed["app"], removed["allowed"]) == ("bridge", ["momo", "owner"])
 
 
 @pytest.mark.asyncio
@@ -279,10 +301,18 @@ async def test_an_app_is_refused_the_owner_s_own_routes(client: Any) -> None:
 
 
 def test_the_gateway_names_app_posts_as_the_server_does() -> None:
+    from kiro_crew.apps.manifest_names import APP_NAME_MAX_LENGTH
     from kiro_crew.dashboard.crew_api_bot_messaging_app import SENDER_PREFIX
-    from kirocrew_channel_bot_messaging.common import APP_PREFIX, MAX_ORIGIN, MAX_SENDER_NAME
+    from kirocrew_channel_bot_messaging.common import (
+        APP_NAME_MAX,
+        APP_PREFIX,
+        MAX_ORIGIN,
+        MAX_SENDER_NAME,
+    )
 
     assert SENDER_PREFIX == APP_PREFIX
+    # Every name the installer takes is an app name the server takes.
+    assert APP_NAME_MAX == APP_NAME_MAX_LENGTH
     assert (crew_api_bot_messaging.ORIGIN_MAX, crew_api_bot_messaging.SENDER_NAME_MAX) == (
         MAX_ORIGIN,
         MAX_SENDER_NAME,

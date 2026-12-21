@@ -230,6 +230,16 @@ OPERATIONS: dict[str, Operation] = {
         "available",
         None,
     ),
+    "create_bot_messaging_external_message": Operation(
+        "createBotMessagingExternalMessage",
+        "post_v1_crew_bot_messaging_conversations_conversation_id_external_messages",
+        "POST",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/external-messages",
+        "public",
+        "1b",
+        "available",
+        None,
+    ),
     "create_bot_messaging_member": Operation(
         "createBotMessagingMember",
         "put_v1_crew_bot_messaging_conversations_conversation_id_members_member",
@@ -1561,6 +1571,33 @@ def update_bot_messaging_listen_mode(
             500: m.Error,
             503: m.Error,
         },
+    )
+    return result
+
+
+def create_bot_messaging_external_message(
+    t: Transport,
+    conversation_id: str,
+    body: None | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> httpx.Response:
+    """Relay a message from outside this crew into an app's channel
+
+    An installed app's relay of a message from outside this crew. Every Bot reads it as untrusted, with sender_kind external, the sender's name and the origin.
+    """
+    result: httpx.Response = t.call(
+        "POST",
+        "/v1/crew/bot-messaging/conversations/{conversation_id}/external-messages",
+        path_params={"conversation_id": conversation_id},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={200: None, 201: None},
+        errors={400: m.Error, 401: m.Error, 403: m.Error, 404: m.Error, 500: m.Error, 503: m.Error},
     )
     return result
 

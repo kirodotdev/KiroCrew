@@ -140,10 +140,16 @@ longer its parent.
   of a member already in as that kind succeeds and writes nothing (decided inside
   the write, so two tabs adding one Bot both succeed), and
   `post_as_person` answers with the committed message, so the Crew API needs no
-  second read after either. `create_channel` with `app` records the installed
-  app the channel is made for (`channel.created`'s `app`), and `post_as_app`
-  posts only there, as `app:<name>` (`common.APP_PREFIX`; member ids hold no
-  `:`), refusing another app's or the owner's channel as `no channel`. Its row
+  second read after either. A UI tool called with `app` (`create_channel`,
+  `add_member`, `remove_member`, `set_listen_mode`, `list_messages`, and
+  `post_as_app`, which requires it) acts as `app:<name>` (`common.APP_PREFIX`;
+  member ids hold no `:`; the name is the installer's, up to 128 characters,
+  `common.valid_app`), and the events it writes are by that id, so the owner's
+  timeline never shows the app's changes as the owner's. It acts only inside the
+  app's scope, asked in the same transaction as the write (`ui_tools.in_scope`):
+  a channel made for that app (`channel.created`'s `app`) whose members are all
+  in `allowed`, the owner and the Bots the gateway read from the grant; anything
+  else is `no channel`. `post_as_app`'s row
   carries `sender_kind: app`; with `origin` (at most 200 characters) and
   `sender_name` (at most 80) it is a message relayed from outside the crew,
   `sender_kind: external`, posted once per origin in a channel: a repeat is found
@@ -206,7 +212,11 @@ longer its parent.
   Bots the owner ticked for it (`crew_api_grant_turn.bots_of`, read on every
   request): it lists only those, reads and posts only there, makes a channel and
   adds, removes or sets the listen mode of only those Bots, and is answered 404
-  everywhere else, as for an id that does not exist. A local grant, which names no
+  everywhere else, as for an id that does not exist. Every call it makes names the
+  app and those members (`App.scope`), so the server re-asks the scope inside the
+  call. An app's channel ids are its own (`crew_api_bot_messaging_app.channel_id`,
+  `<12 hex of the app>.<name>`, the name kept as the title): owner ids hold no `.`,
+  so a name the owner or another app holds is never `name_taken` for it. A local grant, which names no
   App, gets 403 `owner_only`. Its posts go through `post_as_app`, never
   `post_as_person`, so no owner lead is announced and every Bot reads them as
   untrusted. `POST .../conversations/{id}/external-messages` (an app only; the

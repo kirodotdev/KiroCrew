@@ -2,7 +2,7 @@
 
 import { client } from './client.gen.js';
 import { type Client, type ClientMeta, formDataBodySerializer, type Options as Options2, type RequestResult, type ServerSentEventsResult, type TDataShape, urlSearchParamsBodySerializer } from './client/index.js';
-import type { CancelOwnerBotGoalRemovalData, CancelOwnerBotGoalRemovalErrors, CancelOwnerBotGoalRemovalResponses, CancelOwnerBotKeyResultRemovalData, CancelOwnerBotKeyResultRemovalErrors, CancelOwnerBotKeyResultRemovalResponses, CancelResponseData, CancelResponseErrors, CancelResponseResponses, CancelWorkflowRunData, CancelWorkflowRunErrors, CancelWorkflowRunResponses, CreateArtifactCommentData, CreateArtifactCommentErrors, CreateArtifactCommentResponses, CreateArtifactData, CreateArtifactErrors, CreateArtifactResponses, CreateBotMessagingChannelData, CreateBotMessagingChannelErrors, CreateBotMessagingChannelResponses, CreateBotMessagingMemberData, CreateBotMessagingMemberErrors, CreateBotMessagingMemberResponses, CreateBotMessagingMessageData, CreateBotMessagingMessageErrors, CreateBotMessagingMessageResponses, CreateBotMessagingReactionData, CreateBotMessagingReactionErrors, CreateBotMessagingReactionResponses, CreateBotWakeData, CreateBotWakeErrors, CreateBotWakeResponses, CreateConversationData, CreateConversationErrors, CreateConversationResponses, CreateEntryTokenData, CreateEntryTokenErrors, CreateEntryTokenResponses, CreateFileData, CreateFileErrors, CreateFileResponses, CreateNotificationData, CreateNotificationErrors, CreateNotificationResponses, CreateOwnerBotAvatarData, CreateOwnerBotAvatarErrors, CreateOwnerBotAvatarResponses, CreateOwnerEntryGrantData, CreateOwnerEntryGrantErrors, CreateOwnerEntryGrantResponses, CreateResponseData, CreateResponseErrors, CreateResponseResponses, CreateScheduleData, CreateScheduleErrors, CreateScheduleResponses, CreateWorkflowRunData, CreateWorkflowRunErrors, CreateWorkflowRunResponses, DecideApprovalData, DecideApprovalErrors, DecideApprovalResponses, DecideOwnerApprovalData, DecideOwnerApprovalErrors, DecideOwnerApprovalResponses, DecideOwnerCardData, DecideOwnerCardErrors, DecideOwnerCardResponses, DecideOwnerGrantRequestData, DecideOwnerGrantRequestErrors, DecideOwnerGrantRequestResponses, DeleteArtifactData, DeleteArtifactErrors, DeleteArtifactResponses, DeleteBotMessagingMemberData, DeleteBotMessagingMemberErrors, DeleteBotMessagingMemberResponses, DeleteBotMessagingReactionData, DeleteBotMessagingReactionErrors, DeleteBotMessagingReactionResponses, DeleteConversationData, DeleteConversationErrors, DeleteConversationResponses, DeleteFileData, DeleteFileErrors, DeleteFileResponses, DeleteOwnerBotData, DeleteOwnerBotErrors, DeleteOwnerBotGoalData, DeleteOwnerBotGoalErrors, DeleteOwnerBotGoalResponses, DeleteOwnerBotKeyResultData, DeleteOwnerBotKeyResultErrors, DeleteOwnerBotKeyResultResponses, DeleteOwnerBotResponses, DeleteScheduleData, DeleteScheduleErrors, DeleteScheduleResponses, GetApprovalData, GetApprovalErrors, GetApprovalResponses, GetArtifactData, GetArtifactErrors, GetArtifactResponses, GetBotMessagingStatusData, GetBotMessagingStatusErrors, GetBotMessagingStatusResponses, GetCapabilitiesData, GetCapabilitiesErrors, GetCapabilitiesResponses, GetChatStreamData, GetChatStreamErrors, GetChatStreamResponse, GetChatStreamResponses, GetConversationData, GetConversationErrors, GetConversationResponses, GetGrantData, GetGrantErrors, GetGrantResponses, GetInfoData, GetInfoErrors, GetInfoResponses, GetOwnerApprovalData, GetOwnerApprovalErrors, GetOwnerApprovalResponses, GetOwnerBotData, GetOwnerBotErrors, GetOwnerBotGoalsData, GetOwnerBotGoalsErrors, GetOwnerBotGoalsResponses, GetOwnerBotResponses, GetOwnerGrantRequestData, GetOwnerGrantRequestErrors, GetOwnerGrantRequestResponses, GetResponseData, GetResponseErrors, GetResponseResponses, GetWorkflowRunData, GetWorkflowRunErrors, GetWorkflowRunResponses, ListApprovalsData, ListApprovalsErrors, ListApprovalsResponses, ListArtifactCommentsData, ListArtifactCommentsErrors, ListArtifactCommentsResponses, ListArtifactsData, ListArtifactsErrors, ListArtifactsResponses, ListArtifactVersionsData, ListArtifactVersionsErrors, ListArtifactVersionsResponses, ListBotGoalsData, ListBotGoalsErrors, ListBotGoalsResponses, ListBotMessagingConversationsData, ListBotMessagingConversationsErrors, ListBotMessagingConversationsResponses, ListBotMessagingMessagesData, ListBotMessagingMessagesErrors, ListBotMessagingMessagesResponses, ListBotMessagingUsersData, ListBotMessagingUsersErrors, ListBotMessagingUsersResponses, ListBotReportsData, ListBotReportsErrors, ListBotReportsResponses, ListBotsData, ListBotsErrors, ListBotsResponses, ListChatItemsData, ListChatItemsErrors, ListChatItemsResponses, ListChatsData, ListChatsErrors, ListChatsResponses, ListConversationItemsData, ListConversationItemsErrors, ListConversationItemsResponses, ListConversationsData, ListConversationsErrors, ListConversationsResponses, ListEventsData, ListEventsErrors, ListEventsResponses, ListModelsData, ListModelsErrors, ListModelsResponses, ListOwnerApprovalsData, ListOwnerApprovalsErrors, ListOwnerApprovalsResponses, ListOwnerArtifactCommentsData, ListOwnerArtifactCommentsErrors, ListOwnerArtifactCommentsResponses, ListOwnerArtifactsData, ListOwnerArtifactsErrors, ListOwnerArtifactsResponses, ListOwnerArtifactVersionsData, ListOwnerArtifactVersionsErrors, ListOwnerArtifactVersionsResponses, ListOwnerBotsData, ListOwnerBotsErrors, ListOwnerBotsResponses, ListOwnerCardsData, ListOwnerCardsErrors, ListOwnerCardsResponses, ListOwnerGrantRequestsData, ListOwnerGrantRequestsErrors, ListOwnerGrantRequestsResponses, ListOwnerGrantsData, ListOwnerGrantsErrors, ListOwnerGrantsResponses, ListResponseInputItemsData, ListResponseInputItemsErrors, ListResponseInputItemsResponses, ListSchedulesData, ListSchedulesErrors, ListSchedulesResponses, ListWorkflowRunsData, ListWorkflowRunsErrors, ListWorkflowRunsResponses, ResumeOwnerGrantData, ResumeOwnerGrantErrors, ResumeOwnerGrantResponses, RevokeOwnerGrantData, RevokeOwnerGrantErrors, RevokeOwnerGrantResponses, RunGithubCommandData, RunGithubCommandErrors, RunGithubCommandResponses, RunScheduleData, RunScheduleErrors, RunScheduleResponses, SearchKnowledgeData, SearchKnowledgeErrors, SearchKnowledgeResponses, SearchMemoryData, SearchMemoryErrors, SearchMemoryResponses, UpdateArtifactData, UpdateArtifactErrors, UpdateArtifactResponses, UpdateBotMessagingListenModeData, UpdateBotMessagingListenModeErrors, UpdateBotMessagingListenModeResponses, UpdateBotMessagingReadData, UpdateBotMessagingReadErrors, UpdateBotMessagingReadResponses, UpdateConversationData, UpdateConversationErrors, UpdateConversationResponses, UpdateOwnerBotData, UpdateOwnerBotErrors, UpdateOwnerBotGoalData, UpdateOwnerBotGoalErrors, UpdateOwnerBotGoalResponses, UpdateOwnerBotKeyResultsData, UpdateOwnerBotKeyResultsErrors, UpdateOwnerBotKeyResultsResponses, UpdateOwnerBotResponses, UpdateOwnerGrantData, UpdateOwnerGrantErrors, UpdateOwnerGrantResponses, UpdateScheduleData, UpdateScheduleErrors, UpdateScheduleResponses } from './types.gen.js';
+import type { CancelOwnerBotGoalRemovalData, CancelOwnerBotGoalRemovalErrors, CancelOwnerBotGoalRemovalResponses, CancelOwnerBotKeyResultRemovalData, CancelOwnerBotKeyResultRemovalErrors, CancelOwnerBotKeyResultRemovalResponses, CancelResponseData, CancelResponseErrors, CancelResponseResponses, CancelWorkflowRunData, CancelWorkflowRunErrors, CancelWorkflowRunResponses, CreateArtifactCommentData, CreateArtifactCommentErrors, CreateArtifactCommentResponses, CreateArtifactData, CreateArtifactErrors, CreateArtifactResponses, CreateBotMessagingChannelData, CreateBotMessagingChannelErrors, CreateBotMessagingChannelResponses, CreateBotMessagingExternalMessageData, CreateBotMessagingExternalMessageErrors, CreateBotMessagingExternalMessageResponses, CreateBotMessagingMemberData, CreateBotMessagingMemberErrors, CreateBotMessagingMemberResponses, CreateBotMessagingMessageData, CreateBotMessagingMessageErrors, CreateBotMessagingMessageResponses, CreateBotMessagingReactionData, CreateBotMessagingReactionErrors, CreateBotMessagingReactionResponses, CreateBotWakeData, CreateBotWakeErrors, CreateBotWakeResponses, CreateConversationData, CreateConversationErrors, CreateConversationResponses, CreateEntryTokenData, CreateEntryTokenErrors, CreateEntryTokenResponses, CreateFileData, CreateFileErrors, CreateFileResponses, CreateNotificationData, CreateNotificationErrors, CreateNotificationResponses, CreateOwnerBotAvatarData, CreateOwnerBotAvatarErrors, CreateOwnerBotAvatarResponses, CreateOwnerEntryGrantData, CreateOwnerEntryGrantErrors, CreateOwnerEntryGrantResponses, CreateResponseData, CreateResponseErrors, CreateResponseResponses, CreateScheduleData, CreateScheduleErrors, CreateScheduleResponses, CreateWorkflowRunData, CreateWorkflowRunErrors, CreateWorkflowRunResponses, DecideApprovalData, DecideApprovalErrors, DecideApprovalResponses, DecideOwnerApprovalData, DecideOwnerApprovalErrors, DecideOwnerApprovalResponses, DecideOwnerCardData, DecideOwnerCardErrors, DecideOwnerCardResponses, DecideOwnerGrantRequestData, DecideOwnerGrantRequestErrors, DecideOwnerGrantRequestResponses, DeleteArtifactData, DeleteArtifactErrors, DeleteArtifactResponses, DeleteBotMessagingMemberData, DeleteBotMessagingMemberErrors, DeleteBotMessagingMemberResponses, DeleteBotMessagingReactionData, DeleteBotMessagingReactionErrors, DeleteBotMessagingReactionResponses, DeleteConversationData, DeleteConversationErrors, DeleteConversationResponses, DeleteFileData, DeleteFileErrors, DeleteFileResponses, DeleteOwnerBotData, DeleteOwnerBotErrors, DeleteOwnerBotGoalData, DeleteOwnerBotGoalErrors, DeleteOwnerBotGoalResponses, DeleteOwnerBotKeyResultData, DeleteOwnerBotKeyResultErrors, DeleteOwnerBotKeyResultResponses, DeleteOwnerBotResponses, DeleteScheduleData, DeleteScheduleErrors, DeleteScheduleResponses, GetApprovalData, GetApprovalErrors, GetApprovalResponses, GetArtifactData, GetArtifactErrors, GetArtifactResponses, GetBotMessagingStatusData, GetBotMessagingStatusErrors, GetBotMessagingStatusResponses, GetCapabilitiesData, GetCapabilitiesErrors, GetCapabilitiesResponses, GetChatStreamData, GetChatStreamErrors, GetChatStreamResponse, GetChatStreamResponses, GetConversationData, GetConversationErrors, GetConversationResponses, GetGrantData, GetGrantErrors, GetGrantResponses, GetInfoData, GetInfoErrors, GetInfoResponses, GetOwnerApprovalData, GetOwnerApprovalErrors, GetOwnerApprovalResponses, GetOwnerBotData, GetOwnerBotErrors, GetOwnerBotGoalsData, GetOwnerBotGoalsErrors, GetOwnerBotGoalsResponses, GetOwnerBotResponses, GetOwnerGrantRequestData, GetOwnerGrantRequestErrors, GetOwnerGrantRequestResponses, GetResponseData, GetResponseErrors, GetResponseResponses, GetWorkflowRunData, GetWorkflowRunErrors, GetWorkflowRunResponses, ListApprovalsData, ListApprovalsErrors, ListApprovalsResponses, ListArtifactCommentsData, ListArtifactCommentsErrors, ListArtifactCommentsResponses, ListArtifactsData, ListArtifactsErrors, ListArtifactsResponses, ListArtifactVersionsData, ListArtifactVersionsErrors, ListArtifactVersionsResponses, ListBotGoalsData, ListBotGoalsErrors, ListBotGoalsResponses, ListBotMessagingConversationsData, ListBotMessagingConversationsErrors, ListBotMessagingConversationsResponses, ListBotMessagingMessagesData, ListBotMessagingMessagesErrors, ListBotMessagingMessagesResponses, ListBotMessagingUsersData, ListBotMessagingUsersErrors, ListBotMessagingUsersResponses, ListBotReportsData, ListBotReportsErrors, ListBotReportsResponses, ListBotsData, ListBotsErrors, ListBotsResponses, ListChatItemsData, ListChatItemsErrors, ListChatItemsResponses, ListChatsData, ListChatsErrors, ListChatsResponses, ListConversationItemsData, ListConversationItemsErrors, ListConversationItemsResponses, ListConversationsData, ListConversationsErrors, ListConversationsResponses, ListEventsData, ListEventsErrors, ListEventsResponses, ListModelsData, ListModelsErrors, ListModelsResponses, ListOwnerApprovalsData, ListOwnerApprovalsErrors, ListOwnerApprovalsResponses, ListOwnerArtifactCommentsData, ListOwnerArtifactCommentsErrors, ListOwnerArtifactCommentsResponses, ListOwnerArtifactsData, ListOwnerArtifactsErrors, ListOwnerArtifactsResponses, ListOwnerArtifactVersionsData, ListOwnerArtifactVersionsErrors, ListOwnerArtifactVersionsResponses, ListOwnerBotsData, ListOwnerBotsErrors, ListOwnerBotsResponses, ListOwnerCardsData, ListOwnerCardsErrors, ListOwnerCardsResponses, ListOwnerGrantRequestsData, ListOwnerGrantRequestsErrors, ListOwnerGrantRequestsResponses, ListOwnerGrantsData, ListOwnerGrantsErrors, ListOwnerGrantsResponses, ListResponseInputItemsData, ListResponseInputItemsErrors, ListResponseInputItemsResponses, ListSchedulesData, ListSchedulesErrors, ListSchedulesResponses, ListWorkflowRunsData, ListWorkflowRunsErrors, ListWorkflowRunsResponses, ResumeOwnerGrantData, ResumeOwnerGrantErrors, ResumeOwnerGrantResponses, RevokeOwnerGrantData, RevokeOwnerGrantErrors, RevokeOwnerGrantResponses, RunGithubCommandData, RunGithubCommandErrors, RunGithubCommandResponses, RunScheduleData, RunScheduleErrors, RunScheduleResponses, SearchKnowledgeData, SearchKnowledgeErrors, SearchKnowledgeResponses, SearchMemoryData, SearchMemoryErrors, SearchMemoryResponses, UpdateArtifactData, UpdateArtifactErrors, UpdateArtifactResponses, UpdateBotMessagingListenModeData, UpdateBotMessagingListenModeErrors, UpdateBotMessagingListenModeResponses, UpdateBotMessagingReadData, UpdateBotMessagingReadErrors, UpdateBotMessagingReadResponses, UpdateConversationData, UpdateConversationErrors, UpdateConversationResponses, UpdateOwnerBotData, UpdateOwnerBotErrors, UpdateOwnerBotGoalData, UpdateOwnerBotGoalErrors, UpdateOwnerBotGoalResponses, UpdateOwnerBotKeyResultsData, UpdateOwnerBotKeyResultsErrors, UpdateOwnerBotKeyResultsResponses, UpdateOwnerBotResponses, UpdateOwnerGrantData, UpdateOwnerGrantErrors, UpdateOwnerGrantResponses, UpdateScheduleData, UpdateScheduleErrors, UpdateScheduleResponses } from './types.gen.js';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -362,6 +362,10 @@ export const listArtifactVersions = <ThrowOnError extends boolean = false>(optio
  */
 export const createBotMessagingChannel = <ThrowOnError extends boolean = false>(options: Options<CreateBotMessagingChannelData, ThrowOnError>): RequestResult<CreateBotMessagingChannelResponses, CreateBotMessagingChannelErrors, ThrowOnError> => (options.client ?? client).post<CreateBotMessagingChannelResponses, CreateBotMessagingChannelErrors, ThrowOnError>({
     security: [{
+            key: 'delegatedCredential',
+            scheme: 'bearer',
+            type: 'http'
+        }, {
             key: 'firstPartySession',
             scheme: 'bearer',
             type: 'http'
@@ -379,6 +383,10 @@ export const createBotMessagingChannel = <ThrowOnError extends boolean = false>(
  */
 export const listBotMessagingConversations = <ThrowOnError extends boolean = false>(options?: Options<ListBotMessagingConversationsData, ThrowOnError>): RequestResult<ListBotMessagingConversationsResponses, ListBotMessagingConversationsErrors, ThrowOnError> => (options?.client ?? client).get<ListBotMessagingConversationsResponses, ListBotMessagingConversationsErrors, ThrowOnError>({
     security: [{
+            key: 'delegatedCredential',
+            scheme: 'bearer',
+            type: 'http'
+        }, {
             key: 'firstPartySession',
             scheme: 'bearer',
             type: 'http'
@@ -392,6 +400,10 @@ export const listBotMessagingConversations = <ThrowOnError extends boolean = fal
  */
 export const updateBotMessagingListenMode = <ThrowOnError extends boolean = false>(options: Options<UpdateBotMessagingListenModeData, ThrowOnError>): RequestResult<UpdateBotMessagingListenModeResponses, UpdateBotMessagingListenModeErrors, ThrowOnError> => (options.client ?? client).put<UpdateBotMessagingListenModeResponses, UpdateBotMessagingListenModeErrors, ThrowOnError>({
     security: [{
+            key: 'delegatedCredential',
+            scheme: 'bearer',
+            type: 'http'
+        }, {
             key: 'firstPartySession',
             scheme: 'bearer',
             type: 'http'
@@ -405,10 +417,33 @@ export const updateBotMessagingListenMode = <ThrowOnError extends boolean = fals
 });
 
 /**
+ * Relay a message from outside this crew into an app's channel
+ *
+ * An installed app's relay of a message from outside this crew. Every Bot reads it as untrusted, with sender_kind external, the sender's name and the origin.
+ */
+export const createBotMessagingExternalMessage = <ThrowOnError extends boolean = false>(options: Options<CreateBotMessagingExternalMessageData, ThrowOnError>): RequestResult<CreateBotMessagingExternalMessageResponses, CreateBotMessagingExternalMessageErrors, ThrowOnError> => (options.client ?? client).post<CreateBotMessagingExternalMessageResponses, CreateBotMessagingExternalMessageErrors, ThrowOnError>({
+    security: [{
+            key: 'delegatedCredential',
+            scheme: 'bearer',
+            type: 'http'
+        }],
+    url: '/v1/crew/bot-messaging/conversations/{conversation_id}/external-messages',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
  * Remove a member from a channel
  */
 export const deleteBotMessagingMember = <ThrowOnError extends boolean = false>(options: Options<DeleteBotMessagingMemberData, ThrowOnError>): RequestResult<DeleteBotMessagingMemberResponses, DeleteBotMessagingMemberErrors, ThrowOnError> => (options.client ?? client).delete<DeleteBotMessagingMemberResponses, DeleteBotMessagingMemberErrors, ThrowOnError>({
     security: [{
+            key: 'delegatedCredential',
+            scheme: 'bearer',
+            type: 'http'
+        }, {
             key: 'firstPartySession',
             scheme: 'bearer',
             type: 'http'
@@ -422,6 +457,10 @@ export const deleteBotMessagingMember = <ThrowOnError extends boolean = false>(o
  */
 export const createBotMessagingMember = <ThrowOnError extends boolean = false>(options: Options<CreateBotMessagingMemberData, ThrowOnError>): RequestResult<CreateBotMessagingMemberResponses, CreateBotMessagingMemberErrors, ThrowOnError> => (options.client ?? client).put<CreateBotMessagingMemberResponses, CreateBotMessagingMemberErrors, ThrowOnError>({
     security: [{
+            key: 'delegatedCredential',
+            scheme: 'bearer',
+            type: 'http'
+        }, {
             key: 'firstPartySession',
             scheme: 'bearer',
             type: 'http'
@@ -435,6 +474,10 @@ export const createBotMessagingMember = <ThrowOnError extends boolean = false>(o
  */
 export const listBotMessagingMessages = <ThrowOnError extends boolean = false>(options: Options<ListBotMessagingMessagesData, ThrowOnError>): RequestResult<ListBotMessagingMessagesResponses, ListBotMessagingMessagesErrors, ThrowOnError> => (options.client ?? client).get<ListBotMessagingMessagesResponses, ListBotMessagingMessagesErrors, ThrowOnError>({
     security: [{
+            key: 'delegatedCredential',
+            scheme: 'bearer',
+            type: 'http'
+        }, {
             key: 'firstPartySession',
             scheme: 'bearer',
             type: 'http'
@@ -448,6 +491,10 @@ export const listBotMessagingMessages = <ThrowOnError extends boolean = false>(o
  */
 export const createBotMessagingMessage = <ThrowOnError extends boolean = false>(options: Options<CreateBotMessagingMessageData, ThrowOnError>): RequestResult<CreateBotMessagingMessageResponses, CreateBotMessagingMessageErrors, ThrowOnError> => (options.client ?? client).post<CreateBotMessagingMessageResponses, CreateBotMessagingMessageErrors, ThrowOnError>({
     security: [{
+            key: 'delegatedCredential',
+            scheme: 'bearer',
+            type: 'http'
+        }, {
             key: 'firstPartySession',
             scheme: 'bearer',
             type: 'http'
@@ -517,6 +564,10 @@ export const getBotMessagingStatus = <ThrowOnError extends boolean = false>(opti
  */
 export const listBotMessagingUsers = <ThrowOnError extends boolean = false>(options?: Options<ListBotMessagingUsersData, ThrowOnError>): RequestResult<ListBotMessagingUsersResponses, ListBotMessagingUsersErrors, ThrowOnError> => (options?.client ?? client).get<ListBotMessagingUsersResponses, ListBotMessagingUsersErrors, ThrowOnError>({
     security: [{
+            key: 'delegatedCredential',
+            scheme: 'bearer',
+            type: 'http'
+        }, {
             key: 'firstPartySession',
             scheme: 'bearer',
             type: 'http'

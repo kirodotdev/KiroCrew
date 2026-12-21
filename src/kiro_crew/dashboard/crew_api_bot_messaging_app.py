@@ -11,11 +11,17 @@ puts the channel out of the app's reach at once.
 
 A channel out of scope is answered as one that does not exist, and a Bot the app
 was not given as an unknown id, so an app learns nothing of the rest of the chat.
+Every call the gateway makes for an app names it and the members it may share a
+channel with (:meth:`App.scope`), and the server asks the scope in the same
+transaction as the write, so a member the owner adds in between is seen. An app's
+channel ids are its own (:func:`channel_id`): a name the owner or another app holds
+is never ``name_taken`` for it.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -24,6 +30,10 @@ APP_KEY: Final = "bot_messaging_app"
 #: The server's ``common.APP_PREFIX``, held here so the gateway does not import the
 #: server's MCP SDK; a test pins the two equal.
 SENDER_PREFIX: Final = "app:"
+#: The server's channel id limit (``common._ID``), and how much of it an app's own
+#: prefix takes (:func:`channel_id`).
+CHANNEL_ID_MAX: Final = 80
+_NAMESPACE_HEX: Final = 12
 
 
 class AppRefused(Exception):
@@ -44,6 +54,20 @@ class App:
     def sender(self) -> str:
         """The id its posts are stored under: never a person's or a Bot's."""
         return SENDER_PREFIX + self.name
+
+    def scope(self, owner: str) -> dict[str, Any]:
+        """The server tool arguments that act as this app, inside its own scope."""
+        return {"app": self.name, "allowed": sorted({owner, *self.bots})}
+
+
+def channel_id(app: str, name: str) -> str:
+    """The server id of *app*'s channel *name*: ``<12 hex of the app>.<name>``.
+
+    The owner's channel ids hold no ``.`` (``crew_api_bot_messaging._CHANNEL_NAME_JUNK``),
+    and each app has its own prefix, so the name space of one app never meets
+    another's or the owner's."""
+    prefix = hashlib.sha256(app.encode("utf-8")).hexdigest()[:_NAMESPACE_HEX]
+    return f"{prefix}.{name[: CHANNEL_ID_MAX - _NAMESPACE_HEX - 1]}".rstrip("-_")
 
 
 def _resolve_now(credential: Any) -> App:
