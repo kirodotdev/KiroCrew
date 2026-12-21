@@ -1108,6 +1108,81 @@ class TestManyChats:
         finally:
             await _settle(after)
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("crashed", [True, False])
+    async def test_a_crash_before_any_rewrite_keeps_the_other_chats_modes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, crashed: bool
+    ) -> None:
+        """No point between the restore and the report's end leaves the record without
+        a chat that kept its mode: nothing there unlinks it, only renames replace it,
+        whether or not the scheduled rewrites get to run."""
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+        monkeypatch.setattr(token_secret, "_SECRET", None)
+        monkeypatch.setattr(token_secret, "_EPHEMERAL_SECRET", None)
+        kept, lost, closed = "chat-1-kept", "chat-2-lost", "chat-3-closed"
+        seed = _make_state(tmp_path / "sessions")
+        for key in (kept, lost, closed):
+            seed.conversation_log.append(_history_key_for(key), "user", "Keep going.")
+        (tmp_path / "open_slots.json").write_text(
+            json.dumps({"keys": [kept, lost, closed], "ts": 0.0}), encoding="utf-8"
+        )
+        _new_process()
+        before = _make_state(tmp_path / "sessions")
+        await await_until(
+            asyncio.ensure_future(srv._restore_dashboard_sessions(before, _cfg())),
+            what="dashboard restore",
+        )
+        before.get_slot(kept)._trust_reads = True
+        before.get_slot(lost)._trust = True
+        before.get_slot(closed)._trust = True
+        await asyncio.to_thread(chat_persistence.save_all_slots_to_history, before)
+        # The next boot: Read is still permitted, Trust is not, and one chat is closed.
+        monkeypatch.setattr(
+            "kiro_crew.approval_mode_policy.session_mode_permitted",
+            lambda mode: mode != "trust",
+        )
+        (tmp_path / "open_slots.json").write_text(
+            json.dumps({"keys": [kept, lost], "ts": 0.0}), encoding="utf-8"
+        )
+        _new_process()
+        removed: list[str] = []
+        real_remove = kept_grants.remove_record
+
+        def _remove(name, *args, **kwargs):
+            removed.append(name)
+            return real_remove(name, *args, **kwargs)
+
+        monkeypatch.setattr(kept_grants, "remove_record", _remove)
+        if crashed:
+            # The crash: no scheduled rewrite ever runs after the restore.
+            monkeypatch.setattr(chat_trust_restart, "_launch_prompt_write", lambda target: None)
+        after = _make_state(tmp_path / "sessions")
+        await await_until(
+            asyncio.ensure_future(srv._restore_dashboard_sessions(after, _cfg())),
+            what="dashboard restore",
+        )
+        report = chat_trust_restart.report_task(after)
+        assert report is not None
+        try:
+            # A mode change before the report's first write takes nothing live away.
+            chat_trust_restart.note_trust_changed()
+            assert kept_grants.CHATS_RECORD not in removed
+            await await_until(report, what="restart report")
+            assert after.get_slot(kept)._trust_reads is True
+            assert kept_grants.CHATS_RECORD not in removed
+            body = kept_grants.read_record(kept_grants.CHATS_RECORD, "chats")
+            assert body is not None
+            assert any(c["key"] == kept and c["keep"] for c in body["chats"])
+            # The reported chat is gone from it, so the next boot does not report it again.
+            assert not any(c["key"] == lost for c in body["chats"])
+            # A later change that turns no mode off (here: any setter firing) does
+            # not count the report-only entry that left the record as one turned off.
+            chat_trust_restart.note_trust_changed()
+            assert kept_grants.CHATS_RECORD not in removed
+            assert kept_grants.read_record(kept_grants.CHATS_RECORD, "chats") is not None
+        finally:
+            await _settle(after)
+
     @staticmethod
     async def _restarted_mid_report(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, permit_again: bool, pick_all: bool

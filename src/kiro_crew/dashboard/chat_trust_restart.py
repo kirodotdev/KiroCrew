@@ -283,9 +283,18 @@ def _drop_record_if_narrowed(target: _PromptTarget) -> None:
             # Losing the owner's marker narrows too: a kept owner Trust answers
             # cards a Trust someone else set does not.
             owned = {(h.key, h.mode) for h in held if h.owner_set}
+            # Only an entry a boot would give back (``keep``) can bring a mode back
+            # after a crash; dropping a report-only one takes nothing away, so the
+            # rewrite alone replaces it and the other chats stay on disk meanwhile.
+            # A chat with no open slot holds nothing a live change could take away
+            # (a recorded chat whose tab did not come back), so it narrows nothing;
+            # the next rewrite leaves it out.
+            slots = getattr(state, "_slots", None)
+            live = set(slots) if isinstance(slots, dict) else None
             if any(
                 (h.key, h.mode) not in now or (h.owner_set and (h.key, h.mode) not in owned)
                 for h in writer.written
+                if h.keep and (live is None or h.key in live)
             ):
                 # A refused unlink keeps what is on disk known, so the next
                 # write tries again and an acknowledged change says not saved.
@@ -871,11 +880,13 @@ def _restore_kept(state: Any, slot: Any, entry: HeldMode) -> bool:
     for other in sharing:
         other._mode_own_pick = entry.own_pick
         if entry.mode == "trust":
-            other._trust = True
             # The owner's own Trust stays theirs: a kept one answers the same
-            # override cards it answered before the exit.
+            # override cards it answered before the exit. Set before ``_trust``,
+            # whose change reports the chat: reported without its marker, an owner's
+            # kept Trust would read as narrowed and the whole record would go.
             other._trust_owner_set = entry.owner_set
             other._trust_card_scoped = False
+            other._trust = True
         else:
             other._trust = False
             other._trust_reads = True
@@ -988,7 +999,16 @@ def _set_pending(state: Any, entries: frozenset[HeldMode]) -> None:
         writer.pending = entries
         # A write that sampled the old entries must not commit over the new ones.
         writer.gen += 1
-    note_trust_changed()
+    # Only the rewrite: no unresolved entry is a mode a chat holds, so dropping one
+    # takes nothing live away, and the record keeps every other chat until the
+    # rewrite replaces it in one rename (:func:`_drop_record_if_narrowed` is for a
+    # live mode turned off).
+    target = _prompt_target
+    if target is not None:
+        try:
+            target.loop.call_soon_threadsafe(_schedule_prompt_write, target)
+        except RuntimeError:
+            pass  # the loop is closed: the shutdown save records
 
 
 def report_task(state: Any) -> "asyncio.Task[None] | None":
@@ -1056,12 +1076,19 @@ async def _report_lost(state: Any, lost: list[tuple[HeldMode, Any]]) -> None:
     saves still holds them and the next boot reports those chats.
     """
     try:
+        # The record on disk still holds these chats as the last process saved them,
+        # restorable; it holds them report-only before the report can end, so their
+        # drop at its end is no narrowing and unlinks nothing.
+        await asyncio.to_thread(record, state)
         await _write_reports(state, lost)
     except asyncio.CancelledError:
         raise
     except Exception:
         logger.warning("Could not report the restart-ended approval modes", exc_info=True)
     _set_pending(state, frozenset())
+    # Written now, not only scheduled, so a crash right after the report does not
+    # leave the next boot the same chats to report again.
+    await asyncio.to_thread(record, state)
 
 
 async def _write_reports(state: Any, lost: list[tuple[HeldMode, Any]]) -> None:

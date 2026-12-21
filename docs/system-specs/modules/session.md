@@ -873,7 +873,12 @@ modes themselves are given back before the restore returns. Until that task is
 done, each chat it reports stays in the record, marked report-only (`keep` off), so a
 restart during the report leaves the next boot to report that chat and restore none;
 a stop that cancels the task keeps them, a mode pick that reaches the chat (or All
-chats) drops it, and the task's end drops the rest. An
+chats) drops it, and the task's end drops the rest with an awaited rewrite. A
+report-only entry never counts as a mode turned off, so neither adding nor dropping
+one unlinks the record: only a renamed-in-place rewrite replaces it, and a crash at
+any point of the report leaves the kept chats on disk. Nor does a recorded chat
+with no open slot (a tab that did not come back), and the restore gives a kept
+Trust its owner marker before the mode, so restoring it never reads as narrowed. An
 unsigned `chat_trust_held.json` an earlier release left at the data-home root is read
 once for that notice and deleted. A chat whose tools still run
 unasked with nobody acting is owed no notice. An app-owned chat (`_app`) is never
