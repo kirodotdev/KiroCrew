@@ -119,6 +119,7 @@ from kiro_crew.port_resolution import port_is_gateway_owned, resolve_client_port
 from kiro_crew.security import (  # noqa: F401
     redact_credentials,
     redact_exfiltration_urls,
+    redact_exfiltration_urls_then_credentials,
     redact_local_paths,
 )
 from kiro_crew.sel import sel
@@ -353,30 +354,35 @@ def _folder_path_segments(path: str, *, cut: bool) -> list[str]:
     return [s.strip().lower() for s in parts]
 
 
-def _find_folder_by_path(folders: list[Any], ref: str, *, cut: bool) -> str | None:
-    """The id of the folder *ref* names in *folders*, or ``None``: the walk, then the listed path.
+def _folders_at_path(folders: list[Any], ref: str, *, cut: bool) -> list[Any]:
+    """The folders *ref* names: those the walk reaches, else those listed with that path.
 
-    With *cut*, only a sole match counts: the store breaks a tie in its own file order, which
-    the listing does not carry, so two candidates name no folder rather than a guessed one."""
+    Without *cut* the walk follows each folder a segment names, so two siblings of one name
+    both stay in and a path whose walk reaches two folders comes back as both. With *cut*, a
+    segment two siblings answer to ends the walk. Only where the walk ends early are the
+    folders whose listed ``path`` has the same segments the answer, so a folder the walk
+    reaches comes before any folder whose own name holds the path. The store breaks a tie in
+    its own file order, which the listing does not carry, so the caller takes a sole folder
+    only."""
     segments = _folder_path_segments(ref, cut=cut)
-    parent = ""
+    reached: list[Any] = [{"id": ""}]
     for seg in segments:
+        parents = {str(f.get("id") or "") for f in reached}
         named = [
             f
             for f in folders
-            if str(f.get("parent_id") or "") == parent
+            if str(f.get("parent_id") or "") in parents
             and str(f.get("name", "")).strip().lower() == seg
         ]
         if not named or (cut and len(named) > 1):
-            listed = [
+            return [
                 f
                 for f in folders
                 if f.get("id")
                 and _folder_path_segments(str(f.get("path") or ""), cut=cut) == segments
             ]
-            return str(listed[0]["id"]) if listed and not (cut and len(listed) > 1) else None
-        parent = str(named[0].get("id") or "")
-    return parent
+        reached = named
+    return reached
 
 
 def _resolve_artifact_folder_id(ref: str) -> tuple[str, str | None]:
@@ -393,10 +399,17 @@ def _resolve_artifact_folder_id(ref: str) -> tuple[str, str | None]:
     listed ``path`` has the same segments is taken. The listing carries every
     folder's full path, so a whole-path match is enough here; the store's
     ``resolve_path`` also matches a leading part because it creates the rest.
-    The walk runs first, so a path that resolved by name still resolves the same
-    way. Only when neither finds the path do both run again with each segment cut
-    as the store cuts a name (``ArtifactFolderStore.clean_name``), so the path that
-    created a folder names it and a path that matches uncut keeps that match.
+    The walk runs first, so a path that one chain of names holds resolves to the
+    end of that chain. Only when neither finds the path do both run again with each
+    segment cut as the store cuts a name (``ArtifactFolderStore.clean_name``), so the
+    path that created a folder names it and a path that matches uncut keeps that match.
+
+    A path whose walk reaches two or more folders is refused with their ids, and so
+    is a path the walk misses that two or more listed paths match: the listing is
+    sorted by depth and then by the order a drag in the sidebar sets, so its first
+    folder is not one the caller chose. A folder the walk reaches is taken over any
+    number of folders whose own name holds the path. The cut pass takes a sole match
+    and answers not found otherwise.
     """
     ref = str(ref or "").strip()
     if not ref or ref.lower() == "root":
@@ -410,14 +423,19 @@ def _resolve_artifact_folder_id(ref: str) -> tuple[str, str | None]:
         return ref, None
     if not _folder_path_segments(ref, cut=False):
         return "", None
-    found = _find_folder_by_path(folders, ref, cut=False)
-    if found is None:
-        found = _find_folder_by_path(folders, ref, cut=True)
-    if found is None:
-        safe_ref, _ = redact_exfiltration_urls(ref)
-        safe_ref, _ = redact_credentials(safe_ref)
-        return "", f"folder not found: {safe_ref}"
-    return found, None
+    named = _folders_at_path(folders, ref, cut=False)
+    if len(named) > 1:
+        ids = ", ".join(sorted(str(f.get("id") or "?") for f in named))
+        safe_ref = redact_exfiltration_urls_then_credentials(ref)
+        return "", (
+            f"{len(named)} folders render the same path {safe_ref} ({ids}) "
+            "— pass the folder id instead of a path"
+        )
+    if not named:
+        named = _folders_at_path(folders, ref, cut=True)
+    if len(named) != 1:
+        return "", f"folder not found: {redact_exfiltration_urls_then_credentials(ref)}"
+    return str(named[0].get("id") or ""), None
 
 
 def _artifact_reemit_hint(slug: str, name: str, kind: str = "widget") -> str:

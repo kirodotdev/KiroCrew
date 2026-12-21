@@ -669,7 +669,11 @@ folder path (compared segment by segment, case-insensitive), and the MCP folder
 tools' `_resolve_artifact_folder_id` takes the folder whose listed `path` has the
 same segments. The walk runs first, so a path that resolves name by name resolves
 the same way. `resolve_path` cuts each segment as a create cuts a name (100 characters);
-the MCP tools match the path as typed first and, only when that names no folder, again
+the MCP tools match the path as typed first, following every folder a segment names, and
+refuse with their ids a path whose walk reaches two or more folders, or that the walk
+misses and two or more listed paths match: the list is sorted by depth and then by the
+sidebar's order, so its first folder is not one the caller chose. Only when the path as
+typed names no folder do they match again
 with each segment cut that way and only a sole match taken, so the path that created a folder names it. `POST /api/artifacts` with a `folder` path and `POST /api/artifact-folders`
 with a `parent` path refuse what their create would refuse before they mkdir -p, so
 a refused field, slug, color or depth leaves no folder behind (a slug that a concurrent
