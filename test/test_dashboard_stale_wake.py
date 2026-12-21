@@ -1,4 +1,4 @@
-"""Waking a Bot for its out-of-date Dashboard fields (preview ``dashboard_stale_wake``).
+"""Waking a Bot for its out-of-date Dashboard fields (preview ``dashboard_stale_fields``).
 
 The out-of-date line (``dashboard_stale_fields``) reached a Bot only inside a turn, so a
 Bot with neither Daily Goal Reminder nor Heartbeat on kept a stale field until someone
@@ -431,11 +431,11 @@ def test_a_torn_config_reads_as_unknown_not_off(monkeypatch, section) -> None:
     [
         ({}, False),
         ({"dashboard_stale_wake": True}, False),
-        ({"dashboard_stale_fields": True}, False),
-        ({"dashboard_stale_fields": True, "dashboard_stale_wake": True}, True),
+        ({"dashboard_stale_fields": False, "dashboard_stale_wake": True}, False),
+        ({"dashboard_stale_fields": True}, True),
     ],
 )
-def test_the_wake_needs_both_previews(monkeypatch, previews, on) -> None:
+def test_the_stale_fields_preview_alone_turns_the_wake_on(monkeypatch, previews, on) -> None:
     _previews(monkeypatch, previews)
     assert stale_wake.enabled() is on
 

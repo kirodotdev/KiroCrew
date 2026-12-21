@@ -257,8 +257,7 @@ the pattern the writer's line comes from). A whole file holding such a line on b
 sides reads as an excerpt too, which costs it only the paged view. The dashboard's
 SDK `SessionChanges` then draws the recorded pair from `session-file-diff` in the
 paged view's body (`PagedFileDiff`'s `recorded`), with the reason notice when the
-record holds no pair either. A tree without that helper answers
-`base_missing` with `reason_detail: "snapshot_unavailable"`. While the running turn
+record holds no pair either. While the running turn
 is still changing the file the summary answers `computing`, but only for a lookup of the
 newest change: a request that names a recorded change (`change`) is a finished record
 and is served while a later turn edits the file.

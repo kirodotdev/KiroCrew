@@ -337,6 +337,42 @@ def test_a_stored_switch_for_a_graduated_conductor_preview_is_ignored(tmp_config
     assert KiroCrewConfig.load().dashboard.feature_previews == {"webhooks": True, **DEFAULTS}
 
 
+_OLD_STALE_WAKE = {"dashboard_stale_wake": True, "webhooks": True}
+
+
+def test_a_stored_stale_wake_switch_loads_as_nothing_and_save_drops_it(tmp_config):
+    """``dashboard_stale_fields`` runs the wake too, so an old ``dashboard_stale_wake``
+    switch loads with no degraded section, turns nothing on, and the next save drops it."""
+    tmp_config.write_text(
+        json.dumps({"dashboard": {"feature_previews": _OLD_STALE_WAKE}}), encoding="utf-8"
+    )
+    cfg = KiroCrewConfig.load()
+    assert cfg.degraded_sections == frozenset()
+    assert cfg.dashboard.feature_previews == {"webhooks": True, **DEFAULTS}
+    cfg.save()
+    stored = json.loads(tmp_config.read_text(encoding="utf-8"))
+    assert stored["dashboard"]["feature_previews"] == {"webhooks": True, **DEFAULTS}
+
+
+@pytest.mark.asyncio
+async def test_a_settings_patch_drops_a_stored_stale_wake_switch(tmp_config):
+    """The Settings PATCH edits the raw document, not through save()."""
+    tmp_config.write_text(
+        json.dumps({"dashboard": {"feature_previews": _OLD_STALE_WAKE}}), encoding="utf-8"
+    )
+    async with TestClient(TestServer(_make_app())) as c:
+        resp = await c.patch(
+            "/api/config/kirocrew",
+            json={"path": "dashboard.feature_previews.dashboard_stale_fields", "value": True},
+        )
+        assert resp.status == 200, await resp.text()
+    stored = json.loads(tmp_config.read_text(encoding="utf-8"))
+    assert stored["dashboard"]["feature_previews"] == {
+        "webhooks": True,
+        "dashboard_stale_fields": True,
+    }
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name", FEATURE_PREVIEW_FLAGS)
 async def test_each_known_switch_is_writable(tmp_config, name):

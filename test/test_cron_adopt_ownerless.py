@@ -99,7 +99,10 @@ class TestCronListOwnership:
             ("goal-weekly:scout", "switch on the bot's Schedules tab"),
             ("goal-monthly:scout", "switch on the bot's Schedules tab"),
             ("goal-heartbeat:scout", "Heartbeat row on the bot's Schedules tab"),
-            ("dashboard-stale-wake", "Wake bots to update out-of-date fields"),
+            (
+                "dashboard-stale-wake",
+                "Mark out-of-date Dashboard fields and wake bots to update them",
+            ),
         ],
     )
     def test_list_names_where_a_job_no_schedule_list_shows_is_switched(

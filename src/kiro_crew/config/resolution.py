@@ -214,7 +214,8 @@ _SECTION_KEYS_RETIRED: dict = {
 _MAP_ENTRIES_RETIRED: dict = {
     # RETIRED: the layout_harness preview switch gated nothing;
     # /developer/layout-editor opens with no switch.
-    ("dashboard", "feature_previews"): frozenset({"layout_harness"}),
+    # RETIRED: dashboard_stale_wake; dashboard_stale_fields turns the wake on too.
+    ("dashboard", "feature_previews"): frozenset({"layout_harness", "dashboard_stale_wake"}),
 }
 _SECTION_KEYS_DELIBERATELY_DROPPED: dict = {
     section: _SECTION_KEYS_RENAMED.get(section, frozenset())

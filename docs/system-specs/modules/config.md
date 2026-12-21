@@ -1,5 +1,7 @@
 # Config Module
 
+<!-- docs-lint: wrong-on-purpose crewmate_dynamic_capabilities -->
+
 ## Overview
 
 The config package loads runtime configuration from `~/.kiro/crew/config.json`
@@ -2244,7 +2246,7 @@ an underscore, or appears in one of two explicit maps in `resolution.py`:
 | map | why the key is excluded |
 | --- | --- |
 | `_SECTION_KEYS_EMITTED_ELSEWHERE` | `to_dict()` writes it from outside the section dataclass, either conditionally (`slack.channels`, `dm_activation`, `trusted_bot_ids` — absence is a deliberate deletion) or from the top-level object (`slack.observe_max_messages`, `observe_ttl_hours`). |
-| `_SECTION_KEYS_DELIBERATELY_DROPPED` | The build chose not to round-trip it. The union of `_SECTION_KEYS_RENAMED` (`knowledge.auto_ingest_doc_links`: still read, so only `save()` drops it, writing the canonical spelling) and `_SECTION_KEYS_RETIRED` (the removed local-STT install paths, the retired `knowledge` folder-discovery keys, `agent.subagent_max_turns` — re-persisting them would keep offering a setting with nothing behind it). Every `update_config_locked` write to `config.json` also drops the RETIRED keys (`drop_retired_section_keys`), and with them the retired entries of a map-valued key in `_MAP_ENTRIES_RETIRED` (`dashboard.feature_previews.layout_harness`), so a raw edit such as `kirocrew config defaults --adopt` keeps the load-time warning's promise. Where a spec or the code says a writer touches only its own keys or installs a file whole (`config set --file`), a retired key, which nothing reads, is the exception. Only `update_config_locked` writes (and `save()`) drop them: `config.local.json`, and a `config.json` written any other way (for example a restore or settings import that copies the file in as it is, or the load-time write-back of a `config.json` outside the data home), keep them until the next such write. A retired key in `_RETIRED_SECTION_KEYS_WARNED` gets one load-time warning (`warn_retired_section_keys`) when its stored value is none of the defaults a build wrote for it, listed per key (`agent.subagent_max_turns`: 0, 100 and 1000; `dashboard.use_builtin_browser`: true; `dashboard.browser_view_port`: 0). A stored written default also warns if the acknowledgment for that key matches both its value and its type. |
+| `_SECTION_KEYS_DELIBERATELY_DROPPED` | The build chose not to round-trip it. The union of `_SECTION_KEYS_RENAMED` (`knowledge.auto_ingest_doc_links`: still read, so only `save()` drops it, writing the canonical spelling) and `_SECTION_KEYS_RETIRED` (the removed local-STT install paths, the retired `knowledge` folder-discovery keys, `agent.subagent_max_turns` — re-persisting them would keep offering a setting with nothing behind it). Every `update_config_locked` write to `config.json` also drops the RETIRED keys (`drop_retired_section_keys`), and with them the retired entries of a map-valued key in `_MAP_ENTRIES_RETIRED` (`dashboard.feature_previews.layout_harness` and `dashboard.feature_previews.dashboard_stale_wake`), so a raw edit such as `kirocrew config defaults --adopt` keeps the load-time warning's promise. Where a spec or the code says a writer touches only its own keys or installs a file whole (`config set --file`), a retired key, which nothing reads, is the exception. Only `update_config_locked` writes (and `save()`) drop them: `config.local.json`, and a `config.json` written any other way (for example a restore or settings import that copies the file in as it is, or the load-time write-back of a `config.json` outside the data home), keep them until the next such write. A retired key in `_RETIRED_SECTION_KEYS_WARNED` gets one load-time warning (`warn_retired_section_keys`) when its stored value is none of the defaults a build wrote for it, listed per key (`agent.subagent_max_turns`: 0, 100 and 1000; `dashboard.use_builtin_browser`: true; `dashboard.browser_view_port`: 0). A stored written default also warns if the acknowledgment for that key matches both its value and its type. |
 
 A key the schema DOES model but validation rejected also stays dropped, because
 re-emitting it would make the bad value permanent and re-warn on every load.
@@ -3864,6 +3866,28 @@ a default is safe is a property of the consumer. A fail-closed applier — every
 channel allow-list — reads `change.new.degraded_sections` and keeps its previous
 authorization state; a plain one (a timeout, a log level) adopts the default,
 which is the correct answer for it.
+
+A regular config file that cannot be READ (another program holds it open without
+sharing, no descriptor is free), or a name with no file whose open fails for such
+a reason rather than "not found", is not torn: the probe (`_document_tear`) reads
+through the loader's Windows sharing-violation retry and lists a file still
+unreadable after it with the unknown ones; a name that is not a regular file (a
+FIFO, a device), or that stat cannot resolve, is still torn. A load that fell back
+on a file (it could not read it, or the bytes it read do not parse) in a tick whose
+probe finds no tear (the probe could not read the file either, or the file changed
+between the two reads) is held like a tear above, with the `.env` diff and the
+stale retry run as for one, but no fingerprint is kept for it and no tear is
+reported for that file. The next tick reads the files again, so an edit saved
+during the hold is applied once the file can be read, and the defaults that load
+answered are not adopted over the snapshot in force. Meanwhile
+`last_error` says so, with one watcher WARNING per hold (the loader logs each read
+it cannot make), and a tick that reads nothing new keeps the snapshot object as it
+is. A file still unreadable and unchanged after 15 such ticks in a row (about 30 s: a lasting
+cause such as a permission, not a hold) settles: the tick is held the same way, the
+tear reporter is told "<path> could not be read.", and the fingerprint is kept, so
+the file is read again only once its stat changes (an edit, or a permission fix on
+POSIX), with 15 ticks again for that change. A tear the probe finds in the same
+tick takes the tear path above.
 
 A fail-closed refusal is **deferred, never dropped**: the applier raises
 `ConfigDeferred(paths)` and the watcher records those paths in the same stale
@@ -5728,9 +5752,13 @@ the scrubbed block would be rewritten too. The genuine frame is therefore
 minted only after the scrub, exactly as the post-compaction skills index is.
 
 Every follow-up turn that is not a post-compaction re-injection also carries a
-short frame holding only `## Reply language`
-(`sections.py::reply_language_refresh`): `_reply_language_rule` when a language
-is set, the Auto line above otherwise. Either body keeps the "only when the user
+short frame (`sections.py::reply_language_refresh`): a one-line reminder of a
+non-default `dashboard.verbosity` level (`_REPLY_STYLE_REMINDERS`, headed
+`## Reply style: <level> (still on)`; none for `default`, none for a Bot whose
+Soul sets its voice) and `## Reply language`: `_reply_language_rule` when a
+language is set, the Auto line above otherwise. Without the style line a Bot's
+Slack turns and worker reports after the first carried no style rule and ran
+long. Either body keeps the "only when the user
 asks" exception: a user who asks for another language mid-conversation is not
 overruled by the next turn's reminder. A long session's
 later turns -- auto-nudge and monitor cycles, work-ledger wakes, worker reports

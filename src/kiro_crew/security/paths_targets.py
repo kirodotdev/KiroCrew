@@ -39,6 +39,7 @@ from .paths_lists import (
     _KEYSTONE_ARTIFACT_PARENTS,
     _KIRO_CLI_WRITE_TIER_LEAVES,
     _MCP_REGISTRY_ROWS,
+    _POLICY_FILE_ENVS,
     _SENSITIVE_HOME_DIRS,
     _WRITE_PROTECTED_HOME_PATHS,
     _leaf_segments,
@@ -48,9 +49,11 @@ from .paths_resolver import (
     PathResolutionStalled,
     StallCause,
     StallStage,
+    _expanded_env_root,
     _expanded_spellings,
     _fold_windows_alias,
-    _realpath_or_none,
+    _lexical_root,
+    _realpaths_of_files_in_folders,
     _realpaths_or_none,
     _resolved_forms_bounded,
     _resolved_spellings_inline,
@@ -568,6 +571,9 @@ def _anchor_targets(
             _full_real = resolve_target(_full)
             if _full_real is not None:
                 sensitive_targets.add(_full_real.casefold())
+    for (_leaf, _env), _file in zip(_POLICY_FILE_ENVS, resolved.policy_files):
+        if _file and _leaf in listed:  # already resolved, like every root
+            sensitive_targets.add(_file.casefold())
     # Did any path this build resolved come through a symlink? Read off the memo
     # this build already filled -- the six classes named on ``_BuiltTargets``, so
     # ``$HOME`` plus one entry per *home_dirs* entry off WSL with no home override
@@ -1007,6 +1013,9 @@ class _ResolvedRoots(NamedTuple):
     # at the pod-path spelling while the identical bytes at ``~/.aws`` are
     # refused.
     os_home: str | None
+    #: The resolved file each ``_POLICY_FILE_ENVS`` variable names; ``None`` when unset, or
+    #: when its loader's spelling walks to no folder or names one.
+    policy_files: tuple[str | None, ...] = ()
 
 
 #: Sensitive leaf -> the ``$HOME``-override VARIABLES that move it, and the
@@ -1035,56 +1044,6 @@ _ADAPTER_ROOT_ENVS: tuple[str, ...] = tuple(
 )
 
 
-def _resolved_env_root(name: str) -> str | None:
-    """Resolve an environment home override, or ``None`` when it is unset.
-
-    Falls back to the unresolved absolute form on OSError/ValueError the same way
-    the builder does. No validity check: an unsafe override falls back to its
-    default inside the owning helper, and that default is already covered by the
-    ``$HOME``-rooted entry, so an extra target under a bogus value is harmless
-    and fail-safe.
-
-    The value is read VERBATIM -- deliberately not stripped. Whitespace is a legal
-    POSIX path character, and the owning resolvers take the variable raw
-    (``_valid_override_home`` does ``Path(os.environ.get("KIROCREW_HOME"))``, and
-    ``config_dir`` then ``mkdir``s whatever that names). Stripping here would
-    anchor the target set on ``<root>`` while the process actually runs out of
-    ``"<root> "``, leaving the real ``.env``, signing keys and governance files
-    outside the floor this set defines. Emptiness is the only test, so an unset
-    or empty override still resolves to ``None``.
-    """
-    expanded = _expanded_env_root(name)
-    if expanded is None:
-        return None
-    # One child round trip; the gate itself batches every root through
-    # _resolve_root_anchors instead, so go through _resolved_root_key from the
-    # event loop.  A failure keeps the lexical form, exactly as the OSError arm
-    # did.  ``Path.resolve()`` is ``os.path.realpath`` underneath, so the
-    # resolved spelling is unchanged.
-    return _realpath_or_none(expanded) or _lexical_root(expanded)
-
-
-def _expanded_env_root(name: str) -> str | None:
-    """The ``~``-expanded value of an environment home override, or ``None``."""
-    raw = os.environ.get(name, "")
-    if not raw:
-        return None
-    return os.path.expanduser(raw)
-
-
-def _lexical_root(expanded: str) -> str:
-    """Absolute, normalized spelling of *expanded* WITHOUT touching the filesystem.
-
-    Deliberately not ``os.path.abspath``: on Windows that calls
-    ``GetFullPathName``, which strips a trailing space or dot -- and the
-    verbatim contract above says the anchor must keep it, because the owning
-    resolvers run out of exactly the spelling the variable carries.
-    """
-    if not os.path.isabs(expanded):
-        expanded = os.path.join(os.getcwd(), expanded)
-    return os.path.normpath(expanded)
-
-
 #: The HOST's own override roots :func:`_resolve_root_anchors` resolves, in field
 #: order. Each relocates a whole tree this core owns or honours itself.
 #:
@@ -1108,13 +1067,20 @@ def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
     round trip rather than seven.  Each failed root keeps its lexical form, exactly
     as :func:`_resolved_env_root` does.  The stall bookkeeping is charged to the
     logical home's prefix: that is the mount every root ordinarily lives under,
-    and it is the one the crash dumps named.
+    and it is the one the crash dumps named.  A named policy file is a second request,
+    sent only while one is set (:func:`_realpaths_of_files_in_folders`).
     """
     overrides = {field: _expanded_env_root(env) for field, env in _OVERRIDE_ROOT_ENVS}
     adapters = tuple((env, _expanded_env_root(env)) for env in _ADAPTER_ROOT_ENVS)
     wanted = [logical_home, *overrides.values(), *(root for _env, root in adapters)]
     distinct = list(dict.fromkeys(p for p in wanted if p is not None))
     answers = dict(zip(distinct, _realpaths_or_none(distinct)))
+    # As each loader spells it. No answer is no target: a lexical fold of a ``..`` the
+    # kernel cannot walk would fence some other file.
+    values = [os.environ.get(env, "").strip() for _leaf, env in _POLICY_FILE_ENVS]
+    files = [os.fspath(Path(value)) if value else None for value in values]
+    named = [path for path in files if path]
+    found = dict(zip(named, _realpaths_of_files_in_folders(named)))
 
     def _root(expanded: str | None) -> str | None:
         if expanded is None:
@@ -1126,6 +1092,7 @@ def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
         logical_home=logical_home,
         adapter_roots=tuple((env, _root(root)) for env, root in adapters),
         **{field: _root(root) for field, root in overrides.items()},
+        policy_files=tuple(found[path] if path else None for path in files),
     )
 
 
