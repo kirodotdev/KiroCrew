@@ -16,6 +16,7 @@ from kas_workflow_helpers import ChatProvider, FakeRuntime
 
 from kiro_crew.acp import kas_cli_settings
 from kiro_crew.acp.harness import SessionExtras
+from kiro_crew.acp.kas_engine_features import KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.types import ACP_BACKEND_KAS, METHOD_SESSION_LOAD
 from kiro_crew.agent_sdk.tool_search import with_client_meta_settings
@@ -43,8 +44,10 @@ def _fast_runtime_start(_floor_monkeypatch):
 
 #: A tool list that allows what a run's steps do: the shell, reads and file writes.
 _BROAD = ["execute_bash", "fs_read", "fs_write"]
-#: An engine at Kiro Crew's minimum for workflows (``KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION``).
-AT_FLOOR = "0.66.187-node22.23.4"
+#: Kiro Crew's minimum engine for workflows, as its warning writes it.
+_MIN_TEXT = ".".join(map(str, KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION))
+#: An engine at that minimum.
+AT_FLOOR = f"{_MIN_TEXT}-node22.23.4"
 
 
 def _kas_runtime(
@@ -170,7 +173,7 @@ async def test_an_engine_older_than_the_workflows_minimum_starts_the_chat_withou
         for r in caplog.records
         if r.name == "kiro_crew.kas_workflows.chat"
         and r.levelno == logging.WARNING
-        and r.getMessage().startswith("Kiro Workflows needs Kiro Agent 0.66.187 or later")
+        and r.getMessage().startswith(f"Kiro Workflows needs Kiro Agent {_MIN_TEXT} or later")
     ]
     assert len(lines) == 1 and "0.66.179" in lines[0]
 

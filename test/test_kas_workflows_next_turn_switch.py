@@ -33,6 +33,7 @@ from chat_test_helpers import _make_ready_kiro_prerequisite
 from kas_workflow_helpers import driven, make_router, name_chat_session, parallel_state
 
 from kiro_crew.acp.harness import SessionExtras
+from kiro_crew.acp.kas_engine_features import KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.types import ACP_BACKEND_KAS, EVENT_TEXT_CHUNK, METHOD_SESSION_LOAD
 from kiro_crew.agent_sdk.capabilities import capabilities_for
@@ -47,8 +48,10 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 pytestmark = pytest.mark.asyncio
 
-#: An engine at Kiro Crew's minimum for switching workflows, and one below it.
-_AT_FLOOR = "0.66.187-node22.23.4"
+#: Kiro Crew's minimum engine for switching workflows, as its warning writes it.
+_MIN_TEXT = ".".join(map(str, KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION))
+#: An engine at that minimum, and one below it.
+_AT_FLOOR = f"{_MIN_TEXT}-node22.23.4"
 _BELOW_FLOOR = "0.66.179-node22.23.4"
 #: A tool list that allows what a run's steps do: the shell, reads and file writes.
 _BROAD = ["execute_bash", "fs_read", "fs_write"]
@@ -1265,7 +1268,7 @@ def _floor_warnings(caplog) -> list[str]:
         for r in caplog.records
         if r.name == "kiro_crew.kas_workflows.chat"
         and r.levelno == logging.WARNING
-        and r.getMessage().startswith("Kiro Workflows needs Kiro Agent 0.66.187 or later")
+        and r.getMessage().startswith(f"Kiro Workflows needs Kiro Agent {_MIN_TEXT} or later")
     ]
 
 

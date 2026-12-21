@@ -31,6 +31,7 @@ from test_acp_harness_wire_parity import (  # noqa: F401 - the fixture is used b
 )
 
 from kiro_crew.acp import runtime as runtime_mod
+from kiro_crew.acp.kas_engine_features import KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
@@ -42,7 +43,7 @@ from kiro_crew.acp.types import (
 from kiro_crew.kas_workflows import chat as kas_chat
 
 #: An engine at Kiro Crew's minimum for workflows (``KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION``).
-_AT_FLOOR = "0.66.187-node22.23.4"
+_AT_FLOOR = ".".join(map(str, KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION)) + "-node22.23.4"
 
 
 async def _session_new(backend: str, monkeypatch: pytest.MonkeyPatch) -> dict:

@@ -660,14 +660,16 @@ class TestPreviewOffBotStartClearsMountedRecord:
         )
 
 
+_MAJOR, _MINOR, _PATCH = features.KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION
+
+
 @pytest.mark.parametrize(
     ("version", "switches"),
     [
-        ("0.66.187-node22.23.4", True),
-        ("0.66.187", True),
-        ("0.67.0", True),
-        ("0.66.186-node22.23.4", False),
-        ("0.66.179-node22.23.4", False),
+        (f"{_MAJOR}.{_MINOR}.{_PATCH}-node22.23.4", True),
+        (f"{_MAJOR}.{_MINOR}.{_PATCH}", True),
+        (f"{_MAJOR}.{_MINOR + 1}.0", True),
+        (f"{_MAJOR}.{_MINOR}.{_PATCH - 1}-node22.23.4", False),
         ("", False),
         ("not a version", False),
         (None, False),
@@ -678,8 +680,7 @@ def test_only_an_engine_at_the_workflows_minimum_switches_workflows(version, swi
     harness = KasHarness()
     harness.bundle_engine_version = version  # type: ignore[assignment]
 
-    # When / Then: only a readable version at or above 0.66.187 counts
-    assert features.KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION == (0, 66, 187)
+    # When / Then: only a readable version at or above the minimum counts
     assert features.engine_switches_workflows(harness) is switches
 
 

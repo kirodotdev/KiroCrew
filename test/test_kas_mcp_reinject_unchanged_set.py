@@ -22,6 +22,7 @@ from acp_runtime_helpers import _pinned_kiro_cli_version  # noqa: F401
 from acp_runtime_helpers import _stub_sel_for_permission_tests  # noqa: F401
 from acp_runtime_helpers import _make_runtime
 
+from kiro_crew.acp.kas_engine_features import KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import ACP_BACKEND_KAS, METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD
@@ -460,7 +461,8 @@ async def test_a_refresh_that_keeps_the_session_keeps_its_workflow_tools_on_reco
     batch[0][0]["tools"] = "*"
     provider._runtime._workflow_sink = MagicMock()
     # An engine at Kiro Crew's minimum for workflows.
-    provider._runtime._harness.bundle_engine_version = "0.66.187-node22.23.4"
+    floor = ".".join(map(str, KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION))
+    provider._runtime._harness.bundle_engine_version = f"{floor}-node22.23.4"
     await _reinject(provider)
     assert sent == [METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD]
     assert kas_chat.started_with_workflows("dashboard:abc", provider._handle.session_id)
