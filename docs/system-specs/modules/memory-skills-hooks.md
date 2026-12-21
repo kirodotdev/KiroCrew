@@ -9190,9 +9190,11 @@ link with the UNC gate and `hooks._screen_windows_links` before it lists or stat
 anything through it. A link that the check refuses, such as one to a network share,
 is left out with everything below it. The walk descends at most
 `kas_skill_scope._MAX_RECURSIVE_DEPTH` folders for all `**` parts of one glob
-together, and it lists at most `kas_skill_scope._MAX_SKILL_FILES` folders for one
-glob. A walk that stops at that bound leaves the read incomplete, and a warning
-names the glob. `session_extras` reads
+together. Like glob, it lists every folder of a tree without links. Below the
+links it follows, it lists at most `kas_skill_scope._MAX_SKILL_FILES` folders for
+one glob. A walk that stops at that bound keeps the matches it found and leaves the
+read incomplete. The read goes on to the next glob, and a warning names the glob
+that stopped. `session_extras` reads
 each matched skill's name through `hooks.safe_read_prefix` (frontmatter `name`
 as KAS reads it, else Crew's own reading of it, else its directory), and appends
 one rule to

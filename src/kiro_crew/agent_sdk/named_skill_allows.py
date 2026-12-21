@@ -360,15 +360,15 @@ def _span_files(prefix: str) -> Iterator[tuple[str, str]]:
     catalog's walk does not. It follows a link to a folder. On Windows it lists each
     folder through ``kas_skill_scope._folder_entries``, which checks each link before
     anything runs through it. It lists at most ``kas_skill_scope._MAX_SKILL_FILES``
-    folders and then raises ``kas_skill_scope._WalkTooWide``.
+    folders (behind a link or not) and then raises ``kas_skill_scope._WalkTooWide``.
     """
     from kiro_crew.acp import kas_skill_scope as ks
     from kiro_crew.skills_discovery import _skippable_skill_dir
 
-    listings = itertools.count(1)
+    listed = itertools.count(1)
     if not ks._SCREENS_WINDOWS_LINKS:
         for folder, folders, files in os.walk(prefix, followlinks=True):
-            if next(listings) > ks._MAX_SKILL_FILES:
+            if next(listed) > ks._MAX_SKILL_FILES:
                 raise ks._WalkTooWide(folder)
             folders[:] = [name for name in folders if not _skippable_skill_dir(name)]
             if "SKILL.md" in files:
@@ -379,8 +379,8 @@ def _span_files(prefix: str) -> Iterator[tuple[str, str]]:
     pending = [] if start is None else [(prefix, start)]
     while pending:
         spelled, probe = pending.pop()
-        for name, child, kind in ks._folder_entries(
-            probe, listings, folders_only=False, hidden=False
+        for name, child, kind, _counted in ks._folder_entries(
+            probe, listed, True, folders_only=False, hidden=False
         ):
             if kind or (kind is None and os.path.isdir(child)):
                 if not _skippable_skill_dir(name):

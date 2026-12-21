@@ -24,7 +24,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew import hooks, platform_compat
+from kiro_crew import hooks, platform_compat, platform_compat_links
 from kiro_crew.acp import kas_skill_scope
 from kiro_crew.testing.links import make_dir_link
 
@@ -43,6 +43,20 @@ def _read(reader: str, pattern: str) -> list[str]:
     if reader == "skill_files":
         return sorted(kas_skill_scope._skill_files([pattern])[0])
     return sorted(str(path) for path in kas_skill_scope._matched_files([pattern]))
+
+
+def _logged(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """The messages that ``kas_skill_scope`` logged, in the order it logged them."""
+    return [r.getMessage() for r in caplog.records if r.name == kas_skill_scope.logger.name]
+
+
+def _stopped(pattern: str, bound: int) -> str:
+    """The warning that ``_within_bound`` logs when the walk of *pattern* stops at the
+    folder bound *bound*."""
+    return (
+        f"KAS skill scope: the walk of {pattern} lists more than {bound} folders; "
+        "the rest is left out"
+    )
 
 
 def _windows_walk(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -316,7 +330,7 @@ def test_a_wildcard_last_part_asks_no_link_whether_it_leads_to_a_folder(
     assert checked == []
 
 
-@pytest.mark.parametrize("reader", ("ordered", "unordered", "matched_files"))
+@pytest.mark.parametrize("reader", ("ordered", "unordered", "matched_files", "skill_names"))
 def test_a_walk_past_the_folder_bound_stops_and_says_so(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -324,8 +338,11 @@ def test_a_walk_past_the_folder_bound_stops_and_says_so(
     reader: str,
 ) -> None:
     """Two links that lead back to their own folder double the folders a ``**`` walk
-    lists at each level. The walk of one pattern lists at most ``_MAX_SKILL_FILES``
-    folders. The read then stops, and one warning names the pattern."""
+    lists at each level. Below those links, the walk of one pattern lists at most
+    ``_MAX_SKILL_FILES`` folders. The two folders above them do not count. The walk then
+    stops. The read keeps the skill found before the bound and goes on to the next
+    pattern. One warning names the pattern that stopped. ``skill_names`` logs a second
+    warning, which names the file bound and the folder bound."""
     tree = tmp_path / "skills"
     tree.mkdir()
     (tree / "SKILL.md").write_text(
@@ -335,6 +352,7 @@ def test_a_walk_past_the_folder_bound_stops_and_says_so(
     loop.mkdir()
     for name in ("one", "two"):
         make_dir_link(loop / name, loop)
+    later = _skill(tmp_path / "later", "kept")
     _windows_walk(monkeypatch)
     monkeypatch.setattr(kas_skill_scope, "_MAX_RECURSIVE_DEPTH", 10)
     monkeypatch.setattr(kas_skill_scope, "_MAX_SKILL_FILES", 50)
@@ -353,19 +371,59 @@ def test_a_walk_past_the_folder_bound_stops_and_says_so(
 
     monkeypatch.setattr(os, "scandir", scandir)
     pattern = f"{tree}/**/SKILL.md"
+    globs = [pattern, f"{later.parent.parent}/*/SKILL.md"]
     with caplog.at_level(logging.WARNING, logger=kas_skill_scope.logger.name):
         if reader == "matched_files":
-            assert kas_skill_scope._matched_files([pattern]) == [tree / "SKILL.md"]
+            assert kas_skill_scope._matched_files(globs) == [tree / "SKILL.md", later]
+        elif reader == "skill_names":
+            assert kas_skill_scope.skill_names(globs) == {"root", "kept"}
         else:
-            ordered = reader == "ordered"
-            names, complete = kas_skill_scope._skill_files([pattern], ordered=ordered)
+            names, complete = kas_skill_scope._skill_files(globs, ordered=reader == "ordered")
             assert complete is False
-            assert names == ({} if ordered else {str(tree / "SKILL.md"): "root"})
-    assert len(scans) <= 50
-    warnings = [
-        r.getMessage() for r in caplog.records if "lists more than 50 folders" in r.getMessage()
-    ]
-    assert len(warnings) == 1 and pattern in warnings[0]
+            assert names == {str(tree / "SKILL.md"): "root", str(later): "kept"}
+    assert len(scans) == 2 + 50
+    expected = [_stopped(pattern, 50)]
+    if reader == "skill_names":
+        expected.append(
+            "KAS skill scope: more than 50 skill files matched, or a walk listed more folders "
+            "than that; the rest are left out"
+        )
+    assert _logged(caplog) == expected
+
+
+@pytest.mark.parametrize("reader", _READERS)
+@pytest.mark.parametrize("link", [None, "entry", "literal part"])
+def test_only_the_folders_below_a_followed_link_count_toward_the_folder_bound(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    reader: str,
+    link: str | None,
+) -> None:
+    """Like glob, the walk lists every folder of a tree without links. The same tree
+    behind a link that the walk follows stops at the folder bound. The link can be an
+    entry that a wildcard part lists or a literal part after the wildcard. One warning
+    then names the pattern."""
+    levels = [f"level-{i}" for i in range(6)]
+    real = tmp_path / "real"
+    _skill(real.joinpath(*levels), "bottom")
+    tree = tmp_path / "skills"
+    (tree / "team").mkdir(parents=True)
+    if link is None:
+        real.rename(tree / "team" / "deep")
+    else:
+        make_dir_link(tree / "team" / "deep", real)
+    _windows_walk(monkeypatch)
+    monkeypatch.setattr(kas_skill_scope, "_MAX_SKILL_FILES", 3)
+    monkeypatch.setattr(kas_skill_scope, "_admitted", lambda path: path)
+    pattern = f"{tree}/*/deep/**/SKILL.md" if link == "literal part" else f"{tree}/**/SKILL.md"
+    with caplog.at_level(logging.WARNING, logger=kas_skill_scope.logger.name):
+        found = _read(reader, pattern)
+    if link is None:
+        assert found == [str(tree.joinpath("team", "deep", *levels, "bottom", "SKILL.md"))]
+        assert _logged(caplog) == []
+    else:
+        assert found == [] and _logged(caplog) == [_stopped(pattern, 3)]
 
 
 @pytest.mark.parametrize("reader", _READERS)
@@ -487,6 +545,30 @@ def test_a_literal_part_the_os_cannot_represent_matches_nothing(
     assert glob.glob(pattern, recursive=True) == []
     _windows_walk(monkeypatch)
     assert list(kas_skill_scope._matches(pattern)) == []
+
+
+def test_a_literal_part_that_names_nothing_gets_no_link_test(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A literal part that names no entry ends its branch after one existence check, as
+    in glob. Only a literal part that exists gets the link test."""
+    tree = tmp_path / "skills"
+    for name in ("one", "two", "three"):
+        (tree / name).mkdir(parents=True)
+    kept = _skill(tree, "kept")
+    _windows_walk(monkeypatch)
+    monkeypatch.setattr(kas_skill_scope, "_admitted", lambda path: path)
+    tested: list[str] = []
+    real = platform_compat_links.is_link_or_junction
+
+    def is_link_or_junction(path: Any) -> bool:
+        tested.append(os.fspath(path))
+        return real(path)
+
+    monkeypatch.setattr(platform_compat_links, "is_link_or_junction", is_link_or_junction)
+    found = [match for match, _probe in kas_skill_scope._matches(f"{tree}/**/SKILL.md")]
+    assert found == [str(kept)]
+    assert tested == [str(kept)]
 
 
 def test_a_link_back_up_its_tree_stops_at_the_depth_bound(

@@ -1378,7 +1378,8 @@ def test_skill_names_past_the_file_bound_keeps_the_kas_warning(
     assert _bound_warnings(caplog) == [
         (
             kas_skill_scope.logger.name,
-            "KAS skill scope: more than 1 skill files matched; the rest are left out",
+            "KAS skill scope: more than 1 skill files matched, or a walk listed more folders "
+            "than that; the rest are left out",
         )
     ]
 
