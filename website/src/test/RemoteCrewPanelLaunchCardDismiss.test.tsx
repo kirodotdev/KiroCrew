@@ -275,7 +275,7 @@ describe('every other launch card is as before', () => {
 
 describe('launch card after registration', () => {
   const label = 'Import memory into the new Crew'
-  const error = 'Could not confirm memory import on the new Crew. Check the Crew before retrying.'
+  const error = 'Could not confirm memory import on the new Crew. Its memory may be incomplete. Delete this Crew and set up a new one.'
 
   it.each(['active', 'pending', 'failed', 'done'] as const)('shows the %s memory import state', async state => {
     const inProgress = state === 'active' || state === 'pending'

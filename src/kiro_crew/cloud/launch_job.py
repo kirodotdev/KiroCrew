@@ -1594,8 +1594,10 @@ def run_launch(
                 )
             except Exception:
                 # Provider output may contain private diagnostics; never copy it to the job.
+                # A partial install is never repaired or resumed: the instance is new and disposable.
                 raise RuntimeError(
-                    "Could not confirm memory import on the new Crew. Check the Crew before retrying."
+                    "Could not confirm memory import on the new Crew. Its memory may be "
+                    "incomplete. Delete this Crew and set up a new one."
                 ) from None
             _check_cancel()
             s.state = STEP_DONE
