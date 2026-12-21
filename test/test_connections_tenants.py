@@ -36,6 +36,7 @@ from kiro_crew.connections.registry import (
 )
 from kiro_crew.connections.tenants import tenants_from_config
 from kiro_crew.dashboard.handlers import connections_tenant
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 TEMPLATE = (
     "https://{tenant}.apps.dynatrace.com/platform-reserved/mcp-gateway/v0.1/servers/"
@@ -300,7 +301,7 @@ async def test_l0_checks_only_the_fixed_issuer_for_a_templated_entry(no_real_htt
     provider = _dynatrace()
     provider["l0_expectations"]["verified_on"] = utc_today().isoformat()
 
-    result = await l0_probe.probe_provider(session, provider, timeout_seconds=1.0)
+    result = await l0_probe.probe_provider(session, provider, timeout_seconds=FALLBACK_TIMEOUT_SECS)
 
     assert result["ok"] is True, result["errors"]
     # RFC 8414 first, then OpenID discovery; never a resource URL on a tenant host.
@@ -314,7 +315,9 @@ async def test_l0_checks_only_the_fixed_issuer_for_a_templated_entry(no_real_htt
 @pytest.mark.asyncio
 async def test_l0_names_both_discovery_urls_when_neither_answers(no_real_http):
     provider = _dynatrace()
-    result = await l0_probe.probe_provider(_Session({}), provider, timeout_seconds=1.0)
+    result = await l0_probe.probe_provider(
+        _Session({}), provider, timeout_seconds=FALLBACK_TIMEOUT_SECS
+    )
     assert result["ok"] is False
     assert any("OpenID discovery" in error for error in result["errors"])
 
