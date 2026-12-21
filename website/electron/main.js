@@ -558,11 +558,15 @@ if (!app.requestSingleInstanceLock()) {
   // listener is mounted), so a link that LAUNCHED the app is applied once the
   // SPA can take it. Registered here, before `whenReady`, because macOS
   // delivers a launching URL through `open-url` during startup and drops it
-  // when no listener is attached. The Ask app's `kirocrew://ask` goes to the
-  // desktop agent, composed later, so it is read when each link arrives.
+  // when no listener is attached. The Ask app's `kirocrew://ask` and its
+  // Quit's `kirocrew://ask/quit` go to the desktop agent, composed later, so
+  // it is read when each link arrives.
   deepLinks = createDeepLinkHandler({
     deliver: deliverDeepLink,
-    desktopAgent: { ask: (request) => desktopAgent?.ask(request) === true },
+    desktopAgent: {
+      ask: (request) => desktopAgent?.ask(request) === true,
+      askAppQuit: () => desktopAgent?.askAppQuit(),
+    },
     frontApp: () => readFrontApp(),
     log: glog,
   });

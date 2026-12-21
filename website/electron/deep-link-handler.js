@@ -26,7 +26,10 @@
 // process's own argv, read at load); a link after `ready` reached an app that
 // was already starting for another reason, and it never hides that window. A
 // bare `kirocrew://` asks for that window, so after one the launch is no
-// longer for `ask`.
+// longer for `ask`. `kirocrew://ask/quit`, the Ask app's Quit, goes to the
+// agent at once (`askAppQuit`), whether or not it is ready: it only ends the
+// panel's listening, so it is never held, opens no route and leaves a held
+// link as it is.
 "use strict";
 
 const { SCHEME, deepLinkFromArgv, resolveDeepLink } = require("./deep-link");
@@ -36,10 +39,11 @@ const { SCHEME, deepLinkFromArgv, resolveDeepLink } = require("./deep-link");
  * @param {(route: string) => boolean} deps.deliver raise the dashboard window
  *   and, for a non-empty route, send it there. An empty route only raises.
  *   False when there is no window that can take it (the route is kept).
- * @param {{ ask: (request: { front: Promise<string|null> }) => boolean }} [deps.desktopAgent]
+ * @param {{ ask: (request: { front: Promise<string|null> }) => boolean,
+ *   askAppQuit: () => void }} [deps.desktopAgent]
  *   the desktop agent's panel: `ask` shows it and answers false when the agent
- *   is not offered (the link then opens its setup page). Without it `ask` opens
- *   the setup page.
+ *   is not offered (the link then opens its setup page); `askAppQuit` ends its
+ *   listening. Without it `ask` opens the setup page and the quit does nothing.
  * @param {() => Promise<string|null>} [deps.frontApp] the app in front, read
  *   when an ask arrives and handed to `ask` with it (front-app.js)
  * @param {(msg: string) => void} [deps.log]
@@ -113,6 +117,15 @@ function createDeepLinkHandler({ deliver, desktopAgent = null, frontApp = async 
     }
     const kind = resolved.desktopAgent || "route";
     if (launching && launchKind === null) launchKind = kind;
+    if (kind === "ask-quit") {
+      try {
+        if (desktopAgent !== null) desktopAgent.askAppQuit();
+      } catch (err) {
+        log(`deep link: desktop agent quit failed: ${err && err.message}`);
+      }
+      log("deep link: applied desktop agent kind=ask-quit");
+      return true;
+    }
     if (kind === "ask") {
       // Read as it arrives: the panel may show long after, on a cold launch.
       const request = { front: frontApp() };
