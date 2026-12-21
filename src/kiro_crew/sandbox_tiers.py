@@ -1338,15 +1338,15 @@ _SENSITIVE_ENV_PREFIXES: list[str] = [
 #    pointing at its own site-packages; a foreign server that inherits it
 #    prepends Kiro Crew's site-packages to sys.path and imports Kiro Crew's
 #    fastmcp/cryptography instead of its own -> ABI collision + init hang.
-#  - PYTHONPYCACHEPREFIX: the packaged desktop app exports it at
-#    ``<data home>/cache/pycache`` so the embedded interpreter keeps bytecode
-#    out of the signed bundle. Inherited into the agent subtree, every foreign
-#    interpreter (uv-managed pythons, ephemeral venvs the agent's bash spawns)
-#    mirrors its whole stdlib + site-packages under the crew home instead of
-#    writing ``__pycache__`` beside its own sources; each ephemeral root mints
-#    a fresh path-keyed mirror, so the cache grows without bound (multi-GB per
-#    day under heavy subagent use). ``pycache_gc.prune_pycache`` bounds what
-#    the gateway's own tree still writes there.
+#  - PYTHONPYCACHEPREFIX: the desktop app starts the gateway with it empty, so
+#    CPython keeps bytecode beside the sources (see gateway-env.js). A prefix
+#    set in the gateway's environment, inherited into the agent subtree, makes
+#    every foreign interpreter (uv-managed pythons, ephemeral venvs the agent's
+#    bash spawns) mirror its whole stdlib + site-packages under the prefix
+#    instead of writing ``__pycache__`` beside its own sources; each ephemeral
+#    root mints a fresh path-keyed mirror, so the cache grows without bound
+#    (multi-GB per day under heavy subagent use). ``pycache_gc.prune_pycache``
+#    bounds what is left under ``<data home>/cache/pycache``.
 #  - PYTHONDONTWRITEBYTECODE: the packaged macOS app exports it instead of the
 #    prefix (its tree ships the caches it starts with, see gateway-env.js), so
 #    the bundled interpreter never writes into the sealed .app. It is a statement
