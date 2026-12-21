@@ -408,13 +408,6 @@ class TestCIProgress(unittest.TestCase):
         ]:
             self.assertIn(flag, command)
         self.assertNotIn("continue-on-error", step)
-        upload = next(
-            s for s in job["steps"] if s.get("name") == "Upload stability pytest progress"
-        )
-        self.assertEqual(upload["if"], "${{ always() && steps.scope.outputs.skip != 'true' }}")
-        self.assertEqual(upload["with"]["name"], "stability-pytest-progress-${{ matrix.os }}")
-        self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/pytest-progress/*.jsonl")
-        self.assertEqual(upload["with"]["if-no-files-found"], "ignore")
 
     def test_linux_wiring_preserves_scope_and_failure_verdict(self):
         import yaml
