@@ -249,8 +249,9 @@ export function isDefaultAgentName(name: string, defaultAgent: string | undefine
   return defaultAgent ? name === defaultAgent : name === 'kirocrew'
 }
 
-/** Crew Mode needs a Persistent chat: an Incognito or Temporary session may not
- *  open sessions, so a conductor there could not conduct. */
+/** Crew Mode needs a Persistent chat: an Incognito or Temporary session cannot
+ *  read, message or stop the sessions it opens after their first message, so a
+ *  conductor there could not conduct. */
 export function memoryModeAllowsCrewMode(memoryMode: string | undefined): boolean {
   return (memoryMode ?? 'persistent') === 'persistent'
 }

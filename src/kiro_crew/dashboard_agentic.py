@@ -1793,7 +1793,8 @@ async def adopt_crew_mode_board_on_switch(slot: Any, agent_name: str, state: Any
     ``dashboard_apply`` sends for a session page (``dashboard_instance_changed``,
     ``{slot}``, owner sockets only), so an Overview opened before the page changed
     re-reads it. Only a Persistent chat (an unset mode counts as one) adopts: an
-    Incognito or Temporary session may not open sessions, so it cannot conduct. TOTAL.
+    Incognito or Temporary session cannot read, message or stop the sessions it opens
+    after their first message, so it cannot conduct. TOTAL.
     """
     import asyncio
 

@@ -1051,20 +1051,24 @@ class TestMemberChildExecutionContext:
         assert error.value.code == "memory_unavailable"
         assert state.creator_slot_count(caller.key) == 0
 
+    @pytest.mark.parametrize("agent", ["", "radar"])
     @pytest.mark.parametrize("mode", ["incognito", "temporary"])
-    def test_canonical_restricted_mode_cannot_create_persistent_child(
-        self, tmp_path, monkeypatch, _fresh_create_budget, mode
+    def test_canonical_restricted_mode_creates_a_child_as_private(
+        self, tmp_path, monkeypatch, _fresh_create_budget, mode, agent
     ):
-        from kiro_crew.execution_context import bind_session_execution
+        """A record-only restricted mode reaches the child, inherited or by member pick."""
+        from kiro_crew.execution_context import bind_session_execution, read_session_execution
 
         state, caller, execution = self._prepare(tmp_path, monkeypatch)
         bind_session_execution(
             slot_history_key(caller), execution.with_mode(mode), replace_existing=True
         )
-        with pytest.raises(sc.SessionControlError) as error:
-            asyncio.run(sc.create_session(state, caller_session_key=slot_history_key(caller)))
-        assert error.value.code == "ephemeral_caller"
-        assert state.creator_slot_count(caller.key) == 0
+        result = asyncio.run(
+            sc.create_session(state, caller_session_key=slot_history_key(caller), agent=agent)
+        )
+        child = state.get_slot(result["target"])
+        assert child.memory_mode == mode
+        assert read_session_execution(slot_history_key(child)).memory_mode == mode
 
     def test_parent_privacy_change_during_resolution_retracts_child(
         self, tmp_path, monkeypatch, _fresh_create_budget

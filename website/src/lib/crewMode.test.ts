@@ -127,7 +127,7 @@ describe('crewMode', () => {
     expect(isDefaultAgentName('kirocrew', '')).toBe(true)
   })
 
-  it('needs a Persistent chat, since an Incognito or Temporary one cannot open sessions', () => {
+  it('needs a Persistent chat, since an Incognito or Temporary one cannot drive the sessions it opens', () => {
     expect(memoryModeAllowsCrewMode(undefined)).toBe(true)
     expect(memoryModeAllowsCrewMode('persistent')).toBe(true)
     expect(memoryModeAllowsCrewMode('incognito')).toBe(false)

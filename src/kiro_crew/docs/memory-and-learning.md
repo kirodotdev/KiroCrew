@@ -282,6 +282,12 @@ stricter than the chat's own. The new chat keeps the conversation up to that
 reply, and nothing done in it reaches memory or lessons. A fork is never less
 private than its chat.
 
+An agent in an Incognito or Temporary chat can open new sessions with
+`session_create`. Each one takes the chat's own mode (a Temporary chat opens
+Temporary sessions, an Incognito chat Incognito ones) and can never be less
+private than the chat. The chat can send each new session its first message
+only; see [Session Control](session-control.md#from-an-incognito-or-temporary-chat).
+
 For new dashboard chats, choose the default under **Settings → Chat → Sessions →
 Default Memory Mode**. The choice is stored as
 `dashboard.default_memory_mode`. An explicit Incognito or Temporary choice still

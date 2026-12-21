@@ -215,6 +215,35 @@ async def test_a_goal_opens_nothing_for_a_caller_not_granted_session_create(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["incognito", "temporary"])
+async def test_a_goal_opens_nothing_for_a_private_conductor(tmp_path, started, mode):
+    """A private conductor could not rename or reach its worker, so none is opened."""
+    state = _make_state(tmp_path)
+    conductor = _slot(state, "chat-1", memory_mode=mode)
+
+    assert await _goal(state, conductor) is None
+    assert set(state._slots) == {conductor.key} and started == []
+
+
+@pytest.mark.asyncio
+async def test_a_conductor_turned_private_never_takes_its_persistent_ready_worker(
+    tmp_path, started, after_create
+):
+    state = _make_state(tmp_path)
+    conductor = _slot(state, "chat-1")
+    ready = await _goal(state, conductor)
+    conductor.memory_mode = "incognito"
+
+    created = await _create(state, conductor, PLAIN)
+
+    assert created["_status"] == 200, created
+    assert created["target"] != ready.key
+    assert state.get_slot(ready.key) is None, "the persistent ready worker is closed"
+    assert state.get_slot(created["target"]).memory_mode == "incognito"
+    assert state._ready_workers == {}
+
+
+@pytest.mark.asyncio
 async def test_a_matching_create_takes_the_ready_worker_once(tmp_path, started, after_create):
     state = _make_state(tmp_path)
     conductor = _slot(state, "chat-1")

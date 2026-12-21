@@ -28,8 +28,9 @@ from kiro_crew.testing.wait import await_until
 def test_create_refuses_the_caller_classes_authorize_target_refuses(tmp_path):
     """`create_session` must apply the SAME caller refusals as the other verbs.
 
-    An owned child is sendable, so otherwise an app-scoped or incognito caller could
-    create a peer and send to it.
+    An owned child is sendable, so otherwise an app-scoped caller could create a peer
+    and send to it. An incognito caller is the one class admitted, and only for a
+    child as private as itself (``test_session_create_ephemeral_caller``).
     """
     state = _make_state(tmp_path)
 
@@ -41,9 +42,8 @@ def test_create_refuses_the_caller_classes_authorize_target_refuses(tmp_path):
 
     ghost = _slot(state, "chat-ghost")
     ghost.memory_mode = "incognito"
-    with pytest.raises(sc.SessionControlError) as exc:
-        asyncio.run(sc.create_session(state, caller_session_key=_key(ghost)))
-    assert exc.value.code == "ephemeral_caller"
+    child = asyncio.run(sc.create_session(state, caller_session_key=_key(ghost)))
+    assert state.get_slot(child["target"]).memory_mode == "incognito"
 
     linked = _slot(state, "chat-linked")
     linked.linked_session_key = "channel:1786300000.000100"

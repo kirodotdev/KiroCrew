@@ -123,7 +123,8 @@ Switching a root session to the conductor template of conductor mode (conductor 
 `adopt` (`adopt_crew_mode_board_on_switch`, called by `switch_slot_agent`), only while the
 page is `empty`, so a page already chosen is kept and switching away changes nothing.
 It applies to a Persistent chat only (an unset memory mode counts as one): an Incognito
-or Temporary chat may not open sessions, so switching it to the conductor adopts nothing.
+or Temporary chat cannot read, message or stop the sessions it opens after their first
+message, so it cannot conduct, and switching it to the conductor adopts nothing.
 With no page in force, the Bot's Dashboard tab on `/members` shows the suggestions
 page (`CrewDashboardEmpty`), and the turn block says so and lists no fields and no upkeep
 pointer. A shipped page named for the Bot is drawn. The decision is made

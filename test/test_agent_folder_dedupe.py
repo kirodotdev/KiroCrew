@@ -358,13 +358,13 @@ def test_a_dry_run_mints_nothing_and_spends_no_budget(tmp_path, _session_control
 
 def test_a_dry_run_carries_the_real_refusal(tmp_path, _session_control_on) -> None:
     state = _make_state(tmp_path)
-    ghost = state.get_or_create_slot("chat-ghost")
-    ghost.memory_mode = "incognito"
+    app_caller = state.get_or_create_slot("chat-app")
+    app_caller._app = "some-app"
     with pytest.raises(sc.SessionControlError) as exc:
         asyncio.run(
-            sc.create_session(state, caller_session_key=slot_history_key(ghost), dry_run=True)
+            sc.create_session(state, caller_session_key=slot_history_key(app_caller), dry_run=True)
         )
-    assert exc.value.code == "ephemeral_caller"
+    assert exc.value.code == "app_scoped_caller"
 
 
 def test_the_route_refuses_a_non_boolean_dry_run(tmp_path, _session_control_on) -> None:

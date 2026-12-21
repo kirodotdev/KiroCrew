@@ -1511,7 +1511,9 @@ Deny-by-default, and checked in **one** place — `authorize_target` — for eve
 verb that takes a target (`stop`, `send`, `close`, `read`, and `fork` when its
 `source` is another session), so a guard cannot be
 present on one and missing on another. (`session_create` has no target to
-authorize; it checks the caller's own eligibility with the same refusals, and
+authorize; it checks the caller's own eligibility with the same refusals, except
+that an incognito or temporary caller is admitted for a child at least as private
+as itself (see "An incognito or temporary creator" below), and
 `session_fork` applies both: the creator eligibility for the caller, and the
 target guard for a source that is not the caller itself.) Every refusal is recorded in the SEL as
 `session_control.<op>` with `outcome=denied`, so an attempt to reach a session
@@ -1522,7 +1524,7 @@ that is out of bounds is visible after the fact even though nothing happened.
 | Config switch off (`agent.session_control` explicitly `false`) | 403 | Operator withdrew the capability from every agent at once. Defaults to true — the agent's `kirocrew-dashboard` mount is the grant. **Exception:** a crew member bypasses this switch while `agent.member_dispatch` is true (its default) — recognised either as a `member-*` DM caller key OR as a chat slot bound to that member's private V2 store; see "Member callers" below. The Conductor in the owner's own dashboard tab bypasses it under the same ceiling; see "The owner's Conductor" below |
 | Caller session cannot be identified | 403 | An unidentifiable caller makes the self-target guard blind |
 | Caller is an unattended session (`workflow-*`) | 403 | A `workflow-<run_id>` slot exists only once its originating tab is gone, so there is no owning session to fence it to. **Exception:** a cron slot (`cron-*` caller key) is admitted and fenced by creator ownership instead — see "Cron callers" below |
-| Caller is itself incognito, temporary, or app-scoped | 403 | Caller-side isolation — the direction the target-side checks cannot see |
+| Caller is itself incognito, temporary, or app-scoped | 403 | Caller-side isolation — the direction the target-side checks cannot see. **Exceptions:** a create from an incognito or temporary caller, and the one seed send that create delivers; see "An incognito or temporary creator" below |
 | Caller is an APP-owned cron (`created_by` starts `app:`), a cron whose job cannot be found, or a cron whose authoring session is no longer open and was not recorded as a person's tab under its current `session_key` | 403 | `app_owned_cron_caller` / `cron_owner_unverifiable`. A cron tab is minted without `app=`, so the `_app` check above cannot see an app's own scheduled job; ownership is read from the JOB instead, and an unverifiable owner fails closed — see "Cron callers" below |
 | Caller is channel-linked (`linked_session_key` set) | 403 | The exfiltration direction: a linked caller's conversation IS a channel thread, so a read would hand a private dashboard transcript to that channel's readers. `CHANNEL_AGENT_BLOCKED_TOOLS` keys on the agent identity; a linked slot is a second route to the same surface. **Two exceptions:** a `cron:<job_id>` link, which names the job's own run transcript and republishes to nobody; and a 1:1 DM whose only human is the configured owner (`owner_dm_refusal` answering `""`) — see "Owner-DM channel callers" below |
 | Caller's own session is no longer open | 403 | Nothing to attribute the operation to |
@@ -1533,13 +1535,53 @@ that is out of bounds is visible after the fact even though nothing happened.
 | Caller changes history key, agent or memory store during creation | 400 | `caller_memory_changed`; the live caller must still match the identity checked before awaited preparation |
 | Target is the caller | 403 | A session controlling itself has no exit |
 | Target is unattended (`cron-*`, `workflow-*`) | 403 | A `workflow-<run_id>` slot is display-only and a cron's turns are driven by a schedule. Not exempted for a cron CALLER: a cron may create and drive its own children, never another job's tab |
-| Target is incognito or temporary | 403 | Never addressable, matching `list_sessions` |
+| Target is incognito or temporary | 403 | Never addressable, matching `list_sessions`, by any caller, its creator included. **One exception:** the seed message `session_create` delivers into the private child it just minted (see "An incognito or temporary creator" below) |
 | Target is app-scoped | 403 | App sessions are the app's, not a peer's. **Exception:** see "App sessions the owner's chats may reach" below |
 | Target is channel-linked (`linked_session_key` set) | 403 | Its conversation is mirrored to Slack/Telegram, so reaching it crosses a surface boundary both ways — and its stop cannot be honoured, because the stop path addresses `dashboard:<slot>` while a linked slot's turns run under its linked key |
 | Target or caller has an outbound channel mirror (`get_mirror_link`) | 403 | The same boundary reached by the other mechanism. `linked_session_key` marks a channel-BORN slot; a dashboard-born slot given a mirror link republishes its turns to a channel just as surely, and the link lives in the session store rather than on the slot, so the slot-side check reads empty on exactly the session that mirrors. **Caller-side exception, two shapes:** an owner DM whose mirror IS its own conversation, and a dashboard-born caller whose outbound mirror IS the owner's own 1:1 DM (the conductor tab the operator linked to their phone) — the same audience either way, established by `owner_dm_refusal` before either caller-side channel refusal runs; the threadless Slack row every unlinked channel session carries reads as no mirror from the store itself (`SessionMap.get_mirror_link` never synthesizes a Slack mirror without a thread), and a Slack thread bound beside the mirror row (`get_slack_link`) counts as a second audience. **A paused mirror refuses exactly like a live one.** `_has_channel_mirror` reads the binding, never `mirror_paused`: the dashboard's Disconnect row mutes outbound delivery and keeps the binding, inbound from that conversation still routes into the session (`SessionBinder.resolve_inbound` does not read the flag either), and one click on the same row resumes delivery — so a paused binding is a latent audience that returns without any further authorization, and admitting the session while it stands would let a session control peers between two clicks of the same toggle. Fail-closed here means the way back into session control is to **sever** the binding: the menu's `Unlink from X` item (`mirror-unlink` / `slack-unlink`) or an in-channel `/unlink`, both of which drop the row and the pause flag with it (pinned in `test_session_control_boundaries.py::test_a_paused_mirror_still_refuses`). The exemption reads the binding the same way, so a paused mirror to the owner's own DM is admitted exactly as a live one is — the audience did not change. A dashboard-born session mirroring to the owner's OWN DM is that contained audience, on the same clauses, with the peer read off the transport's own record of the DM (see "Owner-DM channel callers" below) |
 | Target is in another workspace | 403 | Workspaces are the memory boundary. When the ownership fence also refuses the caller, the one refusal names the fence's reason too, and the code stays `workspace_mismatch`: a workspace fix cannot clear the fence |
 | Target names no open session | 404 | A mistake, not an authorization failure. The reason (`_not_open_reason`, also the revive path's live re-check) adds one next step, the same for every target: find a closed session with session_history_list and reopen it with session_revive, and a closed session needs no session_close. It never says whether this target was closed, mistyped or out of reach, so the 404 is no existence oracle; session_history_list lists only what session_revive would accept for the caller |
 | Title matches more than one session | 409 | Guessing means acting on the wrong conversation |
+
+### An incognito or temporary creator
+
+`session_create` admits an incognito or temporary caller, and only for a child
+at least as private as the caller (persistent < incognito < temporary). The
+caller's mode is the stricter of its slot's `memory_mode` and its execution
+record (`creator_privacy`); a mode this build does not know is refused
+`memory_unavailable`. Every branch of the child's resolution (an explicit member
+or template `agent`, the inherited record, the caller-agent fallback) already
+carries the caller's mode through `ExecutionContext.with_mode`, which only
+tightens. The check (`refuse_looser_child`, code `ephemeral_caller`) still runs
+once on the final `child_execution`, after every branch, so no `agent`,
+`agent_kind`, `backend` or folder can loosen it, and a dry run carries the same
+refusal. It runs again in the allocation window against the live caller, so a
+caller turned stricter after resolution is refused rather than handed a child
+looser than it now is. A missing or unknown child mode is refused: the check
+fails closed. The slot is minted with that mode (`get_or_create_slot(...,
+memory_mode=...)`), so the restricted marker that blocks memory writes, and for
+temporary memory reads, holds from the first frame.
+
+The child stays `ephemeral_target` to every caller, its creator included. The
+one exception is the seed: at mint the child's `_ephemeral_seed_for` names the
+creator, and `authorize_target(..., seed=True)` (passed only by the create
+route's first-message delivery, through `send_to_target`) waives the two
+memory-mode refusals for a `send` from that creator once. It re-checks that the
+child is at least as private as the caller is now, and clears the token when
+the send is admitted, so a second send, a send from anyone else, or a read meets
+the usual refusals. Every other rule (workspace, fence, channel link, mirror)
+still runs. Afterwards the creator holds the create reply (key, title,
+`delivery` or `delivery_error`) and nothing else: it cannot send, read, status,
+stop, close or rename the child. The person works in it from the sidebar.
+
+Still refused for an incognito or temporary caller: `session_fork`
+(`ephemeral_caller`; a fork copies the caller's transcript), `work_dispatch`
+(its first step writes a work-ledger item, and that route refuses restricted
+sessions), and `crew=` (a remote gateway's session is outside this process,
+which cannot hold it to the caller's mode). A ready worker (`ready_worker.py`)
+is never opened for a private conductor, and one opened before the conductor
+changed mode is closed rather than handed over, so no persistent session reaches
+a caller that is now private.
 
 ### App sessions the owner's chats may reach
 

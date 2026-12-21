@@ -94,6 +94,18 @@ class TestTheRoute:
         assert written.get("backend") == "claude"
         assert members.session_backend_pick(f"dashboard:{child.key}") == "claude"
 
+    @pytest.mark.parametrize("mode", ["incognito", "temporary"])
+    def test_a_pick_from_a_private_caller_keeps_its_mode(self, tmp_path, selectable, mode):
+        """A harness pick changes where the child runs, never how private it is."""
+        state = _make_state(tmp_path)
+        caller = state.get_or_create_slot("chat-1", memory_mode=mode)
+
+        status, payload = _post(state, caller, {"backend": "claude"})
+
+        assert status == 200, payload
+        child = state.get_slot(payload["target"])
+        assert (child.backend, child.memory_mode) == ("claude", mode)
+
     def test_a_kiro_cli_pick_creates_a_kas_session(self, tmp_path, selectable):
         state = _make_state(tmp_path)
         caller = state.get_or_create_slot("chat-1")

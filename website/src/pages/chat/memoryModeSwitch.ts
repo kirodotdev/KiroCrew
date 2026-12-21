@@ -37,7 +37,8 @@ type ReplacedSlot = {
 /** The create of the session that replaces `old` (slot `from`) in `newMode`.
  *  Carry agent/project/folder/color so the recreated slot keeps its identity and
  *  placement. Crew Mode needs a Persistent chat (an Incognito or Temporary session
- *  may not open sessions), so leaving Persistent also leaves the conductor: the
+ *  cannot read, message or stop the sessions it opens after their first message),
+ *  so leaving Persistent also leaves the conductor: the
  *  replacement is created agent-less, on the default template. */
 function replacementOpts(old: ReplacedSlot | undefined, from: string, newMode: MemoryMode, mode: string | undefined) {
   const leavesCrewMode = runsCrewMode(old?.agent, old?.agent_kind, old?.crew_mode_agent) && !memoryModeAllowsCrewMode(newMode)

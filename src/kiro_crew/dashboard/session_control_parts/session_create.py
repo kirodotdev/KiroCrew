@@ -1156,9 +1156,7 @@ async def create_session(
         )
     _refuse_moved_caller_identity(state, caller_key, caller_slot, caller_memory_identity)
     # The caller may have turned private since the check above; judged again here.
-    refuse_looser_child(
-        creator_privacy(live_caller, caller_execution), child_execution.memory_mode
-    )
+    refuse_looser_child(creator_privacy(live_caller, caller_execution), child_execution.memory_mode)
     if _refuse_ineligible_creator(state, live_caller) != via_code_channel:
         # Admitted on entry under one rule and now under the other: the folder
         # filing above was decided for the first, so neither holds any more.

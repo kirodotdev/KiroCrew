@@ -105,6 +105,31 @@ only the person can reach it.
 what you know — you are splitting a long investigation into several sessions —
 use `session_fork` instead.
 
+#### From an incognito or temporary chat
+
+An Incognito or Temporary chat can create sessions too. Each new session gets the
+chat's own memory mode: a Temporary chat opens Temporary sessions and an Incognito
+chat opens Incognito ones. No argument changes that — not `agent`, `agent_kind`,
+`backend` or `folder`. A create whose new session would end up less private than
+the chat is refused with `ephemeral_caller` and opens nothing. The order is
+Persistent, then Incognito, then Temporary; when the chat's sidebar mode and its
+memory record disagree, the stricter one counts.
+
+The new session is still an Incognito or Temporary session, so no other session
+can address it (`ephemeral_target`), and that includes the chat that made it.
+Pass the work in `message`: it is the one message the chat can send it.
+
+| The creating chat can | The creating chat cannot |
+|---|---|
+| Create the session and read its key and title in the reply | Send it more messages (`session_send`, `session_broadcast`) |
+| Deliver one first message through `message`, and see whether it was delivered | Read its transcript, status or summary |
+| | Stop, close, rename, adopt or release it |
+
+The person can open the new session from the sidebar and work in it like any
+other chat of that mode. `session_fork` and `work_dispatch` stay refused from an
+Incognito or Temporary chat, and so does `crew=`, because a remote gateway
+cannot be held to the chat's memory mode.
+
 ### `session_fork`
 
 | Argument | Required | Meaning |
@@ -1345,7 +1370,8 @@ gateway-issued key counts. Refusals you should expect, by code:
 | `self_target` | A session cannot control itself. session_close and session_release are the exceptions: both accept the caller as the target |
 | `not_creator` | The caller is fenced to sessions it created itself (a Bot's DM slot, a scheduled run, and anything either of them created) |
 | `workspace_mismatch` | Peers must be in the same workspace — that is the memory boundary. When you are also fenced from the target, the message names that reason too, since moving workspaces would not clear it |
-| `ephemeral_target` | Incognito and temporary sessions are not addressable |
+| `ephemeral_target` | Incognito and temporary sessions are not addressable, by any session, including the one that created them. The one exception is the first message a create delivers |
+| `ephemeral_caller` | An incognito or temporary caller can only create a session at least as private as itself, and cannot fork or control other sessions |
 | `app_scoped_target` | App-scoped sessions are not addressable, in either direction |
 | `unattended_caller` / `unattended_target` | Scheduled runs cannot be controlled; a cron caller reaches only what it created |
 | `linked_session_target` / `mirrored_target` | A channel-linked or channel-mirrored session is out of scope — reaching it would cross into a thread other people read |
