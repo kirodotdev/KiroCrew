@@ -1303,12 +1303,12 @@ def _crewmate_label(key: str) -> str:
     return member_label(key, KiroCrewConfig.load().agents.get(key))
 
 
-def _theme_install_context(params: dict[str, Any]) -> dict[str, Any]:
+def _theme_install_context(params: dict[str, Any], session_key: str = "") -> dict[str, Any]:
     """Manifest-only facts a ``theme.install`` proposal may show.
 
-    The route's governance admission runs first. An invalid source returns one
-    fixed status to the proposing agent; Settings owns detailed validation at
-    press time.
+    The route's governance admission runs first, for *session_key*, the proposing
+    session (an empty key is refused). An invalid source returns one fixed status
+    to the proposing agent; Settings owns detailed validation at press time.
     """
     from kiro_crew.dashboard.handlers.themes import (
         _THEME_EDITOR_SLUG_TAKEN,
@@ -1316,7 +1316,7 @@ def _theme_install_context(params: dict[str, Any]) -> dict[str, Any]:
         preview_theme_install,
     )
 
-    refused = _theme_install_admission(operation="theme_install_preview")
+    refused = _theme_install_admission(operation="theme_install_preview", session_key=session_key)
     if refused is not None:
         # The route's 403 carries the governance reason, which names no
         # capability ("policy denies: capability disabled"): the card's refusal
@@ -1349,12 +1349,21 @@ def _theme_install_context(params: dict[str, Any]) -> dict[str, Any]:
 
 
 async def read_context(
-    kind: str, params: dict[str, Any], before: dict[str, Any], *, state: Any, app: Any
+    kind: str,
+    params: dict[str, Any],
+    before: dict[str, Any],
+    *,
+    state: Any,
+    app: Any,
+    session_key: str = "",
 ) -> dict[str, Any]:
-    """Display-only facts and up-front validation a preview needs."""
+    """Display-only facts and up-front validation a preview needs.
+
+    *session_key* is the proposing session, for the kinds whose admission asks it.
+    """
     p = params
     if kind == catalog.KIND_THEME_INSTALL:
-        return await asyncio.to_thread(_theme_install_context, p)
+        return await asyncio.to_thread(_theme_install_context, p, session_key)
     if kind == catalog.KIND_CREWMATE_UPDATE:
         return {"label": await asyncio.to_thread(_crewmate_label, p["name"])}
     if kind == catalog.KIND_CREWMATE_DASHBOARD_PAGE:
@@ -1736,11 +1745,13 @@ async def resolve_params(kind: str, params: dict[str, Any]) -> dict[str, Any]:
 
 
 async def build(
-    kind: str, params: dict[str, Any], *, state: Any, app: Any
+    kind: str, params: dict[str, Any], *, state: Any, app: Any, session_key: str = ""
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    """``(preview, before, context)`` for a validated proposal."""
+    """``(preview, before, context)`` for a validated proposal by *session_key*."""
     before = await read_state(kind, params, [], state=state, app=app)
-    context = await read_context(kind, params, before, state=state, app=app)
+    context = await read_context(
+        kind, params, before, state=state, app=app, session_key=session_key
+    )
     preview = catalog.build_preview(kind, params, before, context)
     check_preview_text(preview)
     return preview, before, context

@@ -129,7 +129,7 @@ def world(monkeypatch):
             return {"exists": params["name"] in w.secrets}
         raise AssertionError(kind)
 
-    async def read_context(kind, params, before, *, state, app):
+    async def read_context(kind, params, before, *, state, app, session_key=""):
         return {}
 
     monkeypatch.setattr(cards, "read_state", read_state)

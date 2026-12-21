@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
 from governance_chokepoints_helpers import _isolate  # noqa: F401
 from governance_chokepoints_helpers import _install
 from theme_install_helpers import _make_theme
@@ -18,6 +20,7 @@ import kiro_crew.sel as sel_mod
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew.dashboard import change_cards_readers as readers
 from kiro_crew.dashboard.change_cards import CardStore
+from kiro_crew.dashboard.handlers import change_cards as routes
 from kiro_crew.dashboard.handlers import change_cards_propose
 from kiro_crew.dashboard.state import _ChatSlot
 
@@ -98,8 +101,57 @@ def _build(source: dict[str, str], state: Any = None):
             catalog.validate_params(KIND, {"source": source}),
             state=state,
             app=None,
+            session_key=SK,
         )
     )
+
+
+def _dashboard_denies() -> None:
+    """A profile bound to the dashboard surface that turns theme installs off."""
+    assert gov_mod._PROFILES_DIR is not None
+    (gov_mod._PROFILES_DIR / "dash.json").write_text(
+        json.dumps(
+            {
+                "name": "dash",
+                "bind": {"type": "surface", "id": "dashboard"},
+                "capabilities": {"theme_install": {"enabled": False}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    gov_mod.reset_store()
+
+
+def _stored_card(state: _State, source: dict[str, str], session_key: str) -> dict[str, Any]:
+    """A pending card as its preview stored it, without running admission here."""
+    params = catalog.validate_params(KIND, {"source": source})
+    context = theme_handlers.preview_theme_install(source)
+    return state._change_card_store.propose(
+        slot_key=SLOT,
+        session_key=session_key,
+        kind=KIND,
+        params=params,
+        reason="a nicer look",
+        preview=catalog.build_preview(KIND, params, {}, context),
+        before={},
+        context=context,
+    )
+
+
+def _press(state: _State, card_id: str, monkeypatch) -> web.Response:
+    """The install route as the card middleware hands it an admitted press."""
+
+    async def _no_write_refusal(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(theme_handlers, "_theme_write_refusal", _no_write_refusal)
+    app = web.Application()
+    app["state"] = state
+    request = make_mocked_request(
+        "POST", "/api/themes/install", headers={routes.HEADER_CARD_ID: card_id}, app=app
+    )
+    request[routes._REQ_CARD_STEP_RAN] = True
+    return asyncio.run(theme_handlers.api_themes_install(request))
 
 
 def test_a_denying_policy_refuses_the_card_before_any_source_is_read(
@@ -139,8 +191,11 @@ def test_the_refusal_is_the_install_routes_own_decision_and_record(
     # One decision, two audit operations: a preview is never read as an install.
     assert route_record["tool_name"] == "api_themes_install"
     assert card_record["tool_name"] == "theme_install_preview"
-    assert {k: v for k, v in card_record.items() if k != "tool_name"} == {
-        k: v for k, v in route_record.items() if k != "tool_name"
+    # The card asks for its proposing session; a Settings install asks for none.
+    assert (card_record["session_key"], route_record["session_key"]) == (SK, "")
+    differ = {"tool_name", "session_key"}
+    assert {k: v for k, v in card_record.items() if k not in differ} == {
+        k: v for k, v in route_record.items() if k not in differ
     }
 
 
@@ -246,3 +301,83 @@ def test_the_gate_runs_before_the_preview_on_a_permit(tmp_path, monkeypatch, the
     _build(_source(tmp_path))
 
     assert order == ["admission", "preview"]
+
+
+def test_a_dashboard_profile_that_denies_refuses_the_agents_proposal(
+    tmp_path, monkeypatch, decisions, themes_root
+):
+    # The policy permits; the profile bound to the proposing session does not.
+    _install(_SILENT)
+    _dashboard_denies()
+    called = _no_source_reads(monkeypatch)
+    state = _State()
+
+    with pytest.raises(catalog.CardCatalogError) as exc:
+        asyncio.run(
+            change_cards_propose.propose_in_slot(
+                state,
+                SLOT,
+                SK,
+                kind=KIND,
+                params={"source": _source(tmp_path)},
+                reason="a nicer look",
+            )
+        )
+
+    assert exc.value.code == "theme_install_denied"
+    assert "profile denies: capability disabled" in exc.value.message
+    assert called == []
+    assert state._change_card_store.pending(SLOT) == []
+    assert [(d["outcome"], d["layer"], d["session_key"]) for d in decisions] == [
+        ("denied", "profile", SK)
+    ]
+
+
+def test_the_press_rechecks_the_proposing_sessions_profile(
+    tmp_path, monkeypatch, decisions, themes_root
+):
+    # Previewed while permitted; the profile turns installs off before the press.
+    _install(_SILENT)
+    state = _State()
+    rec = _stored_card(state, _source(tmp_path), SK)
+    _dashboard_denies()
+
+    resp = _press(state, rec["id"], monkeypatch)
+
+    assert resp.status == 403
+    assert "profile denies: capability disabled" in json.loads(resp.text)["error"]
+    assert list(themes_root.iterdir()) == []
+    assert [(d["outcome"], d["layer"], d["session_key"], d["tool_name"]) for d in decisions] == [
+        ("denied", "profile", SK, "api_themes_install")
+    ]
+
+
+def test_a_card_press_with_no_proposing_session_fails_closed(
+    tmp_path, monkeypatch, decisions, themes_root
+):
+    _install(_SILENT)
+    state = _State()
+    rec = _stored_card(state, _source(tmp_path), "")
+    asked: list[Any] = []
+    monkeypatch.setattr(gov_mod, "governance_permits", lambda *a, **k: asked.append((a, k)))
+
+    resp = _press(state, rec["id"], monkeypatch)
+
+    assert resp.status == 403
+    assert json.loads(resp.text)["error"] == (
+        "theme installation blocked (card has no proposing session)"
+    )
+    assert asked == []
+    assert list(themes_root.iterdir()) == []
+    assert [(d["outcome"], d["reason"]) for d in decisions] == [
+        ("denied", "card has no proposing session (fail-closed)")
+    ]
+
+
+def test_settings_installs_keep_the_policy_only_admission(decisions):
+    # A Settings install has no proposing session: the owner asks for it directly.
+    _install(_SILENT)
+    _dashboard_denies()
+
+    assert theme_handlers._theme_install_admission() is None
+    assert [(d["outcome"], d["session_key"]) for d in decisions] == [("allowed", "")]

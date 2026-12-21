@@ -3821,7 +3821,8 @@ a sibling `capabilities.theme_install` `SCOPE_CATALOG` capability row
 evaluator change). Standalone it defaults to allow; a managed-fleet POLICY can
 ban pack installation wholesale. Consulted in `api_themes_install`
 (`handlers/themes.py`, via `governance_permits("capabilities.theme_install",
-"", fail_closed=True)`) **before any fetch/clone**; a denying policy — or a
+"", session_key=..., fail_closed=True)`, the key empty for a Settings install
+and the proposing session's for a card press) **before any fetch/clone**; a denying policy — or a
 governance-evaluation error (admission chokepoint fails closed) — returns `403`
 and ingests nothing.
 
@@ -3847,7 +3848,17 @@ The refusal text is `theme installation disabled by policy (<the route's reason>
 or the route's own `theme installation blocked (governance unavailable)` when
 governance cannot be evaluated. A permitted card is admitted again by
 `api_themes_install` at the press, so a policy that changes between preview and
-press is honoured. Pinned by `test/test_change_card_theme_install_governance.py`.
+press is honoured.
+
+A card is admitted for the session that proposed it: the preview passes the
+verified proposing session key and the press passes the key stored on the card,
+so a profile bound to that session (a `dashboard` surface profile, say) is asked
+as well as the policy, and the SEL record carries that key. A card with no
+proposing session is refused without asking governance
+(`theme installation blocked (card has no proposing session)`), since an empty
+key matches no profile. A Settings install has no proposing session and keeps
+the policy-only admission with an empty key. Pinned by
+`test/test_change_card_theme_install_governance.py`.
 
 **Bot self-apply row.** `capabilities.bot_self_apply` is a `SCOPE_CATALOG`
 capability row of the same data-only shape (`capability_default=True`; off in

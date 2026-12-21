@@ -1106,7 +1106,7 @@ def test_a_schedule_whose_current_message_holds_a_credential_is_never_put_on_a_c
     async def stored(kind, params, steps, *, state, app):
         return {"exists": True, "name": "Nightly", "fields": {"message": f"use {_FAKE_TOKEN}"}}
 
-    async def no_context(kind, params, before, *, state, app):
+    async def no_context(kind, params, before, *, state, app, session_key=""):
         return {}
 
     monkeypatch.setattr(cards, "read_state", stored)
