@@ -1554,7 +1554,6 @@
    "kiro_crew.config",
    "kiro_crew.config.fields",
    "kiro_crew.config.integration_sections",
-   "kiro_crew.config.live",
    "kiro_crew.config.loader",
    "kiro_crew.config.loader_agents",
    "kiro_crew.config.loader_builders",

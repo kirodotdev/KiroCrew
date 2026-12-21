@@ -8157,14 +8157,33 @@ Known limit: a custom agent with `includeCrewContext: false` gets no CRITICAL
 RULES, so the `work_report` schema's "(a)-(e) in your CRITICAL RULES" points
 at nothing for it. None of the four kinds sets the flag.
 
-## Worker guidance and conductor rules (Feature Preview)
+## Worker grill
 
-Behind `dashboard.feature_previews.conductor_worker_guidance`, default off
-(`docs/request-for-change/rfc-conductor-worker-profiles.md`, v0). One owner:
-`src/kiro_crew/worker_guidance.py`. Off, no guidance or rules file is read,
-`work_dispatch` does not list `guidance` and refuses one with
-`guidance_preview_off` before anything is created, the chat and Board chips
-are not drawn, and every prompt is the one `main` sends.
+On in every build but LTS, with no switch
+(`docs/decisions/2026-12-20-worker-grill-and-worker-guidance-graduate-from-feature-previews.md`).
+One owner: `src/kiro_crew/worker_grill.py`. A conductor's dashboard turn
+(`worker_grill.GRILL_AGENTS`: the conductor, its ledger alias, the team lead and a
+Bot's conductor) carries `worker_grill.GUIDANCE` in
+`context_assembly/turn.interactive_guidance`: offer "Let workers grill it first"
+for a costly two-path choice, answer a pick with one `[GRILL: {...}]` card line,
+and on a start dispatch one moderator worker that follows the goal-conductor
+skill's `references/worker-grill.md`. It replaces the skill's unasked debate
+offer. A stored `worker_grill` preview switch is ignored. In the LTS edition the
+turn carries none of it (the same edition lock as conductor mode) and the skill's
+own debate rule stands. Tests: `test/test_worker_grill.py`.
+
+## Worker guidance and conductor rules
+
+On in every build but LTS, with no switch
+(`docs/request-for-change/rfc-conductor-worker-profiles.md`, v0;
+`docs/decisions/2026-12-20-worker-grill-and-worker-guidance-graduate-from-feature-previews.md`).
+One owner: `src/kiro_crew/worker_guidance.py`, whose `enabled()` reads the same
+edition lock as conductor mode (`slack.features.conductor_mode_offered`). A stored
+`conductor_worker_guidance` preview switch is ignored. In the LTS edition no
+guidance or rules file is read, `work_dispatch` does not list `guidance` and
+refuses one with `guidance_off_in_lts` before anything is created, the chip
+route answers 404 `guidance_off_in_lts`, the chat and Board chips are not drawn
+(`useCrewMode`), and no prompt carries any of it.
 
 | Piece | Where | Rule |
 |---|---|---|
@@ -8174,7 +8193,7 @@ are not drawn, and every prompt is the one `main` sends.
 | Worker prompt | `context_assembly/agent_spec._render_contract` | For `kirocrew-worker`, the bound item's kept body under `## Worker guidance (from <path>)`, after every placeholder is filled and with structural markers neutralized. Read through the session's binding, so a re-bound worker follows its new item. A body whose hash no longer matches is not read. |
 | Conductor rules | `~/.kiro/crew/conductor.md`, then `<workspace root>/.kiro/crew/conductor.md` | Appended after a shipped conductor's (`CONDUCTOR_TEMPLATES`) whole contract in `_resolve_agent_prompt`, each under `## Conductor rules (from <path>)`. |
 | Conductor note | `context_assembly/turn.interactive_guidance` | One `- <name>: <description>` row per offered file (at most 50 per layer, as listed), after how to pick: one file per stock worker item whose description fits its work, none when nothing fits. No note when no file is usable. |
-| Chips | `components/crew/WorkerGuidanceChip.tsx` | The chip at the top of the Board's Status view Overview, only when viewing the root chat: a read-only list of every file with its layer, name and description as the note shows them, a line on how the conductor picks, which workspace file hides a global one, and each broken file with its error; and each Board item's guidance name with its path on hover. Its Conductor rules section always lists both `conductor.md` places from `rules_layers` (the route's `rule_layers`), each with who it reaches (global: every chat on a built-in conductor, `CONDUCTOR_TEMPLATES`; workspace: those of that workspace) and its state: `found` (read), `unusable` (there but not read), `missing`, or `no_workspace`. The Settings row links `src/kiro_crew/docs/conductor-rules-and-worker-guidance.md`. |
+| Chips | `components/crew/WorkerGuidanceChip.tsx` | The chip at the top of the Board's Status view Overview, only when viewing the root chat: a read-only list of every file with its layer, name and description as the note shows them, a line on how the conductor picks, which workspace file hides a global one, and each broken file with its error; and each Board item's guidance name with its path on hover. Its Conductor rules section always lists both `conductor.md` places from `rules_layers` (the route's `rule_layers`), each with who it reaches (global: every chat on a built-in conductor, `CONDUCTOR_TEMPLATES`; workspace: those of that workspace) and its state: `found` (read), `unusable` (there but not read), `missing`, or `no_workspace`. |
 
 A guidance or rules file is text only. It never grants a tool, an MCP server, a
 skill, a model, an approval, a sandbox tier or a memory change; the heading

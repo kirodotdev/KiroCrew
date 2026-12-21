@@ -320,18 +320,6 @@ export const PREVIEW_POD_HOST_SIGN_IN = `${PREVIEW_FLAG_PREFIX}pod-host-sign-in`
 export const PREVIEW_INSTALLED_APP_CREW_API = `${PREVIEW_FLAG_PREFIX}installed-app-crew-api`
 
 /**
- * Worker grill: a conductor may offer to let two or three workers grill a costly
- * choice before it picks a path, answer a pick with a `[GRILL: {...}]` card line,
- * and dispatch one moderator worker that runs the fast talk
- * (`worker_grill_preview.py`, the goal-conductor skill's
- * `references/worker-grill.md`). Server-only: the gateway reads
- * `dashboard.feature_previews.worker_grill` per turn, so nothing in the
- * dashboard reads this key. Default OFF, and OFF is a conductor that offers no
- * discussion unasked.
- */
-export const PREVIEW_WORKER_GRILL = `${PREVIEW_FLAG_PREFIX}worker-grill`
-
-/**
  * Usage limit windows: a Kiro usage limit that names its window (5-hour, weekly or
  * monthly) shows which one ran out and when it resets, on the limit's error card
  * and in the usage readout (`kiro_crew/usage_limit_contract.py`). Server-only: the
@@ -360,18 +348,6 @@ export const PREVIEW_USAGE_LIMIT_PAUSE = `${PREVIEW_FLAG_PREFIX}usage-limit-paus
  * compaction as before.
  */
 export const PREVIEW_BACKGROUND_COMPACTION = `${PREVIEW_FLAG_PREFIX}background-compaction`
-
-/**
- * Worker guidance for conductor chats (rfc-conductor-worker-profiles.md v0): named
- * text files under `~/.kiro/crew/workers/` and `<workspace>/.kiro/crew/workers/`
- * that a conductor hands one kind of worker, and `conductor.md` rules after the
- * conductor's prompt. Has SERVER behavior: off, the gateway reads no guidance or
- * rules file and refuses `work_dispatch(guidance=)` with `guidance_preview_off`
- * (`kiro_crew/worker_guidance.py`). The dashboard reads it for the conductor
- * composer's guidance chip and the Board's guidance chip. Default OFF, and OFF is
- * `main`.
- */
-export const PREVIEW_CONDUCTOR_WORKER_GUIDANCE = `${PREVIEW_FLAG_PREFIX}conductor-worker-guidance`
 
 /**
  * App browser SDK (rfc-app-sdk-browser.md): the `permissions.browser` verbs an app may use on
@@ -459,8 +435,6 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_KAS_BACKGROUND_JOBS,
   PREVIEW_POD_HOST_SIGN_IN,
   PREVIEW_INSTALLED_APP_CREW_API,
-  PREVIEW_WORKER_GRILL,
-  PREVIEW_CONDUCTOR_WORKER_GUIDANCE,
   PREVIEW_APP_BROWSER_SDK,
   PREVIEW_VISUAL_REFRESH,
   PREVIEW_WIDGETS,
