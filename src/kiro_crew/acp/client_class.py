@@ -1479,6 +1479,7 @@ class AcpClient:
     _reject_unknown_server_request = _client_permissions._reject_unknown_server_request
     _note_pi_gate_asked = _client_permissions._note_pi_gate_asked
     _build_permission_event = _client_permissions._build_permission_event
+    _mimocode_proven_search_roots = _client_permissions._mimocode_proven_search_roots
 
     @property
     def acp_config_options(self) -> list[dict]:
@@ -1531,6 +1532,7 @@ class AcpClient:
     # Run an ``AcpClient`` prompt turn and dispatch the frames it reads: ``kiro_crew.acp.client_turn``.
     _process_message = _client_turn._process_message
     _defer_mimocode_shell_permission = _client_turn._defer_mimocode_shell_permission
+    _defer_mimocode_side_read_permission = _client_turn._defer_mimocode_side_read_permission
     _prompt_loop = _client_turn._prompt_loop
     _consult_liveness_model_wait = _client_turn._consult_liveness_model_wait
     send_message = _client_turn.send_message

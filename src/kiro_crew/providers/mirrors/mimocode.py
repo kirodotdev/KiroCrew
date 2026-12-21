@@ -7,7 +7,7 @@ MCP channel. Measured on 0.1.15 or read off its source:
   is spawned and a ``tools/call`` on it completes after a permission request
   (``test/fixtures/acp_frames/mimocode/mcp-stdio-mount-live.jsonl``), under the fused
   ``<server>_<tool>`` title.
-* ``type: "stdio"`` is REMOVED by :func:`_mimocode_local_element`: the ACP layer sends
+* ``type: "stdio"`` is REMOVED by :func:`mimocode_local_element`: the ACP layer sends
   an element down its remote branch on the mere PRESENCE of ``type``
   (``acp/agent.ts:1144-1163``), and that branch reads ``headers``. ACP v1 makes stdio
   the untagged member, so the tag carries no information.
@@ -37,14 +37,16 @@ from kiro_crew.acp.session_mcp import (
     SessionMcpProjection,
     session_mcp_projection,
 )
-from kiro_crew.acp_backends import ACP_BACKEND_MIMOCODE
+from kiro_crew.acp_backends import ACP_BACKEND_MIMOCODE, ACP_BACKENDS_MATE_WORKER_KIT
 from kiro_crew.providers.mirrors.base import (
+    RESOURCES_NO_READER,
     AgentConfigMirror,
     Concern,
     Disposition,
     Ruling,
     SessionProjection,
 )
+from kiro_crew.providers.mirrors.codex import is_session_bound_crew_stub
 from kiro_crew.providers.mirrors.identity import (
     control_plane_identity_env,
     with_env,
@@ -61,7 +63,7 @@ def _logged(name: object) -> str:
     return sanitize_sink_text(str(name), MAX_HARNESS_TOOL_NAME_LEN)
 
 
-def _mimocode_local_element(element: dict[str, Any]) -> dict[str, Any]:
+def mimocode_local_element(element: dict[str, Any]) -> dict[str, Any]:
     """*element* in the shape MiMo Code's ACP layer reads as a LOCAL server.
 
     MiMo Code 0.1.15 picks the kind by key presence alone: an element WITH a
@@ -113,7 +115,7 @@ def mimocode_elements(
         # The shared translator emits the tag for claude, which needs it; this
         # harness discards it, and depending on that discarding is what the
         # docstring above declines to do.
-        element = _mimocode_local_element(dict(element))
+        element = mimocode_local_element(dict(element))
         if identity and str(element.get("name") or "") in CONTROL_PLANE_SERVERS:
             element = with_env(element, identity)
         out.append(element)
@@ -210,12 +212,19 @@ def place_mimocode_array(
     under it; the withhold rule therefore covers both halves. *unhonoured* names the
     narrowed servers whose per-tool rule is not in force, withheld whole; Crew's
     identity-bound servers are withheld from the spec-described half
-    (:func:`~kiro_crew.providers.mirrors.identity.withheld_servers`). A stub is also
+    (:func:`~kiro_crew.providers.mirrors.identity.withheld_servers`). Their broker stubs
+    are the exception: one in the exact gateway shape bound to *session_token*
+    (:func:`is_session_bound_crew_stub`) is mounted as given, with no identity env
+    added, because the stub token is the credential the broker checks, unless
+    governance's ``mcp`` scope has a say (``governance.mcp_scope_governed_now``): there
+    a mounting MiMo Code session is refused at launch, so the stub stays withheld and
+    the chat starts without it. A stub is also
     held to the spec's ``tools`` allowlist from the same parse. A narrowed server
     that is NOT withheld mounts fine as a stub: the per-tool rule keys on the server
     name, which the stub shares.
     """
     withheld = withheld_servers(frozenset()) | unhonoured
+    governed: bool | None = None
     translated = [
         element
         for element in projection.servers
@@ -230,7 +239,22 @@ def place_mimocode_array(
         if not isinstance(stub, Mapping):
             continue
         name = stub.get("name")
-        if _logged_withhold(name, withheld, unhonoured, stub=True):
+        # A broker stub for one of Crew's own servers is admitted in its exact
+        # gateway shape bound to this session's token, unless a switched-off tool on
+        # it has no deny rule in force; the allowlist below still applies.
+        admitted = name not in unhonoured and is_session_bound_crew_stub(stub, session_token)
+        if admitted:
+            # Under an ``mcp`` control a session that mounts any server is refused at
+            # launch (``harness.mimocode._mimocode_governed_mcp_issue``), so admitting
+            # the stub would stop a chat that starts without it; it stays withheld,
+            # as the identity-bound servers are. Asked once, and only when a stub
+            # would be admitted.
+            if governed is None:
+                from kiro_crew.platform.governance import mcp_scope_governed_now
+
+                governed = mcp_scope_governed_now()
+            admitted = not governed
+        if not admitted and _logged_withhold(name, withheld, unhonoured, stub=True):
             continue
         if not projection.allowlist.grants(str(name)):
             logger.info(
@@ -240,7 +264,7 @@ def place_mimocode_array(
                 _logged(name),
             )
             continue
-        by_name[str(name or "")] = _mimocode_local_element(dict(stub))
+        by_name[str(name or "")] = mimocode_local_element(dict(stub))
     return list(by_name.values())
 
 
@@ -269,6 +293,7 @@ def mimocode_projection(
     channel_id: str = "",
     session_token: str = "",
     denies_in_force: Collection[str] | None = None,
+    session_control_mounted: bool | None = None,
 ) -> SessionProjection:
     """The whole MiMo Code array -- spec translation AND pooled stubs -- plus its deny rules.
 
@@ -284,12 +309,23 @@ def mimocode_projection(
     outranked by a lower source that keeps its earlier key position,
     ``config/permission.ts:26-31``). ``denied_tools`` stays EMPTY: this harness sends
     only a fused title, never the ``(server, tool)`` pair a client-side refusal needs.
+
+    *session_control_mounted* is whether this start mounts session control, so a
+    crewmate worker's conducting kit follows that mount (``None`` reads the switch).
+    A Bot's own chat gets its app servers here because this backend is in
+    ``ACP_BACKENDS_MATE_WORKER_KIT``, the set the allocation reads to decide that the
+    chat is owed no "harness without app tools" notice.
     Blocking (parses the agent spec once).
     """
     projection = session_mcp_projection(
         agent,
         stub_server_names=stub_server_names,
         work_dir=work_dir,  # type: ignore[arg-type]
+        # A crewmate's worker reads its own spec by its session's record, and its
+        # conducting kit follows what the runtime decided this start mounts.
+        session_key=session_key,
+        session_control_mounted=session_control_mounted,
+        bot_app_tools_carried=ACP_BACKEND_MIMOCODE in ACP_BACKENDS_MATE_WORKER_KIT,
     )
     rules = mimocode_deny_rules(projection.disabled_tools)
     in_force = frozenset(rules if denies_in_force is None else denies_in_force)
@@ -361,6 +397,11 @@ class MimoCodeMirror(AgentConfigMirror):
                 "credential-less, since it would answer not_bound to every call, "
                 "and that set is DERIVED as the managed servers minus the control "
                 "plane (providers.mirrors.identity.identity_bound_crew_servers). "
+                "Their gateway broker stubs are the exception: a stub in the exact "
+                "shape the rewriter authors, bound to this session's stub token, is "
+                "mounted as given (is_session_bound_crew_stub, codex's rule), since "
+                "gatewayd hands the server its caller per call; it keeps the spec's "
+                "allowlist and per-tool deny. "
                 "The array and the withhold set come from ONE parse of the spec "
                 "(session_mcp_projection), so a narrowing that lands between two "
                 "reads of a user-writable file cannot leave a narrowed server "
@@ -465,19 +506,31 @@ class MimoCodeMirror(AgentConfigMirror):
             ),
             Concern.RESOURCES: Ruling(
                 _D.WITHHELD,
-                "same as PROMPT -- steering files are injected as context text, "
-                "not projected into a backend's config",
+                RESOURCES_NO_READER,
             ),
             Concern.HOOKS: Ruling(
-                _D.WITHHELD,
-                "the session/new element set has no hooks field and this backend is not "
-                "in ACP_BACKENDS_CREW_FIRES_SPEC_HOOKS: its memory, history and task tools, "
-                "and an edit under its memory directory, never consult its permission "
-                "service, and question and plan_exit ask through its question service "
-                "instead (tool/question.ts:47-51, tool/plan.ts:42-57 on 0.1.15), which "
-                "its ACP layer never forwards. A PreToolUse hook fired from the "
-                "permission request would silently miss all of them. A saved hooks "
-                "block is reported as a projection gap rather than claimed",
+                _D.NO_CHANNEL,
+                "the session/new element set has no hooks field, so the harness never "
+                "sees the spec's hooks block; Crew's turn loop fires its postToolUse, "
+                "userPromptSubmit, agentSpawn and stop hooks instead "
+                "(agent_sdk/spec_hooks.py, ACP_BACKENDS_CREW_FIRES_SPEC_OBSERVER_HOOKS). "
+                "A call that asks is named through MiMo Code's row in "
+                "acp/harness_tool_names.py (MIMOCODE_TOOL_IDS_BY_KIRO_TOOL) from its "
+                "tool_call title, so bash is execute_bash and notebook_edit fs_write; a "
+                "call that never asks is matched by its title alone. preToolUse is "
+                "withheld: this backend is not in ACP_BACKENDS_CREW_FIRES_SPEC_HOOKS, "
+                "because its memory, history and task tools, and an edit under its "
+                "memory directory, never consult its permission service, and question "
+                "and plan_exit ask through its question service instead "
+                "(tool/question.ts:47-51, tool/plan.ts:42-57 on 0.1.15), which its ACP "
+                "layer never forwards. A gating hook fired from the permission request "
+                "would silently miss all of them, so a new session whose spec has one "
+                "gets a notice. Crew's OWN hooks (hooks.py, fired on ACP tool events) "
+                "are unaffected",
+                channel="a hooks field on the mimo acp session/new element set, or a "
+                "permission request on every native tool call (memory, history, task, "
+                "question, plan_exit) so a Crew-fired preToolUse hook could gate each of "
+                "them -- neither exists on 0.1.15",
             ),
             Concern.TOOLS_SETTINGS: Ruling(
                 _D.WITHHELD,
@@ -509,10 +562,13 @@ class MimoCodeMirror(AgentConfigMirror):
         GATEWAY's key. ``work_dir`` is required: a project-only agent would otherwise
         read as "no spec" and lose its ``tools`` allowlist. ``stub_elements`` are the
         gateway's broker stubs, placed here so one withhold rule covers both halves
-        (:func:`mimocode_projection`). Blocking (reads the agent spec); the spawn path
-        warms it and the shared ``session/new`` site reads the cache (H13).
+        (:func:`mimocode_projection`), and ``session_control_mounted`` (a bool, else
+        ``None``) is handed to :meth:`session_projection` as given. Blocking (reads the
+        agent spec); the spawn path warms it and the shared ``session/new`` site reads
+        the cache (H13).
         """
         stubs = kwargs.get("stub_elements") or ()
+        mounted = kwargs.get("session_control_mounted")
         return self.session_projection(
             agent,
             stub_server_names=stub_server_names,
@@ -521,6 +577,8 @@ class MimoCodeMirror(AgentConfigMirror):
             session_key=session_key,
             channel_id=channel_id,
             session_token=session_token,
+            # The wire face follows the same mount answer, so the two faces agree.
+            session_control_mounted=mounted if isinstance(mounted, bool) else None,
         ).params
 
     def session_projection(
@@ -533,14 +591,17 @@ class MimoCodeMirror(AgentConfigMirror):
         session_key: str = "",
         channel_id: str = "",
         session_token: str = "",
+        session_control_mounted: bool | None = None,
         **kwargs: object,
     ) -> SessionProjection:
         """The structured face: :func:`mimocode_projection`.
 
-        ``harness_denies_in_force`` arrives in ``kwargs``: the rule ids the client's
-        read-back found in force, or ``None`` before any were seeded. Every other
-        keyword in ``kwargs`` is ignored, as :meth:`session_params` documents
-        (``permission_surface_owned`` arrives there)."""
+        ``session_control_mounted`` is the runtime's answer for whether this start
+        mounts session control, which the runtime fills on ``session/new`` and
+        ``session/load``. ``harness_denies_in_force`` arrives in ``kwargs``: the rule
+        ids the client's read-back found in force, or ``None`` before any were seeded.
+        Every other keyword in ``kwargs`` is ignored, as :meth:`session_params`
+        documents (``permission_surface_owned`` arrives there)."""
         in_force = kwargs.get("harness_denies_in_force")
         return mimocode_projection(
             agent,
@@ -550,6 +611,7 @@ class MimoCodeMirror(AgentConfigMirror):
             session_key=session_key,
             channel_id=channel_id,
             session_token=session_token,
+            session_control_mounted=session_control_mounted,
             denies_in_force=(
                 frozenset(str(rule) for rule in in_force)
                 if isinstance(in_force, (set, frozenset, list, tuple))

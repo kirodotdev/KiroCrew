@@ -165,7 +165,10 @@ def harness_reads_agents_md(
 ) -> bool:
     """Whether the session's harness reads ``<project>/AGENTS.md`` itself.
 
-    Codex, OpenCode and Pi do, by label. Claude Code does only when both hold:
+    Codex, OpenCode and Pi do, by label. MiMo Code does unless the operator's
+    ``MIMOCODE_DISABLE_PROJECT_CONFIG`` reaches a folder Crew does not hold
+    (:func:`kiro_crew.agent_sdk.project_config_gate.mimocode_reads_project_agents_md`).
+    Claude Code does only when both hold:
     *loads_project_memory*, the live provider's own record that this session loads
     the project's memory files (``LLMProvider.loads_project_memory``), and the
     project's ``CLAUDE.md`` or ``.claude/CLAUDE.md`` bringing that file, read from
@@ -175,6 +178,14 @@ def harness_reads_agents_md(
 
     if ctx.acp_driver.reads_project_agents_md(provider_type):
         return True
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_MIMOCODE
+
+    if provider_type and provider_type == ctx.acp_driver.provider_label_for_backend(
+        ACP_BACKEND_MIMOCODE
+    ):
+        from kiro_crew.agent_sdk.project_config_gate import mimocode_reads_project_agents_md
+
+        return mimocode_reads_project_agents_md(project)
     if not (loads_project_memory and ctx.is_claude_code(provider_type)):
         return False
     from kiro_crew.steering_plan import claude_memory_imports_agents_md
@@ -1112,7 +1123,7 @@ def _crewmate_worker_prompt(
     out against the on-disk worker base, the literal base KAS hands the seam, so a
     crewmate file whose prompt repeats that base adds nothing here either. Only a worker whose
     backend gets its prompt from this block alone
-    (``ACP_BACKENDS_MATE_WORKER_PROMPT_IN_CONTEXT``: claude, codex, pi)
+    (``ACP_BACKENDS_MATE_WORKER_PROMPT_IN_CONTEXT``: claude, codex, pi, mimocode)
     carries both here; KAS's wire spec already does, so its block keeps the base.
     Any other agent, or no session, keeps the base too. *mounted* is whether the live
     session's start mounted session control (its ``member_dispatch_mounted``), so the

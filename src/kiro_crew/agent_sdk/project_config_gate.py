@@ -45,6 +45,7 @@ import json
 import logging
 import os
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -798,6 +799,40 @@ def project_config_held(work_dir: str, backend: str) -> bool:
     if blocked:
         return True
     return not project_hooks_consent.harness_project_consented(work_dir, backend, digest)
+
+
+def mimocode_reads_project_agents_md(
+    project: str | None, env: Mapping[str, str] | None = None
+) -> bool:
+    """Whether a MiMo Code session on *project* reads the project's ``AGENTS.md`` itself.
+
+    MiMo Code's instruction loader finds ``AGENTS.md`` (``CLAUDE.md`` as its fallback)
+    from the session directory up to the worktree root, unless
+    ``MIMOCODE_DISABLE_PROJECT_CONFIG`` is set (``1`` or ``true``, as its flag reads
+    them). Crew's launch leaves an operator's own flag as it arrived on a folder it
+    does not hold, and on a folder it holds forces the flag on and seeds the file back
+    as ``instructions`` (``harness.mimocode._seed_with_held_instructions``). So the
+    harness has the file when the flag is not set, or when the folder is held; with
+    the operator's flag on an unheld folder it has none, and Crew's own steering load
+    keeps it, as it does for a harness that reads no ``AGENTS.md``.
+
+    *env* defaults to ``os.environ``, the base every MiMo child's environment starts
+    from (``harness.mimocode._mimocode_child_env``). The folder scan runs only when the
+    flag is set; it fails closed to held, which is the reading that seeds the file.
+    shortcut: a flag set only in a session's agent env or a cron job's env is not
+    seen here; add it if a launch is ever shown to set it that way.
+    """
+    from kiro_crew import platform_compat
+
+    source = os.environ if env is None else env
+    flag_set = any(
+        platform_compat.env_key_allowed(key, (ENV_MIMOCODE_DISABLE_PROJECT_CONFIG,))
+        and str(value).strip().lower() in ("1", "true")
+        for key, value in source.items()
+    )
+    if not flag_set:
+        return True
+    return bool(project) and project_config_held(str(project), ACP_BACKEND_MIMOCODE)
 
 
 class ProjectConfigConsentRequired(RuntimeError):

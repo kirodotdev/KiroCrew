@@ -133,3 +133,51 @@ def test_documents_for_member_lists_agents_md_only_when_inherited_and_not_read(
     ]
     assert names.count("AGENTS.md") == (1 if inherits and not reads else 0)
     assert names.count("SOUL.md") == 1
+
+
+_MIMO_FLAG = "MIMOCODE_DISABLE_PROJECT_CONFIG"
+
+
+@pytest.mark.parametrize(
+    ("flag", "held", "reads"),
+    [
+        (None, False, True),
+        ("0", False, True),
+        ("1", False, False),
+        ("TRUE", False, False),
+        ("1", True, True),
+    ],
+    ids=["unset", "zero", "set", "true-any-case", "set-on-a-held-folder"],
+)
+def test_mimocode_reads_agents_md_unless_the_operator_flag_stops_its_lookup(
+    tmp_path, flag, held, reads
+):
+    """MiMo Code's lookup runs without the flag; with it, only a folder Crew holds gets
+    the file back, seeded as ``instructions``."""
+    from kiro_crew.agent_sdk.project_config_gate import mimocode_reads_project_agents_md
+
+    if held:
+        (tmp_path / "mimocode.json").write_text("{}", encoding="utf-8")
+    env = {} if flag is None else {_MIMO_FLAG: flag}
+    assert mimocode_reads_project_agents_md(str(tmp_path), env) is reads
+
+
+@pytest.mark.parametrize(("flag", "expected"), [(None, 0), ("1", 1)], ids=["unset", "set"])
+def test_a_mimocode_member_snapshot_keeps_agents_md_the_operator_flag_hides_from_mimo(
+    env, monkeypatch, flag, expected
+):
+    """The snapshot takes ``harness_reads_agents_md``'s per-session answer for MiMo Code:
+    with the operator's flag on a folder Crew does not hold, the file comes from Crew."""
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_MIMOCODE
+
+    monkeypatch.delenv(_MIMO_FLAG, raising=False)
+    if flag is not None:
+        monkeypatch.setenv(_MIMO_FLAG, flag)
+    envelope = env.builder._build_v2_essentials(
+        env.store,
+        member=env.member,
+        project=str(env.project),
+        provider_type=provider_label_for_backend(ACP_BACKEND_MIMOCODE),
+    )
+    assert envelope.count(AGENTS_RULE) == expected
+    assert envelope.count(SOUL) == 1

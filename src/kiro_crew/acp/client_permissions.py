@@ -50,12 +50,18 @@ from kiro_crew.acp._dispatch import identified_mcp_call as _identified_mcp_call
 from kiro_crew.acp._dispatch import is_mcp_tool_approval as _is_mcp_tool_approval
 from kiro_crew.acp._dispatch import (
     log_reused_call_id,
+    mimocode_clear_search_roots,
+    mimocode_search_roots,
     offered_allow_id,
     unclassified_call_refused,
 )
 from kiro_crew.acp.harness import pi as pi_mod
 from kiro_crew.acp.harness.copilot import COPILOT_IDENTITY_OVERFLOW
-from kiro_crew.acp.harness_tool_names import HARNESS_UNASKED_TOOL_IDS, mimocode_actor_asks_nothing
+from kiro_crew.acp.harness_tool_names import (
+    HARNESS_UNASKED_TOOL_IDS,
+    MIMOCODE_SIDE_UNASKED_TOOL_IDS,
+    mimocode_actor_asks_nothing,
+)
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
@@ -609,7 +615,11 @@ async def _handle_permission(self: AcpClient, msg: JsonRpcMessage) -> None:
     unrecorded, while its reject id is kept so a floor refusal answers with the
     advertised reject option.
     """
-    event = self._build_permission_event(msg)
+    # As in the dispatch loop: only a proven MiMo Code search root adds an argument.
+    clear_roots = await self._mimocode_proven_search_roots(msg)
+    event = self._build_permission_event(
+        msg, **({"mimocode_clear_search_roots": clear_roots} if clear_roots else {})
+    )
     if event is None:
         if msg.id is not None:
             await self._send_error(msg.id, -32600, "invalid request id")
@@ -1309,6 +1319,10 @@ async def _unasked_call_is_expected(client: AcpClient, update: dict, tool_call_i
     if getattr(client, "_tool_call_mcp_server", {}).get(tool_call_id):
         return False
     name = getattr(client, "_tool_call_harness_tool_name", {}).get(tool_call_id, "")
+    if client.backend == ACP_BACKEND_MIMOCODE and getattr(client, "_side_read_only", False):
+        # A Side Chat seed hides every other unasked tool, so one completing here is a
+        # tool the seed failed to hide.
+        return name in MIMOCODE_SIDE_UNASKED_TOOL_IDS
     if name == "actor" and client.backend == ACP_BACKEND_MIMOCODE:
         return mimocode_actor_asks_nothing(_completed_call_input(client, update, tool_call_id))
     return name in HARNESS_UNASKED_TOOL_IDS.get(client.backend, frozenset())
@@ -1562,13 +1576,39 @@ def _is_child_permission_frame(msg: JsonRpcMessage, own_sid: str) -> bool:
     return isinstance(parent, str) and bool(parent)
 
 
-def _build_permission_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | None:
+async def _mimocode_proven_search_roots(self: AcpClient, msg: JsonRpcMessage) -> frozenset[str]:
+    """The MiMo Code Side Chat search roots *msg* names that hold no sensitive location.
+
+    The proof asks the path resolver, which can wait on a stalled mount, so it runs on
+    a worker thread before the event is built; the parser only looks the root up.
+    Empty off a MiMo Code Side Chat session, and for any call that is not a search.
+    """
+    side_search = self.backend == ACP_BACKEND_MIMOCODE and getattr(self, "_side_read_only", False)
+    if not side_search:
+        return frozenset()
+    roots = mimocode_search_roots(
+        msg,
+        raw_params_cache=self._tool_call_params,
+        harness_tool_name_cache=getattr(self, "_tool_call_harness_tool_name", None),
+    )
+    if not roots:
+        return frozenset()
+    return await asyncio.to_thread(mimocode_clear_search_roots, roots)
+
+
+def _build_permission_event(
+    self: AcpClient,
+    msg: JsonRpcMessage,
+    *,
+    mimocode_clear_search_roots: frozenset[str] = frozenset(),
+) -> AcpEvent | None:
     """Build one permission event through the transport-shared parser.
 
     The legacy direct client owns the same provenance caches as the shared
     runtime. Routing them through one parser keeps a cached ``False`` shell
     classification distinguishable from a cache miss and preserves cached
     raw parameters across repeated permission frames for the same tool call.
+    ``mimocode_clear_search_roots`` comes from :func:`_mimocode_proven_search_roots`.
     """
     restore = None
     if self._is_copilot:
@@ -1615,6 +1655,7 @@ def _build_permission_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | 
             deepseek_read_only_issue=getattr(
                 self, "_deepseek_read_only_issue", "the harness composition was not read back"
             ),
+            mimocode_clear_search_roots=mimocode_clear_search_roots,
         )
     finally:
         # The event holds its own copy of the seeded targets; none is retained.

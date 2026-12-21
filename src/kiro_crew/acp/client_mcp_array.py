@@ -29,7 +29,7 @@ Instance fields read: ``_acp_backend``, ``_agent``, ``_channel_id``, ``_child_en
 ``_native_skill_projection``,
 ``_pi_gate_nonce``, ``_pi_mcp_refused``, ``_pi_mcp_server_names``, ``_process``, ``_session_id``,
 ``_session_key``,
-``_spawn_work_dir``, ``_stub_session_token``, ``_work_dir``,
+``_side_read_only``, ``_spawn_work_dir``, ``_stub_session_token``, ``_work_dir``,
 ``member_context``.
 """
 
@@ -1429,9 +1429,24 @@ def _mimocode_session_mcp_servers(self: AcpClient) -> list:
     ``acp.session_mcp.acp_server_element`` emits, listed its tools and completed a
     call to one (``test/fixtures/acp_frames/mimocode/mcp-stdio-mount-live.jsonl``).
     Kept as its own seam for the reason the opencode one is: an edition may
-    override it.
+    override it. A Side Chat session mounts no MCP server, as on claude and goose:
+    READ_ONLY refuses every MCP call, and its launch refuses a native mount besides.
+
+    The stdio tag is dropped here, over the FINAL array, and not only by the mirror:
+    the member mounts (``kirocrew-dashboard`` and the others built beside it) are
+    appended after the mirror ran, tagged ``type: "stdio"``
+    (``members_parts.member_sessions``), and MiMo Code reads any tagged element as a
+    remote server
+    (``providers.mirrors.mimocode.mimocode_local_element``).
     """
-    return self._session_mcp_servers()
+    if getattr(self, "_side_read_only", False):
+        return []
+    from kiro_crew.providers.mirrors.mimocode import mimocode_local_element
+
+    return [
+        mimocode_local_element(dict(element)) if isinstance(element, dict) else element
+        for element in self._session_mcp_servers()
+    ]
 
 
 def _copilot_session_mcp_servers(self: AcpClient) -> list:
