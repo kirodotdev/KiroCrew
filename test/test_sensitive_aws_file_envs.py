@@ -205,6 +205,23 @@ def test_a_link_to_the_named_file_is_refused_with_its_target(
         assert validate_file_path(spelling) is None, spelling
 
 
+@requires_symlinks
+def test_the_name_as_set_stays_refused_when_its_link_moves(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A rotated token: the path was resolved before the link moved, the fence after."""
+    old, new = _marker(tmp_path / "gen1", "token"), _marker(tmp_path / "gen2", "token")
+    current = tmp_path / "current"
+    current.symlink_to(old.parent)
+    named = str(current / "token")
+    monkeypatch.setenv("AWS_WEB_IDENTITY_TOKEN_FILE", named)
+    monkeypatch.setattr(
+        security_paths, "_realpaths_of_files_in_folders", lambda paths: [str(new)] * len(paths)
+    )
+    assert _refused(named)
+    assert _refused(str(new))
+
+
 @pytest.mark.parametrize("value", ["folder", "devnull", "missing-folder", "empty"])
 def test_a_value_that_names_no_file_fences_nothing(
     value: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

@@ -51,6 +51,7 @@ from .paths_resolver import (
     PathResolutionStalled,
     StallCause,
     StallStage,
+    _absolutized,
     _expanded_env_root,
     _expanded_spellings,
     _fold_windows_alias,
@@ -1020,7 +1021,7 @@ class _ResolvedRoots(NamedTuple):
     #: The resolved file each ``_POLICY_FILE_ENVS`` variable names; ``None`` when unset, or
     #: when its loader's spelling walks to no folder or names one.
     policy_files: tuple[str | None, ...] = ()
-    #: The resolved file each set ``_AWS_FILE_ENVS`` variable names, fenced as ``.aws`` is.
+    #: The file each set ``_AWS_FILE_ENVS`` variable names, resolved and as set, fenced as ``.aws`` is.
     aws_files: tuple[str, ...] = ()
 
 
@@ -1109,8 +1110,17 @@ def _resolve_root_anchors(logical_home: str, *, aws_files: bool = True) -> _Reso
         adapter_roots=tuple((env, _root(root)) for env, root in adapters),
         **{field: _root(root) for field, root in overrides.items()},
         policy_files=tuple(found[path] if path else None for path in files),
-        aws_files=tuple(dict.fromkeys(real for path in moved if (real := found[path]))),
+        # The name as set stays fenced beside its target, which a rotated link can move.
+        aws_files=tuple(
+            dict.fromkeys(s for p in moved if (real := found[p]) for s in (real, _name_as_set(p)))
+        ),
     )
+
+
+def _name_as_set(path: str) -> str:
+    """*path* made absolute; normalized too unless a ``..`` in it could fold past a link."""
+    absolute = _absolutized(path)
+    return absolute if os.pardir in Path(absolute).parts else os.path.normpath(absolute)
 
 
 def _resolved_root_key() -> _ResolvedRoots:
