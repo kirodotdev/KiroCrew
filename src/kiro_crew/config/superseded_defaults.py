@@ -64,6 +64,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import stat
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -183,20 +184,37 @@ def _stamp_release_line(stamp: str) -> tuple[int, int, int] | None:
     return (int(parts[0]), int(parts[1]), int(patch[:digits]))
 
 
+#: The first 0.17.0 release candidate cut from main with Stop using key, Remove key
+#: and this row: ``v0.17.0-rc.4``. rc.1 to rc.3 came from the older 0.17 line.
+_FIRST_KEY_CONTROLS_RC = 4
+
+
 def _written_before_key_controls(base: dict) -> bool:
-    """Whether a 0.17 or older build last wrote *base*, its pre-releases included.
+    """Whether a build before ``0.17.0-rc.4`` last wrote *base*, its pre-releases included.
 
     Only such a file can hold ``agent.kas_api_key_sign_in: false`` as the default a
-    whole-document save materialized: v0.14.0 to v0.17 wrote it on every one. A 0.18.0
-    build, a nightly or insider one included, carries Stop using key and Remove key,
-    whose ``false`` an earlier 0.18.0 pre-release wrote with no ack. Such a file may
-    also hold a ``false`` an earlier pre-release wrote on its own; the two cannot be
-    told apart, so it keeps its ``false``, the safe side. So does a file with no stamp:
-    a hand-written or mounted ``config.json``. The stamp sits in ``config.json``, which the agent sandbox
-    seals, unlike the ack sidecar.
+    whole-document save materialized: v0.14.0 to v0.17.0-rc.3, and the 0.17.0
+    nightlies, wrote it on every one. ``0.17.0-rc.4`` and later (0.17.0, its patches,
+    every 0.18.0 build, a nightly or insider one included) carry Stop using key and
+    Remove key, whose ``false`` an earlier pre-release wrote with no ack. Such a file
+    may also hold a ``false`` an earlier pre-release wrote on its own; the two cannot
+    be told apart, so it keeps its ``false``, the safe side. So does a file with no
+    stamp: a hand-written or mounted ``config.json``. The stamp sits in
+    ``config.json``, which the agent sandbox seals, unlike the ack sidecar.
     """
-    version = _stamp_release_line(_stamp(base))
-    return version is not None and version < (0, 18, 0)
+    stamp = _stamp(base)
+    version = _stamp_release_line(stamp)
+    if version is None:
+        return False
+    if version != (0, 17, 0):
+        return version < (0, 17, 0)
+    # ``0.17.0-rc.N`` / ``0.17.0-insider.N`` (desktop) or ``0.17.0rcN`` (wheel).
+    candidate = re.fullmatch(r"0\.17\.0(?:-(?:rc|insider)\.|rc)(\d+)", stamp)
+    if candidate:
+        return int(candidate.group(1)) < _FIRST_KEY_CONTROLS_RC
+    # A 0.17.0 nightly (main moved to 0.18.0 before key controls) is earlier;
+    # 0.17.0 itself and a ``BUILD_VERSION`` build of it are not.
+    return _stamp_before_release(stamp, (0, 17, 0))
 
 
 def _written_before_memory_index_on(base: dict) -> bool:
@@ -629,8 +647,8 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
     # entry ``a-kiro-api-key-signs-kiro-crew-in-on-every-install-unless-the-owner-turned-it-off``):
     # while false was the
     # default, Settings' key controls were in no release, so a stored false in a file
-    # a 0.17 or older build last wrote is the materialized default. A false in a file
-    # a 0.18.0 build wrote (a nightly's Stop using key wrote it with no ack, and an
+    # a build before 0.17.0-rc.4 last wrote is the materialized default. A false in a
+    # file 0.17.0-rc.4 or later wrote (a nightly's Stop using key wrote it with no ack, and an
     # owner's choice cannot be told from an earlier nightly's default), or in one with
     # no stamp, is kept. One-shot: the false Stop using key, Remove key or a
     # config write saves goes into a file stamped by this build, and a false set
