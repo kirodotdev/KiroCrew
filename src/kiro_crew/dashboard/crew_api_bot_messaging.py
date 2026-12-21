@@ -1,9 +1,10 @@
 """``/v1/crew/bot-messaging/*``: the Bot page's bot messaging, and an installed app's.
 
 Each route acts for the machine owner, bot messaging's one person (``owner``), or
-for an installed app in the channels made for it (below), and forwards to a UI-key tool of the running bot messaging server
-(``channel_host.bot_messaging``): the gateway holds that key, no browser does. The
-answers are the page adapter's shapes (``website/.../botMessaging/botMessagingApi.ts``):
+for an installed app in the channels made for it (below), and forwards to a UI-key
+tool of the running bot messaging server (``channel_host.bot_messaging``): the
+gateway holds that key, no browser does. The answers are the page adapter's shapes
+(``website/.../botMessaging/botMessagingApi.ts``):
 
 =====================================  ======================================
 ``GET  users``                         ``{me, users: {id: {name, kind}}}``
