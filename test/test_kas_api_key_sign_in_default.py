@@ -108,9 +108,9 @@ def test_the_false_an_earlier_release_wrote_is_removed_once(crew):
 
 @pytest.mark.parametrize(
     "stamp",
-    ["0.17.0-rc.3", "0.17.0", "0.14.0"],
+    ["0.17.0-rc.3", "0.17.0rc1", "0.17.0.dev20261216120000", "0.16.1", "0.14.0"],
 )
-def test_the_false_any_0_14_to_0_17_build_wrote_is_removed(crew, stamp):
+def test_the_false_a_build_without_the_key_controls_wrote_is_removed(crew, stamp):
     _write(crew, dict(_V0161_AGENT), meta={"lastTouchedVersion": stamp})
     assert bridge.api_key_sign_in_applies(_ENV) is True
 
@@ -122,13 +122,28 @@ def test_the_false_any_0_14_to_0_17_build_wrote_is_removed(crew, stamp):
         {"lastTouchedVersion": "0.18.0.dev20261219120000"},
         {"lastTouchedVersion": "0.18.0-nightly.20261219t120000"},
         {"lastTouchedVersion": "0.18.0rc1"},
+        {"lastTouchedVersion": "0.17.0-rc.4"},
+        {"lastTouchedVersion": "0.17.0rc5"},
+        {"lastTouchedVersion": "0.17.0"},
+        {"lastTouchedVersion": "0.17.0.2"},
         None,
     ],
-    ids=["release", "nightly-wheel", "nightly-desktop", "insider", "no-stamp"],
+    ids=[
+        "release",
+        "nightly-wheel",
+        "nightly-desktop",
+        "insider",
+        "0.17.0-rc.4",
+        "0.17.0-insider-wheel",
+        "0.17.0-stable",
+        "0.17.0-build-version",
+        "no-stamp",
+    ],
 )
-def test_a_false_in_a_file_no_0_17_build_last_wrote_is_kept(crew, meta):
-    """A 0.18.0 pre-release's Stop using key wrote its ``false`` with no ack, and a
-    file with no stamp was written by hand or mounted: both hold the owner's choice."""
+def test_a_false_in_a_file_a_build_with_the_key_controls_wrote_is_kept(crew, meta):
+    """A 0.18.0 build or a 0.17.0 build from rc.4 on has Stop using key, which wrote
+    its ``false`` with no ack, and a file with no stamp was written by hand or
+    mounted: each holds the owner's choice."""
     sections = {} if meta is None else {"meta": meta}
     _write(crew, dict(_V0161_AGENT), **sections)
     assert bridge.container_api_key_verdict(_ENV) == "key off base"
@@ -166,11 +181,11 @@ def test_a_false_this_build_writes_is_kept_with_no_ack(crew):
 
 
 def test_an_earlier_build_still_acks_the_false_it_writes(crew, monkeypatch):
-    """On a build the removal reads as earlier (a 0.17 backport), the write's own
+    """On a build the removal reads as earlier (a 0.16 backport), the write's own
     stamp does not keep the ``false``, so the ack does."""
     import kiro_crew
 
-    monkeypatch.setattr(kiro_crew, "__version__", "0.17.9")
+    monkeypatch.setattr(kiro_crew, "__version__", "0.16.9")
     assert superseded_defaults.ack_explicit_write(_SIGN_IN, False) is True
     _write(crew, dict(_V0161_AGENT), **_V0161)
     assert bridge.api_key_sign_in_applies(_ENV) is False
