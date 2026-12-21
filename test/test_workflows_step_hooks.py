@@ -178,3 +178,22 @@ def test_stop_fires_only_for_a_turn_that_landed(store):
 
     asyncio.run(_run())
     assert store.fired == [(HOOK_EVENT_STOP, "wf:wf1:0", True)]
+
+
+def test_a_warm_worker_fires_agent_spawn_on_its_first_step_only(store, monkeypatch):
+    import kiro_crew.workflows.agent_pool as agent_pool
+
+    monkeypatch.setattr(agent_pool, "wait_for_declared_mcp", AsyncMock())
+    worker = agent_pool._WorkflowSessionWorker(
+        MagicMock(), key="wf-pool:wf1:0", agent="a1", model=None, cwd=None
+    )
+    worker._provider = _Session()
+
+    async def _two_steps() -> None:
+        assert await worker.send_message("one") == "DONE"
+        assert await worker.send_message("two") == "DONE"
+
+    asyncio.run(_two_steps())
+    spawned = [row for row in store.fired if row[0] == HOOK_EVENT_AGENT_SPAWN]
+    assert spawned == [(HOOK_EVENT_AGENT_SPAWN, "wf-pool:wf1:0", True)]
+    assert [row[0] for row in store.fired].count(HOOK_EVENT_STOP) == 2
