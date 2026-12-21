@@ -846,8 +846,11 @@ paths:
         must sit strictly inside a folder the caller''s grant gives: an installed App''s grant gives the App''s
         own work folder, `<workspace root>/apps/<App name>`, which the gateway makes outside the Kiro Crew data
         home and marks (a folder already at that name that holds files and no mark of this gateway''s is not
-        the App''s), and `GET /v1/crew/grant` reports in `workspace_roots`; no other caller has one yet (403
-        workspace_not_granted). (3) A path is absolute, written without `.` or `..`, an existing directory (400
+        the App''s), and `GET /v1/crew/grant` reports in `workspace_roots`. Work folder amendment, 2026-12-20,
+        proposed: a local grant gives the folders the owner gave it in the decision on its request
+        (`workspace_roots`), each while the same directory is at its path, and the machine owner has the
+        workspace root, the folder that holds the Bots'' projects; a caller with no folder is 403
+        workspace_not_granted. (3) A path is absolute, written without `.` or `..`, an existing directory (400
         mount_not_found) and goes through no symbolic link (400 mount_is_link); one outside the grant''s
         folders is 403 mount_outside_grant, refused before anything is read, whether or not it exists. A working
         directory is 403 mount_forbidden when it, or a folder between it and its grant folder, holds an

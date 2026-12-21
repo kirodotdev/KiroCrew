@@ -2960,6 +2960,16 @@ components:
             with it, and quota.elevated is refused when asked, with error=invalid_scope on the redirect (proposed
             amendment, 2026-12-07). memory.global may be asked; it unlocks no scope by itself and lets the owner
             turn on the grant's memory_global (proposed amendment, 2026-12-16).
+        requested_workspace_roots:
+          type: array
+          items:
+            type: string
+          description: >-
+            The folders the app asks its conversations may work in (POST /v1/conversations crew.workdir), sent as
+            the repeated workspace_roots query parameter of GET /oauth/authorize, one folder per occurrence; empty
+            when it sent none. Each is an absolute path written without . or .., at most 1024 characters, with no
+            repeat and at most 32 of them; any other value redirects with error=invalid_request. Asking reads no
+            filesystem, and asking again requires the same values in the same order (work folder amendment, 2026-12-20, proposed).
         created_at:
           $ref: ./components.yaml#/components/schemas/Timestamp
         expires_at:
@@ -2992,6 +3002,11 @@ components:
             $ref: ./components.yaml#/components/schemas/Entitlement
           description: Only when approved; the entitlements the owner gave, which may be none (proposed amendment,
             2026-12-07).
+        granted_workspace_roots:
+          type: array
+          items:
+            type: string
+          description: Only when approved; the work folders the owner gave, which may be none (work folder amendment, 2026-12-20, proposed).
         scope_notices:
           type: object
           additionalProperties:
@@ -3101,6 +3116,18 @@ components:
             422 entitlement_not_requested. A scope that needs an entitlement is given only with it: scopes naming
             one without it is 400 invalid_scope, and scopes left out leaves out each such scope whose entitlement is
             not given (proposed amendment, 2026-12-07).'
+        workspace_roots:
+          type: array
+          items:
+            type: string
+          description: 'Only with approve: the work folders to give, a subset of requested_workspace_roots with no
+            repeat; one the app did not ask for is 400 invalid_request. Left out: none, because a folder is never
+            given by default. Each must be an existing directory now (400 mount_not_found) reached through no
+            symbolic link (400 mount_is_link), and may not be, hold or sit in the Kiro Crew data home or the folder
+            that holds the installed Apps'' own work folders, <workspace root>/apps (403
+            mount_forbidden). The grant keeps each with the identity it has now, and a folder gives a working
+            directory only while the same directory is at that path: one moved, replaced or turned into a link
+            gives none until the owner gives it again in a new consent (work folder amendment, 2026-12-20, proposed).'
         memory_global:
           type: boolean
           description: 'Only with approve: turn on the grant''s Global memory switch, which POST /v1/crew/memory/recall
@@ -3930,6 +3957,12 @@ components:
             gets them through publication review (a restricted entitlement needs one more request with a reason).
             For a grant made through local authorization they are those the owner gave in the decision and has not
             taken back with PATCH (proposed amendment, 2026-12-07).
+        workspace_roots:
+          type: array
+          items:
+            type: string
+          description: The work folders the owner gave a local grant and has not taken back with PATCH, as given;
+            empty for an installed App's grant, whose work folder is its own (GET /v1/crew/grant) (work folder amendment, 2026-12-20, proposed).
         ent_mode:
           enum:
           - reviewed
@@ -4174,6 +4207,14 @@ components:
             not hold is 422 entitlement_not_held, and the grant is not changed. Dropping one keeps the scope it
             unlocks: the app''s next call that needs it is 403 entitlement_required (proposed amendment,
             2026-12-07).'
+        workspace_roots:
+          type: array
+          items:
+            type: string
+          description: 'The new full list; it may only drop work folders the grant holds. Naming one it does not
+            hold is 403 insufficient_scope, and the grant is not changed; an installed App''s grant is 422
+            capability_unavailable. A conversation made in a dropped folder is refused from its next turn with
+            403 workspace_not_granted (work folder amendment, 2026-12-20, proposed).'
         bots:
           type: object
           additionalProperties: false
