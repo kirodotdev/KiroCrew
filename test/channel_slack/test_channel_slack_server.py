@@ -1212,6 +1212,47 @@ def test_a_listing_that_times_out_is_asked_again_from_the_hello_s_window(
     assert feed.backfill(pin=False, seed=False) and len(listed) == 2
 
 
+def test_a_listing_retry_reads_a_dm_whose_empty_gap_cleared_before_a_later_hello(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.testing.clock import ManualClock
+    from kirocrew_channel_slack import socket_feed
+
+    feed = _feed(tmp_path)
+    feed.seed_since_s = 60
+    feed.gaps = {("D3", ""): "50.0"}
+    clock = ManualClock(start=5000.0, monotonic_start=1000.0)
+    clock.install(monkeypatch, socket_feed)
+    listed: list[float] = []
+    asked: list[tuple[str, str, int]] = []
+
+    def rest(secs: float) -> None:
+        clock.sleep(secs)
+        # D3 has no journaled message to pin after its empty gap was cleared.
+        feed._on_raw('{"type": "hello"}')
+
+    def conversations(**kw: Any) -> dict[str, Any]:
+        listed.append(clock.time())
+        if len(listed) == 1:
+            raise TimeoutError("timed out")
+        return {"channels": [{"id": "D3", "is_im": True}]}
+
+    def history(channel: str, oldest: str, **kw: Any) -> dict[str, Any]:
+        asked.append((channel, oldest, len(listed)))
+        return {"messages": []}
+
+    feed._clock, feed._sleep = clock.monotonic, rest
+    feed.web = SimpleNamespace(  # type: ignore[assignment]
+        users_conversations=conversations,
+        conversations_history=history,
+    )
+    feed._on_raw('{"type": "hello"}')
+    _join_backfills()
+    assert listed == [5000.0, 5300.0] and clock.sleeps == (300.0,)
+    assert asked == [("D3", "50.0", 1), ("D3", "4940.000000", 2)]
+    assert feed.gaps == {} and not feed._filling
+
+
 @pytest.mark.parametrize(("header", "wait"), [("7", 7.0), ("99999", 3600.0), (None, 30.0)])
 def test_the_next_backfill_waits_as_long_as_slack_asked(
     tmp_path: Path, header: str | None, wait: float
