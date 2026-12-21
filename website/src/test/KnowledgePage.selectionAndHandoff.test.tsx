@@ -29,9 +29,18 @@ vi.mock('../api/client', async importOriginal => {
 vi.mock('../pages/knowledge/DetailView', () => ({
   default: ({ itemId }: { itemId: string }) => <div data-testid="stub-detail">detail {itemId}</div>,
 }))
+// The graph lists a picked entity's documents itself, so the stub stands in
+// for that list with the one document a click opens.
 vi.mock('../pages/knowledge/KnowledgeGraph', () => ({
-  default: ({ onSelectEntity }: { onSelectEntity: (name: string) => void }) => (
-    <button onClick={() => onSelectEntity('Ledger')}>stub-graph-pick</button>
+  default: ({ selectedEntity, onSelectEntity, onOpenItem }: {
+    selectedEntity: string | null
+    onSelectEntity: (name: string) => void
+    onOpenItem?: (id: string) => void
+  }) => (
+    <>
+      <button onClick={() => onSelectEntity('Ledger')}>stub-graph-pick</button>
+      {selectedEntity && <button onClick={() => onOpenItem?.('g1')}>Global handbook</button>}
+    </>
   ),
 }))
 
