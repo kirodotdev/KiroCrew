@@ -592,7 +592,13 @@ def _selected_roles_need_path_node(cfg: KiroCrewConfig, *, bundle_route: bool) -
     choices = configured_harness_choices(cfg)
     if not choices:
         return True
+    # Each harness once: resolving a binary can wait on a version manager. Compared
+    # by equality, as a stored value is read as written and may not be hashable.
+    seen: list[object] = []
     for backend in choices:
+        if backend in seen:
+            continue
+        seen.append(backend)
         if backend == ACP_BACKEND_KAS and bundle_route:
             continue
         if isinstance(backend, str):

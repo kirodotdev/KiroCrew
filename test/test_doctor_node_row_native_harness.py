@@ -129,6 +129,23 @@ def test_a_node_cli_behind_a_native_shim_needs_node(monkeypatch, tmp_path: Path,
     assert _need(monkeypatch, [backend] * 2, _native(tmp_path))
 
 
+def test_each_harness_is_resolved_once_however_many_roles_select_it(
+    monkeypatch, tmp_path: Path
+) -> None:
+    resolved: list[str] = []
+    binary = _native(tmp_path)
+    monkeypatch.setattr(
+        "kiro_crew.crewmate_harness.configured_harness_choices",
+        lambda cfg, **_kw: [ACP_BACKEND_OPENCODE] * 3,
+    )
+    monkeypatch.setattr(
+        "kiro_crew.agent_sdk.drivers.acp.self_served_binary",
+        lambda b: resolved.append(b) or binary,
+    )
+    assert not cli_doctor._selected_roles_need_path_node(object(), bundle_route=False)
+    assert resolved == [ACP_BACKEND_OPENCODE]
+
+
 def test_a_named_pipe_on_path_needs_node_without_blocking(monkeypatch, tmp_path: Path) -> None:
     if not hasattr(os, "mkfifo"):
         pytest.skip("no named pipes on this platform")
