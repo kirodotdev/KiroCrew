@@ -51,6 +51,7 @@ def _printed(value: object) -> str:
 
 def _values_in_effect(monkeypatch) -> dict[str, dict[str, object]]:
     """Per row of ``OVERLAY_READ_UNMODELLED_KEYS``, its keys as the row's reader takes them."""
+    from kiro_crew.dashboard import handlers_channel
     from kiro_crew.dashboard.state_parts import dashboard_services
     from kiro_crew.sel_rotation import _read_operator_keep
     from kiro_crew.slack import handler as handler_mod
@@ -73,6 +74,7 @@ def _values_in_effect(monkeypatch) -> dict[str, dict[str, object]]:
         },
         "sel": {"sel.keep": _read_operator_keep(config_path().parent, set())[1]},
         "dashboard.max_background_turns": {"dashboard.max_background_turns": cap},
+        "channel_presets": {"channel_presets": handlers_channel._load_presets()},
     }
 
 
@@ -85,6 +87,7 @@ def test_config_get_reports_what_an_overlay_reading_key_uses(capsys, monkeypatch
         "voice_reply.engine": "neural",
         "dashboard.max_background_turns": 8,
         "sel.keep": 50,
+        "channel_presets": [{"name": "overlay"}],
     }
     for _ in range(2):  # the disk read, then the validated-data cache hit
         for key, value in in_effect.items():
@@ -99,13 +102,11 @@ def test_config_get_reports_what_an_overlay_reading_key_uses(capsys, monkeypatch
 
 def test_config_get_reports_config_json_for_a_key_read_from_it_alone(capsys) -> None:
     from kiro_crew.agent_materialization.mcp_aliases import _connection_tool_aliases_enabled
-    from kiro_crew.dashboard.handlers_channel import _load_presets
     from kiro_crew.dashboard.session_export import _export_layer_b_permitted
 
     _write(BASE, OVERLAY)
     for key, in_effect in (
         ("connections.tool_aliases", _connection_tool_aliases_enabled()),
-        ("channel_presets", _load_presets()),
         ("dashboard.export_include_layer_b", _export_layer_b_permitted()),
     ):
         assert _config_get(key, capsys) == _printed(in_effect), key
@@ -122,7 +123,7 @@ def test_diagnose_settings_rows_carry_the_value_in_effect() -> None:
     assert rows["dashboard.max_background_turns"] == 8
     assert rows["sel"] == {"keep": 50}
     assert rows["connections"] == {"tool_aliases": False}
-    assert rows["channel_presets"] == [{"name": "base"}]
+    assert rows["channel_presets"] == [{"name": "overlay"}]
     assert rows["dashboard.export_include_layer_b"] is False
 
 

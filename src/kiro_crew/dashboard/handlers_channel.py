@@ -17,7 +17,13 @@ from kiro_crew.channel import (
     has_queued_work,
     run_channel_agent,
 )
-from kiro_crew.config.loader import coerce_config_field, config_path, read_config_text
+from kiro_crew.config.load_memo import config_signature
+from kiro_crew.config.loader import (
+    coerce_config_field,
+    config_path,
+    overlay_entry,
+    read_config_text,
+)
 from kiro_crew.sel import sel
 
 if TYPE_CHECKING:
@@ -188,25 +194,28 @@ async def _get_channel_body(request: web.Request):
 # ── List / Get ──
 
 
-#: Cached ``channel_presets`` value, keyed on config.json's
-#: ``(path, st_mtime_ns, st_size)``. Reading, decoding and JSON-parsing the
-#: whole config file on the event loop on every call is what lets an edit land
-#: without a gateway restart; the stat signature preserves that contract
-#: exactly while making the repeat calls (the channel UI refetches on
-#: every panel open) free.
-_presets_cache: tuple[tuple[str, int, int], object] | None = None
+#: Cached ``channel_presets`` value, keyed on the config package's
+#: ``config_signature()`` (both config files' stat fingerprint, replacement
+#: identity included, and the config cache's generation). Reading, decoding and
+#: JSON-parsing the config files on every call is what lets an edit land
+#: without a gateway restart; the signature preserves that contract exactly
+#: while making the repeat calls (the channel UI refetches on every panel open)
+#: free.
+_presets_cache: tuple[tuple, object] | None = None
 
 
 def _load_presets() -> object:
-    """Return ``channel_presets`` from config.json, re-reading only on change."""
+    """Return ``channel_presets`` as the config load sees it, re-reading only on change.
+
+    config.local.json is the overlay whose keys win over config.json, so a
+    ``channel_presets`` it sets replaces config.json's list whole, as the
+    loader's deep merge replaces a list. The overlay is read through
+    ``overlay_entry``, so an absent, unreadable or non-object overlay
+    contributes nothing, as in the load.
+    """
     global _presets_cache
     path = config_path()
-    try:
-        st = path.stat()
-        key = (str(path), st.st_mtime_ns, st.st_size)
-    except OSError:
-        # Missing config — built-in defaults, nothing to cache against.
-        return _DEFAULT_PRESETS
+    key = config_signature()
     cached = _presets_cache
     if cached is not None and cached[0] == key:
         return cached[1]
@@ -218,22 +227,30 @@ def _load_presets() -> object:
     except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         # Malformed config — fall through to defaults
         pass
+    try:
+        overlay_sets, overlay_value = overlay_entry("channel_presets")
+    except RecursionError:
+        # Nested too deep to parse: the load skips such an overlay too.
+        overlay_sets, overlay_value = False, None
+    if overlay_sets:
+        config = {"channel_presets": overlay_value}
     presets = coerce_config_field(config, "channel_presets", list, _DEFAULT_PRESETS)
     _presets_cache = (key, presets)
     return presets
 
 
 async def api_channel_presets(request: web.Request) -> web.Response:
-    """Return channel presets from config.json, falling back to built-in defaults.
+    """Return channel presets from config.json and config.local.json, else the built-ins.
 
     Picks up an edit to the ``channel_presets`` key without a gateway restart:
-    the read is cached on config.json's stat signature, so a changed file is
+    the read is cached on both files' stat signatures, so a changed file is
     re-read on the next call.
     """
     denied = await _refuse_non_teammate(request, "channels.presets")
     if denied is not None:
         return denied
-    return web.json_response({"presets": _load_presets()})
+    # File IO on a cache miss: off the event loop.
+    return web.json_response({"presets": await asyncio.to_thread(_load_presets)})
 
 
 async def api_channels_list(request: web.Request) -> web.Response:

@@ -615,10 +615,10 @@ class TestChannelPresetsReadIsCached:
         assert reads["n"] == 1, f"config.json was read {reads['n']} times, expected 1"
 
     @pytest.mark.asyncio
-    async def test_edit_is_picked_up(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        cfg = tmp_path / "config.json"
+    async def test_edit_is_picked_up(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        cfg = handlers_channel.config_path()
+        cfg.parent.mkdir(parents=True, exist_ok=True)
         cfg.write_text(json.dumps({"channel_presets": [{"id": "a"}]}), encoding="utf-8")
-        monkeypatch.setattr(handlers_channel, "config_path", lambda: cfg)
         monkeypatch.setattr(handlers_channel, "_presets_cache", None, raising=False)
 
         resp = await handlers_channel.api_channel_presets(MagicMock())

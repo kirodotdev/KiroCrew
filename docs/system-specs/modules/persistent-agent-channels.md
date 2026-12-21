@@ -93,7 +93,7 @@ A channel agent is prompted to coordinate through channel posts and not to call 
 
 ## Presets and Configuration
 
-`api_channel_presets` reads `channel_presets` from `config.json` and falls back to built-in presets when the file is absent or malformed. `_load_presets` caches against the configuration file's stat signature, so an edited preset is observed without a gateway restart.
+`api_channel_presets` reads `channel_presets` from `config.json`, with a `channel_presets` list in `config.local.json` replacing it as the overlay replaces every other key (read through `overlay_entry`, so an absent, unreadable or non-object overlay sets nothing), and falls back to built-in presets when neither file sets a readable list. `_load_presets` caches against the config package's `config_signature()` (both files' stat fingerprint, replacement identity included), so an edited or replaced preset in either file is observed without a gateway restart.
 
 `api_channel_create` validates supplied agent fields and injects an orchestrator when none is marked. `ChannelPage.tsx` sends the agents for the selected preset ID rather than resolving roles from display text; its local preset list is only a fallback when the endpoint fails.
 
