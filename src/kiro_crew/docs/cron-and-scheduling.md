@@ -380,9 +380,11 @@ If your workflow requires exact timing or depends on job ordering, set `strict_s
 
 Via MCP: `cron_add(name="standup-prep", message="...", cron_expr="0 9 * * 1-5", strict_schedule=true)`
 
+From the command line: `kirocrew cron add "standup-prep" "..." --cron "0 9 * * 1-5" --strict-schedule`, and `kirocrew cron update <job-id> --strict-schedule` or `--no-strict-schedule` on an existing job.
+
 Via Dashboard: toggle "Strict schedule" when creating or editing a job.
 
-The CLI has no flag for this. `kirocrew cron add` leaves `strict_schedule` at its default of `false`, so a job created there takes the jitter for its frequency; use MCP or the dashboard when you need exact firing.
+Without `--strict-schedule`, `kirocrew cron add` leaves `strict_schedule` at its default of `false`, so the job takes the jitter for its frequency.
 
 ### Waiting for the host sign-in
 
