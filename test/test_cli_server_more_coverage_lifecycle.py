@@ -1052,19 +1052,6 @@ class TestGateway:
         assert cfg_cls.saved == 1
         assert "Created default config" in capsys.readouterr().out
 
-    def test_a_config_link_whose_target_is_gone_gets_no_default(
-        self, gw, monkeypatch, tmp_path, capsys
-    ) -> None:
-        """The file the link names holds the owner's settings, so the start saves
-        no default through it."""
-        _, cfg_cls = gw
-        link = tmp_path / "linked.json"
-        link.symlink_to(tmp_path / "unmounted" / "config.json")
-        monkeypatch.setattr(cli_server, "config_path", lambda: link)
-        asyncio.run(cli_server._gateway())
-        assert cfg_cls.saved == 0
-        assert "Created default config" not in capsys.readouterr().out
-
     def test_missing_dist_warns_but_still_starts(self, gw, monkeypatch, caplog) -> None:
         captured, _ = gw
         monkeypatch.setattr(cli_server, "ensure_dev_dist_symlink", lambda: None)

@@ -1088,10 +1088,6 @@ def test_only_unpinned_broken_budgets_adopt_themselves():
         # session; false was the default until the flip, so nobody had a reason
         # to write it, and a false set back after the adoption is kept.
         "agent.kas_persist_mcp_sign_in",
-        # A stored false keeps a KIRO_API_KEY from signing the Crew in; v0.14.0 to
-        # v0.17 wrote it on every whole-config save, the first start included, so
-        # no owner chose it. A false set after the adoption (Stop using key) is kept.
-        "agent.kas_api_key_sign_in",
         # Windows only: a pre-0.6.0 save wrote false on every host, and under KAS
         # it refuses every Windows spawn; no build asked a Windows owner for it.
         "agent.sandbox_allow_unsandboxed_exec",

@@ -138,9 +138,10 @@ def _kick_display_verdicts(state: DashboardState) -> None:
 def _kick_kiro_cli_carry_over(state: DashboardState) -> None:
     """Carry an install that used Kiro CLI over to Kiro Crew's engine, post-bind, off the loop.
 
-    Remembers that the install used Kiro CLI (``kiro_cli_install.remember``), then
-    copies the MCP sign-ins the Kiro CLI harness kept into the grant vault
-    (``mcp_grant_import``), once per data home. Both read the config and
+    Remembers that the install used Kiro CLI (``kiro_cli_install.remember``), which
+    decides whether an unset ``agent.kas_api_key_sign_in`` signs in with
+    ``KIRO_API_KEY``, then copies the MCP sign-ins the Kiro CLI harness kept into the
+    grant vault (``mcp_grant_import``), once per data home. Both read the config and
     the file system, so they run on a worker thread once the listener is serving.
     """
 

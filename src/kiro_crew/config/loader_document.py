@@ -156,8 +156,8 @@ def acp_backend_stored_runs_kas() -> bool:
 #: declared them (see :func:`strip_undeclared_resolved_defaults`):
 #: ``sandbox_allow_unsandboxed_exec`` resolves from the host, the ignored
 #: ``agent.kas_bundle`` is never written by Kiro Crew, and an unset
-#: ``kas_api_key_sign_in`` is on by default (``auth.bridge.api_key_sign_in_setting``),
-#: which a written ``false`` would end.
+#: ``kas_api_key_sign_in`` resolves from whether the install used Kiro CLI
+#: (``auth.bridge.api_key_sign_in_setting``), which a written ``false`` would end.
 _RESOLVED_DEFAULT_AGENT_KEYS = (
     "sandbox_allow_unsandboxed_exec",
     "kas_bundle",

@@ -726,7 +726,7 @@ def read_config_document() -> ConfigDocument:
     # build_config agrees by construction.
     if isinstance(data.get("resource_limits"), dict):
         data["resource_limits"] = asdict(ResourceLimitsConfig.from_raw(data["resource_limits"]))
-    # Same fail-closed-before-validation reason for the eight agent
+    # Same fail-closed-before-validation reason for the seven agent
     # switches whose safe direction is FALSE.
     # `agent.session_control` is the operator's single withdrawal of
     # cross-session control, `agent.member_dispatch` gates whether
@@ -735,12 +735,11 @@ def read_config_document() -> ConfigDocument:
     # decides whether Crew stores remote MCP OAuth tokens,
     # `agent.conductor_own_child_verbs` lets a conductor send to its own
     # children unprompted, `agent.kas_repair_kiro_cli_extract` lets Crew
-    # move kiro-cli's broken KAS extract aside, `agent.deny_override`
-    # decides whether a deny-rules refusal can be overridden on a card, and
-    # `agent.kas_api_key_sign_in` hands `KIRO_API_KEY` to the engine.
+    # move kiro-cli's broken KAS extract aside, and `agent.deny_override`
+    # decides whether a deny-rules refusal can be overridden on a card.
     # Schema validation pops a
     # present-but-malformed value and the missing-field default is TRUE
-    # for all eight, so a quoted `"false"` -- a routine operator quoting
+    # for all seven, so a quoted `"false"` -- a routine operator quoting
     # mistake -- would silently ride that default back to the
     # capability staying enabled. Coerce a present non-bool to False
     # HERE, so validation sees a valid bool and keeps it; a genuinely
@@ -764,7 +763,6 @@ def read_config_document() -> ConfigDocument:
             "conductor_own_child_verbs",
             "kas_repair_kiro_cli_extract",
             "deny_override",
-            "kas_api_key_sign_in",
         ):
             if _fail_closed_key in _agent_section and not isinstance(
                 _agent_section[_fail_closed_key], bool

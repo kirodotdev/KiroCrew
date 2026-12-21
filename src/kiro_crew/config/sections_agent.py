@@ -336,7 +336,7 @@ class AgentConfig:
         ),
     )
     kas_api_key_sign_in: bool = field(
-        default=True,
+        default=False,
         metadata=_meta(
             "KAS: sign in with KIRO_API_KEY on Kiro Crew's own engine",
             KAS_API_KEY_HELP["kas_api_key_sign_in"],

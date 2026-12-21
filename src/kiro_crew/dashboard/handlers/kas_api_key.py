@@ -147,15 +147,9 @@ def _write_agent_settings(values: dict[str, bool | str]) -> dict[str, Any]:
     """Set *values* in the ``agent`` section; return what each key held before.
 
     A key the file did not hold maps to ``_ABSENT``, so the rollback takes it
-    out again rather than saving a default. The ``false`` that "Stop using key"
-    and "Remove key" write is the owner's answer, so the load's one-shot removal
-    of an earlier release's ``false`` (``config.superseded_defaults``) never takes
-    it: the write stamps this build, which that removal never reads as earlier,
-    and :func:`ack_explicit_write` runs first, under the lock, for a build it
-    would. Blocking.
+    out again rather than saving a default. Blocking.
     """
     from kiro_crew.config.loader import update_config_locked
-    from kiro_crew.config.superseded_defaults import ack_explicit_write
 
     before: dict[str, Any] = {}
 
@@ -163,8 +157,6 @@ def _write_agent_settings(values: dict[str, bool | str]) -> dict[str, Any]:
         agent = doc.setdefault("agent", {})
         if not isinstance(agent, dict):
             raise ValueError("the agent section of config.json is not an object")
-        for name, value in values.items():
-            ack_explicit_write(f"agent.{name}", value)
         for name, value in values.items():
             before[name] = agent.get(name, _ABSENT)
             agent[name] = value
