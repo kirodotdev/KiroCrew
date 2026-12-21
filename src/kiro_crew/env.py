@@ -19,7 +19,7 @@ from collections.abc import Iterable, Mapping, MutableMapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from kiro_crew import env_node_pins, env_node_windows, env_own_kirocrew, platform_compat
+from kiro_crew import env_node_pins, env_node_windows, env_own_kirocrew, env_wsl, platform_compat
 from kiro_crew.config.paths import data_home
 from kiro_crew.env_krb5_keyring import (  # noqa: F401  (re-exported from env)
     KRB5_KEYRING_REMEDY,
@@ -735,10 +735,18 @@ def find_node_tool(name: str, base_path: str | None = None) -> str | None:
     must surface an actionable message rather than spawning a bare name and
     letting the OS raise ``FileNotFoundError``.
 
+    On WSL the inherited ``PATH`` loses its Windows drive folders
+    (:mod:`kiro_crew.env_wsl`), so the default never returns a Windows ``npx``
+    or ``npm`` wrapper; an explicit *base_path* is searched as given.
+
     Absolute by design: on Windows npm is ``npm.CMD``, which PATHEXT-aware
     ``shutil.which`` finds but ``CreateProcess`` cannot spawn by bare name.
     """
-    base = os.environ.get("PATH", "") if base_path is None else base_path
+    if base_path is None:
+        inherited = os.environ.get("PATH", "").split(os.pathsep)
+        base = os.pathsep.join(env_wsl.without_windows_drives(inherited))
+    else:
+        base = base_path
     return shutil.which(name, path=node_augmented_path(base))
 
 
