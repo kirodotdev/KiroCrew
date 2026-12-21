@@ -10691,8 +10691,7 @@
       "templates_label": "Özel ajanlar",
       "workflows_description": "Yeniden kullanılabilir ajan iş akışları oluşturun, düzenleyin ve çalıştırın",
       "workflows_label": "İş akışları",
-      "automations_label": "Otomasyonlar",
-      "automations_description": "Kendi kendine iş başlatan her şey, salt okunur"
+      "automations_label": "Otomasyonlar"
     },
     "channelPage": {
       "active": "etkin",

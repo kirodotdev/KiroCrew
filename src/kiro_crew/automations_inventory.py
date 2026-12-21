@@ -8,9 +8,10 @@ store lock, writes, or creates a sidecar. A store that is missing is listed as
 ``missing`` with no rows; one that cannot be read is listed as ``unreadable`` with
 its reason and no rows; neither stops the other stores from being listed.
 
-Rows carry no instruction, script, command or summary text: only what identifies
+Rows carry no cron message, script, command or summary text: only what identifies
 the trigger (its kind, owner, target, times and state), with every free-text field
-credential-redacted. ``open`` is an in-app path to the page that already controls
+credential-redacted. A HEARTBEAT.md task's line is its name, so it is the row's
+name; the route is owner-only and the owner wrote it. ``open`` is an in-app path to the page that already controls
 the row (the job on the Schedule page, the chat that holds a loop, the Webhooks page), or
 ``None`` when no page controls it yet; the page adds no control of its own.
 
@@ -164,15 +165,15 @@ def _cron_state(job: Any) -> str:
     return f"on, last {status}" if status else "on"
 
 
-def _cron_open(job: Any, check_in: bool, stale_wake: bool) -> str:
+def _cron_open(job: Any, check_in: bool, stale_wake: bool) -> str | None:
     """Where the row's controls are: a check-in's Bot profile (its Proactive
-    switches), the stale-wake job's Feature Preview switch, else the job on the
-    Schedule page."""
+    switches), else the job on the Schedule page. The stale-wake job has no
+    dashboard control (only ``kirocrew cron pause`` stops it), so it has none."""
     if check_in:
         slug = str(job.managed_by).split(":", 1)[-1]
         return f"/members?member={quote(slug, safe='')}"
     if stale_wake:
-        return "/settings/developer"
+        return None
     return f"/schedule?job={quote(str(job.id), safe='')}"
 
 
@@ -294,32 +295,78 @@ def _heartbeat_rows(raw: bytes) -> list[AutomationRow]:
 # ── webhooks ──
 
 
+def _webhook_policy_refusal() -> str:
+    """Why governance refuses inbound agent webhooks; ``""`` when it permits.
+
+    Intake checks the same policy before the stored switch, so a refused source
+    reads as off here too. A policy that cannot be read is named, never read as on.
+    """
+    from kiro_crew.webhook_sources import SOURCE_AGENT, source_refusal
+
+    try:
+        return source_refusal(SOURCE_AGENT)
+    except Exception:  # noqa: BLE001 -- a read-only view must answer; the row names it
+        return "policy unreadable"
+
+
+def _webhook_source_row(entry: dict, switch_on: bool, refusal: str) -> AutomationRow:
+    """One source, from the webhook store's own secret-free projection."""
+    from kiro_crew.webhooks import LEGACY_TOKEN_ID, WebhookTokenStore
+
+    public = WebhookTokenStore._public_entry(entry, legacy=entry.get("id") == LEGACY_TOKEN_ID)
+    if refusal:
+        state = f"off ({refusal})"
+    else:
+        state = "on" if public["enabled"] and switch_on else "off"
+    return AutomationRow(
+        source="webhook_source",
+        id=_text(public["id"]),
+        kind="webhook source",
+        name=_text(public["label"]),
+        owner="owner",
+        target=_text(public["agent"] or "caller's agent"),
+        next_fire=None,
+        last_fire=_stamp(public["last_used_at"]),
+        state=state,
+        open="/webhooks",
+    )
+
+
 def _webhook_source_rows(raw: bytes) -> list[AutomationRow]:
     doc = json.loads(raw.decode("utf-8"))
-    entries = doc.get("tokens") if isinstance(doc, dict) else doc
+    entries = doc.get("tokens", []) if isinstance(doc, dict) else doc
     if not isinstance(entries, list):
         raise ValueError("not a webhook token store")
     switch_on = not (isinstance(doc, dict) and doc.get("enabled") is False)
-    rows = []
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        enabled = entry.get("enabled", True) is not False
-        rows.append(
-            AutomationRow(
-                source="webhook_source",
-                id=_text(entry.get("id")),
-                kind="webhook source",
-                name=_text(entry.get("label")),
-                owner="owner",
-                target=_text(entry.get("agent") or "caller's agent"),
-                next_fire=None,
-                last_fire=_stamp(entry.get("last_used_at")),
-                state="on" if enabled and switch_on else "off",
-                open="/webhooks",
-            )
-        )
-    return rows
+    refusal = _webhook_policy_refusal()
+    return [
+        _webhook_source_row(entry, switch_on, refusal)
+        for entry in entries
+        if isinstance(entry, dict)
+    ]
+
+
+def _legacy_webhook_row(switch_on: bool) -> AutomationRow:
+    """The config-held ``hooks.webhook_token``, which intake accepts with or
+    without a token store, so it is listed with or without one."""
+    from kiro_crew.webhooks import LEGACY_TOKEN_ID, LEGACY_TOKEN_LABEL
+
+    return _webhook_source_row(
+        {"id": LEGACY_TOKEN_ID, "label": LEGACY_TOKEN_LABEL, "enabled": True},
+        switch_on,
+        _webhook_policy_refusal(),
+    )
+
+
+def _stored_webhook_switch(path: Path) -> bool:
+    """The token store's kill switch; on when the store or the key is absent or
+    unreadable, as intake reads it (``WebhookTokenStore.is_switch_on``)."""
+    try:
+        raw = _read_bytes(path)
+        doc = json.loads(raw.decode("utf-8")) if raw else {}
+    except (OSError, ValueError):
+        return True
+    return not (isinstance(doc, dict) and doc.get("enabled") is False)
 
 
 def _register_hook_rows(raw: bytes) -> list[AutomationRow]:
@@ -342,7 +389,9 @@ def _register_hook_rows(raw: bytes) -> list[AutomationRow]:
                 owner="agent (register_hook)",
                 target=_text(entry.get("session_key") or f"hook:{hook_id}"),
                 next_fire=None,
-                last_fire=_stamp(entry.get("registered_at")),
+                # Registering is not running: the context has fired when a webhook
+                # arrives, which this store does not record.
+                last_fire=None,
                 state="waiting",
                 open="/webhooks",
             )
@@ -365,7 +414,11 @@ def _resource_rows(raw: bytes) -> list[AutomationRow]:
         record = HolderRecord.from_json(entry)
         if record is None:
             continue
-        for uri in record.uris:
+        paused = {
+            uri: record.paused_uris[uri] for uri in record.paused_uris if uri not in record.uris
+        }
+        for uri in [*record.uris, *paused]:
+            reason = paused.get(uri) or record.paused_reason
             rows.append(
                 AutomationRow(
                     source="resource_subscription",
@@ -376,7 +429,7 @@ def _resource_rows(raw: bytes) -> list[AutomationRow]:
                     target=_text(record.server),
                     next_fire=None,
                     last_fire=None,
-                    state=f"paused ({record.paused_reason})" if record.paused_reason else "on",
+                    state=_text(f"paused ({reason})") if reason else "on",
                     open=f"/chat?sid={quote(record.session_key, safe='')}",
                 )
             )
@@ -404,8 +457,15 @@ def store_paths(home: Path, workspace: Path) -> dict[str, Path]:
     }
 
 
-def collect(home: Path, workspace: Path, *, now: float | None = None) -> dict[str, Any]:
-    """Every store's rows and state; ``total`` is the sum of the stores' row counts."""
+def collect(
+    home: Path, workspace: Path, *, now: float | None = None, legacy_webhook_token: bool = False
+) -> dict[str, Any]:
+    """Every store's rows and state; ``total`` is the sum of the stores' row counts.
+
+    *legacy_webhook_token* says ``hooks.webhook_token`` is set in config: intake
+    accepts it whether or not the token store exists, so it is a webhook source
+    row either way (the caller reads config; this module reads only stores).
+    """
     stamp = time.time() if now is None else now
     paths = store_paths(home, workspace)
     builders: dict[str, Callable[[bytes], list[AutomationRow]]] = {
@@ -417,6 +477,9 @@ def collect(home: Path, workspace: Path, *, now: float | None = None) -> dict[st
         "resource_subscription": _resource_rows,
     }
     reports = [_report(source, paths[source], build) for source, build in builders.items()]
+    if legacy_webhook_token:
+        hooks = next(r for r in reports if r.source == "webhook_source")
+        hooks.rows.insert(0, _legacy_webhook_row(_stored_webhook_switch(paths["webhook_source"])))
     rows = [asdict(row) for report in reports for row in report.rows]
     return {
         "now": stamp,

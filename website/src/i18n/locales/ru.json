@@ -10313,8 +10313,7 @@
       "group_knowledge_instructions": "Знания и инструкции",
       "templates_label": "Пользовательские агенты",
       "templates_description": "Основа, на которой строится Bot. Выбери одного, когда добавляешь Bot.",
-      "automations_label": "Автоматизации",
-      "automations_description": "Всё, что запускает работу само, только чтение"
+      "automations_label": "Автоматизации"
     },
     "channelPage": {
       "active": "активных",

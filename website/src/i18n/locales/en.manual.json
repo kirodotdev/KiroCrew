@@ -5763,8 +5763,7 @@
       "group_automation": "Automation",
       "templates_label": "Custom agents",
       "templates_description": "What a bot is built from. Pick one when you add a bot.",
-      "automations_label": "Automations",
-      "automations_description": "Everything that starts work on its own, read-only"
+      "automations_label": "Automations"
     },
     "channelPage": {
       "agent_joining_one": "{{count}} agent joining",

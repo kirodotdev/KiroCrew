@@ -9743,8 +9743,7 @@
       "group_knowledge_instructions": "知识与指令",
       "templates_label": "自定义代理",
       "templates_description": "Bot 的构建基础。添加 Bot 时选一个。",
-      "automations_label": "自动化",
-      "automations_description": "所有会自行开始工作的内容，只读"
+      "automations_label": "自动化"
     },
     "channelPage": {
       "active": "活跃",

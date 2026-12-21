@@ -9933,8 +9933,7 @@
       "group_knowledge_instructions": "नॉलेज और निर्देश",
       "templates_label": "कस्टम एजेंट",
       "templates_description": "जिस आधार पर Bot बनता है। Bot जोड़ते समय एक चुनो।",
-      "automations_label": "ऑटोमेशन",
-      "automations_description": "वह सब जो अपने आप काम शुरू करता है, केवल पढ़ने के लिए"
+      "automations_label": "ऑटोमेशन"
     },
     "channelPage": {
       "active": "सक्रिय",

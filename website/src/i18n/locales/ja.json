@@ -9743,8 +9743,7 @@
       "group_knowledge_instructions": "ナレッジと指示",
       "templates_label": "カスタムエージェント",
       "templates_description": "Bot の土台になるもの。Bot を追加するときに 1 つ選びます。",
-      "automations_label": "オートメーション",
-      "automations_description": "自動で作業を始めるものすべて (読み取り専用)"
+      "automations_label": "オートメーション"
     },
     "channelPage": {
       "active": "アクティブ",

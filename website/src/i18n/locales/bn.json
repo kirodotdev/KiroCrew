@@ -9933,8 +9933,7 @@
       "group_knowledge_instructions": "নলেজ ও নির্দেশাবলী",
       "templates_label": "কাস্টম এজেন্ট",
       "templates_description": "যার ওপর ভিত্তি করে Bot তৈরি হয়। Bot যোগ করার সময় একটি বেছে নাও।",
-      "automations_label": "অটোমেশন",
-      "automations_description": "নিজে থেকে কাজ শুরু করে এমন সবকিছু, শুধু পড়ার জন্য"
+      "automations_label": "অটোমেশন"
     },
     "channelPage": {
       "active": "সক্রিয়",

@@ -9743,8 +9743,7 @@
       "group_knowledge_instructions": "지식 및 지침",
       "templates_label": "커스텀 에이전트",
       "templates_description": "Bot의 기반이 되는 것입니다. Bot을 추가할 때 하나 고르세요.",
-      "automations_label": "자동화",
-      "automations_description": "스스로 작업을 시작하는 모든 것, 읽기 전용"
+      "automations_label": "자동화"
     },
     "channelPage": {
       "active": "활성",

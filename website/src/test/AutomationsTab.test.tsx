@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, within } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from './helpers'
 import AutomationsTab from '../pages/overview/AutomationsTab'
@@ -101,6 +103,20 @@ describe('AutomationsTab', () => {
     expect(await screen.findByTestId('automations-group-events-toggle')).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByTestId('automations-group-time-toggle')).toHaveAttribute('aria-expanded', 'false')
     expect(screen.getByTestId('automations-group-watches-toggle')).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('reads again on every visit, even under a cache that never goes stale', async () => {
+    const { api } = await import('../api/client')
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    const mount = () => render(
+      <QueryClientProvider client={qc}><MemoryRouter><AutomationsTab /></MemoryRouter></QueryClientProvider>,
+    )
+    const first = mount()
+    await screen.findByTestId('automations-total')
+    first.unmount()
+    mount()
+    await screen.findByTestId('automations-total')
+    expect(api.automations).toHaveBeenCalledTimes(2)
   })
 
   it('a failed read shows one notice', async () => {

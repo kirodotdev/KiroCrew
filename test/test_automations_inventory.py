@@ -159,8 +159,81 @@ def test_each_row_says_what_it_is_and_where_it_is_controlled(stores) -> None:
     assert all(r["open"] is None for r in rows["heartbeat"])
     assert rows["webhook_source"][0]["open"] == "/webhooks"
     assert rows["register_hook"][0]["target"] == "hook:review:pr-1"
+    # Registering a callback is not running it.
+    assert rows["register_hook"][0]["last_fire"] is None
     assert [r["name"] for r in rows["resource_subscription"]] == ["file:///a.md", "file:///b.md"]
     assert rows["resource_subscription"][0]["open"] == "/chat?sid=dashboard%3Achat-2"
+
+
+def test_the_stale_wake_job_has_no_open_link(tmp_path) -> None:
+    from kiro_crew.dashboard.stale_wake import MANAGED_KEY
+
+    home = tmp_path / "home"
+    home.mkdir()
+    job = CronService(base_dir=home).add_job(name="stale wake", message="m", every_secs=1800)
+    (cron_path,) = list(home.rglob("crons.json"))
+    doc = json.loads(cron_path.read_text(encoding="utf-8"))
+    doc["jobs"][0]["managed_by"] = MANAGED_KEY
+    cron_path.write_text(json.dumps(doc), encoding="utf-8")
+    (row,) = inv.collect(home, tmp_path / "ws")["rows"]
+    # Only `kirocrew cron pause` controls it, so no page is offered.
+    assert (row["id"], row["managed"], row["open"]) == (job.id, True, None)
+
+
+def test_a_paused_subscription_uri_is_listed_with_its_reason(tmp_path) -> None:
+    home = tmp_path / "home"
+    ResourceSubscriptionStore(home / "mcp-resource-subscriptions" / "subscriptions.json").put(
+        HolderRecord(
+            session_key="dashboard:chat-2",
+            channel_id="c1",
+            server="docs",
+            register={},
+            initialize={},
+            uris=["file:///a.md"],
+            paused_uris={"file:///b.md": "server refused"},
+        )
+    )
+    payload = inv.collect(home, tmp_path / "ws")
+    states = {r["name"]: r["state"] for r in payload["rows"]}
+    assert states == {"file:///a.md": "on", "file:///b.md": "paused (server refused)"}
+    assert payload["total"] == 2
+
+
+def test_the_config_webhook_token_is_a_source_with_or_without_a_store(tmp_path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    no_store = inv.collect(home, tmp_path / "ws", legacy_webhook_token=True)
+    (row,) = no_store["rows"]
+    assert (row["source"], row["id"], row["state"]) == ("webhook_source", "legacy", "on")
+    assert no_store["total"] == 1
+    store = WebhookTokenStore(home)
+    store.create("ci runner", require_signature=True)
+    store.set_switch(False)
+    with_store = inv.collect(home, tmp_path / "ws", legacy_webhook_token=True)
+    assert [(r["id"], r["state"]) for r in with_store["rows"]][0] == ("legacy", "off")
+    assert {r["state"] for r in with_store["rows"]} == {"off"}
+    assert with_store["total"] == 2
+
+
+def test_a_policy_refused_webhook_source_reads_as_off(stores, monkeypatch) -> None:
+    import kiro_crew.webhook_sources as sources
+
+    home, workspace, _ = stores
+    monkeypatch.setattr(sources, "source_refusal", lambda source: "denied by policy")
+    (row,) = _by_source(inv.collect(home, workspace))["webhook_source"]
+    assert row["state"] == "off (denied by policy)"
+
+
+def test_an_unreadable_webhook_policy_is_named_not_read_as_on(stores, monkeypatch) -> None:
+    import kiro_crew.webhook_sources as sources
+
+    def boom(source: str) -> str:
+        raise RuntimeError("no platform")
+
+    home, workspace, _ = stores
+    monkeypatch.setattr(sources, "source_refusal", boom)
+    (row,) = _by_source(inv.collect(home, workspace))["webhook_source"]
+    assert row["state"] == "off (policy unreadable)"
 
 
 def test_no_instruction_or_summary_text_and_no_credential_leaves(stores) -> None:

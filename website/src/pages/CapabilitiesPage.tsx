@@ -114,7 +114,7 @@ export default function CapabilitiesPage() {
       { key: 'hooks', label: t('pages.capabilitiesPage.hooks_label'), icon: <Webhook size={16} />, description: t('pages.capabilitiesPage.hooks_description'), group: groupAutomation },
       { key: 'workflows', label: t('pages.capabilitiesPage.workflows_label'), icon: <Workflow className="lucide-inline" />, description: t('pages.capabilitiesPage.workflows_description'), group: groupAutomation },
       // Everything that starts work on its own, read-only; only while its preview is on.
-      ...(automationsPreview ? [{ key: 'automations', label: t('pages.capabilitiesPage.automations_label'), icon: <Zap size={16} />, description: t('pages.capabilitiesPage.automations_description'), group: groupAutomation }] : []),
+      ...(automationsPreview ? [{ key: 'automations', label: t('pages.capabilitiesPage.automations_label'), icon: <Zap size={16} />, group: groupAutomation }] : []),
     ]
     // `t` is a real dependency, not decoration: it subscribes to the language, so
     // a memo keyed only on `provider` would keep whichever language's labels it

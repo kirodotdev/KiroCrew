@@ -108,6 +108,7 @@ function TriggerSection({ section, store, rows }: { section: SectionDef; store: 
           variant="inline"
           message={i18nT('pages.automationsPage.store_unreadable', { error: store.error })}
           testId={`automations-${section.id}-unreadable`}
+          askAgent
         />
       ) : rows.length === 0 ? (
         <p className="text-[13px] text-muted">{i18nT('pages.automationsPage.none')}</p>
@@ -205,6 +206,9 @@ export default function AutomationsTab() {
   const { data, error } = useQuery({
     queryKey: ['automations'],
     queryFn: () => api.automations(),
+    // Each row is controlled on another page; read again on every visit so a
+    // change made there shows on return (the app default never goes stale).
+    refetchOnMount: 'always',
   })
   const [chosen, setChosen] = useState(loadOpenGroups)
   const isOpen = (id: GroupId) => chosen[id] ?? OPEN_BY_DEFAULT[id]
@@ -213,7 +217,7 @@ export default function AutomationsTab() {
     saveOpenGroups(next)
     return next
   })
-  if (error) return <ErrorNotice message={i18nT('pages.automationsPage.load_failed')} testId="automations-error" />
+  if (error) return <ErrorNotice message={i18nT('pages.automationsPage.load_failed')} testId="automations-error" askAgent />
   if (!data) return null
   return (
     <div data-testid="automations-tab">

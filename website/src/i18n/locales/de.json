@@ -9933,8 +9933,7 @@
       "group_knowledge_instructions": "Wissen & Anweisungen",
       "templates_label": "Benutzerdefinierte Agenten",
       "templates_description": "Die Grundlage, aus der ein Bot gebaut wird. Wähle eine, wenn du einen Bot hinzufügst.",
-      "automations_label": "Automatisierungen",
-      "automations_description": "Alles, was von selbst Arbeit startet, schreibgeschützt"
+      "automations_label": "Automatisierungen"
     },
     "channelPage": {
       "active": "aktiv",

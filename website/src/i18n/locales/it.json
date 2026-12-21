@@ -10123,8 +10123,7 @@
       "group_knowledge_instructions": "Conoscenza e istruzioni",
       "templates_label": "Agenti personalizzati",
       "templates_description": "La base da cui è costruito un Bot. Scegline uno quando aggiungi un Bot.",
-      "automations_label": "Automazioni",
-      "automations_description": "Tutto ciò che avvia lavoro da solo, in sola lettura"
+      "automations_label": "Automazioni"
     },
     "channelPage": {
       "active": "attivo",

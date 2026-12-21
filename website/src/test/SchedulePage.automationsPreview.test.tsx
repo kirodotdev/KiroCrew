@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { screen, waitFor } from '@testing-library/react'
+import { cleanup, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import SchedulePage from '../pages/SchedulePage'
 import { PREVIEW_AUTOMATIONS } from '../utils/previewFlags'
@@ -62,7 +62,7 @@ describe('SchedulePage with the Automations preview', () => {
   it('renders the same page with the preview on as off, and never asks for automations', async () => {
     const { api } = await import('../api/client')
     const off = await renderPage()
-    document.body.innerHTML = ''
+    cleanup()
 
     localStorage.setItem(PREVIEW_AUTOMATIONS, '1')
     const on = await renderPage()
