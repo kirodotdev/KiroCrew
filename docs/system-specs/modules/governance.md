@@ -3828,7 +3828,10 @@ and ingests nothing.
 The row has three enforcement points, all through the one helper
 `handlers/themes._theme_install_admission`, so the decision and its SEL record
 (`log_governance_decision`, scope `capabilities.theme_install`, `allowed` and
-`denied` both written) are the same at each:
+`denied` both written) are the same at each. The record's `tool_name` tells
+them apart: `api_themes_install` for the two install routes and
+`theme_install_preview` for the card preview, so a preview is never read as an
+install:
 
 | Point | Where | On deny |
 |---|---|---|

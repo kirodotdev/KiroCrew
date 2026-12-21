@@ -1315,7 +1315,7 @@ def _theme_install_context(params: dict[str, Any]) -> dict[str, Any]:
         preview_theme_install,
     )
 
-    refused = _theme_install_admission()
+    refused = _theme_install_admission(operation="theme_install_preview")
     if refused is not None:
         # The route's 403 carries the governance reason, which names no
         # capability ("policy denies: capability disabled"): the card's refusal

@@ -988,7 +988,7 @@ class TestApiThemesInstall:
         monkeypatch.setattr(
             th,
             "_audit_theme_install_governance",
-            lambda outcome, decision, reason="": audits.append((outcome, reason)),
+            lambda outcome, decision, reason="", **_k: audits.append((outcome, reason)),
         )
         resp = await th.api_themes_install(_request("POST", "/api/themes/install"))
         assert resp.status == 403
@@ -1009,7 +1009,7 @@ class TestApiThemesInstall:
         monkeypatch.setattr(
             th,
             "_audit_theme_install_governance",
-            lambda outcome, decision, reason="": audits.append((outcome, reason)),
+            lambda outcome, decision, reason="", **_k: audits.append((outcome, reason)),
         )
         resp = await th.api_themes_install(_request("POST", "/api/themes/install"))
         assert resp.status == 403

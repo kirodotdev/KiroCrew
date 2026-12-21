@@ -967,7 +967,7 @@ def _do_install(
 
 
 def _audit_theme_install_governance(
-    outcome: str, decision: object, reason: str = ""
+    outcome: str, decision: object, reason: str = "", operation: str = "api_themes_install"
 ) -> None:
     """Best-effort SEL audit of the theme-install admission decision.
 
@@ -985,7 +985,7 @@ def _audit_theme_install_governance(
 
         sel().log_governance_decision(
             session_key="",
-            tool_name="api_themes_install",
+            tool_name=operation,
             scope="capabilities.theme_install",
             outcome=outcome,
             rule=getattr(decision, "rule", ""),
@@ -997,8 +997,12 @@ def _audit_theme_install_governance(
         pass
 
 
-def _theme_install_admission() -> web.Response | None:
-    """The governance refusal for a theme install, or ``None`` when permitted."""
+def _theme_install_admission(operation: str = "api_themes_install") -> web.Response | None:
+    """The governance refusal for a theme install, or ``None`` when permitted.
+
+    *operation* names the audit record: the install routes keep the default, and
+    a ``theme.install`` card's preview passes ``theme_install_preview``.
+    """
     # Governance admission gate: installing a pack ingests third-party content
     # (local move or server-side git clone) and serves sandboxed JS into the
     # dashboard, so an enterprise POLICY must be able to ban it wholesale
@@ -1013,7 +1017,9 @@ def _theme_install_admission() -> web.Response | None:
             "capabilities.theme_install", "", log_warning=False, fail_closed=True
         )
         _permitted = getattr(_gd, "permitted", False)
-        _audit_theme_install_governance("allowed" if _permitted else "denied", _gd)
+        _audit_theme_install_governance(
+            "allowed" if _permitted else "denied", _gd, operation=operation
+        )
         if not _permitted:
             return web.json_response(
                 {"error": getattr(_gd, "reason", "theme installation disabled by policy")},
@@ -1021,7 +1027,7 @@ def _theme_install_admission() -> web.Response | None:
             )
     except Exception:
         _audit_theme_install_governance(
-            "denied", None, reason="governance unavailable (fail-closed)"
+            "denied", None, reason="governance unavailable (fail-closed)", operation=operation
         )
         return web.json_response(
             {"error": "theme installation blocked (governance unavailable)"}, status=403

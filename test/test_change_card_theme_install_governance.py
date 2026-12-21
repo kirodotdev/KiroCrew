@@ -136,8 +136,12 @@ def test_the_refusal_is_the_install_routes_own_decision_and_record(
 
     assert route_error in exc.value.message
     route_record, card_record = decisions
-    assert card_record == route_record
-    assert card_record["tool_name"] == "api_themes_install"
+    # One decision, two audit operations: a preview is never read as an install.
+    assert route_record["tool_name"] == "api_themes_install"
+    assert card_record["tool_name"] == "theme_install_preview"
+    assert {k: v for k, v in card_record.items() if k != "tool_name"} == {
+        k: v for k, v in route_record.items() if k != "tool_name"
+    }
 
 
 def test_the_agents_proposal_is_refused_and_no_card_is_stored(
@@ -228,9 +232,9 @@ def test_the_gate_runs_before_the_preview_on_a_permit(tmp_path, monkeypatch, the
     real_admission = theme_handlers._theme_install_admission
     real_preview = theme_handlers.preview_theme_install
 
-    def _admission():
+    def _admission(**kwargs: Any):
         order.append("admission")
-        return real_admission()
+        return real_admission(**kwargs)
 
     def _preview(source: Any):
         order.append("preview")

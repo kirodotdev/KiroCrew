@@ -12,10 +12,12 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from guide_route_helpers import in_dashboard_turn
+from redaction_structured_cases import github_fine_grained
 from theme_install_helpers import _VALID_VARS, _make_theme, _write
 
 import kiro_crew.dashboard.handlers.themes as theme_handlers
 import kiro_crew.dashboard.theme_validate as theme_validate
+from conftest import requires_symlinks
 from kiro_crew import change_card_catalog as catalog
 from kiro_crew.dashboard import change_cards_readers as readers
 from kiro_crew.dashboard.change_cards import CardStore
@@ -140,6 +142,7 @@ def test_preview_reads_only_the_manifest_and_reports_install_or_update(tmp_path,
     assert theme_handlers.preview_theme_install(_source(pack))["action"] == "update"
 
 
+@requires_symlinks
 def test_preview_refuses_a_linked_manifest(tmp_path, monkeypatch):
     _isolate_themes(tmp_path, monkeypatch)
     pack = _make_theme(tmp_path / "source")
@@ -160,9 +163,8 @@ def test_preview_refuses_manifest_text_that_is_not_utf8(tmp_path, monkeypatch, f
     assert "error" in theme_handlers.preview_theme_install(_source(pack))
 
 
-def test_a_press_failure_whose_text_is_not_utf8_is_still_recorded(tmp_path):
-    # A validator message can carry a file's own text, such as a variables key.
-    store = CardStore(tmp_path / "change_cards.json")
+def _failed_press(store: CardStore, body: dict[str, Any]) -> dict[str, Any]:
+    """A theme card whose install step failed with the route's *body*."""
     params = catalog.validate_params(KIND, {"source": _source(Path("/packs/lcars"))})
     rec = store.propose(
         slot_key=SLOT,
@@ -175,16 +177,37 @@ def test_a_press_failure_whose_text_is_not_utf8_is_still_recorded(tmp_path):
         context=_context(),
     )
     store.begin_step(rec, revision=rec["revision"], op="apply", index=0)
-    body = {"error": "'dark' key 'x\ud800' is not allowed", "code": "invalid\ud800"}
     store.record_failure(rec, op="apply", index=0, status=400, body=body)
+    return rec
+
+
+def test_a_press_failure_whose_text_is_not_utf8_is_still_recorded(tmp_path):
+    # A validator message can carry a file's own text, such as a variables key.
+    store = CardStore(tmp_path / "change_cards.json")
+    body = {"error": "'dark' key 'x\ud800' is not allowed", "code": "invalid\ud800"}
+    rec = _failed_press(store, body)
 
     asyncio.run(store.flush(strict=True))
     assert rec["status"] == "failed"
 
 
+def test_a_press_failure_naming_a_secret_looking_key_stores_it_redacted(tmp_path):
+    secret = github_fine_grained()
+    path = tmp_path / "change_cards.json"
+    store = CardStore(path)
+    body = {"error": f"'dark' key '{secret}' is not allowed", "code": "invalid_theme"}
+    rec = _failed_press(store, body)
+    asyncio.run(store.flush(strict=True))
+
+    assert rec["status"] == "failed"
+    assert secret not in rec["error"]["message"]
+    assert rec["error"]["message"].startswith("'dark' key '")
+    assert secret not in path.read_text(encoding="utf-8")
+
+
 def test_refused_proposal_returns_fixed_text_not_manifest_content(monkeypatch):
     planted = "manifest says secret-value"
-    monkeypatch.setattr(theme_handlers, "_theme_install_admission", lambda: None)
+    monkeypatch.setattr(theme_handlers, "_theme_install_admission", lambda **_k: None)
     monkeypatch.setattr(theme_handlers, "preview_theme_install", lambda _source: {"error": planted})
 
     with pytest.raises(catalog.CardCatalogError) as exc:
@@ -267,7 +290,7 @@ class _Audit:
 
 def _run(state: _State, fn, monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(routes, "sel", lambda: _Audit())
-    monkeypatch.setattr(theme_handlers, "_theme_install_admission", lambda: None)
+    monkeypatch.setattr(theme_handlers, "_theme_install_admission", lambda **_k: None)
     _isolate_themes(tmp_path, monkeypatch)
 
     async def main():
