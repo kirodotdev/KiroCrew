@@ -20,6 +20,7 @@ from __future__ import annotations
 import inspect
 import json
 import logging
+import os
 from pathlib import Path
 
 import pytest
@@ -1225,6 +1226,18 @@ def test_the_install_command_and_the_resolved_binary_cannot_drift() -> None:
     assert record.spawn_label == "goose acp"
 
 
+def test_the_install_command_is_goose_s_installer_for_this_platform() -> None:
+    """Windows gets goose's PowerShell installer, every other host its shell one."""
+    from kiro_crew.agent_sdk.backends import GOOSE_TESTED_VERSION, launch_for
+
+    command = launch_for(sdk_backends.ACP_BACKEND_GOOSE).install_command
+    if os.name == "nt":
+        assert command.startswith(f"$env:GOOSE_VERSION='{GOOSE_TESTED_VERSION}'; ")
+        assert "download_cli.ps1" in command and "curl" not in command
+    else:
+        assert command.endswith(f"download_cli.sh | GOOSE_VERSION={GOOSE_TESTED_VERSION} bash")
+
+
 def test_the_argv_names_the_builtin_extension() -> None:
     """Supplying ``mcpServers`` REPLACES this harness's configured extensions.
 
@@ -1782,8 +1795,11 @@ def test_a_keyring_only_goose_is_told_how_to_store_its_key_where_it_can_read_it(
 
     text = _format_acp_error({"code": -32000, "message": "Authentication required"}, backend=GOOSE)
 
-    assert "GOOSE_DISABLE_KEYRING=true goose configure" in text
-    assert "keyring" in text
+    if os.name == "nt":
+        assert "$env:GOOSE_DISABLE_KEYRING='true'; goose configure` in PowerShell" in text
+    else:
+        assert "GOOSE_DISABLE_KEYRING=true goose configure` in a terminal" in text
+        assert "keyring" in text
     assert "secrets.yaml" in text
 
 

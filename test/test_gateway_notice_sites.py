@@ -372,7 +372,7 @@ async def test_write_limit_is_said_once_per_chat_and_harness(tmp_path, monkeypat
     ("windows", "backend", "ask", "read_only"),
     [
         (False, "opencode", _ask(), False),
-        (True, "goose", _ask(), False),
+        (True, "claude", _ask(), False),
         (True, "opencode", _ask("read"), False),
         (True, "opencode", _ask(server="github"), False),
         (True, "opencode", _ask("execute"), True),
