@@ -27,8 +27,9 @@ The opt-in start window is listed once for a hello, from that hello's time; a
 listing Slack did not answer is asked again in the next pass, and the pass reads
 the gaps it has meanwhile.
 An HTTP 429 on a later page retries that page at most three
-times after Slack's wait; otherwise it ends the pass, and the next one waits as
-long as Slack asked and never starts right after the last. A reconnect after a
+times after Slack's wait; otherwise it ends reads of that method for the pass.
+The other method continues, and the next pass waits as long as Slack asked and
+never starts right after the last. A reconnect after a
 short-lived session waits, twice as long each time up to a cap, and every
 reconnect opens a new client (:meth:`SocketFeed._new_client` says why).
 """
@@ -702,6 +703,10 @@ class SocketFeed:
         except SlackApiError as exc:
             self.log("seed_failed", error=exc.response.get("error"))
         except Exception as exc:  # noqa: BLE001 - a timeout or a TLS error: asked again
+            # shortcut: a timeout on a later page saves nothing of the pages before
+            # it, and the next pass lists from the first page. Save each page's
+            # starts, and keep them out of the next listing, if a bot is in so many
+            # conversations that a later page keeps timing out.
             self.log("seed_failed", error=type(exc).__name__)
             return False
         with self._lock:
@@ -718,8 +723,8 @@ class SocketFeed:
         self, kind: str, conv: str, oldest: str, call: Callable[..., Any], thread: str = ""
     ) -> list[tuple[str, str]] | None:
         """Take one gap, oldest first. Returns the thread parents it read that have
-        replies, which the same backfill reads too, or None
-        when the backfill must end here (Slack rate-limited it, or the feed stopped).
+        replies, which the same backfill reads too, or None when Slack rate-limited
+        this method for the pass or the feed stopped.
 
         A gap it cannot take whole is kept (:attr:`gaps`, saved with the marks), so
         the next backfill starts it from here, whatever arrived live meanwhile.
@@ -766,13 +771,11 @@ class SocketFeed:
             if limited is None:
                 self._gap_failed(kind, where, oldest, str(exc.response.get("error") or "failed"))
                 return []
-            # The limit is for the method, so every later read of this pass would
-            # fail the same way: the pass ends, and the next one waits.
-            # Its gap goes behind the others, so a read of the other method gets a
-            # turn first on the next pass.
+            # The limit is for this method only: its remaining reads wait for the
+            # next pass, while the other method continues in this pass.
             self._pass["error_ratelimited"] += 1
-            self._pass_due = self._clock() + limited
-            self._keep_gap(where, oldest, last=True)
+            self._pass_due = max(self._pass_due, self._clock() + limited)
+            self._keep_gap(where, oldest)
             return None
         except Exception as exc:
             # A timeout or a TLS error ends the pass, as the network may be down.
@@ -884,8 +887,9 @@ class SocketFeed:
 
         A thread a history read finds joins the same list. Direct calls pin their
         starts and ask for the start window first; a hello's pass already has both.
-        False when the pass had to end before its last read, or could not list
-        the start window.
+        A rate limit skips the remaining gaps of that method for this pass; the
+        other method continues. False when a method was limited, the feed stopped,
+        or the pass could not list the start window.
         """
         if pin:
             self._pin(hello_at)
@@ -902,6 +906,7 @@ class SocketFeed:
         #: asks those.
         held: set[tuple[str, str]] = set()
         asked: set[tuple[str, str]] = set()
+        limited_methods: set[str] = set()
         listed = True
         try:
             if window is not None and self.seed_since_s > 0:
@@ -920,9 +925,12 @@ class SocketFeed:
                     held.update(self.gaps)
                     gap = next((g for g in self.gaps.items() if g[0] not in asked), None)
                 if gap is None:
-                    return listed
+                    return listed and not limited_methods
                 (conv, thread), oldest = gap
                 asked.add((conv, thread))
+                method = "replies" if thread else "history"
+                if method in limited_methods:
+                    continue
                 if thread:
                     found = self._read_pages(
                         "replies",
@@ -943,7 +951,9 @@ class SocketFeed:
                         ),
                     )
                 if found is None:
-                    return False
+                    if self._halt.is_set():
+                        return False
+                    limited_methods.add(method)
         finally:
             # One line per pass, whatever it read: calls, rows added, each error by name.
             threads = sum(1 for _, thread in held if thread)

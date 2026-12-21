@@ -1468,10 +1468,11 @@ def test_a_rate_limited_thread_read_does_not_hold_back_a_history_read(tmp_path: 
     from slack_sdk.errors import SlackApiError
 
     feed = _feed(tmp_path)
-    feed.gaps = {("C1", "300.0"): "300.0", ("D1", ""): "100.0"}
+    feed.gaps = {("C1", "300.0"): "300.0", ("C1", "301.0"): "301.0", ("D1", ""): "100.0"}
     asked: list[str] = []
     feed._clock = lambda: 1000.0
     feed._sleep = lambda secs: None
+    feed._pass_due = 2000.0
 
     def replies(ts: str, **kw: Any) -> dict[str, Any]:
         asked.append(ts)
@@ -1482,10 +1483,10 @@ def test_a_rate_limited_thread_read_does_not_hold_back_a_history_read(tmp_path: 
         conversations_replies=replies,
     )
     assert not feed.backfill(pin=False)
-    assert list(_feed(tmp_path).gaps) == [("D1", ""), ("C1", "300.0")]
-    assert not feed.backfill(pin=False)
-    assert asked == ["300.0", "D1", "300.0"]
-    assert feed.gaps == {("C1", "300.0"): "300.0"}
+    assert asked == ["300.0", "D1"]
+    assert feed.gaps == {("C1", "300.0"): "300.0", ("C1", "301.0"): "301.0"}
+    assert list(_feed(tmp_path).gaps) == [("C1", "300.0"), ("C1", "301.0")]
+    assert feed._pass_due == 2000.0
 
 
 def test_the_backfill_reads_with_a_client_that_does_not_retry_a_429(tmp_path: Path) -> None:
