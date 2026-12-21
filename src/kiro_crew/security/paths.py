@@ -1072,6 +1072,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _Listed,
     )
     from kiro_crew.security.paths_lists import (  # noqa: F401
+        _CREDENTIAL_FILE_ENVS,
         _CREW_MCP_JSON_LEAF,
         _CREW_MCP_REGISTRY_ROWS,
         _CREW_SECRET_LEAVES,

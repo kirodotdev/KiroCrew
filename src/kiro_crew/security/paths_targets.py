@@ -35,6 +35,7 @@ from kiro_crew.agent_sdk import host_auth, native_allow_stores
 
 from .paths_app_rows import _AppRowsListing, _Listed
 from .paths_lists import (
+    _CREDENTIAL_FILE_ENVS,
     _CREW_HOME_PREFIXES,
     _KAS_KEYS_DIR,
     _KEYSTONE_ARTIFACT_PARENTS,
@@ -575,6 +576,9 @@ def _anchor_targets(
     for (_leaf, _env), _file in zip(_POLICY_FILE_ENVS, resolved.policy_files):
         if _file and _leaf in listed:  # already resolved, like every root
             sensitive_targets.add(_file.casefold())
+    for _leaf, _file in resolved.credential_files:
+        if _leaf in listed:  # already resolved, like a policy file
+            sensitive_targets.add(_file.casefold())
     # Did any path this build resolved come through a symlink? Read off the memo
     # this build already filled -- the six classes named on ``_BuiltTargets``, so
     # ``$HOME`` plus one entry per *home_dirs* entry off WSL with no home override
@@ -1017,6 +1021,8 @@ class _ResolvedRoots(NamedTuple):
     #: The resolved file each ``_POLICY_FILE_ENVS`` variable names; ``None`` when unset, or
     #: when its loader's spelling walks to no folder or names one.
     policy_files: tuple[str | None, ...] = ()
+    #: Each ``_CREDENTIAL_FILE_ENVS`` leaf with a resolved file one of its variables names.
+    credential_files: tuple[tuple[str, str], ...] = ()
 
 
 #: Sensitive leaf -> the ``$HOME``-override VARIABLES that move it, and the
@@ -1068,7 +1074,7 @@ def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
     round trip rather than seven.  Each failed root keeps its lexical form, exactly
     as :func:`_resolved_env_root` does.  The stall bookkeeping is charged to the
     logical home's prefix: that is the mount every root ordinarily lives under,
-    and it is the one the crash dumps named.  A named policy file is a second request,
+    and it is the one the crash dumps named.  A named policy or AWS file is a second request,
     sent only while one is set (:func:`_realpaths_of_files_in_folders`).
     """
     overrides = {field: _expanded_env_root(env) for field, env in _OVERRIDE_ROOT_ENVS}
@@ -1080,7 +1086,15 @@ def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
     # kernel cannot walk would fence some other file.
     values = [os.environ.get(env, "").strip() for _leaf, env in _POLICY_FILE_ENVS]
     files = [os.fspath(Path(value)) if value else None for value in values]
-    named = [path for path in files if path]
+    # An AWS file as written and as botocore expands it, read verbatim like an override root.
+    moved = [
+        (leaf, spelling)
+        for leaf, env in _CREDENTIAL_FILE_ENVS
+        if (value := os.environ.get(env, ""))
+        for spelling in dict.fromkeys((value, os.path.expanduser(os.path.expandvars(value))))
+        if spelling.casefold() != os.devnull.casefold()
+    ]
+    named = [path for path in files if path] + [path for _leaf, path in moved]
     found = dict(zip(named, _realpaths_of_files_in_folders(named)))
 
     def _root(expanded: str | None) -> str | None:
@@ -1094,6 +1108,9 @@ def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
         adapter_roots=tuple((env, _root(root)) for env, root in adapters),
         **{field: _root(root) for field, root in overrides.items()},
         policy_files=tuple(found[path] if path else None for path in files),
+        credential_files=tuple(
+            dict.fromkeys((leaf, real) for leaf, path in moved if (real := found[path]))
+        ),
     )
 
 
