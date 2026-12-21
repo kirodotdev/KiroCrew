@@ -195,7 +195,7 @@ class TestTtsSpawnCarriesOneScope:
     def test_the_system_voice_spawn_has_one_systemd_run_layer(
         self, cgroup_backend_available, real_chokepoint_without_os_sandbox, monkeypatch
     ):
-        """Read aloud (``_run_tts_subprocess``) spawned a nested scope that systemd refused."""
+        """Read aloud (``_run_tts_subprocess``) spawns one scope; a nested scope is refused by systemd."""
         import asyncio
 
         import kiro_crew.voice_reply as vr
