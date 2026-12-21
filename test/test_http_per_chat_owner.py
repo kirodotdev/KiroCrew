@@ -290,8 +290,9 @@ async def _closed_x_and_live_y(
     x.close()
     y = _session(copy)
     await async_wait_until(lambda: any(m.get("method") == "ping" for m in sent))
-    (cancel,) = [m for m in sent if m.get("method") == "notifications/cancelled"]
-    assert cancel["params"]["requestId"] == inner
+    # The server is sent nothing but the cancel of X's call and the ping behind it.
+    assert [m.get("method") for m in sent] == ["notifications/cancelled", "ping"]
+    assert sent[0]["params"]["requestId"] == inner
     return virtual, y, held, virtual.backend_id[inner]
 
 

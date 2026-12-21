@@ -3006,8 +3006,18 @@ start is cancelled while gatewayd still prepares the grant, so gatewayd notes ev
 stub token it was asked to revoke (at most 65536, the oldest dropped first;
 `http_front._REVOKED_STUBS`) and refuses a grant for one of them. Each start attempt
 mints its own stub token and a re-grant names only a live session's, so no live grant
-is refused; a restarted gatewayd starts with an empty note, as with an empty table. A
-re-grant whose session ended while it was on the wire is revoked again. A full table (65536 grants) makes room by dropping
+is refused; a restarted gatewayd starts with an empty note, as with an empty table. The
+gateway sends a revoke without waiting for it, and keeps each one until a gatewayd
+answers it (`http_session._UNREVOKED`, by stub token, at most 65536, the oldest dropped
+first): a revoke that met a full accept queue, timed out or found no daemon is sent
+again, oldest first, at the start of the next re-grant pass, before any grant, so on that
+daemon's next liveness pong or to the next daemon; the first not delivered stops that
+resend until the next pass, and the re-grants go on. The pass reads each record again
+right before it sends that record's grant, so a session that ended after the pass took
+its list is not granted again, and a re-grant whose session ended while it was on the
+wire is revoked again, owed the same way. So a stub token's revoke ends every grant of
+it whatever order it and a re-grant reach gatewayd in, on every daemon
+(`test_mcp_http_revoke_owed.py`). A full table (65536 grants) makes room by dropping
 grants whose runtime is gone first, then the oldest grant whose MCP sessions were
 opened and have all closed; a grant not opened yet or with an open session is never
 dropped, so with every grant live the new grant is refused and that session keeps

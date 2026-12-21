@@ -910,6 +910,20 @@ class _VirtualSession:
                             continue
                         # A per-chat copy's relay reads it too, behind every frame
                         # the lost server sent first (``http_per_chat._answered``).
+                    elif self.per_chat is None:
+                        # Every request goes out through :meth:`request`, so an answer
+                        # no call waits for is a late one: its call was cancelled
+                        # (:meth:`send`) or its caller hung up. MCP has the canceller
+                        # ignore it, and a GET stream carries no response, so this
+                        # session's stream does not get it. A per-chat copy's relay
+                        # reads each such answer and drops a late one itself
+                        # (``http_per_chat.PerChatCopy._answered``).
+                        logger.debug(
+                            "http_front: %r answered %r, which no call awaits; dropped",
+                            self.server,
+                            msg.get("id"),
+                        )
+                        continue
                 if self.events.full():
                     await self._refuse_evicted(self.events.get_nowait())
                 self.events.put_nowait(msg)
