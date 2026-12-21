@@ -96,21 +96,39 @@ def _work_ledger_server() -> str:
     return SERVER_NAME
 
 
-#: Crew's servers other than the work ledger that a single-binary array admits as the
-#: gateway's session-bound broker stub (:func:`is_session_bound_single_binary_stub`).
-#: Spelled rather than imported: each owning module loads its MCP server, which this
-#: mirror has no reason to load. ``test/test_opencode_work_ledger_stub.py`` pins each
-#: name to its module's ``SERVER_NAME``.
+#: Crew's servers other than the work ledger whose gateway broker stub opencode admits
+#: (:func:`admitted_stub_servers`). Spelled rather than imported: each owning module
+#: loads its MCP server, which this mirror has no reason to load.
+#: ``test/test_opencode_work_ledger_stub.py`` pins each name to its module's
+#: ``SERVER_NAME``.
 _ADMITTED_STUB_SERVERS: frozenset[str] = frozenset({"kirocrew-computer", "kirocrew-guide"})
 
 
-def is_session_bound_single_binary_stub(stub: Mapping[str, Any], session_token: str) -> bool:
+def admitted_stub_servers() -> frozenset[str]:
+    """The servers besides the work ledger whose broker stub an opencode session admits.
+
+    Computer Use and the guide, unless the ``mcp`` scope is governed. An opencode MCP
+    call reaches the gate as a fused ``<server>_<tool>`` title with no server or tool
+    identity, so no ``mcp`` rule is ever asked about it, and a ceiling's
+    ``deny: ["@kirocrew-computer"]`` could not bind to a mounted stub. While any ``mcp``
+    control is in force (:func:`kiro_crew.platform.governance.mcp_scope_governed_now`,
+    which fails closed) neither stub is admitted, so such a control still holds by the
+    server never being mounted.
+    """
+    from kiro_crew.platform.governance import mcp_scope_governed_now
+
+    return frozenset() if mcp_scope_governed_now() else _ADMITTED_STUB_SERVERS
+
+
+def is_session_bound_single_binary_stub(
+    stub: Mapping[str, Any], session_token: str, admitted: Collection[str] = ()
+) -> bool:
     """Whether *stub* is a broker stub a single-binary array admits for THIS session.
 
     Crew's identity-bound servers are withheld from this array like every other managed
     server outside the control plane. The gateway's broker stub is the one form that
-    still works, so it is admitted for the work ledger, Computer Use and the guide, in
-    exactly the shape :func:`~kiro_crew.providers.mirrors.crew_stubs.is_session_bound_crew_stub`
+    still works, so it is admitted for the work ledger and for each name in *admitted*,
+    in exactly the shape :func:`~kiro_crew.providers.mirrors.crew_stubs.is_session_bound_crew_stub`
     recognises: the stub module under that one ``--server``, and an ``env`` carrying
     only this session's stub token, plus the per-chat mark for a confined session.
     Other caller-aware Crew servers stay withheld here.
@@ -119,7 +137,7 @@ def is_session_bound_single_binary_stub(stub: Mapping[str, Any], session_token: 
     the ``tools`` allowlist are not decided here; the caller still applies them.
     """
     name = stub.get("name")
-    if name != _work_ledger_server() and name not in _ADMITTED_STUB_SERVERS:
+    if name != _work_ledger_server() and name not in admitted:
         return False
     return is_session_bound_crew_stub(stub, session_token)
 
@@ -255,6 +273,7 @@ def place_single_binary_array(
     session_key: str = "",
     channel_id: str = "",
     session_token: str = "",
+    admitted_stubs: Collection[str] = (),
 ) -> list[dict[str, Any]]:
     """The ``mcpServers`` array for a single-binary harness, both halves of it.
 
@@ -273,8 +292,9 @@ def place_single_binary_array(
     allowlist from the same parse, and go through the same stdio tag strip as the
     translated half.
 
-    The exception is a withheld Crew server's broker stub: the work ledger, Computer
-    Use or the guide, only in its exact gateway shape bound to *session_token*
+    The exception is a withheld Crew server's broker stub: the work ledger, or a server
+    in *admitted_stubs* (opencode's :func:`admitted_stub_servers`; every other
+    harness passes none), only in its exact gateway shape bound to *session_token*
     (:func:`is_session_bound_single_binary_stub`), and only when its server is not
     withheld for an unhonoured restriction. It still passes the ``tools`` allowlist,
     which also refuses a server switched off whole. A spec-described entry for one of
@@ -319,7 +339,7 @@ def place_single_binary_array(
         # These stubs are the gateway's, bound by the stub token the broker checks on
         # every call, so they are admitted in that exact shape only.
         admissible = name not in unhonoured and is_session_bound_single_binary_stub(
-            stub, session_token
+            stub, session_token, admitted_stubs
         )
         if name in withheld and not admissible:
             logger.warning(
@@ -402,6 +422,17 @@ def opencode_projection(
             "deny for it",
             server,
         )
+    admitted: frozenset[str] = frozenset()
+    if any(
+        isinstance(s, Mapping) and s.get("name") in _ADMITTED_STUB_SERVERS for s in stub_elements
+    ):
+        admitted = admitted_stub_servers()
+        if not admitted:
+            logger.warning(
+                "opencode session MCP: withholding the %s stubs -- the mcp scope is governed, "
+                "and this harness's MCP calls carry no identity an mcp rule can be asked about",
+                ", ".join(sorted(_ADMITTED_STUB_SERVERS)),
+            )
     out = place_single_binary_array(
         projection,
         label="opencode",
@@ -410,6 +441,7 @@ def opencode_projection(
         session_key=session_key,
         channel_id=channel_id,
         session_token=session_token,
+        admitted_stubs=admitted,
     )
     return SessionProjection(
         params={"mcpServers": out},
@@ -461,7 +493,8 @@ class OpenCodeMirror(AgentConfigMirror):
                 "and that set is DERIVED as the managed servers minus the control "
                 "plane (providers.mirrors.identity.identity_bound_crew_servers). "
                 "Gateway broker stubs are the exception, since gatewayd verifies "
-                "their caller: the work-ledger, computer and guide stubs, only in their exact "
+                "their caller: the work-ledger stub, and the computer and guide stubs while "
+                "the mcp scope is ungoverned (admitted_stub_servers), only in their exact "
                 "shape bound to this session's stub token (is_session_bound_single_binary_stub). "
                 "The array and the withhold set come from ONE parse of the spec "
                 "(session_mcp_projection), so a narrowing that lands between two "

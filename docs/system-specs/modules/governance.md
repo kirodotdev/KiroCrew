@@ -3524,7 +3524,10 @@ denials leave the same forensic trail.
   the ceiling or any configured profile constrains `mcp` at all (scope-level,
   fail-closed; a deny-mode ruleset with no patterns does not count), and a `mimocode`
   session that would mount any server is refused at launch and stopped mid-session
-  when the answer turns yes (acp-client.md, MiMo Code). `opencode` does not ask it yet.
+  when the answer turns yes (acp-client.md, MiMo Code). `opencode` asks it only before
+  it mounts the `kirocrew-computer` and `kirocrew-guide` broker stubs, and withholds
+  both while the answer is yes (providers.md, Single-binary Crew stub mount); its
+  other servers are not refused yet.
 - **Shell GUI automation is a `commands` item, never re-parsed.** `osascript`,
   `cliclick`, `xdotool`, `ydotool`, `wtype`, `screencapture`, `scrot`, `grim`,
   `import -window` and `nircmd` inside a Bash tool are governed by the

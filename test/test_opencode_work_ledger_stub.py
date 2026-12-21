@@ -1,9 +1,11 @@
-"""Single-binary harnesses admit the gateway's broker stub for three Crew servers only.
+"""Which of Crew's broker stubs the single-binary harnesses admit.
 
 The work ledger, Computer Use and the guide are three of Crew's identity-bound servers, so the
 projection opencode, goose, copilot, deepseek, strands and antigravity share withholds
 them. The gateway's broker stub for each is the one form that works on this transport:
-the rewriter authored its launch and the stub token names this session.
+the rewriter authored its launch and the stub token names this session. Every one of
+those harnesses admits the work-ledger stub. Only opencode also admits the Computer Use
+and guide stubs, and only while the ``mcp`` scope is ungoverned.
 These tests pin both sides. The exact stub shape bound to this session's token is
 mounted; every look-alike, an unbound or foreign stub, and every other
 identity-bound server stays withheld.
@@ -20,12 +22,13 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import agent as agent_mod
-from kiro_crew import mcp_computer, mcp_guide_tool_list, mcp_work
+from kiro_crew import mcp_computer, mcp_discovery_managed, mcp_guide_tool_list, mcp_work
 from kiro_crew.acp import session_mcp
 from kiro_crew.mcp_gateway import STUB_MODULE
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.mcp_gateway.hashing import STUB_FLAGS_FLAG, encode_target_args
 from kiro_crew.mcp_gateway.session_servers import attach_stub_session_token
+from kiro_crew.platform import governance
 from kiro_crew.providers.mirrors import opencode as opencode_mirror
 from kiro_crew.providers.mirrors.antigravity import antigravity_projection
 from kiro_crew.providers.mirrors.copilot import copilot_projection
@@ -233,35 +236,39 @@ _WHOLE_SERVER_HARNESSES = {
     "strands": strands_projection,
     "antigravity": antigravity_projection,
 }
+_EVERY_HARNESS = {"opencode": opencode_projection, **_WHOLE_SERVER_HARNESSES}
 
 
 @pytest.mark.parametrize(
     "project", list(_WHOLE_SERVER_HARNESSES.values()), ids=list(_WHOLE_SERVER_HARNESSES)
 )
-def test_every_single_binary_harness_admits_only_the_three_crew_stubs(agents_dir, project):
-    others = sorted(identity_bound_crew_servers() - _ADMITTED)
-    _grant(agents_dir, *_ADMITTED, *others)
-    admitted = [_stub(name) for name in sorted(_ADMITTED)]
-    mounted = _mounted([*admitted, *(_stub(name) for name in others)], project=project)
-    for stub in admitted:
-        assert mounted.get(stub["name"]) == stub
+def test_every_other_single_binary_harness_admits_only_the_work_ledger_stub(agents_dir, project):
+    others = sorted(identity_bound_crew_servers() - {_WORK})
+    assert {_COMPUTER, _GUIDE} <= set(others)
+    _grant(agents_dir, _WORK, *others)
+    work = _stub(_WORK)
+    mounted = _mounted([work, *(_stub(name) for name in others)], project=project)
+    assert mounted.get(_WORK) == work
     assert not set(others) & set(mounted)
     # No per-tool deny channel here, so a narrowed server is withheld whole.
-    for server, tool in _SWITCHED_OFF:
-        entry = {"command": "/opt/kirocrew", "disabledTools": [tool]}
-        _write_spec(agents_dir, servers={server: entry}, tools=[f"@{server}"])
-        assert server not in _mounted([_stub(server)], project=project)
+    entry = {"command": "/opt/kirocrew", "disabledTools": ["work_report"]}
+    _write_spec(agents_dir, servers={_WORK: entry}, tools=[f"@{_WORK}"])
+    assert _WORK not in _mounted([_stub(_WORK)], project=project)
 
 
-_EVERY_HARNESS = {"opencode": opencode_projection, **_WHOLE_SERVER_HARNESSES}
+_CONFINED = [
+    *((harness, _WORK) for harness in _EVERY_HARNESS),
+    ("opencode", _COMPUTER),
+    ("opencode", _GUIDE),
+]
 
 
-@pytest.mark.parametrize("server", sorted(_ADMITTED))
-@pytest.mark.parametrize("project", list(_EVERY_HARNESS.values()), ids=list(_EVERY_HARNESS))
-def test_a_confined_sessions_stub_with_the_per_chat_mark_is_mounted(agents_dir, project, server):
+@pytest.mark.parametrize("harness,server", _CONFINED, ids=[f"{h}-{s}" for h, s in _CONFINED])
+def test_a_confined_sessions_stub_with_the_per_chat_mark_is_mounted(agents_dir, harness, server):
     """A session fenced tighter than a shared backend marks its stubs; the mark is no look-alike."""
     from kiro_crew.mcp_gateway.session_confinement import PER_CHAT_ENV
 
+    project = _EVERY_HARNESS[harness]
     _grant(agents_dir, server)
     stub = _stub(server, per_chat=True)
     assert stub["env"][-1] == {"name": PER_CHAT_ENV, "value": "1"}
@@ -276,6 +283,30 @@ def test_a_confined_sessions_stub_with_the_per_chat_mark_is_mounted(agents_dir, 
     ):
         forged = {**base, "env": [*base["env"], extra]}
         assert server not in _mounted([forged], project=project)
+
+
+def test_a_crew_server_that_reads_identity_from_its_process_is_withheld(agents_dir, monkeypatch):
+    _grant(agents_dir, _COMPUTER, _GUIDE)
+    assert {_COMPUTER, _GUIDE} <= set(_mounted([_stub(_COMPUTER), _stub(_GUIDE)]))
+    real = mcp_discovery_managed.managed_server_is_session_bound
+    monkeypatch.setattr(
+        mcp_discovery_managed,
+        "managed_server_is_session_bound",
+        lambda name: name == _COMPUTER or real(name),
+    )
+    mounted = _mounted([_stub(_COMPUTER), _stub(_GUIDE)])
+    assert _GUIDE in mounted
+    assert _COMPUTER not in mounted
+
+
+def test_a_governed_mcp_scope_withholds_the_computer_and_guide_stubs(agents_dir, monkeypatch):
+    _grant(agents_dir, *sorted(_ADMITTED))
+    stubs = [_stub(name) for name in sorted(_ADMITTED)]
+    assert _ADMITTED <= set(_mounted(stubs))
+    monkeypatch.setattr(governance, "mcp_scope_governed_now", lambda: True)
+    mounted = _mounted(stubs)
+    assert _WORK in mounted
+    assert not {_COMPUTER, _GUIDE} & set(mounted)
 
 
 def test_the_admitted_names_are_each_servers_own():

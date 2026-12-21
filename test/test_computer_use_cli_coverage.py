@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import json
 import sys
 from pathlib import Path
@@ -12,15 +11,11 @@ import pytest
 
 from kiro_crew import agent as agent_mod
 from kiro_crew.agent_sdk.backends import (
-    ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CODEX,
-    ACP_BACKEND_COPILOT,
-    ACP_BACKEND_DEEPSEEK,
     ACP_BACKEND_GOOSE,
     ACP_BACKEND_KAS,
     ACP_BACKEND_MIMOCODE,
     ACP_BACKEND_OPENCODE,
-    ACP_BACKEND_STRANDS,
 )
 from kiro_crew.agent_sdk.drivers import acp as acp_driver
 from kiro_crew.computer_use import cli as cu_cli
@@ -254,16 +249,7 @@ class TestDoctorCommand:
             ("codex", "served", [], None),
             ("opencode", None, [(ACP_BACKEND_OPENCODE,)], _ROUTE_OR_KIRO.format("opencode")),
             ("opencode", "served", [], None),
-            ("goose", None, [(ACP_BACKEND_GOOSE,)], _ROUTE_OR_KIRO.format("goose")),
-            ("copilot", None, [(ACP_BACKEND_COPILOT,)], _ROUTE_OR_KIRO.format("copilot")),
-            ("deepseek", None, [(ACP_BACKEND_DEEPSEEK,)], _ROUTE_OR_KIRO.format("deepseek")),
-            ("strands", None, [(ACP_BACKEND_STRANDS,)], _ROUTE_OR_KIRO.format("strands")),
-            (
-                "antigravity",
-                None,
-                [(ACP_BACKEND_ANTIGRAVITY,)],
-                _ROUTE_OR_KIRO.format("antigravity"),
-            ),
+            ("goose", "served", [(ACP_BACKEND_GOOSE,)], _KIRO_ONLY.format("goose")),
             ("mimocode", "served", [(ACP_BACKEND_MIMOCODE,)], _KIRO_ONLY.format("mimocode")),
             # A stored "kiro" (the removed Kiro CLI harness) runs on KAS.
             ("kiro", None, [(ACP_BACKEND_KAS,)], None),
@@ -274,11 +260,7 @@ class TestDoctorCommand:
             "codex-served",
             "opencode",
             "opencode-served",
-            "goose",
-            "copilot",
-            "deepseek",
-            "strands",
-            "antigravity",
+            "goose-served",
             "mimocode-served",
             "kiro-runs-on-kas",
         ],
@@ -324,27 +306,35 @@ class TestDoctorCommand:
         else:
             assert line in out.splitlines()
 
-    def test_the_routable_backends_are_codex_and_every_single_binary_harness(self):
-        mirrors = Path(cu_cli.__file__).parent.parent / "providers" / "mirrors"
-        callers = {
-            p.stem
-            for p in mirrors.glob("*.py")
-            if any(
-                isinstance(node, ast.Call)
-                and (
-                    (
-                        isinstance(node.func, ast.Name)
-                        and node.func.id == "place_single_binary_array"
-                    )
-                    or (
-                        isinstance(node.func, ast.Attribute)
-                        and node.func.attr == "place_single_binary_array"
-                    )
-                )
-                for node in ast.walk(ast.parse(p.read_text(encoding="utf-8")))
-            )
+    def test_a_governed_mcp_scope_names_opencode_with_the_kiro_only_remedy(
+        self, home, enabled, monkeypatch, capsys
+    ):
+        from kiro_crew.platform import governance
+
+        config = {
+            "agent": {"acp_backend": "opencode"},
+            "mcp_gateway": {"stub_servers": ["kirocrew-computer"]},
         }
-        assert cu_cli._ROUTABLE_BACKENDS == {ACP_BACKEND_CODEX, *callers}
+        (home / "config.json").write_text(json.dumps(config), encoding="utf-8")
+        monkeypatch.setattr(
+            agent_mod, "gateway_routed_names", lambda: frozenset({"kirocrew-computer"})
+        )
+        monkeypatch.setattr(governance, "mcp_scope_governed_now", lambda: True)
+        monkeypatch.setattr(
+            acp_driver,
+            "agent_spec_mcp_refs",
+            lambda agent, *, backends=None: (
+                True,
+                [(b, ["@kirocrew-computer"], True) for b in backends],
+            ),
+        )
+        assert cu_cli.build_doctor_report().get("withheld_on_backend") == "opencode"
+        with pytest.raises(SystemExit):
+            cu_cli.run_computer(["doctor"])
+        assert _KIRO_ONLY.format("opencode") in capsys.readouterr().out.splitlines()
+
+    def test_the_routable_backends_are_codex_and_opencode_only(self):
+        assert cu_cli._ROUTABLE_BACKENDS == {ACP_BACKEND_CODEX, ACP_BACKEND_OPENCODE}
 
     def test_report_errors_go_to_stderr_and_exit_one(self, monkeypatch, capsys):
         _render(monkeypatch, errors=["the probe broke"])

@@ -2600,18 +2600,25 @@ are not a substitute for this session mount.
 The opencode, goose, copilot, deepseek, strands and antigravity mirrors place their array
 through the shared `place_single_binary_array` (`providers/mirrors/opencode.py`),
 which withholds every identity-bound Crew server, from both the spec-described
-half of the array and the pooled broker stubs. The work ledger (`kirocrew-work`),
-Computer Use (`kirocrew-computer`) and the guide (`kirocrew-guide`) are admitted
-only as the gateway's broker stub, and only in its exact shape
-(`is_session_bound_single_binary_stub`, which calls the shape check codex uses,
-`providers/mirrors/crew_stubs.py`): a stdio element running the broker stub module
-under one `--server <name>`, whose `env` is one stub-token pair equal to this
-session's nonempty token, followed for a confined session by only the per-chat
-mark (`session_confinement.PER_CHAT_ENV` set to `1`). It still passes the `tools`
-allowlist and `disabled`. A switched-off tool keeps the stub mounted on opencode
-only while its deny rule is in force; goose, copilot, deepseek, strands and
-antigravity withhold a narrowed server whole, the stub included. A spec-described
-entry for one of these servers, an unbound or foreign stub, and every other
-identity-bound server (`kirocrew-mate` included) stay withheld. So a user of these
-harnesses gets Computer Use and the guide by listing them in
+half of the array and the pooled broker stubs. On every one of them the work ledger
+(`kirocrew-work`) is admitted as the gateway's broker stub. On opencode alone,
+Computer Use (`kirocrew-computer`) and the guide (`kirocrew-guide`) are admitted the
+same way (`admitted_stub_servers`), and only while the `mcp` scope is ungoverned:
+an opencode MCP call carries only its fused `<server>_<tool>` title, so no `mcp`
+rule is asked about it, and while `governance.mcp_scope_governed_now()` answers yes
+neither stub is mounted. goose, copilot, deepseek, strands and antigravity keep
+both withheld. goose's `permission.yaml` can pre-approve a tool and the agent's
+shell can write it, and antigravity's MCP identity on a permission request has
+not been captured through a completed tool call. Each admitted stub must have its
+exact shape (`is_session_bound_single_binary_stub`, which calls the shape check
+codex uses, `providers/mirrors/crew_stubs.py`): a stdio element running the broker
+stub module under one `--server <name>`, whose `env` is one stub-token pair equal
+to this session's nonempty token, followed for a confined session by only the
+per-chat mark (`session_confinement.PER_CHAT_ENV` set to `1`), for a server that
+takes its caller from gatewayd. It still passes the `tools` allowlist and
+`disabled`. A switched-off tool keeps the stub mounted on opencode only while its
+deny rule is in force; the other five withhold a narrowed server whole, the stub
+included. A spec-described entry for one of these servers, an unbound or foreign
+stub, and every other identity-bound server (`kirocrew-mate` included) stay
+withheld. So an opencode user gets Computer Use and the guide by listing them in
 `mcp_gateway.stub_servers`, as long as the agent spec's `tools` grants them.
