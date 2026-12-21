@@ -1624,6 +1624,7 @@ class TestWindowsRespellings:
         "Remove-Item -Recurse:<##>$true -Force ~",
         "Remove-Item -Recurse -Force -LiteralPath:<# x #>C:\\",
         "Remove-Item -Recurse -Force -Path C:\\x,<##>~",
+        "Remove-Item -Recurse -Force -Path:<##>{<##>~ }",  # as -Path:{~ }, read as -Path:{ ~ }
         # the reading that leaves those comments in place still counts
         "Write-Output -InputObject:<##>\\\nRemove-Item -Recurse -Force <#\n#> ~",
     )
@@ -1642,7 +1643,6 @@ class TestWindowsRespellings:
         "Remove-Item -Recurse -Force -WhatIf:<# a #><# b #>$true ~",
         "rm -rf ./x,<##>~",  # one word, as without the comment
         "Remove-Item -Recurse -Force ./b,# x,<##>~\n./c",  # a line comment holds it
-        "Remove-Item -Recurse -Force -Path:<##>{<##>~ }",  # read as -Path:{~ }
         "Remove-Item -Recurse -Force -Path:<##># ; Remove-Item -Recurse -Force ~",
     )
 
