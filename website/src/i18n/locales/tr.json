@@ -17022,7 +17022,7 @@
         "network_error_during_preview": "Önizleme sırasında ağ hatası",
         "plan_memory_files": "Plan bellek dosyaları:",
         "replace": "Değiştir",
-        "replace_mode_will_overwrite_existing_data_contin": "“Değiştir” modu mevcut verilerin üzerine yazar. Devam etmek istiyor musunuz?",
+        "replace_mode_will_overwrite_existing_data_contin": "“Değiştir”, bu kurulumun verilerinin ve ayar dosyalarından arşivde bulunan her birinin üzerine arşivdekileri yazar; buna o dosyalardaki onay, kanca ve korumalı alan ayarları da dahildir. Arşivin mesaj zamanlamaları duraklatılmaz. Yalnızca kendi oluşturduğunuz bir yedeği içe aktarın. Devam etmek istiyor musunuz?",
         "settings_kept_name_config": "ajan ve ağ geçidi ayarları",
         "settings_kept_name_config_local": "yerel ayar geçersiz kılmaları",
         "settings_kept_name_notifications": "bildirim ayarları",
