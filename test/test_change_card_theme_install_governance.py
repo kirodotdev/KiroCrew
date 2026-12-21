@@ -364,9 +364,10 @@ def test_a_card_press_with_no_proposing_session_fails_closed(
     resp = _press(state, rec["id"], monkeypatch)
 
     assert resp.status == 403
-    assert json.loads(resp.text)["error"] == (
-        "theme installation blocked (card has no proposing session)"
-    )
+    assert json.loads(resp.text) == {
+        "error": "theme installation blocked (card has no proposing session)",
+        "code": "theme_install_no_proposer",
+    }
     assert asked == []
     assert list(themes_root.iterdir()) == []
     assert [(d["outcome"], d["reason"]) for d in decisions] == [

@@ -1059,7 +1059,11 @@ def _theme_install_admission(
         reason = "card has no proposing session (fail-closed)"
         _audit_theme_install_governance("denied", None, reason=reason, operation=operation)
         return web.json_response(
-            {"error": "theme installation blocked (card has no proposing session)"}, status=403
+            {
+                "error": "theme installation blocked (card has no proposing session)",
+                "code": "theme_install_no_proposer",
+            },
+            status=403,
         )
     key = session_key or ""
     # Governance admission gate: installing a pack ingests third-party content
