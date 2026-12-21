@@ -2996,12 +2996,20 @@ Without `--expect-pid` the command is unchanged:
    ends the stop command; a missing secret, refusal, malformed response, or
    transport failure retains the ordinary no-gateway diagnostic. This fallback never converts the pid sidecar into
    authority to signal a process.
-3. `platform_compat.process_command_line(pid)` to verify it's a KiroCrew process —
-   `/proc/<pid>/cmdline` (Linux), `ps -o command=` (macOS), `Win32_Process.CommandLine`
-   via WMI (Windows). The Windows venv `kirocrew.exe` re-execs `python.exe`, so the
-   match is on the command line (`-m kiro_crew gateway` / `\Scripts\kirocrew.exe gateway`),
-   not the image name. `_args_look_like_kirocrew` parses the command line structurally
-   and keys on a server subcommand plus a recognised module name. The module name is
+3. `_is_kirocrew_process(pid)` verifies it's a Kiro Crew process from its arguments:
+   `platform_compat.process_argv(pid)` on Linux (`/proc/<pid>/cmdline` split on its
+   NULs) and macOS (`KERN_PROCARGS2`, same user or root only), and on Windows the
+   `Win32_Process.CommandLine` string from `process_command_line(pid)`, split by the
+   Microsoft C runtime's argv rules (`port_resolution._windows_argv`). The Windows venv
+   `kirocrew.exe` re-execs `python.exe`, so the match is on the arguments
+   (`-m kiro_crew gateway` / `\Scripts\kirocrew.exe gateway`), not the image name.
+   `_argv_look_like_kirocrew` matches only the program being run: a `kirocrew`
+   argv[0] followed by a server subcommand, or a Python argv[0] whose own options lead
+   to `-m <module> <subcommand>` or to a `kirocrew` script and a server subcommand
+   (`-c` or `-` means not a gateway). The same words later in another program's
+   arguments (`ssh -L ... host kirocrew gateway`) never match. A dynamic loader at
+   argv[0] (`ld-linux-*.so.* --library-path <dirs> <python> ...`) is skipped with its
+   options by `session_pid_harness._without_dynamic_loader`. The module name is
    matched against `port_resolution._gateway_module_roots()`: always `kiro_crew`, plus
    the top-level module of every installed `kirocrew.plugins` entry point, so a composed
    edition whose launcher execs its own module with `-m` classifies without the core
