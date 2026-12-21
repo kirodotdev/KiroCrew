@@ -459,6 +459,84 @@ def test_every_record_is_rebuilt_in_a_new_home_as_the_item_it_was_sent_from(home
     assert sorted(_read_in_fresh_crew(stage)) == source
 
 
+@pytest.mark.parametrize(
+    "store, title, kind",
+    [("", "user.timezone", "fact"), ("member-alice", "user.city", "fact"), ("", "", "rule")],
+    ids=["global fact", "member fact", "global lesson"],
+)
+def test_an_edit_while_a_pass_reads_never_sends_a_record_a_restore_refuses(
+    home, tmp_path_factory, monkeypatch, store, title, kind
+) -> None:
+    """The owner saves a new text for an item in the middle of a pass's read of it.
+
+    The edit lands right after the pass's first read of the stored values. Whichever
+    text the pass then sends, the record's text and its stored value are the same
+    save, so the account's snapshot restores, and restores as what was sent.
+    """
+    from kiro_crew.memory_cloud_sync.restore_snapshot import materialize
+
+    label = next(label for label, name in _stores(home).items() if name == store)
+    before = next(
+        item
+        for at, item in _listed(home)
+        if at == label and item.kind == kind and (item.title or "") == title
+    )
+
+    def read_here() -> str:
+        """The fingerprint a pass reads for the item now."""
+        return next(row[2] for row in _read(home) if row[:2] == [label, before.id])
+
+    saved_before = read_here()
+    after_text = "Saved again while the pass was reading: quokkaedit."
+    vectors = home.tiers[store]
+    read = vectors._fetch_all_locked
+    edits: list[str] = []
+    refused: list[object] = []
+
+    def read_then_edit(sql, *args, **kwargs):
+        rows = read(sql, *args, **kwargs)
+        if "value_json" in sql and not edits:
+            edits.append(sql)
+            key = before.id.partition(":")[2]
+            held = vectors.get_semantic(key)
+            value: object = after_text
+            if kind == "rule":
+                # A lesson's key is a digest of its rule, so the owner's edit of the
+                # same row is a change of another of its fields.
+                value = {**json.loads(held["value_json"]), "negative": after_text}
+            if store:
+                # A crewmate's store keeps a conflicting write for review instead of
+                # applying it, so the accepted edit is written to the row itself.
+                with vectors._db_lock:
+                    vectors.db.execute(
+                        "UPDATE memory_items SET value_json = ? WHERE key = ? AND is_deleted = 0",
+                        (json.dumps(value, ensure_ascii=False), key),
+                    )
+                    vectors.db.commit()
+                refused.append(None)
+            else:
+                refused.append(vectors.set_semantic(key, value, held["confidence"], held["source"]))
+        return rows
+
+    monkeypatch.setattr(vectors, "_fetch_all_locked", read_then_edit)
+    try:
+        home.run()
+    finally:
+        monkeypatch.setattr(vectors, "_fetch_all_locked", read)
+    saved_after = read_here()
+    assert refused == [None] and saved_after != saved_before, "the edit landed during the pass"
+    # Its own numbered directory: a sibling named after this test's would still be
+    # there when the next case is given the same name.
+    stage = tmp_path_factory.mktemp("restored")
+    stage.chmod(0o700)
+
+    _version, revisions = materialize(BytesIO(_snapshot(home)), home.instance, stage)
+
+    assert len(revisions) == len(_sent(home))
+    restored = next(row[2] for row in _read_in_fresh_crew(stage) if row[:2] == [label, before.id])
+    assert restored in (saved_before, saved_after), "one save, never a mix of the two"
+
+
 def test_an_episode_whose_recall_validity_is_unproven_is_held_and_can_still_be_deleted(
     home,
 ) -> None:

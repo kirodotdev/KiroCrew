@@ -51,6 +51,40 @@ _TOMBSTONES = kinds.handlers(
 )
 
 
+#: The columns of a lesson or fact row its item is built from, in every lineage.
+_NATIVE_COLUMNS = ("key", "value_json", "confidence", "source", "created_at", "updated_at")
+#: What a private store's fact row adds to them. Its lesson listing reads neither.
+_FACT_COLUMNS = ("session_key", "derived_from")
+
+
+@dataclass(frozen=True)
+class _SemanticRow:
+    """One live lesson or fact row as a single read of the index saw it."""
+
+    native: dict[str, Any]
+    fact_columns: dict[str, Any]
+    #: The recall policy and facets that belong to the row, as record metadata.
+    details: dict[str, str]
+
+    @property
+    def value(self) -> str:
+        """The value JSON the store holds for the row."""
+        value: str = self.native["value_json"]
+        return value
+
+    def item(self, *, lesson: bool) -> MemoryItem | None:
+        """The row as the provider lists it; ``None`` for a lesson it cannot read.
+
+        Built by the provider's own row readers, which a restore also uses to check a
+        record, so the text a record carries is the text of the value it carries.
+        """
+        from kiro_crew.memory_provider import builtin
+
+        if lesson:
+            return builtin._lesson_item(dict(self.native))
+        return builtin._fact_item({**self.native, **self.fact_columns})
+
+
 @dataclass(frozen=True)
 class LocalItem:
     """One saved item of one store of the instance."""
@@ -121,8 +155,12 @@ class StoreLocal:
             raise ProviderUnavailable("Crew's memory index is not ready")
         return vectors
 
-    def _values(self) -> dict[str, tuple[str, dict[str, str]]]:
-        """Read current native semantic values and the recall policy that belongs to them."""
+    def _semantic_rows(self) -> dict[str, _SemanticRow]:
+        """Every live lesson and fact row, each read whole by one statement.
+
+        A row gives its item, the value JSON the record carries and the recall policy
+        that belongs to it, so the three cannot come from different moments of the row.
+        """
         from kiro_crew import memory_record_metadata
 
         vectors = self._vectors()
@@ -133,12 +171,13 @@ class StoreLocal:
         axes = ("scope", "surface", "crew", "session_key", "derived_from") if private else ()
         extra = "".join(", s." + k for k in axes)
         condition = " AND s.kind IN ('fact','directive')" if private else ""
+        native = ",".join("s." + k for k in _NATIVE_COLUMNS)
         rows = vectors._fetch_all_locked(
-            f"SELECT s.key,s.value_json,{policy}{extra} FROM {table} s LEFT JOIN memory_record_meta m "
+            f"SELECT {native},{policy}{extra} FROM {table} s LEFT JOIN memory_record_meta m "
             f"ON m.record_id='key:' || s.key WHERE s.is_deleted=0{condition}",
             (),
         )
-        values = {}
+        found = {}
         for row in rows:
             details = {}
             if row["meta_status"] is not None:
@@ -151,8 +190,12 @@ class StoreLocal:
                 details["crew.facets"] = json.dumps(
                     {k: row[k] for k in axes}, ensure_ascii=False, separators=(",", ":")
                 )
-            values[row["key"]] = row["value_json"], details
-        return values
+            found[row["key"]] = _SemanticRow(
+                {k: row[k] for k in _NATIVE_COLUMNS},
+                {k: row[k] for k in _FACT_COLUMNS if k in axes},
+                details,
+            )
+        return found
 
     def confirmed_deletions(self, item_ids: set[str]) -> set[str]:
         """The missing items whose kind keeps a tombstone, and whose tombstone is there."""
@@ -172,7 +215,7 @@ class StoreLocal:
         from kiro_crew.memory_provider.builtin import BUILTIN
         from kiro_crew.memory_provider.migration import iter_items
 
-        values = await asyncio.to_thread(self._values)
+        rows = await asyncio.to_thread(self._semantic_rows)
         episodes = await asyncio.to_thread(lambda: local_episodes(self._vectors()))
         found: list[LocalItem] = []
         async for item in iter_items(BUILTIN, self._scope):
@@ -187,11 +230,13 @@ class StoreLocal:
                     raise ProviderUnavailable("Episode inventory changed; retry the pass")
                 item = episode
             elif kind.carry == kinds.CARRY_VALUE:
-                stored = values.get(kind.key(item.id))
-                if not stored:
+                # The listing says the row is there; the row read says what it holds.
+                row = rows.get(kind.key(item.id))
+                read = row.item(lesson=kind is kinds.LESSON) if row else None
+                if row is None or read is None or kinds.classify(read.kind, read.id) is not kind:
                     raise ProviderUnavailable("Semantic inventory changed; retry the pass")
-                value, details = stored
-                item = replace(item, meta={**item.meta, **details})
+                value = row.value
+                item = replace(read, meta={**read.meta, **row.details})
             found.append(LocalItem(self.label, item, value))
         found.extend(await asyncio.to_thread(self._markdown))
         return found

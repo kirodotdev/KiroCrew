@@ -18,6 +18,7 @@ import pytest
 from member_memory_helpers import forget_declared_stores, write_member_home
 from memory_cloud_sync_helpers import (
     FakeBff,
+    FakeInstance,
     allow_sync,
     bff_error,
     fake_login,
@@ -165,6 +166,56 @@ def test_allowing_sync_again_ends_the_wait_without_waiting_an_hour(
 
     assert _visit() is True
     assert service.read_status()["stopped"] == "" and len(rounds.passes) == 1
+
+
+@pytest.mark.parametrize("how", ["setting", "policy"])
+def test_turning_sync_off_between_two_uploads_of_a_round_sends_nothing_after_it(
+    login, home, monkeypatch, how
+) -> None:
+    """The controls are asked when each request is sent, not only when the round begins.
+
+    The real upload session sends a round's two items. The owner turns sync off (or a
+    policy forbids it) as soon as the first one has reached the service: the second
+    is never sent, and the round ends as a round refused at its start does.
+    """
+    from kiro_crew.apps import kiro_calls
+    from kiro_crew.memory_cloud_sync import engine
+    from kiro_crew.memory_provider.contract import NewItem
+
+    local = FakeInstance()
+    local.save(NewItem(kind="fact", text="Eastern time", title="user.timezone"))
+    local.save(NewItem(kind="fact", text="Tabs", title="user.indent"))
+    monkeypatch.setattr(service, "InstanceLocal", lambda stores: local)
+    monkeypatch.setattr(engine, "WRITE_PAUSE_SECS", 0.0)
+    reach_service = kiro_calls.call_kiro_as_crew
+    uploads: list[str] = []
+    codes: list[str] = []
+
+    async def reach_then_turn_off(operation, payload, **how_sent):
+        answer = await reach_service(operation, payload, **how_sent)
+        if operation == "PutMemory" and payload["namespace"] != records.INSTANCES_NAMESPACE:
+            uploads.append(payload["content"])
+            if not codes:
+                codes.append(refuse_sync(monkeypatch, home, how))
+        return answer
+
+    monkeypatch.setattr(kiro_calls, "call_kiro_as_crew", reach_then_turn_off)
+
+    status = asyncio.run(service.run_round())
+
+    assert len(uploads) == 1, "the first item was sent, the second was not"
+    assert login.sign_in.sent[-1][0] == "PutMemory", "no request followed that upload"
+    assert status["stopped"] == codes[0] and "error" not in status and "pass" not in status
+    assert status["next_round_at"] - status["finished_at"] == service.REFUSED_RETRY_SECS
+    sent_before = list(login.sign_in.sent)
+    # Still off: the next visit asks the controls and sends nothing.
+    assert _visit() is False and login.sign_in.sent == sent_before
+
+    allow_sync(monkeypatch, home, how)
+    assert _visit() is True
+
+    again = service.read_status()
+    assert again["stopped"] == "" and "error" not in again and len(uploads) == 2
 
 
 def test_settings_that_cannot_be_read_send_nothing(rounds, home, monkeypatch) -> None:

@@ -226,7 +226,11 @@ def _seeded(store: _Store) -> dict[str, str]:
 
 def _controls(audit_tool: str = "") -> str:
     """This Crew's own controls (:mod:`.control`) as a load's refusal code, or ``""``."""
-    refused = control.refusal(audit_tool=audit_tool)
+    return _control_code(control.refusal(audit_tool=audit_tool))
+
+
+def _control_code(refused: str) -> str:
+    """The load's code for an answer of :func:`.control.refusal`."""
     return UNAVAILABLE if refused == control.UNREADABLE else refused
 
 
@@ -327,12 +331,17 @@ def _as_owner(
         raise LoadRefused(UNAVAILABLE) from None
 
 
-async def _pinned_login() -> tuple[str, Any]:
-    """One captured credential, and the sign-in generation it belongs to."""
+async def _pinned_login(audit_tool: str = "") -> tuple[str, Any]:
+    """One captured credential, and the sign-in generation it belongs to.
+
+    Each request the credential then sends asks this Crew's own controls again
+    (:func:`.cloud.still_allowed`); *audit_tool* names the caller in a refusal's record.
+    """
     from kiro_crew.memory_cloud_sync.restore import _login
 
     generation, _ = await asyncio.to_thread(_as_owner, lambda: None)
     remote = await _login()
+    remote.audit_tool = audit_tool
     # A sign-out or another sign-in during the capture is another person's credential.
     await asyncio.to_thread(_as_owner, lambda: None, generation)
     return generation, remote
@@ -360,7 +369,11 @@ async def sources(migrating: bool | None) -> tuple[list[dict[str, Any]], str]:
         _, remote = await _pinned_login()
     except LoadRefused as refusal:
         return [], refusal.code
-    catalog = await remote.catalog()
+    try:
+        catalog = await remote.catalog()
+    except cloud.SyncRefused as refused:
+        # Turned off, or forbidden, while the list was being read.
+        return [], _control_code(refused.kind)
     found = [
         {"id": instance_id, "name": safe_label(label), "synced_at": synced_at}
         for instance_id, (label, synced_at) in catalog.items()
@@ -555,12 +568,24 @@ async def _staging() -> AsyncIterator[_Staging]:
 
 
 async def _load(instance_id: str, migrating: bool | None) -> dict[str, Any]:
-    global _boot_failure
     reason = await asyncio.to_thread(availability, migrating, audit_tool=AUDIT_LOAD)
     if reason:
         raise LoadRefused(reason)
     own = await asyncio.to_thread(_registered, instance_id)
-    generation, remote = await _pinned_login()
+    generation, remote = await _pinned_login(AUDIT_LOAD)
+    try:
+        return await _staged(instance_id, own, generation, remote)
+    except cloud.SyncRefused as refused:
+        # Turned off, or forbidden, after the load began: the request was not sent,
+        # the stage is discarded, and the load ends as one refused at its start does.
+        raise LoadRefused(_control_code(refused.kind)) from None
+
+
+async def _staged(
+    instance_id: str, own: sync_instance.Instance, generation: str, remote: Any
+) -> dict[str, Any]:
+    """Download, build and publish the stage of one load, under its pinned login."""
+    global _boot_failure
     async with _staging() as staging:
         owner = await remote.download(instance_id, staging.write)
         if not records.is_owner_binding(owner) or own.owner_binding != owner:

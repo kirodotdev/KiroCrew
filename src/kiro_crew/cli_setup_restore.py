@@ -26,7 +26,7 @@ from kiro_crew.config.paths import (
 )
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS
 from kiro_crew.mcp_caller import SOURCE_PROTECTED, resolve_own_identity
-from kiro_crew.memory_cloud_sync.cloud import CloudError
+from kiro_crew.memory_cloud_sync.cloud import CloudError, SyncRefused
 from kiro_crew.memory_cloud_sync.restore_snapshot import InvalidSnapshot
 from kiro_crew.platform import boot_platform
 from kiro_crew.sandbox_unavailable import agent_confinement_evidence
@@ -67,23 +67,32 @@ def _sync_allowed() -> None:
     """Refuse when this Crew's own controls turn account memory sync off.
 
     Called once the signed-in home's policy is installed and before anything is
-    listed, so a refused restore sends no request.
+    listed, so a refused restore sends no request. Each request asks again when it
+    is sent (:func:`kiro_crew.memory_cloud_sync.cloud.still_allowed`), and a restore
+    stopped there ends with the same sentence.
     """
     from kiro_crew.memory_cloud_sync import control
 
     refused = control.refusal(audit_tool="memory_restore_cli")
+    if refused:
+        raise _Refused(_sync_refused(refused))
+
+
+def _sync_refused(refused: str) -> str:
+    """What the owner is told for the answer *refused* of this Crew's own controls."""
+    from kiro_crew.memory_cloud_sync import control
+
     if refused == control.OFF_POLICY:
-        raise _Refused(
+        return (
             "Your administrator's security policy does not allow memory sync with the "
             f"Kiro account ({control.SCOPE}). Nothing was restored."
         )
     if refused == control.OFF_SETTING:
-        raise _Refused(
+        return (
             f"Memory sync with the Kiro account is turned off in this Crew ({control.SETTING}). "
             "Turn it on to restore. Nothing was restored."
         )
-    if refused:
-        raise _Refused("Could not read this Crew's settings. Nothing was restored.")
+    return "Could not read this Crew's settings. Nothing was restored."
 
 
 def _destination(home: Path, name: str) -> Path:
@@ -250,6 +259,9 @@ def restore_memory(name: str) -> None:
     except InvalidSnapshot as exc:
         # This type carries only the line number, never the rejected record.
         raise SystemExit(f"{exc} Nothing was restored.") from None
+    except SyncRefused as exc:
+        # Turned off, or forbidden, after the entry check: the request was not sent.
+        raise SystemExit(_sync_refused(exc.kind)) from None
     except CloudError as exc:
         message = {
             "kiro_region_unsupported": "No verified Kiro Files endpoint for this sign-in region.",

@@ -11,6 +11,16 @@ import pytest
 from kiro_crew import cli
 from kiro_crew import cli_setup_restore as picker
 from kiro_crew.mcp_caller import SOURCE_PROTECTED, OwnIdentity
+from kiro_crew.memory_cloud_sync import control as sync_control
+
+
+@pytest.fixture
+def real_restore():
+    """The restore module itself. Ask for it before ``setup``, which puts a stand-in
+    in its place."""
+    from kiro_crew.memory_cloud_sync import restore
+
+    return restore
 
 
 @pytest.fixture
@@ -28,6 +38,9 @@ def setup(tmp_path, monkeypatch):
     monkeypatch.setattr(picker, "resolve_own_identity", OwnIdentity)
     monkeypatch.setattr(picker, "boot_platform", lambda cfg: None)
     monkeypatch.setattr(picker, "KiroCrewConfig", SimpleNamespace(load=lambda: object()))
+    # The picker's flow is the same wherever it runs; the host that cannot restore
+    # has its own test, which replaces this answer.
+    monkeypatch.setattr(sync_control, "host_can_restore", lambda: True)
 
     store = Mock()
     store.signin_generation.return_value = "original"
@@ -392,3 +405,64 @@ def test_a_crew_with_account_sync_off_restores_nothing_and_lists_nothing(
     setup.remote.list_instances.assert_not_called()
     setup.store.with_signout_lock.assert_not_called()
     assert not setup.target.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the restore itself publishes under POSIX checks")
+@pytest.mark.parametrize(
+    "how, named",
+    [("setting", "memory.cloud_sync_enabled"), ("policy", "security policy")],
+)
+def test_sync_turned_off_while_the_picker_is_open_starts_no_download(
+    real_restore, setup, monkeypatch, capsys, how, named
+) -> None:
+    """The restore module itself runs under the picker; only the call function is a fake.
+
+    The list is fetched and shown. The owner turns sync off (or a policy forbids it)
+    before choosing. The choice then sends nothing: no owner check, no Files session,
+    no snapshot, and the command ends with the sentence its entry check gives.
+    """
+    from memory_cloud_sync_helpers import refuse_sync
+
+    from kiro_crew.apps import kiro_calls
+    from kiro_crew.memory_cloud_sync import records, restore_remote
+
+    (setup.home / "config.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setitem(sys.modules, "kiro_crew.memory_cloud_sync.restore", real_restore)
+    login = restore_remote.RestoreRemote()
+    login._signed = kiro_calls.SignedCall(
+        "https://kiro.example", {"Authorization": "Bearer synthetic"}, rejected="synthetic"
+    )
+    login._origin, login._token_type = "https://files.example", "SSO_OIDC"
+
+    async def from_login(cls):
+        return login
+
+    monkeypatch.setattr(restore_remote.RestoreRemote, "from_login", classmethod(from_login))
+    source = "c" * 32
+    row = records.instance_input(source, "Laptop", host="host", version="1", synced_at=123)
+    listed = {**row, "memoryId": row["clientToken"], "status": "active"}
+    sent: list[str] = []
+
+    async def call(operation, payload, *, signed=None, upstream=None):
+        sent.append(operation)
+        return {"memories": [listed]} if operation == "ListMemories" else {}
+
+    monkeypatch.setattr(kiro_calls, "call_kiro_as_crew", call)
+    monkeypatch.setattr(
+        restore_remote.aiohttp, "ClientSession", lambda **_: pytest.fail("a download began")
+    )
+
+    def choose(_prompt: str) -> str:
+        refuse_sync(monkeypatch, setup.home, how)
+        return "1"
+
+    monkeypatch.setattr("builtins.input", choose)
+
+    with pytest.raises(SystemExit) as stopped:
+        picker.restore_memory("new-home")
+
+    assert "1. Laptop" in capsys.readouterr().out, "the list was shown before the change"
+    assert named in str(stopped.value) and "Nothing was restored" in str(stopped.value)
+    assert sent == ["ListMemories"], "nothing was sent after the owner turned sync off"
+    assert not setup.target.exists()
+    assert not list(setup.home.parent.glob(".crew-restore-*"))

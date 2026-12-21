@@ -8710,7 +8710,9 @@ after About you and before the tour (`OnboardingFlow`, a stage of step 2 so the 
 step numbers do not move); it is offered only on a first run the host confirms, to the owner,
 outside a relayed pane and a replay. The page renders the gateway's answer and decides
 nothing itself. The discovery GET supplies `restart_required`, `completed`, or
-`activation_failed` with a fixed reason and `stage_kept`, and for an empty list a `reason`
+`activation_failed` with `stage_kept` and the code the activation refused with as
+`activation_reason` (present only with `activation_failed`). `reason` is the list's own and
+nothing else, so a refused activation never replaces it; for an empty list it comes
 with `retry` (`restore_live.retry_of`): `auto` for a reason that clears by itself (memory
 still being prepared, the registration in flight, a load running), which the page asks about
 again every 3 s; `ask` for one the owner can change elsewhere (sign in, turn sync on, wait
@@ -8719,7 +8721,16 @@ for the service), which gets a Try again button; empty when there is nothing to 
 and `terminal_restore` whether the terminal command is an option here; the page names the
 command on one line only then. On a host that cannot restore the page offers neither, and
 `kirocrew setup --restore-memory` says so as its first act, before it inspects a home,
-reads a sign-in or lists a backup. The page polls while pending and reports completion only
+reads a sign-in or lists a backup. The page reads the answer as three separate things. The
+outcome of the last activation (`status`) is drawn as its own notice: a kept stage asks for
+another restart and nothing else; a discarded stage's notice sits above whatever the list
+says now. The list's reason is drawn by its kind: a result (`no_instances`) and a refusal
+(this Crew, this host or the account cannot take a load, or cannot yet) as a sentence, a
+failed lookup (`unavailable`, `cloud_unavailable`, `account_unverified`, `forbidden`,
+`snapshot_expired`, `source_changed`, `not_found`) as an error notice with Try again. `retry`
+decides whether a result or a refusal offers Try again. With a discarded stage and no
+instances the reason and the retry are shown without a press on the entry point. The page
+polls while pending and reports completion only
 after publication. A refused activation leaves the original data intact. Another sign-in, a
 changed destination or an expired stage requires fresh selection and confirmation. A busy
 destination, a held vault lock or an unreadable file retains the pending stage for a later restart. An old, incomplete live-import receipt still blocks upload and

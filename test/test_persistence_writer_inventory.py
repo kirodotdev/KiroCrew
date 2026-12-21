@@ -94,6 +94,10 @@ EXEMPT = {
     # Reached only from ``blocking_put``: an owner's move, import or item edit into
     # Crew's own memory, never an automatic writer.
     "memory_provider/builtin.py::_merge_lesson": "explicit user edit",
+    # Account sync applying a delete the owner made in Kiro Files: it blanks the named
+    # document through the store's own writers and saves no new memory. Forgetting
+    # survives the switch, as the owner's own edits above do.
+    "memory_cloud_sync/local.py::_write_blank_document": "applies the owner's delete",
     # Internal helpers: they hold no policy and are reached through the callers
     # above, which are classified.
     "memory.py::add_preference": "internal helper, caller decides",

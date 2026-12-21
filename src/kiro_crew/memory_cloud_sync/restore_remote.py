@@ -201,6 +201,8 @@ class RestoreRemote:
     _signed: kiro_calls.SignedCall
     _origin: str
     _token_type: str
+    #: The name a request the security policy refuses is written under.
+    audit_tool: str = ""
 
     @classmethod
     async def from_login(cls) -> RestoreRemote:
@@ -231,6 +233,7 @@ class RestoreRemote:
         return remote
 
     async def _bff(self, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
+        await cloud.still_allowed(operation, audit_tool=self.audit_tool)
         try:
             return await kiro_calls.call_kiro_as_crew(operation, payload, signed=self._signed)
         except kiro_calls.KiroCallError as exc:
@@ -320,7 +323,9 @@ class RestoreRemote:
                     "User-Agent": _CLIENT,
                 },
             ) as http:
+                await cloud.still_allowed("FilesSession", audit_tool=self.audit_tool)
                 session = await _files_session(http, self._origin, self._signed, self._token_type)
+                await cloud.still_allowed("FilesDownload", audit_tool=self.audit_tool)
                 async with http.get(
                     url,
                     headers={

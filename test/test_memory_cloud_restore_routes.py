@@ -284,6 +284,73 @@ async def test_an_empty_list_carries_its_reason(gateway, monkeypatch, reason) ->
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "found, reason, retry",
+    [
+        ([], restore_live.NO_INSTANCES, "ask"),
+        ([], restore_live.MIGRATION_RUNNING, "auto"),
+        ([], "cloud_unavailable", "ask"),
+        ([{"id": SOURCE, "name": "Old laptop", "synced_at": 1_800_000_000}], "", ""),
+    ],
+)
+async def test_a_refused_activation_is_named_apart_and_the_lists_reason_survives(
+    gateway, monkeypatch, found, reason, retry
+) -> None:
+    """``reason`` and ``retry`` stay the list's; the activation's code has its own field."""
+
+    async def listed(migrating):
+        return found, reason
+
+    failure = dict(
+        status="activation_failed",
+        reason=restore_live.SIGN_IN_CHANGED,
+        stage_kept=False,
+        instanceId=SOURCE,
+        importedRecords=3,
+    )
+    monkeypatch.setattr(restore_live, "sources", listed)
+    monkeypatch.setattr(restore_live, "activation_failure", lambda: failure)
+    response = await routes.api_memory_cloud_restore_instances(_owner(gateway, LIST))
+    assert response.status == 200
+    assert _json(response) == {
+        "instances": found,
+        "reason": reason,
+        "retry": retry,
+        "can_restore": True,
+        "terminal_restore": True,
+        "loaded": None,
+        "interrupted": "",
+        "status": "activation_failed",
+        "activation_reason": restore_live.SIGN_IN_CHANGED,
+        "stage_kept": False,
+        "instanceId": SOURCE,
+        "importedRecords": 3,
+    }
+    # The record the activation wrote is read, never rewritten.
+    assert failure["reason"] == restore_live.SIGN_IN_CHANGED
+
+
+@pytest.mark.asyncio
+async def test_an_answer_without_a_refused_activation_carries_no_activation_reason(
+    gateway, monkeypatch
+) -> None:
+    monkeypatch.setattr(
+        restore_live,
+        "read_record",
+        lambda: {
+            "state": restore_live.restore_record.STATE_PENDING,
+            "destination": "generation",
+            "source_id": SOURCE,
+            "count": 3,
+        },
+    )
+    answer = _json(await routes.api_memory_cloud_restore_instances(_owner(gateway, LIST)))
+    assert answer["status"] == "restart_required"
+    assert "activation_reason" not in answer
+    assert answer["reason"] == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "reason, retry, terminal",
     [
         # Clears by itself: the page asks again without the owner.

@@ -13,6 +13,10 @@ provider, the profile and the token type. The access token is no part of it. A
 sign-in renews its token many times and stays the same identity; a new sign-in, a
 profile choice, another provider or another endpoint is a different one.
 
+**This Crew's own controls.** :func:`still_allowed` asks them (:mod:`.control`) before
+each request is sent, not only when a round or a load begins: once the owner turns
+sync off, or a policy forbids it, the next request is not sent (:class:`SyncRefused`).
+
 Every failure is a :class:`CloudError` whose ``kind`` is what the pass acts on.
 An upload session holds no credential. No error carries credentials or memory text.
 """
@@ -26,8 +30,13 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.memory_cloud_sync import control
+
 if TYPE_CHECKING:
     from kiro_crew.apps.kiro_calls import SignedCall
+
+#: The name a refused round is written under in the security event log.
+AUDIT_ROUND = "memory_cloud_sync_round"
 
 #: Changes one listing page asks for: the most the API takes.
 LIST_PAGE_SIZE = 1000
@@ -94,6 +103,26 @@ class CloudError(Exception):
         super().__init__(f"{operation}: {kind}")
         self.operation = operation
         self.kind = kind
+
+
+class SyncRefused(CloudError):
+    """A request this Crew's own controls stopped before it was sent.
+
+    ``kind`` is the answer of :func:`.control.refusal`, the one a round or a load
+    refused at its start reports.
+    """
+
+
+async def still_allowed(operation: str, *, audit_tool: str = "") -> None:
+    """Ask this Crew's own controls before *operation* is sent; raise when they refuse.
+
+    Every request of this feature passes here first: an upload session's call, and
+    each request of a restore. The setting and the policy are read again each time,
+    so turning sync off stops a round or a load at its next request.
+    """
+    refused = await asyncio.to_thread(control.refusal, audit_tool=audit_tool)
+    if refused:
+        raise SyncRefused(operation, refused)
 
 
 @dataclass(frozen=True)
@@ -203,6 +232,7 @@ class UploadSession:
 
         if operation not in ("GetMemory", "PutMemory", "DeleteMemory", "ListMemoryChanges"):
             raise ValueError("unknown upload operation")
+        await still_allowed(operation, audit_tool=AUDIT_ROUND)
         # Sign again for every request: a long pass outlives an access token, and a
         # renewed token of the pinned identity is the one the service accepts. The
         # request is sent with exactly the call that was compared, so a sign-in that

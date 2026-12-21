@@ -9,6 +9,8 @@ from io import BytesIO
 from unittest.mock import AsyncMock
 
 import pytest
+from member_memory_helpers import forget_declared_stores, write_member_home
+from memory_cloud_sync_helpers import refuse_sync
 
 from kiro_crew.apps import kiro_calls
 from kiro_crew.apps.rpc_cbor import cbor_decode, cbor_encode
@@ -540,3 +542,69 @@ async def test_a_login_that_is_not_one_bearer_token_sends_nothing_to_files(wire,
     with pytest.raises(cloud.CloudError, match="sign_in"):
         await signed.download(ID, remote.file_sink(BytesIO()))
     assert [url for _, url, _ in wire.calls] == [BFF + "GetMemory"]
+
+
+# -- this Crew's own controls are asked when each request is sent --
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    """A home whose setting a test can turn off while a restore is under way."""
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    write_member_home(tmp_path)
+    forget_declared_stores(monkeypatch)
+    return tmp_path
+
+
+@pytest.mark.parametrize("how", ["setting", "policy"])
+async def test_sync_turned_off_after_the_list_sends_no_request_of_the_download(
+    wire, home, monkeypatch, how
+):
+    signed = await remote.RestoreRemote.from_login()
+    wire.replies = [bff({"memories": [registration()]})]
+    assert await signed.instances() == {ID: "This home"}
+
+    # The owner turns sync off (or a policy forbids it) while the list is on screen.
+    code = refuse_sync(monkeypatch, home, how)
+    kept = BytesIO()
+
+    with pytest.raises(cloud.SyncRefused) as stopped:
+        await signed.download(ID, remote.file_sink(kept))
+
+    assert stopped.value.kind == code
+    assert len(wire.calls) == 1, "only the list was sent: no owner check, no session, no snapshot"
+    assert kept.getvalue() == b""
+    with pytest.raises(cloud.SyncRefused):
+        await signed.verify_unchanged(ID, VERSION, record_revisions={})
+    with pytest.raises(cloud.SyncRefused):
+        await signed.instances()
+    assert len(wire.calls) == 1
+
+
+@pytest.mark.parametrize("refused_before", ["FilesSession", "FilesDownload"])
+async def test_sync_turned_off_during_a_download_sends_no_later_request(
+    wire, home, monkeypatch, refused_before
+):
+    """Off once the owner check has passed: no Files session. Off once the session
+    is minted: the snapshot is not asked for."""
+    signed = await remote.RestoreRemote.from_login()
+    wire.replies = [bff({"memory": registration()}), mint()]
+    asked: list[str] = []
+    allowed = cloud.still_allowed
+
+    async def still_allowed(operation, *, audit_tool=""):
+        asked.append(operation)
+        if operation == refused_before:
+            refuse_sync(monkeypatch, home, "setting")
+        await allowed(operation, audit_tool=audit_tool)
+
+    monkeypatch.setattr(cloud, "still_allowed", still_allowed)
+    kept = BytesIO()
+
+    with pytest.raises(cloud.SyncRefused) as stopped:
+        await signed.download(ID, remote.file_sink(kept))
+
+    assert stopped.value.kind == "sync_off" and kept.getvalue() == b""
+    sent = [url.startswith(FILES) for _method, url, _args in wire.calls]
+    assert sent == ([False] if refused_before == "FilesSession" else [False, True])
+    assert asked[-1] == refused_before

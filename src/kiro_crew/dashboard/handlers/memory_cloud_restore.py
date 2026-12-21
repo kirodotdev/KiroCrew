@@ -184,7 +184,10 @@ def _recorded() -> tuple[dict[str, Any] | None, str, dict[str, Any]]:
             and record.get("source_id") == failure.get("instanceId")
         )
     ):
-        status = failure
+        # The code the activation refused with travels under its own name. In the
+        # answer ``reason`` is the list's alone, and ``retry`` is derived from it.
+        status = dict(failure)
+        status["activation_reason"] = status.pop("reason")
     return (
         restore_live.loaded_summary(record),
         record["source_id"] if state == restore_live.restore_record.STATE_APPLYING else "",
@@ -207,6 +210,10 @@ async def api_memory_cloud_restore_instances(request: web.Request) -> web.Respon
     (:func:`.restore_live.retry_of`): ``"auto"`` while memory is still being prepared
     or the registration is in flight, so the page asks again by itself; ``"ask"`` when
     the owner can change it; ``""`` when there is nothing to retry.
+
+    ``reason`` is the list's own and nothing else. With ``status: "activation_failed"``
+    the code the activation refused with is ``activation_reason``, a field of its own,
+    so the page can still say why there is nothing to pick.
     """
     refusal = await owner_browser_refusal(request, OPERATION_LIST)
     if refusal is not None:

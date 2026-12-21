@@ -43,6 +43,7 @@ from kiro_crew.memory_cloud_sync import instance as sync_instance_id
 from kiro_crew.memory_cloud_sync import records, restore_record
 from kiro_crew.memory_cloud_sync import state as sync_state
 from kiro_crew.memory_cloud_sync.cloud import (
+    AUDIT_ROUND,
     KIND_ACCOUNT_UNVERIFIED,
     KIND_CONFLICT,
     KIND_DISABLED,
@@ -51,6 +52,7 @@ from kiro_crew.memory_cloud_sync.cloud import (
     STOPPING_KINDS,
     CloudError,
     CloudMemory,
+    SyncRefused,
     UploadSession,
     stored_sign_in,
 )
@@ -74,8 +76,6 @@ STATUS_FILE = sync_instance_id.STATUS_FILE
 # What the status keeps about this instance's registry record, carried from round to round.
 _RECORD_KEYS = ("instance_record_at", "instance_record_name")
 _REFUSED_KINDS = frozenset((KIND_SIGN_IN, KIND_ACCOUNT_UNVERIFIED, KIND_DISABLED, KIND_FORBIDDEN))
-#: The name a refused round is written under in the security event log.
-AUDIT_ROUND = "memory_cloud_sync_round"
 
 
 #: One user of the home's stores at a time: a round, or the dashboard's one-time load
@@ -327,6 +327,10 @@ async def _run_round() -> dict[str, Any]:
                 result.pushed_removed,
                 result.removed_here,
             )
+        except SyncRefused as exc:
+            # The setting or the policy changed while the round ran. Nothing more was
+            # sent, and the round ends as one refused at its start does.
+            status["stopped"] = exc.kind
         except CloudError as exc:
             status["error"] = exc.kind
             if exc.kind in STOPPING_KINDS:

@@ -104,6 +104,10 @@ async def _install(remote: RestoreRemote, instance_id: str, destination: Path) -
     return len(revisions)
 
 
+#: The name the terminal restore's refusals are written under in the security event log.
+AUDIT_TERMINAL = "memory_restore_cli"
+
+
 async def _login() -> RestoreRemote:
     from kiro_crew.memory_cloud_sync.service import _shared_crew
 
@@ -112,11 +116,18 @@ async def _login() -> RestoreRemote:
     return await RestoreRemote.from_login()
 
 
+async def _terminal_login() -> RestoreRemote:
+    """The terminal command's login: a request the policy refuses is recorded as its own."""
+    remote = await _login()
+    remote.audit_tool = AUDIT_TERMINAL
+    return remote
+
+
 def list_instances() -> dict[str, str]:
     """List this signed-in personal home's available source instances."""
 
     async def run() -> dict[str, str]:
-        return await (await _login()).instances()
+        return await (await _terminal_login()).instances()
 
     return asyncio.run(run())
 
@@ -125,6 +136,6 @@ def restore_instance(instance_id: str, *, destination: Path) -> int:
     """Install in the absent sibling chosen by the owner CLI under the sign-out lock."""
 
     async def run() -> int:
-        return await _install(await _login(), instance_id, destination)
+        return await _install(await _terminal_login(), instance_id, destination)
 
     return asyncio.run(run())
