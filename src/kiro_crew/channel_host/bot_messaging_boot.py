@@ -84,7 +84,7 @@ async def start_bot_messaging(orch: Any, permitted: Callable[[str], bool]) -> No
 async def _run_bot_messaging(orch: Any, permitted: Callable[[str], bool], chat: Any) -> None:
     from kiro_crew.channel_host import bot_messaging
     from kiro_crew.channel_host import deliver as deliver_mod
-    from kiro_crew.channel_host.boot import admit, bot_permitted, workflows_on
+    from kiro_crew.channel_host.boot import admit, bot_permitted, running_turn, workflows_on
     from kiro_crew.channel_host.deliver import deliver_to_session
     from kiro_crew.channel_host.host import DROPPED, ChannelHost
     from kiro_crew.channel_host.mcp_http import ChannelServerError
@@ -181,6 +181,7 @@ async def _run_bot_messaging(orch: Any, permitted: Callable[[str], bool], chat: 
         bot_permitted,
         routed={bot_messaging.SERVER: chat.routes},
         pre_route=admitted,
+        turn=lambda session_key: running_turn(orch, session_key),
     )
     chat.host = host
 

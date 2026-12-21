@@ -191,6 +191,9 @@ longer its parent.
   caller, so the Bot's memory and rules apply (`<data home>/channel-host/builtin/bot-messaging/routes.json`). The shim takes an event once it is in that session's queue
   (`routing.Delivery`, written off the event loop to `<data home>/channel-host/queues/<server>.json`); each session drains its
   own queue with back-off, so a busy session holds back only its own channel. A
+  wait behind the session's running turn ends when that turn ends (`Delivery._drain`
+  waits on it and on the queue's wake; the host hands it `boot.running_turn`); a hold
+  with no running turn backs off from 0.5 s to 30 s. A
   failed write takes nothing: the shim keeps its cursor and offers the event again.
   A full queue (`routing.QUEUE_MAX`) takes the event without queueing it, since a
   refusal would stop the Bot's one feed and every other channel with it; once the
@@ -649,7 +652,8 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   `RETRY_CAP_SECS`) and starts again from 0.5 s once an event of the page was
   taken before the held one (`EventsShim.run`, the auto events shim's too). A wait
   behind a running turn ends when that turn ends: the host hands the shim the
-  chat's running turn (`running_turn` in `boot.start_channel_host`, the slot's task), read as the message
+  chat's running turn (`boot.running_turn`, the slot's task; the auto events shim
+  gets the same for the session it wakes), read as the message
   is refused, and `EventsShim._wait_held` waits on it and the timer. A hold with
   no running turn (a closed or paused session, a live grant) waits the timer out.
   Whether the message is taken on that try is still `deliver_to_session`'s answer.
