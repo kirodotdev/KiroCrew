@@ -926,16 +926,15 @@ _POLICY_FILE_ENVS: tuple[tuple[str, str], ...] = (
     (".kiro/crew/admission_policy.json", "KIROCREW_ADMISSION_POLICY"),
 )
 
-#: The variables that name an AWS credential or token file, each paired with the home
-#: leaf whose fence it takes. The value IS the file, as written and as botocore expands
-#: it (variables, then a leading ``~``), and the target builder fences it wherever it
-#: fences the leaf. A folder fences nothing, nor does ``os.devnull``, which switches a
-#: file off. The gateway's own environment is the one read.
-_CREDENTIAL_FILE_ENVS: tuple[tuple[str, str], ...] = (
-    (".aws", "AWS_SHARED_CREDENTIALS_FILE"),
-    (".aws", "AWS_CONFIG_FILE"),
-    (".aws", "AWS_WEB_IDENTITY_TOKEN_FILE"),
-    (".aws", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"),
+#: The variables that name an AWS credential or token file. The value IS the file, as
+#: written and as botocore expands it (variables, then a leading ``~``), and the target
+#: builder fences it wherever it fences ``.aws``. A folder fences nothing, nor does
+#: ``os.devnull``, which switches a file off. The gateway's own environment is the one read.
+_AWS_FILE_ENVS: tuple[str, ...] = (
+    "AWS_SHARED_CREDENTIALS_FILE",
+    "AWS_CONFIG_FILE",
+    "AWS_WEB_IDENTITY_TOKEN_FILE",
+    "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
 )
 
 # ── Publish artifacts of a keystone leaf ──

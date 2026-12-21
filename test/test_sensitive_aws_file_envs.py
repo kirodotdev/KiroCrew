@@ -28,10 +28,10 @@ _ENVS = (
 
 
 @pytest.fixture(autouse=True)
-def _no_aws_file_variables(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def _no_aws_file_variables(_floor_monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Every variable unset, and no target set kept from another test or for the next."""
     for env in _ENVS:
-        monkeypatch.delenv(env, raising=False)
+        _floor_monkeypatch.delenv(env, raising=False)
     security._home_targets_cache.clear()
     yield
     security._home_targets_cache.clear()
@@ -52,9 +52,7 @@ def _refused(path: str) -> bool:
 
 
 def test_the_declared_variables_take_the_fence_of_the_aws_home() -> None:
-    declared = security_paths._CREDENTIAL_FILE_ENVS
-    assert tuple(env for _leaf, env in declared) == _ENVS
-    assert {leaf for leaf, _env in declared} == {".aws"}
+    assert security_paths._AWS_FILE_ENVS == _ENVS
     assert ".aws" in security_paths._SENSITIVE_HOME_DIRS
 
 
@@ -126,6 +124,43 @@ def test_a_value_is_expanded_as_botocore_expands_it(
     assert _refused(str(marker))
     assert _refused(str(config))
     assert _refused(f"~/keys/{marker.name}")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the account database is POSIX's")
+def test_another_account_home_is_not_looked_up(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``~account`` asks the account database, which can block the caller: left as written."""
+    import pwd
+
+    def lookup(name: str) -> None:
+        raise AssertionError(f"looked up the account {name!r}")
+
+    monkeypatch.setattr(pwd, "getpwnam", lookup)
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", "~kc-no-such-account/credentials")
+    assert not _refused(str(_marker(tmp_path / "moved")))
+
+
+def test_the_sandbox_mask_builder_probes_no_aws_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """No mask is built from one, so a slow disk under it cannot hold a spawn up."""
+    unset = security.sandbox_credential_targets()
+    marker = _marker(tmp_path / "moved")
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(marker))
+    probed: list[str] = []
+    real = security_paths._realpaths_of_files_in_folders
+
+    def recording(paths: list[str]) -> list[str | None]:
+        probed.extend(paths)
+        return real(paths)
+
+    monkeypatch.setattr(security_paths, "_realpaths_of_files_in_folders", recording)
+    assert security.sandbox_credential_targets() == unset
+    assert security.write_protected_home_targets()
+    assert probed == []
+    assert _refused(str(marker))
+    assert set(probed) == {str(marker)}
 
 
 def test_another_case_of_the_named_file_is_refused(
