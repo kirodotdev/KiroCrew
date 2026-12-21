@@ -118,3 +118,8 @@ def test_many_list_nested_fences_are_read_in_one_pass(monkeypatch):
     rows = text.count("\n") + 1
     assert "    echo **199**" in out
     assert len(seen) < 8 * rows
+
+
+def test_a_link_label_holding_a_code_span_with_a_gt_stays_as_typed():
+    text = "[see `[x] > y`](https://example.com)"
+    assert to_slack_mrkdwn(text) == text

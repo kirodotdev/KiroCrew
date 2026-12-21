@@ -1206,11 +1206,11 @@ def _convert_inline_markup(line: str, *, bold: str) -> str:
 
     # [text](url) → <url|text>, with code spans still hidden so a link written
     # inside one stays as typed.
-    # A destination that holds a code span with ``|`` or ``>`` in it would break the
-    # native ``<url|label>`` link once the span comes back, so that link stays as typed.
+    # A label or destination that holds a code span with ``|`` or ``>`` in it would break
+    # the native ``<url|label>`` link once the span comes back, so that link stays as typed.
     def _link(m: re.Match[str]) -> str:
-        destination = _restore_inline_code(m.group(2), spans)
-        if "|" in destination or ">" in destination:
+        shown = _restore_inline_code(m.group(1) + m.group(2), spans)
+        if "|" in shown or ">" in shown:
             return m.group(0)
         return f"<{m.group(2)}|{m.group(1)}>"
 
