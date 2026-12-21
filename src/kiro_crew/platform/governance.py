@@ -1606,6 +1606,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _read_home_policy,
         _subordinate_ceiling,
         _TierProcessState,
+        _unreadable_reason,
         _warn_env_beneath_central_once,
         _warn_home_unreadable_beneath_authority_once,
         _with_baseline_controls,
