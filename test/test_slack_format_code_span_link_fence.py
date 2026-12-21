@@ -100,7 +100,7 @@ def test_an_indented_tilde_line_inside_a_top_level_tilde_fence_does_not_close_it
 
 
 def test_many_list_nested_fences_are_read_in_one_pass(monkeypatch):
-    from kiro_crew.slack import format as slack_format
+    from kiro_crew.slack import format_fences as slack_format
 
     read = []
     real = slack_format.iter_fence_lines
@@ -146,7 +146,7 @@ def test_a_deeper_tilde_line_does_not_close_a_list_nested_fence():
 
 
 def test_indented_fence_lines_inside_one_open_fence_are_read_once(monkeypatch):
-    from kiro_crew.slack import format as slack_format
+    from kiro_crew.slack import format_fences as slack_format
 
     read = []
     real = slack_format.iter_fence_lines
