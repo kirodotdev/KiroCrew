@@ -436,6 +436,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _WIN_FILE_FLAG_OPEN_REPARSE_POINT,
         _WIN_FILE_LIST_DIRECTORY,
         _WIN_FILE_READ_ATTRIBUTES,
+        _WIN_FILE_SHARE_DELETE,
         _WIN_FILE_SHARE_READ,
         _WIN_FILE_SHARE_READ_WRITE,
         _WIN_FILE_WRITE_ATTRIBUTES,
