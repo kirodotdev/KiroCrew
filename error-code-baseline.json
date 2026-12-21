@@ -172,7 +172,7 @@
     },
     "dashboard/handlers/cron_jobs.py": {
       "dynamic_status": 4,
-      "missing_code": 17
+      "missing_code": 16
     },
     "dashboard/handlers/cron_lessons.py": {
       "missing_code": 5

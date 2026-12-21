@@ -78,6 +78,7 @@ if TYPE_CHECKING:
         read_context_tokens,
         read_effective_agent,
         read_turn_model,
+        reads_job_holds,
         rearm_reinjection,
         record_interaction_event,
         reinjection_landed,
@@ -557,6 +558,10 @@ async def _cron_run_single(
                 ),
             ),
             on_tool_gate=_gate.note,
+            # The job's own Reads as the prompt was taken (``cap.reads_at_capture``),
+            # which a later change or a policy deny can withdraw per request but
+            # never add (``reads_job_holds``).
+            trust_reads=(lambda: reads_job_holds(job)) if cap.reads_at_capture else None,
             on_complete=_note_complete,
             on_compaction=_note_compaction,
             fallback_models=configured_fallback_chain(),

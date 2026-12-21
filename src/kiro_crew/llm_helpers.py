@@ -182,6 +182,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _body_field_link_origin,
         _orphan_reject_done,
         _orphan_rejects,
+        _ReadsAwareGate,
         _resolve_permission,
         _steer_host_deny,
         approval_expiry_watch,

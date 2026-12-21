@@ -27,7 +27,7 @@ Schedule page → fill in the form:
 
 ```bash
 kirocrew cron add "pipeline-check" "check pipeline health" --every 1800
-kirocrew cron add "weekday-9am" "check tickets" --cron "0 9 * * MON-FRI" --approval-mode auto
+kirocrew cron add "weekday-9am" "check tickets" --cron "0 9 * * MON-FRI" --approval-mode trust
 kirocrew cron add "reminder" "call the vet" --at "tomorrow 9am"          # one-shot, deletes itself after firing
 kirocrew cron add "version-check" "" --every 3600 \
   --script ~/.kiro/crew/crons/check.py:run --no-persistent-session --minimal-context   # zero-token script job
@@ -35,7 +35,7 @@ kirocrew cron add "board" "" --every 1800 --script ~/.kiro/crew/crons/board.py:r
   --agent <bot-name> --no-persistent-session --minimal-context   # script job bound to a Bot
 kirocrew cron add "disk" "" --every 600 --command "df -h /" --timeout 30 --timeout-secs 60  # zero-token command job
 kirocrew cron add "digest" "summarize the news" --every 86400 --folder "Veille"  # filed in a Schedule-page folder
-kirocrew cron update <job-id> --name "new name" --message "new prompt" --approval-mode auto
+kirocrew cron update <job-id> --name "new name" --message "new prompt" --approval-mode trust
 kirocrew cron update <job-id> --folder "Reports"   # move to a folder; --folder= moves it out
 kirocrew cron update <job-id> --model <id> --timezone America/New_York --no-persistent-session --minimal-context
 kirocrew cron update <job-id> --on-tab-close fresh   # reopen its tab empty after you close it
@@ -229,13 +229,22 @@ It runs from the gateway, not from the agent's runtime, so a recycled runtime do
 
 ## Approval Mode
 
-Jobs can override the global tool approval mode. Set `approval_mode` to `"auto"` to auto-approve all tools without prompting, or leave empty to use the default hook-based approval.
+A job picks a tool approval mode, as a chat does. The Schedule page's Approval field offers the chat picker's modes with their names and icons:
+
+| Mode | `approval_mode` | A run of the job |
+|---|---|---|
+| Normal | `normal` (or `""`, `default`) | Read-only commands run on their own; every other call its policy does not approve asks on the job's approval card. A job saved with no mode is Normal. |
+| Reads | `trust_reads` (or `reads`) | As Normal, and Kiro Crew's own read-only tools (memory, past chats, skills, the knowledge library) also run without asking, as in a chat on Reads. Changes still ask. Sub-agents the job starts with `spawn_run` run as Normal. |
+| Trust | `trust` (or `auto`, the stored value) | Every call runs without asking. Safety rules and deny rules still apply. |
+
+Approve for me is listed but cannot be picked: KAS approves on your behalf only while you are at the dashboard, and a scheduled run has nobody there. Every writer refuses `approval_mode="approve_for_me"` with the code `job_approve_for_me_unsupported`. YOLO is not a job mode.
 
 ```bash
-kirocrew cron add "auto-check" "check pipeline" --every 300 --approval-mode auto
+kirocrew cron add "auto-check" "check pipeline" --every 300 --approval-mode trust
+kirocrew cron update <job-id> --approval-mode trust_reads
 ```
 
-Or turn it on for a job from the Schedule page: open the job and set its Approval field to Auto-approve. Only the owner can turn `"auto"` on: the MCP tools `cron_add` and `cron_update` refuse `approval_mode="auto"` (they still accept `""`, which turns it off), so an agent creates the job and the user switches it to auto on the Schedule page or with `kirocrew cron update <job-id> --approval-mode auto`; the refusal names both. If `cron_update` later changes what an auto job does (message, agent, model, schedule, channel or thread), auto-approve turns off and the user turns it back on there; a rename keeps it.
+Only the owner can turn Reads or Trust on: the MCP tools `cron_add` and `cron_update` refuse `trust_reads`, `trust` and `auto` in any spelling (they still accept `normal` or `""`, which turns them off), so an agent creates the job and the user switches it on the Schedule page or with `kirocrew cron update <job-id> --approval-mode trust`; the refusal names both. An app token is refused the same way. If `cron_update` later changes what a Reads or Trust job does (message, agent, model, schedule, channel or thread), the mode turns off and the user turns it back on there; a rename keeps it. When your organization's policy turns Reads or Trust off for chats, a job cannot pick it, the Schedule page hides it, and a job that already holds it asks for every call until the policy allows it again.
 
 A job a Bot makes with `cron_add` runs on that Bot's worker, so it also follows the Bot's Profile Permissions. When the Bot's Profile was on Trust at the time the job was made and is still on Trust when the job runs, the job's tools run without asking, the same as the Bot's own chats. This holds across a gateway restart. Lower the Bot's Profile and the job asks again from its next tool call. A job made while the Bot was not on Trust keeps asking, even if the Bot's Profile is raised later. Read only (`trust_reads`) does not carry to a job yet. A tool call under a limit the Bot holds for you still asks, and so does a sub-agent the job starts with `spawn_run`. A job a Bot made with an older version gets the Bot's mode once, at the first start of this version, when its record shows that Bot made it from its own chat or worker; any other job keeps asking.
 
