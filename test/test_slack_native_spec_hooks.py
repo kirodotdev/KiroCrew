@@ -340,14 +340,15 @@ def _write_observer_spec() -> None:
 
 
 class _KasProvider(FakeProvider):
-    """A KAS session running the spec's agent that runs one shell call and replies."""
+    """A session running the spec's agent that runs one shell call and replies, on
+    KAS unless *backend* names another."""
 
     capabilities = capabilities_for(ACP_BACKEND_KAS)
     session_id = "acp-1"
     kas_projected_agent = _AGENT
     _agent = _AGENT
 
-    def __init__(self, cwd: str) -> None:
+    def __init__(self, cwd: str, backend: str = ACP_BACKEND_KAS) -> None:
         super().__init__(
             [
                 LLMEvent(
@@ -369,6 +370,10 @@ class _KasProvider(FakeProvider):
         )
         self.cwd = cwd
         self.prompts: list[str] = []
+        if backend != ACP_BACKEND_KAS:
+            self.capabilities = capabilities_for(backend)
+            # Only a KAS session records the agent it runs.
+            self.kas_projected_agent = ""
 
     async def stream(self, message, timeout=120.0):
         self.prompts.append(str(message))
@@ -376,11 +381,13 @@ class _KasProvider(FakeProvider):
             yield event
 
 
-def test_a_native_turn_fires_the_specs_other_four_events(tmp_path, runs, monkeypatch):
-    """The repro: a review-mode channel's turn ran only the spec's preToolUse hooks."""
+@pytest.mark.parametrize("backend", [ACP_BACKEND_KAS, ACP_BACKEND_CLAUDE])
+def test_a_native_turn_fires_the_specs_other_four_events(tmp_path, runs, monkeypatch, backend):
+    """The repro: a review-mode channel's turn ran only the spec's preToolUse hooks.
+    claude is handed no spec either, so Crew fires the same four events there."""
     monkeypatch.setattr(handler, "is_allowed_user", lambda user: user == "U_OWNER")
     _write_observer_spec()
-    provider = _KasProvider(str(tmp_path))
+    provider = _KasProvider(str(tmp_path), backend)
     sessions = FakeSessionManager(provider)
 
     async def turn(text: str, ts: str) -> None:

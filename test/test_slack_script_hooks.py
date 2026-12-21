@@ -163,9 +163,13 @@ class _StoppableSessions(FakeSessionManager):
     def __init__(self, provider):
         super().__init__(provider)
         self.stops = 0
+        self.rearmed: list[str] = []
 
     def stop_generation(self, key):
         return self.stops
+
+    def rearm_first_turn(self, key, provider, *, resumed):
+        self.rearmed.append(key)
 
 
 def _run_native(channel, sessions, slack=None):
@@ -270,3 +274,5 @@ def test_native_stop_during_prompt_submit_never_opens_the_stream(monkeypatch, ow
     _run_native("D1", sessions)
     assert provider.prompts == []
     assert [event for event, _context, _key in store.calls] == [HOOK_EVENT_USER_PROMPT_SUBMIT]
+    # The new session's first turn never reached the model, so it is handed back.
+    assert len(sessions.rearmed) == 1
