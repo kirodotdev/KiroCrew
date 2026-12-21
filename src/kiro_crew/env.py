@@ -1234,7 +1234,7 @@ def gateway_spec_path() -> str:
     """
     if _PINNED_GATEWAY_SPEC_PATH is not None:
         return _PINNED_GATEWAY_SPEC_PATH
-    return env_wsl.without_windows_drives_path(augmented_path(os.environ.get("PATH", "")))
+    return augmented_path(env_wsl.without_windows_drives_path(os.environ.get("PATH", "")))
 
 
 def pin_gateway_spec_path(value: str) -> None:
@@ -1311,7 +1311,7 @@ def mcp_search_path(env_path: str) -> str:
     parts = [
         *_spec_path_entries(env_path),
         *extra,
-        env_wsl.without_windows_drives_path(augmented_path(os.environ.get("PATH", ""))),
+        augmented_path(env_wsl.without_windows_drives_path(os.environ.get("PATH", ""))),
     ]
     return _appended_dirs(dedup_path(os.pathsep.join(filter(None, parts))), _handed_path_dirs)
 
@@ -1390,13 +1390,14 @@ def mcp_runtime_path(base_path: str = "") -> str:
     a duplicate of a built-in guess appears once, at the front.
     :func:`augmented_path` follows as one block in its own order. With nothing
     contributed the result is byte-identical to ``augmented_path(base_path)`` off WSL;
-    on WSL its Windows drive folders are dropped (:mod:`kiro_crew.env_wsl`).
+    on WSL *base_path*'s Windows drive folders are dropped first (:mod:`kiro_crew.env_wsl`),
+    so a ``KIROCREW_NODE_BIN_DIR`` under ``/mnt/<drive>`` is still added.
 
     Read at spawn time: an edited ``mcp.extra_path_dirs`` governs the next
     daemon, not the running one (the section comment above says why an adopted
     daemon never receives a new PATH).
     """
-    path = env_wsl.without_windows_drives_path(augmented_path(base_path))
+    path = augmented_path(env_wsl.without_windows_drives_path(base_path))
     extra = _dedup_dirs(_extra_mcp_path_dirs())
     if not extra:
         return path

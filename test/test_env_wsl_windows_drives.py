@@ -100,6 +100,21 @@ def test_wsl_keeps_a_spec_own_and_a_contributed_drive_folder(wsl, monkeypatch):
     assert _entries(env.mcp_runtime_path(INHERITED))[0] == NAMED
 
 
+@pytest.mark.parametrize(
+    "build",
+    [
+        pytest.param(lambda: env.gateway_spec_path(), id="gateway_spec_path"),
+        pytest.param(lambda: env.mcp_runtime_path(INHERITED), id="mcp_runtime_path"),
+        pytest.param(lambda: env.mcp_search_path(""), id="mcp_search_path"),
+    ],
+)
+def test_wsl_mcp_paths_keep_a_node_override_on_a_drive(wsl, monkeypatch, build):
+    monkeypatch.setattr(env.env_node_pins, "override_bin_dirs", lambda *_: [NAMED])
+    entries = _entries(build())
+    assert NAMED in entries
+    assert not any(entry in entries for entry in WINDOWS)
+
+
 def test_a_mnt_folder_that_is_no_drive_letter_stays(wsl):
     from kiro_crew import env_wsl
 

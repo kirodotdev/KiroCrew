@@ -365,7 +365,9 @@ a WSL host (`sandbox_probe.is_wsl`) `env_wsl.without_windows_drives` drops those
 folders from the inherited PATH in `env.node_augmented_path` (so
 `find_node_tool`) and from the gateway-derived part of an MCP server's PATH:
 `gateway_spec_path` (and so `spec_env_path`), `mcp_search_path` and
-`mcp_runtime_path`. The agent child's PATH (`env.augmented_path`), the service
+`mcp_runtime_path`. Each filters the inherited PATH before `augmented_path`
+adds its own dirs, so a `KIROCREW_NODE_BIN_DIR` under `/mnt/<drive>` still
+counts. The agent child's PATH (`env.augmented_path`), the service
 unit's PATH, a spec's own `env.PATH` entries and contributed dirs
 (`mcp.extra_path_dirs`) keep them, so an agent still runs `code`,
 `explorer.exe` or `powershell.exe` by name. Only WSL's default `/mnt` automount
