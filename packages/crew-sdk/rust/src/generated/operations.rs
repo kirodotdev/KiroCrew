@@ -2012,8 +2012,6 @@ pub async fn create_response(crew: &Crew, body: &types::CreateResponseRequest, p
 pub struct GetResponseParams {
     /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
     pub x_request_id: Option<String>,
-    /// Resume after the Nth stream event (sequence_number). Never an empty stream; N at the last event sends that event alone, and N past it (a cursor the live stream gave after a tool call) sends the whole stream again from response.created, so the client rebuilds the reply from it.
-    pub starting_after: Option<i64>,
 }
 
 /// Read a turn; can resume its stream
@@ -2024,7 +2022,6 @@ pub struct GetResponseParams {
 pub async fn get_response(crew: &Crew, response_id: &str, params: &GetResponseParams) -> Result<types::Response, Error> {
     let mut call = Call::new("GET", "/v1/responses/{response_id}", vec![("response_id", response_id.to_string())], &[Auth::Bearer]);
     if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
-    if let Some(one) = &params.starting_after { call.query.push(("starting_after", one.to_string())); }
     let expect = Expect::Json(&[200]);
     crew.send(call, expect).await?.json().await
 }
