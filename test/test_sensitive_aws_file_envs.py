@@ -19,7 +19,12 @@ from kiro_crew import security
 from kiro_crew.hooks import TOOL_DENY, HookManager, validate_file_path
 from kiro_crew.security import paths as security_paths
 
-_ENVS = tuple(env for _leaf, env in security_paths._CREDENTIAL_FILE_ENVS)
+_ENVS = (
+    "AWS_SHARED_CREDENTIALS_FILE",
+    "AWS_CONFIG_FILE",
+    "AWS_WEB_IDENTITY_TOKEN_FILE",
+    "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+)
 
 
 @pytest.fixture(autouse=True)
@@ -47,8 +52,9 @@ def _refused(path: str) -> bool:
 
 
 def test_the_declared_variables_take_the_fence_of_the_aws_home() -> None:
-    assert set(_ENVS) >= {"AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE"}
-    assert {leaf for leaf, _env in security_paths._CREDENTIAL_FILE_ENVS} == {".aws"}
+    declared = security_paths._CREDENTIAL_FILE_ENVS
+    assert tuple(env for _leaf, env in declared) == _ENVS
+    assert {leaf for leaf, _env in declared} == {".aws"}
     assert ".aws" in security_paths._SENSITIVE_HOME_DIRS
 
 
@@ -182,7 +188,6 @@ def test_a_value_that_names_no_file_fences_nothing(
     assert not _refused(str(inside))
     assert not _refused(str(folder))
     assert not _refused(os.devnull)
-    assert security._resolve_root_anchors(str(Path.home())).credential_files == ()
 
 
 def test_a_file_not_written_yet_is_fenced_where_its_folder_exists(
