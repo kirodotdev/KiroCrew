@@ -25,6 +25,13 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(autouse=True)
+def _fresh_pins(monkeypatch):
+    """Each test gets its own pin store, and no pin it takes outlives it."""
+
+    monkeypatch.setattr(name_grant, "_PINS", type(name_grant._PINS)())
+
+
 def _local_link(world, monkeypatch, name: str, target: str) -> str:
     """Put ``usr/local/bin/<name> -> target`` first on the search path; return the link."""
 
