@@ -8,8 +8,8 @@
  * The keyboard handler asks through `requestMoveToBackground`
  * (`lib/moveToBackgroundShortcut.ts`); the main chat's message box answers
  * through {@link useMoveToBackgroundShortcut} only
- * while the chat's engine can move a call, so with the Feature Preview off (or
- * on any other engine) the chord is not claimed and does what it does on main.
+ * while the chat's engine can move a call, so on any other engine the chord is
+ * not claimed and does what it does on main.
  */
 import { useEffect, useRef } from 'react'
 import { api } from '../../../api/client'

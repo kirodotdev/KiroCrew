@@ -1784,6 +1784,20 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.move-long-commands-to-the-background-automatically",
+    "label": "Move long commands to the background automatically",
+    "labelKey": "pages.developer.featurePreviewsTab.kas_auto_background",
+    "description": "Each job that ends starts a turn, which uses credits.",
+    "hint": "Off: each long command stays in its turn until you move it. Applies to chats started or resumed after you change it.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "advanced"
+    },
+    "configKey": "agent.kas_auto_background"
+  },
+  {
     "id": "chat.new-session-folders",
     "label": "New Session Folders",
     "labelKey": "pages.settings.chatPanel.session_folder_root",
@@ -2982,19 +2996,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "description": "Kept in this dashboard's secret store on the machine that runs Kiro Crew, never in config.json, and never shown again once you save it."
   },
   {
-    "id": "developer.kiro-agent-background-jobs",
-    "label": "Kiro Agent background jobs",
-    "labelKey": "pages.developer.featurePreviewsTab.kas_background_jobs",
-    "description": "Each job that ends starts a turn, which uses credits.",
-    "hint": "In your own Kiro Agent chats, a long command moves to the background and the chat goes on. When it ends, the agent reads the result and replies.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
     "id": "developer.kiro-agent-sub-agents",
     "label": "Kiro Agent sub-agents",
     "labelKey": "pages.developer.featurePreviewsTab.kas_subagents",
@@ -3107,19 +3108,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "feature-previews"
     },
     "configKey": "decisions.nudge_wake.llm_model"
-  },
-  {
-    "id": "developer.move-long-commands-to-the-background-automatically",
-    "label": "Move long commands to the background automatically",
-    "labelKey": "pages.developer.featurePreviewsTab.kas_auto_background",
-    "hint": "Off: each long command stays in its turn until you move it. Applies to chats started or resumed after you change it.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    },
-    "configKey": "agent.kas_auto_background"
   },
   {
     "id": "developer.pause-agent-work-until-your-usage-limit-resets",

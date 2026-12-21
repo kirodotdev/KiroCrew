@@ -280,17 +280,6 @@ export const PREVIEW_CHAT_RUNTIME_SHARING = `${PREVIEW_FLAG_PREFIX}chat-runtime-
 export const PREVIEW_KAS_SUBAGENTS = `${PREVIEW_FLAG_PREFIX}kas-subagents`
 
 /**
- * KAS background jobs: in a person's own Kiro Agent chat, a long tool call moves to a
- * background job, and when the job ends Kiro Agent starts a turn in the chat to say
- * what happened. Server-only: the gateway reads
- * `dashboard.feature_previews.kas_background_jobs` at each KAS session start
- * (`agent_sdk/background_tasks.preview_on`), so nothing in the dashboard reads this
- * key. Default OFF, and OFF is every chat as before; a change
- * applies to chats started after it.
- */
-export const PREVIEW_KAS_BACKGROUND_JOBS = `${PREVIEW_FLAG_PREFIX}kas-background-jobs`
-
-/**
  * Test pods use this computer's sign-in: a test pod's bundled KAS engine gets short-lived
  * access tokens from this host's own Kiro Crew sign-in, so the pod needs no
  * sign-in of its own. Server-only: the host gateway reads
@@ -424,7 +413,6 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_SLACK_V2,
   PREVIEW_CHAT_RUNTIME_SHARING,
   PREVIEW_KAS_SUBAGENTS,
-  PREVIEW_KAS_BACKGROUND_JOBS,
   PREVIEW_POD_HOST_SIGN_IN,
   PREVIEW_INSTALLED_APP_CREW_API,
   PREVIEW_APP_BROWSER_SDK,

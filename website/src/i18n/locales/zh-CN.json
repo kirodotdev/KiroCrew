@@ -13086,8 +13086,6 @@
         "crew_api_data": "通过 Crew API 读取产物",
         "crew_api_data_desc": "包括：产物列表、产物的版本列表和评论。页面加载失败时，请关闭此项。",
         "kas_subagents_permissions": "子代理无需批准即可运行的，仅限其所在对话无需批准即可运行的内容。即使 shell 已预先批准，denyByDefault 列表仍然生效。",
-        "kas_background_jobs": "Kiro Agent 后台任务",
-        "kas_background_jobs_desc": "在你自己的 Kiro Agent 对话中，耗时长的命令会转到后台，对话继续。命令结束后，代理会读取结果并回复。",
         "kas_background_jobs_cost": "每个结束的任务都会开启一轮对话，会消耗额度。",
         "kas_auto_background": "自动把长命令移到后台",
         "kas_auto_background_desc": "关闭后，每条长命令都留在它的轮次里，直到你把它移走。对更改后新开或恢复的聊天生效。",

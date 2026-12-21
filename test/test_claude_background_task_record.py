@@ -21,40 +21,8 @@ FIXTURE = CORPUS / "claude" / "raw-sdk-background-shell.jsonl"
 @pytest.fixture
 def _fresh_store(monkeypatch):
     """The store this test starts with (the suite-wide reset gave every test a cold
-    one), with the ``kas_background_jobs`` preview on: off, nothing is recorded."""
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: True)
+    one)."""
     return bt.STORE
-
-
-def test_with_the_preview_off_a_backgrounded_shell_is_not_recorded(monkeypatch):
-    """Preview off is today's behaviour: no record, so no frame, no restart notice
-    and no saved row for a chat whose owner never turned the preview on."""
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: False)
-    msgs = _messages()
-    session = _session_of(msgs)
-    client = _client(session)
-    for msg in msgs:
-        raw_sdk_tasks.take(client, msg)
-    assert bt.STORE.tasks(session) == []
-    assert bt.STORE.live_session_ids() == frozenset()
-
-
-def test_a_shell_recorded_before_the_preview_went_off_still_gets_its_end(monkeypatch):
-    """Switching the preview off does not freeze a recorded shell at ``launched``: a
-    gateway stop would then call a finished job interrupted."""
-    msgs = _messages()
-    session = _session_of(msgs)
-    client = _client(session)
-    preview = [True]
-    monkeypatch.setattr(bt, "preview_on", lambda cfg=None: preview[0])
-    for msg in msgs:
-        subtype = ((msg.params or {}).get("message") or {}).get("subtype")
-        if subtype == "task_notification":
-            preview[0] = False
-        raw_sdk_tasks.take(client, msg)
-    [task] = bt.STORE.tasks(session)
-    assert task.status == bt.STATUS_COMPLETED and task.exit_code == 0
-    assert bt.STORE.live_session_ids() == frozenset()
 
 
 def _messages() -> list[JsonRpcMessage]:

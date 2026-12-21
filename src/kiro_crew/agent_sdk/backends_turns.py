@@ -1099,8 +1099,8 @@ ACP_BACKENDS_REPORT_USAGE = frozenset(
 # prompt timeout, so it stays out until its end signal is known.
 # KAS marks both ends of a turn it starts (a background job's wake): a
 # ``session_info_update`` ``turn_start`` and ``turn_end``. Its sessions read such a
-# turn only while their chat has background jobs on (the ``kas_background_jobs``
-# Feature Preview, ``acp.kas_background_jobs``); every other KAS session's queue is
+# turn only while their chat has background jobs on (``acp.kas_background_jobs``);
+# every other KAS session's queue is
 # not watched, so it runs as before.
 # kiro-cli's own engine (``kiro``) sends no job frames and marks no turn it starts,
 # so it stays out.

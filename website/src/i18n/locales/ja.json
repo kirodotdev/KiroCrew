@@ -13086,8 +13086,6 @@
         "crew_api_data": "Crew API 経由のアーティファクト",
         "crew_api_data_desc": "対象: アーティファクト一覧、アーティファクトのバージョン一覧、そのコメント。ページを読み込めない場合はオフにしてください。",
         "kas_subagents_permissions": "サブエージェントが承認なしで実行できるのは、そのチャットが承認なしで実行できることだけです。シェルが事前承認されていても、denyByDefault リストは適用されます。",
-        "kas_background_jobs": "Kiro Agent のバックグラウンドジョブ",
-        "kas_background_jobs_desc": "自分の Kiro Agent チャットでは、長いコマンドがバックグラウンドに移り、チャットは続きます。終わるとエージェントが結果を読んで返信します。",
         "kas_background_jobs_cost": "ジョブが終わるたびにターンが始まり、クレジットを使います。",
         "kas_auto_background": "長いコマンドを自動でバックグラウンドに移す",
         "kas_auto_background_desc": "オフにすると、あなたが移すまで各長いコマンドはそのターンに残ります。変更後に開始または再開したチャットに適用されます。",

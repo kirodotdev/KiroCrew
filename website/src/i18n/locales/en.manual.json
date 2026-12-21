@@ -11625,8 +11625,6 @@
         "crew_api_data_desc": "Covers: the Artifacts list, an artifact's Versions list, its comments, and the open chat's finished replies and tool calls. Turn this off if a covered page fails to load.",
         "chat_runtime_sharing_harness_desc": "When on, new chats on this harness share one background program. When off, each chat runs its own.",
         "kas_subagents_permissions": "A sub-agent runs without approval only what its chat runs without approval. A denyByDefault list still applies when the shell is pre-approved.",
-        "kas_background_jobs": "Kiro Agent background jobs",
-        "kas_background_jobs_desc": "In your own Kiro Agent chats, a long command moves to the background and the chat goes on. When it ends, the agent reads the result and replies.",
         "kas_background_jobs_cost": "Each job that ends starts a turn, which uses credits.",
         "kas_auto_background": "Move long commands to the background automatically",
         "kas_auto_background_desc": "Off: each long command stays in its turn until you move it. Applies to chats started or resumed after you change it.",

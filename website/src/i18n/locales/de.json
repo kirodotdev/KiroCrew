@@ -13424,8 +13424,6 @@
         "crew_api_data": "Artifacts über die Crew API",
         "crew_api_data_desc": "Umfasst: die Artifact-Liste, die Versionsliste eines Artifacts und seine Kommentare. Schalte das aus, wenn eine dieser Seiten nicht lädt.",
         "kas_subagents_permissions": "Ein Sub-Agent führt ohne Zustimmung nur aus, was sein Chat ohne Zustimmung ausführt. Eine denyByDefault-Liste gilt weiter, auch wenn die Shell vorab erlaubt ist.",
-        "kas_background_jobs": "Kiro Agent-Hintergrundjobs",
-        "kas_background_jobs_desc": "In deinen eigenen Chats auf Kiro Agent läuft ein langer Befehl im Hintergrund weiter, und der Chat geht weiter. Wenn er endet, liest der Agent das Ergebnis und antwortet.",
         "kas_background_jobs_cost": "Jeder beendete Job startet einen Durchlauf, der Credits verbraucht.",
         "kas_auto_background": "Lange Befehle automatisch in den Hintergrund verschieben",
         "kas_auto_background_desc": "Aus: Jeder lange Befehl bleibt in seinem Durchlauf, bis du ihn verschiebst. Gilt für Chats, die nach der Änderung starten oder fortgesetzt werden.",

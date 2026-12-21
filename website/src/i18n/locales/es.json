@@ -13762,8 +13762,6 @@
         "crew_api_data": "Artefactos mediante la Crew API",
         "crew_api_data_desc": "Incluye: la lista de artefactos, la lista de versiones de un artefacto y sus comentarios. Desactívalo si una de estas páginas no carga.",
         "kas_subagents_permissions": "Un subagente ejecuta sin aprobación solo lo que su chat ejecuta sin aprobación. Una lista denyByDefault sigue aplicándose aunque la shell esté aprobada de antemano.",
-        "kas_background_jobs": "Trabajos en segundo plano de Kiro Agent",
-        "kas_background_jobs_desc": "En tus propios chats de Kiro Agent, un comando largo pasa a segundo plano y el chat sigue. Cuando termina, el agente lee el resultado y responde.",
         "kas_background_jobs_cost": "Cada trabajo que termina inicia un turno, que gasta créditos.",
         "kas_auto_background": "Mover automáticamente los comandos largos a segundo plano",
         "kas_auto_background_desc": "Desactivado: cada comando largo se queda en su turno hasta que lo muevas. Se aplica a los chats que empiezan o se reanudan después del cambio.",
