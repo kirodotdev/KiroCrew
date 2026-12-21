@@ -23,6 +23,7 @@ if TYPE_CHECKING:
         is_sensitive_path,
         platform_compat,
         read_bounded_json,
+        unc_root_refused,
     )
 
 
@@ -79,15 +80,16 @@ async def api_reveal_path(request: web.Request) -> web.Response:
     # verb. They answer False both for a host with no launcher and for one that
     # refuses to start, and either way this degrades to the clipboard rather than
     # failing a click in the file viewer.
+    #
+    # Answer "can this host open anything?" first, for both actions. On a Linux
+    # gateway started outside the desktop login, that answer can take a
+    # `systemctl --user` lookup, which platform_compat keeps for a short while.
+    # Run here, off the loop and outside the probe pool, it turns the launchers'
+    # own question in the pool below into a read of that kept answer: the lookup
+    # holds no pool slot, and no spawn lands between the open action's stat and
+    # its launch. The answer itself is not used here: the launchers ask it again.
+    await asyncio.to_thread(platform_compat.desktop_launcher_available)
     if action == "open":
-        # Answer "can this host open anything?" BEFORE the transaction below. On
-        # a Linux gateway started outside the desktop login, that answer can take
-        # a `systemctl --user` lookup, which platform_compat keeps for a short
-        # while. Run here, off the loop and outside the probe pool, it leaves the
-        # launch inside the transaction a read of that kept answer, so no spawn
-        # lands between the stat and the launch. The answer itself is not used
-        # here: the launcher asks it again.
-        await asyncio.to_thread(platform_compat.desktop_launcher_available)
 
         def _stat_then_launch() -> tuple[bool, bool]:
             """The regular-file check AND the launch, in one worker transaction.
@@ -106,7 +108,13 @@ async def api_reveal_path(request: web.Request) -> web.Response:
             released between them. Closing it entirely needs a launcher that
             takes a descriptor, which no platform's open-by-association verb
             does, so this is the narrow form rather than the closed form.
+
+            A share ``unc_root_refused`` refuses (it refuses only on Windows) is
+            not stat-ed, because the stat would connect to it. Windows never
+            opens by association, so its answer is the clipboard either way.
             """
+            if unc_root_refused(path):
+                return (True, False)
             if not os.path.isfile(path):
                 return (False, False)
             return (True, platform_compat.open_with_default_app(path))
@@ -121,9 +129,15 @@ async def api_reveal_path(request: web.Request) -> web.Response:
             return web.json_response({"error": "not a regular file"}, status=400)
         copied = not launched
     else:
-        # Off-loop: the reveal spawns a file-manager process. No stat pairs with
-        # it, so there is no check-then-use window to hold here.
-        copied = not await asyncio.to_thread(platform_compat.reveal_in_file_manager, path)
+        # On the bounded pool: on Windows the reveal stats the folder it hands
+        # the file manager, right before the spawn, in the same call.
+        try:
+            revealed = await _run_path_probe(platform_compat.reveal_in_file_manager, path)
+        except _PathProbeBusy:
+            return _probe_busy_response(
+                resource=path, tool_name="reveal_path", session_key="api", source="api"
+            )
+        copied = not revealed
     _sel().log_tool_invocation(
         session_key="api",
         source="api",
