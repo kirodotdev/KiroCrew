@@ -84,6 +84,7 @@ from __future__ import annotations
 import argparse
 import importlib.metadata
 import importlib.util
+import json
 import re
 import subprocess
 import sys
@@ -276,6 +277,13 @@ def _black_settings(text: str) -> tuple[object, list[str]] | None:
     return data.get("tool", {}).get("black"), pins
 
 
+def _same_settings(a: object, b: object) -> bool:
+    """Equal including TOML types: ``100`` and ``100.0`` (or ``1`` and ``true``) differ."""
+    return json.dumps(a, sort_keys=True, default=repr) == json.dumps(
+        b, sort_keys=True, default=repr
+    )
+
+
 def _base_pyproject(scope_label: str) -> str | None:
     """pyproject.toml at the base this change is diffed against, or None."""
     scope = _load_scope()
@@ -300,7 +308,7 @@ def _rescope_pyproject(changed: set[str], scope_label: str) -> tuple[set[str], s
         return changed, "pyproject.toml could not be read"
     before = _black_settings(old)
     after = _black_settings(text) if text is not None else None
-    if before is None or before != after or not before[1]:
+    if before is None or not _same_settings(before, after) or not before[1]:
         return changed, "the black pin or [tool.black] changed"
     return changed - {PYPROJECT_REL}, None
 

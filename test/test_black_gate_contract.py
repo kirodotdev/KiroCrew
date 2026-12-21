@@ -548,7 +548,7 @@ def test_a_black_pin_change_measures_the_whole_tree_and_catches_graduation(
     assert "src/old.py" in capsys.readouterr().out
 
 
-def _pyproject(*, pin: str = "1.0", line_length: int = 100, other: str = "a==1") -> str:
+def _pyproject(*, pin: str = "1.0", line_length: int | str = 100, other: str = "a==1") -> str:
     return (
         f'[dependency-groups]\ndev = [\n    "black=={pin}",\n    "{other}",\n]\n\n'
         f"[tool.black]\nline-length = {line_length}\n"
@@ -569,6 +569,13 @@ def _included(*, include: bool = True) -> str:
     [
         (_pyproject(), _pyproject(line_length=88), "the black pin or [tool.black] changed"),
         (_pyproject(), _pyproject(pin="2.0"), "the black pin or [tool.black] changed"),
+        # Equal under Python's ==, different TOML types: black rejects the float and the bool.
+        (_pyproject(), _pyproject(line_length="100.0"), "the black pin or [tool.black] changed"),
+        (
+            _pyproject(line_length=1),
+            _pyproject(line_length="true"),
+            "the black pin or [tool.black] changed",
+        ),
         (None, _pyproject(), "pyproject.toml at the base could not be read"),
         ("not = [toml", _pyproject(), "the black pin or [tool.black] changed"),
         # The pin text stays in the file but moves to a group `dev` does not include.
@@ -582,6 +589,8 @@ def _included(*, include: bool = True) -> str:
     ids=[
         "black-table",
         "black-pin",
+        "line-length-int-to-float",
+        "line-length-int-to-bool",
         "base-unreadable",
         "base-unparsable",
         "pin-leaves-ci-group",
