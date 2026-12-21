@@ -19,7 +19,8 @@ The guards, one data module (``test/runtime_fabric_guard_data.py``, the seam tab
     beyond ``OFF_LOAD_ALLOWED``.
 ``main-tests`` (Guard 3)
     Main's version of the test files the branch modified runs against the working
-    tree with the switch off; the failing ids are compared with ``GUARD3_KNOWN``.
+    tree with the switch off; the failing ids are compared with ``GUARD3_KNOWN``, and
+    a listed id that passes now is red too, until its row is dropped.
 ``off-projection`` / ``pin`` (Guard 4, ``rf_switch_guards_g4.py``)
     Each seam's function folded off equals its pinned row in
     ``test/runtime_fabric_guard4_rows.tsv``; ``pin`` writes the rows.
@@ -675,7 +676,7 @@ _gm = _sibling("rf_switch_guards_merge")
 _git_env, MAIN_COPY_SUFFIX, RUN_ARTIFACT = _g3._git_env, _g3.MAIN_COPY_SUFFIX, _g3.RUN_ARTIFACT
 modified_test_files, runnable_main_tests = _g3.modified_test_files, _g3.runnable_main_tests
 main_copy_name, original_id, failed_ids = _g3.main_copy_name, _g3.original_id, _g3.failed_ids
-judge_main_tests = _g3.judge_main_tests
+judge_main_tests, main_tests_red = _g3.judge_main_tests, _g3.main_tests_red
 
 
 def run_main_tests(
@@ -911,7 +912,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     for key in ("must_be_zero", "new", "allowed", "now_pass"):
         for line in verdict[key]:
             print(f"{key}: {line}")
-    red = bool(verdict["must_be_zero"] or verdict["new"])
+    red = main_tests_red(verdict)
     print(
         "Guard 3 main-tests: "
         + json.dumps({k: len(v) for k, v in verdict.items()})

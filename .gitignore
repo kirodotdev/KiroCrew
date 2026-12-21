@@ -199,3 +199,9 @@ src/kiro_crew/crew_image/runtime/vendor/*.whl
 # every session spawn, so they are local session state, not project config.
 /.kiro/settings/cli.json
 /.kiro/settings/.kirocrew-cli-settings.lock
+
+# Guard 3 (`scripts/rf_switch_guards.py main-tests`) writes main's copy of each test
+# file beside it as `<name>__on_main.py` for one run and removes it after. A scan of
+# the checkout (`git ls-files --others --exclude-standard`, source_corpus.repo_files)
+# must not read a copy as a file the tree holds.
+*__on_main.py

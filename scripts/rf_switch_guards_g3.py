@@ -161,3 +161,10 @@ def judge_main_tests(
         if tid.split("::", 1)[0] in ran_files and tid not in failing:
             out["now_pass"].append(f"{tid} [{lane}]")
     return out
+
+
+def main_tests_red(verdict: dict[str, list[str]]) -> bool:
+    """Whether the run needs a person: an id that must not fail failed, a failing id has
+    no row, or a row's id passes now. A row left in after its id passes would class a
+    later real red under that id as allowed."""
+    return bool(verdict["must_be_zero"] or verdict["new"] or verdict["now_pass"])

@@ -714,6 +714,39 @@ def test_judge_main_tests_sorts_ids_against_the_reviewed_list() -> None:
     }
 
 
+@pytest.mark.parametrize(
+    ("key", "red"),
+    [
+        ("must_be_zero", True),
+        ("new", True),
+        ("now_pass", True),
+        ("allowed", False),
+        ("artifact", False),
+    ],
+)
+def test_main_tests_is_red_while_a_reviewed_id_passes_now(key: str, red: bool) -> None:
+    """A reviewed id that passes now is a row to drop: left in, a later real red under the
+    same id would be ``allowed`` with no signal."""
+    verdict: dict[str, list[str]] = {
+        k: [] for k in ("must_be_zero", "new", "allowed", "now_pass", "artifact")
+    }
+    verdict[key] = ["test/t.py::a"]
+    assert g.main_tests_red(verdict) is red
+
+
+def test_main_tests_cli_exits_one_on_a_reviewed_id_that_passes_now(monkeypatch, capsys) -> None:
+    known = (("test/t.py::gone", "MOVED-SEAM", "L1", "patch target moved"),)
+    monkeypatch.setattr(g, "runnable_main_tests", lambda files, held: (list(files), []))
+    monkeypatch.setattr(g, "run_main_tests", lambda files, rev, workers, extra: ({}, 0))
+    data = SimpleNamespace(**{**vars(DATA), "GUARD3_KNOWN": known})
+    monkeypatch.setattr(g, "load_data", lambda: data)
+    monkeypatch.setattr(g._gm, "main_in_tree", lambda root, base: (DATA.MAIN_BASE, "pinned"))
+    code = g.main(["main-tests", "--paths", "test/t.py"])
+    out = capsys.readouterr().out
+    assert "now_pass: test/t.py::gone [L1]" in out
+    assert code == 1
+
+
 def test_the_reviewed_list_gives_every_id_a_class_and_a_lane() -> None:
     classes = {"OFF-BEHAVIOUR", "UNKNOWN", "MOVED-SEAM", "HELPER", "RULED", "COPY-NAME"}
     assert DATA.MUST_BE_ZERO < classes
