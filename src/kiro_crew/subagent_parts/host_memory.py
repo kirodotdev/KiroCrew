@@ -1118,7 +1118,11 @@ def _host_mem_term(cfg: KiroCrewConfig, *, settled: bool = False) -> int | None:
     mem_cost = typical or agent.subagent_cost_gb or DEFAULT_SUBAGENT_COST_GB
     heavy_peak = heavy_peak or 0.0
     pool_size = cfg.session.pool_size
-    return math.floor((avail_gb * buf - pool_size * mem_cost - heavy_peak) / mem_cost)
+    slots = (avail_gb * buf - pool_size * mem_cost - heavy_peak) / mem_cost
+    # Finite learned costs can still overflow the sizing arithmetic.
+    if not math.isfinite(slots):
+        return None
+    return math.floor(slots)
 
 
 def resolve_max_subagents(cfg: KiroCrewConfig) -> int:
