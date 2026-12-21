@@ -714,6 +714,23 @@ def test_judge_main_tests_sorts_ids_against_the_reviewed_list() -> None:
     }
 
 
+def test_a_family_row_holds_whichever_index_of_its_test_fails() -> None:
+    """A ``[*]`` row names every parametrize index of one test: the census fails in the
+    part that holds the head's own file, and which part that is moves with the tree."""
+    known = (("test/t.py::census[*]", "COPY-NAME", "L10", 'copy; failure text: "unresolved"'),)
+    zero = frozenset({"OFF-BEHAVIOUR", "UNKNOWN"})
+    out = g.judge_main_tests({"test/t.py::census[2]": "E unresolved"}, {"test/t.py"}, known, zero)
+    assert out["artifact"] == ["test/t.py::census[2]"] and not out["new"] and not out["now_pass"]
+    out = g.judge_main_tests({"test/t.py::census[0]": "E other"}, {"test/t.py"}, known, zero)
+    assert out["new"] and out["new"][0].startswith("test/t.py::census[0] [COPY-NAME")
+    out = g.judge_main_tests(
+        {"test/t.py::census_more[1]": "E unresolved"}, {"test/t.py"}, known, zero
+    )
+    assert out["new"] == ["test/t.py::census_more[1]"] and out["now_pass"]
+    out = g.judge_main_tests({}, {"test/t.py"}, known, zero)
+    assert out["now_pass"] == ["test/t.py::census[*] [L10]"]
+
+
 @pytest.mark.parametrize(
     ("key", "red"),
     [

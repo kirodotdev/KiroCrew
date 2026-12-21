@@ -132,7 +132,8 @@ def judge_main_tests(
     known: Sequence[tuple[str, str, str, str]],
     must_be_zero: frozenset[str],
 ) -> dict[str, list[str]]:
-    """Sort the failing ids of the files that ran against the reviewed list."""
+    """Sort the failing ids of the files that ran against the reviewed list. A row whose
+    id ends in :data:`EVERY_INDEX` holds each parametrize index of its test."""
     by_id = {k[0]: k for k in known}
     out: dict[str, list[str]] = {
         "must_be_zero": [],
@@ -142,7 +143,7 @@ def judge_main_tests(
         "artifact": [],
     }
     for tid in sorted(failing):
-        row = by_id.get(tid)
+        row = by_id.get(tid) or by_id.get(_family(tid))
         if row is None:
             out["new"].append(tid)
         elif row[1] == RUN_ARTIFACT:
@@ -157,10 +158,25 @@ def judge_main_tests(
             out["must_be_zero"].append(f"{tid} [{row[2]} {row[1]}]")
         else:
             out["allowed"].append(f"{tid} [{row[2]} {row[1]}: {row[3]}]")
+    failed_families = {_family(tid) for tid in failing}
     for tid, _cls, lane, _why in known:
-        if tid.split("::", 1)[0] in ran_files and tid not in failing:
+        held = tid in failed_families if tid.endswith(EVERY_INDEX) else tid in failing
+        if tid.split("::", 1)[0] in ran_files and not held:
             out["now_pass"].append(f"{tid} [{lane}]")
     return out
+
+
+#: The parametrize index of a ``GUARD3_KNOWN`` id that names every index of its test:
+#: the census fails in whichever part holds the head's own file, and that part moves
+#: when any test file it deals changes size.
+EVERY_INDEX = "[*]"
+
+
+def _family(tid: str) -> str:
+    """*tid*'s every-index id (``test[2]`` gives ``test[*]``); empty for an id with no
+    parametrize index."""
+    head, sep, _index = tid.partition("[")
+    return head + EVERY_INDEX if sep else ""
 
 
 def main_tests_red(verdict: dict[str, list[str]]) -> bool:
