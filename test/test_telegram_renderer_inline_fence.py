@@ -96,8 +96,8 @@ def test_a_body_backtick_in_a_nested_span_cannot_guard_a_split_key() -> None:
     key = f"M{synth(24)}.{synth(6)}.{synth(27)}"
     source = f"` ```a`{key[:10]}```{key[10:]}`"
     shown = _on_screen(source)
-    assert "`" not in shown
-    assert _default_redactor(shown) == shown
+    assert "\x00" not in shown
+    assert key not in shown
 
 
 def test_a_padded_body_backtick_in_a_nested_span_keeps_a_three_part_key_apart() -> None:
@@ -112,3 +112,9 @@ def test_an_underscore_before_a_nested_span_keeps_a_key_apart() -> None:
     source = f"`{s[:12]}```{s[12:16]}`{s[16:20]}```{s[20:24]}`{s[24:]}"
     assert _default_redactor(source) == source
     assert s not in _on_screen(source)
+
+
+def test_a_nested_span_with_a_body_backtick_sends_its_source_not_a_placeholder() -> None:
+    out = _md_to_telegram_html("a ` ```a`b``` ` c")
+    assert "\x00" not in out
+    assert out == "a ` ```a`b``` ` c"

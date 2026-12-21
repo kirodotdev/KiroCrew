@@ -346,6 +346,7 @@ def _md_to_telegram_html(text: str) -> str:
         return f"\x00{len(stash) - 1}\x00"
 
     span_sources: dict[str, str] = {}
+    fence_sources: dict[str, str] = {}
 
     def _keep_fence(m: re.Match[str]) -> str:
         inner = telegram_fallback_fence_text(m)
@@ -358,6 +359,7 @@ def _md_to_telegram_html(text: str) -> str:
             # keeps its stash marker, as on main.
             if "`" not in inner:
                 span_sources[marker] = inner
+            fence_sources[marker] = m.group(0)
             return marker
         return _keep(f"<pre>{html.escape(inner.rstrip(chr(10)))}</pre>")
 
@@ -368,6 +370,16 @@ def _md_to_telegram_html(text: str) -> str:
     )
 
     def _keep_inline(m: re.Match[str]) -> str:
+        if any(
+            p in fence_sources and p not in span_sources
+            for p in re.findall(r"\x00\d+\x00", m.group(1))
+        ):
+            # A nested fence with a body backtick has no one form every screen reading
+            # scans except the literal source, so the whole span shows as typed.
+            literal = re.sub(
+                r"\x00\d+\x00", lambda p: fence_sources.get(p.group(0), p.group(0)), m.group(1)
+            )
+            return _keep(html.escape(f"`{literal}`"))
         body = re.sub(
             r"\x00\d+\x00", lambda p: span_sources.get(p.group(0), p.group(0)), m.group(1)
         )
