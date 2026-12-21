@@ -147,3 +147,17 @@ def test_body_or_line_a_shell_can_run_stays_refused(cmd):
 def test_view_keeps_a_body_a_substitution_can_carry(cmd):
     """The data view leaves such a line as typed, so every check reads it as before."""
     assert _argv_floor._heredoc_data_view(cmd, python_programs=True) == cmd
+
+
+def test_pipe_in_a_trailing_comment_keeps_the_body():
+    """Every ``|`` outside the bodies is counted, a commented one too (GPT 6.1 F1).
+
+    A trailing ``# node | preview`` adds a pipe no count filter reads from, so the
+    view keeps the body and the floor reads it as before this change: a visible
+    false denial that dropping the comment clears. The count stays raw on purpose:
+    telling a comment's ``#`` from a word's is the shell reader's job, and a second
+    reading of it here is the kind that once failed open (``_opens_comment``)."""
+    cmd = "cat > v.mjs <<'EOF'\nn = a * localhost;\nEOF\nnode v.mjs | head -2 # node | preview"
+    assert _argv_floor._heredoc_data_view(cmd, python_programs=True) == cmd
+    bare = cmd.split(" #", 1)[0]
+    assert _argv_floor._heredoc_data_view(bare, python_programs=True) != bare
