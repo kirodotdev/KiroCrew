@@ -22,6 +22,7 @@ from typing import Any, Iterator
 import pytest
 
 from kiro_crew.feishu import client as client_mod
+from kiro_crew.feishu import transport as transport_mod
 from kiro_crew.feishu.client import LarkClient
 from kiro_crew.feishu.transport import FeishuTransport
 from kiro_crew.testing.wait import async_wait_until
@@ -226,10 +227,15 @@ async def test_a_dm_revoked_during_the_retry_delay_gets_no_retry(
 
 
 @pytest.mark.asyncio
-async def test_a_dm_revoked_during_the_upload_gets_no_image_message(client: LarkClient) -> None:
+async def test_a_dm_revoked_during_the_upload_gets_no_image_message(
+    client: LarkClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     image, message = _sdk(client)
     transport = FeishuTransport(client, allowed_open_ids=["ou_1"])
     upload = image.create
+    audited: list[dict[str, Any]] = []
+    fake_sel = types.SimpleNamespace(log_api_access=lambda **kw: audited.append(kw))
+    monkeypatch.setattr(transport_mod, "sel", lambda: fake_sel)
 
     def _upload_then_reload(req: dict[str, Any]) -> Any:
         _revoke_all(transport)
@@ -240,6 +246,16 @@ async def test_a_dm_revoked_during_the_upload_gets_no_image_message(client: Lark
     assert await transport.send_outbound_image("ou_1", file) is False  # type: ignore[arg-type]
     assert image.uploads == 1
     assert message.replied == []
+    # The worker-side refusal is audited once, naming no recipient, path or bytes.
+    denied = [a for a in audited if a["operation"] == "feishu_transport.send_outbound_image"]
+    assert denied == [
+        {
+            "caller": "feishu",
+            "operation": "feishu_transport.send_outbound_image",
+            "outcome": "denied_recipient_revoked",
+            "source": "feishu",
+        }
+    ]
 
 
 class _CountingPool(ThreadPoolExecutor):

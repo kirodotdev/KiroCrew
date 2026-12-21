@@ -8282,7 +8282,8 @@ bytes uploaded once; an upload refusal or any other code is not retried, and
 A mirrored image (`send_outbound_image`) re-decides its DM against the live
 roster on the REST worker right before each image post (after the upload,
 after a retry delay or a wait for a free worker), and is not sent once the DM
-left it; a reply's resend is not re-decided. A refused reference keeps its markup plus a
+left it (SEL `feishu_transport.send_outbound_image` / `denied_recipient_revoked`, naming no
+recipient, path or bytes); a reply's resend is not re-decided. A refused reference keeps its markup plus a
 `⚠️ [<dest> — not sent: <detail>]` line (three at most, then a count); an image
 whose upload or reply fails is named by path in one follow-up, best-effort after
 delivered text and raising when it is the only thing the answer would deliver. A

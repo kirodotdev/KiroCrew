@@ -261,15 +261,25 @@ class FeishuTransport(MessagingTransport):
         an allow-listed DM (see :meth:`outbound_image_limits`) answers False.
         Decided again after the upload and after every frequency-retry delay, as
         :meth:`send_document` is, since a live reload can revoke the DM meanwhile.
+        A send that later check refuses is SEL-audited as denied, without the
+        recipient, the image path or its bytes.
         """
         address = self._address(conversation_id, thread_id)
         if address[0] != "open_id" or not file.data:
             return False
-        return await self._client.send_new_image(
-            *address,
-            file.data,
-            still_allowed=lambda: self._address(conversation_id, thread_id) == address,
-        )
+
+        def still_allowed() -> bool:
+            if self._address(conversation_id, thread_id) == address:
+                return True
+            sel().log_api_access(
+                caller="feishu",
+                operation="feishu_transport.send_outbound_image",
+                outcome="denied_recipient_revoked",
+                source="feishu",
+            )
+            return False
+
+        return await self._client.send_new_image(*address, file.data, still_allowed=still_allowed)
 
     async def send_document(
         self,
