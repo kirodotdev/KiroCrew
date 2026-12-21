@@ -296,8 +296,8 @@ def api_key_sign_in_setting() -> bool:
 
     The loaded value. Unset is on, the default. A ``false`` saved in ``config.json``
     or the ``config.local.json`` overlay keeps the key off; "Stop using key" and
-    "Remove key" on Settings > Kiro account write it. A ``false`` a 0.17 or older
-    release wrote into ``config.json`` on its own is removed once by the load, as a
+    "Remove key" on Settings > Kiro account write it. A ``false`` a release before
+    0.17.0-rc.4 wrote into ``config.json`` on its own is removed once by the load, as a
     superseded default (``config.superseded_defaults``; the ``docs/decisions/`` entry
     ``a-kiro-api-key-signs-kiro-crew-in-on-every-install-unless-the-owner-turned-it-off``).
     A config that is unreadable,

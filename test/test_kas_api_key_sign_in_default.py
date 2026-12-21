@@ -3,10 +3,10 @@
 The ``docs/decisions/`` entry
 ``a-kiro-api-key-signs-kiro-crew-in-on-every-install-unless-the-owner-turned-it-off``: a ``KIRO_API_KEY`` the
 gateway starts with signs Kiro Crew's engine in unless the owner turned the setting
-off. The ``false`` that v0.14.0 to v0.17 wrote into ``config.json`` on every
+off. The ``false`` that v0.14.0 to v0.17.0-rc.3 wrote into ``config.json`` on every
 whole-config save is removed once on load, as a superseded default, from a file such
-a build last stamped. A ``false`` set after that wins, as does one in a file a 0.18.0
-build stamped or one with no stamp, or in ``config.local.json`` (what Stop using key
+a build last stamped. A ``false`` set after that wins, as does one in a file a
+0.17.0-rc.4 or later build stamped or one with no stamp, or in ``config.local.json`` (what Stop using key
 and Remove key write), and a stored Kiro Crew sign-in still comes first unless
 ``agent.kas_api_key_first``.
 """
@@ -108,9 +108,17 @@ def test_the_false_an_earlier_release_wrote_is_removed_once(crew):
 
 @pytest.mark.parametrize(
     "stamp",
-    ["0.17.0-rc.3", "0.17.0", "0.14.0"],
+    [
+        "0.17.0-rc.3",
+        "0.17.0rc3",
+        "0.17.0-insider.3",
+        "0.17.0.dev20261210120000",
+        "0.17.0-nightly.20261210t120000",
+        "0.16.1",
+        "0.14.0",
+    ],
 )
-def test_the_false_any_0_14_to_0_17_build_wrote_is_removed(crew, stamp):
+def test_the_false_any_build_before_0_17_0_rc_4_wrote_is_removed(crew, stamp):
     _write(crew, dict(_V0161_AGENT), meta={"lastTouchedVersion": stamp})
     assert bridge.api_key_sign_in_applies(_ENV) is True
 
@@ -118,17 +126,36 @@ def test_the_false_any_0_14_to_0_17_build_wrote_is_removed(crew, stamp):
 @pytest.mark.parametrize(
     "meta",
     [
+        {"lastTouchedVersion": "0.17.0-rc.4"},
+        {"lastTouchedVersion": "0.17.0rc4"},
+        {"lastTouchedVersion": "0.17.0-insider.4"},
+        {"lastTouchedVersion": "0.17.0"},
+        {"lastTouchedVersion": "0.17.0.7"},
+        {"lastTouchedVersion": "0.17.1"},
         {"lastTouchedVersion": "0.18.0"},
         {"lastTouchedVersion": "0.18.0.dev20261219120000"},
         {"lastTouchedVersion": "0.18.0-nightly.20261219t120000"},
         {"lastTouchedVersion": "0.18.0rc1"},
         None,
     ],
-    ids=["release", "nightly-wheel", "nightly-desktop", "insider", "no-stamp"],
+    ids=[
+        "0.17-rc4",
+        "0.17-rc4-wheel",
+        "0.17-insider4",
+        "0.17-release",
+        "0.17-build",
+        "0.17-patch",
+        "release",
+        "nightly-wheel",
+        "nightly-desktop",
+        "insider",
+        "no-stamp",
+    ],
 )
-def test_a_false_in_a_file_no_0_17_build_last_wrote_is_kept(crew, meta):
-    """A 0.18.0 pre-release's Stop using key wrote its ``false`` with no ack, and a
-    file with no stamp was written by hand or mounted: both hold the owner's choice."""
+def test_a_false_in_a_file_a_key_controls_build_last_wrote_is_kept(crew, meta):
+    """0.17.0-rc.4 and later carry Stop using key, which wrote its ``false`` with no
+    ack, and a file with no stamp was written by hand or mounted: both hold the
+    owner's choice."""
     sections = {} if meta is None else {"meta": meta}
     _write(crew, dict(_V0161_AGENT), **sections)
     assert bridge.container_api_key_verdict(_ENV) == "key off base"
@@ -166,11 +193,11 @@ def test_a_false_this_build_writes_is_kept_with_no_ack(crew):
 
 
 def test_an_earlier_build_still_acks_the_false_it_writes(crew, monkeypatch):
-    """On a build the removal reads as earlier (a 0.17 backport), the write's own
+    """On a build the removal reads as earlier (before 0.17.0-rc.4), the write's own
     stamp does not keep the ``false``, so the ack does."""
     import kiro_crew
 
-    monkeypatch.setattr(kiro_crew, "__version__", "0.17.9")
+    monkeypatch.setattr(kiro_crew, "__version__", "0.17.0-rc.3")
     assert superseded_defaults.ack_explicit_write(_SIGN_IN, False) is True
     _write(crew, dict(_V0161_AGENT), **_V0161)
     assert bridge.api_key_sign_in_applies(_ENV) is False
