@@ -169,6 +169,21 @@ describe('paneDraftMirror', () => {
     expect(parent.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ type: DRAFTS_MESSAGE }), 'http://127.0.0.1:6790')
   })
 
+  it('mirrors writes to native Web Storage, as a loopback pane has', () => {
+    vi.useFakeTimers()
+    const posted: unknown[] = []
+    const win = paneWindow({ postMessage: m => posted.push(m) })
+    localStorage.removeItem(DRAFTS_KEY)
+    mirrorPaneDrafts(win, { local: window.localStorage, session: window.sessionStorage }, { host: 'http://127.0.0.1:6790' })
+    window.localStorage.setItem(DRAFTS_KEY, '{"s1":"typed in a loopback pane"}')
+    vi.advanceTimersByTime(200)
+    // A browser turns an instance assignment into an item; jsdom does not, so
+    // check the store kept its native method.
+    expect(Object.prototype.hasOwnProperty.call(window.localStorage, 'setItem')).toBe(false)
+    expect(posted).toEqual([expect.objectContaining({ type: DRAFTS_MESSAGE, drafts: expect.objectContaining({ local: { [DRAFTS_KEY]: '{"s1":"typed in a loopback pane"}' } }) })])
+    localStorage.removeItem(DRAFTS_KEY)
+  })
+
   it('keeps a restored draft in later snapshots before its store is created again', async () => {
     const parent = { postMessage: vi.fn() }
     const win = paneWindow(parent)

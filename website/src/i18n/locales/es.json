@@ -8870,6 +8870,16 @@
       "stop_failed_named": "No se pudo detener {{name}}",
       "stop_unknown_named": "Puede que {{name}} siga en curso. Pulsa Detener de nuevo.",
       "stop_unconfirmed": "Deteniendo… aún sin confirmar"
+    },
+    "offlineReading": {
+      "answer_when_back": "Responde cuando vuelvas a estar en línea",
+      "offline_showing_loaded": "Sin conexión – mostrando lo que ya se cargó",
+      "showing_loaded_draft_kept": "Mostrando lo que ya se cargó – tu borrador se conserva",
+      "back_online": "De nuevo en línea",
+      "send_offline": "Sin conexión",
+      "send_offline_title": "Tu borrador se conserva. Pulsa Enviar cuando vuelvas a estar en línea",
+      "tunnel_down": "Conexión perdida",
+      "reconnect": "Reconectar"
     }
   },
   "hooks": {
@@ -22457,7 +22467,26 @@
       "send_to_instances": "enviar a instancias",
       "star_artifacts": "destacar o dejar de destacar artefactos",
       "submit_comments": "enviar comentarios",
-      "switch_sessions": "cambiar de sesión"
+      "switch_sessions": "cambiar de sesión",
+      "answer_approvals": "responder aprobaciones",
+      "add_files": "añadir archivos",
+      "change_approval_modes": "cambiar el modo de aprobación",
+      "change_conductor_mode": "cambiar el modo conductor",
+      "edit_messages": "editar mensajes",
+      "filter_sessions": "ordenar y filtrar sesiones",
+      "fork_sessions": "bifurcar chats",
+      "list_older_sessions": "ver sesiones anteriores",
+      "pop_out_sessions": "abrir sesiones en otra ventana",
+      "regenerate_replies": "regenerar respuestas",
+      "search_sessions": "buscar sesiones",
+      "set_goals": "fijar objetivos",
+      "stop_or_steer_replies": "detener o dirigir respuestas",
+      "switch_agents": "cambiar de agente",
+      "switch_models": "cambiar de modelo",
+      "switch_projects": "cambiar de proyecto",
+      "use_session_menus": "usar los menús de sesión",
+      "use_voice": "usar la entrada de voz",
+      "sign_in": "iniciar sesión"
     },
     "popoutController": {
       "crew_pane_cannot_pop_out_in_desktop_app": "En la app de escritorio, las ventanas desacopladas no funcionan dentro de un crew remoto. Sigue trabajando en este crew aquí.",

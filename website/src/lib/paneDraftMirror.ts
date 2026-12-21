@@ -194,11 +194,29 @@ export function mirrorPaneDrafts(win: Window = window, stores: Record<DraftArea,
       if (timer !== null) return
       timer = setTimeout(flush, MIRROR_DEBOUNCE_MS)
     }
+    if (typeof Storage !== 'undefined' && storage instanceof Storage) {
+      // Native Web Storage (a loopback pane): assigning `setItem` on the
+      // instance only stores an item named "setItem", so hook the prototype.
+      hookNativeStorage(Object.getPrototypeOf(storage) as Storage)
+      nativeWrites.set(storage, schedule)
+      continue
+    }
     const setItem = storage.setItem.bind(storage)
     const removeItem = storage.removeItem.bind(storage)
     storage.setItem = (key: string, value: string) => { setItem(key, value); schedule(key) }
     storage.removeItem = (key: string) => { removeItem(key); schedule(key) }
   }
+}
+
+// The native stores being mirrored, and what each write tells the mirror.
+const nativeWrites = new Map<Storage, (key: string) => void>()
+const hookedProtos = new WeakSet<object>()
+function hookNativeStorage(proto: Storage): void {
+  if (hookedProtos.has(proto)) return
+  hookedProtos.add(proto)
+  const { setItem, removeItem } = proto
+  proto.setItem = function (this: Storage, key: string, value: string) { setItem.call(this, key, value); nativeWrites.get(this)?.(key) }
+  proto.removeItem = function (this: Storage, key: string) { removeItem.call(this, key); nativeWrites.get(this)?.(key) }
 }
 
 // ── in the host dashboard ────────────────────────────────────────────────

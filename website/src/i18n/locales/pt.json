@@ -8870,6 +8870,16 @@
       "stop_failed_named": "Não foi possível parar {{name}}",
       "stop_unknown_named": "{{name}} pode ainda estar em execução. Pressione Parar de novo.",
       "stop_unconfirmed": "Parando… ainda não confirmado"
+    },
+    "offlineReading": {
+      "answer_when_back": "Responda quando estiver online de novo",
+      "offline_showing_loaded": "Off-line – mostrando o que já foi carregado",
+      "showing_loaded_draft_kept": "Mostrando o que já foi carregado – seu rascunho foi mantido",
+      "back_online": "Online de novo",
+      "send_offline": "Off-line",
+      "send_offline_title": "Seu rascunho foi mantido. Toque em Enviar quando estiver online de novo",
+      "tunnel_down": "Conexão perdida",
+      "reconnect": "Reconectar"
     }
   },
   "hooks": {
@@ -22457,7 +22467,26 @@
       "send_to_instances": "enviar para instâncias",
       "star_artifacts": "destacar ou remover o destaque de artefatos",
       "submit_comments": "enviar comentários",
-      "switch_sessions": "alternar sessões"
+      "switch_sessions": "alternar sessões",
+      "answer_approvals": "responder a aprovações",
+      "add_files": "adicionar arquivos",
+      "change_approval_modes": "mudar o modo de aprovação",
+      "change_conductor_mode": "mudar o modo conductor",
+      "edit_messages": "editar mensagens",
+      "filter_sessions": "ordenar e filtrar sessões",
+      "fork_sessions": "bifurcar chats",
+      "list_older_sessions": "listar sessões antigas",
+      "pop_out_sessions": "abrir sessões em outra janela",
+      "regenerate_replies": "gerar respostas de novo",
+      "search_sessions": "pesquisar sessões",
+      "set_goals": "definir metas",
+      "stop_or_steer_replies": "parar ou direcionar respostas",
+      "switch_agents": "trocar de agente",
+      "switch_models": "trocar de modelo",
+      "switch_projects": "trocar de projeto",
+      "use_session_menus": "usar os menus da sessão",
+      "use_voice": "usar a entrada de voz",
+      "sign_in": "entrar"
     },
     "popoutController": {
       "crew_pane_cannot_pop_out_in_desktop_app": "No app de desktop, janelas destacadas não funcionam dentro de uma crew remota. Continue trabalhando nesta crew aqui.",

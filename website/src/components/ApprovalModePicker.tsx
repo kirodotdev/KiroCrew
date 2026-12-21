@@ -404,6 +404,9 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
   }
 
   const pick = (m: ApprovalModeKey) => {
+    // A menu left open as the pane went offline: the trigger is marked, its rows
+    // are not, so refuse the write here.
+    if (!paneOnline) return
     setPolicyRefused('')
     setPickFailed('')
     if (remote) {
@@ -468,7 +471,7 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
   // The All chats pill: this mode for every open chat and for new chats. The
   // filled pill turns All chats off instead.
   const pressAllChats = (m: 'normal' | 'trust_reads' | 'approve_for_me' | 'trust') => {
-    if (allChatsPendingRef.current) return
+    if (allChatsPendingRef.current || !paneOnline) return
     allChatsPendingRef.current = true
     setAllChatsPending(true)
     setPolicyRefused('')
@@ -563,7 +566,7 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
               onSelect={e => {
                 // Belt-and-braces with `disabled`: a denied mode must never reach
                 // `pick()`, whose PUT the gateway answers with 403.
-                if (blocked || gatewayLocked) { e.preventDefault(); return }
+                if (blocked || gatewayLocked || !paneOnline) { e.preventDefault(); return }
                 pick(s.key)
               }}
             />
@@ -574,7 +577,7 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
                   ? i18nT('components.approvalModePicker.all_chats_pill_current_aria', { mode: label })
                   : i18nT('components.approvalModePicker.all_chats_pill_aria', { mode: label })}
                 className="shrink-0"
-                disabled={allChatsPending}
+                disabled={allChatsPending || !paneOnline}
                 onSelect={() => pressAllChats(s.key as 'normal' | 'trust_reads' | 'approve_for_me' | 'trust')}
               >
                 <span className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] ${allChats ? 'border-accent bg-accent-subtle text-accent font-medium' : 'border-border text-muted'}`}>
@@ -600,7 +603,7 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
           && (!isModeVisible(allChatsMode) || isModeBlocked(allChatsMode)) && (
           <DropdownMenuItem
             data-testid="approval-mode-all-chats-off"
-            disabled={allChatsPending}
+            disabled={allChatsPending || !paneOnline}
             onSelect={() => pressAllChats(allChatsMode as 'normal' | 'trust_reads' | 'approve_for_me' | 'trust')}
           >
             <span className="text-[12px] text-accent">{i18nT('components.approvalModePicker.all_chats_turn_off')}</span>
@@ -620,7 +623,7 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
               selected={mode === 'yolo'}
               blocked={false}
               onSelect={e => {
-                if (mode === 'yolo') { e.preventDefault(); return }
+                if (mode === 'yolo' || !paneOnline) { e.preventDefault(); return }
                 pick('yolo')
               }}
             />

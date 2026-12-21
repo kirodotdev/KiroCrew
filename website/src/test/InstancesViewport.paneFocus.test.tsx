@@ -193,6 +193,24 @@ describe('InstancesViewport gives the pane in front the keyboard (#55285)', () =
     expect(screen.queryByTestId('instances-viewport-kept-pane-tunnel')).not.toBeInTheDocument()
   })
 
+  it('a new outage the hub sees first shows the card again, past the last online report', async () => {
+    const store = mount({ 'cd-1': true })
+    act(() => { store.dispatch(setActiveId('cd-2')) })
+    await announceReady(7779, { offlineReading: true })
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'mc-pane-online', v: 1, online: true }, origin: 'http://127.0.0.1:7779' }))
+    })
+    await act(async () => { await Promise.resolve() })
+    const down = { ...crew('cd-2', 7779), status: { instance_id: 'cd-2', state: 'error', error: 'ssh unreachable', local_port: 7779, remote_port: 7777 } }
+    vi.mocked(api.listInstances).mockResolvedValue({ instances: [crew('cd-1', 7778), down], warm_set_cap: 5 })
+    // The pane still says online (its socket has not noticed yet); its report
+    // only asks the hub to poll, and the poll now sees the tunnel down.
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'mc-pane-online', v: 1, online: true }, origin: 'http://127.0.0.1:7779' }))
+    })
+    expect(await screen.findByTestId('instances-viewport-kept-pane-tunnel')).toBeInTheDocument()
+  })
+
   it('Reconnect on the same port re-mints the tunnel without navigating the kept page', async () => {
     const down = { ...crew('cd-2', 7779), status: { instance_id: 'cd-2', state: 'error', error: 'ssh unreachable', local_port: 7779, remote_port: 7777 } }
     vi.mocked(api.listInstances).mockResolvedValue({ instances: [crew('cd-1', 7778), down], warm_set_cap: 5 })

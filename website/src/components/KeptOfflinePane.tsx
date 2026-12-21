@@ -28,24 +28,27 @@ export interface KeptOfflineState {
   keptRef: MutableRefObject<Record<string, string>>
   /** Kept panes whose reconnect re-mint `holdKeptSrc` has already absorbed. */
   absorbedRef: MutableRefObject<Record<string, boolean>>
-  /** The two refs above, as one object that never changes identity. */
+  /** Panes released for an auth-recovery mint: not kept again this outage. */
+  releasedRef: MutableRefObject<Record<string, boolean>>
+  /** The refs above, as one object that never changes identity. */
   refs: KeptRefs
 }
-type KeptRefs = Pick<KeptOfflineState, 'keptRef' | 'absorbedRef'>
+type KeptRefs = Pick<KeptOfflineState, 'keptRef' | 'absorbedRef' | 'releasedRef'>
 
 export function useKeptOfflineState(): KeptOfflineState {
   const [paneOnline, setOnline] = useState<Record<string, boolean>>({})
   const readsRef = useRef<Record<string, boolean>>({})
   const keptRef = useRef<Record<string, string>>({})
   const absorbedRef = useRef<Record<string, boolean>>({})
+  const releasedRef = useRef<Record<string, boolean>>({})
   const queryClient = useQueryClient()
   const setPaneOnline = useCallback((id: string, online: boolean) => {
     setOnline(prev => (prev[id] === online ? prev : { ...prev, [id]: online }))
     // Back: ask for the tunnel status now instead of at the next poll.
     if (online) void queryClient.invalidateQueries({ queryKey: ['instances'] })
   }, [queryClient])
-  const refs = useRef<KeptRefs>({ keptRef, absorbedRef }).current
-  return { readsRef, paneOnline, setPaneOnline, keptRef, absorbedRef, refs }
+  const refs = useRef<KeptRefs>({ keptRef, absorbedRef, releasedRef }).current
+  return { readsRef, paneOnline, setPaneOnline, keptRef, absorbedRef, releasedRef, refs }
 }
 
 /** Whether the active pane is kept, and whether its card shows. A pane that has
@@ -61,7 +64,8 @@ export function keptPaneView(kept: KeptOfflineState, id: string | null, pane: {
   warm: boolean; live: boolean; timedOut: boolean; ready: boolean; src: string | undefined
 }): { keep: boolean; showCard: boolean } {
   const keep = id !== null && pane.warm && !pane.live && !pane.timedOut && pane.ready && !!kept.readsRef.current[id]
-  if (keep && pane.src) kept.keptRef.current[id] = pane.src
+  if (!keep && id !== null) delete kept.releasedRef.current[id]
+  else if (keep && pane.src && !kept.releasedRef.current[id]) kept.keptRef.current[id] = pane.src
   // The card: the tunnel is not connected and the pane does not yet say it is back.
   return { keep, showCard: keep && kept.paneOnline[id] !== true }
 }
@@ -78,6 +82,14 @@ export function holdKeptSrc(
   return { load, src: cached.src }
 }
 
+/** Make a kept pane ordinary now, so its next credential navigates it: an
+ *  auth-recovery mint has to reach the document, which asks only once. */
+export function releaseKept(kept: KeptRefs, id: string): void {
+  delete kept.keptRef.current[id]
+  delete kept.absorbedRef.current[id]
+  kept.releasedRef.current[id] = true
+}
+
 /** Keep a held pane ready across its re-mint, and make a kept pane an ordinary
  *  one again once it is back, so a later credential refresh reloads it. */
 export function useKeptPaneRecovery(kept: KeptOfflineState, deps: {
@@ -89,7 +101,18 @@ export function useKeptPaneRecovery(kept: KeptOfflineState, deps: {
 }): void {
   const { iframes, srcCache, instances, warm, dispatch } = deps
   const ready = useAppSelector(s => s.instances.ready)
-  const { paneOnline, keptRef, absorbedRef } = kept
+  const { paneOnline, setPaneOnline, keptRef, absorbedRef } = kept
+  // A new outage the hub sees first (its poll beats the pane's socket): the
+  // pane's "online" from the last recovery no longer holds, so the card shows.
+  const lastState = useRef<Record<string, string | undefined>>({})
+  useEffect(() => {
+    for (const inst of instances ?? []) {
+      const state = inst.status?.state
+      const was = lastState.current[inst.id]
+      lastState.current[inst.id] = state
+      if (was === 'connected' && state !== 'connected' && paneOnline[inst.id]) setPaneOnline(inst.id, false)
+    }
+  }, [instances, paneOnline, setPaneOnline])
   useEffect(() => {
     for (const id of Object.keys(keptRef.current)) {
       // A re-mint drops the pane's readiness (setWarm: a new token reloads), but

@@ -9033,6 +9033,16 @@
       "stop_failed_named": "Не удалось остановить {{name}}",
       "stop_unknown_named": "{{name}}, возможно, ещё выполняется. Нажми «Остановить» ещё раз.",
       "stop_unconfirmed": "Остановка… пока не подтверждено"
+    },
+    "offlineReading": {
+      "answer_when_back": "Ответь, когда снова будешь в сети",
+      "offline_showing_loaded": "Не в сети – показано то, что уже загружено",
+      "showing_loaded_draft_kept": "Показано то, что уже загружено – черновик сохранён",
+      "back_online": "Снова в сети",
+      "send_offline": "Не в сети",
+      "send_offline_title": "Черновик сохранён. Нажми «Отправить», когда снова будешь в сети",
+      "tunnel_down": "Соединение потеряно",
+      "reconnect": "Переподключиться"
     }
   },
   "hooks": {
@@ -22973,7 +22983,26 @@
       "send_to_instances": "отправлять на экземпляры",
       "star_artifacts": "ставить или снимать отметку у артефактов",
       "submit_comments": "отправить комментарии",
-      "switch_sessions": "переключать сеансы"
+      "switch_sessions": "переключать сеансы",
+      "answer_approvals": "отвечать на запросы одобрения",
+      "add_files": "добавлять файлы",
+      "change_approval_modes": "менять режим одобрения",
+      "change_conductor_mode": "менять режим conductor",
+      "edit_messages": "редактировать сообщения",
+      "filter_sessions": "сортировать и фильтровать сеансы",
+      "fork_sessions": "ответвлять чаты",
+      "list_older_sessions": "показывать старые сеансы",
+      "pop_out_sessions": "открывать сеансы в отдельном окне",
+      "regenerate_replies": "перегенерировать ответы",
+      "search_sessions": "искать сеансы",
+      "set_goals": "задавать цели",
+      "stop_or_steer_replies": "останавливать или направлять ответы",
+      "switch_agents": "переключать агентов",
+      "switch_models": "переключать модели",
+      "switch_projects": "переключать проекты",
+      "use_session_menus": "открывать меню сеансов",
+      "use_voice": "использовать голосовой ввод",
+      "sign_in": "войти"
     },
     "popoutController": {
       "crew_pane_cannot_pop_out_in_desktop_app": "В настольном приложении отдельные окна не работают внутри удалённой команды. Продолжай работать в этой команде здесь.",

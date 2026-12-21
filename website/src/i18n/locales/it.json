@@ -8870,6 +8870,16 @@
       "stop_failed_named": "Impossibile fermare {{name}}",
       "stop_unknown_named": "{{name}} potrebbe essere ancora in corso. Premi di nuovo Ferma.",
       "stop_unconfirmed": "Arresto in corso… non ancora confermato"
+    },
+    "offlineReading": {
+      "answer_when_back": "Rispondi quando torni online",
+      "offline_showing_loaded": "Offline – mostra ciò che è caricato",
+      "showing_loaded_draft_kept": "Mostra ciò che è caricato – la tua bozza è salvata",
+      "back_online": "Di nuovo online",
+      "send_offline": "Offline",
+      "send_offline_title": "La tua bozza è salvata. Premi Invia quando torni online",
+      "tunnel_down": "Connessione persa",
+      "reconnect": "Riconnetti"
     }
   },
   "hooks": {
@@ -22457,7 +22467,26 @@
       "send_to_instances": "inviare alle istanze",
       "star_artifacts": "contrassegnare o rimuovere il contrassegno dagli artefatti",
       "submit_comments": "inviare i commenti",
-      "switch_sessions": "cambiare sessione"
+      "switch_sessions": "cambiare sessione",
+      "answer_approvals": "rispondere alle approvazioni",
+      "add_files": "aggiungere file",
+      "change_approval_modes": "cambiare la modalità di approvazione",
+      "change_conductor_mode": "cambiare la modalità conductor",
+      "edit_messages": "modificare i messaggi",
+      "filter_sessions": "ordinare e filtrare le sessioni",
+      "fork_sessions": "duplicare le chat",
+      "list_older_sessions": "elencare le sessioni precedenti",
+      "pop_out_sessions": "aprire le sessioni in una finestra separata",
+      "regenerate_replies": "rigenerare le risposte",
+      "search_sessions": "cercare le sessioni",
+      "set_goals": "impostare obiettivi",
+      "stop_or_steer_replies": "fermare o guidare le risposte",
+      "switch_agents": "cambiare agente",
+      "switch_models": "cambiare modello",
+      "switch_projects": "cambiare progetto",
+      "use_session_menus": "usare i menu della sessione",
+      "use_voice": "usare l'input vocale",
+      "sign_in": "accedere"
     },
     "popoutController": {
       "crew_pane_cannot_pop_out_in_desktop_app": "Nell'app desktop le finestre pop-out non funzionano dentro una crew remota. Continua a lavorare in questa crew qui.",

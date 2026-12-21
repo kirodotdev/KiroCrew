@@ -97,12 +97,16 @@ function usePaneQuietFor(refetch?: () => Promise<unknown>): boolean {
   const [settling, setSettling] = useState(false)
   const refetchRef = useRef(refetch)
   refetchRef.current = refetch
+  // Each reconnect's refetch, by number: only the latest one clears `settling`,
+  // whenever it finishes. Tied to the mount, not to the Back online timer, which
+  // can end before a slow refetch (its retry delay) does.
+  const round = useRef(0)
+  useEffect(() => () => { round.current = -1 }, [])
   useEffect(() => {
     if (!back || !refetchRef.current) return
-    let live = true
+    const mine = ++round.current
     setSettling(true)
-    void Promise.resolve(refetchRef.current()).catch(() => {}).finally(() => { if (live) setSettling(false) })
-    return () => { live = false }
+    void Promise.resolve(refetchRef.current()).catch(() => {}).finally(() => { if (round.current === mine) setSettling(false) })
   }, [back])
   return quiet || settling
 }

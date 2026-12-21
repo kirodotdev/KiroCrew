@@ -8870,6 +8870,16 @@
       "stop_failed_named": "Impossible d’arrêter {{name}}",
       "stop_unknown_named": "{{name}} est peut-être encore en cours. Appuie de nouveau sur Arrêter.",
       "stop_unconfirmed": "Arrêt en cours… pas encore confirmé"
+    },
+    "offlineReading": {
+      "answer_when_back": "Réponds quand tu seras de nouveau en ligne",
+      "offline_showing_loaded": "Hors ligne – affichage de ce qui est chargé",
+      "showing_loaded_draft_kept": "Affichage de ce qui est chargé – ton brouillon est conservé",
+      "back_online": "De nouveau en ligne",
+      "send_offline": "Hors ligne",
+      "send_offline_title": "Ton brouillon est conservé. Appuie sur Envoyer une fois de nouveau en ligne",
+      "tunnel_down": "Connexion perdue",
+      "reconnect": "Reconnecter"
     }
   },
   "hooks": {
@@ -22457,7 +22467,26 @@
       "send_to_instances": "envoyer vers des instances",
       "star_artifacts": "marquer ou démarquer des artefacts",
       "submit_comments": "envoyer les commentaires",
-      "switch_sessions": "changer de session"
+      "switch_sessions": "changer de session",
+      "answer_approvals": "répondre aux approbations",
+      "add_files": "ajouter des fichiers",
+      "change_approval_modes": "changer le mode d'approbation",
+      "change_conductor_mode": "changer le mode conductor",
+      "edit_messages": "modifier des messages",
+      "filter_sessions": "trier et filtrer des sessions",
+      "fork_sessions": "dupliquer des chats",
+      "list_older_sessions": "afficher les sessions plus anciennes",
+      "pop_out_sessions": "détacher des sessions",
+      "regenerate_replies": "régénérer des réponses",
+      "search_sessions": "rechercher des sessions",
+      "set_goals": "définir des objectifs",
+      "stop_or_steer_replies": "arrêter ou orienter des réponses",
+      "switch_agents": "changer d'agent",
+      "switch_models": "changer de modèle",
+      "switch_projects": "changer de projet",
+      "use_session_menus": "utiliser les menus de session",
+      "use_voice": "utiliser la saisie vocale",
+      "sign_in": "te connecter"
     },
     "popoutController": {
       "crew_pane_cannot_pop_out_in_desktop_app": "Dans l'app de bureau, les fenêtres détachées ne fonctionnent pas dans une crew distante. Continue à travailler dans cette crew ici.",

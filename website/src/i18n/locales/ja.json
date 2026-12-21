@@ -8544,6 +8544,16 @@
       "stop_failed_named": "{{name}} を停止できませんでした",
       "stop_unknown_named": "{{name}} はまだ実行中の可能性があります。もう一度「停止」を押してください。",
       "stop_unconfirmed": "停止中… まだ確認されていません"
+    },
+    "offlineReading": {
+      "answer_when_back": "オンラインに戻ったら回答してください",
+      "offline_showing_loaded": "オフライン – 読み込み済みの内容を表示中",
+      "showing_loaded_draft_kept": "読み込み済みの内容を表示中 – 下書きは保持されます",
+      "back_online": "オンラインに戻りました",
+      "send_offline": "オフライン",
+      "send_offline_title": "下書きは保持されます。オンラインに戻ったら送信を押してください",
+      "tunnel_down": "接続が切れました",
+      "reconnect": "再接続"
     }
   },
   "hooks": {
@@ -21425,7 +21435,26 @@
       "send_to_instances": "インスタンスに送信",
       "star_artifacts": "アーティファクトにスターを付けたり外したり",
       "submit_comments": "コメントを送信",
-      "switch_sessions": "セッションを変更"
+      "switch_sessions": "セッションを変更",
+      "answer_approvals": "承認に回答",
+      "add_files": "ファイルを追加",
+      "change_approval_modes": "承認モードを変更",
+      "change_conductor_mode": "conductor モードを変更",
+      "edit_messages": "メッセージを編集",
+      "filter_sessions": "セッションを並べ替え・絞り込み",
+      "fork_sessions": "チャットをフォーク",
+      "list_older_sessions": "以前のセッションを一覧表示",
+      "pop_out_sessions": "セッションを別ウィンドウで表示",
+      "regenerate_replies": "返信を再生成",
+      "search_sessions": "セッションを検索",
+      "set_goals": "目標を設定",
+      "stop_or_steer_replies": "返信を停止または誘導",
+      "switch_agents": "エージェントを切り替え",
+      "switch_models": "モデルを切り替え",
+      "switch_projects": "プロジェクトを切り替え",
+      "use_session_menus": "セッションメニューを使用",
+      "use_voice": "音声入力を使用",
+      "sign_in": "サインイン"
     },
     "popoutController": {
       "crew_pane_cannot_pop_out_in_desktop_app": "デスクトップアプリでは、リモートクルー内でポップアウトウィンドウを使えません。このクルーでここで作業を続けてください。",

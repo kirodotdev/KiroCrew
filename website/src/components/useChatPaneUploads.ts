@@ -16,6 +16,7 @@ import {
 import { holdSlotUploadFailure, onSlotUploadFailureHeld, takeSlotUploadFailure } from '../utils/slotUploadFailures'
 import { runQueuedUpload } from '../utils/uploadQueue'
 import { i18nT } from '../i18n/t'
+import { usePaneOnline } from '../lib/offlineReading'
 
 /**
  * `ChatPane`'s attachment uploads: the upload mutation, one request per file
@@ -99,6 +100,7 @@ export function useChatPaneUploads({ slotKey, slotKeyRef, mountedRef, setInput, 
   // Shared per-slot holds survive a pane remount. Mutation callbacks still
   // release their hold after the pane that started the upload unmounts.
   const sendHeld = useComposerSendHeld(slotKey)
+  const paneOnline = usePaneOnline()
   const uploadMutation = useMutation({
     // 'always', not the default 'online': an offline browser would PAUSE the
     // mutation before mutationFn, so onSettled (the only release of the shared
@@ -148,6 +150,9 @@ export function useChatPaneUploads({ slotKey, slotKeyRef, mountedRef, setInput, 
     // screen and read as the reason this one failed.
     setUploadError('')
     setUploadHint('')
+    // An embedded pane offline declines a drop or paste here, before an upload
+    // that can only fail; its text and draft stay editable.
+    if (!paneOnline) { setUploadHint(i18nT('utils.offline.gateway_offline_reconnect', { action: i18nT('utils.offline.add_files') })); return true }
     if (files.length > 20) { setUploadHint(i18nT('pages.chatPage.too_many_files_max_20')); return true }
     // Video is deliberately exempt from this pre-check, exactly as in
     // ChatPage: the server's video ceiling is far higher than the per-file
@@ -178,7 +183,7 @@ export function useChatPaneUploads({ slotKey, slotKeyRef, mountedRef, setInput, 
     // The files were sent (a server-side refusal surfaces through the mutation,
     // not a local pre-check hint), so no local-refusal hint was set.
     return false
-  }, [uploadMutation, setUploadError, setUploadHint, dashCfg, dashCfgError, slotKeyRef])
+  }, [uploadMutation, setUploadError, setUploadHint, dashCfg, dashCfgError, slotKeyRef, paneOnline])
 
   // Classify BEFORE acting (issue #743): a dropped folder inserts its path
   // into the composer as an `@path/` token instead of taking the upload

@@ -8544,6 +8544,16 @@
       "stop_failed_named": "无法停止 {{name}}",
       "stop_unknown_named": "{{name}} 可能仍在运行。请再按一次“停止”。",
       "stop_unconfirmed": "正在停止… 尚未确认"
+    },
+    "offlineReading": {
+      "answer_when_back": "恢复在线后再回答",
+      "offline_showing_loaded": "离线 – 正在显示已加载的内容",
+      "showing_loaded_draft_kept": "正在显示已加载的内容 – 草稿已保留",
+      "back_online": "已恢复在线",
+      "send_offline": "离线中",
+      "send_offline_title": "草稿已保留。恢复在线后请按“发送”",
+      "tunnel_down": "连接已断开",
+      "reconnect": "重新连接"
     }
   },
   "hooks": {
@@ -21425,7 +21435,26 @@
       "send_to_instances": "发送到实例",
       "star_artifacts": "标记或取消标记工件",
       "submit_comments": "提交评论",
-      "switch_sessions": "切换会话"
+      "switch_sessions": "切换会话",
+      "answer_approvals": "回复审批",
+      "add_files": "添加文件",
+      "change_approval_modes": "更改审批模式",
+      "change_conductor_mode": "更改 conductor 模式",
+      "edit_messages": "编辑消息",
+      "filter_sessions": "排序和筛选会话",
+      "fork_sessions": "分叉聊天",
+      "list_older_sessions": "列出较早的会话",
+      "pop_out_sessions": "在新窗口中打开会话",
+      "regenerate_replies": "重新生成回复",
+      "search_sessions": "搜索会话",
+      "set_goals": "设置目标",
+      "stop_or_steer_replies": "停止或引导回复",
+      "switch_agents": "切换智能体",
+      "switch_models": "切换模型",
+      "switch_projects": "切换项目",
+      "use_session_menus": "使用会话菜单",
+      "use_voice": "使用语音输入",
+      "sign_in": "登录"
     },
     "popoutController": {
       "crew_pane_cannot_pop_out_in_desktop_app": "在桌面应用中，远程 Crew 内无法使用弹出窗口。请继续在这里使用这个 Crew。",

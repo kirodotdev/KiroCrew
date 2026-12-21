@@ -8687,6 +8687,16 @@
       "stop_failed_named": "{{name}} durdurulamadı",
       "stop_unknown_named": "{{name}} hâlâ çalışıyor olabilir. Durdur'a yeniden basın.",
       "stop_unconfirmed": "Durduruluyor… henüz onaylanmadı"
+    },
+    "offlineReading": {
+      "answer_when_back": "Yeniden çevrimiçi olduğunuzda yanıtlayın",
+      "offline_showing_loaded": "Çevrimdışı – yüklenmiş içerik gösteriliyor",
+      "showing_loaded_draft_kept": "Yüklenmiş içerik gösteriliyor – taslağınız korunuyor",
+      "back_online": "Yeniden çevrimiçi",
+      "send_offline": "Çevrimdışı",
+      "send_offline_title": "Taslağınız korunuyor. Yeniden çevrimiçi olduğunuzda Gönder'e basın",
+      "tunnel_down": "Bağlantı koptu",
+      "reconnect": "Yeniden bağlan"
     }
   },
   "connectedComputers": {
@@ -23218,7 +23228,26 @@
       "send_to_instances": "örneklere gönderme",
       "star_artifacts": "yapıtlara yıldız ekleme veya yıldızı kaldırma",
       "submit_comments": "yorum gönderme",
-      "switch_sessions": "oturum değiştirme"
+      "switch_sessions": "oturum değiştirme",
+      "answer_approvals": "onayları yanıtlama",
+      "add_files": "dosya ekleme",
+      "change_approval_modes": "onay modunu değiştirme",
+      "change_conductor_mode": "conductor modunu değiştirme",
+      "edit_messages": "mesajları düzenleme",
+      "filter_sessions": "oturumları sıralama ve filtreleme",
+      "fork_sessions": "sohbetleri dallandırma",
+      "list_older_sessions": "eski oturumları listeleme",
+      "pop_out_sessions": "oturumları ayrı pencerede açma",
+      "regenerate_replies": "yanıtları yeniden oluşturma",
+      "search_sessions": "oturumlarda arama",
+      "set_goals": "hedef belirleme",
+      "stop_or_steer_replies": "yanıtları durdurma veya yönlendirme",
+      "switch_agents": "ajan değiştirme",
+      "switch_models": "model değiştirme",
+      "switch_projects": "proje değiştirme",
+      "use_session_menus": "oturum menülerini kullanma",
+      "use_voice": "sesli girişi kullanma",
+      "sign_in": "oturum açma"
     },
     "popoutController": {
       "crew_pane_cannot_pop_out_in_desktop_app": "Masaüstü uygulamasında ayrı pencereler uzak bir ekibin içinde çalışmaz. Bu ekipte çalışmaya buradan devam edin.",

@@ -8544,6 +8544,16 @@
       "stop_failed_named": "{{name}}을(를) 중지할 수 없습니다",
       "stop_unknown_named": "{{name}}이(가) 아직 실행 중일 수 있습니다. 중지를 다시 눌러 주세요.",
       "stop_unconfirmed": "중지하는 중… 아직 확인되지 않음"
+    },
+    "offlineReading": {
+      "answer_when_back": "다시 온라인이 되면 답하세요",
+      "offline_showing_loaded": "오프라인 – 불러온 내용을 표시하는 중",
+      "showing_loaded_draft_kept": "불러온 내용을 표시하는 중 – 초안은 유지됩니다",
+      "back_online": "다시 온라인",
+      "send_offline": "오프라인",
+      "send_offline_title": "초안은 유지됩니다. 다시 온라인이 되면 보내기를 누르세요",
+      "tunnel_down": "연결이 끊김",
+      "reconnect": "다시 연결"
     }
   },
   "hooks": {
@@ -21425,7 +21435,26 @@
       "send_to_instances": "인스턴스로 전송",
       "star_artifacts": "아티팩트 즐겨찾기 표시 또는 해제",
       "submit_comments": "댓글 제출",
-      "switch_sessions": "세션을 전환"
+      "switch_sessions": "세션을 전환",
+      "answer_approvals": "승인 요청에 답",
+      "add_files": "파일 추가",
+      "change_approval_modes": "승인 모드 변경",
+      "change_conductor_mode": "conductor 모드 변경",
+      "edit_messages": "메시지 편집",
+      "filter_sessions": "세션 정렬 및 필터",
+      "fork_sessions": "채팅 포크",
+      "list_older_sessions": "이전 세션 목록 보기",
+      "pop_out_sessions": "세션을 별도 창으로 열기",
+      "regenerate_replies": "답변 다시 생성",
+      "search_sessions": "세션 검색",
+      "set_goals": "목표 설정",
+      "stop_or_steer_replies": "답변 중지 또는 조정",
+      "switch_agents": "에이전트 전환",
+      "switch_models": "모델 전환",
+      "switch_projects": "프로젝트 전환",
+      "use_session_menus": "세션 메뉴 사용",
+      "use_voice": "음성 입력 사용",
+      "sign_in": "로그인"
     },
     "popoutController": {
       "crew_pane_cannot_pop_out_in_desktop_app": "데스크톱 앱에서는 원격 크루 안에서 팝아웃 창을 쓸 수 없습니다. 이 크루에서 여기서 계속 작업하세요.",

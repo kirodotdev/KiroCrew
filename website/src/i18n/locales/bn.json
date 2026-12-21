@@ -8707,6 +8707,16 @@
       "stop_failed_named": "{{name}} থামানো যায়নি",
       "stop_unknown_named": "{{name}} হয়তো এখনও চলছে। আবার থামাও চাপো।",
       "stop_unconfirmed": "থামানো হচ্ছে… এখনও নিশ্চিত হয়নি"
+    },
+    "offlineReading": {
+      "answer_when_back": "আবার অনলাইনে এলে উত্তর দাও",
+      "offline_showing_loaded": "অফলাইন – যা লোড হয়েছে তা দেখানো হচ্ছে",
+      "showing_loaded_draft_kept": "যা লোড হয়েছে তা দেখানো হচ্ছে – তোমার খসড়া রাখা আছে",
+      "back_online": "আবার অনলাইন",
+      "send_offline": "অফলাইন",
+      "send_offline_title": "তোমার খসড়া রাখা আছে। আবার অনলাইনে এলে পাঠাও চাপো",
+      "tunnel_down": "সংযোগ বিচ্ছিন্ন",
+      "reconnect": "আবার সংযোগ করো"
     }
   },
   "hooks": {
@@ -21941,7 +21951,26 @@
       "send_to_instances": "ইনস্ট্যান্সে পাঠানো",
       "star_artifacts": "আর্টিফ্যাক্ট তারা দেওয়া বা সরানো",
       "submit_comments": "মন্তব্য জমা দেওয়া",
-      "switch_sessions": "সেশন পরিবর্তন"
+      "switch_sessions": "সেশন পরিবর্তন",
+      "answer_approvals": "অনুমোদনের উত্তর দেওয়া",
+      "add_files": "ফাইল যোগ",
+      "change_approval_modes": "অনুমোদন মোড পরিবর্তন",
+      "change_conductor_mode": "conductor মোড পরিবর্তন",
+      "edit_messages": "বার্তা সম্পাদনা",
+      "filter_sessions": "সেশন সাজানো ও ফিল্টার",
+      "fork_sessions": "চ্যাট ফর্ক",
+      "list_older_sessions": "পুরোনো সেশনের তালিকা দেখা",
+      "pop_out_sessions": "সেশন আলাদা উইন্ডোতে খোলা",
+      "regenerate_replies": "উত্তর আবার তৈরি",
+      "search_sessions": "সেশন খোঁজা",
+      "set_goals": "লক্ষ্য ঠিক",
+      "stop_or_steer_replies": "উত্তর থামানো বা দিক বদল",
+      "switch_agents": "এজেন্ট বদল",
+      "switch_models": "মডেল বদল",
+      "switch_projects": "প্রজেক্ট বদল",
+      "use_session_menus": "সেশন মেনু ব্যবহার",
+      "use_voice": "ভয়েস ইনপুট ব্যবহার",
+      "sign_in": "সাইন ইন"
     },
     "popoutController": {
       "crew_pane_cannot_pop_out_in_desktop_app": "ডেস্কটপ অ্যাপে রিমোট ক্রু-এর ভেতরে পপ-আউট উইন্ডো কাজ করে না। এই ক্রু-তে এখানেই কাজ করতে থাকো।",

@@ -98,7 +98,7 @@ import { LINUX_CAPTION_CONTROLS_WIDTH, LINUX_CAPTION_RESERVE_PX, TRAFFIC_LIGHT_I
 import { isEmbeddedPane } from '../lib/embedded'
 import { PANE_ACTIVE_SLOT_TYPE, readPaneSlot, rememberPaneSlot } from '../lib/paneLastSlot'
 import ErrorNotice from './ErrorNotice'
-import { KeptPaneCard, holdKeptSrc, keptPaneView, useKeptOfflineState, useKeptPaneRecovery } from './KeptOfflinePane'
+import { KeptPaneCard, holdKeptSrc, keptPaneView, releaseKept, useKeptOfflineState, useKeptPaneRecovery } from './KeptOfflinePane'
 import { errMessage } from '../utils/thunkError'
 import { reportInstanceFailure } from '../utils/instanceFailureReport'
 import { instancesPollInterval } from '../utils/instancesDisabled'
@@ -714,6 +714,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         if (!canRefreshNow(id)) return
         reactiveMintsRef.current.set(id, spent + 1)
         paneLog('auth-expired', { id, spent: spent + 1 })
+        releaseKept(keptRefs, id) // this mint must reach the document: let it navigate
         void refreshToken(id)
       } else if (data.type === PANE_ACTIVE_SLOT_TYPE) {
         // The pane's chat changed. The SENDER is already trusted (its origin
@@ -1006,7 +1007,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [dispatch, refreshToken, canRefreshNow, currentPortToId, isRelayPaneId, replyOrigin, stopPaneCursorWatch, adoptChainedCrew, syncScrollTouch, setPaneOnline, readsOfflineRef])
+  }, [dispatch, refreshToken, canRefreshNow, currentPortToId, isRelayPaneId, replyOrigin, stopPaneCursorWatch, adoptChainedCrew, syncScrollTouch, setPaneOnline, readsOfflineRef, keptRefs])
 
   // Proactive refresh: when an embedded token passes REFRESH_AT_ELAPSED_FRAC of
   // its TTL, re-mint and reload that iframe ahead of the cap. Skips the active

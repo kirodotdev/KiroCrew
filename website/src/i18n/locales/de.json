@@ -8707,6 +8707,16 @@
       "stop_failed_named": "{{name}} konnte nicht gestoppt werden",
       "stop_unknown_named": "{{name}} läuft vielleicht noch. Drücke erneut auf Stoppen.",
       "stop_unconfirmed": "Wird gestoppt… noch nicht bestätigt"
+    },
+    "offlineReading": {
+      "answer_when_back": "Antworten, wenn du wieder online bist",
+      "offline_showing_loaded": "Offline – Geladenes wird angezeigt",
+      "showing_loaded_draft_kept": "Geladenes wird angezeigt – dein Entwurf bleibt erhalten",
+      "back_online": "Wieder online",
+      "send_offline": "Offline",
+      "send_offline_title": "Dein Entwurf bleibt erhalten. Drücke Senden, wenn du wieder online bist",
+      "tunnel_down": "Verbindung unterbrochen",
+      "reconnect": "Neu verbinden"
     }
   },
   "hooks": {
@@ -21941,7 +21951,26 @@
       "send_to_instances": "das Senden an Instanzen",
       "star_artifacts": "das Setzen oder Entfernen von Artefakt-Markierungen",
       "submit_comments": "Kommentare einreichen",
-      "switch_sessions": "das Wechseln von Sitzungen"
+      "switch_sessions": "das Wechseln von Sitzungen",
+      "answer_approvals": "das Beantworten von Freigaben",
+      "add_files": "das Hinzufügen von Dateien",
+      "change_approval_modes": "das Ändern des Freigabemodus",
+      "change_conductor_mode": "das Ändern des Conductor-Modus",
+      "edit_messages": "das Bearbeiten von Nachrichten",
+      "filter_sessions": "das Sortieren und Filtern von Sitzungen",
+      "fork_sessions": "das Abzweigen von Chats",
+      "list_older_sessions": "das Auflisten älterer Sitzungen",
+      "pop_out_sessions": "das Auskoppeln von Sitzungen",
+      "regenerate_replies": "das Neugenerieren von Antworten",
+      "search_sessions": "das Durchsuchen von Sitzungen",
+      "set_goals": "das Festlegen von Zielen",
+      "stop_or_steer_replies": "das Stoppen oder Lenken von Antworten",
+      "switch_agents": "das Wechseln von Agenten",
+      "switch_models": "das Wechseln von Modellen",
+      "switch_projects": "das Wechseln von Projekten",
+      "use_session_menus": "die Sitzungsmenüs",
+      "use_voice": "die Spracheingabe",
+      "sign_in": "die Anmeldung"
     },
     "popoutController": {
       "crew_pane_cannot_pop_out_in_desktop_app": "In der Desktop-App funktionieren Pop-out-Fenster in einer Remote-Crew nicht. Arbeite in dieser Crew hier weiter.",
