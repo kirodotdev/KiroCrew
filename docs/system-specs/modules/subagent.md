@@ -6379,8 +6379,10 @@ Decision + lifecycle:
   its own folder's project config, so a run planned on it whose folder holds Codex
   project config the owner has not turned on (`project_config_gate.folder_hold`; a
   failed read counts as held) starts on the dedicated arm, whose spawn holds that
-  folder's config (`turn_session._codex_folder_held`). After the owner's yes it
-  shares again.
+  folder's config (`turn_session._codex_folder_held`). So does a run whose parent's
+  process held a folder's project servers at its start (`CodexHarness.applied_project_hold`),
+  since the owner may have turned that folder on since. After the yes, a parent started
+  without a hold shares again.
 - **A model does not by itself take a process.** A run started on a model
   (per-spawn `model`, `agent.role_models['subagent']`, or a `model.route` tier)
   shares when `_pinned_model_shares` (`subagent_parts/model_choice.py`) answers a

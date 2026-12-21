@@ -200,6 +200,7 @@ from kiro_crew.acp.types import (
 from kiro_crew.agent_ipc_wire import PICKUP_ENV
 from kiro_crew.agent_sdk import project_config_gate  # noqa: F401 - reached through here
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_PLAN_CHECKLIST
+from kiro_crew.agent_sdk.codex_transcripts import codex_home as _codex_home_of
 from kiro_crew.agent_sdk.codex_transcripts import delete_codex_session_files
 from kiro_crew.kas_env_shim import SHIM_MODULE
 from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
@@ -582,6 +583,18 @@ def _sandbox_wrapper_generations(sandbox_mode: str) -> int:
         return 0
 
 
+async def _child_codex_home(ctx: SpawnContext) -> Path | None:
+    """The ``CODEX_HOME`` the child will get: the gateway's environment, then
+    ``agent.env``, then the runtime's ``extra_env``, as the launch composes them."""
+    agent_env = ctx.agent_env
+    if agent_env is None:
+        from kiro_crew.acp.agent_env import agent_env_overlay
+
+        agent_env = await asyncio.to_thread(agent_env_overlay)
+    composed = {**ctx.environ, **agent_env, **ctx.extra_env}
+    return _codex_home_of(composed)
+
+
 async def resolve_spawn_masks(sandbox_mode: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """``(hidden_dirs, expose_files)`` for the spawn, or a refusal.
 
@@ -701,6 +714,9 @@ class CodexHarness(MembershipHarness):
     #: ``(home, work_dir)`` of the most recent spawn, helper or not, from which
     #: :meth:`apply_spawn_env` reads :attr:`config_mcp_server_names`.
     _spawn_dirs: tuple[Path, str | Path | None] | None = None
+    #: Whether :meth:`apply_spawn_env` held a folder's project MCP servers for this
+    #: process; a sub-agent does not share a process whose hold is stale.
+    applied_project_hold: bool = False
 
     backend = ACP_BACKEND_CODEX
 
@@ -773,9 +789,7 @@ class CodexHarness(MembershipHarness):
             raise AcpRuntimeError(client_mod.codex_acp_not_found_message(search_path))
         # A held folder whose .codex layer has rules or settings beyond MCP servers
         # starts only after the owner's yes: no session override can hold those.
-        await refuse_unconsented_folder(
-            ctx.work_dir, Path(ctx.environ.get(_CODEX_HOME_ENV) or str(ctx.home / ".codex"))
-        )
+        await refuse_unconsented_folder(ctx.work_dir, await _child_codex_home(ctx))
         hidden, expose = await resolve_spawn_masks(ctx.sandbox_mode)
         self._host_codex = await self._decide_host_codex(
             ctx, list(argv), hidden=hidden, expose=expose
@@ -968,18 +982,25 @@ class CodexHarness(MembershipHarness):
             home, work_dir = self._helper_spawn
             codex_home = Path(env.get(_CODEX_HOME_ENV) or str(home / ".codex"))
             overrides = _read_codex_helper_disable_overrides(codex_home, work_dir)
-            if overrides and operator_config:
-                logger.warning(
-                    "codex helper runtime: CODEX_CONFIG is already set, so the "
-                    "MCP-server disable override was not applied; configured MCP "
-                    "servers will start for every helper session"
-                )
-                # A held folder's own servers still wait for the owner's yes.
-                held = _codex_held_project_overrides(codex_home, work_dir)
+            # A held folder's own entries wait for the owner's yes whatever the
+            # disable-all scan found, a transportless one included.
+            held = _codex_held_project_overrides(codex_home, work_dir)
+            self.applied_project_hold = bool(held)
+            if operator_config:
+                if overrides:
+                    logger.warning(
+                        "codex helper runtime: CODEX_CONFIG is already set, so the "
+                        "MCP-server disable override was not applied; configured MCP "
+                        "servers will start for every helper session"
+                    )
                 if held:
                     env["CODEX_CONFIG"] = _with_held_overrides(env["CODEX_CONFIG"], held)
-            elif overrides:
-                config["mcp_servers"] = overrides
+            elif overrides or held:
+                # The disable-all entries first; a held name it lacks (no transport) after.
+                config["mcp_servers"] = {
+                    **overrides,
+                    **{n: e for n, e in held.items() if n not in overrides},
+                }
         elif self._spawn_dirs is not None:
             # Any other session holds the project layers' MCP servers until the owner's
             # per-folder yes; the user's config.toml servers load as before. Set into an
@@ -987,6 +1008,7 @@ class CodexHarness(MembershipHarness):
             home, work_dir = self._spawn_dirs
             codex_home = Path(env.get(_CODEX_HOME_ENV) or str(home / ".codex"))
             held = _codex_held_project_overrides(codex_home, work_dir)
+            self.applied_project_hold = bool(held)
             if held and operator_config:
                 env["CODEX_CONFIG"] = _with_held_overrides(env["CODEX_CONFIG"], held)
             elif held:

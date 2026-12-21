@@ -622,7 +622,7 @@ def _read_config_text(path: Path) -> str | None:
             data += chunk
             if len(data) > _MAX_FILE_BYTES:  # grew past the bound mid-read
                 return None
-        return data.decode("utf-8")
+        return data.decode("utf-8-sig")  # a leading BOM is no key
     except (OSError, ValueError):
         return None
     finally:

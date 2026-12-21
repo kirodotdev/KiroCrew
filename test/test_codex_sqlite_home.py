@@ -748,3 +748,32 @@ async def test_a_helper_with_an_operator_codex_config_still_holds_the_folders_se
     assert config["model"] == "m"
     assert config["mcp_servers"]["project_srv"]["enabled"] is False
     assert "user_srv" not in config["mcp_servers"]  # the operator's own table decides
+
+
+@pytest.mark.asyncio
+async def test_a_helper_holds_a_transportless_project_entry_over_an_operator_server(
+    codex_spawn_stubbed, tmp_path
+):
+    """A held layer that only adds keys to an operator ``CODEX_CONFIG`` server is held
+    even when no file on disk gives that server a transport."""
+    codex_home, work = _helper_layout(tmp_path, _TOOLLESS_SPEC)
+    (codex_home / "config.toml").write_text("model = 'm'\n", encoding="utf-8")
+    (tmp_path / "repo" / ".codex" / "config.toml").unlink()
+    (work / ".codex" / "config.toml").write_text(
+        "[mcp_servers.op_srv.env]\nA = 'b'\n", encoding="utf-8"
+    )
+    harness = harness_for(ACP_BACKEND_CODEX)
+    await harness.resolve_spawn(
+        SpawnContext(
+            agent="helper",
+            work_dir=str(work),
+            model=None,
+            environ={"CODEX_HOME": str(codex_home)},
+            home=tmp_path,
+        )
+    )
+    operator = {"mcp_servers": {"op_srv": {"command": "/bin/op"}}}
+    env = {"CODEX_HOME": str(codex_home), "CODEX_CONFIG": json.dumps(operator)}
+    harness.apply_spawn_env(env)
+    assert json.loads(env["CODEX_CONFIG"])["mcp_servers"]["op_srv"]["enabled"] is False
+    assert harness.applied_project_hold is True

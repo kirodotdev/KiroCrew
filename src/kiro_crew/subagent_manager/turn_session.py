@@ -585,14 +585,24 @@ def _claim_with_one_retry(
 async def _codex_folder_held(
     self: RunEventCoordinator, host: str | None, info: SubagentInfo
 ) -> bool:
-    """Whether a run planned on a Codex *host* works in a folder whose Codex project
-    config is held (``project_config_gate.folder_hold``); a failed read says held."""
-    from kiro_crew.acp.types import ACP_BACKEND_CODEX
-    from kiro_crew.agent_sdk import project_config_gate as gate
+    """Whether a run planned on a Codex *host* must take its own process.
 
+    True when its folder holds Codex project config the owner has not turned on
+    (``project_config_gate.folder_hold``), or when the parent's process held a
+    folder's project servers at its start: that hold may be one the owner has since
+    turned on. A failed read says True.
+    """
+    from kiro_crew.agent_sdk import project_config_gate as gate
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX
+
+    if not host == ACP_BACKEND_CODEX:
+        return False
     # The folder the shared session would open in (``_create_shared_session_impl``).
-    cwd = info.cwd or str(getattr(self._manager._sessions, "_pool_cwd", ""))
-    if not (host == ACP_BACKEND_CODEX and cwd):
+    cwd = getattr(info, "cwd", "") or str(getattr(self._manager._sessions, "_pool_cwd", ""))
+    parent = self._manager._get_parent_runtime(getattr(info, "parent_session_key", ""))
+    if getattr(getattr(parent, "_harness", None), "applied_project_hold", False) is True:
+        return True
+    if not cwd:
         return False
     try:
         return await asyncio.to_thread(gate.folder_hold, cwd, ACP_BACKEND_CODEX) is not None

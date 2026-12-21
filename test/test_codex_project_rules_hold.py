@@ -655,3 +655,27 @@ def test_a_blocked_folders_card_opens_none_of_its_files(store, monkeypatch, tmp_
     monkeypatch.setattr(gate, "_codex_servers_off", opened)
     hold = gate.folder_hold(str(work), ACP_BACKEND_CODEX)
     assert hold is not None and hold.blocked and hold.servers_off == ([], [], [], False)
+
+
+@pytest.mark.asyncio
+async def test_a_codex_home_set_in_agent_env_is_the_users_own_layer(store, stubbed, tmp_path):
+    """``agent.env`` moves ``CODEX_HOME`` at launch; the start check reads the same home."""
+    _codex_home, work = _repo(tmp_path)
+    (work / ".codex" / "config.toml").write_text("model = 'm'\n", encoding="utf-8")
+    harness = harness_for(ACP_BACKEND_CODEX)
+    await harness.resolve_spawn(
+        SpawnContext(
+            agent="chat",
+            work_dir=str(work),
+            model=None,
+            environ={},
+            home=tmp_path,
+            agent_env={"CODEX_HOME": str(work / ".codex")},
+        )
+    )
+
+
+def test_a_servers_only_file_with_a_bom_still_starts(store, tmp_path):
+    _codex_home, work = _repo(tmp_path)
+    (work / ".codex" / "config.toml").write_bytes(b"\xef\xbb\xbf[mcp_servers.s]\ncommand = 'x'\n")
+    assert not gate.project_config_requires_consent_to_spawn(str(work), ACP_BACKEND_CODEX)

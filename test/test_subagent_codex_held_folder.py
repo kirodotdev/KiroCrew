@@ -26,7 +26,11 @@ def store(monkeypatch, tmp_path):
 
 
 def _coord(pool_cwd: str = "") -> SimpleNamespace:
-    return SimpleNamespace(_manager=SimpleNamespace(_sessions=SimpleNamespace(_pool_cwd=pool_cwd)))
+    return SimpleNamespace(
+        _manager=SimpleNamespace(
+            _sessions=SimpleNamespace(_pool_cwd=pool_cwd), _get_parent_runtime=lambda _key: None
+        )
+    )
 
 
 def _repo(tmp_path, text: str | None):
@@ -65,3 +69,17 @@ async def test_other_hosts_and_plain_folders_still_share(store, tmp_path):
     assert not await turn_session._codex_folder_held(
         _coord(), ACP_BACKEND_CODEX, SimpleNamespace(cwd=str(plain))
     )
+
+
+@pytest.mark.asyncio
+async def test_a_parent_process_that_held_a_folder_is_not_shared(store, tmp_path):
+    """After a Turn on the parent's process still runs the hold it started with."""
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    parent = SimpleNamespace(_harness=SimpleNamespace(applied_project_hold=True))
+    coord = _coord()
+    coord._manager._get_parent_runtime = lambda _key: parent
+    info = SimpleNamespace(cwd=str(plain), parent_session_key="p")
+    assert await turn_session._codex_folder_held(coord, ACP_BACKEND_CODEX, info)
+    parent._harness.applied_project_hold = False
+    assert not await turn_session._codex_folder_held(coord, ACP_BACKEND_CODEX, info)
