@@ -757,12 +757,12 @@
   },
   "components": {
     "offlineReading": {
-      "answer_when_back": "You can answer this when you're back online",
+      "answer_when_back": "Answer when back online",
       "offline_showing_loaded": "Offline – showing what's loaded",
       "showing_loaded_draft_kept": "Showing what's loaded – your draft is kept",
       "back_online": "Back online",
-      "send_when_back": "Send when back",
-      "send_when_back_title": "You can send when you're back online",
+      "send_offline": "Offline",
+      "send_offline_title": "Your draft is kept. Press Send when you're back online",
       "tunnel_down": "Connection lost",
       "reconnect": "Reconnect"
     },
