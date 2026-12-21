@@ -19121,7 +19121,7 @@
           "section_title": "Interruttori di sicurezza",
           "protect_label": "Impedisci all'agente di modificare le proprie regole di autorizzazione",
           "protect_desc": "Attivo: gli strumenti di modifica dei file dell'agente non possono cambiare le regole che lasciano eseguire gli strumenti senza chiedertelo. Disattivo: possono farlo.",
-          "protect_terminal_note": "Questo non vale per i comandi che l'agente esegue in un terminale: possono cambiare queste regole sia che sia attivo sia che sia disattivo.",
+          "protect_terminal_note": "I comandi eseguiti fuori dalla sandbox di {{productName}} (sandbox disattivata, sessioni macOS affidate alla sandbox di kiro-cli, Windows), o in una chat il cui agente è stato avviato prima di attivare questa opzione, possono comunque cambiare queste regole.",
           "ask_label": "Chiedimi prima di eseguire strumenti impostati sull'approvazione automatica nelle impostazioni di un server di strumenti",
           "ask_desc": "Gli strumenti che hai impostato su Consenti sempre, da una scheda di approvazione o in Server MCP, continuano a essere eseguiti senza chiedertelo.",
           "restart_note": "Ha effetto dopo il riavvio di {{productName}}.",

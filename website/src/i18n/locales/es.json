@@ -19121,7 +19121,7 @@
           "section_title": "Interruptores de seguridad",
           "protect_label": "Impedir que el agente edite sus propias reglas de permisos",
           "protect_desc": "Activado: las herramientas de edición de archivos del agente no pueden cambiar las reglas que dejan que las herramientas se ejecuten sin preguntarte. Desactivado: sí pueden.",
-          "protect_terminal_note": "Esto no cubre los comandos que el agente ejecuta en una terminal: pueden cambiar estas reglas tanto si está activado como desactivado.",
+          "protect_terminal_note": "Los comandos que se ejecutan fuera del sandbox de {{productName}} (sandbox desactivado, sesiones de macOS delegadas al sandbox propio de kiro-cli, Windows), o en un chat cuyo agente se inició antes de activar esto, aún pueden cambiar estas reglas.",
           "ask_label": "Preguntarme antes de ejecutar herramientas con aprobación automática en los ajustes de un servidor de herramientas",
           "ask_desc": "Las herramientas que configuraste como Permitir siempre, en una tarjeta de aprobación o en Servidores MCP, se siguen ejecutando sin preguntarte.",
           "restart_note": "Se aplica después de reiniciar {{productName}}.",

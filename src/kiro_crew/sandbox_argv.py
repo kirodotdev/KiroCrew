@@ -514,7 +514,9 @@ def _plan_cwd(request: sandbox_plan.SandboxRequest, host_paths: list[str]) -> st
     return os.getcwd() if any(not os.path.isabs(path) for path in paths) else os.sep
 
 
-def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHost:
+def _live_plan_host(
+    request: sandbox_plan.SandboxRequest, *, permission_rule_leaves: tuple[str, ...] | None = None
+) -> sandbox_plan.PlanHost:
     """The production :class:`~kiro_crew.sandbox_plan.PlanHost`: this host, read now.
 
     Every fact is read from this module at call time -- the tier tables, the platform
@@ -524,6 +526,8 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     them: the namespace backend alone asks the process for its gid and the host ssh for
     ``accept-new`` support, and for its uid for the rename guards; both backends read the
     effective uid to tell which links on a hook's chain the agent could replace.
+    *permission_rule_leaves* is the permission rule switch as the caller already read it
+    (:func:`namespace_argv` reads it once per launch); ``None`` reads it here.
     """
     namespace = request.backend == sandbox_plan.BACKEND_NAMESPACE
     home = str(Path.home())
@@ -624,11 +628,15 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     # The folders a program outside the sandbox runs files from later (systemd user units,
     # session-bus services, autostart; launchd agents on macOS) ride this field too.
     # Call-time imports: kept off this module's names, which ``kiro_crew.sandbox`` forwards.
+    from kiro_crew import sandbox_permission_rules as rules
     from kiro_crew.app_manifest_files import app_manifest_targets
     from kiro_crew.project_mcp_files import policy_file_targets, project_mcp_targets
     from kiro_crew.sandbox_run_later import run_later_targets
     from kiro_crew.sandbox_seals import _resolved_kiro_internal_settings_targets
 
+    rule_leaves = (
+        rules.fenced_leaves() if permission_rule_leaves is None else permission_rule_leaves
+    )
     run_later_kept = namespace and _SESSION_SERVICES_KEPT.get()
     kiro_cli_targets = (
         *_resolved_kiro_agents_targets(),
@@ -637,6 +645,7 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         # Linux nothing reads it, and the name is writable from the sandbox.
         *(() if namespace else _resolved_kiro_internal_settings_targets()),
         *_resolved_kiro_hooks_targets(),
+        *rules.permission_rule_targets(rule_leaves),  # empty while the switch is off
         *app_manifest_targets(home),
         # Not for a spawn that keeps the session services (Dev Fleet's pod verbs write
         # their own user units there, and reach the user manager anyway).
@@ -1251,6 +1260,7 @@ def _spawn_plan(
     published_file_record: tuple[str, str, tuple[str, ...]] | tuple[()] = (),
     exec_cwd: str = "",
     project_folder: str = "",
+    permission_rule_leaves: tuple[str, ...] | None = None,
 ) -> sandbox_plan.ConfinementPlan:
     """Plan one spawn for *backend* against this host, logging what the plan refused.
 
@@ -1280,7 +1290,8 @@ def _spawn_plan(
         exec_cwd=exec_cwd,
         project_folder=project_folder,
     )
-    plan = sandbox_plan.plan_confinement(request, _live_plan_host(request))
+    host = _live_plan_host(request, permission_rule_leaves=permission_rule_leaves)
+    plan = sandbox_plan.plan_confinement(request, host)
     _log_refusals(plan.refusals)
     return plan
 
@@ -1307,6 +1318,7 @@ def _build_launcher_script(
     published_file_record: tuple[str, str, tuple[str, ...]] | tuple[()] = (),
     exec_cwd: str = "",
     project_folder: str = "",
+    permission_rule_leaves: tuple[str, ...] | None = None,
 ) -> str:
     """The Linux namespace launcher program for one spawn, as Python source text.
 
@@ -1338,6 +1350,7 @@ def _build_launcher_script(
             published_file_record=published_file_record,
             exec_cwd=exec_cwd,
             project_folder=project_folder,
+            permission_rule_leaves=permission_rule_leaves,
         )
     )
 
@@ -1419,10 +1432,16 @@ def namespace_argv(
     _materialize_kiro_mcp_registry()
     _materialize_kiro_hooks_dirs()
     # The folders whose files run later outside the sandbox, the same way, in the home
-    # the module binds (the test floor points it at each test's own home). Call-time
-    # import, so the facade's census of this module's names is unchanged.
-    from kiro_crew import sandbox_run_later
+    # the module binds (the test floor points it at each test's own home), and kiro-cli's
+    # permission rule files while their fence is on. Call-time import, so the facade's
+    # census of this module's names is unchanged.
+    from kiro_crew import sandbox_permission_rules, sandbox_run_later
 
+    # The fence, read once for this launch and before the passes below record identities
+    # (loading the config can rewrite config.json): the names created here and the seal
+    # list the launcher is built with both come from this one reading.
+    rule_leaves = tuple(sandbox_permission_rules.fenced_leaves())
+    sandbox_permission_rules.materialize_permission_rules(rule_leaves)
     run_later_home = str(sandbox_run_later._DEFAULT_RUN_LATER_HOME)
     sandbox_run_later.materialize_run_later_dirs(run_later_home)
     # The desktop app's Linux cookie folders too, so their masks hold for a session
@@ -1607,6 +1626,7 @@ def namespace_argv(
         published_file_record=_published_file_record(),
         exec_cwd=exec_cwd,
         project_folder=project_folder,
+        permission_rule_leaves=rule_leaves,
     )
     run_dir = _ensure_run_dir()
     # Prefix and suffix from the module constants, not a second spelling of them: the

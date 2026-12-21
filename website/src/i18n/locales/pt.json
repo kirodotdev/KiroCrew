@@ -19121,7 +19121,7 @@
           "section_title": "Chaves de segurança",
           "protect_label": "Impedir que o agente edite as próprias regras de permissão",
           "protect_desc": "Ativado: as ferramentas de edição de arquivos do agente não podem alterar as regras que deixam ferramentas rodarem sem perguntar a você. Desativado: elas podem.",
-          "protect_terminal_note": "Isso não cobre os comandos que o agente roda em um terminal: eles podem alterar essas regras com isto ativado ou desativado.",
+          "protect_terminal_note": "Comandos que rodam fora do sandbox do {{productName}} (sandbox desativado, sessões do macOS delegadas ao sandbox do próprio kiro-cli, Windows), ou em um chat cujo agente começou antes de isto ser ativado, ainda podem alterar essas regras.",
           "ask_label": "Perguntar antes de rodar ferramentas com aprovação automática nas configurações de um servidor de ferramentas",
           "ask_desc": "Ferramentas que você definiu como Sempre permitir, em um cartão de aprovação ou em Servidores MCP, continuam rodando sem perguntar.",
           "restart_note": "Vale após reiniciar o {{productName}}.",
