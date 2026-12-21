@@ -17,11 +17,14 @@ import { api } from '../api/client'
 import { _resetDictationProvenance, noteDictatedSend } from '../chat-core/composer/dictationProvenance'
 
 const voiceConfig = { autoSpeak: true, autoSpeakAfterDictation: true }
+// What the next `api.voiceConfig()` answers with; a test swaps it, beforeEach resets it.
+const defaultReader = () => Promise.resolve(voiceConfig)
+let voiceConfigReader: () => Promise<typeof voiceConfig> = defaultReader
 
 vi.mock('../api/client', () => ({
   api: {
     chatSlots: vi.fn().mockResolvedValue([]),
-    voiceConfig: vi.fn(() => Promise.resolve(voiceConfig)),
+    voiceConfig: vi.fn(() => voiceConfigReader()),
     voiceSynthesize: vi.fn().mockResolvedValue({}),
     voiceCancel: vi.fn().mockResolvedValue({}),
     approvals: vi.fn().mockResolvedValue([]),
@@ -65,6 +68,7 @@ describe('auto-speak only after dictated messages', () => {
     WS_INSTANCES.length = 0
     voiceConfig.autoSpeakAfterDictation = true
     voiceConfig.autoSpeak = true
+    voiceConfigReader = defaultReader
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     vi.stubGlobal('WebSocket', MockWebSocket)
     store.dispatch(setActiveSlot('slot-1'))
@@ -149,9 +153,10 @@ describe('auto-speak only after dictated messages', () => {
     voiceConfig.autoSpeakAfterDictation = false
     const { hook, ws } = await mount()
     let first!: (c: typeof voiceConfig) => void
-    vi.mocked(api.voiceConfig)
-      .mockImplementationOnce(() => new Promise(r => { first = r as typeof first }))
-      .mockImplementationOnce(() => Promise.resolve({ ...voiceConfig, autoSpeak: true }))
+    let reads = 0
+    voiceConfigReader = () => ++reads === 1
+      ? new Promise(r => { first = r })
+      : Promise.resolve({ ...voiceConfig, autoSpeak: true })
     act(() => { ws.simulateMessage({ type: 'refresh', data: { kinds: ['voice'] } }) })
     act(() => { ws.simulateMessage({ type: 'refresh', data: { kinds: ['voice'] } }) })
     await act(async () => {})
