@@ -170,6 +170,31 @@ def test_the_off_reports_log_line_does_not_say_gave_up(monkeypatch, caplog) -> N
     assert len(lines) == 1 and "gave up" not in lines[0] and wr.STOPPED_PREFIX in lines[0]
 
 
+@pytest.mark.parametrize("auto_resume", [True, False], ids=["give-up", "off"])
+def test_a_reports_log_line_leaves_the_last_error_to_the_item(
+    monkeypatch, caplog, auto_resume
+) -> None:
+    """The item's summary ends on the turn's last error; the log line is that summary
+    without it: the report and its cause, in this module's own words."""
+    filed = _ledger(monkeypatch)
+    _patch_ring(monkeypatch, [])
+    monkeypatch.setattr(wr, "auto_resume_on", lambda: auto_resume)
+    state, slots, items = _fleet(1)
+    name = next(n for n in slots if n != "c")
+    if auto_resume:  # every try spent, so this death gives up
+        wl.apply_recovery_report(
+            CONDUCTOR, items[name], summary=f"{wr.TRACE_PREFIX} 6/6: x", wake_at=wr._iso_in(60)
+        )
+    with caplog.at_level(logging.WARNING, logger=wr.logger.name):
+        asyncio.run(_dies(wr._Recovery(state), slots[name]))
+    tail = f" Last error: {ERROR}"
+    [summary] = filed
+    assert summary.endswith(tail)
+    lines = [r.getMessage() for r in caplog.records if r.name == wr.logger.name]
+    assert lines == [f"worker recovery: item {items[name]} blocked: {summary[: -len(tail)]}"]
+    assert "rfr-seam-292" not in lines[0]
+
+
 # -- off: one report per death, not per item state ----------------------------------------
 
 

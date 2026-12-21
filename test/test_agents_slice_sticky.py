@@ -697,3 +697,24 @@ def test_a_restores_ceiling_log_names_only_what_it_wrote(monkeypatch, tmp_path, 
         r.getMessage() for r in caplog.records if "aggregate cgroup ceiling on" in r.getMessage()
     ]
     assert "MemoryMax=5120M MemorySwapMax=0," in line and "TasksMax" not in line
+
+
+@pytest.mark.parametrize("fabric", [False, True], ids=["off", "on"])
+def test_a_starts_ceiling_log_is_mains_line_for_what_it_wrote(
+    monkeypatch, tmp_path, caplog, fabric
+):
+    """The line names each property the start's ``set-property`` wrote, from the same
+    settings, in main's words; the ``systemctl`` path is not in it."""
+    manager = _host(monkeypatch, tmp_path, ram_gib=8)
+    _as(monkeypatch, fabric=fabric)
+    with caplog.at_level(logging.INFO, logger="kiro_crew.sandbox"):
+        [call] = _gwstart(manager)
+    assert call[:5] == _SET and call[6:] == ["MemorySwapMax=0", f"TasksMax={_TASKS}"]
+    lines = [
+        r.getMessage() for r in caplog.records if "aggregate cgroup ceiling on" in r.getMessage()
+    ]
+    assert lines == [
+        f"aggregate cgroup ceiling on kirocrew-agents.slice: {call[5]} MemorySwapMax=0 "
+        f"TasksMax={_TASKS}, was pids.max=max memory.max=max (per-scope ceilings unchanged)"
+    ]
+    assert _SYSTEMCTL not in lines[0]

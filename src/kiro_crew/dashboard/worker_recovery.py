@@ -827,26 +827,36 @@ class _Recovery:
             await self._give_up(turn.session_key, found[0], found[1], 0, reason, detail)
 
     async def _give_up(
-        self, session_key: str, conductor_key: str, item_id: str, spent: int, *why: str
+        self,
+        session_key: str,
+        conductor_key: str,
+        item_id: str,
+        spent: int,
+        reason: str,
+        detail: str,
     ) -> None:
         from kiro_crew.dashboard.memory_guard_report import record_gateway_report
         from kiro_crew.work_ledger import MAX_SUMMARY_CHARS
 
-        cause, last = WHY.get(why[0], WHY["error"]), f" Last error: {why[1]}" if why[1] else ""
-        if refused := why[0].startswith(REFUSED):  # a re-send is refused again: not on, not off
-            cause = f"the turn ended on this error: {why[0][len(REFUSED):].replace('_', ' ')}"
+        cause = WHY.get(reason, WHY["error"])
+        if refused := reason.startswith(REFUSED):  # a re-send is refused again: not on, not off
+            cause = f"the turn ended on this error: {reason[len(REFUSED):].replace('_', ' ')}"
         again = f"{GAVE_UP_PREFIX} {spent} tries; sending the step again resumes it."
-        summary = f"Cause: {cause}. {again}{last}"  # the cause first, the provider's words last
-        summary = summary if spent else f"{STOPPED_PREFIX} Cause: {cause}.{last}"  # 0: off
+        head = f"Cause: {cause}. {again}"  # the cause first
+        head = head if spent else f"{STOPPED_PREFIX} Cause: {cause}."  # 0: off
         if refused:
-            summary = f"{RECOVERY_REFUSED_PREFIX} Cause: {cause}.{last}"
+            head = f"{RECOVERY_REFUSED_PREFIX} Cause: {cause}."
         # A person's Stop: theirs to decide, so no re-send, no resume, no switch.
-        person = why[0] == "stopped"
-        summary = f"{RECOVERY_PERSON_STOPPED} Cause: {cause}." if person else summary
-        summary = " ".join(summary.split())
+        person = reason == "stopped"
+        head = f"{RECOVERY_PERSON_STOPPED} Cause: {cause}." if person else head
+        # The cause first, the provider's words last; a person's Stop names no error.
+        last = f" Last error: {detail}" if detail and not person else ""
+        summary = " ".join(f"{head}{last}".split())
         if len(summary) > MAX_SUMMARY_CHARS:
             summary = summary[: MAX_SUMMARY_CHARS - 1] + "…"
-        logger.warning("worker recovery: item %s blocked: %s", item_id, summary)
+        # The log line names the report filed and its cause in this module's own words.
+        # The turn's last error text (a transcript row) goes to the item's summary only.
+        logger.warning("worker recovery: item %s blocked: %s", item_id, " ".join(head.split()))
         filed = await record_gateway_report(
             self.state,
             _worker_key(session_key),
