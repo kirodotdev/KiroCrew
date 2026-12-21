@@ -126,6 +126,7 @@ def test_a_write_that_names_no_payload_keeps_the_mark(on, monkeypatch):
 
 
 def test_off_nothing_writes_or_reads_the_mark(monkeypatch, caplog):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     monkeypatch.setattr(ecf, "_LOST_LOGGED", set())
     bind_session_execution(KEY, _narrowed())
     assert ecf.MCP_MARK_KEY not in _line()
