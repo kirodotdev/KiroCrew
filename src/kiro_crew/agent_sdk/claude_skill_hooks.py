@@ -247,6 +247,8 @@ def _key_at(line: str, i: int) -> bool:
             i = end
             continue
         break
+    if complex_key and line[i : i + 1] in ("", "\n", "#", "|", ">"):
+        return True  # an explicit key whose text is on a later line or a block scalar
     quote = line[i : i + 1] if line[i : i + 1] in ("'", '"') else ""
     if quote == '"':
         eol = line.find("\n", i, i + 1 + _MAX_QUOTED_KEY)
@@ -287,78 +289,102 @@ _PROP_KEY = re.compile(r"(?:^|[{\[,])[ \t]*+[-?!&]", re.MULTILINE)
 _MAX_PROP_KEYS = 10_000
 
 
-def _names_hooks_anywhere(text: str) -> bool:
-    """:func:`names_hooks` at every line start and flow ``{`` ``[`` ``,`` position,
-    at any depth: for a front matter whose top level a merge key or a root flow
-    collection can fill from anywhere. *text* has ``\\n`` line ends only."""
-    if _FAST_KEY.search(text):
+#: A first content line that is only node properties (``&a``, ``!!map``, ``&a {``):
+#: the root's keys then sit on later lines at any indent.
+_PROPS_ONLY_FIRST = re.compile(
+    r"\A(?:[ \t]*+(?:#[^\n]*+)?\n)*+[ \t]*+(?:[!&][^ \t\n]{0,128}+[ \t]*+)++[{\[]?[ \t]*+(?:#|\n|\Z)"
+)
+
+
+def names_hooks(text: str) -> bool:
+    """Whether frontmatter *text* may set ``hooks``.
+
+    A key reads ``hooks``, in any case and quoting, at a line start at any indent
+    (after any line break any reader knows, blanks and ``- `` / ``? `` / tag /
+    anchor properties) or right after a flow ``{`` ``[`` ``,``; or a double-quoted
+    key there holds a backslash escape; or an explicit ``?`` key's text is empty,
+    on a later line or a block scalar; or the first line is only node properties.
+    Any of these holds the file. The word inside a value after ``key:``, prose or
+    a quoted ``"React hooks: x"``, does not. This alone decides whether a file sets
+    hooks. Linear in the text."""
+    text = _BREAKS.sub("\n", text)
+    if _FAST_KEY.search(text) or _PROPS_ONLY_FIRST.match(text):
         return True
     for n, m in enumerate(_PROP_KEY.finditer(text)):
         if n >= _MAX_PROP_KEYS or _key_at(text, m.end() - 1):
             return True
-    return False
+    return _parsed_names_hooks(text)
 
 
-#: What can bring a nested key up to the top level: a merge key, in any spelling
-#: or by tag. A front matter that holds one is scanned at every depth.
-_MERGE = re.compile(r"<<|!!merge|tag:yaml\.org|!<", re.IGNORECASE)
-#: The first content line (not blank, not a comment): its indent is the top level.
-_FIRST_CONTENT = re.compile(r"^([ \t]*+)[^ \t\n#]", re.MULTILINE)
-#: A line that may hold a top-level key, a flow collection, or a tab in its indent.
-_CANDIDATE_LINE = re.compile(r"^( *+)(?:[\t\"'!&?\-hH]|[^\n]*[{\[,])", re.MULTILINE)
-_FLOW_CHAR = re.compile(r"[{}\[\],]")
-#: More flow characters than this on one top-level line hold the file.
-_MAX_FLOW_CHARS = 4096
+#: What a YAML reader can use to make a key read ``hooks`` from text elsewhere: an
+#: explicit ``?`` key or a merge key (anchors, aliases and tags are seen as events).
+_INDIRECT = re.compile(r"(?:^|[{\[,])[ \t]*+\?(?:[ \t]|$)|<<|!!merge", re.MULTILINE)
+#: The most nodes the parsed view walks; past it the file is held.
+_MAX_NODES = 100_000
 
 
-def _flow_key(line: str) -> bool:
-    """Whether *line* holds a ``hooks`` key right after a ``{`` ``[`` or ``,`` inside
-    a flow collection that opens on this line (quotes not tracked: a stray bracket
-    can only make more positions count)."""
-    depth = 0
-    for n, m in enumerate(_FLOW_CHAR.finditer(line)):
-        if n >= _MAX_FLOW_CHARS:
-            return True
-        c = m.group()
-        if c in "}]":
-            depth = max(0, depth - 1)
+def _parsed_names_hooks(text: str) -> bool:
+    """Whether the parsed front matter may set ``hooks``; it only ever adds a hold.
+
+    Read with the nesting-capped safe loader, at most :data:`_MAX_PARSE` long. Any
+    mapping key at any depth, after alias and merge resolution, that reads
+    ``hooks`` in any case holds (a key that is not a string holds when its text
+    holds the word). A text that does not parse, is too long to parse, or holds an
+    anchor, alias, tag, explicit ``?`` key or merge key holds when it holds the
+    word anywhere."""
+    import yaml  # type: ignore[import-untyped]
+
+    from kiro_crew.yaml_safe import NestingCappedSafeLoader
+
+    named = "hooks" in text.lower()
+    if len(text) > _MAX_PARSE:
+        return named
+    indirect = bool(_INDIRECT.search(text))
+    try:
+        loader = NestingCappedSafeLoader(text)
+        try:
+            while not loader.check_event(yaml.events.StreamEndEvent):
+                event = loader.get_event()
+                if (
+                    isinstance(event, yaml.events.AliasEvent)
+                    or getattr(event, "anchor", None)
+                    or getattr(event, "tag", None) is not None
+                ):
+                    indirect = True
+        finally:
+            loader.dispose()
+        loader = NestingCappedSafeLoader(text)
+        try:
+            data = loader.get_single_data()
+        finally:
+            loader.dispose()
+    except Exception:  # noqa: BLE001 - the repository's text picks the error
+        return named
+    if indirect and named:
+        return True
+    return _has_hooks_key(data)
+
+
+def _has_hooks_key(data: Any) -> bool:
+    """Whether any mapping in *data* has a key that reads ``hooks``. Each shared
+    node (an alias) is walked once, and past :data:`_MAX_NODES` it holds."""
+    stack, seen = [data], set()
+    while stack:
+        node = stack.pop()
+        if id(node) in seen:
             continue
-        if c in "{[":
-            depth += 1
-        if depth >= 1 and _key_at(line, m.end()):
+        seen.add(id(node))
+        if len(seen) > _MAX_NODES:
             return True
-    return False
-
-
-def names_hooks(text: str) -> bool:
-    """Whether frontmatter *text* may set ``hooks`` at the top level of its mapping.
-
-    A key there reads ``hooks``, in any case and quoting, on a line at the top
-    indent (after any line break any reader knows, blanks and ``- `` / ``? `` /
-    tag / anchor properties) or right after a ``{`` ``[`` ``,`` of a flow
-    collection on such a line; or a double-quoted key there holds a backslash
-    escape. A line indented deeper (a block scalar's text, a nested value) does
-    not count, nor does the word inside a value: prose, or a quoted
-    ``"React hooks: x"``. A front matter with a merge key, or that is itself a flow
-    collection, is scanned at every depth (:func:`_names_hooks_anywhere`). This
-    alone decides whether a file sets hooks. Linear in the text."""
-    text = _BREAKS.sub("\n", text)
-    first = _FIRST_CONTENT.search(text)
-    if first is None:
-        return False
-    if _MERGE.search(text) or text[first.end() - 1] in "{[":
-        return _names_hooks_anywhere(text)
-    top = len(first.group(1))
-    for n, m in enumerate(_CANDIDATE_LINE.finditer(text)):
-        if n >= _MAX_PROP_KEYS:
-            return True  # no real front matter has so many such lines
-        lead = len(m.group(1))
-        if lead > top and text[m.end(1) : m.end(1) + 1] != "\t":
-            continue
-        eol = text.find("\n", m.start())
-        line = text[m.start() : eol if eol >= 0 else len(text)]
-        if _key_at(line, 0) or _flow_key(line):
-            return True
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if isinstance(key, str) and key.lower() == "hooks":
+                    return True
+                if not isinstance(key, str) and "hooks" in str(key).lower():
+                    return True
+                stack.append(value)
+        elif isinstance(node, (list, tuple)):
+            stack.extend(node)
     return False
 
 

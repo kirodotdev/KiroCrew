@@ -1684,15 +1684,20 @@ sub-agent's front-matter hooks when it is used and runs them with no prompt, a
 the repository root whose `.claude/skills/*/SKILL.md`, `.claude/commands/**/*.md` or
 `.claude/agents/**/*.md` may set hooks gets one held row, `<folder>/.claude/skills`,
 covered by that folder's own `on`. Whether a file sets hooks is a raw-text rule
-(`claude_skill_hooks.names_hooks`): its front matter names `hooks` as a top-level key, in
-any case and quoting (on a line at the top indent, after any Unicode line break and
-`- ` / `? ` / tag / anchor properties, or right after a `{` `[` `,` of a flow collection
-on such a line), or a double-quoted key there holds a backslash escape, which could
-spell it. A line indented deeper (a block scalar's text, a nested value) does not count.
-A front matter with a merge key (`<<`, `!!merge`, a `tag:yaml.org` tag) or that is itself
-a flow collection is scanned at every depth. The scan is linear in the text: each
-repetition is bounded or possessive, and more than 10,000 property-led key lines hold
-the file. A file that is not valid UTF-8 is held when its
+(`claude_skill_hooks.names_hooks`): its front matter names `hooks` as a key at any
+level, in any case and quoting (at a line start at any indent, after any Unicode line
+break and `- ` / `? ` / tag / anchor properties, or right after a flow `{` `[` `,`), or a
+double-quoted key there holds a backslash escape, which could spell it; or an explicit
+`?` key's text is empty, on a later line or a block scalar; or the first line is only
+node properties (`&a`, `!!map`, `&a {`). A word inside a value after `key:` (a quoted
+`"React hooks: x"`, plain prose) does not count; a block scalar's line that starts
+`hooks:` does, which is fail-closed. The scan is linear in the text: each repetition is
+bounded or possessive, and more than 10,000 property-led key positions hold the file.
+A parsed view only ever adds a hold (`_parsed_names_hooks`): the nesting-capped safe
+loader reads front matter up to 64 KiB, and any mapping key at any depth, after alias
+and merge resolution, that reads `hooks` holds. A front matter that does not parse, is
+longer, or holds an anchor, alias, tag, explicit `?` key or merge key holds when its text
+names `hooks` anywhere. A file that is not valid UTF-8 is held when its
 bytes name the key. Where the front matter ends is read every way, and the widest kept:
 lines ending at LF / CR only (as YAML 1.2 reads them), lines ending at every Unicode
 break, and the first `---` anywhere after the opening fence (as Claude Code's own match

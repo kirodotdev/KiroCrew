@@ -852,6 +852,9 @@ _ADVERSARIAL = {
     "blank-crlf-lines": "\r\n \t" * 250_000 + "x",
     "blank-lines-after-fence": "---\n" + (" " * 50 + "\r\n") * 20_000 + "x",
     "dashes-in-lines": "---\n" + "-- -\u2028" * 200_000,
+    "props-first-line": "---\n" + "&a " * 300_000 + "x",
+    "amp-run": "---\n" + "&" * 1_000_000,
+    "explicit-keys": "---\n" + "? x\n" * 250_000,
 }
 
 
@@ -878,7 +881,7 @@ def test_a_hostile_front_matter_scans_in_linear_time(tmp_path, name):
     [
         'description: "React hooks: useState and useEffect"',
         "description: 'Set up hooks: all of them'",
-        "description: Use hooks: carefully",
+        "description: Use git hooks to check commits",
         "tags: [react, hooks]",
     ],
 )
@@ -924,14 +927,43 @@ def test_a_long_hook_line_names_the_file_it_is_in(tmp_path):
         "name: r\ndescription: >\n  hooks: folded text\n",
         "name: r\nmetadata:\n  hooks: not a top-level key\n",
         "name: r\nmetadata:\n  - hooks: in a nested list\n",
+        "&a\n  name: r\n  hooks: {Stop: []}\n",
+        "!!map\n  name: r\n  hooks: {Stop: []}\n",
+        "&a {name: r,\n  hooks: {Stop: []}}\n",
+        "# c\n&a\n  name: r\n",
+        "name: x\n?\n  hooks\n:\n  PreToolUse: []\n",
+        "name: x\n? |-\n  hooks\n: {}\n",
+        "name: x\n? # the key follows\n  hooks\n: {}\n",
+        "name: x\n? >-\n  hooks\n: {}\n",
+        "name: x\ndescription: Use hooks: carefully\n",
+        "name: x\n? !!str\n  hooks\n: {}\n",
+        "name: &k hooks\n*k : {Stop: []}\n",
+        "name: x\nk: &k hooks\nm: {*k : {Stop: []}}\n",
     ],
-    ids=["literal-block", "folded-block", "nested-mapping", "nested-list"],
+    ids=[
+        "literal-block",
+        "folded-block",
+        "nested-mapping",
+        "nested-list",
+        "root-anchor-line",
+        "root-tag-line",
+        "root-anchor-flow",
+        "root-props-only",
+        "explicit-key-next-line",
+        "explicit-key-block-scalar",
+        "explicit-key-comment",
+        "explicit-key-folded",
+        "unparsable-names-hooks",
+        "explicit-key-tagged",
+        "alias-key-d2",
+        "alias-key-in-flow",
+    ],
 )
-def test_hooks_below_the_top_level_load_untouched(tmp_path, front):
+def test_hooks_at_any_level_are_held(tmp_path, front):
     repo = _repo(tmp_path)
     _put(repo, "skills/r/SKILL.md", f"---\n{front}---\nb\n")
 
-    assert folder_hold(repo).files == ()
+    assert _options(repo)["settingSources"] == ["user", "local"]
 
 
 @pytest.mark.parametrize(
