@@ -189,7 +189,7 @@ service will not inherit.
 Kiro Agent's built-in engine uses the key while `agent.kas_api_key_sign_in` is on (the
 default) and no Kiro Crew sign-in is stored. If the setting is `false`, the Kiro account
 tab in Settings says so: turn it on with `kirocrew config set agent.kas_api_key_sign_in true`
-and restart the gateway. A `false` that a 0.17 or older release wrote on its own is removed
+and restart the gateway. A `false` that a 0.17.0-rc.3 or older release wrote on its own is removed
 once when the configuration loads. A stored Kiro Crew sign-in is used first, even an expired one. When
 that keeps the key out, the chat's sign-in error and `kirocrew doctor` say so: run
 `kirocrew kas logout`, then `kirocrew restart`, to sign in with the key. With the

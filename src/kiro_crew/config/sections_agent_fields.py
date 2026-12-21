@@ -185,7 +185,7 @@ KAS_API_KEY_HELP = {
         "stored Kiro Crew sign-in, even an expired one, still wins over the key "
         "(remove it with 'kirocrew kas logout') unless agent.kas_api_key_first "
         "is on, and with false a key in the "
-        "environment has no effect on this route. A false that a 0.17 or older "
+        "environment has no effect on this route. A false that a 0.17.0-rc.3 or older "
         "release wrote into config.json on its own is removed once on load, as "
         "a superseded default; a false set after that keeps the key off. The "
         "agent's own commands can "
