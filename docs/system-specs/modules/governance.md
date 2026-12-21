@@ -4719,7 +4719,9 @@ other than `off` with 409 `policy_min_stop`, Set all rules writes each rule's ow
 minimum when it is higher, and the snapshot names each row's `scope_min`, which the
 Settings slider uses to snap up and show a lock line, and its `scope_after` (the
 stop the row shows once Set all rules moved every rule to each stop, the strictest
-of every rule with its pattern), which the Set all rules dialog counts by. It never turns a rule on and
+of every rule with its pattern), which the Set all rules dialog counts by, and its
+`scope_after_held` (whether a policy minimum sets that stop, read for every rule the
+pattern names), which names the rules the policy holds. It never turns a rule on and
 never stops the owner turning one off: a policy that needs a rule on in every chat
 pins it with `commands`, which also takes its card away. Two tiers fold key by key
 to the higher stop, a key one tier names standing (the restriction class of
