@@ -878,6 +878,8 @@ class ConfigWatch:
                 logger.exception("config watch cycle failed")
 
     async def _cycle(self) -> ConfigChange | None:
+        from kiro_crew.config import unstatable
+
         if self._cycle_lock is None:
             # Not started: a direct refresh_now() from a test or a CLI path.
             self._cycle_lock = asyncio.Lock()
@@ -888,8 +890,10 @@ class ConfigWatch:
                 return None
             force, self._force = self._force, False
             hold_gen = self._hold_gen
-            fingerprint = await asyncio.to_thread(self._current_fingerprint)
-            env_fingerprint = await asyncio.to_thread(self._current_env_fingerprint)
+            fingerprint = await asyncio.to_thread(unstatable.polled, self._current_fingerprint)
+            env_fingerprint = await asyncio.to_thread(
+                unstatable.polled, self._current_env_fingerprint
+            )
             config_changed = force or fingerprint != self._fingerprint
             env_changed = force or env_fingerprint != self._env_fingerprint
             if not config_changed and not env_changed:

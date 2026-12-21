@@ -69,7 +69,7 @@ the loader therefore reaches `config set`, an undo restores it, and a patch of
 | `config/migration.py` | The write-back migration ids, the document transform `apply_document_migrations`, the one-shot `connections_ui` marker name and its pre-launch cohort test, the legacy `skills.lazy_load` cohort test, superseded-default reporting, and the in-memory half of an adoption. |
 | `config/resolution.py` | Raw overlay merging, top-level section classification, and degraded-input tracking. |
 | `config/validation.py`, `config/schema.py` | Schema validation with the validated-data cache, and the JSON schema and restart registry built from the DTOs. |
-| `config/paths.py`, `config/live.py`, `config/superseded_defaults.py` | Pure path primitives, the one live-config watcher and applier registry, and the superseded-default registry with its acknowledgment ledger. |
+| `config/paths.py`, `config/live.py`, `config/unstatable.py`, `config/superseded_defaults.py` | Pure path primitives, the one live-config watcher and applier registry, the watcher's warn-once for a config file that is listed but cannot be stat'ed, and the superseded-default registry with its acknowledgment ledger. |
 | `config/loader.py` and `config/loader_*.py` | The loader facade and its nine owners: `KiroCrewConfig` (load, serialize, save, model and provider resolution) and the load core, one responsibility per owner (see "The loader owners" below). |
 
 Imports run one way: `fields`, then the section owners (the `sections_*`
@@ -3451,7 +3451,14 @@ the document fingerprint over `.env`, tracked separately on purpose: the documen
 fingerprint is the parsed-config cache key, so folding `.env` into it would bust
 that cache on every unrelated credential edit. The `stat` calls run in
 `asyncio.to_thread`, never on the loop. Nothing else in the gateway polls either
-file.
+file. The fingerprint folds a failed `stat` into the absent value (or a `"link"`
+entry when only `lstat` works), so a file that stays listed but cannot be stat'ed
+(a WSL data home under `/mnt/c`) hides every later edit. The poll's two
+`asyncio.to_thread` reads go through `config/unstatable.py`'s `polled`, which
+re-stats only the entries whose `stat` failed and logs one warning per process,
+path and errno when `lstat` or the folder listing still finds the entry and a
+second `stat` still fails. The fingerprint value
+is unchanged, and the on-loop read in `replay()` does no extra I/O.
 
 **One kick.** An in-process writer does not wait for the tick: it calls
 `live.notify_config_written()`, which sets a force flag and wakes the poll
