@@ -20394,6 +20394,7 @@
       "schedule_last_run": "마지막 실행 {{when}}",
       "schedule_never_ran": "아직 실행되지 않음",
       "schedule_failed": "실패",
+      "schedule_timed_out": "시간 초과",
       "schedule_state_auto_paused_other": "{{count}}번 실패 후 일시 중지",
       "schedule_failed_notice": "‘{{name}}’의 마지막 실행이 실패했어요.",
       "schedule_failed_notice_more_other": "‘{{name}}’ 외 일정 {{count}}개의 마지막 실행이 실패했어요.",

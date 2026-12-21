@@ -20394,6 +20394,7 @@
       "schedule_last_run": "前回の実行 {{when}}",
       "schedule_never_ran": "まだ実行されていません",
       "schedule_failed": "失敗",
+      "schedule_timed_out": "タイムアウト",
       "schedule_state_auto_paused_other": "{{count}} 回失敗して一時停止",
       "schedule_failed_notice": "「{{name}}」の前回の実行が失敗しました。",
       "schedule_failed_notice_more_other": "「{{name}}」とほか {{count}} 件のスケジュールの前回の実行が失敗しました。",

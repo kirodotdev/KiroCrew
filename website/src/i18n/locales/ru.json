@@ -21852,6 +21852,7 @@
       "schedule_last_run": "Последний запуск {{when}}",
       "schedule_never_ran": "Ещё не запускался",
       "schedule_failed": "ошибка",
+      "schedule_timed_out": "время истекло",
       "schedule_state_auto_paused_one": "Приостановлено после {{count}} ошибки",
       "schedule_state_auto_paused_few": "Приостановлено после {{count}} ошибок",
       "schedule_state_auto_paused_many": "Приостановлено после {{count}} ошибок",

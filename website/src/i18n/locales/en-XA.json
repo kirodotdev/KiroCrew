@@ -13974,6 +13974,7 @@
       "schedule_last_run": "[Ĺàşţ ŕùñ {{when}} ··············]",
       "schedule_never_ran": "[Ĥàş ñøţ ŕùñ ýèţ ··············]",
       "schedule_failed": "[ƒàìĺèð ·········]",
+      "schedule_timed_out": "[ţìɱèð øùţ ··············]",
       "schedule_state_auto_paused_one": "[Þàùşèð àƒţèŕ {{count}} ƒàìĺùŕè ···············]",
       "schedule_state_auto_paused_other": "[Þàùşèð àƒţèŕ {{count}} ƒàìĺùŕèş ···············]",
       "schedule_failed_notice": "[“{{name}}” ƒàìĺèð øñ ìţş ĺàşţ ŕùñ. ··················]",

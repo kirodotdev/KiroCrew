@@ -15928,6 +15928,7 @@
       "roster_show": "Tüm listeyi göster",
       "row_goal": "Hedefi var",
       "schedule_failed": "başarısız",
+      "schedule_timed_out": "zaman aşımı",
       "schedule_failed_notice": "“{{name}}” son çalıştırmada başarısız oldu.",
       "schedule_failed_notice_more_one": "“{{name}}” ve {{count}} zamanlama daha son çalıştırmada başarısız oldu.",
       "schedule_failed_notice_more_other": "“{{name}}” ve {{count}} zamanlama daha son çalıştırmada başarısız oldu.",

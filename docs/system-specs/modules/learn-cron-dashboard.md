@@ -2548,6 +2548,22 @@ raise, the turn's failure handler (`_cron_single_failure`) reads
 `CronService.run_teardown`, finds the run `cancelled`, and returns before it
 writes a tab row, sends the "Job failed" alert or charges the failure.
 
+A run stopped at the job's time limit (`timeout_secs`, the job form's Time
+limit) names that cause on the row: its badge reads **Timeout**, not
+**Failed**, in the same red. It is still a failure, counted toward auto-pause
+like any other, so every other reader is unchanged. The run's history rows keep
+their own badges: a reaped run (`status: "timeout"`) reads Timeout in amber, and
+a run stopped by its own deadline is a `failure` row, Error.
+`isTimedOut` (`website/src/utils/cronTimedOut.ts`) recognises the run by the
+opening of its reason: `Timed out after Ns` (the run's own deadline, which may
+add who was waiting for approval) or `Reaped after Ns (exceeded Ns deadline)`
+(the reaper, which may add a kill failure). The pattern is kept in
+`backendPhrases.json` as `cronTimedOutPattern` and pinned against both by
+`test_cron_timeout_status_phrase.py`. A crewmate's Schedules tab
+(`CrewScheduleList.tsx`) words that run "timed out" where it says "failed". A
+script or command job's own `timeout` (the subprocess limit) writes other
+reasons, and its run keeps **Failed**.
+
 The run's history rows, in the Executions tab and the job's Logs tab, show the
 same **Partial** badge. The record keeps `status: "failure"`;
 `isRunPartlyBlocked` reads the reason from the run's `error`, which is the job's
@@ -2800,11 +2816,14 @@ detail panel.
   once on the job's own full-width line under the row (`ScheduleHostSignInHeld`
   given `jobStatePill`), where it shows in full, and the cell keeps line 2.
   Line 2 is the last run: "Last run 2h ago" in plain text, or a
-  **Failed**, **Partial** or **Cancelled** `Badge` with the run's time beside
-  it. No `last_error` is hover text on the row: it is error text, and the job
-  panel shows it in an `ErrorNotice`. A healthy job takes no colour; only a
-  state the user may act on does.
-- **Actions**: Run (Cancel while a run is in flight) and the ⋯ menu, whose last
+  **Failed**, **Timeout**, **Partial** or **Cancelled** `Badge` with the run's
+  time beside it. No `last_error` is hover text on the row: it is error text,
+  and the job panel shows it in an `ErrorNotice`. A healthy job takes no
+  colour; only a state the user may act on does.
+- **Actions**: Run (Cancel while a run is in flight; **Resume** on a job that
+  paused itself after failing, `isAutoPaused`, which turns it back on through
+  `useCronActions().toggleEnabled` and shows a refusal in the row's action
+  error) and the ⋯ menu, whose last
   item is Delete, right-aligned so every row's ⋯ lines up with the folder
   header's. Delete asks in a confirm dialog (`useConfirm`) before it calls
   `DELETE /api/crons/<id>`; the menu hands focus to the dialog and back to its

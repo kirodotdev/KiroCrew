@@ -21366,6 +21366,7 @@
       "schedule_last_run": "Ultima esecuzione {{when}}",
       "schedule_never_ran": "Non ancora eseguito",
       "schedule_failed": "fallito",
+      "schedule_timed_out": "tempo scaduto",
       "schedule_state_auto_paused_one": "In pausa dopo {{count}} errore",
       "schedule_state_auto_paused_many": "In pausa dopo {{count}} errori",
       "schedule_state_auto_paused_other": "In pausa dopo {{count}} errori",
