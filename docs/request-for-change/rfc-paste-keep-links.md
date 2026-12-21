@@ -1,10 +1,10 @@
 ---
 title: Keep link URLs when pasting rich text into the chat composer
-status: draft
+status: accepted
 author: smeyffret, with Kiro Crew
 created: 2026-12-08
-last-audited: 2026-12-08
-audited-at: f8e25d96e1
+last-audited: 2026-12-21
+audited-at: 762b933c0e
 doc-pr: 49662
 implementation-prs: []
 tracking-issues: [41800, 46841]
@@ -14,12 +14,13 @@ superseded-by: []
 
 # RFC: Keep link URLs when pasting rich text into the chat composer
 
-**Status:** draft. A maintainer's approval of this document's pull request is the
-design sign-off [#41800](https://github.com/kirodotdev/KiroCrew/issues/41800) and
-[#46841](https://github.com/kirodotdev/KiroCrew/issues/46841) wait for. It covers
-only the link part of #41800; bold, lists and other formatting stay out. The change
-is built on the branch `feat/paste-keep-links`, whose pull request is not open yet;
-nothing of it is on main. Every symbol below was read at `f8e25d96e1`.
+**Status:** accepted. Maintainer iamwhatever accepted this design on 2026-12-15
+by [approving](https://github.com/kirodotdev/KiroCrew/pull/49662#pullrequestreview-6347263508) and merging this document's pull request,
+[#49662](https://github.com/kirodotdev/KiroCrew/pull/49662), and
+[assigned the implementation](https://github.com/kirodotdev/KiroCrew/issues/41800#issuecomment-7728967182) of the link part of
+[#41800](https://github.com/kirodotdev/KiroCrew/issues/41800). It covers only the
+link part of #41800; bold, lists and other formatting stay out. Nothing of it is on
+main yet. Every symbol below was read at `f8e25d96e1`.
 
 ## Summary
 
