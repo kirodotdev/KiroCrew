@@ -460,6 +460,18 @@ most 200 apps; the import says how many more the other machine had, which it
 could not check. An archive from an older version lists no apps, and its import
 names none.
 
+The dashboard export is a backup of this install. It leaves out Kiro Crew's own
+credential files (`.env`, `.local_secret`, `sel_hmac.key`, `telemetry_salt`)
+wherever they sit, and never reads the secrets vault. Your settings, memory, the
+files in `workspace/`, `plan_memory/` and `skills/`, and the cron and hook lists
+are copied as written: a token typed into a setting, a cron job's `env` values
+and anything written into a job's or a hook's command go into the archive. To
+keep a script job's secret out of it, save the secret in
+**Settings → Secrets** and approve the job's request for it on the Schedule page
+(`secret_env`). The grant holds only the secret's name. Approving it does not
+remove a value the job already holds in its `env` map, and the archive still
+carries that value, so take it out of the job as well.
+
 The dashboard export leaves out folders that tools rebuild inside your
 workspace folder (`node_modules`, `.venv`, `venv` and tool caches such as
 `.pytest_cache`), and the import skips them in an older archive. A backup that

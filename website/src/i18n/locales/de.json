@@ -15146,7 +15146,7 @@
         "config": "Konfiguration:",
         "created_from": "Erstellt: {{date}} | Von: {{origin}}",
         "crons": "Crons:",
-        "download_all_settings_memory_skills_crons_and_le": "Einstellungen, Speicher, Skills, Crons und Lektionen in einer ZIP-Datei. Gespeicherte Zugangsdaten und Sitzungsgeheimnisse bleiben draußen. Chats und Befehle können trotzdem Geheimnisse enthalten.",
+        "download_all_settings_memory_skills_crons_and_le": "Einstellungen, Speicher, Dateien des Arbeitsbereichs, Skills, Crons mit ihren env-Werten, Hooks und Lektionen in einer ZIP-Datei, unverändert kopiert, daher können sie Geheimnisse enthalten. Die eigenen Zugangsdatendateien von {{productName}}, der Secrets-Tresor und Sitzungsgeheimnisse bleiben draußen.",
         "download_export_zip": "Export herunterladen (.zip)",
         "download_started": "Download gestartet.",
         "export_configuration": "Konfiguration exportieren",

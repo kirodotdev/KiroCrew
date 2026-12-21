@@ -14760,7 +14760,7 @@
         "config": "配置：",
         "created_from": "创建时间：{{date}} | 来自：{{origin}}",
         "crons": "定时任务：",
-        "download_all_settings_memory_skills_crons_and_le": "将设置、记忆、技能、cron 和经验打包为一个 zip。不包含已存储的凭据和会话密钥。对话和命令中仍可能含有密钥。",
+        "download_all_settings_memory_skills_crons_and_le": "将设置、记忆、工作区文件、技能、cron 及其环境变量值、钩子和经验原样打包为一个 zip，因此其中可能含有密钥。不包含 {{productName}} 自己的凭据文件、密钥保险库和会话密钥。",
         "download_export_zip": "下载导出文件（.zip）",
         "download_started": "已开始下载。",
         "export_configuration": "导出配置",
