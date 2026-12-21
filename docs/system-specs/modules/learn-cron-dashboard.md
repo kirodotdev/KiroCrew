@@ -5217,7 +5217,10 @@ chat says "Compacting…" from the moment the command is sent instead of
 "Thinking…"; a backend that reports the compaction only when it finishes (KAS)
 gives no other sign. A
 session with nothing to compact yet (`_compact_empty_session_notice`) answers at
-once and gets no frame. Pinned by `test_compact_command_turn.py`.
+once and gets no frame. The Stop button's first press on the command waits for
+the engine to acknowledge the cancel up to the session's compaction wait budget
+(`compact_command_stop_wait`, see soft-stop.md, "The budget"). Pinned by
+`test_compact_command_turn.py`.
 
 **A steer sent while its turn is still starting waits for the prompt.** Until
 the turn's stream yields its first event (`prompt_handoff.prompt_answered`, read

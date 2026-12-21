@@ -338,11 +338,12 @@ async def stop_turn(
     owned_by: Callable[[dict], bool] | None = None,
     on_soft: Callable[[], Awaitable[None]] | None = None,
     on_hard: Callable[[], Awaitable[None]] | None = None,
+    ack_budget: float | None = None,
 ) -> StopOutcome:
     """Cooperatively stop a turn, escalating to reset and eager respawn.
 
-    *owned_by* scopes the queue clear to one presser's entries
-    (``SessionLifecycle.stop_turn``).
+    *owned_by* scopes the queue clear to one presser's entries and *ack_budget*
+    replaces the configured cancel wait (``SessionLifecycle.stop_turn``).
     """
     return await self._lifecycle_boundary().stop_turn(
         key,
@@ -351,6 +352,7 @@ async def stop_turn(
         owned_by=owned_by,
         on_soft=on_soft,
         on_hard=on_hard,
+        ack_budget=ack_budget,
     )
 
 
