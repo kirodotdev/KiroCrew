@@ -661,7 +661,7 @@
   },
   {
     "id": "self-protection-kill",
-    "pattern": "(?:(?:\\A|[;&|\\n`]|\\$\\()[\\s\"'(]*[\\w.:/\\\\-]*(?:pkill|killall)\\b[^;&#>]*\\bkiro[-.]?crew\\b|(?:\\A|[;&|\\n`]|\\$\\()[\\s\"'(]*[\\w.:/\\\\-]*kill\\b[^;&#>]*(?:\\$\\(|`)[^;&#>]*\\bkiro[-.]?crew\\b)",
+    "pattern": "(?:(?:\\A|[;&|\\n`]|\\$\\()[\\s\"'(]*(?:[\\w.:/\\\\-]*[/\\\\])?(?:pkill|killall)\\b[^;&#>]*\\bkiro[-.]?crew\\b|(?:\\A|[;&|\\n`]|\\$\\()[\\s\"'(]*(?:[\\w.:/\\\\-]*[/\\\\])?kill\\b[^;&#>]*(?:\\$\\(|`)[^;&#>]*\\bkiro[-.]?crew\\b)",
     "category": "self-protection",
     "description": "Blocks pkill/killall naming a kirocrew process, and a bare kill whose PID comes from a command substitution that resolves the kirocrew name, so the agent cannot terminate its own gateway or supervisor and disable the controls governing it. Scoped to the kill target within one command segment: an incidental mention of the product in a later command or a comment (a file being restored, a log path) is not a kill."
   },

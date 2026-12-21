@@ -124,6 +124,14 @@ _LEGACY_RULE_ID_BY_PATTERN: dict[str, str] = {
         "[\\s,\\[\\]\\(\\)+*'\"=\\w-]*['\"][^'\"]*(?:kiro[-.]?crew|irocrew))"
         "|(?:os\\.kill(?:pg)?|process\\.kill|\\bkillpg)\\s*\\([^)]*irocrew)"
     ): "self-protection-kill-interpreter",
+    # Prior spelling of ``self-protection-kill``, whose path qualifier could be the
+    # head of another word; a policy written against an older catalog pins it.
+    (
+        "(?:(?:\\A|[;&|\\n`]|\\$\\()[\\s\"'(]*[\\w.:/\\\\-]*"
+        "(?:pkill|killall)\\b[^;&#>]*\\bkiro[-.]?crew\\b"
+        "|(?:\\A|[;&|\\n`]|\\$\\()[\\s\"'(]*[\\w.:/\\\\-]*"
+        "kill\\b[^;&#>]*(?:\\$\\(|`)[^;&#>]*\\bkiro[-.]?crew\\b)"
+    ): "self-protection-kill",
 }
 
 

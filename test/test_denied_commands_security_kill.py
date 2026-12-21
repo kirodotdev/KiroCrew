@@ -7,6 +7,8 @@ decoys and are also searched in a de-quoted view.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from denied_commands_security_helpers import _own_address_probe_stays_local  # noqa: F401
 from denied_commands_security_helpers import (
@@ -23,6 +25,7 @@ from denied_commands_security_helpers import (
 )
 from named_cases_helpers import named_cases
 
+from kiro_crew.security import BUILTIN_DENIED_RULES
 from kiro_crew.security import argv_floor as _argv_floor
 from kiro_crew.security import is_denied
 
@@ -281,10 +284,36 @@ class TestSelfProtectionKillTargetScoping:
                 f"{_K} 12345 | tee /tmp/{_NAME}-gw.log",
                 f"{_K} $(cat /tmp/pids) && cp /tmp/bk/{_NAME}.json ~/",
             ),
+            # A backtick in prose reads as a command-position opener, so a word that
+            # merely ENDS in the verb (``skill``) must not count as the verb.
+            *_named(
+                "test_word_ending_in_the_verb_is_not_a_kill",
+                f"git commit -m 'Use the `x` s{_K} and `{_NAME}` agent'",
+                f"echo 'the `x` s{_K} and `{_NAME}` agent'",
+                f"cat <<'EOF' > notes.md\nthe `x` s{_K} and `{_NAME}` agent\nEOF",
+                f"echo '`x` s{_KA} and {_NAME}'",
+                f"echo '`x` s{_PK} and {_NAME}'",
+            ),
         ],
     )
     def test_kill_that_only_mentions_the_cli_allowed(self, origin, cmd):
         assert _denied_by(cmd) is None
+
+    @pytest.mark.parametrize(
+        ("cmd", "matches"),
+        [
+            (f"{_K} $(pgrep {_NAME})", True),
+            (f"/bin/{_K} $(pgrep {_NAME})", True),
+            (f"\\{_K} $(pgrep {_NAME})", True),
+            (f"/usr/bin/{_PK} -f {_NAME}", True),
+            (f"echo x; s{_K} `pgrep {_NAME}`", False),
+            (f"echo x; s{_KA} {_NAME}", False),
+        ],
+    )
+    def test_row_pattern_reads_the_verb_as_a_whole_command_name(self, cmd, matches):
+        # The argv floor also denies the true positives, so pin the row's own regex.
+        row = next(r for r in BUILTIN_DENIED_RULES if r.id == _RULE_KILL)
+        assert bool(re.search(row.pattern, cmd, re.IGNORECASE)) is matches
 
     def test_glued_control_operator_kill_still_blocked(self):
         assert _denied_by(f"true&&{_PK} -f {_NAME}") == _RULE_KILL

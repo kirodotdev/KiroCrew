@@ -1595,6 +1595,9 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
         # ``/`` stay INSIDE the gap on purpose: ``pkill -f 'x|kirocrew'`` and
         # ``pkill -f /usr/local/bin/kirocrew`` are both real by-name kills, and
         # treating those characters as boundaries would let them through.
+        #
+        # A path qualifier before a verb must end in ``/`` or ``\``, so ``skill``
+        # after a closing backtick in prose is not read as the ``kill`` command.
         pattern=(
             "(?:"
             # pkill/killall select processes BY NAME, so the product name as an
@@ -1602,14 +1605,14 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
             # COMMAND POSITION -- start of input or after a separator, optionally
             # quoted or path-qualified -- so the word merely appearing in another
             # command's arguments (``echo pkill kirocrew``) is not a kill.
-            "(?:\\A|[;&|\\n`]|\\$\\()[\\s\"'(]*[\\w.:/\\\\-]*"
+            "(?:\\A|[;&|\\n`]|\\$\\()[\\s\"'(]*(?:[\\w.:/\\\\-]*[/\\\\])?"
             "(?:pkill|killall)\\b[^;&#>]*\\bkiro[-.]?crew\\b"
             # Bare ``kill`` takes PIDs, so it can only aim at the product through
             # a command substitution that resolves the name to one.  The gap after
             # the opener is deliberately NOT stopped at ``)``: a nested
             # substitution (``$(pgrep -f "$(printf '')kirocrew")``) closes an inner
             # paren first, and stopping there would let that form through.
-            "|(?:\\A|[;&|\\n`]|\\$\\()[\\s\"'(]*[\\w.:/\\\\-]*"
+            "|(?:\\A|[;&|\\n`]|\\$\\()[\\s\"'(]*(?:[\\w.:/\\\\-]*[/\\\\])?"
             "kill\\b[^;&#>]*(?:\\$\\(|`)[^;&#>]*\\bkiro[-.]?crew\\b"
             ")"
         ),
