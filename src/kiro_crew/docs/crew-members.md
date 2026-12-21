@@ -464,7 +464,16 @@ The goal is stored in the Bot's goal record,
 `member-records/member-goals/<slug>.json` in Kiro Crew's data folder, apart
 from its rules, with the same protection as its rules: nothing the Bot runs
 can read or change that folder, so it changes the goal or its key results only
-through a card you press. A Bot made from chat on a **Create Bot** card starts with the
+through a card you press. The one exception is yours to turn on: list `goal`
+(new text for a goal it already has; a goal it adds stays a card) or
+`key_results` (add, change or remove its milestones) in
+`agents.<name>.self_apply` in `config.json`. Then, in one of the Bot's own
+check-ins (the Heartbeat, or a daily, weekly or monthly check-in) that nobody
+steered into, you included, that change is applied at once, written to the
+security log first, and shown in its chat with an Undo. Every other turn still
+puts it on a card. The list is empty by default, any other entry is left out
+with a warning, the Bot cannot change it, and an organisation policy can turn
+it off (`capabilities.bot_self_apply`). A Bot made from chat on a **Create Bot** card starts with the
 card's goal as its goal; its description stays empty until it or you write one.
 What the Bot is working on right now is its task list on the Crew board,
 not part of the goal.

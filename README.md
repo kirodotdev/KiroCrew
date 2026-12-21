@@ -49,10 +49,9 @@
 You choose how to run Kiro Crew: the desktop app with automatic updates, a
 one-line install on your machine or a remote host, the Docker image for
 always-on servers, or a build from source. The default agent runs on KAS,
-Kiro's agent engine, either on Kiro Crew's own bundled copy of the engine or
-through `kiro-cli`; `kirocrew doctor` names the route this host uses. First
-launch checks for `kiro-cli` and links to the official setup guide when it is
-missing.
+Kiro's agent engine, always on Kiro Crew's own bundled copy of the engine and
+Kiro Crew's own sign-in, never `kiro-cli`. On the first dashboard launch, the
+Set up Kiro page walks through the sign-in (or run `kirocrew kas login`).
 
 ### App downloads
 
@@ -337,8 +336,8 @@ would all describe the *same* copy and together narrow the group any one install
 blends into far more than any single field suggests.
 
 We report this as **Daily Active Crews** rather than "users": Kiro Crew has
-no account system of its own, and the Kiro sign-in that `kiro-cli` uses for
-model access is never read or sent. There is no way to resolve a copy to a
+no account system of its own, and the Kiro sign-in used for model access is
+never read or sent. There is no way to resolve a copy to a
 person, so one person running Kiro Crew on three machines counts as three
 Crews.
 

@@ -60,6 +60,12 @@ time: enter the Client ID and Client secret there and press **Save**, then
 Save on any Google card sets up the others. The agent never sees what you type
 into the form.
 
+When a sign-in Kiro Crew holds stops working (the provider has no usable token
+for a tool call, or answers 401 to a fresh one), Kiro Crew puts the **Connect**
+card in the chat itself, offering **Reconnect**. It does so only in a turn you
+sent in the dashboard, not in a sub-agent, a scheduled job, an app's session or
+a channel turn, and only once per chat and provider while that card waits.
+
 ## Adding your own MCP server
 
 Anything not in the catalogue is added by hand on the **MCP Servers** page
