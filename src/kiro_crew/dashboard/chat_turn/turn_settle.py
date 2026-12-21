@@ -12,7 +12,7 @@ type-checker and the import-inventory guards.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.chat_utils import (
     _ACTIVITY_NO_REPLY_CONTINUE_MSG,
@@ -90,6 +90,19 @@ _REFUSAL_FALLBACK_SAME_MODEL_NOTICE = (
 )
 
 
+def _decline_context_tokens(client: Any) -> tuple[int, int]:
+    """The ``(used, window)`` pair a decline line prints, or ``(0, 0)`` when the
+    provider has not measured the context: right after a compaction it reads a
+    used count of 0 and marks it unknown, and ``context=0/<window>`` would read
+    as an empty context."""
+    from kiro_crew.session_parts.provider_probes import _context_pct_is_unknown
+
+    _used, _window = read_context_tokens(client)
+    if not _used and _context_pct_is_unknown(client):
+        return 0, 0
+    return _used, _window
+
+
 def _decline_log_fields(turn: _ChatTurn, model: str, context: tuple[int, int] | None = None) -> str:
     """The fields every content-filter decline WARNING ends with, from one place
     so the decline sites cannot drift: the model that declined, who started the
@@ -99,7 +112,7 @@ def _decline_log_fields(turn: _ChatTurn, model: str, context: tuple[int, int] | 
     model id on this path gets. *context* is a ``(used, window)`` pair read before
     a model swap; without one the session's is read now."""
     _model = redact(str(model))[:120] or "-"
-    _used, _window = context or read_context_tokens(turn.client)
+    _used, _window = context or _decline_context_tokens(turn.client)
     _fields = (
         f"model={_model!r} origin={turn._crew_log_actor} "
         f"recovery={turn._synthetic_recovery_turn} prompt_chars={len(turn.full_message)}"
