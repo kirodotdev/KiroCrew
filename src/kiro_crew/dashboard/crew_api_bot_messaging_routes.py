@@ -59,6 +59,8 @@ APP_ROUTES: Final = frozenset(
         ("PUT", LISTEN_PATH),
     }
 )
+#: The ones an app alone is served: the owner's own words go to ``MESSAGES_PATH``.
+APP_ONLY_ROUTES: Final = frozenset({("POST", EXTERNAL_PATH)})
 
 
 def _stub(method: str, path: str) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:

@@ -334,7 +334,8 @@ async def _post_as_app(app: App, channel: str, args: dict[str, Any]) -> web.Resp
 async def _post_external(request: web.Request) -> web.Response:
     app = _app(request)
     if app is None:
-        # Someone else's words, relayed by an app: the owner's own words go to messages.
+        # APP_ONLY_ROUTES: someone else's words, relayed by an app; the owner's own
+        # words go to messages.
         raise _Refused(403, "app_only", "Only an installed app relays outside messages.")
     body = await _body(request)
     text = _text(body.get("text"), "text")
