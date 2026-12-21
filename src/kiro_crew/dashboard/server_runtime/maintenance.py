@@ -3,7 +3,8 @@
 The warm-mint scavenge and its cleanup, the local decision model, the session search
 indexer with the Older Sessions listing index build it runs first, the knowledge
 orphan reclaim, the data home's owner-only mode repair, the pinned-session order
-load, and the own-address read for the ssh self-target floor.
+load, the own-address read for the ssh self-target floor, and the carry-over of an
+install that used Kiro CLI.
 """
 
 from __future__ import annotations
@@ -130,6 +131,34 @@ def _kick_display_verdicts(state: DashboardState) -> None:
             logger.warning("display verdicts could not be enabled", exc_info=True)
 
     task = asyncio.create_task(_display_verdicts_enable())
+    state._background_tasks.add(task)
+    task.add_done_callback(state._background_tasks.discard)
+
+
+def _kick_kiro_cli_carry_over(state: DashboardState) -> None:
+    """Carry an install that used Kiro CLI over to Kiro Crew's engine, post-bind, off the loop.
+
+    Remembers that the install used Kiro CLI (``kiro_cli_install.remember``), which
+    decides whether an unset ``agent.kas_api_key_sign_in`` signs in with
+    ``KIRO_API_KEY``, then copies the MCP sign-ins the Kiro CLI harness kept into the
+    grant vault (``mcp_grant_import``), once per data home. Both read the config and
+    the file system, so they run on a worker thread once the listener is serving.
+    """
+
+    def _carry_over_in_thread() -> None:
+        from kiro_crew.kiro_cli_install import remember
+        from kiro_crew.mcp_grant_import import copy_kiro_cli_sign_ins
+
+        remember()
+        copy_kiro_cli_sign_ins()
+
+    async def _kiro_cli_carry_over() -> None:
+        try:
+            await asyncio.to_thread(_carry_over_in_thread)
+        except Exception:  # noqa: BLE001 -- carrying old settings over never fails the gateway
+            logger.warning("could not carry the Kiro CLI install over", exc_info=True)
+
+    task = asyncio.create_task(_kiro_cli_carry_over())
     state._background_tasks.add(task)
     task.add_done_callback(state._background_tasks.discard)
 

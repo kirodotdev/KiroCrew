@@ -82,7 +82,7 @@ logger = logging.getLogger(__name__)
 _OPENAI_OBJECT_CHAT = "chat.completion"
 _OPENAI_OBJECT_CHUNK = "chat.completion.chunk"
 _MAX_MESSAGES = 200
-_MAX_PROMPT_BYTES = 100 * 1024  # 100 KiB
+_MAX_PROMPT_BYTES = 100 * 1024
 _REDACT_MARGIN = 256  # hold back chars >= max redactable pattern length
 _UNSUPPORTED_ROLES = frozenset(("tool", "function"))
 

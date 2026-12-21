@@ -844,7 +844,7 @@ _DASHBOARD_BOOT = tuple("""
     _reconcile_listener_publication _kick_workflow_initialization
     _kick_connections_warm_scavenge _kick_session_search_index _kick_config_watch
     _kick_local_decision_model _kick_knowledge_orphan_reclaim _kick_owner_only_sweep
-    _kick_display_verdicts _kick_otel_crew_log_subscriber
+    _kick_display_verdicts _kick_kiro_cli_carry_over _kick_otel_crew_log_subscriber
     load_loop_stall_exit_after hosted_by_desktop register_pre_exec_stop
     _arm_prevent_sleep_poll register_pre_exec_stop register_pre_exec_stop
     safety_override safety_override safety_override
@@ -920,7 +920,7 @@ _API_BOOT = tuple("""
     _resolved_bound_host _reconcile_listener_publication _kick_workflow_initialization
     _kick_connections_warm_scavenge _kick_session_search_index _kick_config_watch
     _kick_local_decision_model _kick_owner_only_sweep _kick_display_verdicts
-    _arm_prevent_sleep_poll
+    _kick_kiro_cli_carry_over _arm_prevent_sleep_poll
     register_pre_exec_stop record_boot_to_ready _dispatch_healthy_boot_marker
     """.split())
 _API_TEARDOWN: tuple[str, ...] = ("_release_sleep_block",)

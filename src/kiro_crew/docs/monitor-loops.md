@@ -113,9 +113,13 @@ says when that model answers.
 A session holds one automation. Arming a new loop is refused while an active one
 exists, so a second request does not silently replace the first. A loop the
 system already stopped — an approval stall, a spent cap or budget, a finished
-subject, or a stand-down after repeated cycles that never got a model session
-(`session_start_failures`) — is replaced by the new one; a loop you paused or
-stopped yourself is preserved.
+subject, a stand-down after repeated cycles that never got a model session
+(`session_start_failures`), or a dashboard prompt loop's stand-down after
+repeated failed cycles, which one cycle that hits a spent usage limit reaches at
+once (`consecutive_failures`; a Slack loop or a structured pull-request watch
+never stands down this way)
+— is replaced by the new one; a loop you paused or stopped yourself is
+preserved.
 
 When a gated loop's watched pull request merges or closes, the session gets one
 last turn that opens with the result (`[monitor finished] PR owner/repo#N merged

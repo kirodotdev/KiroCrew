@@ -20,6 +20,7 @@ import pytest
 from crewmate_worktree_helpers import (  # noqa: F401 - fixtures
     _commit_in,
     _git,
+    _init,
     edition_runtime_fixture,
     git_here_fixture,
     repo_fixture,
@@ -33,9 +34,10 @@ from test_crewmate_worktree_disposable import (  # noqa: F401 - fixtures
     worker_worktree_fixture,
 )
 
-from conftest import requires_symlinks
+from conftest import make_dir_link, requires_symlinks
 from kiro_crew import crewmate_worktree_history as history
 from kiro_crew.dashboard.handlers import worktree as wt
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 def test_a_commit_only_rebase_head_names_keeps_the_worktree(worker_worktree):
@@ -279,6 +281,38 @@ def _a_link_to_a_file_naming_heads_tree(found, scratch: Path) -> None:
 
 def _bytes_git_never_writes(found, _scratch: Path) -> None:
     Path(_own_git_folder(found.path), "AUTO_MERGE").write_bytes(b"\xff\xfe\n")
+
+
+class _PlainGit:
+    """Git with no sandbox, which the worktree fixtures cannot give on Windows."""
+
+    @staticmethod
+    def _run_git(args, cwd, **_kwargs):
+        return subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
+
+
+@pytest.mark.parametrize("planted", ["logs", "logs/refs/kept"])
+def test_a_junction_on_the_way_to_the_reflogs_is_never_walked(tmp_path, planted):
+    """``is_symlink()`` is False for a Windows junction, so the walk went through one and
+    read the reflog-shaped file behind it; a link at ``logs/`` or below it keeps the
+    worktree. ``make_dir_link`` plants a junction on Windows and a symlink elsewhere."""
+    repo = _init(tmp_path / "repo")
+    head = _git(repo, "rev-parse", "HEAD")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "HEAD").write_text(f"{head} {head} a <a@b> 0 +0000\tcheckout\n", encoding="utf-8")
+    link = Path(_git(repo, "rev-parse", "--absolute-git-dir"), planted)
+    if link.exists():
+        shutil.rmtree(link)
+    make_dir_link(link, elsewhere)
+    assert history.history_commits(_PlainGit(), repo) is None
 
 
 @pytest.mark.parametrize(

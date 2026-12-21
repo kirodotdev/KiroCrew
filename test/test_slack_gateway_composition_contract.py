@@ -448,6 +448,11 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ),
         ("_work_ledger_wake_text", "async method", "(self, loop: 'NudgeLoop') -> 'str'"),
         (
+            "_work_ledger_needs_you",
+            "async method",
+            "(self, loop: 'NudgeLoop', wake_message: 'str | None' = None) -> 'str'",
+        ),
+        (
             "_steer_work_ledger_wake",
             "async method",
             "(self, loop: 'NudgeLoop', slot: 'Any', text: 'str') -> 'bool'",

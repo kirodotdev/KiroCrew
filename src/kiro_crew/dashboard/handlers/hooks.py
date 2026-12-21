@@ -1507,6 +1507,7 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.dashboard.handlers.hooks_scripts import (  # noqa: F401
+        _MAX_HOOK_TEST_CONTEXT_CHARS,
         _UNSENT_AUTHORED,
         _bot_configured,
         _get_hook_store,

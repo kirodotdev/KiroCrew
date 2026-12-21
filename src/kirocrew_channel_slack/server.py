@@ -44,10 +44,12 @@ Environment (all set by the channel host):
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import stat
 import sys
+import time
 import urllib.parse
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping
@@ -120,21 +122,42 @@ _CONNECTION_ERRORS = frozenset({"URLError", "ConnectionResetError", "RemoteDisco
 _REVOKED = "Kiro Crew's policy does not let this bot use this channel now"
 #: Token names read from ``SLACK_ENV_FILE``; any other line is ignored.
 _TOKEN_NAMES = ("SLACK_BOT_TOKEN", "SLACK_APP_TOKEN")
+#: The time on every line of the server's log, in UTC.
+_LOG_TIME = "%Y-%m-%dT%H:%M:%SZ"
 
 
-def web_client(base: str, token: str, retries: bool = True) -> WebClient:
+def quiet_sdk_log() -> None:
+    """``slack_sdk``'s own log: warnings and errors only, each with its time.
+
+    Below that it writes a line for every retry of a rate-limited call and several
+    for every reconnect, which a link that keeps breaking turns into the whole log.
+    The server logs one line of its own for a reconnect and for a backfill.
+    """
+    sdk = logging.getLogger("slack_sdk")
+    sdk.setLevel(logging.WARNING)
+    if not sdk.handlers:
+        handler = logging.StreamHandler()  # stderr: the host's server.log
+        formatter = logging.Formatter("%(asctime)s %(levelname)s %(message)s", _LOG_TIME)
+        formatter.converter = time.gmtime
+        handler.setFormatter(formatter)
+        sdk.addHandler(handler)
+        sdk.propagate = False
+
+
+def web_client(base: str, token: str, retries: bool = True, rate_limit: bool = True) -> WebClient:
     """The official client: it waits out an HTTP 429's ``Retry-After`` and retries,
     and retries a dropped connection twice.
 
     *retries* False leaves both to the caller, which posts and edits need: they ask
-    Kiro Crew's policy again before each resend (``SlackApi.web_call``).
+    Kiro Crew's policy again before each resend (``SlackApi.web_call``). *rate_limit*
+    False leaves only the 429 to the caller, which the backfill's reads need: its
+    first 429 ends the pass (``SocketFeed``).
     """
     handlers: list[Any] = []
     if retries:
-        handlers = [
-            ConnectionErrorRetryHandler(max_retry_count=_CONNECT_RETRIES),
-            RateLimitErrorRetryHandler(max_retry_count=_RATE_RETRIES),
-        ]
+        handlers = [ConnectionErrorRetryHandler(max_retry_count=_CONNECT_RETRIES)]
+    if retries and rate_limit:
+        handlers.append(RateLimitErrorRetryHandler(max_retry_count=_RATE_RETRIES))
     return WebClient(
         token=token, base_url=base.rstrip("/") + "/", timeout=45, retry_handlers=handlers
     )
@@ -407,7 +430,8 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
     def log(event: str, /, **fields: Any) -> None:
         # stderr goes to the host's server.log; fields never carry a token or a message text.
         # Positional-only: callers pass details such as ``kind=`` without a clash.
-        print(json.dumps({"event": event, **fields}), file=sys.stderr, flush=True)
+        at = time.strftime(_LOG_TIME, time.gmtime())
+        print(json.dumps({"at": at, "event": event, **fields}), file=sys.stderr, flush=True)
 
     inbox = Inbox(
         "slack",
@@ -431,6 +455,7 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
             log,
             float(env.get("SLACK_SEED_SINCE_S") or 0),
             str(auth.get("team_id") or ""),
+            web_client(base, token, rate_limit=False),
         )
 
     @asynccontextmanager

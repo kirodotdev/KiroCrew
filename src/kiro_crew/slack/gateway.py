@@ -1104,6 +1104,7 @@ class GatewayOrchestrator:
     _start_dashboard_wake_turn = _nudge_dash._start_dashboard_wake_turn
     _work_ledger_wake_loop = _nudge_dash._work_ledger_wake_loop
     _work_ledger_wake_text = _nudge_dash._work_ledger_wake_text
+    _work_ledger_needs_you = _nudge_dash._work_ledger_needs_you
     _steer_work_ledger_wake = _nudge_dash._steer_work_ledger_wake
     _dashboard_mode_admits = staticmethod(_nudge_dash._dashboard_mode_admits)
     _audit_fire_refused = staticmethod(_nudge_dash._audit_fire_refused)

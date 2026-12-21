@@ -405,6 +405,39 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   per-conversation and per-thread backfill marks are saved to `socket-journal.jsonl.marks`
   before a compaction drops the rows behind them, so a restart still re-reads a
   quiet conversation.
+- **Slack backfill and reconnect bounds.** A link that keeps breaking must not
+  become a storm of Slack calls (`socket_feed.py`). One backfill runs at a time;
+  hellos that come during it ask for one more, which starts no sooner than 300 s
+  after the last ended. Each hello immediately saves its starts as gaps, keeping
+  the older start, so live arrivals and restarts cannot move past unread messages.
+  Passes read saved gaps; a hello during a read keeps that gap for the next pass.
+  The opt-in start window is read only in the pass a hello asked for.
+  Its calls are 1.5 s apart, through a client that does not retry an HTTP 429.
+  On a later page of a gap, the feed waits for Slack's `Retry-After` and retries
+  that page, keeping the pages read in memory, at most three waits per page.
+  A 429 on the first page or after those waits ends the pass; the rest runs after
+  the longer of the rest and Slack's `Retry-After`, as does a pass a timeout ended.
+  A gap whose read fails stays saved and is asked once per paced pass; passes
+  are at least 300 s apart. Only a gap Slack answers `thread_not_found` for is
+  dropped at once; the thread's tracking marks stay, so it is read on the next
+  connect. A timed-out gap moves behind the others. Deleted threads' gaps stay
+  absent on retries; the next hello pins their tracked threads again.
+  The feed reconnects for as long as it runs: after a session that ended
+  within 60 s (a failed connect included) the wait doubles from 5 s to 300 s, and
+  a session that lasted ends the row. Session time starts when the first connect
+  returns or a reconnect attempt finishes, whether that attempt succeeds or fails. Each reconnect, Slack's own `disconnect`
+  refresh included, opens a new `slack_sdk` client and then closes the old one,
+  from a thread of the feed's own, and the SDK's own reconnect is off: CPython
+  3.12's `ssl` leaves a real connection error on the thread that met it, which
+  then reads "no data yet" on every later socket as that error, and the SDK
+  reads all of one client's sessions on one thread. The log holds one `backfill_pass` line per
+  pass and one `socket_reconnect` line per reconnect, each line with its UTC
+  time. The `socket_reconnect` line says why the session ended: `cause`
+  (`slack_disconnect`, `socket_error`, `session_dead` or `connect_failed`),
+  `reason` (Slack's own one-word `disconnect` reason, or an error's type and
+  errno, never a message text) and `lived_s`. `slack_sdk` logs warnings and
+  errors only; a socket error's frames are logged at most every ten minutes
+  (`socket_error`).
 - **Sender check.** In the server, per bot, deny by default:
   `bots.<bot>.allow_senders` lists the chat user ids the bot hears. `"*"` is every
   person, never a bot: another app's or bot's post (`bot_id`, or subtype
@@ -811,7 +844,8 @@ Bot session -> harness has events? --no--> kit server has events? --yes--> liste
   `config.loader._session_work_dir`; the probe cached per entry and dir), `KIROCREW_` keys dropped,
   and set on the child after the wrap. The loader keys
   `sanitize_spec_env` refuses (such as `PYTHONPATH`) are set inside the sandbox
-  through `env`. Any probe error is a cached failed probe, so one bad entry never
+  through `env`; with no `env` program, or for a Windows `.cmd` or `.bat` server, which
+  must head its `cmd.exe` line, they go on the child's own environment. Any probe error is a cached failed probe, so one bad entry never
   stops the pass for the others. A server that should poll its upstream once
   shares state between copies itself: the GitHub server does when the entry sets
   `CHANNEL_STATE_DIR` (one leader polls GitHub; the shim's copy follows and reads

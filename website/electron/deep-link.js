@@ -68,6 +68,8 @@ function deepLinkFromArgv(argv) {
  *                                               (the Bots page, on one Bot; see resolveMembers)
  *   kirocrew://ask                           -> { desktopAgent: "ask", route: "/settings/computer-use" }
  *                                               (the desktop agent's panel; see resolveAsk)
+ *   kirocrew://ask/quit                      -> { desktopAgent: "ask-quit", route: "" }
+ *                                               (the Ask app quit; the route is never read)
  *
  * A crew link's route carries no `sid`, so an older dashboard never opens a
  * same-named LOCAL session. A `crew` that is not a crew id routes to the
@@ -97,7 +99,7 @@ function deepLinkFromArgv(argv) {
  * URL encoding, so a percent-encoded segment is refused rather than decoded.
  *
  * @param {string} raw the URL as the OS delivered it.
- * @returns {{ok: true, route: string, slotKey: string, desktopAgent?: "ask"}
+ * @returns {{ok: true, route: string, slotKey: string, desktopAgent?: "ask" | "ask-quit"}
  *   | {ok: false, reason: string}}
  */
 function resolveDeepLink(raw) {
@@ -159,30 +161,35 @@ function resolveDeepLink(raw) {
 // What `kirocrew://ask` opens when the desktop agent is not offered: its card.
 const DESKTOP_AGENT_SETUP_ROUTE = "/settings/computer-use";
 
-// The Ask app's link, exactly as it sends it: the scheme and host, which may
-// come in another ASCII case, and nothing after them.
+// The Ask app's links, exactly as it sends them: the scheme and host, which
+// may come in another ASCII case, and nothing after them, or after them its
+// Quit's path, in this case only.
 const ASK_LINK = "kirocrew://ask";
+const ASK_QUIT_PATH = "/quit";
 
 /**
- * Whether *raw* is the Ask link: the same characters, except that an ASCII
- * capital may stand for its small letter, as in the scheme and host of every
- * other shape. No other folding.
+ * What follows the Ask link's scheme and host in *raw*, or null when *raw*
+ * does not start with them: the same characters, except that an ASCII capital
+ * may stand for its small letter, as in the scheme and host of every other
+ * shape. No other folding.
  */
-function isAskLink(raw) {
-  if (raw.length !== ASK_LINK.length) return false;
-  for (let i = 0; i < raw.length; i += 1) {
+function afterAskLink(raw) {
+  if (raw.length < ASK_LINK.length) return null;
+  for (let i = 0; i < ASK_LINK.length; i += 1) {
     const got = raw.charCodeAt(i);
     const want = ASK_LINK.charCodeAt(i);
     if (got === want) continue;
-    if (got < 65 || got > 90 || got + 32 !== want) return false;
+    if (got < 65 || got > 90 || got + 32 !== want) return null;
   }
-  return true;
+  return raw.slice(ASK_LINK.length);
 }
 
 /**
- * The Ask app's link. `kirocrew://ask` shows the desktop agent's panel and
+ * The Ask app's links. `kirocrew://ask` shows the desktop agent's panel and
  * carries nothing else. The deep-link handler, not the route, decides what it
  * does: the route is the setup page it opens when the agent is not offered.
+ * `kirocrew://ask/quit` is the Ask app's Quit: the panel ends its listening,
+ * and nothing opens, so its route is never read.
  *
  * Read from the string the OS delivered, never from the parsed URL, which
  * resolves dot segments, drops tabs, newlines and edge spaces or controls, and
@@ -193,8 +200,12 @@ function isAskLink(raw) {
  * @param {string} raw the link as the OS delivered it, its host `ask`
  */
 function resolveAsk(raw) {
-  if (isAskLink(raw)) {
+  const rest = afterAskLink(raw);
+  if (rest === "") {
     return { ok: true, route: DESKTOP_AGENT_SETUP_ROUTE, slotKey: "", desktopAgent: "ask" };
+  }
+  if (rest === ASK_QUIT_PATH) {
+    return { ok: true, route: "", slotKey: "", desktopAgent: "ask-quit" };
   }
   if (raw.includes("#")) return refuse("fragment not allowed");
   if (raw.includes("?")) return refuse("unknown query parameter");

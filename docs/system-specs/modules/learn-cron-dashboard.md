@@ -4250,8 +4250,8 @@ notice under it says delivery is not confirmed yet, the raising surface's compos
 shows the delivery-warning strip (`useDeliveryWarningStrip`) with the one exit that
 removes the bubble and hands its payload back (Bot panes and isolated sends raise none), and the footer's running indicator stays hidden
 while that bubble is the newest send (`selectTrailingSendUnconfirmed`). A late echo
-or receipt clears the mark. A slot refresh (the row-delivery watchdog's re-read, a
-reconnect, a turn's end) whose page carries the send nowhere (no row, no merged row's
+or receipt clears the mark. A slot refresh (the row-delivery watchdog's re-read, which for
+a send its page strip holds comes at its first quiet tick after the deadline, a reconnect, a turn's end) whose page carries the send nowhere (no row, no merged row's
 `sendIds`, no queue entry) keeps that bubble, its page strip and its recovery copy
 (page records only: `liftUnconfirmed` holds it out of the merge, `reinsertUnconfirmed` puts it
 back by `placeAboveUnseen`) while an idle
@@ -7671,7 +7671,14 @@ arrive while chat rows stall, so `useWebSocket` also composes
 `hooks/websocket/rowDeliveryWatchdog.ts`, which checks every
 `ROW_STALL_TICK_MS` whether an active slot believed to be running has gone
 `ROW_STALL_MS` without a row-count, tail-text-length or `liveFrameSeq` change (the active-slot live-frame counter, which catches a chunk reduced into a streaming row that sits above a queued bubble). It requests a
-`refreshSlot` snapshot even when the socket remains open. The watchdog opts into
+`refreshSlot` snapshot even when the socket remains open. While the slot's only running turn is
+the local one its newest send started, that send's receipt never came and the page strip holds it
+(`pendingTurnSlot` with `selectTrailingSendUnconfirmed` and a page delivery-warning record whose epoch
+is still the slot's run epoch), the wait
+is `UNCONFIRMED_SEND_STALL_MS` (10 s, under one tick) instead: a send the gateway never got sends no
+frame, so the first quiet tick re-reads the chat. A send no strip holds (an app launch's) keeps the
+full wait, since that re-read drops its bubble. So does a later send that moved the run on (a Queue
+follow-up), since its POST may still be in flight. The watchdog opts into
 `onlyIfUnchanged`: the thunk captures a revision of the active refresh inputs
 and discards a response if that revision changed during the request. The chat
 reducer advances it for transcript identity (including queued bubbles),

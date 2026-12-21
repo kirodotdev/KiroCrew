@@ -677,7 +677,7 @@ class _ChatSlot:
     _deny_waivers: set[str]
     _hook_continuation_depth: int
     _refusal_recovery_depth: int
-    _on_message: object | None
+    _on_message: Callable[[str, dict], None] | None
     _on_row: object | None
     _on_card_event: object | None
     _dashboard_card_identity: str

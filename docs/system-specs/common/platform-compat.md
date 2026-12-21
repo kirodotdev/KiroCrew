@@ -1119,9 +1119,14 @@ given. Any other bare editor name keeps its argv. An MCP server whose command re
 (`mcp_gateway.backend._spawn_backend_process`, through
 `platform_compat_offloop_spawn.create_subprocess_command_line`, which hands the line to the
 loop's subprocess transport as written, whose debug log names only the program, as for an argv
-start), from the stub's fallback child and from the discovery probe
-(`mcp_discovery_probe.probe_server`, through the same function), so each argument reaches the
-server as written in its config.
+start), from the stub's fallback child, from the discovery probe
+(`mcp_discovery_probe.probe_server`, through the same function), from the channel host's copy
+of a kit server (`channel_host.mcp_stdio.McpStdioClient._spawn`, through the same function) and
+from a script cron's tool server whose command names the `.cmd` or `.bat` file
+(`cron_script_mcp.McpToolClient`), so each argument reaches the server as written in its
+config. An app backend whose program resolves to a `.cmd` or `.bat` (`apps.backend`, a `node`
+that `PATH` finds as a batch file) starts the same way, so its entry path reaches it as
+written.
 
 When a program the user chose goes through an OS opener that takes no environment, call
 `startfile_with_user_lookup(os.startfile, target)` or

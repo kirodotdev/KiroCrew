@@ -36,7 +36,7 @@ _TOKEN_CACHE_KEY: tuple[tuple[str, float, int], ...] | None = None
 _TOKEN_CACHE_TS: float = 0.0
 
 
-_TOKEN_CACHE_TTL = 120  # 2 min
+_TOKEN_CACHE_TTL = 2 * 60
 
 
 _TOKEN_HISTORY_DAYS = 30

@@ -31,8 +31,48 @@ from .git_safety import GIT_SAFE_CONFIG, hook_off_args, require_pinned
 _GIT_SAFE_CONFIG = GIT_SAFE_CONFIG
 
 
+def _run_bounded(
+    argv: list[str], *, timeout: float, env: dict[str, str] | None
+) -> subprocess.CompletedProcess:
+    """Run *argv* for at most *timeout* seconds, its output read back as UTF-8 text.
+
+    On a timeout the child's whole process tree is ended, not only the child, and
+    :class:`subprocess.TimeoutExpired` is raised. ``subprocess.run`` kills the direct child
+    alone: on Windows that is Git for Windows' ``cmd\\git.exe`` launcher, so the real
+    ``git.exe`` behind it could finish the push after the caller reported it failed, and on
+    POSIX the transport helper git started keeps running the same way.
+    ``platform_compat.run_killing_tree_on_timeout`` kills the tree (``taskkill /T`` on
+    Windows, the child's own session's group on POSIX, hence ``start_new_session``) and
+    bounds the read of the output after the kill.
+    """
+    # Imported here: the driver facade serves this module's names and should gain none.
+    from types import ModuleType
+
+    from kiro_crew.platform_compat import run_killing_tree_on_timeout
+
+    options = {
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": timeout,
+        "env": env,
+        "start_new_session": True,
+    }
+    if isinstance(subprocess, ModuleType):
+        return run_killing_tree_on_timeout(argv, **options)
+    # A test that swaps this module's ``subprocess`` for a stand-in keeps answering the
+    # spawn, as the helper itself forwards to a stand-in for ``subprocess.run``.
+    return subprocess.run(argv, **options)
+
+
 def _git(
-    args: list[str], cwd: Path, *, config: tuple[str, ...] = ()
+    args: list[str],
+    cwd: Path,
+    *,
+    config: tuple[str, ...] = (),
+    timeout: float | None = None,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess:
     require_pinned(cwd)
     # ``config`` carries EXTRA ``-c`` pairs for the one caller that needs them, spliced into the
@@ -53,18 +93,21 @@ def _git(
     # legitimately holds non-UTF-8 bytes. A strict decode raises inside
     # ``subprocess.communicate``, so the failure cannot be read off ``returncode`` — the
     # direct-push path would abort on any tree containing a PNG. See ``pr_watchers._git``.
+    argv = [
+        "git",
+        "-C",
+        str(cwd),
+        *_GIT_SAFE_CONFIG,
+        *hook_off_args(cwd),
+        "-c",
+        "core.useReplaceRefs=false",
+        *config,
+        *args,
+    ]
+    if timeout is not None:
+        return _run_bounded(argv, timeout=timeout, env=env)
     return subprocess.run(
-        [
-            "git",
-            "-C",
-            str(cwd),
-            *_GIT_SAFE_CONFIG,
-            *hook_off_args(cwd),
-            "-c",
-            "core.useReplaceRefs=false",
-            *config,
-            *args,
-        ],
+        argv,
         capture_output=True,
         text=True,
         encoding="utf-8",
