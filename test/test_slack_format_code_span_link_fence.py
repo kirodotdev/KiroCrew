@@ -134,3 +134,8 @@ def test_a_label_whose_code_span_holds_a_bracket_is_not_linked():
     text = "ghp_AAAAAAAAAAAA[BBBBBBBBBBBB `]`](https://u)"
     assert "<https://u|" not in to_slack_mrkdwn(text)
     assert "\x00" not in to_slack_mrkdwn(text)
+
+
+def test_a_space_then_tab_fence_indent_counts_as_nested():
+    text = "- Run:\n \t```bash\n \techo **x**\n \t```\n- **next**"
+    assert to_slack_mrkdwn(text) == "- Run:\n \t```bash\n \techo **x**\n \t```\n- *next*"

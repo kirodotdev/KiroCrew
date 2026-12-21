@@ -1024,7 +1024,7 @@ def _dedent_nested_fences(source: str) -> str:
             row = lines[pos + offset]
             if (
                 role == FENCE_OUTSIDE
-                and (row.startswith("\t") or len(row) - len(row.lstrip()) >= 4)
+                and len(row.expandtabs(4)) - len(row.expandtabs(4).lstrip()) >= 4
                 and row.lstrip().startswith(("```", "~~~"))
                 and next(iter_fence_lines(row.lstrip()), ("", ""))[1] == FENCE_OPEN
             ):
