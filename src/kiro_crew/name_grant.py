@@ -22,6 +22,10 @@ Three shapes are refused, and nothing else:
   same-named program in the trusted system directories
   (:func:`platform_compat.trusted_system_bin`). ``head`` found at
   ``~/.local/bin/head`` while ``/usr/bin/head`` exists is the reported attack.
+  One shadow is judged as a name no approval has identified instead: on POSIX,
+  a resolution onto a DIFFERENT trusted-directory program through a chain only
+  root can change (:func:`platform_compat._is_root_owned_path`), such as a
+  root-owned ``/usr/local/bin/python3 -> /usr/bin/python3.12``.
 * **A resolution inside a tree the agent writes** -- the project checkout, the
   LLM workspace root (:func:`github_runner.agent_writable_roots`), or a
   project-local tool directory (``.venv/bin``, ``node_modules/.bin``). No
@@ -1004,10 +1008,24 @@ def _program_refusal(
         # walks. So a store copy is never silently vouched for and never offered for a
         # pin -- the refusal names the resolved store path so the person reading the
         # approval card sees exactly which file is shadowing the system program.
-        return Refusal(
-            SHADOWED,
-            f"{name} resolves to {real}, which shadows the system program at {system}",
-        )
+        #
+        # The one shadow that falls through to the pin below is a DIFFERENT
+        # trusted-directory program reached through a chain only root can change:
+        # the gateway image's root-owned `/usr/local/bin/python3 ->
+        # /usr/bin/python3.12` ahead of the distro's `/usr/bin/python3`.
+        # Every directory the link and its hops sit in, and the target, are root's
+        # alone, so the mapping is the administrator's choice rather than a plant.
+        # It is still never vouched for silently: a person's approval has to
+        # identify the file once, and a dispatcher target is refused outright.
+        if (
+            windows
+            or not _is_trusted_system_file(os.path.basename(real), real)
+            or not platform_compat._is_root_owned_path(found)
+        ):
+            return Refusal(
+                SHADOWED,
+                f"{name} resolves to {real}, which shadows the system program at {system}",
+            )
     dispatched = _dispatcher_target_refusal(name, real, as_interpreter)
     if dispatched is not None:
         return dispatched
