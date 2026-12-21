@@ -598,3 +598,29 @@ def test_the_audit_text_names_only_new_entries_and_is_cut_at_its_cap():
     long = approved_by_update({}, {"linkPreviewHosts": hosts})
     assert long.endswith("...")
     assert len(long) < 500
+
+
+@pytest.mark.parametrize(
+    "record",
+    ['{"events": "notification"}', '{"events": ["slots:own", 7]}'],
+    ids=["family-not-a-list", "entry-not-a-string"],
+)
+def test_a_malformed_family_in_the_record_reads_as_incomplete(record):
+    path = protected_app_state._declared_before_path(APP)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(record, encoding="utf-8")
+
+    assert protected_app_state.HISTORY_INCOMPLETE in protected_app_state.read_declared_before(APP)
+
+
+def test_a_first_registration_whose_record_write_fails_is_refused(monkeypatch):
+    def unwritable(_name, _before, _entries):
+        raise OSError("no space")
+
+    monkeypatch.setattr(protected_app_state, "record_declared", unwritable)
+    manifest = {"name": APP, "version": "1.0.0", "permissions": {"events": ["slots:own"]}}
+    result = register_external_app(APP, "1.0.0", "Test App", manifest_data=manifest)
+
+    assert not result.ok
+    assert result.error_code == "app_update_grants_record"
+    assert get_app(APP) is None

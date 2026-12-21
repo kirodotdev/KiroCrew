@@ -598,11 +598,11 @@ def _parse_declared(text: str) -> dict[str, frozenset[str]]:
     data = json.loads(text)
     if not isinstance(data, dict):
         raise ValueError("an app's declared-before record is not a mapping")
-    return {
-        family: frozenset(e for e in entries if isinstance(e, str))
-        for family, entries in data.items()
-        if isinstance(entries, list)
-    }
+    # Any other shape names nothing for sure, so it fails and reads as incomplete.
+    for entries in data.values():
+        if not isinstance(entries, list) or not all(isinstance(e, str) for e in entries):
+            raise ValueError("an app's declared-before record has a malformed family")
+    return {family: frozenset(entries) for family, entries in data.items()}
 
 
 def read_declared_before(app_name: str) -> dict[str, frozenset[str]]:
@@ -618,9 +618,7 @@ def read_declared_before(app_name: str) -> dict[str, frozenset[str]]:
         return dict(_INCOMPLETE)
 
 
-def declared_before(
-    app_name: str, seed: dict[str, list[str]] | None
-) -> dict[str, frozenset[str]]:
+def declared_before(app_name: str, seed: dict[str, list[str]] | None) -> dict[str, frozenset[str]]:
     """What the versions before this update declared, read from the record only.
 
     The record names what each install, update and registration put in place
@@ -658,7 +656,9 @@ def record_declared(
             for family, values in part.items():
                 merged.setdefault(family, set()).update(values)
         mkdirs_owner_only(path.parent)
-        atomic_write(path, json.dumps({f: sorted(e) for f, e in sorted(merged.items()) if e}) + "\n")
+        atomic_write(
+            path, json.dumps({f: sorted(e) for f, e in sorted(merged.items()) if e}) + "\n"
+        )
     return prior_text
 
 

@@ -546,9 +546,17 @@ def register_external_app(
         if approved_grants is not None:
             if manifest_data:
                 # What this first version declares, for its first re-registration.
-                protected_app_state.record_declared(
-                    name, {}, _declared_grant_entries(new_permissions)
-                )
+                try:
+                    protected_app_state.record_declared(
+                        name, {}, _declared_grant_entries(new_permissions)
+                    )
+                except OSError:
+                    return AppResult(
+                        ok=False,
+                        name=name,
+                        error="the record of the app's grants could not be written",
+                        error_code="app_update_grants_record",
+                    )
             _write_approved_grants(name, approved_grants)
         else:
             # Nothing declared yet: the first manifest this route sends is approved
