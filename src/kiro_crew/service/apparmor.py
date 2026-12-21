@@ -80,6 +80,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -214,17 +215,30 @@ class BlockedReason(str):
     """A ``should_install`` reason for a host that needs the profile but cannot get it."""
 
 
-_PARSER_REMEDY = (
-    "Install apparmor-utils (apparmor_parser 4.x or newer), then re-run "
-    "`kirocrew sandbox install-profile`."
-)
+def parser_remedy(rerun: str) -> str:
+    """The fix for an unusable parser, ending in the command that fits the caller."""
+    return f"Install apparmor-utils (apparmor_parser 4.x or newer), then re-run `{rerun}`."
 
 
-def skipped_outcome(reason: str) -> ProfileOutcome:
-    """The outcome for ``should_install`` saying no: not needed, or needed but blocked."""
+_LAUNCHER_RERUN = "kirocrew sandbox install-profile"
+
+
+def _launcher_rerun(exec_path: str | None) -> str:
+    """The launcher command, keeping an explicit ``--path`` so the re-run has its target."""
+    return f"{_LAUNCHER_RERUN} --path {shlex.quote(exec_path)}" if exec_path else _LAUNCHER_RERUN
+
+
+def skipped_outcome(reason: str, rerun: str = _LAUNCHER_RERUN) -> ProfileOutcome:
+    """The outcome for ``should_install`` saying no: not needed, or needed but blocked.
+
+    *rerun* is the command the caller was run as, so the remedy does not send a
+    service install to the launcher command or drop an explicit ``--path``.
+    """
     if isinstance(reason, BlockedReason):
         return ProfileOutcome(
-            False, f"AppArmor profile cannot be installed: {reason}. {_PARSER_REMEDY}", ok=False
+            False,
+            f"AppArmor profile cannot be installed: {reason}. {parser_remedy(rerun)}",
+            ok=False,
         )
     return ProfileOutcome(False, f"AppArmor profile not needed: {reason}")
 
@@ -536,7 +550,7 @@ def install(
     """
     needed, reason = should_install()
     if not needed:
-        return skipped_outcome(reason)
+        return skipped_outcome(reason, "kirocrew service install")
     parser = parser_path()
     version = parser_version(parser) if parser else None
     if parser is None or version is None:  # pragma: no cover - should_install covers
@@ -1224,7 +1238,7 @@ def install_launcher(
     """
     needed, reason = should_install()
     if not needed:
-        return skipped_outcome(reason)
+        return skipped_outcome(reason, _launcher_rerun(exec_path))
 
     target = exec_path or default_exec_path()
     if not target:
@@ -1322,6 +1336,8 @@ def launcher_status(exec_path: str | None = None) -> tuple[bool, str]:
         return (True, "this host does not restrict unprivileged user namespaces")
     attached = installed_attachment()
     target = exec_path or default_exec_path()
+    _needed, blocked = should_install()
+    rerun = _launcher_rerun(exec_path)
     if attached is None:
         if not target:
             return (
@@ -1330,24 +1346,33 @@ def launcher_status(exec_path: str | None = None) -> tuple[bool, str]:
                 "is not an AppImage launch. Use `kirocrew service install` to "
                 "confine the gateway as a systemd unit.",
             )
-        _needed, blocked = should_install()
         if isinstance(blocked, BlockedReason):
-            return (False, f"no launcher profile can be installed: {blocked}. {_PARSER_REMEDY}")
+            return (
+                False,
+                f"no launcher profile can be installed: {blocked}. {parser_remedy(rerun)}",
+            )
         return (
             False,
             f"no launcher profile is installed, so {target} runs unconfined and the "
-            "agent sandbox cannot be built. Run `kirocrew sandbox install-profile`.",
+            f"agent sandbox cannot be built. Run `{rerun}`.",
         )
     if not target:
         return (True, f"launcher profile is installed and attached to {attached}")
     resolved, problem = validate_exec_path(target)
     current = str(resolved) if resolved is not None else target
     if attached != current:
+        if isinstance(blocked, BlockedReason):
+            return (
+                False,
+                f"the installed launcher profile attaches to {attached}, but this app is "
+                f"running from {current}, so the profile does not apply, and a new one "
+                f"cannot be installed: {blocked}. {parser_remedy(rerun)}",
+            )
         return (
             False,
             f"the installed launcher profile attaches to {attached}, but this app "
             f"is running from {current}, so the profile does not apply"
             + (f" ({problem})" if problem else "")
-            + ". Re-run `kirocrew sandbox install-profile` to re-point it.",
+            + f". Re-run `{rerun}` to re-point it.",
         )
     return (True, f"launcher profile is installed and attached to {current}")

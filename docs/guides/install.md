@@ -1176,11 +1176,12 @@ The one-line installer (`cli.sh`) reads the same sysctl. When it is `1` and
 `/etc/apparmor.d/kirocrew-userns` is not there, the installer says, before its
 next steps, that agents cannot run until this command installs the profile.
 
-The installer skips the profile silently, with a reason it can print, when
-AppArmor is not an active LSM, when the sysctl is not `1`, when
-`apparmor_parser` is absent, or when the parser is older than 4.x (the `userns`
-rule needs 4.x or newer). So on Debian, Arch, RHEL and Amazon Linux nothing
-changes.
+The installer skips the profile, with a reason it can print, when AppArmor is
+not an active LSM or when the sysctl is not `1`. So on Debian, Arch, RHEL and
+Amazon Linux nothing changes. When the sysctl is `1` but `apparmor_parser` is
+absent, unreadable or older than 4.x (the `userns` rule needs 4.x or newer),
+the profile is needed and cannot be installed: the installer prints a warning
+that names `apparmor-utils`, and `kirocrew sandbox install-profile` exits 1.
 
 **Running the gateway outside systemd** (for example `kirocrew gateway` in a
 terminal) is covered *only when the launch goes through the attached launcher

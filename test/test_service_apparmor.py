@@ -104,7 +104,22 @@ class TestAppArmorGate:
         status_ok, status = aa.launcher_status("/opt/kiro/App.AppImage")
         assert status_ok is False
         assert "apparmor-utils" in status
-        assert "Run `kirocrew sandbox install-profile`." not in status
+        assert "Run `kirocrew sandbox install-profile" not in status
+        # A moved app has a stale attachment; the prerequisite is still named.
+        monkeypatch.setattr(aa, "installed_attachment", lambda *a, **k: "/old/App.AppImage")
+        stale_ok, stale = aa.launcher_status("/opt/kiro/App.AppImage")
+        assert stale_ok is False
+        assert "apparmor-utils" in stale
+
+    def test_remedy_names_the_command_the_caller_ran(self, monkeypatch):
+        """A service install re-runs service install; a launcher install keeps its --path."""
+        aa = self._gate(monkeypatch, parser=None)
+        nop = None
+        service = aa.install(nop, nop, nop, 1000, 1000, "/opt/kiro/App.AppImage")
+        assert "`kirocrew service install`" in service.message
+        launcher = aa.install_launcher(nop, nop, nop, 1000, 1000, "/opt/kiro/App.AppImage")
+        expected = "`kirocrew sandbox install-profile --path /opt/kiro/App.AppImage`"
+        assert expected in launcher.message
 
     def test_unrestricted_host_stays_not_needed(self, monkeypatch):
         aa = self._gate(monkeypatch, sysctl="0", parser=None)

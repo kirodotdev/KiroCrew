@@ -790,6 +790,8 @@ class TestLauncherStatusTellsTheTruth:
         app.write_text("#!/bin/sh\n")
         self._restricted(monkeypatch, aa)
         monkeypatch.setattr(aa, "installed_attachment", lambda: "/old/place/kirocrew.AppImage")
+        # The remedy depends on the parser, which differs by host; pin a usable one.
+        monkeypatch.setattr(aa, "should_install", lambda: (True, "restricted"))
 
         ok, detail = aa.launcher_status(str(app))
 
