@@ -1029,6 +1029,19 @@ shared fixture, and keep one test that drops it and proves the "no" branch
 (a `home` case in the same class). A fake in a shared fixture outlives the check it
 was written for, and nothing reports that it now hides a branch.
 
+A test that hands the code a real host path as plain data (a `PluginRefusal`
+whose `path` is `/opt/homebrew/bin/session-manager-plugin`) is safe only while
+nothing reads that path. Once a check resolves it or stats what it points at,
+the verdict is the host's. MEASURED: #56216 made
+`reinstall_cannot_clear_refusal` resolve the refused path and stat the folders
+under `/usr/local/sessionmanagerplugin`. The GitHub macOS runner has the
+Homebrew cask, so that link leads into an AWS tree another account owns, and
+`test_a_refusal_with_no_known_fix_still_installs` was red on every macOS backend
+shard (`assert True is False`, run 50684552800), blocking 7 pull requests,
+while Linux and `main`'s own push runs stayed green. Give such a test paths
+under `tmp_path`, and point every module constant the check reads
+(`_AWS_PKG_PLUGIN_PREFIX`) at `tmp_path` too.
+
 ### A status test pins the cached runtime result it does not test
 
 Some health fields read a cached probe of the host, not the test's own setup.
