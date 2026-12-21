@@ -22,7 +22,8 @@ import { FEATURE_REQUEST_PROMPT_FALLBACK } from '../prompts/featureRequest'
 import { consumeChatHandoff } from '../utils/errorReport'
 import { MORE_BELOW_MASK } from '../components/ModelEffortDropdown'
 
-/** Chrome the side tracks never get: the header's own `pl-2 pr-3` (20px) plus the
+/** Chrome the side tracks never get: the header's own `pl-rail-offset-2 pr-rail-offset-3` (20px off
+ *  a side rail) plus the
  *  two 12px track gaps. Subtracted before reasoning about a group's width —
  *  leaving the padding out is what first put the width factor 2vw too high. */
 const TOPBAR_GAPS = 44

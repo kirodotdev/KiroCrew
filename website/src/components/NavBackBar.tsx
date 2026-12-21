@@ -31,7 +31,7 @@ export function NavBackBar({ label, onBack, className = '' }: {
   className?: string
 }) {
   return (
-    <div className={`sticky top-0 z-10 shrink-0 mb-3 px-4 backdrop-blur-md bg-[color-mix(in_srgb,var(--bg)_90%,transparent)] shadow-[0_1px_0_var(--border)] ${className}`}>
+    <div className={`sticky top-0 z-10 shrink-0 mb-3 pl-rail-offset-4 pr-rail-offset-4 backdrop-blur-md bg-[color-mix(in_srgb,var(--bg)_90%,transparent)] shadow-[0_1px_0_var(--border)] ${className}`}>
       <button
         type="button"
         onClick={onBack}

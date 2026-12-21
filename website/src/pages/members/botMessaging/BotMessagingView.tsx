@@ -684,7 +684,7 @@ function ConversationBody({ c, msgs, bot, onToggleInfo, infoOpen, covered, heade
   }
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col" aria-label={title} data-testid="bot-messaging-conversation">
-      <header className="flex items-center gap-2 border-b border-border px-4 py-2.5" data-testid="bot-messaging-conversation-header">
+      <header className="flex items-center gap-2 border-b border-border pl-rail-offset-4 pr-rail-offset-4 py-2.5" data-testid="bot-messaging-conversation-header">
         {headerLead}
         {/* min-w-0 + truncate: a long channel name must not push the header's buttons off a phone. */}
         <span className="flex min-w-0 items-center gap-1.5 text-[15px] font-semibold text-text-strong"><ChannelIcon c={c} /><span className="truncate">{title}</span></span>
