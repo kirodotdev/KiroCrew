@@ -460,6 +460,21 @@ class MessagingTransport(ABC):
         :meth:`configured_targets` advertises, or a spelling the transport documents."""
         return None
 
+    async def resolve_configured_target_without_side_effects(
+        self, target_id: str
+    ) -> tuple[str, str | None] | None:
+        """Resolve a configured target without creating remote state.
+
+        The default is right for the transports whose resolver only reads
+        (Telegram's ``chat_id`` is the user id, for example). A transport whose
+        resolver OPENS a conversation -- Discord's ``create_dm_channel`` -- must
+        override this and answer from its own records alone, so a caller can
+        decide whether the target is admissible before the real resolution
+        happens. ``None`` means "cannot place it without the side effect", which
+        callers read as a refusal, not as permission.
+        """
+        return await self.resolve_configured_target(target_id)
+
     # -- Outbound authorization --------------------------------------------
     def may_send_to(
         self, conversation_id: str, thread_id: str | None = None, *, principal: str = ""

@@ -39,7 +39,14 @@ from kiro_crew.dashboard.chat_runner import (
     _resolve_channel_target,
     _resolve_mirror_target,
 )
-from kiro_crew.dashboard.chat_slack import api_chat_slot_slack_unlink, list_slack_channels
+from kiro_crew.dashboard.chat_slack import (
+    CONDUCTOR_ALREADY_MIRRORED_MESSAGE,
+    api_chat_slot_slack_unlink,
+    conductor_has_slack_audience,
+    conductor_mode_active,
+    conductor_second_audience,
+    list_slack_channels,
+)
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.slot_ownership import checkpoint_slot_replaced, slot_not_found
 from kiro_crew.dashboard.state import (
@@ -63,6 +70,61 @@ from kiro_crew.sel import sel
 from kiro_crew.session_map import ConversationOwnershipConflict
 
 logger = logging.getLogger(__name__)
+
+
+class _ConductorAudienceConflict(Exception):
+    """The mirror would give a Conductor a second or non-owner audience."""
+
+    def __init__(self, code: str = "conductor_already_mirrored") -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def _conductor_mirror_refusal(slot: Any, target: str, code: str) -> web.Response:
+    """The 409 for a Conductor mirror that session control would refuse."""
+    error = CONDUCTOR_ALREADY_MIRRORED_MESSAGE
+    sel().log_api_access(
+        caller="dashboard",
+        operation="chat.mirror_link",
+        outcome="denied",
+        source=code,
+        resources=f"{slot.key} -> {target}",
+        error=error,
+    )
+    return web.json_response({"error": error, "code": code}, status=409)
+
+
+async def _channel_origin_target_is_origin(
+    state: DashboardState,
+    transport: MessagingTransport,
+    session_key: str,
+    channel_type: str,
+    target_id: str,
+) -> bool:
+    """Whether a channel-born slot's configured target names its own origin.
+
+    A channel-born Conductor has one audience already: the conversation it came
+    from. It may mirror only to that same conversation, and the answer has to be
+    known BEFORE ``resolve_configured_target`` runs, because a Discord ``user:``
+    resolution opens the DM. The transport's side-effect-free resolver places the
+    target from its own records; an origin it cannot place reads ``False`` and is
+    refused rather than resolved to find out.
+    """
+    sessions = getattr(state, "sessions", None)
+    origin = sessions.get_origin_link(session_key) if sessions is not None else None
+    if not isinstance(origin, ChannelLink) or origin.channel_type != channel_type:
+        return False
+    resolved = await transport.resolve_configured_target_without_side_effects(target_id)
+    if resolved is None:
+        return False
+    conversation_id, thread_id = resolved
+    candidate = ChannelLink(
+        channel_type=channel_type,
+        channel_id=conversation_id,
+        thread_id=thread_id,
+    )
+    return candidate == origin
+
 
 # Used only when a transport reports no message-length capability. Matches
 # ``TransportCapabilities.max_message_chars``' own default, which is the
@@ -356,282 +418,341 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "channel is not permitted", "code": "channel_not_permitted"}, status=403
         )
-    _, transport = governed
-    # target_id is required and opaque: ALWAYS resolve it through the transport's
-    # configured-target allowlist. A raw conversation_id is never accepted as a
-    # send target — that would let a caller anchor a session's transcript into an
-    # arbitrary, non-allowlisted channel of a governance-permitted type.
-    resolved = await transport.resolve_configured_target(target_id)
-    # Audit the allowlist decision (allowed/denied) BEFORE branching: a
-    # stale/tampered target id that the resolver rejects is an authorization
-    # outcome and must land in the SEL trail, not just return a bare 409.
-    sel().log_api_access(
-        caller="dashboard",
-        operation="chat.mirror_target_resolve",
-        outcome="allowed" if resolved is not None else "denied",
-        source="dashboard",
-        resources=f"{slot.key} -> {channel_type}:{target_id}",
-    )
-    if resolved is None:
-        return web.json_response(
-            {
-                "error": "configured target is unavailable",
-                "code": "configured_target_unavailable",
-            },
-            status=409,
-        )
-    conversation_id, thread_id = resolved
 
-    # Recipient authorization, decided against the RESOLVED conversation id —
-    # the leg the pre-resolve ladder call above skipped (check_recipient=False),
-    # because only now does an id of the kind ``may_send_to`` judges exist. One
-    # shared spelling: ``_authorize_recipient`` is the exact function the
-    # ladder's own recipient leg runs, so the two paths cannot drift. The
-    # principal comes from the target spelling, the posture
-    # ``handlers/messaging._deliver_channel_dm`` established for a ``user:<id>``
-    # target: the id came off the transport's own allow-list (the resolver just
-    # enforced membership), which is the authoritative answer a session-key
-    # derivation cannot reach here — a dashboard key names no channel peer. A
-    # non-``user:`` target (Webex ``room:``, Discord ``thread:``) names no single
-    # principal, and the empty string tells the transport so rather than handing
-    # a room id to a check that tests user rosters.
-    #
-    # audit_allowed=True: this decision admits a recipient once per link, sits
-    # beside the resolver's both-outcome audit, and the SEL trail must show the
-    # authorization that admitted the recipient, not only refusals.
-    target_kind, target_sep, target_value = target_id.partition(":")
-    recipient_principal = target_value if (target_sep and target_kind == "user") else ""
-    if not _authorize_recipient(
-        transport,
-        channel_type,
-        conversation_id,
-        thread_id,
-        principal=recipient_principal,
-        session_key=session_key,
-        audit_allowed=True,
-    ):
-        return web.json_response(
-            {"error": "channel is not permitted", "code": "channel_not_permitted"}, status=403
-        )
+    async def _resolve_and_claim() -> web.Response | tuple[ChannelLink, str, str | None, bool, Any]:
+        """Run the conductor checks, target resolution and claim atomically.
 
-    # The link records the peer it was just authorized for. A ``chat-*`` key
-    # names no principal, so on every later dashboard-driven delivery into a DM
-    # whose conversation id cannot be tested against a user roster -- Discord's
-    # -- the per-send ladder (``chat_runner._recipient_principal``) reads this
-    # record instead. This handler is one of the two paths that may MINT its
-    # admission: a MAC only the gateway can compute, over this session and this
-    # whole location, signed HERE right after the admission above and in the same
-    # object as the conversation id, so it can only ever describe this
-    # conversation; the map stores it verbatim and never re-signs, so a row
-    # rewritten by in-sandbox code (the session map is writable there) fails to
-    # verify and is refused. The transport's own record of the DM -- the pairing
-    # the ``resolve_configured_target`` call above just left when it opened it --
-    # must agree whenever it exists. A room or thread target names nobody and is
-    # signed only when the session is key-named, whose every row is signed.
-    link = ChannelLink(
-        channel_type=channel_type,
-        channel_id=conversation_id,
-        thread_id=thread_id,
-        principal=recipient_principal or None,
-    )
-    link = dataclasses.replace(link, admission=sign_mirror_admission(session_key, link) or None)
-    accepts_inbound = _resumes_inbound(transport, conversation_id, thread_id)
-
-    # Refuse an occupied conversation BEFORE anything is posted into it. The
-    # authoritative check is the atomic one inside ``set_mirror_link`` at the
-    # bottom, but that fires only after the link notice and the whole catch-up
-    # transcript have already been delivered — and a binding can be unwound
-    # while posted messages cannot. So ask the same question here, at the first
-    # point the real location is known, and answer with the same 409.
-    #
-    # ``accepts_inbound`` is threaded through so this asks the writer's EXACT
-    # question. Without it the precheck would refuse where the writer allows —
-    # rejecting a second outbound-only mirror on transports that cannot resume at
-    # all, whose in-channel link handlers do not translate the refusal because
-    # they can never provoke it.
-    #
-    # Degrades open on anything it cannot interpret: a SessionManager double that
-    # lacks the accessor simply gets no precheck, and the writer still enforces.
-    # That trades a late refusal for a missing one, never a wrong binding.
-    #
-    # The ``isinstance`` is load-bearing, not defensive clutter. A stubbed
-    # SessionManager answers with a Mock, and a Mock is TRUTHY — read as a rival
-    # list it would refuse every connect in every test double's world, and the
-    # refusal would look like a real conflict. Only an actual list is an answer.
-    try:
-        rivals = state.sessions.mirror_claim_blockers(
-            session_key, link, accepts_inbound=accepts_inbound
-        )
-    except Exception:
-        logger.debug("mirror-link: occupancy precheck unavailable", exc_info=True)
-        rivals = None
-    occupants = list(rivals) if isinstance(rivals, list) else []
-    if occupants:
+        Resolving a Discord target can create a DM, so an agent switch must not
+        land between the conductor check and the claim: the switch holds
+        ``slot._lock``, and the caller takes that lock across this whole
+        transaction. Returns the claimed-link context, or the refusal response.
+        """
+        _, transport = governed
+        # Re-check under the lock. The early check above runs before an agent
+        # switch may have committed; a Conductor that appeared since then with a
+        # Slack audience must be refused before the resolve below opens a DM.
+        if conductor_has_slack_audience(state, slot, session_key):
+            return _conductor_mirror_refusal(
+                slot, f"{channel_type}:{target_id}", "conductor_already_mirrored"
+            )
+        # A channel-born Conductor already has its one audience: the conversation
+        # it came from. It may mirror only to that same origin. Decide that BEFORE
+        # resolve_configured_target, which opens a Discord DM for a user target: a
+        # refused second audience must not leave a new conversation behind. The
+        # atomic check in _claim_binding still judges the resolved conversation.
+        if conductor_mode_active(slot) and getattr(slot, "channel_origin", False):
+            if not await _channel_origin_target_is_origin(
+                state, transport, session_key, channel_type, target_id
+            ):
+                return _conductor_mirror_refusal(
+                    slot, f"{channel_type}:{target_id}", "conductor_already_mirrored"
+                )
+        # target_id is required and opaque: ALWAYS resolve it through the transport's
+        # configured-target allowlist. A raw conversation_id is never accepted as a
+        # send target — that would let a caller anchor a session's transcript into an
+        # arbitrary, non-allowlisted channel of a governance-permitted type.
+        resolved = await transport.resolve_configured_target(target_id)
+        # Audit the allowlist decision (allowed/denied) BEFORE branching: a
+        # stale/tampered target id that the resolver rejects is an authorization
+        # outcome and must land in the SEL trail, not just return a bare 409.
         sel().log_api_access(
             caller="dashboard",
-            operation="chat.mirror_link",
-            outcome="denied",
+            operation="chat.mirror_target_resolve",
+            outcome="allowed" if resolved is not None else "denied",
             source="dashboard",
-            resources=f"{slot.key} -> {channel_type}:{conversation_id} (occupied)",
+            resources=f"{slot.key} -> {channel_type}:{target_id}",
         )
-        return web.json_response(
-            {
-                "error": "another session is already linked to this conversation",
-                "code": "conversation_occupied",
-            },
-            status=409,
-        )
+        if resolved is None:
+            return web.json_response(
+                {
+                    "error": "configured target is unavailable",
+                    "code": "configured_target_unavailable",
+                },
+                status=409,
+            )
+        conversation_id, thread_id = resolved
 
-    # Claim the binding BEFORE anything is posted into the conversation.
-    #
-    # The notice announces a link that does not exist yet, and the catch-up
-    # transcript after it is delivered one message at a time against the
-    # transport's rate limit — Telegram is roughly one per second — so the gap
-    # between the announcement and the claim is as many seconds as there are
-    # backfill messages, not an instant. An inbound reply arriving in it resolves
-    # no binding and runs in the channel's NATIVE session: the very session the
-    # notice just said the user had left, with none of this transcript.
-    #
-    # Claiming first is what this module's own precheck reasoning argues for — a
-    # binding can be unwound, posted messages cannot — so the unwindable half goes
-    # first and every failure path below releases it. The prior state is captured
-    # rather than assumed, because linking is also how an EXISTING mirror is
-    # rebound: a failed rebind must leave the old binding exactly as it was, not
-    # unlink the session.
-    previous_link = state.sessions.get_mirror_link(session_key)
-    previous_inbound = False
-    if previous_link is not None:
+        # Recipient authorization, decided against the RESOLVED conversation id —
+        # the leg the pre-resolve ladder call above skipped (check_recipient=False),
+        # because only now does an id of the kind ``may_send_to`` judges exist. One
+        # shared spelling: ``_authorize_recipient`` is the exact function the
+        # ladder's own recipient leg runs, so the two paths cannot drift. The
+        # principal comes from the target spelling, the posture
+        # ``handlers/messaging._deliver_channel_dm`` established for a ``user:<id>``
+        # target: the id came off the transport's own allow-list (the resolver just
+        # enforced membership), which is the authoritative answer a session-key
+        # derivation cannot reach here — a dashboard key names no channel peer. A
+        # non-``user:`` target (Webex ``room:``, Discord ``thread:``) names no single
+        # principal, and the empty string tells the transport so rather than handing
+        # a room id to a check that tests user rosters.
+        #
+        # audit_allowed=True: this decision admits a recipient once per link, sits
+        # beside the resolver's both-outcome audit, and the SEL trail must show the
+        # authorization that admitted the recipient, not only refusals.
+        target_kind, target_sep, target_value = target_id.partition(":")
+        recipient_principal = target_value if (target_sep and target_kind == "user") else ""
+        if not _authorize_recipient(
+            transport,
+            channel_type,
+            conversation_id,
+            thread_id,
+            principal=recipient_principal,
+            session_key=session_key,
+            audit_allowed=True,
+        ):
+            return web.json_response(
+                {"error": "channel is not permitted", "code": "channel_not_permitted"}, status=403
+            )
+
+        # The link records the peer it was just authorized for. A ``chat-*`` key
+        # names no principal, so on every later dashboard-driven delivery into a DM
+        # whose conversation id cannot be tested against a user roster -- Discord's
+        # -- the per-send ladder (``chat_runner._recipient_principal``) reads this
+        # record instead. This handler is one of the two paths that may MINT its
+        # admission: a MAC only the gateway can compute, over this session and this
+        # whole location, signed HERE right after the admission above and in the same
+        # object as the conversation id, so it can only ever describe this
+        # conversation; the map stores it verbatim and never re-signs, so a row
+        # rewritten by in-sandbox code (the session map is writable there) fails to
+        # verify and is refused. The transport's own record of the DM -- the pairing
+        # the ``resolve_configured_target`` call above just left when it opened it --
+        # must agree whenever it exists. A room or thread target names nobody and is
+        # signed only when the session is key-named, whose every row is signed.
+        link = ChannelLink(
+            channel_type=channel_type,
+            channel_id=conversation_id,
+            thread_id=thread_id,
+            principal=recipient_principal or None,
+        )
+        link = dataclasses.replace(link, admission=sign_mirror_admission(session_key, link) or None)
+        accepts_inbound = _resumes_inbound(transport, conversation_id, thread_id)
+
+        # Refuse an occupied conversation BEFORE anything is posted into it. The
+        # authoritative check is the atomic one inside ``set_mirror_link`` at the
+        # bottom, but that fires only after the link notice and the whole catch-up
+        # transcript have already been delivered — and a binding can be unwound
+        # while posted messages cannot. So ask the same question here, at the first
+        # point the real location is known, and answer with the same 409.
+        #
+        # ``accepts_inbound`` is threaded through so this asks the writer's EXACT
+        # question. Without it the precheck would refuse where the writer allows —
+        # rejecting a second outbound-only mirror on transports that cannot resume at
+        # all, whose in-channel link handlers do not translate the refusal because
+        # they can never provoke it.
+        #
+        # Degrades open on anything it cannot interpret: a SessionManager double that
+        # lacks the accessor simply gets no precheck, and the writer still enforces.
+        # That trades a late refusal for a missing one, never a wrong binding.
+        #
+        # The ``isinstance`` is load-bearing, not defensive clutter. A stubbed
+        # SessionManager answers with a Mock, and a Mock is TRUTHY — read as a rival
+        # list it would refuse every connect in every test double's world, and the
+        # refusal would look like a real conflict. Only an actual list is an answer.
         try:
-            previous_inbound = session_key in state.sessions.find_mirror_sessions(
-                previous_link, inbound_only=True
+            rivals = state.sessions.mirror_claim_blockers(
+                session_key, link, accepts_inbound=accepts_inbound
             )
         except Exception:
-            logger.debug("mirror-link: could not read the prior inbound flag", exc_info=True)
-    previous_opt_out: bool | None
-    try:
-        # Off the loop: this READ writes. On a legacy row ``mirror_opt_out``
-        # promotes it inside ``batched_save``, which rewrites the whole map file —
-        # the same synchronous stall the claim below is offloaded to avoid.
-        previous_opt_out = bool(await asyncio.to_thread(state.sessions.mirror_opt_out, session_key))
-    except Exception:
-        # UNKNOWN, not False. A failed read must not mutate state: defaulting here
-        # would let the rollback below write an opt-out the user never chose,
-        # silently clearing a standing refusal to mirror. Unknown means the
-        # rollback leaves that flag alone.
-        logger.debug("mirror-link: could not read the prior opt-out", exc_info=True)
-        previous_opt_out = None
-
-    def _claim_binding() -> None:
-        # Off the loop, and one critical section: ``batched_save`` holds the map
-        # lock across the block and rewrites the whole map file on the way out, so
-        # on the loop this write stalls every other task. Await-free by
-        # construction, because the lock is per-thread reentrant.
-        with state.sessions.batched_save():
-            # The LINK first, deliberately. ``set_mirror_link`` is the call that can
-            # refuse (``ConversationOwnershipConflict``), and it refuses before
-            # mutating, so ordering it first means a refused claim leaves nothing
-            # behind. Withdrawing the opt-out first would flip a standing refusal
-            # for a link that never happened. Both writes share this one critical
-            # section and one file write, so the order costs nothing.
-            state.sessions.set_mirror_link(
-                session_key,
-                link,
-                # Mark the binding inbound-capable only where the transport's
-                # inbound path actually resolves it. Without this the connect
-                # writes an outbound-only binding, ``resumed_session`` skips it,
-                # and the user's reply starts a brand-new session with none of
-                # this transcript.
-                accepts_inbound=accepts_inbound,
+            logger.debug("mirror-link: occupancy precheck unavailable", exc_info=True)
+            rivals = None
+        occupants = list(rivals) if isinstance(rivals, list) else []
+        if occupants:
+            sel().log_api_access(
+                caller="dashboard",
+                operation="chat.mirror_link",
+                outcome="denied",
+                source="dashboard",
+                resources=f"{slot.key} -> {channel_type}:{conversation_id} (occupied)",
             )
-            # An explicit bind is explicit intent to mirror, so it withdraws any
-            # standing refusal of the AUTOMATIC bind. Without this the two
-            # disagree: a channel that re-asserts its own conversation every turn
-            # would keep declining while the user is looking at a link they just
-            # made, and a later automatic pass would have to guess which of the
-            # two the user meant.
-            state.sessions.set_mirror_opt_out(session_key, False)
+            return web.json_response(
+                {
+                    "error": "another session is already linked to this conversation",
+                    "code": "conversation_occupied",
+                },
+                status=409,
+            )
 
-    def _release_binding() -> None:
-        with state.sessions.batched_save():
-            # Conditional, and the check shares this critical section with the
-            # writes below so it cannot go stale between them. A rebind — from the
-            # dashboard, another channel, or a second link request — may have landed
-            # between the claim and this failure, and it takes no lock of ours. Undo
-            # only while the binding is still THIS request's claim; anything newer is
-            # deliberate state and outranks a stale restore, the opt-out included.
-            # Whole-row identity, not location: a re-link of this session to the same
-            # conversation under a refreshed admission (after a signing-key rotation)
-            # is exactly such newer state, and a location match would clear it and
-            # put the obsolete row back.
-            current = state.sessions.get_mirror_link(session_key)
-            if current is None or not current.same_row(link):
-                logger.info(
-                    "mirror-link: leaving a newer binding for %s in place after a failed link",
-                    session_key,
+        # Claim the binding BEFORE anything is posted into the conversation.
+        #
+        # The notice announces a link that does not exist yet, and the catch-up
+        # transcript after it is delivered one message at a time against the
+        # transport's rate limit — Telegram is roughly one per second — so the gap
+        # between the announcement and the claim is as many seconds as there are
+        # backfill messages, not an instant. An inbound reply arriving in it resolves
+        # no binding and runs in the channel's NATIVE session: the very session the
+        # notice just said the user had left, with none of this transcript.
+        #
+        # Claiming first is what this module's own precheck reasoning argues for — a
+        # binding can be unwound, posted messages cannot — so the unwindable half goes
+        # first and every failure path below releases it. The prior state is captured
+        # rather than assumed, because linking is also how an EXISTING mirror is
+        # rebound: a failed rebind must leave the old binding exactly as it was, not
+        # unlink the session.
+        previous_link = state.sessions.get_mirror_link(session_key)
+        previous_inbound = False
+        if previous_link is not None:
+            try:
+                previous_inbound = session_key in state.sessions.find_mirror_sessions(
+                    previous_link, inbound_only=True
                 )
-                return
-            if previous_opt_out is not None:
-                state.sessions.set_mirror_opt_out(session_key, previous_opt_out)
-            if previous_link is None:
-                state.sessions.clear_mirror_link(session_key, reason=UNBIND_REASON_DASHBOARD_UNLINK)
-            else:
-                # The prior row came back from the store, which in-sandbox code can
-                # write, so it is restored as a rollback may restore it: its peer
-                # rides along only under an admission that still verifies for this
-                # session; otherwise the binding goes back without one and the
-                # recipient check refuses it until the session is re-linked.
+            except Exception:
+                logger.debug("mirror-link: could not read the prior inbound flag", exc_info=True)
+        previous_opt_out: bool | None
+        try:
+            # Off the loop: this READ writes. On a legacy row ``mirror_opt_out``
+            # promotes it inside ``batched_save``, which rewrites the whole map file —
+            # the same synchronous stall the claim below is offloaded to avoid.
+            previous_opt_out = bool(
+                await asyncio.to_thread(state.sessions.mirror_opt_out, session_key)
+            )
+        except Exception:
+            # UNKNOWN, not False. A failed read must not mutate state: defaulting here
+            # would let the rollback below write an opt-out the user never chose,
+            # silently clearing a standing refusal to mirror. Unknown means the
+            # rollback leaves that flag alone.
+            logger.debug("mirror-link: could not read the prior opt-out", exc_info=True)
+            previous_opt_out = None
+
+        def _claim_binding() -> None:
+            # Off the loop, and one critical section: ``batched_save`` holds the map
+            # lock across the block and rewrites the whole map file on the way out, so
+            # on the loop this write stalls every other task. Await-free by
+            # construction, because the lock is per-thread reentrant.
+            with state.sessions.batched_save():
+                # Same map-lock critical section as the Slack link's audience check
+                # and write, so a Slack commit cannot land between this check and
+                # the mirror write. A mirror replaces a mirror; only a Slack thread
+                # or a channel origin makes this a second audience.
+                if conductor_second_audience(
+                    state, slot, session_key, adding_slack=False, candidate=link
+                ):
+                    raise _ConductorAudienceConflict
+                # The LINK first, deliberately. ``set_mirror_link`` is the call that can
+                # refuse (``ConversationOwnershipConflict``), and it refuses before
+                # mutating, so ordering it first means a refused claim leaves nothing
+                # behind. Withdrawing the opt-out first would flip a standing refusal
+                # for a link that never happened. Both writes share this one critical
+                # section and one file write, so the order costs nothing.
                 state.sessions.set_mirror_link(
                     session_key,
-                    restorable_link(session_key, previous_link),
-                    accepts_inbound=previous_inbound,
-                    reason=UNBIND_REASON_DASHBOARD_UNLINK,
+                    link,
+                    # Mark the binding inbound-capable only where the transport's
+                    # inbound path actually resolves it. Without this the connect
+                    # writes an outbound-only binding, ``resumed_session`` skips it,
+                    # and the user's reply starts a brand-new session with none of
+                    # this transcript.
+                    accepts_inbound=accepts_inbound,
+                )
+                # An explicit bind is explicit intent to mirror, so it withdraws any
+                # standing refusal of the AUTOMATIC bind. Without this the two
+                # disagree: a channel that re-asserts its own conversation every turn
+                # would keep declining while the user is looking at a link they just
+                # made, and a later automatic pass would have to guess which of the
+                # two the user meant.
+                state.sessions.set_mirror_opt_out(session_key, False)
+
+        def _release_binding() -> None:
+            with state.sessions.batched_save():
+                # Conditional, and the check shares this critical section with the
+                # writes below so it cannot go stale between them. A rebind — from the
+                # dashboard, another channel, or a second link request — may have landed
+                # between the claim and this failure, and it takes no lock of ours. Undo
+                # only while the binding is still THIS request's claim; anything newer is
+                # deliberate state and outranks a stale restore, the opt-out included.
+                # Whole-row identity, not location: a re-link of this session to the same
+                # conversation under a refreshed admission (after a signing-key rotation)
+                # is exactly such newer state, and a location match would clear it and
+                # put the obsolete row back.
+                current = state.sessions.get_mirror_link(session_key)
+                if current is None or not current.same_row(link):
+                    logger.info(
+                        "mirror-link: leaving a newer binding for %s in place after a failed link",
+                        session_key,
+                    )
+                    return
+                if previous_opt_out is not None:
+                    state.sessions.set_mirror_opt_out(session_key, previous_opt_out)
+                if previous_link is None:
+                    state.sessions.clear_mirror_link(
+                        session_key, reason=UNBIND_REASON_DASHBOARD_UNLINK
+                    )
+                else:
+                    # The prior row came back from the store, which in-sandbox code can
+                    # write, so it is restored as a rollback may restore it: its peer
+                    # rides along only under an admission that still verifies for this
+                    # session; otherwise the binding goes back without one and the
+                    # recipient check refuses it until the session is re-linked.
+                    state.sessions.set_mirror_link(
+                        session_key,
+                        restorable_link(session_key, previous_link),
+                        accepts_inbound=previous_inbound,
+                        reason=UNBIND_REASON_DASHBOARD_UNLINK,
+                    )
+
+        async def _release_after_failure() -> None:
+            """Undo the claim, best-effort: the caller is already returning an error."""
+            try:
+                await asyncio.to_thread(_release_binding)
+            except Exception:
+                logger.warning(
+                    "mirror-link: could not release the claim for %s after a failed link",
+                    session_key,
+                    exc_info=True,
                 )
 
-    async def _release_after_failure() -> None:
-        """Undo the claim, best-effort: the caller is already returning an error."""
+        # The caller holds the slot's selection lock across the conductor checks,
+        # target resolution and this claim, so an agent switch cannot publish a
+        # provisional agent between them. The worker takes the map lock inside;
+        # the order matches the switch's own slot -> map order.
         try:
-            await asyncio.to_thread(_release_binding)
-        except Exception:
-            logger.warning(
-                "mirror-link: could not release the claim for %s after a failed link",
-                session_key,
-                exc_info=True,
+            await asyncio.to_thread(_claim_binding)
+        except _ConductorAudienceConflict as exc:
+            # A Conductor gets one audience. The Slack commit checks the mirror under
+            # the same map lock, so this is the other half of the same invariant.
+            return _conductor_mirror_refusal(slot, f"{channel_type}:{conversation_id}", exc.code)
+        except ConversationOwnershipConflict:
+            # The precheck above covers the common case; this is the genuine race —
+            # someone claimed the conversation while this request was resolving. Report
+            # the same conflict rather than a 500, so the client offers "unlink there
+            # first" instead of inviting a retry of a request that is behaving
+            # correctly. Nothing has been posted, so there is nothing to take back.
+            logger.info("mirror-link refused: conversation claimed before the notice")
+            sel().log_api_access(
+                caller="dashboard",
+                operation="chat.mirror_link",
+                outcome="denied",
+                source="dashboard",
+                resources=f"{slot.key} -> {channel_type}:{conversation_id} (raced)",
             )
+            return web.json_response(
+                {
+                    "error": "another session claimed this conversation",
+                    "code": "conversation_occupied",
+                },
+                status=409,
+            )
+        except Exception:
+            # A batch mutates memory inside the block and writes the file on the way
+            # OUT, so a failed write leaves a binding that is live but not durable:
+            # inbound routing would resolve a session whose link no restart can
+            # recover. Put the pre-claim state back and fail with a controlled error
+            # rather than letting the 500 leave that binding standing.
+            logger.warning(
+                "mirror-link: the claim for %s did not persist", session_key, exc_info=True
+            )
+            await _release_after_failure()
+            return web.json_response(
+                {"error": "failed to create channel link", "code": "channel_link_failed"},
+                status=502,
+            )
+        return link, conversation_id, thread_id, accepts_inbound, _release_after_failure
 
-    try:
-        await asyncio.to_thread(_claim_binding)
-    except ConversationOwnershipConflict:
-        # The precheck above covers the common case; this is the genuine race —
-        # someone claimed the conversation while this request was resolving. Report
-        # the same conflict rather than a 500, so the client offers "unlink there
-        # first" instead of inviting a retry of a request that is behaving
-        # correctly. Nothing has been posted, so there is nothing to take back.
-        logger.info("mirror-link refused: conversation claimed before the notice")
-        sel().log_api_access(
-            caller="dashboard",
-            operation="chat.mirror_link",
-            outcome="denied",
-            source="dashboard",
-            resources=f"{slot.key} -> {channel_type}:{conversation_id} (raced)",
-        )
-        return web.json_response(
-            {
-                "error": "another session claimed this conversation",
-                "code": "conversation_occupied",
-            },
-            status=409,
-        )
-    except Exception:
-        # A batch mutates memory inside the block and writes the file on the way
-        # OUT, so a failed write leaves a binding that is live but not durable:
-        # inbound routing would resolve a session whose link no restart can
-        # recover. Put the pre-claim state back and fail with a controlled error
-        # rather than letting the 500 leave that binding standing.
-        logger.warning("mirror-link: the claim for %s did not persist", session_key, exc_info=True)
-        await _release_after_failure()
-        return web.json_response(
-            {"error": "failed to create channel link", "code": "channel_link_failed"}, status=502
-        )
+    async with slot._lock:
+        outcome = await _resolve_and_claim()
+    if isinstance(outcome, web.Response):
+        return outcome
+    link, conversation_id, thread_id, accepts_inbound, _release_after_failure = outcome
+
     # Persist before publishing, like the pause and unlink routes: from here on
     # the notice in the channel, the transcript that follows it, the slots push
     # and the `{ok, ...}` answer all report a link the user acts on. The claim

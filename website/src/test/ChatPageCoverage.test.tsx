@@ -1200,6 +1200,34 @@ describe('ChatPage URL prompt hand-off', () => {
     expect(prefillWrites().at(-1)).toMatchObject({ slotKey: 'chat-9', prompt: 'look into this' })
   })
 
+  it('says to use the Slack DM when a Conductor session is refused the thread and leaves the prompt unsent', async () => {
+    const { ApiError: RealApiError } = await vi.importActual<typeof import('../api/apiError')>('../api/apiError')
+    const token = tokenFor({ prompt: 'look into this', channel: 'C123', thread_ts: '1700.5' })
+    markVerified()
+    apiMocks.createChatSlot = vi.fn().mockResolvedValue({ key: 'chat-9', title: 'chat-9' })
+    apiMocks.slackLink = vi.fn().mockRejectedValue(new RealApiError(
+      409, 'refused', JSON.stringify({ error: 'refused', code: 'conductor_needs_owner_dm' })))
+    const { store } = renderChatPage([], { url: `/chat?token=${token}` })
+
+    await waitFor(() => expect(store.getState().chat.agentSwitchNotice?.message).toContain('Direct Message'))
+    expect(store.getState().chat.agentSwitchNotice).toMatchObject({ error: true })
+    expect(prefillWrites().at(-1)).toMatchObject({ slotKey: 'chat-9', prompt: 'look into this' })
+  })
+
+  it('holds the prompt when a Conductor is already linked to another surface', async () => {
+    const { ApiError: RealApiError } = await vi.importActual<typeof import('../api/apiError')>('../api/apiError')
+    const token = tokenFor({ prompt: 'look into this', channel: 'C123', thread_ts: '1700.5' })
+    markVerified()
+    apiMocks.createChatSlot = vi.fn().mockResolvedValue({ key: 'chat-9', title: 'chat-9' })
+    apiMocks.slackLink = vi.fn().mockRejectedValue(new RealApiError(
+      409, 'refused', JSON.stringify({ error: 'refused', code: 'conductor_already_mirrored' })))
+    const { store } = renderChatPage([], { url: `/chat?token=${token}` })
+
+    await waitFor(() => expect(store.getState().chat.agentSwitchNotice?.message).toContain('Unlink it in the chat menu'))
+    expect(store.getState().chat.agentSwitchNotice).toMatchObject({ error: true })
+    expect(prefillWrites().at(-1)).toMatchObject({ slotKey: 'chat-9', prompt: 'look into this' })
+  })
+
   it('keeps text typed during the token create in the old session instead of losing it to the prompt', async () => {
     const token = tokenFor({ prompt: 'look into this', channel: 'C123', thread_ts: '1700.5' })
     markVerified()

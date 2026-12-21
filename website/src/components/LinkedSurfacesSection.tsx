@@ -6,9 +6,9 @@ import { i18nT } from '../i18n/t'
 import { useAppDispatch, useAppSelector } from '../store'
 import { dropSlotLinks, fetchSlots, patchSlotLink, updateSlot } from '../store/dashboardSlice'
 import { addNotification } from '../store/notificationsSlice'
-import type { ConfiguredChannelTarget, SessionLink } from '../types'
+import type { ChatSlot, ConfiguredChannelTarget, SessionLink } from '../types'
 import { channelBrandLabel } from '../utils/channelOrigin'
-import { parseErrorCode } from '../utils/errorReport'
+import { parseErrorCode, parseErrorField } from '../utils/errorReport'
 import { ChannelBrandIcon } from './ChannelBrandIcon'
 import ErrorNotice, { ErrorNoticeMenuItem } from './ErrorNotice'
 import { useAskingNavigate } from './NavigationLeaveGuard'
@@ -368,9 +368,50 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
       dispatch(patchSlotLink({ key: slotKey, channel: 'slack', patch: { paused: false } }))
       clearChannel('slack')
     },
-    onError: (e, target) => failRow(offerKey(target), i18nT('components.linkedSurfacesSection.connect_failed', {
-      label: target.label || labelFor('slack', 'Slack'), reason: failure(e),
-    })),
+    onError: async (e, target) => {
+      const label = target.label || labelFor('slack', 'Slack')
+      const code = e instanceof ApiError ? parseErrorCode(e.body) : undefined
+      const conductorRefused = code === 'conductor_needs_owner_dm'
+      // A Conductor already on another surface cannot use the Direct Message
+      // target either: the Slack thread would be a second audience. The
+      // blocking link may have committed after this menu rendered, so re-read
+      // the slots and name it only when the fresh row actually has it; a stale
+      // guess would send the user to unlink something that is not connected.
+      const elsewhere = code === 'conductor_already_mirrored'
+      let reason = failure(e)
+      if (elsewhere) {
+        let freshLinks: SessionLink[] = []
+        try {
+          const rows = await dispatch(fetchSlots()).unwrap()
+          freshLinks = rows.find((row: ChatSlot) => row.key === slotKey)?.links ?? []
+        } catch {
+          // The generic server reason below still explains the refusal.
+        }
+        const origin = freshLinks.find(link => link.direction === 'origin')
+        if (origin) {
+          // A channel-born Conductor's own conversation is not a binding the
+          // user can sever, so no Unlink row exists for it. The only way to a
+          // Slack DM is a new dashboard Conductor chat.
+          reason = i18nT('components.linkedSurfacesSection.conductor_origin_no_unlink', {
+            label: origin.label || channelBrandLabel(origin.channel),
+            target: label,
+          })
+        } else {
+          const existing = freshLinks.find(link => link.channel === 'slack') ?? freshLinks[0]
+          if (existing) {
+            reason = i18nT('components.linkedSurfacesSection.conductor_unlink_first', {
+              label: existing.label || channelBrandLabel(existing.channel),
+              target: label,
+            })
+          } else if (e instanceof ApiError) {
+            reason = parseErrorField(e.body, 'error') ?? failure(e)
+          }
+        }
+      }
+      failRow(offerKey(target), conductorRefused
+        ? i18nT('components.linkedSurfacesSection.conductor_needs_owner_dm', { label })
+        : i18nT('components.linkedSurfacesSection.connect_failed', { label, reason }))
+    },
   })
   const connectMirror = useMutation({
     mutationFn: (target: ConfiguredChannelTarget) => (

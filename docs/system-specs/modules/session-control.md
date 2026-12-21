@@ -2715,6 +2715,40 @@ exempt: start a new chat, or reconnect it in the owner's DM. The Slack code-chan
 exemption (`code_channel_exemption.judge_code_channel`) is a separate rule that the
 creator gate consults after this predicate; the mark does not change it.
 
+**A Conductor links only where it can still dispatch.** Only the table's first
+row mints the mark, and any other link leaves a mirrored Crew Mode chat refused at
+every gate, so
+`link_slot_to_slack` refuses a slot that runs Crew Mode
+(`crew_mode.runs_crew_mode`, the stamp of a custom conductor included) whenever the
+link would not be a new anchor in the owner's DM: a named channel, an existing
+thread, or an existing thread in the DM. A new owner-DM anchor is refused too when
+the slot already lives on or mirrors another surface: a channel-born slot, or a
+dashboard-born slot with an outbound mirror. The Slack thread would be a second
+audience beside that surface, so the gates would refuse the Conductor's worker
+operations just as they do for a channel link. The refusal is 409
+`conductor_needs_owner_dm`, raised before `open_dm`, the anchor post and the map
+write, and the dashboard's Connect row shows it as an ask to choose Direct Message.
+A fresh owner-DM anchor refused because the slot already lives on or mirrors
+another surface answers `conductor_already_mirrored` instead, with an instruction
+to unlink that surface or start a new dashboard Conductor chat.
+`mirror-link` enforces the same one-audience rule: a Conductor cannot take a
+non-Slack mirror while a Slack thread is bound, and a channel-born Conductor can
+mirror only to its own origin. Both commit paths recheck the other binding inside
+the session map's `batched_save` critical section and hold `slot._lock` across the
+check and write, so concurrent Slack and Discord/Telegram connects cannot both
+persist, whichever commits first, and an agent switch cannot publish a provisional
+selection in between.
+A chat that turns Crew Mode on while the link awaits is judged again after the
+last awaited read or post, with no await between that check and the link write; a
+new anchor refused there gets a "Not linked" note in its own thread, as a closed
+session's does. An earlier owner's OPTIONS control in the thread is struck through
+only after the link is saved, so a refused or failed link leaves it answerable. The check applies
+to no other slot, a crewmate thread carrying a conductor's name included. Not
+covered: a chat that turns Crew Mode on after it is linked, and the Slack-side writers of the table (`!sessions` resume, `!bot` join,
+channel claims, code-channel bindings, `!link-to-dashboard`), which do not go
+through `link_slot_to_slack`. Such a Conductor keeps the gates' refusals until it
+is unlinked.
+
 **Known limits, shared with every dashboard chat.** The predicate decides which
 conversation's words may DRIVE a create, judged on the current link. It does not
 track text the chat already took in: text a chat read through a tool (a Slack read,

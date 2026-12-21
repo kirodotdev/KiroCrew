@@ -1428,6 +1428,9 @@ message, or when you use Connect to Slack without choosing a channel. The
 exemption holds only while that link stands. A link made before the upgrade, a
 link to an existing thread, a channel thread, or any relink is not exempt. To
 get the exemption, start a new chat or reconnect the chat in your Slack DM.
+Connect to Slack therefore refuses to link a Conductor chat to a channel or to an
+existing thread (`conductor_needs_owner_dm`) and saves no link:
+choose Direct Message to link it. This check applies to no other chat.
 
 ### Switches and ceilings
 

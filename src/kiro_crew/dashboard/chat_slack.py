@@ -8,6 +8,7 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew import crew_mode
 from kiro_crew.agent_sdk.provider_identity import is_claude_code
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.constants import strip_control_comments
@@ -25,8 +26,10 @@ from kiro_crew.dashboard.chat_utils import (
     expire_slack_options,
     is_harness_slash_command,
     mint_options_token,
+    options_records,
     remember_slack_options,
     slack_options_owner_keys_snapshot,
+    slot_history_key,
 )
 from kiro_crew.dashboard.handlers.messaging import _is_slack_ts
 from kiro_crew.dashboard.slot_ownership import checkpoint_slot_replaced, slot_not_found
@@ -36,7 +39,7 @@ from kiro_crew.dashboard.state import (
     _log_task_exception,
 )
 from kiro_crew.messaging.display_safety import SLACK_MARKDOWN_LINK
-from kiro_crew.messaging.link import SLACK_NAMESPACE
+from kiro_crew.messaging.link import SLACK_NAMESPACE, ChannelLink
 from kiro_crew.messaging.outbound_files import is_remote_destination
 from kiro_crew.platform.context import redact_via_context
 from kiro_crew.platform.governance_profiles import vet_and_audit
@@ -600,6 +603,25 @@ def _audit_channel_pin_denial(session_key: str, operation: str) -> None:
     )
 
 
+def _audit_conductor_link_denial(
+    session_key: str, operation: str, code: str = "conductor_needs_owner_dm"
+) -> None:
+    """SEL record for a link refused because it would cut a Conductor off its workers."""
+    error = (
+        "a Conductor chat already lives on another surface"
+        if code == "conductor_already_mirrored"
+        else "a Conductor chat links to Slack only in the owner's Slack DM"
+    )
+    sel().log_api_access(
+        caller=f"session={session_key}",
+        operation=operation,
+        outcome="denied",
+        source=code,
+        resources=f"session={session_key}",
+        error=error,
+    )
+
+
 def _anchor_link_error(exc: Exception) -> SlackLinkError:
     """The HTTP refusal for a code channel's anchor guard (``AnchorHandoffRefused``)."""
     return SlackLinkError(
@@ -608,6 +630,160 @@ def _anchor_link_error(exc: Exception) -> SlackLinkError:
         "This thread is a Slack code channel's own session; open that session "
         "instead of linking another one to it.",
     )
+
+
+def _conductor_link_refusal(state: DashboardState, slot: Any, fresh_owner_dm_anchor: bool) -> str:
+    """The refusal code for linking *slot* here, or ``""`` when it is safe.
+
+    Only a new anchor in the owner's own DM carries the owner-DM mark, the one
+    Slack link the session-control gates admit for a mirrored caller. A channel
+    or an existing thread is refused for every Crew Mode slot. A fresh anchor
+    is safe only for a dashboard-born slot that no other surface already
+    mirrors: a Discord/Telegram mirror, including one the gates admit as the
+    owner's own DM, makes this Slack thread a second audience and leaves the
+    Conductor unable to dispatch. An existing Slack link is left to the
+    already-linked path below.
+    """
+    if not crew_mode.runs_crew_mode(
+        getattr(slot, "agent", ""),
+        getattr(slot, "agent_kind", ""),
+        getattr(slot, "mode", ""),
+        getattr(slot, crew_mode.STAMP_FIELD, ""),
+    ):
+        return ""
+    if not fresh_owner_dm_anchor:
+        return "conductor_needs_owner_dm"
+    if getattr(slot, "channel_origin", False):
+        return "conductor_already_mirrored"
+    sessions = getattr(state, "sessions", None)
+    if sessions is None:
+        return "conductor_already_mirrored"
+    try:
+        if sessions.get_slack_link(effective_session_key(slot))[0]:
+            return ""
+        mirror_for = getattr(sessions, "get_mirror_link", None)
+        if mirror_for is None:
+            return "conductor_already_mirrored"
+        if mirror_for(slot_history_key(slot)) is not None:
+            return "conductor_already_mirrored"
+    except Exception:
+        logger.debug("slack link: could not read the slot's mirror", exc_info=True)
+        return "conductor_already_mirrored"
+    return ""
+
+
+def _conductor_link_error(code: str = "conductor_needs_owner_dm") -> SlackLinkError:
+    """The HTTP refusal for :func:`_conductor_link_refusal`."""
+    if code == "conductor_already_mirrored":
+        return SlackLinkError(
+            409,
+            code,
+            CONDUCTOR_ALREADY_MIRRORED_MESSAGE,
+        )
+    return SlackLinkError(
+        409,
+        "conductor_needs_owner_dm",
+        "A Conductor chat can link to Slack only as a new thread in your Slack DM. "
+        "Linked to a channel or an existing thread, it could not start or manage "
+        "its workers. Choose Direct Message instead.",
+    )
+
+
+def _conductor_unlinked_note(code: str) -> str:
+    """The courtesy note for a refused new anchor, matching the refusal."""
+    if code == "conductor_already_mirrored":
+        return (
+            "\U0001f50c _Not linked: this Conductor chat already lives on another "
+            "surface. Unlink it there or start a new dashboard Conductor chat._"
+        )
+    return "\U0001f50c _Not linked: a Conductor chat links to Slack only in your Slack DM._"
+
+
+CONDUCTOR_ALREADY_MIRRORED_MESSAGE = (
+    "This Conductor chat already lives on another surface. Unlink it there or "
+    "start a new dashboard Conductor chat before linking another surface."
+)
+
+
+class _ConductorAudienceRefused(Exception):
+    """The link would give a Conductor a second audience."""
+
+
+def conductor_mode_active(slot: Any) -> bool:
+    """Whether *slot* runs Crew Mode (including a custom conductor stamp)."""
+    return crew_mode.runs_crew_mode(
+        getattr(slot, "agent", ""),
+        getattr(slot, "agent_kind", ""),
+        getattr(slot, "mode", ""),
+        getattr(slot, crew_mode.STAMP_FIELD, ""),
+    )
+
+
+def conductor_has_slack_audience(state: DashboardState, slot: Any, session_key: str) -> bool:
+    """Whether a Crew Mode slot already has a Slack thread bound.
+
+    The mirror path uses this before target resolution, which can create a
+    Discord DM: a Conductor that already lives on Slack must be refused before
+    that side effect. A channel-born slot has no Slack thread to check.
+    """
+    if not conductor_mode_active(slot):
+        return False
+    sessions = getattr(state, "sessions", None)
+    if sessions is None:
+        return True
+    try:
+        return bool(sessions.get_slack_link(session_key)[0])
+    except Exception:
+        logger.debug("mirror-link: could not read the Slack binding", exc_info=True)
+        return True
+
+
+def conductor_second_audience(
+    state: DashboardState,
+    slot: Any,
+    session_key: str,
+    *,
+    adding_slack: bool,
+    candidate: ChannelLink | None = None,
+) -> bool:
+    """Whether this binding would give a Crew Mode slot a second audience.
+
+    One Conductor gets exactly one audience: its origin, its outbound mirror, or
+    its Slack owner-DM thread. The caller holds the session map's ``batched_save``
+    critical section across this check AND its write, so the other commit path
+    cannot land in between. *adding_slack* selects the Slack commit; otherwise
+    *candidate* is the non-Slack mirror being claimed. An existing mirror is
+    replaced by a mirror, so only a Slack thread makes that a second audience.
+    """
+    if not conductor_mode_active(slot):
+        return False
+    sessions = getattr(state, "sessions", None)
+    if sessions is None:
+        return True
+    try:
+        if sessions.get_slack_link(session_key)[0]:
+            return True
+        if adding_slack:
+            if getattr(slot, "channel_origin", False):
+                return True
+            return sessions.get_mirror_link(session_key) is not None
+        if not getattr(slot, "channel_origin", False):
+            return False
+        origin = sessions.get_origin_link(session_key)
+        return not (isinstance(origin, ChannelLink) and candidate == origin)
+    except Exception:
+        logger.debug("conductor audience: could not read the slot's bindings", exc_info=True)
+        return True
+
+
+async def _post_unlinked_note(
+    state: DashboardState, channel: str, thread_ts: str, text: str
+) -> None:
+    """Best effort: tell a thread this gateway just opened that it was not linked."""
+    try:
+        await state.slack_client.post_message(channel, text, thread_ts)
+    except Exception:
+        logger.debug("slack link: could not post the unlinked courtesy note", exc_info=True)
 
 
 async def link_slot_to_slack(
@@ -709,6 +885,18 @@ async def link_slot_to_slack(
             except AnchorHandoffRefused as exc:
                 raise _anchor_link_error(exc) from None
 
+        # A Crew Mode chat links only where it can still dispatch, refused here
+        # before any Slack write. An agent switch holds slot._lock from its
+        # provisional commit through any rollback: wait it out so this early
+        # refusal does not judge a selection the switch is about to undo.
+        async with slot._lock:
+            pass
+        fresh_owner_dm_anchor = (not channel or channel == "dm") and not existing_thread
+        refusal = _conductor_link_refusal(state, slot, fresh_owner_dm_anchor)
+        if refusal:
+            _audit_conductor_link_denial(session_key, operation, refusal)
+            raise _conductor_link_error(refusal)
+
         # A link hands the thread's replies to this slot, whether it binds an
         # existing thread or posts a new anchor. A channel pinned to an agent
         # may only be served by that agent, so refuse a slot running any other
@@ -760,7 +948,6 @@ async def link_slot_to_slack(
             target_channel = await state.slack_client.open_dm(owner_id)
         else:
             target_channel = channel
-        fresh_owner_dm_anchor = (not channel or channel == "dm") and not existing_thread
 
         if existing_thread:
             thread_ts = existing_thread
@@ -791,91 +978,140 @@ async def link_slot_to_slack(
 
         # The Slack post above can outlive the dashboard session. A retracted or
         # closing slot must not regain a persisted binding or receive a turn after
-        # teardown. Only a newly-created thread gets a courtesy note: an existing
-        # thread already has an owner and must not be told it was unlinked.
-        if not slot_is_live(state, slot):
-            if not existing_thread:
-                try:
-                    await state.slack_client.post_message(
-                        target_channel,
-                        "\U0001f50c _Unlinked from dashboard — the session was closed._",
-                        thread_ts,
-                    )
-                except Exception:
-                    logger.debug(
-                        "slack link: could not post closed-session courtesy note",
-                        exc_info=True,
-                    )
-            raise SlackLinkError(409, "slot_closed", "session closed during link")
-
-        # Strike the previous owner's control through on the way past, so the thread
-        # does not visibly carry a question that now belongs to another conversation.
-        #
-        # Best effort, and nothing depends on it landing: the control's own token
-        # names the conversation that asked, so a click on it is refused when it
-        # arrives whether or not this edit succeeded. Our OWN key is skipped --
-        # re-linking a thread to the slot that already holds it must not strike that
-        # slot's live control.
-        # Read BEFORE the reassign: ``link_slack`` moves the thread -> slot index onto
-        # THIS slot, so resolving afterwards would name the new owner and the previous
-        # conversation's control would never be found to strike through.
-        _prior_owner_keys = slack_options_owner_keys_snapshot(state, thread_ts)
-        _own_keys = {effective_session_key(slot), slot.key}
-        _prior_keys = [k for k in _prior_owner_keys if k not in _own_keys]
-        for _prior_key in _prior_keys:
-            try:
-                await expire_slack_options(state, _prior_key)
-            except Exception:
-                logger.debug(
-                    "slack link: could not retire the previous owner's control",
-                    exc_info=True,
-                )
-
-        # Route through the ONE canonical link writer. ``link_slack`` sets the same
-        # three slot fields and persists via ``set_slack_link``, but it ALSO
-        # registers the thread -> slot reverse index that inbound Slack replies
-        # resolve through, and releases the thread from any slot that held it
-        # before. Hand-assigning the fields here duplicated everything except that
-        # index, so a reply in the mirrored thread routed and persisted correctly
-        # while nothing ever told the open tab it had arrived. That same index is
-        # what resolves an OPTIONS click on the control replayed below back to this
-        # conversation -- without it the click would answer into a separate session.
-        # The channel's agent, read again with no await before the link is
-        # published: the slot's agent may have changed while the posts above
-        # awaited.
-        if (
-            channel_pinned_agent(target_channel) is not None
-            and (getattr(slot, "agent", "") or "", getattr(slot, "agent_kind", "") or "")
-            != link_selection
-        ) or (link_agent_mismatch(target_channel, slot, link_record) is not None):
-            _audit_channel_pin_denial(session_key, operation)
-            raise SlackLinkError(
-                409, "channel_agent_mismatch", "the session's agent changed while linking"
-            )
+        # teardown. An agent switch holds slot._lock from its provisional commit
+        # through any rollback: hold it across the final checks and the link write
+        # so they see the selection the switch leaves and no switch can land
+        # between them. Only a newly-created thread gets a courtesy note.
+        refusal = ""
+        closed = False
+        pin_denied = False
         try:
-            # `link_slack` writes the map inline on leaving its batch, so a failed
-            # write can surface here as well as from the flush below; both leave
-            # a binding only memory holds, and both take it back down.
-            # The one place the owner-DM mark is minted: a NEW anchor this gateway
-            # posted to ``open_dm(owner_id)`` (``owner_dm_mark``). It is stored in
-            # the same write as the link, so the link is never seen unmarked.
-            mark = ""
-            if fresh_owner_dm_anchor:
-                from kiro_crew.owner_dm_mark import sign_owner_dm_mark
+            async with slot._lock:
+                if not slot_is_live(state, slot):
+                    closed = True
+                else:
+                    # The chat may have turned Crew Mode on while the reads and
+                    # posts above awaited.
+                    refusal = _conductor_link_refusal(state, slot, fresh_owner_dm_anchor)
+                if not closed and not refusal:
+                    # The previous owner's control is struck through once the link
+                    # is saved (below), so the thread does not visibly carry a
+                    # question that now belongs to another conversation. Best
+                    # effort: the control's own token names the conversation that
+                    # asked, so a click on it is refused when it arrives whether or
+                    # not this edit succeeded. Our OWN key is skipped -- re-linking
+                    # a thread to the slot that already holds it must not strike
+                    # that slot's live control. Read BEFORE the reassign:
+                    # ``link_slack`` moves the thread -> slot index onto THIS slot,
+                    # so resolving afterwards would name the new owner.
+                    _prior_owner_keys = slack_options_owner_keys_snapshot(state, thread_ts)
+                    _own_keys = {effective_session_key(slot), slot.key}
+                    _prior_keys = [k for k in _prior_owner_keys if k not in _own_keys]
+                    # Exact controls to spend after the link is saved, captured now:
+                    # a concurrent relink can record a fresh control during the
+                    # await below, and a session-wide drain would strike it too.
+                    _prior_controls = tuple(
+                        (key, posted.ts)
+                        for key in _prior_keys
+                        for posted in options_records(state, key)
+                    )
+                    # The channel's agent, read again with no await before the link
+                    # is published: the slot's agent may have changed while the
+                    # posts above awaited.
+                    if (
+                        channel_pinned_agent(target_channel) is not None
+                        and (
+                            getattr(slot, "agent", "") or "",
+                            getattr(slot, "agent_kind", "") or "",
+                        )
+                        != link_selection
+                    ) or (link_agent_mismatch(target_channel, slot, link_record) is not None):
+                        pin_denied = True
+                    else:
 
-                mark = sign_owner_dm_mark(session_key, target_channel, thread_ts, owner_id)
-            if mark:
-                state.link_slack(slot.key, thread_ts, target_channel, owner_dm_mark=mark)
-            else:
-                state.link_slack(slot.key, thread_ts, target_channel)
-            # Persist before publishing: the map's writer is debounced, and everything
-            # below -- the transcript backfilled into the thread, the slots push, the
-            # `{ok, thread_ts}` answer -- tells the user the thread is linked. A gateway
-            # exit before the deferred write would drop the link on restart and leave a
-            # thread full of this transcript that no session owns. (Same point as the
-            # unlink routes; `link_slack`'s own slot redraw precedes this, and a redraw
-            # the next push corrects is not a report the user acts on.)
+                        def _refuse_a_second_audience() -> None:
+                            if conductor_second_audience(
+                                state, slot, session_key, adding_slack=True
+                            ):
+                                raise _ConductorAudienceRefused
+
+                        # `link_slack` runs this check inside its own map-lock
+                        # batch, before any mutation, and writes on the way out.
+                        # The mirror path takes the same lock, so whichever surface
+                        # commits first, the other refuses. The one place the
+                        # owner-DM mark is minted: a NEW anchor this gateway posted
+                        # to ``open_dm(owner_id)``; it is stored in the same write.
+                        mark = ""
+                        if fresh_owner_dm_anchor:
+                            from kiro_crew.owner_dm_mark import sign_owner_dm_mark
+
+                            mark = sign_owner_dm_mark(
+                                session_key, target_channel, thread_ts, owner_id
+                            )
+                        if mark:
+                            state.link_slack(
+                                slot.key,
+                                thread_ts,
+                                target_channel,
+                                owner_dm_mark=mark,
+                                before_write=_refuse_a_second_audience,
+                            )
+                        else:
+                            state.link_slack(
+                                slot.key,
+                                thread_ts,
+                                target_channel,
+                                before_write=_refuse_a_second_audience,
+                            )
+            if closed:
+                if not existing_thread:
+                    await _post_unlinked_note(
+                        state,
+                        target_channel,
+                        thread_ts,
+                        "\U0001f50c _Unlinked from dashboard — the session was closed._",
+                    )
+                raise SlackLinkError(409, "slot_closed", "session closed during link")
+            if refusal:
+                # The denial is audited before the courtesy note: that note awaits
+                # Slack, and a cancellation during it must not lose the SEL record.
+                _audit_conductor_link_denial(session_key, operation, refusal)
+                if not existing_thread:
+                    await _post_unlinked_note(
+                        state,
+                        target_channel,
+                        thread_ts,
+                        _conductor_unlinked_note(refusal),
+                    )
+                raise _conductor_link_error(refusal)
+            if pin_denied:
+                _audit_channel_pin_denial(session_key, operation)
+                raise SlackLinkError(
+                    409,
+                    "channel_agent_mismatch",
+                    "the session's agent changed while linking",
+                )
+            # Persist before publishing: the map's writer is debounced, and
+            # everything below -- the transcript backfilled into the thread, the
+            # slots push, the `{ok, thread_ts}` answer -- tells the user the thread
+            # is linked. A gateway exit before the deferred write would drop the
+            # link on restart and leave a thread full of this transcript that no
+            # session owns. (Same point as the unlink routes; `link_slack`'s own
+            # slot redraw precedes this, and a redraw the next push corrects is
+            # not a report the user acts on.)
             await state.sessions.aflush()
+        except _ConductorAudienceRefused:
+            _audit_conductor_link_denial(session_key, operation, "conductor_already_mirrored")
+            if not existing_thread:
+                await _post_unlinked_note(
+                    state,
+                    target_channel,
+                    thread_ts,
+                    _conductor_unlinked_note("conductor_already_mirrored"),
+                )
+            raise _conductor_link_error("conductor_already_mirrored") from None
+        except SlackLinkError:
+            raise
         except AnchorHandoffRefused as exc:
             # Refused before it changed anything: no binding to take back down.
             raise _anchor_link_error(exc) from None
@@ -885,6 +1121,26 @@ async def link_slot_to_slack(
             # binding back down so memory agrees with what the next write saves.
             _drop_unsaved_link(state, slot, session_key, thread_ts)
             raise SlackLinkError(500, "link_not_saved", "could not save the Slack link") from exc
+        # Audit the committed link before control expiry and backfill: a
+        # cancellation during either must not lose the SEL record.
+        sel().log_api_access(
+            caller="dashboard",
+            operation=operation,
+            outcome="success",
+            source="dashboard",
+            resources=slot.key,
+        )
+        # Spent only once the link is saved, so a refused or failed link leaves the
+        # earlier owner's question answerable in its thread. Only the controls
+        # captured above are spent, never one recorded while the save awaited.
+        for _prior_key, _prior_ts in _prior_controls:
+            try:
+                await expire_slack_options(state, _prior_key, _prior_ts)
+            except Exception:
+                logger.debug(
+                    "slack link: could not retire the previous owner's control",
+                    exc_info=True,
+                )
 
         # A reply in a thread this session did not start: its first turn gets
         # the message being answered, as a Slack-born session's first turn has.
@@ -903,13 +1159,6 @@ async def link_slot_to_slack(
             # Slack. Inside the task the hop delays only that task's own posting.
             _spawn_slack_backfill(state, slot, target_channel, thread_ts)
 
-        sel().log_api_access(
-            caller="dashboard",
-            operation=operation,
-            outcome="success",
-            source="dashboard",
-            resources=slot.key,
-        )
         state.push_slots_update()
         result: dict[str, Any] = {"ok": True, "thread_ts": thread_ts, "channel": target_channel}
     if seed_parent is not None:

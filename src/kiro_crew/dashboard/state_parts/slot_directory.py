@@ -46,6 +46,8 @@ from kiro_crew.milestones import record as record_milestone
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from kiro_crew.dashboard.state_parts.dashboard_state import DashboardState
 
 logger = logging.getLogger("kiro_crew.dashboard.state")
@@ -559,11 +561,15 @@ def link_slack(
     channel_id: str,
     *,
     owner_dm_mark: str = "",
+    before_write: Callable[[], None] | None = None,
 ) -> None:
     """Update a slot's Slack link state and persist to SessionStore.
 
     *owner_dm_mark* is the gateway's owner-DM mark for this link, which only
     ``dashboard.chat_slack.link_slot_to_slack`` mints; it is stored in the same write.
+    *before_write* runs inside the same map-lock batch, before any mutation: a
+    caller enforcing an invariant across the link and another surface passes its
+    check here, so it is atomic with this write.
 
     Raises ``AnchorHandoffRefused``, changing nothing, when *thread_ts* is a
     Slack code channel's anchor owned by another slot: see
@@ -585,6 +591,8 @@ def link_slack(
     # write, matching the same guarantee ``SessionMap.set_slack_link``
     # already gives its own eviction-and-claim.
     with self.sessions.batched_save() if self.sessions else contextlib.nullcontext():
+        if before_write is not None:
+            before_write()
         if owner_dm_mark:
             self._link_slack_persisted(
                 slot, slot_name, thread_ts, channel_id, owner_dm_mark=owner_dm_mark

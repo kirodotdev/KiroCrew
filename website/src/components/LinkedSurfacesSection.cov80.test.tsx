@@ -493,6 +493,104 @@ describe('LinkedSurfacesSection', () => {
       ]))
     })
 
+    it('a Conductor refused a slack channel is told to choose the Slack DM', async () => {
+      slackLink.mockRejectedValue(
+        new ApiError(409, 'conflict', JSON.stringify({ code: 'conductor_needs_owner_dm' })),
+      )
+      channelTargets.mockResolvedValue([
+        target({ channel_type: 'slack', target_id: 'C-eng', label: 'zzq-slack-eng' }),
+      ] as never)
+      const { store } = mount()
+      fireEvent.click(await screen.findByText(L('connect_to', { label: 'zzq-slack-eng' })))
+      await waitFor(() => expect(notifications(store)).toEqual([
+        `error:${L('conductor_needs_owner_dm', { label: 'zzq-slack-eng' })}`,
+      ]))
+      expect(slotOf(store).slack_linked).toBeUndefined()
+    })
+
+    it('a Conductor already on another surface is told which connection to unlink first', async () => {
+      const message = 'This Conductor chat already lives on another surface. Unlink it there or start a new dashboard Conductor chat before linking another surface.'
+      slackLink.mockRejectedValue(
+        new ApiError(409, 'conflict', JSON.stringify({
+          code: 'conductor_already_mirrored',
+          error: message,
+        })),
+      )
+      channelTargets.mockResolvedValue([
+        target({ channel_type: 'slack', target_id: 'C-dm', label: 'zzq-slack-dm' }),
+      ] as never)
+      chatSlots.mockResolvedValue([{
+        key: SLOT,
+        links: [link({ channel: 'discord', label: 'zzq-discord-dm' })],
+      }] as never)
+      const { store } = mount({
+        links: [link({ channel: 'discord', label: 'zzq-discord-dm' })],
+      })
+      fireEvent.click(await screen.findByText(L('connect_to', { label: 'zzq-slack-dm' })))
+      await waitFor(() => expect(notifications(store)).toEqual([
+        `error:${L('connect_failed', {
+          label: 'zzq-slack-dm',
+          reason: L('conductor_unlink_first', {
+            label: 'zzq-discord-dm',
+            target: 'zzq-slack-dm',
+          }),
+        })}`,
+      ]))
+      expect(slotOf(store).slack_linked).toBeUndefined()
+    })
+
+    it('a stale menu falls back to the server reason instead of naming a wrong unlink', async () => {
+      const message = 'This Conductor chat already lives on another surface. Unlink it there or start a new dashboard Conductor chat before linking another surface.'
+      slackLink.mockRejectedValue(
+        new ApiError(409, 'conflict', JSON.stringify({
+          code: 'conductor_already_mirrored',
+          error: message,
+        })),
+      )
+      channelTargets.mockResolvedValue([
+        target({ channel_type: 'slack', target_id: 'C-dm', label: 'zzq-slack-dm' }),
+      ] as never)
+      chatSlots.mockResolvedValue([{ key: SLOT, links: [] }] as never)
+      const { store } = mount({
+        links: [link({ channel: 'discord', label: 'zzq-discord-dm' })],
+      })
+      fireEvent.click(await screen.findByText(L('connect_to', { label: 'zzq-slack-dm' })))
+      await waitFor(() => expect(notifications(store)).toEqual([
+        `error:${L('connect_failed', { label: 'zzq-slack-dm', reason: message })}`,
+      ]))
+      expect(slotOf(store).slack_linked).toBeUndefined()
+    })
+
+    it('a channel-born Conductor is told to start a new chat instead of unlinking its origin', async () => {
+      slackLink.mockRejectedValue(
+        new ApiError(409, 'conflict', JSON.stringify({
+          code: 'conductor_already_mirrored',
+          error: 'already linked',
+        })),
+      )
+      channelTargets.mockResolvedValue([
+        target({ channel_type: 'slack', target_id: 'C-dm', label: 'zzq-slack-dm' }),
+      ] as never)
+      chatSlots.mockResolvedValue([{
+        key: SLOT,
+        links: [link({ channel: 'discord', direction: 'origin', label: 'zzq-origin-dm' })],
+      }] as never)
+      const { store } = mount({
+        links: [link({ channel: 'discord', direction: 'origin', label: 'zzq-origin-dm' })],
+      })
+      fireEvent.click(await screen.findByText(L('connect_to', { label: 'zzq-slack-dm' })))
+      await waitFor(() => expect(notifications(store)).toEqual([
+        `error:${L('connect_failed', {
+          label: 'zzq-slack-dm',
+          reason: L('conductor_origin_no_unlink', {
+            label: 'zzq-origin-dm',
+            target: 'zzq-slack-dm',
+          }),
+        })}`,
+      ]))
+      expect(slotOf(store).slack_linked).toBeUndefined()
+    })
+
     it('a 409 conversation_occupied connect reports the conversation as in use', async () => {
       linkMirror.mockRejectedValue(
         new ApiError(409, 'conflict', JSON.stringify({ code: 'conversation_occupied' })),
