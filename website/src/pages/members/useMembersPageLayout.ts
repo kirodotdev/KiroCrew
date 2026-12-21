@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type SetStateAction } from 'react'
 import { isAssistantMember } from '../../lib/assistantMember'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
-import { safeGetItem, safeRemoveItem, safeSetItem } from '../../utils/safeStorage'
+import { safeGetItem, safeGetSessionItem, safeRemoveItem, safeRemoveSessionItem, safeSetItem } from '../../utils/safeStorage'
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { hasNoCrewmates } from './rosterFilter'
 import { useMobileRosterBar, type MobileRosterBarState } from '../../components/MobileNavRailContext'
@@ -66,15 +66,17 @@ export const ROSTER_PINNED_KEY = 'mc-members-roster-pinned'
 
 /** The removed "Keep the roster open on the Bots page" switch. A browser that
  *  had it on starts with the roster open; the key is read once, then dropped.
+ *  The pin itself used to live in this tab's sessionStorage under
+ *  `ROSTER_PINNED_KEY`; a tab that had it pinned keeps it the same way.
  *  shortcut: delete this migration once old installs have had a release to run it. */
 const LEGACY_ROSTER_KEEP_OPEN_KEY = 'mc-members-roster-keep-open'
 
 function readRosterPinned(): boolean {
-  const legacy = safeGetItem(LEGACY_ROSTER_KEEP_OPEN_KEY)
-  if (legacy !== null) {
-    safeRemoveItem(LEGACY_ROSTER_KEEP_OPEN_KEY)
-    if (legacy === '1' && safeGetItem(ROSTER_PINNED_KEY) === null) safeSetItem(ROSTER_PINNED_KEY, '1')
-  }
+  const keepOpen = safeGetItem(LEGACY_ROSTER_KEEP_OPEN_KEY)
+  const tabPin = safeGetSessionItem(ROSTER_PINNED_KEY)
+  if (keepOpen !== null) safeRemoveItem(LEGACY_ROSTER_KEEP_OPEN_KEY)
+  if (tabPin !== null) safeRemoveSessionItem(ROSTER_PINNED_KEY)
+  if (safeGetItem(ROSTER_PINNED_KEY) === null && (keepOpen === '1' || tabPin === '1')) safeSetItem(ROSTER_PINNED_KEY, '1')
   return safeGetItem(ROSTER_PINNED_KEY) === '1'
 }
 

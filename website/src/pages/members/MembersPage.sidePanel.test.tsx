@@ -459,6 +459,19 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     expect(classes()).not.toContain('md:flex')
   })
 
+  it('a tab that held the old sessionStorage pin keeps the roster open, and the pin moves to localStorage', async () => {
+    sessionStorage.setItem(ROSTER_PINNED_KEY, '1')
+    const rows = [
+      row({ name: 'oncall', slug: 'oncall', bound: true, slot_key: 'member-oncall' }),
+      row({ name: 'research', slug: 'research' }),
+    ]
+    await renderPage(rows, 'kirocrew', { route: '/members?member=oncall' })
+    await screen.findByTestId('member-identity-pill')
+    expect(screen.getByTestId('member-roster').className.split(/\s+/)).toContain('md:flex')
+    expect(localStorage.getItem(ROSTER_PINNED_KEY)).toBe('1')
+    expect(sessionStorage.getItem(ROSTER_PINNED_KEY)).toBeNull()
+  })
+
   it('a click on the switcher chip opens the roster column, and focus moves into its search', async () => {
     const rows = [
       row({ name: 'oncall', slug: 'oncall', bound: true, slot_key: 'member-oncall' }),

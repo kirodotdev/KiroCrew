@@ -12,6 +12,7 @@ import CrewmateStarButton from './CrewmateStarButton'
 import { Popover, PopoverContent, PopoverTrigger } from '../../components/ui/popover'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
 import { useHoverIntent } from '../../hooks/useHoverIntent'
+import { useGuide } from '../../guide/GuideContext'
 import { fmtList } from '../../i18n/format'
 import { cn } from '../../lib/utils'
 import { rosterPopulation, rosterShows, type MemberSignals } from './rosterFilter'
@@ -172,6 +173,13 @@ export default function CrewmateSwitcher({
   // focus from wherever the user is typing.
   const focusInto = held || hover.openedBy === 'keyboard'
   const focusInsideRef = useRef(false)
+  const searchRef = useRef<HTMLInputElement>(null)
+  // A guide step that reveals this list (New bot, Import from file) asks for a
+  // press on the chip; while it is on screen the press opens the list, so the
+  // guide sees the menu it waits for instead of the roster column.
+  const guideView = useGuide()?.view
+  const guideComplete = guideView?.ownedHere ? guideView.step?.complete : undefined
+  const guideRevealsList = guideComplete?.kind === 'reach' && guideComplete.scope === 'menu:members.switcher'
   const [importing, setImporting] = useState(false)
   const [query, setQuery] = useState('')
   const setOpen = (next: boolean) => {
@@ -279,11 +287,20 @@ export default function CrewmateSwitcher({
           // A click opens the roster column; preventDefault stops the Radix
           // trigger toggling the list as well.
           onClick={(e: MouseEvent<HTMLButtonElement>) => {
-            if (!onShowRoster) return
+            if (!onShowRoster || guideRevealsList) return
             e.preventDefault()
-            toRosterRef.current = true
+            // Only a list that is up hands focus back on close; flag only then.
+            if (open) toRosterRef.current = true
             setOpen(false)
             onShowRoster()
+          }}
+          // ArrowDown opens the list with focus in its search, also when hover
+          // or Tab already shows it (its input is mounted, so autoFocus is spent).
+          onKeyDown={(e: KeyboardEvent<HTMLButtonElement>) => {
+            if (e.key !== 'ArrowDown') return
+            e.preventDefault()
+            setHeld(true)
+            searchRef.current?.focus()
           }}
         >
           {/* `relative` so the needs-you dot can sit over the stack's corner
@@ -351,6 +368,7 @@ export default function CrewmateSwitcher({
         <label className="flex items-center gap-2 h-9 px-3 mx-0.5 mt-0.5 mb-1.5 rounded-xl bg-bg border border-border text-muted focus-within:border-accent">
           <Search size={14} aria-hidden="true" className="shrink-0" />
           <input
+            ref={searchRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t('pages.membersPage.search_members')}

@@ -31,6 +31,12 @@ vi.mock('./CrewmateImportDialog', () => ({
 vi.mock('./botMessaging/BotMessagingRosterChannels', () => ({ SwitcherChannelRows: () => null, RosterChannelRows: () => null }))
 // No channel is open here; the real hook asks the owner check, which needs a QueryClient.
 vi.mock('./botMessaging/useBotMessaging', async (orig) => ({ ...(await orig<typeof import('./botMessaging/useBotMessaging')>()), useOpenChannel: () => null }))
+// A guide view the tests can set: null is "no guide on this tab".
+const guideState = vi.hoisted(() => ({ view: null as unknown }))
+vi.mock('../../guide/GuideContext', async (orig) => ({
+  ...(await orig<typeof import('../../guide/GuideContext')>()),
+  useGuide: () => (guideState.view ? { view: guideState.view } : null),
+}))
 import CrewmateSwitcher, { CrewmateUnreadColumn, unreadOthers } from './CrewmateSwitcher'
 
 const row = (name: string, overrides: Partial<MemberRosterRow> = {}): MemberRosterRow => ({
@@ -167,6 +173,36 @@ describe('CrewmateSwitcher roster action', () => {
     fireEvent.keyUp(chip(), { key: 'Tab' })
     expect(await screen.findByTestId('crewmate-switcher-list')).toBeInTheDocument()
     expect(chip()).toHaveFocus()
+  })
+
+  it('ArrowDown moves focus into a list that Tab already showed', async () => {
+    render(<CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} onShowRoster={vi.fn()} />)
+    chip().focus()
+    fireEvent.keyUp(chip(), { key: 'Tab' })
+    await screen.findByTestId('crewmate-switcher-list')
+    expect(chip()).toHaveFocus()
+    fireEvent.keyDown(chip(), { key: 'ArrowDown' })
+    await waitFor(() => expect(screen.getByTestId('crewmate-switcher-search')).toHaveFocus())
+  })
+
+  it('a click with no list up does not stop a later list handing focus back on Escape', async () => {
+    render(<CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} onShowRoster={vi.fn()} />)
+    fireEvent.click(chip())
+    await openByKey()
+    await waitFor(() => expect(screen.getByTestId('crewmate-switcher-search')).toHaveFocus())
+    fireEvent.keyDown(screen.getByTestId('crewmate-switcher-search'), { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('crewmate-switcher-list')).toBeNull())
+    await waitFor(() => expect(chip()).toHaveFocus())
+  })
+
+  it('while a guide step waits for this list, a click opens the list, not the roster', async () => {
+    guideState.view = { ownedHere: true, step: { complete: { kind: 'reach', targets: [], scope: 'menu:members.switcher' } } }
+    onTestFinished(() => { guideState.view = null })
+    const onShowRoster = vi.fn()
+    render(<CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} onShowRoster={onShowRoster} />)
+    fireEvent.click(chip())
+    expect(await screen.findByTestId('crewmate-switcher-list')).toBeInTheDocument()
+    expect(onShowRoster).not.toHaveBeenCalled()
   })
 
   it('ArrowDown opens the list with focus in its search', async () => {
