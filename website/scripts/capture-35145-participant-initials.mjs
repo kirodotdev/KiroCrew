@@ -89,7 +89,7 @@ async function main() {
     const page = await context.newPage()
     logPageProblems(page)
     // Keep the Bots roster open beside the opened Bot (`useMembersPageLayout`).
-    await page.addInitScript(() => sessionStorage.setItem('mc-members-roster-pinned', '1'))
+    await page.addInitScript(() => localStorage.setItem('mc-members-roster-pinned', '1'))
     await stubDashboardApi(page, {
       slots, theme, extra: sharedCrew(team),
       localStorageEntries: { 'mc-active-slot': 'chat-pair', 'mc-privacy-notice-v1': '1', 'mc-sidebar-pinned': 'true', 'mc-session-stale-collapse-ms': '0' },
