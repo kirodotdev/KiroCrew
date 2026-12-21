@@ -152,9 +152,9 @@ PRINCIPAL_MEMORY_MAX_MB = 24576
 PRINCIPAL_TASKS_MAX = 8192
 CREW_CPU_QUOTA_PERCENT = 2400
 
-#: The boolean knobs read with ``_safe_bool``. ``tailnet_direct`` is a boolean
-#: read fail-narrow on its own; every other field is an integer bounded by
-#: SHARED_CREW_BOUNDS.
+#: The boolean knobs read with ``_safe_bool``. The exposure switches in
+#: SHARED_CREW_EXPOSURE_FLAGS are booleans read fail-narrow on their own; every
+#: other field is an integer bounded by SHARED_CREW_BOUNDS.
 SHARED_CREW_FLAGS = ("admission_enabled", "containment_enabled", "hard_limits")
 #: Flags that widen what can reach this machine. A value that is not a boolean
 #: reads as False, so a typo can only narrow exposure.
