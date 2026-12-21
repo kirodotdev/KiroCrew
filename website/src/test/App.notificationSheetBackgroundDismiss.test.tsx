@@ -19,6 +19,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { screen, fireEvent } from '@testing-library/react'
 import { renderWithProviders, createTestStore } from './helpers'
+import { LAZY_ROUTE_CHUNK } from './lazyRouteChunk'
 import type { Notification } from '../types'
 
 vi.mock('../pages/ChatPage', () => ({ default: () => <div data-testid="chat-page">ChatPage</div> }))
@@ -94,7 +95,9 @@ async function openSheet({ mobile, notes }: { mobile: boolean; notes: Notificati
   const bell = await screen.findByLabelText('Notifications')
   fireEvent.click(bell)
   expect(phase()).toBe('open')
-  if (notes.length > 0) await screen.findByText(notes[0].title)
+  // The feed loads with the sheet's first opening.
+  if (notes.length > 0) await screen.findByText(notes[0].title, {}, LAZY_ROUTE_CHUNK)
+  else await screen.findByTestId('notification-feed-empty', {}, LAZY_ROUTE_CHUNK)
   return bell
 }
 
@@ -181,7 +184,7 @@ describe('Notification Center sheet — a press on its background dismisses it',
 
     // The detail panel a selected row slides out.
     fireEvent.click(screen.getByText(NOTE.title))
-    const close = await screen.findByText('Close')
+    const close = await screen.findByText('Close', {}, LAZY_ROUTE_CHUNK)
     press(close.closest('button')!.parentElement!)
     expect(phase(), 'a press on the detail panel must not dismiss').toBe('open')
   })
@@ -331,7 +334,7 @@ describe('Notification Center sheet — everything composed into it is material 
 
     // The popover's other child, the detail panel a selected row slides out, is material too.
     fireEvent.click(screen.getByText(NOTE.title))
-    await screen.findByText('Close')
+    await screen.findByText('Close', {}, LAZY_ROUTE_CHUNK)
     const others = Array.from(sheet()!.parentElement!.children).filter(el => el !== sheet())
     expect(others).toHaveLength(1)
     expect(others[0].matches(MATERIAL)).toBe(true)

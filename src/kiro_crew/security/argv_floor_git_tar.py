@@ -45,7 +45,8 @@ the ssh floor's own front end -- its source pre-walk (``_ssh_floor_source_text``
 nested-payload frames and its environment tracker (``_FrameEnvironment``) -- and uses
 the ssh floor's operand resolver, the host verdicts in ``argv_floor_hosts``, the tar
 grammar in ``argv_floor_tar``, the git grammar in ``argv_floor_git_grammar``, the reads
-of a carried command in ``argv_floor_git_tar_carried``, and the shell reader.  A new
+of a carried command in ``argv_floor_git_tar_carried``, the program words it reads as
+git or tar in ``argv_floor_git_tar_programs``, and the shell reader.  A new
 shell normalization goes in the ssh floor, which both floors read; a new tar option or
 bundle rule goes in ``argv_floor_tar``; a new git verb, global option, config-entry
 source, URL scheme or remote shape goes in ``argv_floor_git_grammar``; a change to how
@@ -102,6 +103,7 @@ from .argv_floor_git_tar_parallel import (  # noqa: F401
     _rewrites_any,
     _unmasked,
 )
+from .argv_floor_git_tar_programs import _FRAME_VERB_WORD_RE, _git_tar_verbs, _runs_git_tar_unseen
 from .argv_floor_self import _SELF_FLOOR_MACHINERY_RE, _SELF_FLOOR_QUOTE_JUNK_RE
 from .argv_floor_ssh import (
     _ECHO_WORDS_MET,
@@ -1068,6 +1070,18 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
             for command in _split_commands(_frame_commands(source)[0], glue_split=_GLUE_SPLIT.get())
         )
 
+    def _names_self_or_override(text: str) -> bool:
+        """Kinds 1 and 2 of ``_carries_self_dial_signal`` below, read on *text*."""
+        if _value_names_literal_self(text) is not False:
+            return True  # kind 1: a literal self host (incl. $(hostname)/`hostname`)
+        # kind 2: an override / transport shape that can redirect to self.
+        unquoted = _SELF_FLOOR_QUOTE_JUNK_RE.sub("", _shell_join_continuations(text))
+        if "ext::" in unquoted or _GIT_SSHCOMMAND_CONFIG_PREFIX in unquoted or "ssh://" in unquoted:
+            return True
+        if any(alias in unquoted for alias in _GIT_SSH_SCHEME_ALIASES):
+            return True
+        return any(name in unquoted for name in _GIT_SSH_ENV_NAMES)
+
     def _carries_self_dial_signal(expansions: bool = True) -> bool:
         """True if the whole input carries something that could dial THIS host.
 
@@ -1092,15 +1106,7 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
         self-dial.  Dropping kind 3 there keeps the real self-dials refused and
         leaves the prose alone.
         """
-        if _value_names_literal_self(text_lower) is not False:
-            return True  # kind 1: a literal self host (incl. $(hostname)/`hostname`)
-        # kind 2: an override / transport shape that can redirect to self.
-        unquoted = _SELF_FLOOR_QUOTE_JUNK_RE.sub("", _shell_join_continuations(text_lower))
-        if "ext::" in unquoted or _GIT_SSHCOMMAND_CONFIG_PREFIX in unquoted or "ssh://" in unquoted:
-            return True
-        if any(alias in unquoted for alias in _GIT_SSH_SCHEME_ALIASES):
-            return True
-        if any(name in unquoted for name in _GIT_SSH_ENV_NAMES):
+        if _names_self_or_override(text_lower):
             return True
         # kind 3: a ``$`` expansion the shell could build a host from, read as
         # submitted.  The open-quote backstop passes expansions False, so a bare
@@ -1239,6 +1245,39 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
             signals.append(_carries_self_dial_signal(expansions=not _WHOLE_ECHO.get()))
         return signals[0]
 
+    def _or_list_misread_frames() -> "set[str] | None":
+        """The frames, lowered, that only the ``||`` misread made in either reading, when
+        the command as submitted pipes nothing but has an ``||`` list and its two readings
+        walked again with each such list read as no pipe (``or_lists``) have the same
+        frame count; else None."""
+        if raw is None:
+            return None
+        try:
+            if not _shell_normalizer._submitted_pipes_only_as_or_lists():
+                return None
+            or_low = _shell_payload_walk(text_lower, or_lists=True)
+            or_cased = _shell_payload_walk(_ssh_floor_source_text(raw), or_lists=True)
+        except Exception:
+            return None
+        if len(or_low) != len(or_cased):
+            return None
+        kept = {f.lower() for f, _ in or_low + or_cased}
+        return {s.lower() for s, _ in payload_frames + cased_walk} - kept
+
+    def _names_self_beyond_numbers(submitted: str) -> bool:
+        """Kinds 1-2 of ``_carries_self_dial_signal``, read on *submitted* and on each of
+        its words, with each word, or the value after a word's last ``=``, that is only
+        decimal digits left out: such a number names this host only as a short IPv4
+        form (``0``), and ordinary lines hold many (``exit 1``, ``for n in 0 1``)."""
+        words = []
+        for word in submitted.lower().split():
+            word = word.strip(";&|()")
+            head, eq, value = word.rpartition("=")
+            words.append(head + eq if (value if eq else word).isdigit() else word)
+        return _names_self_or_override(" ".join(words)) or any(
+            _value_names_literal_self(word) is not False for word in words if word
+        )
+
     reads: "list[tuple[int, str, str | None]]" = [
         (i, s, cased_frames[i] if len(cased_frames) == len(payload_frames) else None)
         for i, (s, _) in enumerate(payload_frames)
@@ -1263,6 +1302,22 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
         unpaired = [] if top_paired else [(0, frame_keys[0][0])]
         unpaired += [(i, k[0]) for i, k in enumerate(frame_keys) if i and k not in spellings]
         unpaired += [(1, k[0]) for k in spellings if k not in lowered_keys]
+        misread = _or_list_misread_frames() if cased_walk else None
+        if misread is not None and raw is not None and not _names_self_beyond_numbers(raw):
+            # Only the ``||`` misread parts the readings, a frame only it made is text
+            # no shell is handed, and the line names this host or an override nowhere
+            # but as a bare number. A frame only the misread made then does not count,
+            # and the top frame counts only when the line, or a frame it hands a shell,
+            # could run git, tar or an ssh-family program other than a git command that
+            # opens no transport, or those frames are past the replay budget; the top
+            # frame is then read in its written case.
+            handed = [raw] + [f for f in cased_frames[1:] if f.lower() not in misread]
+            unseen = any(not i for i, _ in unpaired) and (
+                sum(map(len, handed)) > replay_left
+                or any(_runs_git_tar_unseen(_unmasked(s)) for s in handed)
+            )
+            unpaired = [(i, s) for i, s in unpaired if s.lower() not in misread and (i or unseen)]
+            top_paired = True
         if any(not i or not _frame_cannot_run_git_tar(s) for i, s in unpaired) and _signal():
             # A typed line made wholly of the fixed local file-operation forms runs
             # neither git nor tar, so its two readings disagreeing refuses nothing.
@@ -1468,8 +1523,6 @@ _ESCAPED_TICK_END_RE = re.compile(r"(?<!\\)(?:\\\\)*\\`\Z")
 _FRAME_ESCAPE_RE = re.compile(r"(\\[^`])|\\`", re.DOTALL)
 #: What can build a verb from other text: ``$``, a live backtick, a brace, an escape code.
 _FRAME_EXPANSION_RE = re.compile(r"[$`{}]|\\x[0-9a-f]|\\0?[0-7]{1,3}")
-#: A word, cut at anything not a path or glob character, that could name git/tar.
-_FRAME_VERB_WORD_RE = re.compile(r"[a-z0-9_./*?\[\]+-]*(?:git|tar|[*?\[])[a-z0-9_./*?\[\]+-]*")
 
 
 def _frame_cannot_run_git_tar(source: str) -> bool:
@@ -1485,16 +1538,6 @@ def _frame_cannot_run_git_tar(source: str) -> bool:
         return False
     words = _FRAME_VERB_WORD_RE.findall(_SELF_FLOOR_QUOTE_JUNK_RE.sub("", text))
     return not any(any(_git_tar_verbs(word)) for word in words)
-
-
-def _git_tar_verbs(word: str) -> "tuple[bool, bool]":
-    """Whether program *word* runs ``git`` and ``tar`` (``gtar`` is GNU tar); a glob
-    (``g*t``) is read as every verb it CAN name, as the self floor reads ``pkill``."""
-    verb = _unmasked(_shell_normalizer._program_basename(word)).removesuffix(".exe")
-    return (
-        verb == "git" or _glob_could_expand_to(verb, ("git",)),
-        verb in ("tar", "gtar") or _glob_could_expand_to(verb, ("tar", "gtar")),
-    )
 
 
 def _is_parallel(word: str) -> bool:

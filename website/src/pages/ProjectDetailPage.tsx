@@ -275,7 +275,7 @@ export default function ProjectDetailPage({ run, onRetry, onRefresh, onDirtyChan
           DAG's own layout, and rotating a phone crosses the breakpoint. */}
       <div className={`flex-1 min-w-0 flex flex-col min-h-0 ${isMobile && selected ? 'hidden' : ''}`}>
         {/* Tab bar */}
-        <div className="px-4 py-2 border-b border-border flex gap-1 items-center shrink-0">
+        <div className="pl-rail-offset-4 pr-rail-offset-4 py-2 border-b border-border flex gap-1 items-center shrink-0">
           {/* Idea / Tasks switches the content below, so it is a tablist with
               the open tab marked selected (#32055). One shared subtree, not a
               panel per tab, which is the case Tablist is for. */}

@@ -283,7 +283,7 @@ Resources:
       Roles: [!Ref InstanceRole]
 
   # --- Security group: no ingress by default (SSM is outbound-only). Egress all
-  #     so the box can pull packages, reach SSM, and the kiro-cli/LLM endpoints.
+  #     so the box can pull packages, reach SSM, and the KAS engine/LLM endpoints.
   #     Both address families: a declared egress list replaces the group's
   #     default rules, and on a dual-stack subnet the OS tries IPv6 first.
   InstanceSecurityGroup:
@@ -314,7 +314,7 @@ Resources:
       CidrIp: !Ref AllowSshCidr
       Description: SSH fallback from the user's CIDR
 
-  # --- The instance. UserData installs KiroCrew + kiro-cli + the systemd service
+  # --- The instance. UserData installs Kiro Crew + its KAS engine + the systemd service
   #     and signals the WaitCondition when the gateway is healthy (or fails it
   #     with the tail of the setup log, so the stack rolls back cleanly).
   Instance:
@@ -491,16 +491,14 @@ Resources:
       #   is extracted as root: TLS protects the transport, not the artifact, so
       #   a tampered/compromised mirror must not get its Node extracted and run.
       #   It fails closed on any mismatch.
-      # "kiro-cli": AL2023 ships glibc 2.34; the standard kiro-cli build needs
-      #   glibc 2.39+, so the musl build is REQUIRED (validated on AL2023).
-      #   It is the packaging/kiro-cli-version release, SHA-256-checked before
-      #   it is unzipped, from a host outside every *.amazonaws.com service
-      #   namespace, so no VPC endpoint zone can shadow it (see cloud.md).
-      #   The install step tolerates a nonzero exit (two installer invocations
-      #   + `|| true`), so the script VERIFIES the binary actually landed --
-      #   otherwise the gateway would serve HTTP but every chat would error
-      #   (no ACP backend). A missing binary fails the WaitCondition so the
-      #   stack rolls back cleanly instead of handing the user a broken box.
+      # "KAS engine": every chat runs Kiro Crew's own KAS engine; the box has
+      #   no kiro-cli. install.sh already downloads the pinned engine, but
+      #   treats a failed download as a warning, so after it the script runs
+      #   `kirocrew kas install` itself (a no-op when the engine is there) and
+      #   fails the WaitCondition when it cannot: otherwise the gateway would
+      #   serve HTTP but every chat would error (no ACP backend). The engine
+      #   host is outside every *.amazonaws.com service namespace, so no VPC
+      #   endpoint zone can shadow it (see cloud.md).
       # "Source fetch": prefer the S3 source tarball the launcher uploaded
       #   (works for a private repo, using the instance role); fall back to a
       #   public git clone when no S3 source was provided. The CloudFormation
@@ -523,7 +521,7 @@ Resources:
       #   retried once on a cold first boot: observed on the light tier, the
       #   very first run can be signal-killed mid-build (no clean error, no
       #   kernel OOM) under same-boot contention (cloud-init + SSM
-      #   registration + dnf + kiro-cli install + a fresh `npm ci` all
+      #   registration + dnf + a fresh `npm ci` all
       #   compressed together); a retry on the now-warm box (primed caches,
       #   node_modules present) reliably reaches "installed successfully".
       #   That retry cannot survive a host reboot because its parent shell is
@@ -701,26 +699,6 @@ Resources:
           echo "node: $(command -v node) $(node --version 2>/dev/null || echo missing)"
           echo "npm:  $(command -v npm) $(npm --version 2>/dev/null || echo missing)"
 
-          echo "--- installing kiro-cli ---"
-          if [ "$(uname -m)" = aarch64 ]; then
-            KIRO_ARCH=aarch64 KIRO_SHA=9dd4cd08b7b7232892a344eb01e111e38918509dd4d999f37c5297e4afccd352
-          else
-            KIRO_ARCH=x86_64 KIRO_SHA=f75d0f8ba18834fd4badf7e9acfa4c88ec7fbccadaa0967cb4954e47b2ddf610
-          fi
-          KIRO_URL="https://prod.download.cli.kiro.dev/stable/2.37.1/kirocli-$KIRO_ARCH-linux-musl.zip"
-          sudo -u $RUN_USER bash -lc "cd \$HOME; curl --proto '=https' --tlsv1.2 -sSf '$KIRO_URL' -o kirocli.zip" \
-            || fail "could not DOWNLOAD kiro-cli from $KIRO_URL (host unresolvable/unreachable here)"
-          echo "$KIRO_SHA  $RUN_HOME/kirocli.zip" | sha256sum -c - || fail "kiro-cli zip checksum mismatch"
-          sudo -u $RUN_USER bash -lc "
-            set -e
-            cd \$HOME
-            unzip -o -q kirocli.zip
-            ./kirocli/install.sh --no-confirm || yes | ./kirocli/install.sh || true
-          " || echo 'kiro-cli install returned nonzero (verifying the binary below)'
-          # The install tolerates nonzero exits: verify it (see "kiro-cli" above).
-          sudo -u $RUN_USER bash -lc 'command -v kiro-cli >/dev/null 2>&1 || [ -x "$HOME/.local/bin/kiro-cli" ] || [ -x /usr/local/bin/kiro-cli ]' \
-            || fail "kiro-cli did not install (the chat backend would not work)"
-
           echo "--- fetching + installing KiroCrew ---"
           echo "--- this phase usually takes 5-6 min ---"
           # S3 source, else a git clone, values inlined: see "Source fetch" above.
@@ -772,6 +750,11 @@ Resources:
           chmod +x /tmp/kcfetch.sh
           chown $RUN_USER /tmp/kcfetch.sh
           sudo -u $RUN_USER bash /tmp/kcfetch.sh || fail "kirocrew source fetch or install failed"
+
+          echo "--- verifying Kiro Crew's KAS engine is installed ---"
+          # install.sh only warns on a failed download: see "KAS engine" above.
+          sudo -u $RUN_USER bash -lc 'export PATH=$HOME/.local/bin:$PATH; kirocrew kas install' \
+            || fail "could not install Kiro Crew's KAS engine from kas.crew.kiro.dev (the chat backend would not work)"
 
           echo "--- verifying the dashboard SPA was actually built ---"
           # A missing SPA is FATAL: see "Dashboard build verification" above.

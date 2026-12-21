@@ -17,8 +17,8 @@ The fix keeps every writer working and changes what a fire trusts:
 
 * Every write made OUTSIDE a sandbox (the gateway, the owner's ``kirocrew cron``
   CLI, the start-time store migrations) goes through :func:`publish_store`. It
-  records a MAC of each job record that carries a grant (``auto``, or a Bot owner
-  grant) in ``cron-history/auto-approval/`` (:data:`VOUCH_PARTS`). ``cron-history``
+  records a MAC of each job record that carries a grant (``auto``, ``trust_reads``,
+  or a Bot owner grant) in ``cron-history/auto-approval/`` (:data:`VOUCH_PARTS`). ``cron-history``
   is a HIDDEN leaf of every sandbox, made when the cron service starts, so no
   sandboxed process can read or write the record, whichever build started it.
 * Every load outside a sandbox runs :func:`strip_unvouched_jobs` (or
@@ -61,6 +61,7 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
+from kiro_crew.cron_service.approval_modes import READS, is_grant
 from kiro_crew.cron_service.store import CronStoreBusy
 
 logger = logging.getLogger("kiro_crew.cron")
@@ -102,6 +103,17 @@ STRIPPED_NOTE = (
     "Auto approval was turned off: this job was changed outside Kiro Crew (a hand "
     "edit, a restore from backup, or an older version). If that was you, turn it "
     "back on: on the Schedule page, open the job, set its Approval field to "
+    "Trust or Reads and save; or run `kirocrew cron update <id> --approval-mode trust` "
+    "(Trust: every call runs) or `--approval-mode trust_reads` (Reads)."
+)
+
+
+#: The same note as an earlier build saved it on a job, which names the old field
+#: label. A job may still carry it, so turning a grant back on clears it too.
+LEGACY_STRIPPED_NOTE = (
+    "Auto approval was turned off: this job was changed outside Kiro Crew (a hand "
+    "edit, a restore from backup, or an older version). If that was you, turn it "
+    "back on: on the Schedule page, open the job, set its Approval field to "
     "Auto-approve and save; or run `kirocrew cron update <id> --approval-mode auto`."
 )
 
@@ -122,7 +134,7 @@ def withheld_note(job: Any) -> str | None:
     """
     if not _auto_withheld:
         return None
-    return WITHHELD_NOTE if job.approval_mode == "auto" or job.owner_member_id else None
+    return WITHHELD_NOTE if is_grant(job.approval_mode) or job.owner_member_id else None
 
 
 def vouch_dir(store_dir: Path) -> Path:
@@ -167,7 +179,7 @@ def _granted(record: Any) -> bool:
     if not isinstance(record, dict):
         return False
     return bool(
-        record.get("approval_mode") == "auto"
+        is_grant(record.get("approval_mode"))
         or record.get("owner_member_id")
         or record.get("owner_approval_mode")
     )
@@ -191,9 +203,13 @@ def _context_of(document: Any) -> _Context:
     return predates_local_default(document.get("version")), follows_default_ids(document)
 
 
-def _mac(key: bytes, record: dict[str, Any], context: _Context) -> str:
+def _zoned(record: dict[str, Any]) -> bool:
     zone = record.get("timezone")
-    if not (isinstance(zone, str) and zone.strip()):
+    return isinstance(zone, str) and bool(zone.strip())
+
+
+def _mac(key: bytes, record: dict[str, Any], context: _Context) -> str:
+    if not _zoned(record):
         predates, follows = context
         record = {**record, "\u0000zone_context": [predates, str(record.get("id")) in follows]}
     text = json.dumps(record, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -412,8 +428,20 @@ def unvouched_ids(store_dir: Path, records: list[Any], document: Any) -> set[str
                 if vouched is None:
                     if (vouch_dir(store_dir) / _BASELINE_FILE).exists():
                         return granted
-                    _write_vouched(store_dir, _granted_macs(key, records, context))
-                    return set()
+                    # No build before this record could store Reads, so the one-time
+                    # upgrade never vouches it: the owner turns it on again.
+                    unearned = {
+                        str(r.get("id"))
+                        for r in records
+                        if isinstance(r, dict) and r.get("approval_mode") == READS
+                    }
+                    kept = [
+                        r
+                        for r in records
+                        if not isinstance(r, dict) or str(r.get("id")) not in unearned
+                    ]
+                    _write_vouched(store_dir, _granted_macs(key, kept, context))
+                    return unearned
         return {
             str(r.get("id"))
             for r in records
@@ -459,7 +487,7 @@ def strip_unvouched_jobs(store_dir: Path, raw: bytes, jobs: list[Any]) -> list[s
         # Add, never replace or narrow: another service's cached snapshot may hold a
         # grant this load does not see. The set empties only when the process restarts.
         _unchecked.setdefault(str(store_dir), set()).update(
-            j.id for j in jobs if j.approval_mode == "auto" or j.owner_member_id
+            j.id for j in jobs if is_grant(j.approval_mode) or j.owner_member_id
         )
     stripped = []
     for job in jobs:
@@ -474,7 +502,13 @@ def strip_unvouched_jobs(store_dir: Path, raw: bytes, jobs: list[Any]) -> list[s
 
 
 def vouch_loaded_jobs(
-    store_dir: Path, raw: bytes, jobs: list[Any], stripped: Iterable[str], unknown_fields: Any
+    store_dir: Path,
+    raw: bytes,
+    jobs: list[Any],
+    stripped: Iterable[str],
+    unknown_fields: Any,
+    *,
+    deferred: bool = False,
 ) -> None:
     """Also vouch the form a save would write for each granted job that passed the check.
 
@@ -502,13 +536,15 @@ def vouch_loaded_jobs(
         raw_macs = {str(r.get("id")): _mac(key, r, context) for r in _jobs_of(data) if _granted(r)}
         # The context a save of these jobs carries: the current version, nothing
         # listed as following the default. A save that writes another (an upgrade
-        # still waiting) is vouched by its own publish_store.
+        # still waiting, *deferred*) is vouched by its own publish_store, so while
+        # the upgrade waits only a saved form with a zone is vouched here: the
+        # deferred save writes other metadata for an unzoned one.
         saved_data = _document_of(encode_store(kept, unknown_fields=unknown_fields))
         saved_context = _context_of(saved_data)
         saved = {
             str(r.get("id")): _mac(key, r, saved_context)
             for r in _jobs_of(saved_data)
-            if _granted(r)
+            if _granted(r) and (_zoned(r) or not deferred)
         }
         with _vouch_lock(store_dir, wait=False) as held:
             if not held:
@@ -617,6 +653,11 @@ def publish_store(store_dir: Path, path: Path, document: str) -> None:
                 logger.warning("cron auto vouch: could not restore the record", exc_info=True)
         raise
     if old is not None and not revoke_only:
+        from kiro_crew.atomic_write import fsync_dir
+
+        # The store's rename must be durable before the replaced MACs go: a crash
+        # that lost it would bring back a record whose MAC was already dropped.
+        fsync_dir(path.parent, best_effort=True)
         try:  # the store holds only `new` now: drop the MACs this save replaced
             with _vouch_lock(store_dir):
                 current = _read_record(store_dir)

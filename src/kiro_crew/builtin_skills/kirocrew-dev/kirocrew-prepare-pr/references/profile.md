@@ -26,7 +26,8 @@ that copy does not resolve to the base ref's profile: rebase if the branch is be
 the base, then run the base commit's copy the message names.
 
 - **In Kiro Crew:** the bundled profile supplies Playwright setup, the complete
-  gate floor, the CI-mirroring `gpt` and `opus` local reviewers,
+  gate floor, the CI-mirroring local reviewers (`gpt`, `opus`, `ux`,
+  `first-principles`, `design`, `security-scope`),
   `single_commit = true`, and readiness context `PR Readiness`. Read the model
   IDs from the resolved profile; repair-family preferences above never replace
   those read-only local reviewer selections.

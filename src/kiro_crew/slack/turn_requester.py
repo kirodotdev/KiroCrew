@@ -58,10 +58,12 @@ import logging
 import threading
 import weakref
 from collections.abc import Mapping
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.atomic_write import atomic_write
+from kiro_crew.cron_turn_agents import end_report_note
 
 if TYPE_CHECKING:
     from kiro_crew.slack.people import Person
@@ -89,11 +91,51 @@ def note_turn_requester(task: "asyncio.Task[Any]", user_id: str, *, typed: bool 
             _typed_turns.add(task)
 
 
+#: The dashboard slot whose turn the running task serves, bound when the turn starts:
+#: a refusal notice steered from below the dashboard (the ACP permission floor, the
+#: batch write guard) reaches the turn from the same task, so it ends that check-in.
+_TURN_SLOT: ContextVar[Any] = ContextVar("kirocrew_turn_slot", default=None)
+
+
+def bind_turn_slot(slot: Any) -> None:
+    """Name *slot* as the slot the running task's turn serves (see :data:`_TURN_SLOT`)."""
+    _TURN_SLOT.set(slot)
+
+
+def end_goal_checkin(slot: Any) -> None:
+    """*slot*'s running turn stops being one of a Bot's own check-ins: outside text reached it.
+
+    Outside text is text someone outside Crew can shape: a person's words, a tool
+    call's own arguments or title, a page's text. Crew's own fixed-wording notices,
+    and content the turn's own prompt already carried (lessons, pinned memory), are
+    not: a tool's result already reaches a check-in, so they add nothing it lacks.
+    The whole of it for a path that adds text but leaves who asked unchanged (a
+    refusal notice naming the call); :func:`forget_turn_requester` runs it too.
+    """
+    if slot is not None:
+        slot._turn_goal_checkin = False
+
+
+def end_bound_goal_checkin() -> None:
+    """:func:`end_goal_checkin` for the slot the running task's turn serves, if any."""
+    end_goal_checkin(_TURN_SLOT.get())
+
+
 def forget_turn_requester(slot: Any) -> None:
-    """Drop the record for *slot*'s running turn: other text reached it."""
+    """Drop the record for *slot*'s running turn: other text reached it.
+
+    The turn also stops reporting as a sub-agent run's agent
+    (``cron_turn_agents.end_report_note``), and stops being one of a Bot's own
+    check-ins (``slot._turn_goal_checkin``): a self-apply list skips the card only
+    in a check-in no other text reached, the owner's included.
+    """
+    end_goal_checkin(slot)
     task = getattr(slot, "task", None)
     if task is not None:
         _requesters.pop(task, None)
+    slot_key = getattr(slot, "key", None)
+    if isinstance(slot_key, str):
+        end_report_note(slot_key)
 
 
 def live_card_requester(entry: Any) -> str:

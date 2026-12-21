@@ -728,14 +728,35 @@ _DANGEROUS_AWS_FLAG_RUN = r"(?:\s+--?[a-z-]+(?:[= ]\S+)?)*"
 # Linear, language-equivalent replacement (see Pathology 1 above).
 _LINEARIZED_AWS_FLAG_RUN = r"(?:\s+-[a-z-]+(?:=\S+| (?!-[a-z-]+(?:[= ]|$))\S+)?)*"
 
+# Pathology 3 — a newline run before a command word (O(n²)).
+#   Four rows start each alternative with a command-position opener that takes
+#   a newline and then skip ``[\s"'(]*``, which takes newlines too.  On a long
+#   run of newlines every newline is a start and each start rescans the rest of
+#   the run.  The rewrite drops ``\n`` from the skip: a newline is itself an
+#   opener, so a match across one starts at the last newline.  That
+#   holds only where the opener begins the pattern or an alternative, which is
+#   true of those rows, so only a built-in row's exact text is rewritten; any
+#   other pattern, such as a user's own regex, is compiled as written.
+_COMMAND_POSITION_SKIP = "(?:\\A|[;&|\\n`]|\\$\\()[\\s\"'(]*"
+# The same opener; the skip is ``[\s"'(]`` without ``\n``, as one class.
+_LINEARIZED_COMMAND_POSITION_SKIP = (
+    "(?:\\A|[;&|\\n`]|\\$\\()"
+    "[\\t\\x0b\\x0c\\r\\x1c-\\x1f \\x85\\xa0\\u1680\\u2000-\\u200a"
+    "\\u2028\\u2029\\u202f\\u205f\\u3000\"'(]*"
+)
+
 
 def _linearize_deny_pattern(pattern: str) -> str:
-    """Rewrite the exponential aws flag-run into its linear-time equivalent.
+    """Rewrite the backtracking constructs into their linear-time equivalents.
 
-    Pure / idempotent.  Only touches Pathology 1 (the nested-star flag run);
-    the top-level ``.*`` gaps are handled structurally by ``_split_deny_frags``.
+    Pure / idempotent.  Touches Pathology 1 (the nested-star flag run) and, in
+    a built-in row's text only, Pathology 3 (the command-position skip); the
+    top-level ``.*`` gaps are handled structurally by ``_split_deny_frags``.
     """
-    return pattern.replace(_DANGEROUS_AWS_FLAG_RUN, _LINEARIZED_AWS_FLAG_RUN)
+    linear = pattern.replace(_DANGEROUS_AWS_FLAG_RUN, _LINEARIZED_AWS_FLAG_RUN)
+    if pattern in _RULE_ID_BY_PATTERN:
+        linear = linear.replace(_COMMAND_POSITION_SKIP, _LINEARIZED_COMMAND_POSITION_SKIP)
+    return linear
 
 
 # ── ReDoS-safety gate for USER-supplied deny regexes ──
@@ -802,6 +823,8 @@ def _redos_prone(pattern: str) -> bool:
                 return None, idx + 1
             k += 1  # consume ``}``
             spec = "".join(body)
+            if not spec.isascii():  # ``re`` reads only ASCII digits: a literal brace
+                return None, idx + 1
             if "," in spec:
                 _, _, hi = spec.partition(",")
                 hi = hi.strip()
@@ -955,7 +978,7 @@ def _polynomial_backtracking_prone(pattern: str) -> bool:
             close = pattern.find("}", idx)
             if close != -1:
                 body = pattern[idx + 1 : close]
-                if body and all(c.isdigit() or c == "," for c in body):
+                if body and all(c in "0123456789," for c in body):
                     hi = body.split(",")[-1] or "inf"
                     if hi == "inf" or (hi.isdigit() and int(hi) > 1):
                         return close + 1

@@ -1,12 +1,12 @@
 ---
 title: The Memory page shows and manages Kiro Memory as one more source
-status: draft
+status: accepted
 author: buluoray, with Kiro Crew
 created: 2026-12-09
 last-audited: 2026-12-10
 audited-at: 17459a7d5e
 doc-pr: 50392
-implementation-prs: []
+implementation-prs: [50776]
 tracking-issues: [50387]
 supersedes: []
 superseded-by: []
@@ -14,12 +14,16 @@ superseded-by: []
 
 # RFC: The Memory page shows and manages Kiro Memory as one more source
 
-**Status:** draft. Nothing is built. Crew code was read on main at `17459a7d5e`.
+**Status:** accepted. Accepted 2026-12-18 by maintainer bolichen97, who approved #55095.
+Phase 1 (read routes, no UI) is #50776, not merged yet.
+Crew code was read on main at `17459a7d5e`.
 The Kiro agent engine (KAS) was read in the build Crew pins, `@kiro/agent`
 0.66.157 (`KAS_PIN_VERSION` in `src/kiro_crew/acp/kas_pin.py`). Its manifest
 digest matches `KAS_PIN_MANIFEST_SHA256`. Every engine claim below comes from
-reading that code. None comes from a call against a signed-in account. Claims
-that need such a call are listed in [Verify before the code PR](#9-verify-before-the-code-pr).
+reading that code, except the answers in [§9.1](#91-results-of-the-first-signed-in-run),
+which come from a signed-in run. Claims that still need such a call are listed in
+[Verify before the code PR](#9-verify-before-the-code-pr), each with the phase
+that answers it.
 The Kiro quotes come from [kiro.dev/docs/memory](https://kiro.dev/docs/memory/), read on
 2026-12-09.
 
@@ -421,8 +425,10 @@ Each item is checked on a signed-in test pod with made-up memories only. Items
 use the kit in [assets/kiro-memory-source/README.md](assets/kiro-memory-source/README.md).
 Item 3 uses Kiro CLI's own export. Items 6 and 8, and items 1 and 9 on Crew's
 own process, need the Phase 1 route and run in Phase 1's real-machine check.
-Item 12 needs a second signed-in machine. Each needs a signed-in call. None has
-been made yet.
+Item 12 needs a second signed-in machine. Each needs a signed-in call.
+§9.1 records the first such run: it answers items 1, 2, 4 and 9 in part, and
+shows the Phase 1 routes answer on a real engine. The items it leaves open are
+listed there with the phase whose exit must answer each.
 
 1. A session-less `_kiro/memory/list` on kiro-cli's v3 engine, sent the
    `initialize` Crew sends: does it return memories (§8)? The same question on
@@ -451,6 +457,33 @@ been made yet.
 12. How long until a second device signed in to the same account shows an edit
     and a delete made on the page.
 
+### 9.1 Results of the first signed-in run
+
+Run on 2026-12-18 for the Phase 1 head `7a52fe673e47`, on a throwaway Amazon
+Linux 2023 x86_64 machine, Kiro Crew installed as a system service, KAS through
+`kiro-cli acp --agent-engine v3` (kiro-cli 3.12.0), one signed-in account and one
+made-up memory (`kc-test-50776-color`). Bodies and steps:
+[#50776 comment](https://github.com/kirodotdev/KiroCrew/pull/50776#issuecomment-7829805971).
+
+| Item | Answer from this run |
+|---|---|
+| 1 (kiro-cli's v3 engine) | Yes. A session-less `_kiro/memory/list` on the engine of a running Crew chat returned the made-up memory (`total: 1`, counts by type and scope). Crew's own bundle process is not answered: this run used the kiro-cli route. |
+| 2 | `createdAt` and `updatedAt` are ISO 8601 UTC with milliseconds (`2026-12-18T03:44:51.735Z`). `usage` appears (`accessCount`, `useCount`). The entry also carries `unresolvedConflict`. No `_meta.kiro.cloudState` appeared on this account. |
+| 4 | `getSyncStatus` answered `{"state": "off"}` on an account without sync; no `pending` count. A synced account is not answered. |
+| 9 (kiro-cli's v3 engine) | Yes for `create` and `delete`: both answered session-less on a fresh `kiro-cli acp --agent-engine v3` process sent only `initialize`; a `get` of the deleted id then failed. `update` and Crew's own process are not answered. |
+| Phase 1 routes | Switch off: all three routes answer `{"available": false, "reason": "switch_off"}`. Switch on: list, get by id and sync answer 200 with the made-up memory. Main answers 404 on every route. |
+
+The items this run leaves open, and the phase whose exit answers each:
+
+| Item | Phase | Why that phase |
+|---|---|---|
+| 1 and 9 on Crew's own process, 6, 8 | 1 | They need the Phase 1 route; they go into a real-machine run of it, tracked in #55109. |
+| 5, 7, and the §7 read numbers | 1 | The read routes are what they time and route; tracked in #55109. |
+| 3 | 2 | The list and detail are the first UI to show `metadata`. |
+| 4 on a synced account | 2 | The sync line is the first UI to show `pending`. |
+| 12 | 3 | Delete is the first write a second device must see. |
+| 9 `update`, 10, 11 | 4 | Edit and add are the first to send `update` and `create` and to show a refusal. |
+
 ## 10. Migration plan
 
 One small PR each, each on main before the next opens. None stacks on an
@@ -459,10 +492,10 @@ unmerged PR.
 | Phase | PR | Exit criteria |
 |---|---|---|
 | 0 | This RFC, as its own docs PR | Accepted by a maintainer. The §9 answers are written into it. |
-| 1 (blocked on §13 Q1) | Read routes (§6.5) and the gates (§5), no UI. Updates "The engine's own memory store" in `docs/system-specs/modules/memory-skills-hooks.md`, which today says Crew never reads that store. | A test per gate (a teammate and a relayed request among them) shows a refused gate sends no engine call. A test pins that only `list`, `get` and `getSyncStatus` are ever sent. With no live runtime the route answers `{available: false, reason: "no_engine"}` and starts no process. The §7 read numbers are in the PR. |
-| 2 | The switcher row, the list, the detail and the sync line; the shell hides tabs whose panel is `null` | Every gate refused: no row in the switcher. Desktop and phone screenshots. The §7 "helps" check, steps 1 and 2, is in the PR. |
-| 3 | Delete: the route, the write rules in §5, and the confirm | A test per gate and per write rule shows a refused write sends nothing. A test pins that the route sends only `delete`, and only for an id it was given. Both confirm texts in screenshots. The §7 delete numbers are in the PR. |
-| 4 | Edit and add: the routes, the stale-edit check, the forms | A test shows an edit of a memory changed since it was read is refused with 409 and sends no `update`. A test per engine refusal in §9 item 10 shows the form keeps what was typed. The §7 edit and add numbers and the "helps" step 3 are in the PR. The spec updated in Phase 1 says the person, not the agent, writes. |
+| 1 (blocked on §13 Q1) | Read routes (§6.5) and the gates (§5), no UI. Updates "The engine's own memory store" in `docs/system-specs/modules/memory-skills-hooks.md`, which today says Crew never reads that store. | A test per gate (a teammate and a relayed request among them) shows a refused gate sends no engine call. A test pins that only `list`, `get` and `getSyncStatus` are ever sent. With no live runtime the route answers `{available: false, reason: "no_engine"}` and starts no process. Before Phase 2 opens, in the PR or in #55109: the §7 read numbers; §9 items 5 and 7; §9 items 1 and 9 on Crew's own process, 6 and 8, from a real-machine run; and a check that runs on a `KAS_PIN_VERSION` bump, confirms the three read methods and the §9 item 10 refusal codes still exist, and shows the routes answer `{available: false}` when they do not. |
+| 2 | The switcher row, the list, the detail and the sync line; the shell hides tabs whose panel is `null` | Every gate refused: no row in the switcher. Desktop and phone screenshots. The §7 "helps" check, steps 1 and 2, and §9 items 3 and 4 (on a synced account) are in the PR. |
+| 3 | Delete: the route, the write rules in §5, and the confirm | A test per gate and per write rule shows a refused write sends nothing. A test pins that the route sends only `delete`, and only for an id it was given. Both confirm texts in screenshots. The §7 delete numbers and §9 item 12 are in the PR. The Kiro docs change below (#55144) is ready to publish. |
+| 4 | Edit and add: the routes, the stale-edit check, the forms | A test shows an edit of a memory changed since it was read is refused with 409 and sends no `update`. A test per engine refusal in §9 item 10 shows the form keeps what was typed. The §7 edit and add numbers, the "helps" step 3, and §9 items 9 (`update`), 10 and 11 are in the PR. The spec updated in Phase 1 says the person, not the agent, writes. |
 | 5 (optional) | Live refresh on `_kiro/memory/changed` | Only if §9 item 6 says the notice reaches Crew. |
 
 The feature ships inside the existing Kiro Memory preview: it appears only
@@ -472,7 +505,8 @@ while that switch is on. It needs no new switch.
 [kiro.dev/docs/memory](https://kiro.dev/docs/memory/), "Crew reads these
 memories only. It never adds, changes, or deletes them.", must say instead that
 a Crew chat reads them only, and the person can manage them on Crew's Memory
-page. Phase 3 does not ship before that change is ready to publish.
+page. Phase 3 does not ship before that change is ready to publish. No Kiro
+docs owner has agreed to it yet; #55144 tracks finding one, owned by buluoray.
 
 The kit is in [assets/kiro-memory-source/](assets/kiro-memory-source/README.md).
 

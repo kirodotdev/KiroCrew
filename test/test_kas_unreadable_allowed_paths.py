@@ -98,4 +98,8 @@ def test_a_list_kiro_crew_never_answers_stays_named_whole(tool: str) -> None:
     assert f"toolsSettings.{tool}.allowedPaths" in lost
     assert not any(".allowedPaths: " in key for key in lost)
     notice = _spec_keys_notice("probe", lost)
-    assert "no effect" in notice and "other entries still apply" not in notice
+    if tool in ("grep", "glob"):
+        # A read tool's list: no switch refuses reads outside it, so no line.
+        assert notice == ""
+    else:
+        assert "no effect" in notice and "other entries still apply" not in notice

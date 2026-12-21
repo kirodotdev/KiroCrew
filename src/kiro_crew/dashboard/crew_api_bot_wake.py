@@ -72,6 +72,7 @@ from aiohttp import web
 
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import app_bot_wake
+from kiro_crew.dashboard import crew_api_bot_wake_view as wake_view
 from kiro_crew.dashboard import crew_api_idempotency as idempotency
 from kiro_crew.dashboard import local_authorization
 from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
@@ -446,9 +447,9 @@ async def lose_running_wakes(app: web.Application) -> None:
 
 
 def _still_allowed(wake: _Wake) -> bool:
-    """Whether a waiting ref may still start its turn. Blocks."""
-    if wake.grant_id is None:
-        return True
+    """Whether a waiting ref may still start its turn: for the owner too, the Bot must
+    still exist, so a ref queued before a delete never runs on a Bot made later under
+    its name. Blocks."""
     try:
         return _admit(wake.grant_id, wake.bot) is not None
     except Exception:  # noqa: BLE001 - a roster or record that cannot be read allows none
@@ -471,6 +472,8 @@ def _new_slot(state: Any, wake: _Wake) -> Any:
     # One wake's session, removed when its turn ends: nobody views its card.
     slot._dashboard_card_exempt = True
     slot.agent = wake.bot
+    # What the owner's Bot page shows of it; the session itself is unchanged.
+    wake_view.started(slot.key, wake.bot, wake.label)
     prompt = app_bot_wake.wake_prompt({wake.label: [wake.ref]})
     marks = (
         TEXT_INJECTED_META_KEY,
@@ -485,9 +488,15 @@ def _new_slot(state: Any, wake: _Wake) -> Any:
 
 
 def _drop_slot(state: Any, slot: Any) -> None:
+    # Before the slot leaves, for a driver that never reached its turn's end; a
+    # record the driver already ended with the turn's result is not changed.
+    wake_view.ended(slot, "cancelled")
     _GRANT_WAKE_SLOTS.discard(slot.key)
     if state._slots.pop(slot.key, None) is not None:
         _sync_dashboard_slots(state)
+        # The Bot page drops the running row and re-reads its list, which now holds
+        # the ended turn.
+        state.push_slots_update()
 
 
 async def _run_turn(state: Any, slot: Any) -> str:
@@ -569,6 +578,9 @@ async def _drive(
                 task = held.task
                 if task is not None and not task.done():
                     task.cancel()
+            # Before the first await, so a driver cancelled from here on keeps the
+            # turn's own result on the Bot page.
+            wake_view.ended(held, result)
             await asyncio.to_thread(_end, stream, current.bot, current.ref, result)
             following = await _next_allowed(pair)
             # The next turn's session takes this one's place in one step of the loop,

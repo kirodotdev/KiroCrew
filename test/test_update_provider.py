@@ -614,9 +614,9 @@ class TestCommandProviderNoShellAndTimeout:
     @pytest.mark.asyncio
     async def test_check_no_trusted_shell(self) -> None:
         p = CommandProvider(check_command="echo hi", apply_command="echo ok")
-        with patch(
-            "kiro_crew.platform.update_provider._shell_exec_args",
-            return_value=None,
+        with (
+            patch.object(sys, "platform", "linux"),  # Windows names its own refusal
+            patch("kiro_crew.platform.update_provider._shell_exec_args", return_value=None),
         ):
             result = await p.check()
         assert result.error == "no trusted shell found"
@@ -1537,7 +1537,7 @@ class TestOutputIsBounded:
         assert len(out) == _MAX_CAPTURED_OUTPUT
 
     @pytest.mark.asyncio
-    async def test_apply_discards_stdout_but_keeps_bounded_stderr(self) -> None:
+    async def test_unwanted_stdout_is_discarded_but_stderr_kept_bounded(self) -> None:
         from kiro_crew.platform.update_provider import (
             _MAX_CAPTURED_OUTPUT,
             _read_bounded_output,
@@ -1545,7 +1545,7 @@ class TestOutputIsBounded:
 
         proc = _fake_proc(stdout=b"chatter" * 5000, stderr=b"e" * (_MAX_CAPTURED_OUTPUT * 2))
         out, err = await _read_bounded_output(proc, timeout=5, want_stdout=False)
-        assert out == b"", "installer chatter nobody reads must not be buffered"
+        assert out == b"", "stdout nobody asked for must not be buffered"
         assert len(err) == _MAX_CAPTURED_OUTPUT
 
     @pytest.mark.asyncio

@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 
 import { screen, fireEvent, act, waitFor } from '@testing-library/react'
 
 import { renderWithProviders } from './helpers'
+import { ApiError } from '../api/apiError'
 import { LocalOverlayRoot } from '../components/overlayRoot'
 import { noteEscapeStoppedSpeech } from '../utils/speechStopKey'
 import WebPreviewPanel, { normalizeUrl, setSessionPreviewUrl, setSessionPreviewPending, isolatePreviewHost, isDashboardOrigin, withCacheBuster, httpEmbedRefusal, isPotentiallyTrustworthyHost } from '../components/WebPreviewPanel'
@@ -475,6 +476,21 @@ describe('WebPreviewPanel', () => {
     fireEvent.click(screen.getByTestId('web-preview-allow-origin'))
     await waitFor(() => expect(patchConfig).toHaveBeenCalledWith('dashboard.browser_local_origins', ['localhost:5173', '127.0.0.1:4200']))
     await waitFor(() => expect(screen.getByTitle('Web preview')).toBeInTheDocument())
+  })
+
+  it('names an unreadable config.json when the Allow save is refused, and links its note', async () => {
+    kirocrewConfig.mockResolvedValue({ dashboard: { browser_local_origins: ['localhost:5173'] } })
+    patchConfig.mockRejectedValue(new ApiError(500, 'failed to read config file', JSON.stringify({
+      error: 'failed to read config file', code: 'config_unreadable',
+    })))
+    await renderPanel(<WebPreviewPanel sessionKey="sess-1" />)
+    const input = screen.getByLabelText('Preview URL')
+    fireEvent.change(input, { target: { value: 'http://127.0.0.1:4200/app' } })
+    fireEvent.submit(input.closest('form') as HTMLFormElement)
+    fireEvent.click(screen.getByTestId('web-preview-allow-origin'))
+    expect(await screen.findByText("Failed to save. config.json can't be read.")).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Open the note in Notifications' })).toBeInTheDocument()
+    expect(screen.queryByText('failed to read config file')).toBeNull()
   })
 
   it('frames the exact origin the user listed, through the cookie-isolation host swap', async () => {

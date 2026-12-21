@@ -14,6 +14,7 @@ def main(argv: list[str] | None = None) -> int:
     one = sub.add_parser("connect", help="serve one channel server's bot tools on stdio")
     one.add_argument("--server", required=True)
     one.add_argument("--bot", required=True)
+    one.add_argument("--builtin", action="store_true", help="Kiro bot messaging's own server")
     gate = sub.add_parser("gate-file", help="run file_send's upload gate for a channel server")
     gate.add_argument("--server", required=True)
     posture = sub.add_parser("posture", help="ask the policy's account ceiling for a chat app")
@@ -28,7 +29,7 @@ def main(argv: list[str] | None = None) -> int:
         from kiro_crew.channel_host.file_gate import main as gate_file
 
         return gate_file(args.server)
-    return connect(args.server, args.bot)
+    return connect(args.server, args.bot, args.builtin)
 
 
 if __name__ == "__main__":

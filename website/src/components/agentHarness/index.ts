@@ -7,7 +7,7 @@
  */
 export { AgentPickerRow } from './AgentPickerRow'
 export { AgentStatusBadge } from './AgentStatusBadge'
-export { AgentDetailActions, AgentInstallDetail } from './AgentDetail'
+export { AgentDetailActions, AgentInstallDetail, RecheckStillMissing } from './AgentDetail'
 export { AgentNotReadyDetail, WorkloadPodSandboxHint, type AgentNotReadyReason } from './AgentNotReadyDetail'
 export { CopyCommand } from './CopyCommand'
 export { HarnessPickerList, type HarnessRowParts } from './HarnessPickerList'

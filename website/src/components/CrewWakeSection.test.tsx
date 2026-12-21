@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { render, screen, cleanup, waitFor, fireEvent } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
@@ -73,6 +73,22 @@ describe('CrewWakeSection', () => {
     expect(screen.getByText('every 15m')).toBeTruthy()
     expect(screen.getAllByTestId('wake-row')).toHaveLength(1)
     expect(screen.queryByText('Uses Global memory')).toBeNull()
+  })
+
+  it('rounds a next run to the nearest unit from an hour up and keeps the number', async () => {
+    const T0 = Date.UTC(2026, 0, 15, 12)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(T0)
+    onTestFinished(() => vi.useRealTimers())
+    const now = T0 / 1000
+    H.crons.mockResolvedValue({ jobs: [
+      { ...JOB, id: 'j3', name: 'three days', last_run_ts: null, next_run_ts: now + 2 * 86400 + 23 * 3600 },
+      { ...JOB, id: 'j4', name: 'one day', last_run_ts: null, next_run_ts: now + 86400 + 5 * 3600 },
+    ] })
+    wrap(<CrewWakeSection crew="kirocrew-autofix" memberId="kirocrew-autofix" isDefaultCrew={false} />)
+    const row = async (name: string) => (await screen.findByText(name)).closest('[data-testid="wake-row"]')?.textContent
+    expect(await row('three days')).toContain('in 3d')
+    expect(await row('one day')).toContain('in 1d')
   })
 
   it('shows a cut-off schedule in the tip on keyboard focus, never in a native title', async () => {
@@ -403,6 +419,18 @@ describe('CrewWakeSection — draft accounting and the visible Create', () => {
     expect(onDraftChange).toHaveBeenLastCalledWith(true)
     unmount()
     expect(onDraftChange).toHaveBeenLastCalledWith(false)
+  })
+
+  it('a new job whose sign-in wait is turned off and back on holds no typed work', async () => {
+    H.crons.mockResolvedValue({ jobs: [], host_sign_in: true })
+    const onDraftChange = vi.fn()
+    wrap(<CrewWakeSection crew="oncall" memberId="oncall" isDefaultCrew={false} onDraftChange={onDraftChange} />)
+    fireEvent.click(await screen.findByTestId('crew-wake-add'))
+    const sw = await screen.findByRole('switch', { name: "Wait for this computer's sign-in" })
+    fireEvent.click(sw)
+    await waitFor(() => expect(onDraftChange).toHaveBeenLastCalledWith(true))
+    fireEvent.click(sw)
+    await waitFor(() => expect(onDraftChange).toHaveBeenLastCalledWith(false))
   })
 
   it('hides the Schedule-page jump while the form is open — it would discard the draft', async () => {

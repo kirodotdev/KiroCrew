@@ -17,7 +17,8 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kiro_crew import beacon
+from kiro_crew import beacon, platform_compat
+from kiro_crew.atomic_write import retry_read_sharing_window
 from kiro_crew.cli_config_settings_checks import settings_value_error
 from kiro_crew.config import KiroCrewConfig, loader, loosening_provenance
 from kiro_crew.config.loader import (
@@ -36,6 +37,10 @@ from kiro_crew.config.resolution import (
     drop_extra_section_keys,
 )
 from kiro_crew.config.sections import _migrate_workspaces, _sanitize_bot_name
+from kiro_crew.config.sections_dashboard import (
+    dashboard_replacing_non_object,
+    previews_replacing_non_object,
+)
 from kiro_crew.config.sections_tailnet import TAILNET_OPENING_PATHS
 from kiro_crew.config.superseded_defaults import (
     ack_explicit_write_tree,
@@ -45,6 +50,7 @@ from kiro_crew.config.superseded_defaults import (
     adoption_summary,
     coerced_value_drift,
     coercion_summary,
+    drift_is_acked,
     drift_summary,
     drop_acks,
     drop_drifted_keys,
@@ -57,6 +63,7 @@ from kiro_crew.config.write_provenance import record_path
 from kiro_crew.hooks import safe_read_file
 from kiro_crew.sel import sel
 from kiro_crew.user_json import loads_user_json, strict_json_equal, strip_utf8_bom, wide_bom_reason
+from kiro_crew.windows_programs import editor_launch
 
 if TYPE_CHECKING:
     from kiro_crew.config.schema import ConfigEntry
@@ -330,6 +337,11 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
         d = cfg.to_dict(live=True)
         key = getattr(args, "key", None)
         _show_policy_registry_mode(d, key)
+        if isinstance(d.get("memory"), dict):
+            from kiro_crew import pinned_memory
+
+            # The runtime's reading, so a half-read config prints off here too.
+            d["memory"]["pinned_memory"] = pinned_memory.effective_mode(cfg)
         sel().log_api_access(
             caller="cli",
             operation="config_get",
@@ -395,9 +407,11 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                 sys.exit(1)
 
             local_warnings: list[str] = []
+            file_before: list[dict] = []
 
             def _mutate_from_file(cur: dict) -> dict:
                 local_warnings.clear()
+                file_before[:] = [cur]
                 # Every new or changed workspace dir must exist, as on a base write.
                 # The overlay wins over config.json, so for ``--local`` an entry is
                 # "unchanged" against what is in force now: the base with this
@@ -472,6 +486,19 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     print(f"⚠  {warning}", file=sys.stderr)
             else:
                 print(f"✅ Config loaded from {file_path}")
+            # Per top-level key, as the keyed writes judge theirs: for ``--local``
+            # the value that loads, merged over config.json. A top-level key with a
+            # literal dot names no section the loader reads, so it moves nothing.
+            moves = [
+                (top, file_before[0].get(top, _MISSING), data.get(top, _MISSING))
+                for top in dict.fromkeys([*file_before[0], *data])
+                if "." not in top
+            ]
+            if use_local:
+                moves = [
+                    (top, _loaded_at(top, old), _loaded_at(top, new)) for top, old, new in moves
+                ]
+            _print_restart_hint(moves, base=not use_local)
             gateway_section = data.get("mcp_gateway")
             if isinstance(gateway_section, dict):
                 _warn_unapproved_share_names(_SHARE_LIST_KEY, gateway_section.get("stub_servers"))
@@ -516,11 +543,13 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
             # value outside it is to degrade the setting with a WARNING nobody
             # reads. `stt.provider off` was accepted this way while `off` did not
             # exist, and the loader turned it into the one provider the user was
-            # trying to escape (kirodotdev/KiroCrew#13179).
+            # trying to escape (kirodotdev/KiroCrew#13179). An object is checked
+            # leaf by leaf, so `agent '{"sandbox": "zzz"}'` is refused as
+            # `agent.sandbox zzz` is.
             try:
-                parsed = _declared_enum_value(key, parsed)
+                parsed = _declared_enum_leaves(key, parsed)
             except ValueError as enum_error:
-                print(f"❌ {key}: {enum_error}", file=sys.stderr)
+                print(f"❌ {enum_error}", file=sys.stderr)
                 sys.exit(1)
             # `stt.threads` stores an int but accepts `auto` as the spelling of 0.
             # Refused here rather than written and degraded at load, for the same
@@ -654,7 +683,9 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     resources=f"{key}={json.dumps(parsed)}",
                 )
                 print(f"✅ {key} = {json.dumps(parsed)} (saved to config.local.json)")
-                _print_restart_hint(key, _loaded_at(key, local_before[0]), _loaded_at(key, parsed))
+                _print_restart_hint(
+                    [(key, _loaded_at(key, local_before[0]), _loaded_at(key, parsed))]
+                )
                 if dropped:
                     _print_dropped_overlay_keys(key, dropped)
                 _warn_if_bot_name_altered(key, parsed)
@@ -697,10 +728,10 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     resources=f"{key}={json.dumps(parsed)}",
                 )
                 print(f"✅ {key} = {json.dumps(parsed)}")
-                shadowed = _overlay_shadowing_keys(_written_leaf_paths(key, parsed))
+                shadowed = _written_leaves_overlay_decides(key, parsed)
                 if shadowed:
                     _print_overlay_shadowed_keys(sorted({_addressable_key(s) for s in shadowed}))
-                _print_restart_hint(key, base_before[0], parsed, base=True)
+                _print_restart_hint([(key, base_before[0], parsed)], base=True)
                 bot_name = ("agent", "bot_name")
                 if not any(bot_name[: len(s)] == s for s in shadowed):
                     # A shadowed name never loads, so its sanitized spelling
@@ -712,7 +743,8 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
     elif action == "edit":
 
         p = config_path()
-        if not p.exists():
+        # A dangling link is a config.json that cannot be read, not a fresh install.
+        if not p.exists() and not p.is_symlink():
             cfg = KiroCrewConfig()
             cfg.save()
             print(f"👻 Created default config: {p}")
@@ -740,13 +772,38 @@ def _run_editor(editor: str, path: Path) -> int:
 
     Ctrl-C is the editor's to handle, but the terminal also sends it to this process
     while the editor runs a shell command, so SIGINT is ignored here until it exits.
+
+    On Windows ``windows_programs.editor_launch`` chooses how it starts, and an editor
+    that ``CreateProcess`` cannot start prints one line here and exits 1.
     """
-    with subprocess.Popen([editor, str(path)], env=dict(os.environ)) as proc:
+    try:
+        proc = subprocess.Popen(editor_launch(editor, path), env=dict(os.environ))
+    except OSError as e:
+        if not platform_compat.IS_WINDOWS:
+            raise
+        print(
+            f"❌ Could not start the editor {editor!r} ({e.strerror or e}); nothing was "
+            "written. Set EDITOR to one program on PATH with no arguments, e.g. notepad",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    with proc:
         previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
         try:
             return proc.wait()
         finally:
             signal.signal(signal.SIGINT, previous)
+
+
+def _read_config_for_edit() -> str:
+    """``config.json`` as the loader reads it, retrying the Windows sharing window.
+
+    A sync client or a virus scanner can hold the file open for a moment without read
+    sharing, which fails the read with ``PermissionError``; the loader retries that
+    window, so the edit's reads do too.
+    """
+    path = config_path()
+    return retry_read_sharing_window(lambda: read_endorsed_config_text(path), path)
 
 
 def _edit_config_endorsed(editor: str) -> None:
@@ -760,11 +817,16 @@ def _edit_config_endorsed(editor: str) -> None:
     loosening_provenance.refuse_save_if_pending(loosening_provenance.LEAF_CONFIG)
     try:
         # As the loader reads it, so bytes swapped onto the file are never what is edited.
-        original_text = read_endorsed_config_text(config_path())
+        original_text = _read_config_for_edit()
     except UnicodeDecodeError as e:
         print(
             f"❌ {config_path()} is not UTF-8 text, so it cannot be edited here: {e}",
             file=sys.stderr,
+        )
+        sys.exit(1)
+    except PermissionError as e:
+        print(
+            f"❌ Could not read {config_path()}, so the editor was not opened: {e}", file=sys.stderr
         )
         sys.exit(1)
     original = original_text.encode("utf-8")
@@ -817,9 +879,13 @@ def _edit_config_endorsed(editor: str) -> None:
 
         def _mutate(_cur: dict) -> dict:
             try:
-                current: str | None = read_endorsed_config_text(config_path())
+                current: str | None = _read_config_for_edit()
             except (FileNotFoundError, UnicodeDecodeError):
                 current = None
+            except PermissionError as e:
+                raise ConfigWriteRefused(
+                    f"Could not read {config_path()}, so this edit was not saved: {e}"
+                ) from e
             if current != original_text:
                 raise ConfigWriteRefused(
                     "config.json changed while the editor was open, so this edit was not saved"
@@ -832,6 +898,16 @@ def _edit_config_endorsed(editor: str) -> None:
             update_config_locked(config_path(), mutate=_mutate, on_corrupt="reset")
         except (ConfigReadError, ConfigWriteRefused) as e:
             print(f"❌ {e}{kept}", file=sys.stderr)
+            sys.exit(1)
+        except OSError as e:
+            # A write still refused past its retry names the kept copy too. On Windows
+            # a PermissionError that gets this far is another program's hold: the
+            # harness mask refuses the staging copy before the editor runs.
+            if platform_compat.IS_WINDOWS and isinstance(e, PermissionError):
+                hint = f"❌ Could not write {config_path()} (another program may have it open): {e}"
+            else:
+                hint = _sandboxed_config_write_hint(e) or f"❌ Could not write {config_path()}: {e}"
+            print(f"{hint.removesuffix('.')}{kept}", file=sys.stderr)
             sys.exit(1)
         keep = False
         print(f"✅ Saved {config_path()}")
@@ -951,7 +1027,7 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
         # one of them: the operator already answered for that key, so sweeping it
         # up here would silently undo their decision. Naming a key explicitly
         # still acts on it -- that is the operator saying so again.
-        drifted = [e for e in drifted if e.dotted_key not in acked]
+        drifted = [e for e in drifted if not drift_is_acked(e, acked)]
         if not drifted and not coerced:
             print("✅ Nothing left to act on — every remaining value is acknowledged.")
             print("   Name a key explicitly to change one of those.")
@@ -967,8 +1043,10 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
         def _mutate(existing: dict) -> dict:
             # Re-detect inside the lock: the document read above is a snapshot, and
             # removing a key whose value changed since would discard a live choice.
+            # The row is what was selected, not its key: a key can have a row per old
+            # default, and a value moved from one of them to another is a new choice.
             fresh_entries = [
-                e for e in superseded_default_drift(existing, acked={}) if e.dotted_key in keys
+                e for e in superseded_default_drift(existing, acked={}) if e in drifted
             ]
             fresh = [e.dotted_key for e in fresh_entries]
             # An auto-adopt row is one-shot: record it as adopted BEFORE the removal,
@@ -1090,11 +1168,11 @@ def _defaults_cmd(args: argparse.Namespace) -> None:
         return
 
     for entry in drifted:
-        mark = "✅ acknowledged as intentional" if entry.dotted_key in acked else "ℹ️ "
+        mark = "✅ acknowledged as intentional" if drift_is_acked(entry, acked) else "ℹ️ "
         print(f"{mark} {drift_summary(entry)}\n")
     for centry, stored in coerced:
         print(f"ℹ️  {coercion_summary(centry, stored)}\n")
-    if coerced or any(e.dotted_key not in acked for e in drifted):
+    if coerced or any(not drift_is_acked(e, acked) for e in drifted):
         print("Take the current defaults:  kirocrew config defaults --adopt")
         print("Affirm your values:         kirocrew config defaults --keep")
         print("Either accepts specific keys, e.g. --keep session.autocompact_pct")
@@ -1187,6 +1265,22 @@ def _written_leaf_paths(key: str, value: object) -> list[tuple[str, ...]]:
     return out
 
 
+def _written_leaves_overlay_decides(key: str, value: object) -> set[tuple[str, ...]]:
+    """The overlay key paths that decide a leaf a base ``config set <key> <value>`` wrote.
+
+    :func:`_overlay_shadowing_keys` over :func:`_written_leaf_paths`, less an empty
+    object written where the overlay holds an object: the deep merge keeps the
+    overlay's keys over it, so the write still clears every other key there.
+    """
+    overlay = _read_overlay()
+    depth = len(key.split("."))
+    return {
+        path
+        for path in _overlay_shadowing_keys(_written_leaf_paths(key, value))
+        if not (_leaf_at(value, path[depth:]) == {} and isinstance(_leaf_at(overlay, path), dict))
+    }
+
+
 def _addressable_key(path: tuple[str, ...]) -> str:
     """Spell *path* as a dotted key ``config get``/``config set`` can address.
 
@@ -1220,14 +1314,14 @@ def _print_overlay_shadowed_keys(keys: list[str]) -> None:
 
 
 def _print_restart_hint(
-    key: str,
-    before: object,
-    after: object,
+    moves: list[tuple[str, object, object]],
     base: bool = False,
 ) -> None:
     """Say that a running gateway keeps the old value of the ``restart=True`` keys a set moved.
 
-    The config watcher reloads such a key but no applier adopts it, so each leaf the
+    *moves* holds one ``(key, before, after)`` per key the write replaced: one for a
+    keyed ``config set``, one per top-level key for a ``--file`` document. The config
+    watcher reloads such a key but no applier adopts it, so each leaf the
     write set or dropped whose value moved and that the overlay does not shadow (a
     shadowed one never loads) is checked on its own, as ``config defaults --adopt``
     does per key. A leaf dropped from the overlay counts too: the base value it
@@ -1238,20 +1332,22 @@ def _print_restart_hint(
     # the other config actions never need.
     from kiro_crew.config.schema import requires_restart
 
-    depth = len(key.split("."))
     keys: list[str] = []
-    # Both sides: replacing an object can drop a leaf the write never names.
-    leaves = _written_leaf_paths(key, after)
-    if before is not _MISSING:
-        leaves += [leaf for leaf in _written_leaf_paths(key, before) if leaf not in leaves]
-    for leaf in leaves:
-        if base and _overlay_shadowing_keys([leaf]):
-            continue
-        if _leaf_at(before, leaf[depth:]) == _leaf_at(after, leaf[depth:]):
-            continue
-        dotted = _addressable_key(leaf)
-        if requires_restart(dotted) and dotted not in keys:
-            keys.append(dotted)
+    for key, before, after in moves:
+        depth = len(key.split("."))
+        # Both sides: replacing an object can drop a leaf the write never names.
+        leaves: list[tuple[str, ...]] = []
+        for side in (after, before):
+            if side is not _MISSING:
+                leaves += [leaf for leaf in _written_leaf_paths(key, side) if leaf not in leaves]
+        for leaf in leaves:
+            if base and _overlay_shadowing_keys([leaf]):
+                continue
+            if _leaf_at(before, leaf[depth:]) == _leaf_at(after, leaf[depth:]):
+                continue
+            dotted = _addressable_key(leaf)
+            if requires_restart(dotted) and dotted not in keys:
+                keys.append(dotted)
     if keys:
         print(
             "Restart the gateway for a running instance to pick up: "
@@ -1477,12 +1573,35 @@ def _print_dropped_overlay_keys(key: str, dropped: list[str]) -> None:
 def _dict_set_create(d: dict, key: str, value: object) -> None:
     """Set a value in a nested dict, creating intermediate dicts as needed."""
     parts = key.split(".")
+    before = {parts[0]: d[parts[0]]} if parts[0] in d else {}
     cur = d
-    for p in parts[:-1]:
+    for i, p in enumerate(parts[:-1]):
         if p not in cur or not isinstance(cur[p], dict):
-            cur[p] = {}
+            cur[p] = _replacement(parts[: i + 1], cur, {})
         cur = cur[p]
-    cur[parts[-1]] = value
+    cur[parts[-1]] = _replacement(parts, cur, value)
+    if len(parts) > 1:
+        # The whole section as written, over what it replaced: a key under a
+        # replaced ``dashboard`` can be the ``feature_previews`` map itself.
+        d[parts[0]] = _replacement(parts[:1], before, d[parts[0]])
+
+
+def _replacement(path: list[str], parent: dict, value: object) -> object:
+    """*value* as it is stored at *path* in *parent*, over what *parent* holds there.
+
+    A ``dashboard`` or ``dashboard.feature_previews`` stored as a non-object reads as
+    every preview off, so a map that replaces it keeps the default-on previews it does
+    not name off.
+    """
+    if not (
+        path[-1] in parent and not isinstance(parent[path[-1]], dict) and isinstance(value, dict)
+    ):
+        return value
+    if path == ["dashboard"]:
+        return dashboard_replacing_non_object(value)
+    if path == ["dashboard", "feature_previews"]:
+        return previews_replacing_non_object(value)
+    return value
 
 
 def _declared_entry(key: str) -> ConfigEntry | None:
@@ -1574,6 +1693,26 @@ def _declared_enum_value(key: str, value: object) -> object:
                 return candidate
     allowed = ", ".join(str(v) for v in entry.enum_values)
     raise ValueError(f"{value!r} is not one of the selectable values: {allowed}")
+
+
+def _declared_enum_leaves(key: str, value: object) -> object:
+    """:func:`_declared_enum_value` at *key*, then at every leaf of an object *value*.
+
+    An object written at a key above a declared enum holds each such leaf to it as
+    the dotted key would, and writes it in the enum's own spelling. A ``null`` leaf
+    is not checked: it is saved as before. The ``ValueError`` names the dotted key
+    it is about.
+    """
+    try:
+        value = _declared_enum_value(key, value)
+    except ValueError as error:
+        raise ValueError(f"{key}: {error}") from None
+    if not isinstance(value, dict):
+        return value
+    return {
+        name: leaf if leaf is None else _declared_enum_leaves(f"{key}.{name}", leaf)
+        for name, leaf in value.items()
+    }
 
 
 def _stt_model_canonical(value: str) -> str | None:

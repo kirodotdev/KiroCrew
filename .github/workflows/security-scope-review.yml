@@ -219,6 +219,7 @@ jobs:
       in_scope: ${{ steps.scope.outputs.in_scope }}
       override: ${{ steps.human_override.outputs.active }}
       override_actor: ${{ steps.human_override.outputs.actor }}
+      override_by: ${{ steps.human_override.outputs.by }}
     steps:
       # Measurement only: counts this job's GitHub API calls by kind so the
       # shared GITHUB_TOKEN quota can be attributed per workflow. Every later
@@ -466,6 +467,9 @@ jobs:
           if [ -n "$actor" ] && [ -n "$source" ]; then
             echo "active=true" >> "$GITHUB_OUTPUT"
             echo "actor=$actor" >> "$GITHUB_OUTPUT"
+            # Line 3 of the record names an agent sign-off and the person it acted for.
+            by="$(printf '%s\n' "$record" | sed -nE '3s/^<!-- ai-review-agent-signoff on_behalf_of=([^ ]+) grant=([^ ]+) -->$/Agent sign-off on behalf of @\1/p')"
+            echo "by=${by:-Human judgment by @$actor}" >> "$GITHUB_OUTPUT"
             echo "source=$source" >> "$GITHUB_OUTPUT"
           else
             echo "active=false" >> "$GITHUB_OUTPUT"
@@ -2030,6 +2034,7 @@ jobs:
           ADJUDICATE_RESULT: ${{ needs.adjudicate.result }}
           HUMAN_OVERRIDE: ${{ needs.generate.outputs.override }}
           OVERRIDE_ACTOR: ${{ needs.generate.outputs.override_actor }}
+          OVERRIDE_BY: ${{ needs.generate.outputs.override_by }}
           REDACTOR: ${{ steps.redactor.outputs.redactor }}
           # The trusted committed-blob harness the fold step staged. The
           # conclusion table is run from HERE, never from the merge-ref checkout,
@@ -2044,7 +2049,7 @@ jobs:
               echo "$MARKER"
               echo "## Security Scope Review -- ✅ human override accepted"
               echo
-              echo "_@$OVERRIDE_ACTOR overrode this lane for \`$HEAD\` via \`/ai-review override\` (this commit only)._"
+              echo "_${OVERRIDE_BY:-Human judgment by @$OVERRIDE_ACTOR} overrode this lane for \`$HEAD\` via \`/ai-review override\` (this commit only)._"
               # STAMPED, because this body is a completed verdict FOR THIS HEAD:
               # the override record the generate stage read is keyed to $HEAD, so
               # the acceptance is attributable to this revision on the human's own
@@ -3026,9 +3031,10 @@ jobs:
           WHY: ${{ steps.post.outputs.why }}
           HUMAN_OVERRIDE: ${{ needs.generate.outputs.override }}
           OVERRIDE_ACTOR: ${{ needs.generate.outputs.override_actor }}
+          OVERRIDE_BY: ${{ needs.generate.outputs.override_by }}
         run: |
           if [ "$HUMAN_OVERRIDE" = "true" ]; then
-            echo "Human judgment by $OVERRIDE_ACTOR overrides Security Scope Review for $HEAD. Passing gate."
+            echo "${OVERRIDE_BY:-Human judgment by @$OVERRIDE_ACTOR} overrides Security Scope Review for $HEAD. Passing gate."
             exit 0
           fi
           # A TRI-STATE, matched on the LITERAL `false` rather than on "not

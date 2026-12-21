@@ -7,6 +7,7 @@ import { NavigationLeaveGuardProvider, useMayLeaveForNavigation } from '../../co
 import { __resetPanelTabs } from '../../hooks/usePanelTabs'
 import { browserStageStore } from '../../hooks/useBrowserLive.stage'
 import { MotionGlobalConfig } from 'framer-motion'
+import { setActiveSlot } from '../../store/chatSlice'
 
 /* The crewmate's schedules, on the Profile card (crewmate-panel IA).
  *
@@ -27,16 +28,26 @@ import { MotionGlobalConfig } from 'framer-motion'
  *     legacy one.
  *   - The unsaved-draft guards that matter on this surface still ask: the
  *     card's own close / back / outside-click, a crewmate switch from the
- *     switcher, a team row, the narrow-window Back, a driving-session row, the
- *     route itself, and a reload — and an in-flight create is never discardable.
+ *     switcher, a team row, the narrow-window Back, a driving-session row, a
+ *     closed-session link, the route itself, and a reload — and an in-flight
+ *     create is never discardable.
  *     Panel-only hides, file opens, Side Chat switches, and Workspace from a
  *     FLOATING card keep the Profile draft mounted and therefore do not ask;
  *     Workspace from the DOCKED column unmounts the card and does.
  */
 
+/** A closed worker session a Bot's reply links to (#55751): on disk, not open. */
+const CLOSED = vi.hoisted(() => ({ key: 'chat-138-1784661951', stem: 'dashboard_chat-138-1784661951', title: 'Worker report' }))
+/** How each closed-session click ended, kept outside the pane stub, which a Bot switch remounts. */
+const closedOutcome = vi.hoisted(() => vi.fn())
+
 vi.mock('../../api/client', () => ({
   api: {
     members: vi.fn(),
+    // A closed-session link's lookup and the resume its click starts. The resume
+    // never answers: the case asks only what was requested.
+    sessionMeta: vi.fn(() => Promise.resolve({ key: CLOSED.stem, title: CLOSED.title })),
+    resumeChatSlot: vi.fn(() => new Promise(() => {})),
     // The owner check behind Import from file (`useViewerIsNotOwner`): the owner.
     viewerOwnerOk: vi.fn(() => Promise.resolve(true)),
     teams: { list: vi.fn(() => Promise.resolve({ teams: [] })) },
@@ -111,36 +122,59 @@ vi.mock('../../utils/terminalRegistry', () => ({
   useTerminalEnabled: () => true,
   useTerminalTitle: () => 'Terminal',
 }))
-vi.mock('../../components/ChatPane', () => ({
-  // Driving-session and quiet-chat links are page-owned exits from the pushed
-  // schedule form, so the stub exposes both callbacks directly. File and Side
-  // Chat actions stay inside the Members page and must leave Profile mounted.
-  default: ({
-    slotKey,
-    onSessionOpen,
-    onOpenCrewWorkLog,
-    openSideChat,
-    onFileOpen,
-    threads,
-  }: {
-    slotKey: string
-    onSessionOpen?: (k: string) => void
-    onOpenCrewWorkLog?: () => void
-    openSideChat?: (slot: string) => boolean
-    onFileOpen?: (path: string) => void
-    threads?: { onOpen?: (mid: string) => void }
-  }) => (
-    <div data-testid="chat-pane-stub">
-      {slotKey}
-      <button onClick={() => onSessionOpen?.('chat-77')}>Open driving session</button>
-      <button onClick={onOpenCrewWorkLog}>Open quiet sessions</button>
-      <button onClick={() => openSideChat?.(slotKey)}>Open side chat</button>
-      <button onClick={() => onFileOpen?.('/tmp/readme.md')}>Open file</button>
-      {/* A reply's thread footer, offered only while reply threads are on. */}
-      {threads?.onOpen && <button onClick={() => threads.onOpen?.('m-1')}>Open reply thread</button>}
-    </div>
-  ),
-}))
+vi.mock('../../components/ChatPane', async () => {
+  const { useContext, useState } = await import('react')
+  const { ClosedSessionCtx } = await import('../../components/markdown/contexts')
+  /** What a transcript link to a CLOSED session asks of the page's provider. */
+  function ClosedSessionProbe() {
+    const closed = useContext(ClosedSessionCtx)
+    const [answer, setAnswer] = useState('')
+    return (
+      <>
+        <button onClick={() => { void closed.lookup?.(CLOSED.key).then((row) => setAnswer(row?.title ?? 'none')) }}>Look up closed session</button>
+        <button onClick={() => { void closed.open?.({ key: CLOSED.stem, title: CLOSED.title }).then((a) => { closedOutcome(a); setAnswer(a) }) }}>Open closed session</button>
+        <span data-testid="closed-session-answer">{answer}</span>
+      </>
+    )
+  }
+  return {
+    // Driving-session, closed-session and quiet-chat links are page-owned exits
+    // from the pushed schedule form, so the stub exposes them directly. File and
+    // Side Chat actions stay inside the Members page and must leave Profile mounted.
+    default: ({
+      slotKey,
+      onSessionOpen,
+      onOpenCrewWorkLog,
+      onOpenCapabilities,
+      openSideChat,
+      onFileOpen,
+      threads,
+    }: {
+      slotKey: string
+      onSessionOpen?: (k: string) => void
+      onOpenCrewWorkLog?: () => void
+      onOpenCapabilities?: (member: string, fix: 'capabilities' | 'member' | 'profile' | 'harness') => void
+      openSideChat?: (slot: string) => boolean
+      onFileOpen?: (path: string) => void
+      threads?: { onOpen?: (mid: string) => void }
+    }) => (
+      <div data-testid="chat-pane-stub">
+        {slotKey}
+        <button onClick={() => onSessionOpen?.('chat-77')}>Open driving session</button>
+        <ClosedSessionProbe />
+        <button onClick={onOpenCrewWorkLog}>Open quiet sessions</button>
+        {/* An error card's fixes: this bot's harness, another member's Capabilities. */}
+        <button onClick={() => onOpenCapabilities?.(slotKey.replace('member-', ''), 'profile')}>Open bot harness</button>
+        <button onClick={() => onOpenCapabilities?.('reviewer', 'capabilities')}>Open other capabilities</button>
+        <button onClick={() => onOpenCapabilities?.('', 'harness')}>Open agent harness setting</button>
+        <button onClick={() => openSideChat?.(slotKey)}>Open side chat</button>
+        <button onClick={() => onFileOpen?.('/tmp/readme.md')}>Open file</button>
+        {/* A reply's thread footer, offered only while reply threads are on. */}
+        {threads?.onOpen && <button onClick={() => threads.onOpen?.('m-1')}>Open reply thread</button>}
+      </div>
+    ),
+  }
+})
 // The reply thread itself is not this file's business: the case that opens one
 // only asks whether it is still on screen.
 vi.mock('./ThreadPanel', () => ({ default: () => <div data-testid="thread-panel" /> }))
@@ -194,10 +228,11 @@ function mockRoster(members: Array<Record<string, unknown>>) {
   )
 }
 
-/** Opens `name`'s thread. The roster rows are the only `name` text on screen then. */
+/** Opens `name`'s thread, and answers the page's store. The roster rows are the only
+ *  `name` text on screen then. */
 async function openCrewmate(name = 'oncall', alsoRoster: string[] = []) {
   mockRoster([name, ...alsoRoster].map((n) => row({ name: n, slug: n, slot_key: `member-${n}` })))
-  renderWithProviders(
+  const { store } = renderWithProviders(
     <NavigationLeaveGuardProvider>
       <MembersPage />
       <LeaveProbe />
@@ -207,6 +242,7 @@ async function openCrewmate(name = 'oncall', alsoRoster: string[] = []) {
   fireEvent.click(await screen.findByText(name))
   await waitFor(() => expect(screen.getByTestId('chat-pane-stub')).toHaveTextContent(`member-${name}`))
   await screen.findByTestId('member-identity-pill')
+  return store
 }
 
 /** The header pill opens the card; its Schedules tab is the list. */
@@ -293,6 +329,8 @@ const askToLeave = () => {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // Back to the factory's answer: a case may hold a check pending.
+  vi.mocked(api.sessionMeta).mockReset()
   localStorage.clear()
   delete (window as unknown as { __kirocrewPluginHandlesFiles?: boolean }).__kirocrewPluginHandlesFiles
   __resetPanelTabs()
@@ -432,6 +470,22 @@ describe('MembersPage Profile card Schedules tab', () => {
     navigateSpy.mockClear()
     fireEvent.click(screen.getByTestId('crew-schedule-open-all'))
     await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith('/schedule'))
+  })
+
+  it('an error card\'s harness fix opens this bot\'s Profile tab in place; another fix leaves', async () => {
+    await openCrewmate()
+    navigateSpy.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Open bot harness' }))
+    const card = await screen.findByTestId('crew-profile-panel')
+    expect(within(card).getByRole('tab', { name: 'Profile' })).toHaveAttribute('aria-selected', 'true')
+    // The Profile tab's settings load lazily, then open the harness page; wait for
+    // that page so every lazy resolution lands inside the test.
+    await within(card).findByTestId('crew-profile-setting-page-acp_backend', {}, { timeout: 5000 })
+    expect(navigateSpy).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Open other capabilities' }))
+    await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith('/capabilities?tab=crews&crew=reviewer&pane=capabilities', { state: undefined }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open agent harness setting' }))
+    await waitFor(() => expect(navigateSpy).toHaveBeenCalledWith('/settings/agent', { state: undefined }))
   })
 
   it('reopens Sessions when its quiet-chat link is used again from another card tab', async () => {
@@ -667,7 +721,7 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
     // remount destroys typed work, the switch asks first.
     await openDraft('oncall', ['scribe'])
     const pickScribe = async () => {
-      fireEvent.click(screen.getByTestId('crewmate-switcher'))
+      fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
       const list = await screen.findByTestId('crewmate-switcher-list')
       fireEvent.click(within(list).getByRole('option', { name: /scribe/ }))
     }
@@ -727,6 +781,111 @@ describe('MembersPage Profile card — unsaved schedule draft', () => {
     await answer('Cancel')
     expect(screen.getByDisplayValue('Check the board')).toBeInTheDocument()
     expect(navigateSpy).not.toHaveBeenCalledWith(expect.stringContaining('/chat'))
+  })
+
+  it('a closed-session link is looked up, and asks before it resumes the session on the chat page over a draft (#55751)', async () => {
+    // A bare `/chat?sid=` names no open session there, so the link resumes the
+    // session first: a kept draft must resume nothing.
+    await openDraft()
+    navigateSpy.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Look up closed session' }))
+    await waitFor(() => expect(screen.getByTestId('closed-session-answer')).toHaveTextContent(CLOSED.title))
+    expect(api.sessionMeta).toHaveBeenCalledWith(CLOSED.key)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open closed session' }))
+    await answer('Cancel')
+    await waitFor(() => expect(screen.getByTestId('closed-session-answer')).toHaveTextContent('superseded'))
+    expect(screen.getByDisplayValue('Check the board')).toBeInTheDocument()
+    expect(api.resumeChatSlot).not.toHaveBeenCalled()
+    expect(navigateSpy).not.toHaveBeenCalledWith('/chat')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open closed session' }))
+    await answer('Discard')
+    await waitFor(() => expect(screen.getByTestId('closed-session-answer')).toHaveTextContent('opened'))
+    expect(api.resumeChatSlot).toHaveBeenCalledWith(CLOSED.stem, CLOSED.title)
+    expect(navigateSpy).toHaveBeenCalledWith('/chat')
+  })
+
+  it('a closed-session link asks about a draft typed while its check runs, and a kept draft resumes nothing (#55751)', async () => {
+    await openCrewmate()
+    navigateSpy.mockClear()
+    let finishCheck!: () => void
+    vi.mocked(api.sessionMeta).mockImplementationOnce(() => new Promise((resolve) => {
+      finishCheck = () => resolve({ key: CLOSED.stem, title: CLOSED.title })
+    }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open closed session' }))
+    await waitFor(() => expect(api.sessionMeta).toHaveBeenCalledWith(CLOSED.stem))
+    await openSchedulesTab()
+    await openCreateForm()
+    await typeDraft()
+
+    await act(async () => { finishCheck() })
+    await answer('Cancel')
+    await waitFor(() => expect(screen.getByTestId('closed-session-answer')).toHaveTextContent('superseded'))
+    expect(screen.getByDisplayValue('Check the board')).toBeInTheDocument()
+    expect(api.resumeChatSlot).not.toHaveBeenCalled()
+    expect(navigateSpy).not.toHaveBeenCalledWith('/chat')
+  })
+
+  it('a closed-session link whose check is still running opens nothing once another Bot is picked (#55751)', async () => {
+    await openCrewmate('oncall', ['scribe'])
+    navigateSpy.mockClear()
+    let finishCheck!: () => void
+    vi.mocked(api.sessionMeta).mockImplementationOnce(() => new Promise((resolve) => {
+      finishCheck = () => resolve({ key: CLOSED.stem, title: CLOSED.title })
+    }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open closed session' }))
+    await waitFor(() => expect(api.sessionMeta).toHaveBeenCalledWith(CLOSED.stem))
+    fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
+    fireEvent.click(within(await screen.findByTestId('crewmate-switcher-list')).getByRole('option', { name: /scribe/ }))
+    await waitFor(() => expect(screen.getByTestId('chat-pane-stub')).toHaveTextContent('member-scribe'))
+
+    await act(async () => { finishCheck() })
+    await waitFor(() => expect(closedOutcome).toHaveBeenCalledWith('superseded'))
+    expect(api.resumeChatSlot).not.toHaveBeenCalled()
+    expect(navigateSpy).not.toHaveBeenCalledWith('/chat')
+    expect(screen.getByTestId('chat-pane-stub')).toHaveTextContent('member-scribe')
+  })
+
+  it("a closed-session link whose check is still running leaves another exit's draft question alone (#55751)", async () => {
+    // One confirm dialog serves the page, and a second question answers the first
+    // "no": the check returning must not take over the Bot switch's question.
+    await openDraft('oncall', ['scribe'])
+    navigateSpy.mockClear()
+    let finishCheck!: () => void
+    vi.mocked(api.sessionMeta).mockImplementationOnce(() => new Promise((resolve) => {
+      finishCheck = () => resolve({ key: CLOSED.stem, title: CLOSED.title })
+    }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open closed session' }))
+    await waitFor(() => expect(api.sessionMeta).toHaveBeenCalledWith(CLOSED.stem))
+    fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
+    fireEvent.click(within(await screen.findByTestId('crewmate-switcher-list')).getByRole('option', { name: /scribe/ }))
+    await screen.findByRole('dialog')
+
+    await act(async () => { finishCheck() })
+    await waitFor(() => expect(closedOutcome).toHaveBeenCalledWith('superseded'))
+    await answer('Discard')
+    await waitFor(() => expect(screen.getByTestId('chat-pane-stub')).toHaveTextContent('member-scribe'))
+    expect(api.resumeChatSlot).not.toHaveBeenCalled()
+    expect(navigateSpy).not.toHaveBeenCalledWith('/chat')
+  })
+
+  it('a closed-session link whose check is still running opens nothing once a session is picked elsewhere (#55751)', async () => {
+    const store = await openCrewmate()
+    navigateSpy.mockClear()
+    let finishCheck!: () => void
+    vi.mocked(api.sessionMeta).mockImplementationOnce(() => new Promise((resolve) => {
+      finishCheck = () => resolve({ key: CLOSED.stem, title: CLOSED.title })
+    }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open closed session' }))
+    await waitFor(() => expect(api.sessionMeta).toHaveBeenCalledWith(CLOSED.stem))
+    // The person's own switch from outside the page (the command palette, say).
+    act(() => { store.dispatch(setActiveSlot('chat-picked')) })
+
+    await act(async () => { finishCheck() })
+    await waitFor(() => expect(closedOutcome).toHaveBeenCalledWith('superseded'))
+    expect(api.resumeChatSlot).not.toHaveBeenCalled()
+    expect(navigateSpy).not.toHaveBeenCalledWith('/chat')
   })
 
   it('holds a reload while a draft is open, and lets go once it is discarded', async () => {
@@ -1126,7 +1285,7 @@ describe('MembersPage Profile card — Goals retention and delivery', () => {
 
   it.each(['goal', 'milestone'] as const)('keeps the %s draft on a declined member switch', async kind => {
     const input = await openGoalsDraft(kind)
-    fireEvent.click(screen.getByTestId('crewmate-switcher'))
+    fireEvent.keyDown(screen.getByTestId('crewmate-switcher'), { key: 'ArrowDown' })
     fireEvent.click(await screen.findByRole('option', { name: /scout/i }))
     await answer('Cancel')
     expect(input).toHaveValue(draftText)

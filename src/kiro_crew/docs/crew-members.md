@@ -37,7 +37,7 @@ opens the Bot as clicking its roster row does.
 | Workspace | The folder it reads and writes | the folder your `default_workspace` names — as does a name no workspace matches |
 | Memory store | The database its learned facts, rules and briefing live in | allocated for it at creation |
 | Model | Default model for its sessions | the template's pinned model, then the global default |
-| Reasoning effort | How long its sessions think before answering | the global default, or its role effort for a background worker crew; ignored by models that do not reason |
+| Reasoning effort | How long its sessions think before answering. In the Bot's own chat it covers the messages you type; a turn nobody sent (a worker report, a work-ledger wake, a heartbeat), and a card you click there, runs at `agent.role_efforts.bot_background` when that is set | the global default, or its role effort for a background worker crew; ignored by models that do not reason |
 | Description | One line about what it is for | no description shown |
 | Triggers (`triggers`) | Free text saying when work should go to it | never auto-selected; naming it still delegates to it |
 | Avatar | A ghost face with chosen traits, or an uploaded picture | a face derived from its name |
@@ -95,11 +95,11 @@ is doing (working, needs you, last turn failed, on watch), with the state named
 when you point at it. The choice is saved on this browser only.
 
 On a wide screen, opening a chat on the Bots page folds the roster into the
-switcher at the top of the thread. **Show the full roster** in that switcher
-brings the column back beside the chat for that browser tab. To keep it open in
-every tab and window of the browser, choose **Always keep it open** under it. It
-turns on Settings → Display → Sidebar →
-**Keep the roster open on the Bots page**, where you can turn it off again.
+switcher at the top of the thread. Point at the switcher (or Tab onto it) to
+see the Bot list; press ArrowDown to search it. Click the switcher, or choose
+**Show the full roster** in its list, to bring the column back beside the chat.
+This browser remembers it: the roster stays open after a reload and in new tabs
+until you close it with its own close button.
 
 ## The standing thread
 
@@ -325,13 +325,15 @@ that needs a running session; the crew editor in the dashboard does check.
 Click the face on the Profile card to change the Bot's avatar there:
 pick in the avatar builder, and **Apply** saves it, with no editor to open.
 
-Each Bot has a **Soul** of its own, in the crew editor's Soul section: who the
-Bot is in your words, its personality and how it talks, up to 4,000 characters.
-It is read as a description, not as rules, so the Bot's permanent rules come
-first. With **This Soul sets how it talks** on, the Bot talks the way its Soul
-says instead of the reply style in Settings; your reply language still applies.
-Off, it uses the Settings reply style like every other chat. Only you can write
-a Bot's Soul; an empty Soul removes it.
+Each Bot has its own **Focus**, in the crew editor's Focus section: what the
+Bot pays attention to and how it replies, in your words, up to 4,000
+characters. It is added to the Bot's prompt as a description, not a rule, so
+the Bot's permanent rules come first. With **Use this in place of the reply
+style** on, the Bot replies the way its Focus says instead of the reply style
+in Settings; your reply language still applies. Off, it uses the Settings
+reply style like every other chat. Only you can write a Bot's Focus; empty
+text removes it. (This section was called Soul before; what you saved there
+is kept.)
 
 Renaming changes only the name a Bot shows: its agent name, short name,
 chat, schedules and memory stay where they are, and `--display-name=` goes
@@ -500,7 +502,7 @@ goal set, its switches are off and it says **Set a goal to turn these on.**
   chat is still kept small: when it is over 200K tokens and idle for 5 minutes
   or more, its next turn starts on a new session with its newest messages, the
   same context cap a goal conductor has (`session.context_cap`, on by default).
-  Its Soul, rules, goals, memory and schedules stay. To keep it smaller still,
+  Its Focus, rules, goals, memory and schedules stay. To keep it smaller still,
   set **Summarize old messages at** under **Settings** on the bot's **Profile**
   tab.
 - **Check-ins.** The card under the Heartbeat shows three tiles, each saying

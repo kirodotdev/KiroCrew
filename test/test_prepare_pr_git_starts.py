@@ -537,11 +537,18 @@ PROMPTS = ROOT / ".github" / "review-prompts"
 
 @pytest.fixture(scope="module")
 def review_repo(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    """This repository's two reviewer workflows and their prompt files on ``main``, and a branch."""
+    """This repository's reviewer workflows and their prompt files on ``main``, and a branch."""
     repo = tmp_path_factory.mktemp("one-review") / "repo"
     (repo / ".github" / "workflows").mkdir(parents=True)
     (repo / ".github" / "review-prompts").mkdir(parents=True)
-    for name in ("codex-review.yml", "claude-review.yml"):
+    for name in (
+        "codex-review.yml",
+        "claude-review.yml",
+        "ux-review.yml",
+        "first-principles-review.yml",
+        "design-review.yml",
+        "security-scope-review.yml",
+    ):
         shutil.copy(WORKFLOWS / name, repo / ".github" / "workflows" / name)
     for prompt in sorted(PROMPTS.glob("*.md")):
         shutil.copy(prompt, repo / ".github" / "review-prompts" / prompt.name)
@@ -605,7 +612,7 @@ def test_one_review_starts_one_batch_and_writes_what_one_git_show_a_file_writes(
         }
 
     summary, batched = review("batched")
-    assert sorted(summary["tasks"]) == ["gpt", "opus"]
+    assert sorted(summary["tasks"]) == ["design", "gpt", "opus"]
     assert len(batches) == 1
     # Only what is not a file of the base commit went to ``git show``.
     base_files = set(_git(review_repo, "ls-tree", "-r", "--name-only", "main").splitlines())

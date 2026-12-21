@@ -289,7 +289,7 @@ async def api_cron_tools(request: web.Request) -> web.Response:
     if (
         set(body) != {"name", "arguments"}
         or not isinstance(name, str)
-        or name not in {tool["name"] for tool in mcp_cron._list_tools()}
+        or name not in mcp_cron._list_tool_names()
         or not isinstance(arguments, dict)
     ):
         return web.json_response(
@@ -393,7 +393,7 @@ async def api_cron_tools(request: web.Request) -> web.Response:
         except CronStoreUnreadable as exc:
             store_refusal = f"Error: {exc}"
 
-    def dispatch() -> str:
+    def dispatch(refusal: str = "") -> str:
         # A tool that calls back into the gateway (cron_add creating a missing
         # folder through POST /api/cron-folders) must name the same session
         # behind an attestation, or that route answers it as a caller it cannot
@@ -422,14 +422,15 @@ async def api_cron_tools(request: web.Request) -> web.Response:
         # tab moved on this route's loop, which this call reaches through here.
         route_call = mcp_cron.set_route_call(request, loop)
         try:
-            if store_refusal:
+            refusal = refusal or store_refusal
+            if refusal:
                 # The same validated, audited boundary the tool call takes, so the
                 # refusal is recorded as a failed invocation by this caller.
                 return call_tool_with_logging(
                     name,
                     arguments,
                     mcp_cron._validate_args,
-                    lambda _name, _args: store_refusal,
+                    lambda _name, _args: refusal,
                     session_key=actual,
                     downstream_service="kirocrew-cron",
                 )
@@ -439,11 +440,23 @@ async def api_cron_tools(request: web.Request) -> web.Response:
             set_current_caller(previous)
 
     from kiro_crew.dashboard.cron_tools_pool import run_cron_tool_call
+    from kiro_crew.executors import CronQueueTimeout
 
     try:
         result = await run_cron_tool_call(dispatch)
-    except Exception:
-        logger.exception("Cron tool dispatch failed")
+    except Exception as exc:
+        if isinstance(exc, CronQueueTimeout):
+            # The call never started, so record it here as this caller's failed
+            # invocation, off the loop because the audit row is a write.
+            not_run = (
+                f"Error: the cron tool got no worker within {exc.waited:.0f}s and was not run."
+            )
+            try:
+                await asyncio.to_thread(dispatch, not_run)
+            except Exception:
+                logger.exception("Recording a cron tool call that was not run failed")
+        else:
+            logger.exception("Cron tool dispatch failed")
         return web.json_response(
             {
                 "error": "The cron tool did not finish. Check cron_list before retrying a mutation.",
@@ -706,22 +719,36 @@ _ENABLED_IGNORED_WARNING = (
 )
 
 
+def _approval_write_refusal(value: object) -> web.Response | None:
+    """The 400 answer to an invalid or ``approve_for_me`` job approval mode, else None."""
+    from kiro_crew.cron_service.approval_modes import write_refusal
+
+    bad = write_refusal(value)
+    if bad is None:
+        return None
+    return web.json_response({"error": bad["error"], "code": bad["code"]}, status=400)
+
+
 def _refuse_app_auto_approval(
     request: web.Request, approval_mode: object, operation: str
 ) -> web.Response | None:
-    """Refuse an app token setting ``approval_mode="auto"`` on a cron job.
+    """Refuse an app token setting a grant (Trust or Reads) on a cron job.
 
-    ``auto`` approves every tool call the job's turns make with no person asked.
-    That is the person's call, so only the owner may set it; an app's job keeps
-    waiting for a human. The test is the same truthy ``app`` claim that skips the
-    owner gate, so no caller that skipped that gate can reach ``auto`` here.
+    Trust (``auto``) approves every tool call the job's turns make with no person
+    asked, and Reads its read-only ones. That is the person's call, so only the
+    owner may set either, in any spelling (``approval_modes.requests_grant``); an
+    app's job keeps waiting for a human. The test is the same truthy ``app`` claim
+    that skips the owner gate, so no caller that skipped that gate can reach a
+    grant here.
     """
-    if not request.get("app") or approval_mode != "auto":
+    from kiro_crew.cron_service.approval_modes import requests_grant
+
+    if not request.get("app") or not requests_grant(approval_mode):
         return None
-    _audit_app_cron(_app_caller(request), operation, "denied", "approval_mode=auto")
+    _audit_app_cron(_app_caller(request), operation, "denied", f"approval_mode={approval_mode}")
     return web.json_response(
         {
-            "error": "approval_mode 'auto' can only be set by the owner, not an app",
+            "error": "approval_mode Trust and Reads can only be set by the owner, not an app",
             "code": "app_auto_approval_refused",
         },
         status=403,
@@ -891,13 +918,21 @@ async def api_crons_create(request: web.Request) -> web.Response:
     # (.strip() on a non-str) -> HTTP 500. validate_string_field enforces
     # isinstance(str), sanitizes, and bounds length, mirroring the MCP
     # CRON_ADD_SCHEMA so the REST + tool paths validate identically.
+    # A malformed approval mode (not a string, or longer than any mode) gets its own
+    # code, as PATCH gives it; any other string is sanitized below and checked
+    # after, and a null is omitted, as before.
+    _raw_mode = body.get("approval_mode")
+    if _raw_mode is not None and (not isinstance(_raw_mode, str) or len(_raw_mode) > 16):
+        return web.json_response(
+            {"error": "invalid approval_mode", "code": "invalid_approval_mode"}, status=400
+        )
     try:
         name = validate_string_field(body, "name", required=True, max_len=MAX_SHORT_STRING)
         message = validate_string_field(body, "message", max_len=MAX_CRON_MESSAGE)
         schedule = validate_string_field(body, "schedule", max_len=100)
         cron_expr = validate_string_field(body, "cron", max_len=100) or None
         channel = validate_string_field(body, "channel", max_len=CHANNEL_MAX_LEN) or None
-        approval_mode = validate_string_field(body, "approval_mode", max_len=10)
+        approval_mode = validate_string_field(body, "approval_mode", max_len=16)
         timezone_val = validate_string_field(body, "timezone", max_len=50)
         agent_id = validate_string_field(body, "agent", max_len=MAX_SHORT_STRING)
         source_preset = validate_string_field(body, "source_preset", max_len=MAX_SHORT_STRING)
@@ -934,8 +969,8 @@ async def api_crons_create(request: web.Request) -> web.Response:
     channel_target, channel_target_err = await _channel_target_kwargs(request, state, body)
     if channel_target_err is not None:
         return channel_target_err
-    if approval_mode and approval_mode not in {"", "auto"}:
-        return web.json_response({"error": "invalid approval_mode"}, status=400)
+    if (bad_mode := _approval_write_refusal(approval_mode)) is not None:
+        return bad_mode
     if (refused := _refuse_app_auto_approval(request, approval_mode, "crons.create")) is not None:
         return refused
     silent = body.get("silent", False)
@@ -947,6 +982,14 @@ async def api_crons_create(request: web.Request) -> web.Response:
     if not isinstance(enabled, bool):
         return web.json_response(
             {"error": "enabled must be a boolean", "code": "invalid_enabled"}, status=400
+        )
+    if not isinstance(body.get("wait_for_host_sign_in", True), bool):
+        return web.json_response(
+            {
+                "error": "wait_for_host_sign_in must be a JSON boolean",
+                "code": "invalid_wait_for_host_sign_in",
+            },
+            status=400,
         )
     hide_in_chat = body.get("hide_in_chat", False)
     # A job created on a full context pays for memory, lessons, steering, skills
@@ -1113,6 +1156,8 @@ async def api_crons_create(request: web.Request) -> web.Response:
         "silent": bool(silent),
         "timezone": (timezone_val or ""),
         "strict_schedule": bool(strict_schedule),
+        # Only False changes anything: omitted waits, as every job did.
+        "wait_for_host_sign_in": body.get("wait_for_host_sign_in") is not False,
         "hide_in_chat": bool(hide_in_chat),
         "minimal_context": bool(minimal_context),
         "persistent_session": bool(persistent_session),
@@ -1360,6 +1405,70 @@ async def api_cron_batch_delete(request: web.Request) -> web.Response:
     return web.json_response({"ok": len(deleted) > 0, "deleted": deleted, "failed": failed})
 
 
+#: Settings a Crew API schedule's run does not read: it runs as that API's own turn
+#: on a session of its own (``dashboard.crew_api_schedule_runs``), kept as its
+#: Response, with no chat tab, model override, minimal context, channel delivery,
+#: auto-approval (every tool call of an app's turn waits for the owner) or session
+#: kept across runs.
+_CREW_API_SCHEDULE_UNUSED = (
+    "approval_mode",
+    "persistent_session",
+    "on_tab_close",
+    "hide_in_chat",
+    "new_chat_per_run",
+    "minimal_context",
+    "model",
+    "channel",
+    "channel_type",
+    "target_id",
+    "chat_folder_id",
+)
+
+
+async def _refuse_crew_api_schedule_settings(
+    state: DashboardState, job_id: str, body: dict[str, Any]
+) -> web.Response | None:
+    """A 400 naming the first setting *body* changes that a Crew API schedule ignores.
+
+    The Schedule page saves every field of its form, so a field sent with the value
+    the job already holds is no change and passes; only a new value is refused, as
+    a setting saved and then silently not used is worse than a clear refusal.
+    """
+    asked = [name for name in _CREW_API_SCHEDULE_UNUSED if name in body]
+    if not asked:
+        return None
+    from kiro_crew.dashboard import crew_api_schedule_runs
+
+    # The cached job, no disk read: a Crew API schedule is made by this gateway.
+    # A store that offers no cached read (a stand-in) has no Crew API schedule.
+    get_job = getattr(getattr(state, "crons", None), "get_job", None)
+    job = get_job(job_id) if callable(get_job) else None
+    if job is None or not crew_api_schedule_runs.is_schedule_job(job):
+        return None
+    for name in asked:
+        held = getattr(job, name, None)
+        sent = body[name]
+        if isinstance(held, bool):
+            if name in _COERCED_BOOL_FLAGS:
+                changed = bool(_coerce_bool_flag(name, sent)[0]) is not held
+            else:
+                # Stored by truthiness downstream ("false" saves True): only a JSON
+                # bool equal to the held value is no change.
+                changed = not isinstance(sent, bool) or sent is not held
+        else:
+            changed = (sent or "") != (held or "")
+        if changed:
+            return web.json_response(
+                {
+                    "error": f"a Crew API schedule does not use '{name}'",
+                    "code": "unsupported_for_crew_api_schedule",
+                    "field": name,
+                },
+                status=400,
+            )
+    return None
+
+
 async def api_cron_update(request: web.Request) -> web.Response:
     """PATCH /api/crons/{id} — update a cron job (partial)."""
     if not request.get("app"):
@@ -1383,6 +1492,9 @@ async def api_cron_update(request: web.Request) -> web.Response:
     if body_err is not None:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
+    unused = await _refuse_crew_api_schedule_settings(state, job_id, body)
+    if unused is not None:
+        return unused
     # These text fields are normalized below with ``(value or "").strip()``, so
     # a truthy non-string would raise AttributeError there. A falsy one still
     # reads as "" (cleared), as before.
@@ -1417,6 +1529,19 @@ async def api_cron_update(request: web.Request) -> web.Response:
     ):
         if key in body:
             kwargs[key] = body[key]
+    if "wait_for_host_sign_in" in body:
+        if not isinstance(body["wait_for_host_sign_in"], bool):
+            return web.json_response(
+                {
+                    "error": "wait_for_host_sign_in must be a JSON boolean",
+                    "code": "invalid_wait_for_host_sign_in",
+                },
+                status=400,
+            )
+        kwargs["wait_for_host_sign_in"] = body["wait_for_host_sign_in"]
+    if "approval_mode" in kwargs:
+        if (bad_mode := _approval_write_refusal(kwargs["approval_mode"])) is not None:
+            return bad_mode
     refused = _refuse_app_auto_approval(request, kwargs.get("approval_mode"), "crons.update")
     if refused is not None:
         return refused

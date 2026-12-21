@@ -22,6 +22,8 @@ _SKIPPED_READ_SETS = (
     ("kiro_crew.quick_prompts", "_WARNED_WIDE"),
     # A project hook-file cap is reported once per folder and file-name list.
     ("kiro_crew.agent_sdk.project_hook_files", "_truncation_audited"),
+    # A config file that is listed but cannot be stat'ed is warned about once per errno.
+    ("kiro_crew.config.unstatable", "_warned"),
 )
 
 

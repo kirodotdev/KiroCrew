@@ -19,6 +19,7 @@ import { Btn, IconButton } from './ui'
 // component module, or importing it drags this file's router and markdown
 // dependencies along with it.
 import { tipDocHref } from '../utils/docsLink'
+import { claimTipSurface, tipSurfaceAvailable } from '../pages/chat/tipSurfaceArbitration'
 
 // The curated-tip copy (100 catalog keys) is needed only once a tip is fetched,
 // so it loads with the tip and stays off the dashboard's first load.
@@ -166,9 +167,22 @@ export function TipCard({ tip: servedTip, onDismiss }: TipCardProps) {
   const pillToggleRef = useRef<HTMLButtonElement>(null)
   const collapseRef = useRef<HTMLButtonElement>(null)
   const focusAfterToggleRef = useRef<'card' | 'pill' | null>(null)
+  // The first expand of each tip is counted, so the step between the pill's
+  // "shown" and a click is visible. Collapsing and expanding again does not
+  // count it again once a request has been accepted.
+  // Fire-and-forget: opening the card never waits on the request.
+  const expandedTipId = useRef<string | null>(null)
   const openCard = useCallback(() => {
     focusAfterToggleRef.current = 'card'
     setOpenTipId(tip.id)
+    if (expandedTipId.current !== tip.id) {
+      const id = tip.id
+      expandedTipId.current = id
+      // A failed request clears the marker, so the next expand counts it.
+      api.tipsFeedback(id, 'expanded').catch(() => {
+        if (expandedTipId.current === id) expandedTipId.current = null
+      })
+    }
   }, [tip.id])
   const collapseCard = useCallback(() => {
     focusAfterToggleRef.current = 'pill'
@@ -354,37 +368,44 @@ export function TipCard({ tip: servedTip, onDismiss }: TipCardProps) {
  * `suppressed` — true while a functional surface (queued-message stack,
  * question card, knowledge picker…) occupies the above-composer band.
  */
-export function useTipTrigger(isRunning: boolean, suppressed = false, slotKey: string | null = null, blocked = false) {
-  const [visible, setVisible] = useState(false)
-  const shownThisTurnRef = useRef(false)
-  const [enabled, setEnabled] = useState(false)
+export function useTipTrigger(
+  isRunning: boolean,
+  suppressed = false,
+  slotKey: string | null = null,
+  blocked = false,
+  turnId: string | null = null,
+) {
+  const scope = turnId
+  const [visibleFor, setVisibleFor] = useState<string | null>(null)
+  const shownForRef = useRef<string | null>(null)
+  const [enabledFor, setEnabledFor] = useState<string | null>(null)
   const queryClient = useQueryClient()
 
   // Reset ALL per-turn state when the active slot changes:
   // switching between two running slots keeps isRunning=true, so without this
-  // the visible strip, the armed 10s gate, and shownThisTurnRef would leak
+  // the visible strip, the armed 10s gate, and shown marker would leak
   // into the newly selected slot and a tip could appear there instantly.
   useEffect(() => {
-    setVisible(false)
-    setEnabled(false)
-    shownThisTurnRef.current = false
+    setVisibleFor(null)
+    setEnabledFor(null)
+    shownForRef.current = null
     queryClient.removeQueries({ queryKey: ['tips-next'] })
-  }, [slotKey, queryClient])
+  }, [slotKey, turnId, queryClient])
 
   useEffect(() => {
     if (isRunning) {
-      shownThisTurnRef.current = false
-      setEnabled(false)
+      shownForRef.current = null
+      setEnabledFor(null)
     } else {
-      setVisible(false)
-      setEnabled(false)
-      shownThisTurnRef.current = false
+      setVisibleFor(null)
+      setEnabledFor(null)
+      shownForRef.current = null
       queryClient.removeQueries({ queryKey: ['tips-next'] })
     }
   }, [isRunning, queryClient])
 
   useEffect(() => {
-    if (suppressed) setVisible(false)
+    if (suppressed) setVisibleFor(null)
   }, [suppressed])
 
   // Temporary sessions forbid memory reads: tips are
@@ -392,8 +413,8 @@ export function useTipTrigger(isRunning: boolean, suppressed = false, slotKey: s
   // memory into a blank-slate session. Hard-block everything while blocked.
   useEffect(() => {
     if (blocked) {
-      setVisible(false)
-      setEnabled(false)
+      setVisibleFor(null)
+      setEnabledFor(null)
       queryClient.removeQueries({ queryKey: ['tips-next'] })
     }
   }, [blocked, queryClient])
@@ -414,22 +435,25 @@ export function useTipTrigger(isRunning: boolean, suppressed = false, slotKey: s
   )
 
   useEffect(() => {
-    if (!isRunning || blocked) return
+    if (!isRunning || blocked || !slotKey || !turnId) return
+    const expectedTurn = turnId
+    const expectedScope = scope!
     const timer = setTimeout(() => {
-      if (shownThisTurnRef.current) return
+      if (shownForRef.current === expectedScope) return
+      if (!tipSurfaceAvailable(expectedTurn)) return
       const lastShown = safeGetItem('kirocrew.tips.lastShownAt')
       if (lastShown && Date.now() - parseInt(lastShown, 10) < clientGateMs) return
-      setEnabled(true)
+      setEnabledFor(expectedScope)
     }, 10000)
     return () => clearTimeout(timer)
-  }, [isRunning, slotKey, clientGateMs, blocked])
+  }, [isRunning, slotKey, turnId, scope, clientGateMs, blocked])
 
   const exploreShown = useExplorePreview()
   const { data: tipResponse, error: tipError } = useQuery({
     queryKey: ['tips-next'],
     // A tip waits for the curated copy's load, so it shows localized from its first frame.
     queryFn: () => Promise.all([exploreShown ? api.tipsNext(true) : api.tipsNext(), loadCuratedTips()]).then(([next]) => next),
-    enabled: enabled && isRunning && !suppressed && !blocked && !shownThisTurnRef.current,
+    enabled: enabledFor === scope && !!scope && isRunning && !suppressed && !blocked && shownForRef.current !== scope,
     staleTime: 20 * 60 * 1000,
     retry: false,
   })
@@ -438,9 +462,10 @@ export function useTipTrigger(isRunning: boolean, suppressed = false, slotKey: s
   const tip = tipResponse?.tip ?? null
 
   useEffect(() => {
-    if (tip && enabled && isRunning && !suppressed && !blocked && !shownThisTurnRef.current) {
-      setVisible(true)
-      shownThisTurnRef.current = true
+    if (tip && enabledFor === scope && scope && turnId && isRunning && !suppressed && !blocked && shownForRef.current !== scope) {
+      if (!claimTipSurface(turnId)) return
+      setVisibleFor(scope)
+      shownForRef.current = scope
       safeSetItem('kirocrew.tips.lastShownAt', String(Date.now()))
       // Tell the backend the tip was actually displayed: starts the server-side
       // cadence gate and releases the offered slot (without dismissing), so
@@ -448,7 +473,7 @@ export function useTipTrigger(isRunning: boolean, suppressed = false, slotKey: s
       // turn. Fire-and-forget — display must not depend on this call.
       api.tipsFeedback(tip.id, 'shown').catch(() => {})
     }
-  }, [tip, enabled, isRunning, suppressed, blocked])
+  }, [tip, enabledFor, scope, turnId, slotKey, isRunning, suppressed, blocked])
 
   // Drop any cached tip when the hook unmounts (navigating away from Chat):
   // a tip cached mid-turn must not survive to a remount where the 10s gate
@@ -460,18 +485,17 @@ export function useTipTrigger(isRunning: boolean, suppressed = false, slotKey: s
   }, [queryClient])
 
   const dismiss = useCallback(() => {
-    setVisible(false)
+    setVisibleFor(null)
   }, [])
 
-  // `blocked` is checked synchronously here (not only via the reset effect):
-  // effects run after render, so on the first frame after switching from a
-  // running persistent slot to a running temporary slot the stale tip would
-  // otherwise flash before the reset effect fires.
+  // `blocked` and a concrete `scope` are checked synchronously here (not only
+  // via the reset effects): effects run after render, so the first frame after
+  // switching to a temporary or provisionally unresolved slot must fail closed.
   // A failed read is named, not silent. A 404 is a gateway that predates the
   // route, which is not a failure and would repeat every turn. The query keeps
   // its last error while disabled, so the error counts only while it may run.
-  const failedRead = enabled && isRunning && !suppressed && !blocked && tipError && !isNotFoundError(tipError)
+  const failedRead = enabledFor === scope && !!scope && isRunning && !suppressed && !blocked && tipError && !isNotFoundError(tipError)
     ? (tipError instanceof Error ? tipError.message : String(tipError))
     : null
-  return { tip: visible && !suppressed && !blocked ? tip ?? null : null, dismiss, error: failedRead }
+  return { tip: !!scope && visibleFor === scope && isRunning && !suppressed && !blocked ? tip ?? null : null, dismiss, error: failedRead }
 }

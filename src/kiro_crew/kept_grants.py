@@ -45,6 +45,7 @@ import stat
 import threading
 import time
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +64,10 @@ USER_STOP_FILE = "user-stop"
 YOLO_RECORD = "yolo.json"
 #: The chats that held Trust or Trust reads (``dashboard.chat_trust_restart``).
 CHATS_RECORD = "chats.json"
+#: Per-chat YOLO and whether Settings offers it (``dashboard.chat_yolo``).
+CHAT_YOLO_RECORD = "chat_yolo.json"
+#: An old YOLO's move to Trust on all chats (``dashboard.yolo_migration``).
+MIGRATION_RECORD = "yolo_migration.json"
 
 #: Boot verdicts.
 VERDICT_USER_STOP = "user_stop"
@@ -197,7 +202,14 @@ def _sync_dir(directory: Path, *, best_effort: bool = True) -> None:
     Blocks for as long as the disk takes: call it off the event loop's thread and
     outside any lock the loop takes.
     """
-    if directory.is_dir():
+    try:
+        present = directory.is_dir()
+    except OSError:
+        if not best_effort:
+            raise
+        logger.warning("kept grants: could not look up %s to sync it", directory, exc_info=True)
+        return
+    if present:
         fsync_dir(directory, best_effort=best_effort)
 
 
@@ -223,29 +235,24 @@ async def settle() -> bool:
     return True
 
 
-def write_record(
-    name: str,
-    kind: str,
-    body: dict[str, Any],
-    *,
-    home: Path | None = None,
-    commit: tuple[threading.Lock, Callable[[], bool]] | None = None,
-    on_commit: Callable[[], None] | None = None,
-) -> bool:
-    """Sign and write the *kind* record *name*. Returns whether it was written.
+def _envelope_text(key: bytes, kind: str, body: dict[str, Any]) -> str:
+    envelope = {
+        "version": _ENVELOPE_VERSION,
+        "kind": kind,
+        "body": body,
+        "mac": _mac(key, kind, body),
+    }
+    return json.dumps(envelope, sort_keys=True)
 
-    *home* pins the data home for a write that runs on another thread later than the
-    change it records. Without a persisted signing key the record is removed instead,
-    so a later boot finds nothing rather than a record it cannot verify.
 
-    *commit* is ``(lock, still_current)``: the file is written and synced under a
-    temporary name first, and put in place only under *lock* and only while
-    ``still_current()`` holds, so a revocation that took *lock* after this write
-    sampled its body is never undone by it. *on_commit* runs under *lock* right after
-    the rename, so a caller's record of what is on disk changes with the file itself.
-    *lock* is held for that rename and *on_commit*, never across the write or the
-    directory sync that makes the rename durable, so a thread that takes it waits for
-    one syscall. Never raises.
+def write_record(name: str, kind: str, body: dict[str, Any], *, home: Path | None = None) -> bool:
+    """Sign and write the *kind* record *name* as it is. Returns whether it was written.
+
+    For a record nothing in memory waits on; a change a reader sees goes through
+    :func:`commit_then_publish`. *home* pins the data home for a write that runs on
+    another thread later than the change it records. Without a persisted signing key
+    the record is removed instead, so a later boot finds nothing rather than a record
+    it cannot verify. Never raises.
     """
     try:
         key = _mac_key()
@@ -256,31 +263,111 @@ def write_record(
         if key is None:
             _remove(path)
             return False
-        envelope = {
-            "version": _ENVELOPE_VERSION,
-            "kind": kind,
-            "body": body,
-            "mac": _mac(key, kind, body),
-        }
-        text = json.dumps(envelope, sort_keys=True)
-        if commit is None:
-            atomic_write(path, text, mode=0o600)
-            return True
-        return _write_then_commit(path, text, *commit, on_commit=on_commit)
+        atomic_write(path, _envelope_text(key, kind, body), mode=0o600)
+        return True
     except Exception:
         logger.warning("kept grants: could not write %s", name, exc_info=True)
         return False
 
 
-def _write_then_commit(
-    path: Path,
-    text: str,
-    lock: threading.Lock,
-    still_current: Callable[[], bool],
+#: :func:`commit_then_publish`'s answers besides True and False.
+STALE = None
+
+
+def commit_then_publish(
+    name: str,
+    kind: str,
+    body: Callable[[], dict[str, Any] | None],
     *,
-    on_commit: Callable[[], None] | None = None,
-) -> bool:
-    """Write *text* beside *path*, then rename it over *path* under *lock* if still current."""
+    lock: AbstractContextManager[Any],
+    still: Callable[[], bool],
+    publish: Callable[[], None] | None = None,
+    on_rename: Callable[[], None] | None = None,
+    home: Path | None = None,
+) -> bool | None:
+    """Put a change's record on disk, durably, and only then publish the change.
+
+    The one path every owner of a kept record writes through. *body* is read under
+    *lock* (``None`` removes the record). The signed file is written and synced under
+    a temporary name, renamed over the record under *lock* while *still* holds, and
+    the directory is synced (strict); only then, under *lock* and while *still*
+    holds, does *publish* run. *on_rename* runs under *lock* with the rename or
+    unlink itself, for an owner's own note of what the file holds (never a change a
+    reader acts on). *lock* is held for a look at memory, one rename or unlink and
+    *publish*, never across a write or a sync.
+
+    Answers True once the record is durable and *publish* ran; False when the change
+    cannot be kept (no data home, no persisted signing key, a write or a sync the disk
+    refused), with nothing published, so the caller refuses a widening change with
+    a retryable error; :data:`STALE` when *still* stopped holding, with nothing
+    published, so the caller reads again. A record renamed in place whose directory
+    sync then fails is removed (fewer grants after a restart, never one that was
+    refused), unless a later change has put its own file in place since; one found
+    stale after the sync is left for the change that made it stale, whose owner
+    writes after this one under the same writer lock. Without a key a record that would
+    be written is removed, so no later boot finds one it cannot verify. Never raises.
+    """
+    try:
+        directory = _ensure_dir(home)
+        if directory is None:
+            return False
+        path = directory / name
+        with lock:
+            if not still():
+                return STALE
+            payload = body()
+        tmp: Path | None = None
+        placed: tuple[int, int, int] | None = None
+        if payload is not None:
+            key = _mac_key()
+            if key is None:
+                _remove(path)
+                return False
+            tmp = _synced_tmp(path, _envelope_text(key, kind, payload))
+        with lock:
+            if not still():
+                if tmp is not None:
+                    _remove(tmp)
+                return STALE
+            if tmp is not None:
+                os.replace(tmp, path)
+                placed = _file_id(path)
+            else:
+                path.unlink(missing_ok=True)
+            if on_rename is not None:
+                on_rename()
+        try:
+            _sync_dir(directory, best_effort=False)
+        except Exception:
+            # The record is in place but not durable, and the change it holds is
+            # refused: drop it, so no boot restores what was never published. Only
+            # the file this call renamed: a later change may have put its own there.
+            with lock:
+                if placed is not None and _file_id(path) == placed:
+                    _remove(path)
+            raise
+        with lock:
+            if not still():
+                return STALE
+            if publish is not None:
+                publish()
+        return True
+    except Exception:
+        logger.warning("kept grants: could not commit %s", name, exc_info=True)
+        return False
+
+
+def _file_id(path: Path) -> tuple[int, int, int] | None:
+    """Which file *path* names now (device, inode, change time); ``None`` for none."""
+    try:
+        st = os.stat(path, follow_symlinks=False)
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino, st.st_ctime_ns
+
+
+def _synced_tmp(path: Path, text: str) -> Path:
+    """Write *text* beside *path* under a temporary name, synced. Returns that name."""
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     _remove(tmp)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
@@ -292,27 +379,23 @@ def _write_then_commit(
         os.fsync(fd)
     finally:
         os.close(fd)
-    with lock:
-        committed = still_current()
-        if committed:
-            os.replace(tmp, path)
-            if on_commit is not None:
-                on_commit()
-    if not committed:
-        _remove(tmp)
-        return False
-    _sync_dir(path.parent)
-    return True
+    return tmp
 
 
-def remove_record(name: str, *, home: Path | None = None) -> None:
-    """Delete record *name* under *home* (else the current data home), if any. Never raises."""
+def remove_record(name: str, *, home: Path | None = None) -> bool:
+    """Delete record *name* under *home* (else the current data home), if any.
+
+    Returns whether no record is left: a refused unlink is logged and returns False,
+    so a caller that acknowledges the change can say it may not be saved. Never raises.
+    """
     try:
         path = kept_dir(home) / name
         if path.is_symlink() or path.exists():
             _remove(path)
+        return not (path.is_symlink() or path.exists())
     except Exception:
         logger.warning("kept grants: could not remove %s", name, exc_info=True)
+        return False
 
 
 def _reject(path: Path, name: str, reason: str) -> None:
@@ -447,9 +530,10 @@ def _mark_via(path: Path) -> str:
 def boot_verdict() -> str:
     """Whether this boot follows a stop the user chose. Decided once per process image.
 
-    The first call consumes the mark: with one present it deletes the mark and both
-    records, audits the clear and answers :data:`VERDICT_USER_STOP`, so nothing is
-    restored. Otherwise it answers :data:`VERDICT_KEPT`. An exec starts a new image,
+    The first call consumes the mark: with one present it deletes every kept record
+    (an old YOLO's pending move to Trust included), then the mark unless the disk
+    kept a record, audits the clear and answers :data:`VERDICT_USER_STOP`, so nothing
+    is restored. Otherwise it answers :data:`VERDICT_KEPT`. An exec starts a new image,
     so an in-place restart decides again. Never raises; a mark that cannot be read is
     still a user stop.
     """
@@ -463,13 +547,23 @@ def boot_verdict() -> str:
             if mark.is_symlink() or mark.exists():
                 via = _mark_via(mark)
                 verdict = VERDICT_USER_STOP
+                left = False
                 # Read before the delete, so each owner can audit what the stop
                 # ended (:func:`cleared_record`); deleted here, so a boot whose owner
                 # never runs still leaves nothing for a later boot to restore.
-                for name, kind in ((YOLO_RECORD, "yolo"), (CHATS_RECORD, "chats")):
+                for name, kind in (
+                    (YOLO_RECORD, "yolo"),
+                    (CHATS_RECORD, "chats"),
+                    (CHAT_YOLO_RECORD, "chat_yolo"),
+                    (MIGRATION_RECORD, "yolo_migration"),
+                ):
                     _cleared[name] = read_record(name, kind)
-                    remove_record(name)
-                _remove(mark)
+                    if not remove_record(name):
+                        left = True
+                # A record the disk kept keeps the mark too, so a later boot is still
+                # one after this stop and restores nothing.
+                if not left:
+                    _remove(mark)
                 _audit("kept_grants:cleared", "disabled", f"reason:user_stop, via:{via}")
         except Exception:
             logger.warning("kept grants: could not read the user-stop mark", exc_info=True)

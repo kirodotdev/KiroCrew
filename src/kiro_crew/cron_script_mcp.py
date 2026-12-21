@@ -263,8 +263,13 @@ class McpToolClient:
             # working directory when it starts then walks the whole home tree on every
             # run: builder-mcp took 18 s there and 1 s in an empty directory.
             self._server_cwd = tempfile.mkdtemp(prefix="mcp-cwd-")
+            # Imported here: no helper server's import budget lists the deploy engine
+            # (test_mcp_helper_after_first_calls_budget).
+            from kiro_crew.deploy.engine import aws_spawn_command
+
             self._proc = popen_limited(
-                sandboxed_argv,
+                # A .cmd or .bat starts as one cmd.exe line, so each argument arrives as given.
+                aws_spawn_command(sandboxed_argv),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=self._stderr_file,

@@ -431,6 +431,7 @@ _CLAUDE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_claude_compaction_event": ("function", False, "0d6b4eecc1f2", "client_claude_turn"),
     "_claude_local_settings_path": ("function", False, "b08d8e6a45bd", "client_seed_ownership"),
     "_claude_project_hold_by_hold": ("annotation", False, "", ""),
+    "_claude_restarts_on_stdin_refusal": ("data", False, "", ""),
     "_claude_session_excludes_local": (
         "function",
         False,
@@ -483,6 +484,7 @@ _CLAUDE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
         "16d9fe32838b",
         "client_claude_mode_seams",
     ),
+    "_initialize_session": ("function", True, "8c7633ea6908", "client_claude_mode_seams"),
     "_leave_claude_approving_mode_for_model_switch": (
         "function",
         True,
@@ -502,6 +504,7 @@ _CLAUDE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_pin_starting_mode": ("function", True, "4d0ed6879afd", "client_claude_session"),
     "_pins_starting_mode": ("data", False, "", ""),
     "_prepare_claude_held_asks": ("function", True, "b60c5fea256e", "client_claude_session"),
+    "_prepare_claude_own_prompt": ("function", True, "def2b8ec69e2", "client_claude_session"),
     "_prepare_claude_side_read_denies": ("function", True, "b60c5fea256e", "client_claude_session"),
     "_push_model_config_option": (
         "function",

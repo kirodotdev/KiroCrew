@@ -65,7 +65,7 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.mcp")
 
 _mcp_probe_cache: list[dict] = []
 _mcp_probe_ts: float = 0.0
-_MCP_PROBE_CACHE_SECS = 600  # 10 min
+_MCP_PROBE_CACHE_SECS = 10 * 60
 _mcp_probe_in_progress = False
 # Handle on the one probe allowed to be in flight. `_mcp_probe_in_progress` is
 # the flag the request handlers below consult to avoid STACKING a re-probe; this
@@ -227,13 +227,19 @@ def _recheck_routed(rows: list[dict[str, Any]], servers: list[McpServerInfo]) ->
         d["error"] = secret_reference_refusal(keys) if keys else ""
 
 
-def _annotate_quarantine(rows: list[dict[str, Any]]) -> None:
+def _annotate_quarantine(rows: list[dict[str, Any]], servers: list[McpServerInfo]) -> None:
     """Stamp ``probeFailures`` / ``probeFailing`` onto rows that have a record.
 
     The same rows also get ``lastError`` and ``lastFailedAt`` from the record, and
     ``lastErrorHint`` (a catalog key from ``mcp_error_hint``) when the saved error
     has a known shape. A record exists only while the latest verdict is a failure,
     so a row whose probe later passes carries none of the three.
+
+    Only a record whose launch is the row's configured one in *servers* counts,
+    the rule ``mcp_discovery._spawn_excluded`` holds a server back by. Records are
+    keyed by name, so a server removed and added again, or edited, would otherwise
+    show the old launch's error, which no probe of the new launch ever clears when
+    it answers ``needs_auth``. A record that names no launch matches nothing.
 
     Applied at RESPONSE time rather than baked into the cached rows, so
     resetting a server's count shows up on the next poll instead of waiting for a
@@ -248,6 +254,7 @@ def _annotate_quarantine(rows: list[dict[str, Any]]) -> None:
     """
     if not rows:
         return
+    from kiro_crew.mcp_discovery import _probe_identity
     from kiro_crew.security import redact
 
     try:
@@ -255,9 +262,11 @@ def _annotate_quarantine(rows: list[dict[str, Any]]) -> None:
     except Exception:
         logger.debug("cannot read MCP quarantine state", exc_info=True)
         return
+    launches = {s.name: _probe_identity(s) for s in servers}
     for row in rows:
-        state = snap.get(str(row.get("name") or ""))
-        if state:
+        name = str(row.get("name") or "")
+        state = snap.get(name)
+        if state and state.get("launch") == launches.get(name):
             row["probeFailures"] = state["fails"]
             row["probeFailing"] = state["failing"]
             if state["lastError"]:
@@ -588,7 +597,7 @@ async def _run_mcp_probe(state: DashboardState | None) -> None:
         if result:
             if not overlapped_shutdown:
                 await asyncio.to_thread(_record_probe_verdicts, result, probed)
-            await asyncio.to_thread(_annotate_quarantine, result)
+            await asyncio.to_thread(_annotate_quarantine, result, probed)
         _mcp_probe_cache[:] = result
         _mcp_probe_ts = time.time()
         logger.info("MCP probe complete: %d servers", len(result))
@@ -757,7 +766,7 @@ async def api_mcp_servers(request: web.Request) -> web.Response:
     # reporting the failure streak, and the only control that resets it, were
     # both absent on the surface a user actually lands on.
     if result:
-        await asyncio.to_thread(_annotate_quarantine, result)
+        await asyncio.to_thread(_annotate_quarantine, result, servers)
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
         await asyncio.to_thread(_annotate_crew_sign_in_card, result)
@@ -955,7 +964,7 @@ async def _probed_rows(servers: list[Any], overlapped_shutdown: bool) -> list[di
     if result:
         if not overlapped_shutdown:
             await asyncio.to_thread(_record_probe_verdicts, result, servers)
-        await asyncio.to_thread(_annotate_quarantine, result)
+        await asyncio.to_thread(_annotate_quarantine, result, servers)
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
         await asyncio.to_thread(_annotate_crew_sign_in_card, result)
@@ -1166,7 +1175,7 @@ async def api_mcp_probe_cached(request: web.Request) -> web.Response:
     # would need is a yield point that lets a reprobe task armed just above run
     # to completion before this handler returns.
     if result:
-        await asyncio.to_thread(_annotate_quarantine, result)
+        await asyncio.to_thread(_annotate_quarantine, result, servers)
         await asyncio.to_thread(_annotate_owner_sign_in, result)
         await asyncio.to_thread(_annotate_unconfigured_connection, result)
         await asyncio.to_thread(_annotate_crew_sign_in_card, result)

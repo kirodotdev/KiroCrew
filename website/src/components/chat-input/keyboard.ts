@@ -300,11 +300,13 @@ export function useComposerKeyDown({ rawPasteRef, handleUndoKey, endUndoBurst, h
       return
     }
     // Prompt history: ↑/↓ cycles through prior user messages.
-    // Ignore when IME composing, no history, modifier keys, a read-only
-    // composer (recall replaces the draft programmatically, past `readOnly`),
-    // or when slash-command / file-picker / skill-picker menus are open (they own ↑/↓).
+    // Ignore when IME composing, in a composer that keeps no history (an empty
+    // list still recalls: its first ↑ may read the chat's server prompts),
+    // modifier keys, a read-only composer (recall replaces the draft
+    // programmatically, past `readOnly`), or when slash-command / file-picker /
+    // skill-picker menus are open (they own ↑/↓).
     if (
-      !sentMessages?.length ||
+      !sentMessages ||
       e.currentTarget.readOnly ||
       anyPickerOpenRef.current ||
       ime.isComposing(e) ||

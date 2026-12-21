@@ -136,6 +136,7 @@ class TestReleaseClearsEveryField:
             "generation",
             "started_monotonic",
             "jitter",
+            "deadline_awake",
             "waiting_until",
             "job",
             "task",

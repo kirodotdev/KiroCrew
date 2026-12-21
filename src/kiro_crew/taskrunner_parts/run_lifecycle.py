@@ -30,7 +30,7 @@ from kiro_crew.task_planner import auto_name
 from kiro_crew.task_reporter import (
     build_resume_context,
     format_completion_summary,
-    load_checkpoint,
+    load_checkpoint_steps,
     save_progress,
 )
 from kiro_crew.taskrunner_log import logger
@@ -236,11 +236,12 @@ async def run(
             await git_coord.init_workspace(run)
         except Exception as exc:
             logger.warning("Git coordination init failed: %s", exc)
-        checkpoint = load_checkpoint(spec_path)
+        checkpoint = load_checkpoint_steps(spec_path)
         skipped = 0
         if checkpoint and not self._fresh:
             for task in run.tasks:
-                if task.title.lower().strip() in checkpoint:
+                # By number and title: two steps of one plan can share a title.
+                if (str(task.index), task.title.lower().strip()) in checkpoint:
                     task.status = TaskStatus.PASSED
                     skipped += 1
                 else:
@@ -689,9 +690,10 @@ def pause(self: TaskRunner, task_id: str) -> None:
     """Pause a running task. Sets status to 'pausing'; the finally block sets 'paused'."""
     run = self._runs.get(task_id)
     if not run:
+        # Names repeat (the spec stem): the running namesake, else the newest.
         matches = [r for r in self._runs.values() if r.name == task_id]
         if matches:
-            run = matches[0]
+            run = next((r for r in reversed(matches) if r.status == "running"), matches[-1])
     if not run or run.status != "running":
         return
     run.status = "pausing"

@@ -30,6 +30,7 @@ from kiro_crew.mcp_gateway.daemon.audit import (
 )
 from kiro_crew.mcp_gateway.mount_query import MOUNT_NAME_CAP, MOUNT_SERVERS_CAP
 from kiro_crew.mcp_gateway.pool import PoolKey
+from kiro_crew.metrics.events import MCP_GATEWAY_UNMATCHED_CLAIMS, emit_counter
 from kiro_crew.peer_resolve import resolve_peer_identity
 
 if TYPE_CHECKING:
@@ -185,6 +186,14 @@ def _register_pids(register: dict[str, Any]) -> list[int]:
 def _conn_index_add(conn: _StubConn) -> None:
     for pid in conn.ancestor_pids:
         _CONN_INDEX.setdefault(pid, set()).add(conn)
+    # A stub of a claimed session has arrived under its runtime: the next claim
+    # for that session matches it, so that claim has its stubs. Same test as
+    # ``control._apply_claim`` uses to note one (:func:`_claim_has_stub`).
+    for token, (key, pid, _since) in list(_UNMATCHED_CLAIMS.items()):
+        if pid in conn.ancestor_pids and _claim_has_stub(
+            (conn,), token, bool(_pid_live_tenants(pid, token) - {key})
+        ):
+            del _UNMATCHED_CLAIMS[token]
 
 
 #: Cap on remembered token bindings. Each entry is one live-ish ACP session, so
@@ -312,6 +321,130 @@ def _token_caller(
 def _token_is_unbound(token: str) -> bool:
     """True when *token* is present and no claim has named it at all."""
     return bool(token) and token not in _TOKEN_BINDINGS
+
+
+#: How long a session's claim may match no stub connection before the daemon
+#: names it: the gateway's session start budget. A healthy start's stubs
+#: register seconds after the claim, so only stubs that never came get here.
+_UNMATCHED_CLAIM_WARN_SECS = 300.0
+
+#: ``stub_session_token`` -> (session key, runtime pid the claim named, monotonic
+#: time of the first claim that matched no stub of its session, or ``None`` once
+#: named).
+#: Written by a claim that matched no stub of its session (``control._apply_claim``:
+#: no connection at all, or none carrying its token and no tokenless one on a runtime
+#: no other session holds); an entry leaves when a
+#: stub of that session is indexed under that pid (:func:`_conn_index_add`), when
+#: the session claims another pid, when the sweep drops it
+#: (:func:`_warn_unmatched_claims`), or past the cap, oldest first.
+#: The token is a key here only: no line or counter names it.
+_UNMATCHED_CLAIMS: "OrderedDict[str, tuple[str, int, Optional[float]]]" = OrderedDict()
+
+#: Longest token and session key :data:`_UNMATCHED_CLAIMS` keeps. A minted token
+#: is 64 hex characters. A longer field is refused, never cut: a cut key could
+#: name another session.
+_MAX_UNMATCHED_TOKEN_LEN = 256
+_MAX_UNMATCHED_SESSION_KEY_LEN = 1024
+
+#: Entries not yet named that were dropped past the cap, oldest first; the first
+#: such drop is logged once.
+_UNMATCHED_CLAIMS_EVICTED = [0]
+
+
+def _claim_has_stub(conns: Collection[_StubConn], token: str, shared_pid: bool) -> bool:
+    """True when one of *conns* (all under the claimed pid) is a stub of *token*'s session.
+
+    A connection carrying *token* is. A tokenless one is too, unless another
+    session holds its own connection under that pid (*shared_pid*): then the
+    pid alone cannot say whose stub it is, as in ``control._apply_claim``.
+    """
+    return any(
+        conn.stub_session_token == token or (not conn.stub_session_token and not shared_pid)
+        for conn in conns
+    )
+
+
+def _answers_as(pid: int, session_key: str) -> bool:
+    """True when a stub connection under *pid* answers as *session_key* now.
+
+    A session can claim with a new token while its stubs carry an older one: a
+    live MCP re-inject whose server set did not change sends gatewayd the agent
+    binding and the claim for a new token, then sends no ``session/load``, so the
+    session keeps its stubs. They answer as the session, so its stubs did register.
+    """
+    return any(
+        conn.caller is not None and conn.caller.session_key == session_key
+        for conn in _CONN_INDEX.get(pid, ())
+    )
+
+
+def _note_unmatched_claim(token: str, session_key: str, pid: int) -> None:
+    """Remember a session claim that matched no stub of its session, from its first one.
+
+    A session re-claims at every turn, so a later claim for the same pid keeps
+    the first time (or the mark that it was already named).
+    """
+    if not token:
+        return
+    if len(token) > _MAX_UNMATCHED_TOKEN_LEN or len(session_key) > _MAX_UNMATCHED_SESSION_KEY_LEN:
+        return
+    entry = _UNMATCHED_CLAIMS.get(token)
+    if entry is not None and entry[1] == pid:
+        return
+    _UNMATCHED_CLAIMS.pop(token, None)
+    _UNMATCHED_CLAIMS[token] = (session_key, pid, time.monotonic())
+    while len(_UNMATCHED_CLAIMS) > _MAX_TOKEN_BINDINGS:
+        _, (_key, _pid, since) = _UNMATCHED_CLAIMS.popitem(last=False)
+        if since is None:
+            continue  # already named: nothing is lost
+        _UNMATCHED_CLAIMS_EVICTED[0] += 1
+        if _UNMATCHED_CLAIMS_EVICTED[0] == 1:
+            logger.warning(
+                "unmatched claims: over %d sessions; the oldest is forgotten and "
+                "will not be named if its stubs never register",
+                _MAX_TOKEN_BINDINGS,
+            )
+
+
+def _warn_unmatched_claims(now: float) -> None:
+    """Name once, at WARNING, each claim whose session's stubs never registered.
+
+    Only a session the gateway built stub entries for that register: its owner's
+    ``agent-binding`` for the same token and pid names at least one agent, and
+    the gateway binds an agent only for a stub entry that reaches gatewayd
+    (``claim.stub_entry_agents``). A session started with no such stub sends a
+    claim too, and must stay quiet; its entry is dropped here, as is one whose
+    binding the daemon refused or never got. So is a confined session's (every
+    stub but the control plane's runs its server per chat and never registers,
+    ``session_confinement``), one whose runtime has exited, and one a stub under
+    that runtime already answers as (:func:`_answers_as`).
+    """
+    bound = facade._UNMATCHED_CLAIM_WARN_SECS
+    for token, (session_key, pid, since) in list(_UNMATCHED_CLAIMS.items()):
+        if since is None or now - since < bound:
+            continue
+        binding = _AGENT_BINDINGS.get(token)
+        if (
+            binding is None
+            or not binding[0]
+            or binding[1] != pid
+            or token in _CONFINED_TOKENS
+            or pid in _CONFINED_RUNTIMES
+            or not platform_compat.pid_exists(pid)
+            or _answers_as(pid, session_key)
+        ):
+            del _UNMATCHED_CLAIMS[token]
+            continue
+        _UNMATCHED_CLAIMS[token] = (session_key, pid, None)
+        logger.warning(
+            "claim still matched no stub connection after %ds: pid=%d session_key=%s; "
+            "the stubs the gateway built for this session never registered under that "
+            "runtime (a stub that exited before its handshake, or a pid-index mismatch)",
+            int(now - since),
+            pid,
+            session_key,
+        )
+        emit_counter(MCP_GATEWAY_UNMATCHED_CLAIMS, {})
 
 
 #: Runtimes the owning gateway said are fenced tighter than a gateway backend
@@ -836,9 +969,10 @@ async def _resolve_register_identity(
     #
     # ``peer_host_pids``, NOT ``indexed_pids``: the second factor has to be a
     # fact the registrant cannot author, and ``indexed_pids`` folds in the
-    # stub's self-reported ``ancestor_pids``. Those are fine for the claim INDEX
-    # (a claim only ever narrows to connections carrying its own token or none)
-    # and wrong for authentication.
+    # stub's self-reported ``ancestor_pids``. Those are wrong for authentication.
+    # The claim INDEX still holds them, so a claim re-targets a connection under a
+    # pid that connection only listed (a residual: docs/architecture/mcp.md, "The
+    # token narrows within a runtime").
     #
     # The ONE token ask sits after the last await before ``_conn_index_add``, so
     # a claim cannot bind between the answer and the index that lets it land.

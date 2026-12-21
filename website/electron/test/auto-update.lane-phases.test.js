@@ -268,7 +268,7 @@ const ROWS = [
     name: "the quit path stopping the gateway",
     phase: { quitClaim: "claimed", quitPath: "holding" },
     drive: toGatewayStop,
-    states: ["downloaded", "installing"],
+    states: ["downloaded", "installing", "installing"],
   },
   {
     name: "a check the quit's verify gave up on at the bound, during the gateway stop",
@@ -277,7 +277,7 @@ const ROWS = [
       await joinedAtQuit(h);
       bound(t);
     },
-    states: ["downloaded", "checking", "installing"],
+    states: ["downloaded", "checking", "installing", "installing"],
   },
   {
     name: "a check straddling the quit of a versionless stage, during the gateway stop",
@@ -288,7 +288,7 @@ const ROWS = [
       await flush();
       h.quit();
     },
-    states: ["downloaded", "checking", "installing"],
+    states: ["downloaded", "checking", "installing", "installing"],
   },
   {
     name: "that straddling check's retraction releases the quit claim during the gateway stop",
@@ -301,7 +301,7 @@ const ROWS = [
       await flush();
       h.emit("update-not-available");
     },
-    states: ["downloaded", "checking", "installing", "not-available"],
+    states: ["downloaded", "checking", "installing", "installing", "not-available"],
   },
   {
     name: "the quit path ended without installing a superseded stage",
@@ -334,7 +334,7 @@ const ROWS = [
       await toGatewayStop(h);
       h.release("stop");
     },
-    states: ["downloaded", "installing"],
+    states: ["downloaded", "installing", "installing", "installing"],
   },
   {
     name: "macOS: a quit during Squirrel's staging is held",
@@ -345,7 +345,7 @@ const ROWS = [
       await flush();
       h.quit();
     },
-    states: ["downloaded", "installing"],
+    states: ["downloaded", "installing", "installing", "installing"],
   },
   {
     name: "macOS: the installer took over and the app waits for Squirrel's handoff quit",
@@ -356,7 +356,7 @@ const ROWS = [
       await flush();
       h.installerTakesOver();
     },
-    states: ["downloaded", "installing"],
+    states: ["downloaded", "installing", "installing", "installing", "installing"],
   },
   {
     name: "macOS: an installer failure after a held staging quit replays that quit",
@@ -368,7 +368,7 @@ const ROWS = [
       h.quit();
       h.emit("error", new Error("code signature invalid"));
     },
-    states: ["downloaded", "installing", "error"],
+    states: ["downloaded", "installing", "installing", "installing", "error"],
   },
   {
     name: "the install dispatched with the quit's abandoned check still in flight",
@@ -379,7 +379,7 @@ const ROWS = [
       await flush();
       h.release("stop");
     },
-    states: ["downloaded", "checking", "installing"],
+    states: ["downloaded", "checking", "installing", "installing", "installing"],
   },
   {
     name: "Windows: a versionless stage installs while its download still runs",
@@ -395,7 +395,7 @@ const ROWS = [
       await flush();
       h.release("stop");
     },
-    states: ["downloaded", "checking", "found", "downloading", "installing"],
+    states: ["downloaded", "checking", "found", "downloading", "installing", "installing", "installing"],
   },
 ];
 

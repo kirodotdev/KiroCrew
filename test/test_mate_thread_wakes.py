@@ -948,6 +948,63 @@ async def test_the_wake_a_worker_report_starts_carries_the_page_line(monkeypatch
     assert calls[0][1] is True
 
 
+class _Provider:
+    def __init__(self, mounted):
+        self.member_dispatch_mounted = mounted
+
+
+class _Sessions:
+    final_drain_started = False
+
+    def __init__(self, mounted):
+        self._provider = _Provider(mounted)
+
+    def get_provider(self, _key):
+        return self._provider
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "ledger, mounted, configured, sent",
+    [
+        (True, True, False, True),
+        (True, None, True, True),
+        (False, True, True, False),
+        # The live session withheld the dispatch mount: the patrol rule is not taught.
+        (True, False, True, False),
+        (True, None, False, False),
+    ],
+)
+async def test_a_ledger_bots_worker_report_sends_it_to_its_whole_board(
+    monkeypatch, ledger, mounted, configured, sent
+):
+    from kiro_crew import member_mate_tools
+    from kiro_crew.dashboard import goal_reminder
+
+    calls: list[str] = []
+
+    def dispatch(state, slot, prompt, *, human_seen, sound_automation=None, **_kwargs):
+        calls.append(prompt)
+
+    monkeypatch.setattr("kiro_crew.dashboard.mate_welcome.dispatch_hidden_turn", dispatch)
+    monkeypatch.setattr(wakes, "page_line", lambda slug: "PAGE LINE", raising=False)
+    monkeypatch.setattr(member_mate_tools, "member_has_ledger_tools", lambda _m: ledger)
+    monkeypatch.setattr(goal_reminder, "member_has_session_tools", lambda _m: configured)
+    mate, worker = _crewmate(), _worker()
+    state = _State(mate, worker)
+    state.sessions = _Sessions(mounted)
+
+    wakes.note_turn_end(state, worker, "Fixed; 3/3 suites pass.")
+    await _settle(state)
+    assert len(calls) == 1
+    board = crewmate_prompts.text("worker_report.board")
+    if sent:
+        assert calls[0].endswith(f"\n\n{board}\n\nPAGE LINE")
+    else:
+        assert board not in calls[0]
+        assert calls[0].endswith("\n\nPAGE LINE")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("how", ["closing", "removed", "replaced", "stopped"])
 async def test_a_thread_closed_during_the_page_read_gets_no_wake(dispatched, monkeypatch, how):

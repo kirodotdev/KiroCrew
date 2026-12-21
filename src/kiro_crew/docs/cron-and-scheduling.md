@@ -27,7 +27,7 @@ Schedule page → fill in the form:
 
 ```bash
 kirocrew cron add "pipeline-check" "check pipeline health" --every 1800
-kirocrew cron add "weekday-9am" "check tickets" --cron "0 9 * * MON-FRI" --approval-mode auto
+kirocrew cron add "weekday-9am" "check tickets" --cron "0 9 * * MON-FRI" --approval-mode trust
 kirocrew cron add "reminder" "call the vet" --at "tomorrow 9am"          # one-shot, deletes itself after firing
 kirocrew cron add "version-check" "" --every 3600 \
   --script ~/.kiro/crew/crons/check.py:run --no-persistent-session --minimal-context   # zero-token script job
@@ -35,7 +35,7 @@ kirocrew cron add "board" "" --every 1800 --script ~/.kiro/crew/crons/board.py:r
   --agent <bot-name> --no-persistent-session --minimal-context   # script job bound to a Bot
 kirocrew cron add "disk" "" --every 600 --command "df -h /" --timeout 30 --timeout-secs 60  # zero-token command job
 kirocrew cron add "digest" "summarize the news" --every 86400 --folder "Veille"  # filed in a Schedule-page folder
-kirocrew cron update <job-id> --name "new name" --message "new prompt" --approval-mode auto
+kirocrew cron update <job-id> --name "new name" --message "new prompt" --approval-mode trust
 kirocrew cron update <job-id> --folder "Reports"   # move to a folder; --folder= moves it out
 kirocrew cron update <job-id> --model <id> --timezone America/New_York --no-persistent-session --minimal-context
 kirocrew cron update <job-id> --on-tab-close fresh   # reopen its tab empty after you close it
@@ -205,13 +205,17 @@ def run(ctx):
 
 A job that opens a session on every run and never closes it leaves each one idle, with its agent process, for `session.timeout_secs` (an hour by default), or up to twice that while its backend still works after the run. Close them as above. To end them sooner without changing the script, set [`session.automated_idle_timeout_secs`](configuration.md): it is the idle timeout of a session whose last turn a job sent, and it is off by default.
 
-Folder names, session names and messages are redacted like `notify()` text. A session name that starts with `cron-` or `workflow-` is refused with `not_creator`: the gateway keeps those names for the tabs of scheduled runs. With `agent.session_control` off, `open_session`, `send_to_session` and `set_session_mode` are refused with `session_control_disabled`; `send_to_session` or `set_session_mode` on a slot another creator made is refused with `not_creator`. `close_session` on a slot another creator made is refused with `not_creator`, or with `owner_only` when the script runs in its sandbox, and the session stays open; on a slot that is not open, one already closed included, it is refused with `slot_not_found`, or `owner_only` in the sandbox. A cron bound to a Bot is refused on `open_session` and `send_to_session`. These calls use the cron's own internal credential: do not shell out to `kirocrew token` for a dashboard token.
+Folder names, session names and messages are redacted like `notify()` text. A session name that starts with `cron-` or `workflow-` is refused with `not_creator`: the gateway keeps those names for the tabs of scheduled runs. With `agent.session_control` off, `open_session`, `send_to_session` and `set_session_mode` are refused with `session_control_disabled`; `send_to_session` or `set_session_mode` on a slot another creator made is refused with `not_creator`. `close_session` on a slot another creator made is refused with `not_creator`, or with `owner_only` when the script runs in its sandbox, and the session stays open; on a slot that is not open, one already closed included, it is refused with `slot_not_found`, or `owner_only` in the sandbox. These calls use the cron's own internal credential: do not shell out to `kirocrew token` for a dashboard token.
+
+A cron bound to a Bot is refused on `open_session`, `send_to_session`, `set_session_mode` and `close_session` with `member_scope_denied`, and the `RuntimeError` names what to use instead. To hand work to a turn, such a cron calls `ctx.notify(text, session="origin")`. The text goes to the chat that owns the job, which is not always the chat that created it: a job made in a Bot's helper chat belongs to the Bot's chat (see [Which chat session owns a job](#which-chat-session-owns-a-job)). When that chat is reachable, the text starts a turn there, or waits behind the turn that is running. When it is not, for example because its tab was closed or the job was made outside a chat, the text is delivered the way a plain `ctx.notify(text)` is and no turn starts.
 
 Preview a script cron locally with real MCP tools. Notifications are printed instead of delivered. The session calls above and `ctx.crew_log_append()` are printed instead of made, and each returns a stand-in of the shape the real call returns: `list_session_folders()` and `list_sessions()` return empty lists, and the gateway's refusals are not simulated:
 
 ```bash
 kirocrew cron preview ~/.kiro/crew/crons/my.py:run --message "arguments for ctx.message"
 ```
+
+Run the preview from your own terminal. On macOS, a preview started inside a sandbox, such as an agent's shell, cannot start a local MCP server's own sandbox inside it, so its `ctx.call_tool` calls to local servers fail, and the preview ends with a note on stderr that says so, even when the script caught the error. An agent tests a script with a one-shot `cron_add` job or with `cron_trigger` instead; both are real runs, made by the gateway.
 
 ### A long job that must outlive the chat
 
@@ -221,19 +225,32 @@ A process the agent starts from its shell, `nohup`, `&`, `setsid` and `disown` i
 kirocrew cron add "train" "" --at "in 1 minute" --command "cd ~/proj && python train.py > train.log 2>&1" --timeout 3600 --timeout-secs 3660
 ```
 
-It runs from the gateway, not from the agent's runtime, so a recycled runtime does not stop it. Its `timeout` still does (at most 3600 seconds, and `--timeout-secs` must be at least 5 seconds more), and a gateway restart can interrupt it. A longer job, or one that needs more than the cron sandbox allows, belongs outside Kiro Crew, for example in a `systemd-run --user` unit you start yourself.
+It runs from the gateway, not from the agent's runtime, so a recycled runtime does not stop it. Its `timeout` still does (at most 3600 seconds, and `--timeout-secs` must be at least 5 seconds more), and a gateway restart can interrupt it. Native Windows refuses a command cron, so there the job is a one-shot [script cron](#script-and-command-crons) whose function starts the process, and the agent is told so. A longer job, or one that needs more than the cron sandbox allows, belongs outside Kiro Crew, for example in a `systemd-run --user` unit you start yourself.
 
 ## Approval Mode
 
-Jobs can override the global tool approval mode. Set `approval_mode` to `"auto"` to auto-approve all tools without prompting, or leave empty to use the default hook-based approval.
+A job picks a tool approval mode, as a chat does. The Schedule page's Approval field offers the chat picker's modes with their names and icons:
+
+| Mode | `approval_mode` | A run of the job |
+|---|---|---|
+| Normal | `normal` (or `""`, `default`) | Read-only commands run on their own; every other call its policy does not approve asks on the job's approval card. A job saved with no mode is Normal. |
+| Reads | `trust_reads` (or `reads`) | As Normal, and Kiro Crew's own read-only tools (memory, past chats, skills, the knowledge library) also run without asking, as in a chat on Reads. Changes still ask. Sub-agents the job starts with `spawn_run` run as Normal. |
+| Trust | `trust` (or `auto`, the stored value) | Every call runs without asking. Safety rules and deny rules still apply. |
+
+Approve for me is listed but cannot be picked: KAS approves on your behalf only while you are at the dashboard, and a scheduled run has nobody there. Every writer refuses `approval_mode="approve_for_me"` with the code `job_approve_for_me_unsupported`. YOLO is not a job mode.
 
 ```bash
-kirocrew cron add "auto-check" "check pipeline" --every 300 --approval-mode auto
+kirocrew cron add "auto-check" "check pipeline" --every 300 --approval-mode trust
+kirocrew cron update <job-id> --approval-mode trust_reads
 ```
 
-Or turn it on for a job from the Schedule page: open the job and set its Approval field to Auto-approve. Only the owner can turn `"auto"` on: the MCP tools `cron_add` and `cron_update` refuse `approval_mode="auto"` (they still accept `""`, which turns it off), so an agent creates the job and the user switches it to auto on the Schedule page or with `kirocrew cron update <job-id> --approval-mode auto`; the refusal names both. If `cron_update` later changes what an auto job does (message, agent, model, schedule, channel or thread), auto-approve turns off and the user turns it back on there; a rename keeps it.
+Only the owner can turn Reads or Trust on: the MCP tools `cron_add` and `cron_update` refuse `trust_reads`, `trust` and `auto` in any spelling (they still accept `normal` or `""`, which turns them off), so an agent creates the job and the user switches it on the Schedule page or with `kirocrew cron update <job-id> --approval-mode trust`; the refusal names both. An app token is refused the same way. If `cron_update` later changes what a Reads or Trust job does (message, agent, model, schedule, channel or thread), the mode turns off and the user turns it back on there; a rename keeps it. When your organization's policy turns Reads or Trust off for chats, a job cannot pick it, the Schedule page hides it, and a job that already holds it asks for every call until the policy allows it again.
 
 A job a Bot makes with `cron_add` runs on that Bot's worker, so it also follows the Bot's Profile Permissions. When the Bot's Profile was on Trust at the time the job was made and is still on Trust when the job runs, the job's tools run without asking, the same as the Bot's own chats. This holds across a gateway restart. Lower the Bot's Profile and the job asks again from its next tool call. A job made while the Bot was not on Trust keeps asking, even if the Bot's Profile is raised later. Read only (`trust_reads`) does not carry to a job yet. A tool call under a limit the Bot holds for you still asks, and so does a sub-agent the job starts with `spawn_run`. A job a Bot made with an older version gets the Bot's mode once, at the first start of this version, when its record shows that Bot made it from its own chat or worker; any other job keeps asking.
+
+### A tool call nobody approved
+
+With hook-based approval, a run asks before any call its policy does not approve by itself. If nobody answers in time, a person rejects the call or a governance policy denies it, that call does not run. When another call in the same run did run, the run still counts as a success, and its result starts with a line naming the calls that did not run, for example `1 of 2 tool call(s) did not run, refused or not approved: Read notes.md (not approved).` The line names only the calls that did not run; a later call in the run may still have done that work.
 
 ### A denied-command rule refuses a run
 
@@ -372,9 +389,21 @@ If your workflow requires exact timing or depends on job ordering, set `strict_s
 
 Via MCP: `cron_add(name="standup-prep", message="...", cron_expr="0 9 * * 1-5", strict_schedule=true)`
 
+From the command line: `kirocrew cron add "standup-prep" "..." --cron "0 9 * * 1-5" --strict-schedule`, and `kirocrew cron update <job-id> --strict-schedule` or `--no-strict-schedule` on an existing job.
+
 Via Dashboard: toggle "Strict schedule" when creating or editing a job.
 
-The CLI has no flag for this. `kirocrew cron add` leaves `strict_schedule` at its default of `false`, so a job created there takes the jitter for its frequency; use MCP or the dashboard when you need exact firing.
+Without `--strict-schedule`, `kirocrew cron add` leaves `strict_schedule` at its default of `false`, so the job takes the jitter for its frequency.
+
+### Waiting for the host sign-in
+
+On an edition whose tools sign in with this computer's own credential, a scheduled agent job waits while that sign-in has expired, and its owner is told how to sign in again. Each job decides this with `wait_for_host_sign_in` (default `true`, and every job made before the field existed waits):
+
+- An agent creating a job that calls no tool needing that sign-in sets it to `false`: `cron_add(name="news-digest", message="...", cron_expr="0 8 * * *", wait_for_host_sign_in=false)`. The run then starts whatever the sign-in says; a tool that needs it fails inside the run.
+- `cron_update(job_id=..., wait_for_host_sign_in=false)` changes an existing job. A held run's notice names the field, and `cron_list` shows `wait_for_host_sign_in=false` on a job that has it.
+- On the Schedule page, the job form has the switch, and a held job's row offers Never wait for sign-in.
+
+The field is offered only on such an edition; elsewhere no run waits for a host sign-in.
 
 ## Managing Jobs
 

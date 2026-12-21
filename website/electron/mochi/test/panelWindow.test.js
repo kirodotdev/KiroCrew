@@ -56,7 +56,7 @@ function stubElectron() {
       created.push(this);
     }
     loadURL(u) { this.loadedUrl = u; }
-    setVisibleOnAllWorkspaces() {}
+    setVisibleOnAllWorkspaces(...args) { (this.allWorkspaces ||= []).push(args); }
     setAlwaysOnTop() {}
     once(name, fn) { this.events[name] = fn; }
     on(name, fn) { this.events[name] = fn; }
@@ -159,6 +159,16 @@ test("the panel is a non-activating panel on macOS only", () => {
     // the panel IS reachable off macOS via the toggle shortcut.
     assert.strictEqual(type, undefined);
   }
+});
+
+test("the panel goes on every Space without changing the process type", () => {
+  const { mod, ipcHandlers, created } = loadModule();
+  mod.bindPanelIpc(BASE);
+  ipcHandlers["mochi-pet:open-chat"]();
+
+  // Without skipTransformProcessType, Electron on macOS runs its Dock show here, and an
+  // active app hands activation to the Dock and takes it back a moment later.
+  assert.deepStrictEqual(created[0].allWorkspaces, [[true, { skipTransformProcessType: true }]]);
 });
 
 test("open-memories opens the panel and shows the memories view", () => {

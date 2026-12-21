@@ -38,10 +38,12 @@ import json
 import logging
 import threading
 import time
+from itertools import islice
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from kiro_crew.atomic_write import atomic_write
+from kiro_crew.mcp_gateway import hazards
 from kiro_crew.mcp_gateway.pool import PoolKey
 from kiro_crew.metrics.provider import get_recorder
 from kiro_crew.owner_only_files import mkdirs_owner_only
@@ -63,7 +65,7 @@ _MAX_TRACKED_KEYS = 512
 #: prewarmed and stops occupying a slot — without waiting for 512 hotter keys
 #: to evict it. 14 days comfortably spans a work cycle (a vacation, a sprint
 #: boundary) so a still-active-but-quiet key is never expired prematurely.
-_MAX_KEY_AGE_SECS = 14 * 24 * 60 * 60  # 14 days
+_MAX_KEY_AGE_SECS = 14 * 24 * 60 * 60
 
 #: In-memory high-water mark. record() runs on the event loop and does no IO,
 #: but the flush slice above bounds only the *file* — _entries itself would
@@ -73,6 +75,18 @@ _MAX_KEY_AGE_SECS = 14 * 24 * 60 * 60  # 14 days
 #: between flushes, not just on disk. 2x gives headroom so the prune amortizes
 #: (it runs at most once per _MAX_TRACKED_KEYS newly-seen keys).
 _PRUNE_HIGH_WATER = _MAX_TRACKED_KEYS * 2
+
+
+def _pooled(register: dict[str, Any]) -> bool:
+    """Whether the gateway pools ``register``, as ``daemon.connection`` decides
+    it: the stub asked for ``poolable`` and its exact launch has no retreat code."""
+    if register.get("poolable") is not True:
+        return False
+    key = PoolKey.from_register(register)
+    return not hazards.retreat_codes(
+        key.server_name,
+        hazards.launch_identity(key.command_args_hash, key.effective_env_hash, key.binary_version),
+    )
 
 
 class _Entry:
@@ -181,6 +195,9 @@ class HotKeyStore:
             else:
                 entry.hits += 1
                 entry.last_seen = now
+                # Latest payload: ``poolable`` is not a key dimension, so an entry
+                # an older build saved as private turns pooled here.
+                entry.register = dict(register)
             # Bound RAM between flushes: the flush slice caps only the file, so
             # without this the live map grows with every distinct key the daemon
             # ever sees. Prune in-memory (no IO) once we cross the high-water
@@ -214,7 +231,8 @@ class HotKeyStore:
         """Return up to ``count`` register payloads, most-hit first.
 
         Ties broken by most-recently-seen so a recently-active key wins a
-        prewarm slot over a stale one with equal hits.
+        prewarm slot over a stale one with equal hits. A key the gateway would
+        serve privately is skipped, so its slot goes to the next pooled key.
         """
         if count <= 0:
             return []
@@ -224,7 +242,7 @@ class HotKeyStore:
                 key=lambda e: (e.hits, e.last_seen),
                 reverse=True,
             )
-            return [e.register for e in ordered[:count]]
+        return list(islice((e.register for e in ordered if _pooled(e.register)), count))
 
     # --- IO (run via asyncio.to_thread — never on the event loop) --------
 

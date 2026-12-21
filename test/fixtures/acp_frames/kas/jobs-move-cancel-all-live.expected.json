@@ -1,0 +1,227 @@
+[
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call",
+        "raw_tool_params": {
+          "command": "python3 -c \"import time; print('JOB_B_START', flush=True); time.sleep(600)\"",
+          "description": "Run a long sleep job in foreground",
+          "start_in_background": false
+        },
+        "title": "Run a long sleep job in foreground",
+        "tool_call_id": "run_command_tooluse_job1",
+        "tool_input": "{\n  \"command\": \"python3 -c \\\"import time; print('JOB_B_START', flush=True); time.sleep(600)\\\"\",\n  \"description\": \"Run a long sleep job in foreground\",\n  \"start_in_background\": false\n}",
+        "tool_kind": "execute",
+        "wire_title": "Run a long sleep job in foreground"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call"
+  },
+  {
+    "action": "permission",
+    "events": [
+      {
+        "harness_tool_id": "run_command",
+        "is_shell": true,
+        "kind": "permission_request",
+        "mcp_identity_trusted": true,
+        "options": [
+          {
+            "id": "accept",
+            "label": "Allow"
+          },
+          {
+            "id": "always-accept",
+            "label": "Always allow"
+          },
+          {
+            "id": "reject",
+            "label": "Deny"
+          },
+          {
+            "id": "always-reject",
+            "label": "Always deny"
+          }
+        ],
+        "raw_params_trusted": true,
+        "raw_tool_params": {
+          "command": "python3 -c \"import time; print('JOB_B_START', flush=True); time.sleep(600)\"",
+          "description": "Run a long sleep job in foreground",
+          "start_in_background": false
+        },
+        "request_id": 2,
+        "shell_classified": true,
+        "title": "python3 -c \"import time; print('JOB_B_START', flush=True); time.sleep(600)\"",
+        "tool_call_id": "run_command_tooluse_job1",
+        "tool_input": "{\n  \"command\": \"python3 -c \\\"import time; print('JOB_B_START', flush=True); time.sleep(600)\\\"\",\n  \"description\": \"Run a long sleep job in foreground\",\n  \"start_in_background\": false\n}",
+        "tool_name": "run_command"
+      }
+    ],
+    "frame": "session/request_permission",
+    "recorded_options": {
+      "always": "always-accept",
+      "once": "accept",
+      "reject": "reject"
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "command": "python3 -c \"import time; print('JOB_B_START', flush=True); time.sleep(600)\"",
+          "description": "Run a long sleep job in foreground",
+          "start_in_background": false
+        },
+        "title": "Run a long sleep job in foreground",
+        "tool_call_id": "run_command_tooluse_job1",
+        "tool_input": "{\n  \"command\": \"python3 -c \\\"import time; print('JOB_B_START', flush=True); time.sleep(600)\\\"\",\n  \"description\": \"Run a long sleep job in foreground\",\n  \"start_in_background\": false\n}"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "command": "python3 -c \"import time; print('JOB_B_START', flush=True); time.sleep(600)\"",
+          "description": "Run a long sleep job in foreground",
+          "start_in_background": false
+        },
+        "title": "Run a long sleep job in foreground",
+        "tool_call_id": "run_command_tooluse_job1",
+        "tool_input": "{\n  \"command\": \"python3 -c \\\"import time; print('JOB_B_START', flush=True); time.sleep(600)\\\"\",\n  \"description\": \"Run a long sleep job in foreground\",\n  \"start_in_background\": false\n}"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "skip",
+    "frame": "_kiro/job/update",
+    "params": {
+      "description": "Run a long sleep job in foreground",
+      "id": "tooluse_job1",
+      "kind": "shell",
+      "sessionId": "kas-job-session-1",
+      "startedAt": "2026-12-20T07:54:30.181Z",
+      "status": "running"
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "frame": "response",
+    "id": 6
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "moved"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "moved",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "frame": "response",
+    "id": 5,
+    "stop_reason": "end_turn"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "tool_result",
+        "tool_call_id": "run_command_tooluse_job1",
+        "tool_output": "Output:\nJOB_B_START\n\n\nCommand was cancelled\n\nExit Code: -1",
+        "tool_output_bytes": 58,
+        "tool_output_digest": "37e0b065566d07afbc85d24609c445f3875497ab8377fd574f286fe27153e1ba",
+        "tool_status": "failed"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "skip",
+    "frame": "_kiro/job/update",
+    "params": {
+      "description": "Run a long sleep job in foreground",
+      "endedAt": "2026-12-20T07:54:31.650Z",
+      "id": "tooluse_job1",
+      "kind": "shell",
+      "sessionId": "kas-job-session-1",
+      "startedAt": "2026-12-20T07:54:30.181Z",
+      "status": "cancelled"
+    }
+  },
+  {
+    "frame": "response",
+    "id": 7
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "user_message_chunk"
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "text": "stopped"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "stopped",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
+  }
+]

@@ -108,6 +108,10 @@ RESTORED_QUEUE_KEY = "_restored_from_disk"
 SOURCE_CHANNELS_KEY = "_directive_source_channels"
 #: Entry key: the sender line a recovery's first attempt stamped (``_queue_recovery``).
 RECOVERY_SENDER_KEY = "_recovery_sender"
+#: Entry key: the agent a queued sub-agent completion, or a verbatim requeue of its
+#: turn, reports as (``queue_drain.reported_agent``). Gateway-written and
+#: process-local: a kinded entry is not durable, and an edit removes it.
+REPORT_AGENT_KEY = "_report_agent"
 #: Group id a signed-out turn stamps on entries it puts back; the group drains alone.
 PUT_BACK_KEY = "_signout_put_back"
 #: How many put-back entries share one row: it is theirs only when they drain together.
@@ -529,7 +533,11 @@ def sanitize_restored_queue(raw: object) -> list[dict[str, Any]]:
     Stripping the key restores the fail-closed baseline: the entry is re-checked
     against the constraints that hold NOW, the only set this process can vouch
     for. The rest of ``meta`` rides along, because it carries the sender's own
-    plumbing (``sendId``, attachments) that decides nothing about audience.
+    plumbing (``sendId``, attachments) that decides nothing about audience. One
+    key of it decides what answers the entry: ``drains_alone`` makes a turn on a
+    chat off Kiro Agent the workflow router's to answer, with a row and no prompt,
+    unless ``edit_rev`` says a person edited it (``kas_workflow_turn._router_sent``),
+    so a hand-added one can only make that reply a refusal row.
 
     Capped at :data:`MAX_DURABLE_QUEUE_ENTRIES` entries, the SAME count cap the
     persist path admits, and :data:`MAX_RESTORED_QUEUE_BYTES` of serialized
@@ -1252,6 +1260,9 @@ class SlotQueueRepository:
                 # The sender line a retry's first attempt stamped names whose words
                 # those were; replacement text is the editor's, so the line goes.
                 item.pop(RECOVERY_SENDER_KEY, None)
+            # An edited card is the editor's to send, even with its words kept: its
+            # turn reports as no sub-agent run's agent.
+            item.pop(REPORT_AGENT_KEY, None)
             if item["content"] != previous and isinstance(item.get("meta"), dict):
                 # A code channel's Slack sender names whose words these are;
                 # replacement text is the editor's, so the name goes.
@@ -1269,6 +1280,9 @@ class SlotQueueRepository:
                 item["meta"].pop(TEXT_INJECTED_META_KEY, None)
                 item["meta"].pop(MENTION_TYPED_WORDS_META_KEY, None)
                 item["meta"].pop(CARRIED_USER_SEGMENT_META_KEY, None)
+            # ``DRAINS_ALONE_META`` is kept, so the entry drains alone; the edit
+            # count below makes it the editor's message rather than the workflow
+            # router's (``kas_workflow_turn._router_sent``).
             item["edit_rev"] = int(item.get("edit_rev") or 0) + 1
             if directive_user_origin:
                 item["_directive_user_origin"] = True

@@ -22,7 +22,9 @@ from aiohttp import web
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
 from kiro_crew.dashboard import local_authorization as la
+from kiro_crew.dashboard.crew_api_auth import request_limit
 from kiro_crew.dashboard.crew_api_chat_names import SCOPE, TITLES_FIELD
+from kiro_crew.dashboard.crew_api_memory_terms import SWITCH as MEMORY_GLOBAL_FIELD
 from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
 
 logger = logging.getLogger(__name__)
@@ -44,6 +46,8 @@ def _grant_request(view: dict[str, Any]) -> dict[str, Any]:
         "requested_scopes": view["requested_scopes"],
         "requested_bots": view["requested_bots"],
         "requested_entitlements": view["requested_entitlements"],
+        # The folders the app asks its conversations may work in; none are given by default.
+        "requested_workspace_roots": view["requested_workspace_roots"],
         # What a requested scope means, for the scopes the owner must be told about.
         "scope_notices": view["scope_notices"],
         "created_at": view["created_at"],
@@ -61,6 +65,12 @@ def _grant_request(view: dict[str, Any]) -> dict[str, Any]:
             if "granted_entitlements" in view
             else {}
         ),
+        # Present only on an approved request: the work folders the owner gave.
+        **(
+            {"granted_workspace_roots": view["granted_workspace_roots"]}
+            if "granted_workspace_roots" in view
+            else {}
+        ),
         # Present only on an approved request: the memory setting given with bots:chat,
         # null when that scope was not given.
         **({"granted_memory": view["granted_memory"]} if "granted_memory" in view else {}),
@@ -69,6 +79,12 @@ def _grant_request(view: dict[str, Any]) -> dict[str, Any]:
         **(
             {f"granted_{TITLES_FIELD}": view["granted_chat_titles"]}
             if "granted_chat_titles" in view
+            else {}
+        ),
+        # Present only on an approved request: whether the Global memory switch is on.
+        **(
+            {f"granted_{MEMORY_GLOBAL_FIELD}": view["granted_memory_global"]}
+            if "granted_memory_global" in view
             else {}
         ),
     }
@@ -188,13 +204,21 @@ def _grant(view: dict[str, Any]) -> dict[str, Any]:
         "scopes": view["scopes"],
         "entitlements": view["entitlements"],
         "bots": view["bots"],
+        # The folders the owner gave a local grant's conversations to work in.
+        "workspace_roots": view["workspace_roots"],
         # The memory setting of its conversations with a Bot; null without bots:chat.
         "memory": view["memory"],
         # Whether its chat rows carry titles; null without the chat list scope.
         TITLES_FIELD: view["chat_titles"],
+        # The Global memory switch, which recall needs with memory:read; off by default.
+        # A view without the key (an older record's) reads as off.
+        MEMORY_GLOBAL_FIELD: view.get("memory_global") is True,
         "status": view["status"],
         # Who paused it and when, null unless it is paused.
         "pause": view["pause"],
+        # Its requests a minute: REQUESTS_PER_MINUTE, or fewer when the owner lowered it.
+        # A view without the key reads as never lowered.
+        la.RATE_LIMIT: request_limit(view.get(la.RATE_LIMIT)),
         "created_at": view["created_at"],
         "expires_at": view["expires_at"],
     }
@@ -262,6 +286,13 @@ async def revoke_grant(request: web.Request) -> web.Response:
         await stop_turns_of_grant(request, grant_id)
     except Exception:  # noqa: BLE001 - the revoke itself has been written and audited
         logger.warning("could not stop the turns of a revoked local grant", exc_info=True)
+    # Its schedules go with it. One left behind runs nothing: each run judges the grant.
+    from kiro_crew.dashboard.crew_api_schedules import remove_grant_schedules
+
+    try:
+        await remove_grant_schedules(request.app.get("state"), grant_id)
+    except Exception:  # noqa: BLE001 - the revoke itself has been written and audited
+        logger.warning("could not delete the schedules of a revoked local grant", exc_info=True)
     return web.json_response({"id": grant_id, "object": "grant", "deleted": True})
 
 
@@ -292,12 +323,20 @@ async def decide_grant_request(request: web.Request) -> web.Response:
     # Sent, it must be a boolean: a null that read as "left out" would turn titles on.
     if approve and TITLES_FIELD in body and not isinstance(chat_titles, bool):
         return _error(400, "invalid_request", f"{TITLES_FIELD} must be true or false")
+    # The Global memory switch. Left out, it is off; sent, it must be a boolean.
+    memory_global = body.get(MEMORY_GLOBAL_FIELD, False) if approve else False
+    if approve and not isinstance(memory_global, bool):
+        return _error(400, "invalid_request", f"{MEMORY_GLOBAL_FIELD} must be true or false")
     # Left out, an approval gives no entitlement: one is never given by default.
     entitlements = body.get("entitlements", []) if approve else None
     if approve and not (
         isinstance(entitlements, list) and all(isinstance(e, str) for e in entitlements)
     ):
         return _error(400, "invalid_request", "entitlements must be a list of strings")
+    # Left out, an approval gives no work folder: one is never given by default.
+    roots = body.get("workspace_roots", []) if approve else None
+    if approve and not (isinstance(roots, list) and all(isinstance(r, str) for r in roots)):
+        return _error(400, "invalid_request", "workspace_roots must be a list of strings")
     request_id = request.match_info["request_id"]
     try:
         pending = await asyncio.to_thread(
@@ -347,6 +386,8 @@ async def decide_grant_request(request: web.Request) -> web.Response:
                 memory=memory,
                 chat_titles=chat_titles,
                 entitlements=entitlements,
+                memory_global=memory_global,
+                workspace_roots=roots,
                 caller=subject,
             )
         )
@@ -364,8 +405,18 @@ async def decide_grant_request(request: web.Request) -> web.Response:
         )
     except la.ScopeNeedsEntitlement as exc:
         return _error(400, "invalid_scope", str(exc))
+    except la.MemoryGlobalNotGiven as exc:
+        return _error(400, "invalid_request", str(exc))
     except la.BotsNotRequested:
         return _error(400, "invalid_request", "bots must be a subset of the requested bots")
+    except la.RootsNotRequested:
+        return _error(
+            400,
+            "invalid_request",
+            "workspace_roots must be a subset of the requested folders, each once",
+        )
+    except la.roots_terms.RootRefused as exc:
+        return _error(403 if exc.code == "mount_forbidden" else 400, exc.code, str(exc))
     except la.MemorySettingUnknown:
         return _error(400, "invalid_request", "memory must be read, read_write or none")
     except Exception:

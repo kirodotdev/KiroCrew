@@ -1842,10 +1842,10 @@ class _GateMixin(ManagerComponent):
 
         spawn_auto = approval_mode == "auto" and session_mode_permitted("trust")
         # Check parent session trust (approval_policy="auto") set by dashboard trust toggle.
-        from kiro_crew.subagent_manager.turn_session import approval_policy_of
+        from kiro_crew.subagent_manager.turn_session import parent_auto_starts_spawn
 
-        parent_trusted = (
-            parent_session_key and approval_policy_of(self._manager, parent_session_key) == "auto"
+        parent_trusted = parent_auto_starts_spawn(
+            self._manager, parent_session_key, info.root_session_key
         )
 
         # Shared Crew: each run's runtime starts in its initiator's containment slice.

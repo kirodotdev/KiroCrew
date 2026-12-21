@@ -21,6 +21,7 @@ import kiro_crew._facade_mirror as _facade_mirror
 from kiro_crew import mcp_quarantine, platform_compat
 from kiro_crew.agent import (
     AGENT_FILENAME,
+    CrewConfigUnreadable,
     SharedAgentHomeRefused,
     _atomic_json_write,
     _declares_server,
@@ -260,18 +261,26 @@ class _McpFileLock:
         # raise inside run_in_executor (executor shutdown RuntimeError,
         # fcntl.flock EINTR on POSIX, CancelledError while pending) would
         # abort __aenter__ and Python's async-CM protocol would skip
-        # __aexit__, leaking the fd. Close it in the except.
+        # __aexit__, leaking the fd. The except closes it, or hands it to the
+        # worker's return while the worker still polls.
+        acquire: asyncio.Future[None] | None = None
         try:
-            await asyncio.get_running_loop().run_in_executor(
+            acquire = asyncio.get_running_loop().run_in_executor(
                 None,
                 lambda: platform_compat.acquire_lock(fd.fileno(), exclusive=True),
             )
+            await asyncio.shield(acquire)
         except BaseException as exc:
-            fd.close()
+            if acquire is not None and not acquire.done():
+                # A cancel cannot stop the polling worker, and a closed fd's number goes
+                # to the next file opened, so the worker's return releases and closes it.
+                acquire.add_done_callback(lambda done: _close_after_acquire(fd, done))
+                raise
+            _close_after_acquire(fd, acquire)
             # Report the lock's OWN refusal only: acquire_lock fails closed
             # with an OSError, at once for a real fd defect or past its
-            # bounded ceiling for a stuck holder. A CancelledError while
-            # pending or an executor-shutdown RuntimeError is this caller's
+            # bounded ceiling for a stuck holder. A CancelledError or an
+            # executor-shutdown RuntimeError is this caller's
             # lifecycle, not a lock failure, and reporting it would send an
             # operator after a holder that does not exist. A stuck holder also
             # calls for a DIFFERENT operator action (find the process still
@@ -289,6 +298,15 @@ class _McpFileLock:
             platform_compat.release_lock(self._fd.fileno())
         finally:
             self._fd.close()
+
+
+def _close_after_acquire(fd: Any, acquire: asyncio.Future[None] | None) -> None:
+    """Close the lock fd of an acquire that did not enter, releasing it if it was taken."""
+    try:
+        if acquire is not None and not acquire.cancelled() and acquire.exception() is None:
+            platform_compat.release_lock(fd.fileno())
+    finally:
+        fd.close()
 
 
 def _get_mcp_lock() -> _McpFileLock:
@@ -345,6 +363,8 @@ async def api_mcp_sync(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     from kiro_crew.mcp_discovery import (  # noqa: F811
+        AgentHomeDeclined,
+        AgentSpecNotSynced,
         kirocrew_managed_names,
         sync_discovered_servers,
     )
@@ -365,7 +385,15 @@ async def api_mcp_sync(request: web.Request) -> web.Response:
     # event loop — the sync is blocking file I/O, and sync_discovered_servers'
     # mutex is what keeps this handler and the sessions-restart pre-sync from
     # interleaving their read-modify-writes of the same files.
-    to_sync = await asyncio.to_thread(sync_discovered_servers)
+    try:
+        to_sync = await asyncio.to_thread(sync_discovered_servers)
+    except AgentHomeDeclined:
+        return _agent_home_not_owned_response("servers")
+    except (AgentSpecNotSynced, CrewConfigUnreadable):
+        # The rebuild kept the agent spec unwritten (or its sibling pass raised on
+        # an unreadable config.json): nothing below may write or count these servers.
+        logger.warning("mcp servers sync: the agent spec was not rewritten", exc_info=True)
+        return _mcp_config_unreadable("the agent spec or a file it is built from")
     synced = len(to_sync)
     if to_sync:
         # Also add to global mcp.json (what ACP actually reads)
@@ -858,11 +886,11 @@ async def api_mcp_toggle_all(request: web.Request) -> web.Response:
             return _mcp_config_corrupt()
 
         servers = data.get("mcpServers", {})
-        toggled: dict[str, bool] = {}  # name -> enabled before this write
+        was_enabled: dict[str, bool] = {}
         for name, spec in servers.items():
             if not isinstance(spec, dict) or skip(name):
                 continue
-            toggled[name] = not mcp_entry_is_muted(spec)
+            was_enabled[name] = not mcp_entry_is_muted(spec)
             if enabled:
                 spec.pop("disabled", None)
             else:
@@ -872,7 +900,7 @@ async def api_mcp_toggle_all(request: web.Request) -> web.Response:
             await _offload_config_write(_write_mcp_json, data)
         except Exception:
             return _mcp_write_failed("mcp toggle-all")
-        for name, was_on in toggled.items():
+        for name, was_on in was_enabled.items():
             _audit_flag_write("mcp_toggle_all", name, _global_mcp_json(), was_on, enabled)
 
         # Batch sync: single read-modify-write of kirocrew.json
@@ -880,11 +908,11 @@ async def api_mcp_toggle_all(request: web.Request) -> web.Response:
 
         async with _get_config_lock():
             try:
-                await asyncio.to_thread(_sync_mcp_to_agent_batch, list(toggled), enabled)
+                await asyncio.to_thread(_sync_mcp_to_agent_batch, list(was_enabled), enabled)
             except SharedAgentHomeRefused:
                 # Ownership flipped after the preflight, so the registry
                 # change above landed with no spec change to match it.
-                return _agent_home_not_owned_response(", ".join(toggled) or "servers")
+                return _agent_home_not_owned_response(", ".join(was_enabled) or "servers")
             except PermissionError:
                 return _mcp_config_busy("mcp toggle-all")
             except OSError:

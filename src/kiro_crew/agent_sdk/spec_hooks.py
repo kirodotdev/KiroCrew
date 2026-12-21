@@ -67,9 +67,9 @@ import logging
 import math
 import os
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 
 from kiro_crew import platform_compat
 from kiro_crew.agent_sdk.backend_mcp_ability import ability_for
@@ -109,6 +109,7 @@ from kiro_crew.agent_sdk.spec_hooks_reproject import (  # noqa: E402,F401
     close_reprojection_gap,
     live_session_entry,
     make_claim_token,
+    replace_stale_shared_session,
     reproject_claimed_session,
     reproject_unattended_claim,
 )
@@ -241,8 +242,10 @@ _user_file_cache: dict[tuple[str, str], tuple[ScriptHook, ...]] = {}
 #: least one convertible hook beyond the cap), keyed like :data:`_user_file_cache`,
 #: so a cap overflow is noted once per unchanged file rather than recomputed every
 #: turn. A document skipped for being disabled, confirm-only, an unknown trigger or
-#: a bad matcher is not a cap truncation and never flips this.
-_user_file_doc_counts: dict[tuple[str, str], bool] = {}
+#: a bad matcher is not a cap truncation and never flips this. Beside it, the
+#: ``(trigger, matcher)`` of each document dropped for its matcher
+#: (``hook_file_conversion._unread_matchers``), so a chat can name them every turn.
+_user_file_doc_counts: dict[tuple[str, str], tuple[bool, tuple[tuple[str, str], ...]]] = {}
 
 #: Snapshots (one digest of the directory's files + their content) whose cap
 #: overflow has already been warned about and SEL-audited, so a cap drop is
@@ -961,6 +964,7 @@ def user_hook_files() -> list[ScriptHook]:
             f"userfile:{path.stem}",
             _USER_FILE_ORIGIN,
             functools.partial(_hook_documents_from_bytes, path, raw),
+            path.name,
         )
         hooks_truncated = hooks_truncated or over_cap
         converted.append(cached)
@@ -1486,6 +1490,62 @@ class TurnSpecHooks(NamedTuple):
 _NOT_GATED = TurnSpecHooks([], None, False, False)
 
 
+#: The ``toolsSettings`` lists that only pre-approve, by kiro-cli tool group: the
+#: list's key. A call they cover asks like any other when the session does not
+#: pre-approve from them; they never refused a call outside them.
+_PRE_APPROVAL_LISTS = {"read": "allowedPaths", "write": "allowedPaths", "shell": "allowedCommands"}
+
+
+def _pre_approval_tool(key: str) -> str | None:
+    """``"read"``, ``"write"`` or ``"shell"`` when *key* names that group's pre-approval list."""
+    from kiro_crew.platform.tools_settings_aliases import (
+        _TOOLS_SETTINGS_CANONICAL,
+        _TOOLS_SETTINGS_FAMILY,
+    )
+
+    head, _, rest = key.partition(".")
+    tool, _, field = rest.partition(".")
+    # ``glob`` and ``grep`` are read tools with no alias group of their own.
+    group = _TOOLS_SETTINGS_CANONICAL.get(tool) or _TOOLS_SETTINGS_FAMILY.get(tool, "")
+    if head != "toolsSettings" or _PRE_APPROVAL_LISTS.get(group) != field:
+        return None
+    return group
+
+
+def _pre_approval_sentences(agent: str, keys: list[str], worker: bool) -> list[str]:
+    """What the session does with a call inside each named write and shell list, and
+    the switch in the agent's file that refuses the rest. A read list gets none: no
+    switch refuses reads outside it."""
+    # shortcut: a file whose own permissions deny the shell with no match refuses
+    # every command, yet its allowedCommands still get the "go through approvals"
+    # sentence; the key carries no mark for it. Have kas_agents mark that key (next
+    # to the gate-read mark) and drop the sentence if such a file is reported.
+    approvals = "this bot's approvals" if worker else "this session's approvals"
+    where = "this bot's file" if worker else f"agent {agent}'s file"
+    sentences = []
+    for group in ("write", "shell"):
+        named = [k for k in keys if _pre_approval_tool(k) == group]
+        if not named:
+            continue
+        tool = named[0].split(".")[1]
+        if group == "write":
+            sentences.append(
+                f"Writes inside {' and '.join(named)} go through {approvals}, like writes "
+                "outside them. To refuse writes outside those paths, set "
+                f'toolsSettings.{tool}.fallbackAction to "deny" in {where}.'
+            )
+        else:
+            sentences.append(
+                f"Commands in {' and '.join(named)} go through {approvals}, like any other "
+                "command. To refuse commands outside that list, set "
+                # A shell grant in allowedTools lifts denyByDefault while the
+                # kas_subagents preview is off, so the step names both halves.
+                f"toolsSettings.{tool}.denyByDefault to true in {where} and keep the "
+                "shell tool out of its allowedTools."
+            )
+    return sentences
+
+
 def spec_keys_notice(agent: str, keys: list[str]) -> str:
     """The session-start notice for spec keys this backend never receives.
 
@@ -1496,12 +1556,14 @@ def spec_keys_notice(agent: str, keys: list[str]) -> str:
     or ``allowedPaths`` entry (``<key>.allowedCommands: <entry> (<reason>)``): the
     other entries apply unless the list is named whole or cut by the bound. A
     ``hooks.postToolUse[<m>]`` key gets :func:`unmet_post_tool_matchers_sentence`
-    instead of "no effect". The entries past the bound Kiro Crew applies get their own sentence
-    (``kas_unread_commands.over_limit_notice``), and so do the read and write
+    instead of "no effect", and a pre-approval list :func:`_pre_approval_sentences`
+    or nothing; ``""`` when no key gets a sentence. The entries past the bound
+    Kiro Crew applies get their own sentence (``kas_unread_commands.over_limit_notice``), and so do the read and write
     ``allowedPaths`` past theirs (``kas_unread_commands.allowed_paths_notice``).
     A Bot's worker gets its own deny wording (``kas_tool_view.deny_sentences``).
     No sentence says a command runs or is not refused for an agent whose own rules
-    refuse every shell command (``kas_shell_refused.keys_say_shell_refused``).
+    refuse every shell command (``kas_shell_refused.keys_say_shell_refused``), except
+    the one in :func:`_pre_approval_sentences`'s shortcut.
     """
     from kiro_crew.acp.kas_deny_cli_forms import split_sent_as_cli
     from kiro_crew.acp.kas_shell_refused import keys_say_shell_refused
@@ -1541,12 +1603,16 @@ def spec_keys_notice(agent: str, keys: list[str]) -> str:
     ]
     if named and not keys and not judged and not deny_rest:
         return "ℹ️ " + " ".join(named)
-    # Crew's own gate still refuses what a marked allowlist leaves out, so it is
-    # never said to have no effect.
-    allowlists = [k.removesuffix(GATE) for k in keys if k.endswith(GATE)]
+    # A marked allowlist is still applied by Crew's own gate, and the person has
+    # nothing to do about it, so it gets no sentence.
     # A deny Crew's gate refuses is not "no effect" either.
     worker = agent == MATE_WORKER_AGENT
     rest = [k for k in keys if not k.endswith(GATE)] + ([] if worker else deny_rest)
+    # An allowedPaths or allowedCommands list only pre-approves. One the session
+    # does not pre-approve from is said to go through its approvals, with the
+    # switch that refuses the rest; a read list has no such switch, so no sentence.
+    pre_approvals = _pre_approval_sentences(agent, rest, worker)
+    rest = [k for k in rest if _pre_approval_tool(k) is None]
     # A postToolUse matcher no built-in tool meets still runs on an MCP tool with
     # the same name, so it is not said to have no effect.
     unmet = [k for k in rest if k.startswith(_UNMET_POST_TOOL_KEY_PREFIX) and k.endswith("]")]
@@ -1557,18 +1623,13 @@ def spec_keys_notice(agent: str, keys: list[str]) -> str:
             f"Agent {agent} sets {' and '.join(rest)}, which this backend does not "
             "receive, so they have no effect in this session."
         )
-    if allowlists:
-        sentences.append(
-            f"Agent {agent} sets {' and '.join(allowlists)}, which this backend does not "
-            "receive. Kiro Crew's own approval gate still enforces them: it refuses what "
-            "they do not cover, and what they cover may ask for approval."
-        )
+    sentences.extend(pre_approvals)
     unjudged = deny_rest if worker else []
     sentences.extend(deny_sentences(agent, judged, unjudged, worker, shell_refused))
     if unmet:
         matchers = [k[len(_UNMET_POST_TOOL_KEY_PREFIX) : -1] for k in unmet]
         sentences.append(unmet_post_tool_matchers_sentence(agent, matchers))
-    notice = "ℹ️ " + " ".join(sentences)
+    notice = " ".join(sentences)
     servers = oauth_servers_in(keys)
     if servers:
         noun = "server" if len(servers) == 1 else "servers"
@@ -1595,7 +1656,8 @@ def spec_keys_notice(agent: str, keys: list[str]) -> str:
         )
     for sentence in named:
         notice += f" {sentence}"
-    return notice
+    # "" when every key was one that gets no sentence: callers then print no line.
+    return f"ℹ️ {notice.lstrip()}" if notice.strip() else ""
 
 
 def session_agent(provider: object, agent_id: str) -> str:
@@ -1747,7 +1809,7 @@ async def _observer_turn_spec_hooks(provider: object, agent_id: str) -> TurnSpec
 
 
 async def hook_projection_stale(
-    provider: object, agent_id: str, *, project_hooks: bool = True
+    provider: object, agent_id: str, *, project_hooks: bool = True, store_hooks: bool = True
 ) -> bool:
     """Whether *provider*'s live session auto-approves a capability a PreToolUse hook
     now covers.
@@ -1758,14 +1820,13 @@ async def hook_projection_stale(
     session has to be re-projected before its next turn. False on a backend that
     runs the spec's hooks itself, and when the session records no batch. An agent
     with no spec on disk (a KAS built-in mode) has no spec hooks, so only the Hooks
-    page's hooks count; a spec that exists but cannot be read answers True:
-    re-projecting is the safe direction. A crewmate's worker is read
+    page's hooks count (none with *store_hooks* False); a spec that exists but cannot
+    be read answers True: re-projecting is the safe direction. A crewmate's worker is read
     as the provider's own session's merged spec (:func:`_agent_spec`). Each entry
     of the batch is checked on its own, a registered sub-agent target's included:
     its calls run inside this agent's turn under its own entry's permissions.
-    Stale too when a registered target's own PreToolUse hooks, as its file stands
-    now, are not all ones this agent's turn fires
-    (``kas_target_hooks.native_targets_stale``).
+    Stale too when a registered target's own PreToolUse hooks, as its file stands now, are not all
+    ones this agent's turn fires (``kas_target_hooks.native_targets_stale``).
     """
     if not capabilities_of(provider).crew_fires_spec_hooks:
         return False
@@ -1777,7 +1838,9 @@ async def hook_projection_stale(
 
     agent_id = session_agent(provider, agent_id)
     session_key = provider_session_key(provider)
-    if await asyncio.to_thread(native_targets_stale, provider, agent_id, session_key):
+    if await asyncio.to_thread(
+        native_targets_stale, provider, agent_id, session_key, project_hooks=project_hooks
+    ):
         return True
     parts = registered_unprompted(approved, getattr(provider, "kas_registered_agents", None))
     if not parts:
@@ -1801,7 +1864,7 @@ async def hook_projection_stale(
         folder = kas_session_folder(provider)
         spec = _agent_spec(agent_id, None, session_key, kas_checkout=checkout, kas_folder=folder)
         matchers = pre_tool_hook_matchers(
-            agent_id, spec, session_key=session_key or "", checkout=checkout
+            agent_id, spec, session_key=session_key, checkout=checkout, store_hooks=store_hooks
         )
         still: set[str] = set()
         for part in parts:
@@ -1834,6 +1897,9 @@ _MAX_REPROJECTIONS = 2
 class StaleProjectionError(RuntimeError):
     """A claimed KAS session still auto-approves what a PreToolUse hook covers."""
 
+    # Terminal by type: the text names the agent, so a text match could read it as transient.
+    transient = False
+
 
 def running_agent(provider: Any, fallback: str) -> str:
     """The agent *provider*'s session runs now, else *fallback*.
@@ -1858,8 +1924,12 @@ async def refuse_stale_switch(provider: Any, agent_id: str) -> None:
     and resets it (:func:`invalidate_stale_kas_session`). A switch that leaves
     nothing a hook covers auto-approved lets the turn go on.
     """
-    if not await hook_projection_stale(provider, agent_id):
-        return
+    if await hook_projection_stale(provider, agent_id):
+        await stop_stale_switch(provider, agent_id)
+
+
+async def stop_stale_switch(provider: Any, agent_id: str) -> NoReturn:
+    """Cancel the turn a mid-turn switch to *agent_id* left stale, and raise its refusal."""
     logger.warning(
         "agent %r: a mid-turn switch runs a batch that auto-approves a capability "
         "a PreToolUse hook covers; ending the turn",
@@ -1900,35 +1970,3 @@ async def invalidate_stale_kas_session(sessions: Any, session_key: str, agent_id
         logger.warning("re-projection reset for %s failed", session_key, exc_info=True)
         return PROJECTION_BUSY
     return PROJECTION_RESET if reset else PROJECTION_BUSY
-
-
-async def replace_stale_shared_session(
-    provider: Any,
-    agent_id: str,
-    recreate: Callable[[], Awaitable[Any]],
-) -> Any:
-    """*provider*, or a replacement for it when its batch is already stale.
-
-    For a session a run creates and owns outright (a subagent's session on its
-    parent's shared runtime), where no other turn can hold it: a stale one is shut
-    down and *recreate* registers a fresh batch. Raises
-    :class:`StaleProjectionError` when it is still stale after
-    :data:`_MAX_REPROJECTIONS` replacements.
-    """
-    for _ in range(_MAX_REPROJECTIONS):
-        if not await hook_projection_stale(provider, agent_id):
-            return provider
-        logger.info(
-            "agent %r: the new shared session auto-approves a capability a "
-            "PreToolUse hook now covers; replacing it before the run",
-            agent_id,
-        )
-        await provider.shutdown()
-        provider = await recreate()
-    if await hook_projection_stale(provider, agent_id):
-        await provider.shutdown()
-        raise StaleProjectionError(
-            f"agent {agent_id!r}: the shared session could not be re-projected for "
-            "the PreToolUse hooks now in place; the run was not started"
-        )
-    return provider

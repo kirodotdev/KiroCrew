@@ -661,10 +661,12 @@ def write_value(
     retirement_embedding: list[float] | None = None,
     retirement_embedding_resolved: bool = False,
     retirement_value_json: str | None = None,
+    proposals: list[tuple[int, bool]] | None = None,
 ) -> tuple[SemanticRejectCode, str] | None:
     """Write a semantic memory entry with full validation pipeline.
 
-    Returns None if written, (code, message) if rejected.
+    Returns None if written, (code, message) if rejected. A write kept as a review
+    proposal also appends ``(proposal id, the row is removed)`` to *proposals*.
 
     *facets* stamps the crew lineage's carve axes and is ignored on v1. It is
     applied only on a SUCCESSFUL write, so a rejected value leaves no axis
@@ -718,6 +720,7 @@ def write_value(
         retirement_embedding=retirement_embedding,
         retirement_embedding_resolved=retirement_embedding_resolved,
         retirement_value_json=retirement_value_json,
+        _proposals=proposals,
     )
     if conflict is not None:
         logger.info("Semantic write rejected for %r: %s", key, conflict)
@@ -1066,7 +1069,7 @@ def get_preferences_context(store: VectorMemoryStore, query_text: str = "", cap:
     When *cap* is exceeded the rows are ordered by lexical overlap with
     *query_text* — the same ranking the lesson tiers use, so a preference that
     speaks to this request survives ahead of one that does not — and kept
-    whole until the next one would cross the cap. The omission notice is never
+    whole, skipping any row that would cross the cap. The omission notice is never
     dropped: a block that silently lost rows would read as "this user has
     fewer preferences", which is the failure the cap introduces and must
     therefore report. Below the cap the rendering is byte-identical to the
@@ -1109,7 +1112,7 @@ def get_preferences_context(store: VectorMemoryStore, query_text: str = "", cap:
     for text in ranked:
         cost = len(text) + (1 if kept else 0)
         if spent + cost > room:
-            break
+            continue
         kept.append(text)
         spent += cost
     omitted = total - len(kept)

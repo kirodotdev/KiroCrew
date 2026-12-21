@@ -84,6 +84,7 @@ if TYPE_CHECKING:
         publish_turn_identity,
         read_context_tokens,
         read_effective_agent,
+        reads_job_holds,
         rearm_reinjection,
         record_interaction_event,
         reinjection_landed,
@@ -233,6 +234,11 @@ async def _cron_run_sequence(
         # note under the job's key, recorded only once the result is stored, so
         # a step that raises or a superseded run delivers none.
         _seq_step_notes: list[tuple[str, str]] = []
+        # The MCP servers every step called, recorded once the result is stored.
+        from kiro_crew.cron_service.mcp_check import listed_server_aliases
+
+        _seq_listed_at_start = await listed_server_aliases()
+        _seq_servers_called: set[str] = set()
         # Run-scoped for the same reason: a refused person-only directive.
         _seq_directive_refusals: list[str] = []
         _seq_downgraded = False
@@ -520,6 +526,7 @@ async def _cron_run_sequence(
                         job_name=job.name,
                         directive_refusals=_seq_directive_refusals,
                         directives_completed=_seq_directives,
+                        mcp_servers_called=_seq_servers_called,
                         on_resume=lambda: settle_turn(self.sessions, agent_session_key),
                         # The gate resolves this session's governance profile, as it
                         # does for a chat turn, and refuses when it cannot evaluate.
@@ -559,6 +566,10 @@ async def _cron_run_sequence(
                             ),
                         ),
                         on_tool_gate=_gate.note,
+                        # Held as the prompt was taken; withdrawn per request, never added.
+                        trust_reads=(
+                            (lambda: reads_job_holds(job)) if cap.reads_at_capture else None
+                        ),
                         on_complete=_seq_note_complete,
                         on_compaction=_seq_note_compaction,
                         fallback_models=configured_fallback_chain(),
@@ -902,6 +913,9 @@ async def _cron_run_sequence(
         rh = _result_hash(_dedup_text(_seq_dedup, _gate, empty_reply=_seq_empty_reply))
         job.set_run_result(result_text)
         declared_mcp_note_change(f"cron:{job.id}", _seq_note)
+        from kiro_crew.cron_service.mcp_check import after_agent_run
+
+        await after_agent_run(self, job, _seq_servers_called, listed_at_start=_seq_listed_at_start)
         # This path owns the same verdict as the single-agent one, so a
         # multi-agent job's failure counter moves in both directions —
         # which is what keeps auto-pause both reachable and clearable.

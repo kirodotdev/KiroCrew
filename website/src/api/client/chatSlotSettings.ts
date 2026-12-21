@@ -5,6 +5,7 @@
  */
 
 import { withDeadline } from '../../lib/withDeadline'
+import { asFrontRead } from '../readGate'
 import { isLookPreviewFrame } from '../../utils/lookPreview'
 import { lookPreviewSlotEnvironment } from '../../utils/lookPreviewFixtures'
 import type { ClientTransport } from './transport'
@@ -121,9 +122,10 @@ export function createChatSlotSettingsEndpoints({ get, post, put, j, jfetch: fet
     // weakest initiator would otherwise decide whether the promise is bounded.
     /** `slot` adds what that chat's own session advertised (claude's project
      *  and user commands and skills). */
+    // Ahead of the background re-reads at the read gate: the `/` menu holds Enter until it lands.
     slashCommands: (signal?: AbortSignal, slot?: string) =>
-      withDeadline(SLASH_COMMANDS_TIMEOUT_MS, signal, s =>
-        fetch('/api/slash-commands' + (slot ? '?slot=' + encodeURIComponent(slot) : ''), { signal: s }).then(j)),
+      asFrontRead(() => withDeadline(SLASH_COMMANDS_TIMEOUT_MS, signal, s =>
+        fetch('/api/slash-commands' + (slot ? '?slot=' + encodeURIComponent(slot) : ''), { signal: s }).then(j))),
     /** `kind` names the namespace the user picked from. Omitted, the backend
      *  keeps its legacy name-first resolution; stated, a same-name template and
      *  member are told apart and an unresolvable choice is refused (409) rather

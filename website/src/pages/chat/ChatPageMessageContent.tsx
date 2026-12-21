@@ -1,16 +1,20 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type React from 'react'
-import { BookOpen, Folder } from 'lucide-react'
+import { BookOpen, Folder, Play } from 'lucide-react'
 
-import { FILE_TILE_BOX, FileTileFace } from '../../components/chat-input/AttachmentTile'
+import { FILE_TILE_BOX, FileTileFace, TileLabel } from '../../components/chat-input/AttachmentTile'
+import { fileTypeLabel } from '../../lib/fileTypeIcon'
 import Clickable from '../../components/Clickable'
 import ErrorNotice from '../../components/ErrorNotice'
 import { revealOrOpen, useRevealFailure } from '../../components/FilePathMenu'
 import MarkdownRenderer from '../../components/MarkdownRenderer'
+import { LocalMedia, localMediaUrl, reservedImageClass, reservedImageStyle } from '../../components/markdown/ImgWithFallback'
+import { getImageDims } from '../../utils/imageDims'
 import { ReadOnlyCodeCtx } from '../../components/markdown/contexts'
 import MessageErrorBoundary from '../../components/MessageErrorBoundary'
 import PastedChip from '../../components/PastedChip'
 import { i18nT } from '../../i18n/t'
+import { Btn } from '../../components/ui'
 import { fmtNumber } from '../../i18n/format'
 import type { ChatMessage } from '../../types'
 import {
@@ -30,6 +34,7 @@ import {
 import { findTokenRanges, recollapsePastes, type PasteBlock } from '../../utils/pasteTokens'
 import { rowKnowledgeEnvelopeMark, stripKnowledgeEnvelope } from '../../utils/knowledgeEnvelope'
 import { shownPath } from '../../utils/pathBasename'
+import { mediaKindOf } from '../../utils/mediaExts'
 
 /** Per-message identity key with row-id tie-break. `msgKey` alone is NOT
  *  unique — a coarse OS clock can stamp two rows appended in one tick with the
@@ -136,6 +141,10 @@ export type UserContentRenderOpts = {
    *  it, to refuse a slot minted after the text naming it; absent, no short name
    *  resolves here (the full key still does). */
   messageTs?: string
+  /** The rows' paths name files on ANOTHER machine (a peer's rows in the crew
+   *  window). This dashboard cannot stream them, so a media attachment keeps
+   *  today's file card instead of a press-to-play card. */
+  remoteFiles?: boolean
 }
 
 /** renderFileSegment's own two knobs live on a private extension, not on the
@@ -171,7 +180,7 @@ export function renderUserContent(opts: UserContentRenderOpts) {
 }
 
 function renderUserContentInner(opts: UserContentRenderOpts) {
-  const { meta, onFileOpen, onFolderOpen } = opts
+  const { meta, onFileOpen, onFolderOpen, remoteFiles } = opts
   // An image that only `meta.files` knows about (a split-pane / member-DM row
   // written before the pane serialized attachments the way the main chat
   // does) is re-emitted as its `![image](dest)` line FIRST, so everything
@@ -274,7 +283,7 @@ function renderUserContentInner(opts: UserContentRenderOpts) {
     out.splice(images ? 1 : 0, 0,
       <div key="msg-cards" className={CARD_ROW}>
         {unreferenced.map((p, i) => (
-          <FileAttachmentCard key={`msg-c${i}`} fullPath={p} label={labels.get(p) || p} onFileOpen={onFileOpen} />
+          <SentAttachment key={`msg-c${i}`} fullPath={p} label={labels.get(p) || p} onFileOpen={onFileOpen} remoteFiles={remoteFiles} />
         ))}
       </div>,
     )
@@ -450,14 +459,25 @@ function FileMentionChip({ label, fullPath, onOpen }: { label: string; fullPath:
   )
 }
 
-/** The row of file cards, drawn above the message text like the composer tray. */
-const CARD_ROW = 'flex flex-wrap gap-2 my-1 first:mt-0 last:mb-0'
+/** The row of file cards, drawn above the message text like the composer tray.
+ *  `justify-end` lines the cards up at the end edge, where a sent image sits
+ *  (`ms-auto` in ImgWithFallback), so one message's attachments share an edge.
+ *  A flex row's main axis follows the writing direction, so this is RTL-correct. */
+const CARD_ROW = 'flex flex-wrap justify-end gap-2 my-1 first:mt-0 last:mb-0'
 
 /** Block card for a single user-attached (non-image) file. Clickable to open
  *  the file in the host's viewer; without a handler it is an inert card (see
  *  FileMentionChip for why). It draws the composer tray's file tile face
  *  (type glyph, name, type label), so the file looks the same after send. */
-function FileAttachmentCard({ fullPath, label, onFileOpen }: { fullPath: string; label: string; onFileOpen?: (path: string) => void }) {
+function FileAttachmentCard({ fullPath, label, onFileOpen, takeFocus = false }: { fullPath: string; label: string; onFileOpen?: (path: string) => void; takeFocus?: boolean }) {
+  // `takeFocus`: this card replaced a player that held the focus (playback
+  // failed), so the keyboard user lands on the card (its open action, or the
+  // inert card's sentence).
+  const cardRef = useRef<HTMLElement | null>(null)
+  const setCard = (el: HTMLElement | null) => { cardRef.current = el }
+  useEffect(() => {
+    if (takeFocus) cardRef.current?.focus()
+  }, [takeFocus])
   const base = `${FILE_TILE_BOX} max-w-full no-underline animate-scale-in`
   const body = <FileTileFace name={fullPath} label={label} />
   const shown = shownPath(fullPath, label)
@@ -471,7 +491,9 @@ function FileAttachmentCard({ fullPath, label, onFileOpen }: { fullPath: string;
     // selection. Pinned by pointerOnlyPath.a11y.test.tsx (#13855).
     const inert = i18nT('pages.chatPage.attached_file_inert', { path: shown })
     return (
-      <span data-sent-attach-card="" className={base} title={inert}>
+      // tabIndex -1 only to take that focus: the inert card stays out of the
+      // tab order.
+      <span ref={setCard} tabIndex={takeFocus ? -1 : undefined} data-sent-attach-card="" className={base} title={inert}>
         <span aria-hidden="true" className="flex items-center gap-2.5 min-w-0">{body}</span>
         <span className="sr-only select-none">{inert}</span>
       </span>
@@ -479,6 +501,7 @@ function FileAttachmentCard({ fullPath, label, onFileOpen }: { fullPath: string;
   }
   return (
     <Clickable
+      ref={setCard}
       data-sent-attach-card=""
       className={`${base} hover:ring-accent transition-colors cursor-pointer focus-ring-accent`}
       title={shown}
@@ -487,6 +510,117 @@ function FileAttachmentCard({ fullPath, label, onFileOpen }: { fullPath: string;
     >
       {body}
     </Clickable>
+  )
+}
+
+/** The box a sent video's press-to-play card holds when the clip's size is
+ *  not known yet. The player pressed from it holds the box until the clip's
+ *  metadata arrives, then takes the clip's own box. 16:9 at the sent image
+ *  width. */
+const VIDEO_CARD_DIMS = { w: 240, h: 135 }
+/** Below this card height or width the name line does not fit under the
+ *  play button, so the card draws one row: play tile, name, type. */
+const VIDEO_CARD_TWO_ROW_MIN = 112
+/** The one-row card is never shorter than the audio card. */
+const VIDEO_CARD_ROW_MIN_H = 54
+
+/** One user-attached file in the card row. A video or audio file first shows
+ *  a press-to-play card: no media element exists, so nothing is fetched or
+ *  decoded (a mounted <video> holds about 25-70 MB in Chromium, an <audio>
+ *  about 3 MB). Pressing it mounts the compact player a `![clip](x.mp4)`
+ *  reference gets (`LocalMedia`, streamed with Range from /api/file-stream)
+ *  in the card's box and starts playback (a one-row card is wider than its
+ *  small clip, so the player shrinks to the clip's box). If the browser cannot play the
+ *  file, the player's `error` swaps in today's card, which still opens the
+ *  file viewer. A row the transcript unmounts comes back as the card.
+ *  Anything else is the card. */
+function SentAttachment({ fullPath, label, onFileOpen, remoteFiles = false }: { fullPath: string; label: string; onFileOpen?: (path: string) => void; remoteFiles?: boolean }) {
+  // A peer's row names a file on the peer's machine: this dashboard's
+  // /api/file-stream cannot reach it, so it keeps today's card.
+  const kind = remoteFiles ? null : mediaKindOf(fullPath)
+  // Both belong to one file: rows are keyed by position, so a reused instance
+  // handed another path must not inherit them (ImgWithFallback resets its
+  // per-src flags for the same reason).
+  const [failed, setFailed] = useState<{ path: string; hadFocus: boolean } | null>(null)
+  const mediaRef = useRef<HTMLSpanElement>(null)
+  // `dims` is the clip size the card was drawn with, so the player holds it.
+  const [pressed, setPressed] = useState<{ path: string; dims?: { w: number; h: number } } | null>(null)
+  if (!kind || failed?.path === fullPath) return <FileAttachmentCard fullPath={fullPath} label={label} onFileOpen={onFileOpen} takeFocus={failed?.path === fullPath && failed.hadFocus} />
+  const shown = shownPath(fullPath, label)
+  const src = localMediaUrl(fullPath, null)
+  if (pressed?.path !== fullPath) {
+    return <MediaPressCard kind={kind} src={src} fullPath={fullPath} label={label} shown={shown} onPress={() => setPressed({ path: fullPath, dims: getImageDims(src) })} />
+  }
+  return (
+    <span ref={mediaRef} data-sent-attach-media={kind} className="min-w-0 max-w-full">
+      <LocalMedia kind={kind} src={src} label={label} title={shown} compact autoPlay heldBox={kind === 'video' ? (pressed.dims ?? VIDEO_CARD_DIMS) : undefined} onError={() => setFailed({ path: fullPath, hadFocus: !!mediaRef.current?.contains(document.activeElement) })} />
+    </span>
+  )
+}
+
+/** The press-to-play face of a sent video or audio attachment, inside the
+ *  same `my-2` wrapper the player uses. A video card takes a learned clip's
+ *  box or VIDEO_CARD_DIMS: one card with the play button centred and the name
+ *  and type as one line along the bottom. A first-seen clip that is not 16:9
+ *  changes height once when its metadata arrives. A short or narrow clip, and
+ *  the audio card (240x54, the compact <audio> height), draw one row: play
+ *  tile, name, type, 240 px wide so the name always shows. */
+function MediaPressCard({ kind, src, fullPath, label, shown, onPress }: { kind: 'video' | 'audio'; src: string; fullPath: string; label: string; shown: string; onPress: () => void }) {
+  const name = i18nT('pages.chatPage.play_attachment', { name: shown })
+  // `Btn` (website/AGENTS.md) with the attachment card's own surface: these
+  // classes replace Btn's border, padding, gap, radius, font size and hover fill.
+  const ring = 'border-0 py-0 rounded-lg bg-bg-elevated hover:bg-bg-elevated ring-1 ring-inset ring-border text-[12px] text-text text-start cursor-pointer hover:ring-accent transition-colors focus-ring-accent'
+  if (kind === 'audio') {
+    return (
+      <span className="block my-2 min-w-0 max-w-full">
+        <Btn type="button" data-sent-attach-press="audio" aria-label={name} title={shown} onClick={onPress}
+          className={`ms-auto flex items-center gap-2.5 px-3 w-[240px] max-w-full h-[54px] ${ring}`}>
+          <FileTileFace name={fullPath} label={label} glyph={<Play size={18} aria-hidden="true" />} />
+        </Btn>
+      </span>
+    )
+  }
+  const learned = getImageDims(src)
+  // The drawn size under `.mc-img-reserve-compact`: the clip's own width,
+  // capped at 240 px wide and 180 px tall.
+  const width = learned ? Math.min(learned.w, 240, 180 * learned.w / learned.h) : 240
+  const height = learned ? width * learned.h / learned.w : 135
+  const oneCard = height >= VIDEO_CARD_TWO_ROW_MIN && width >= VIDEO_CARD_TWO_ROW_MIN
+  const playButton = (
+    // Smaller in a card a narrow pane or a portrait clip squeezes. Hidden
+    // only on a landscape card a pane under 140 px squeezes too short for the
+    // icon and the name line (the whole card is still the Play button); a
+    // portrait card is tall enough at any width and always shows it.
+    <span aria-hidden="true" className={`grid place-items-center size-11 @max-[200px]:size-8 ${width > height ? '@max-[140px]:hidden ' : ''}shrink-0 rounded-full bg-bg-hover text-text`}>
+      <Play size={20} />
+    </span>
+  )
+  return (
+    <span className="block my-2 min-w-0 max-w-full">
+      <Btn type="button" data-sent-attach-press="video" aria-label={name} title={shown} onClick={onPress}
+        // One card: the reserved box keeps the clip's aspect, and the 100% cap
+        // fits it to a pane narrower than 240 px. One row: 240 px wide (capped
+        // at the pane) whatever the clip's size, so a tiny clip keeps its name.
+        className={oneCard
+          ? `${reservedImageClass(true)} @container relative ms-auto flex flex-col items-stretch gap-0 px-0 max-w-[min(240px,100%)] max-h-[180px] overflow-hidden ${ring}`
+          : `relative ms-auto flex items-center gap-2.5 px-3 w-[240px] max-w-full overflow-hidden ${ring}`}
+        style={oneCard ? reservedImageStyle(learned ?? VIDEO_CARD_DIMS) : { height: `${Math.max(Math.round(height), VIDEO_CARD_ROW_MIN_H)}px` }}>
+        {oneCard
+          ? (
+            // One card: the play button centred on the box, and the name and
+            // type as one line along the bottom, in the attachment card's
+            // padding and fonts. The name truncates and never wraps.
+            <>
+              <span className="flex-1 min-h-0 grid place-items-center pt-2.5">{playButton}</span>
+              <span data-sent-attach-press-name="" className="flex items-baseline gap-1.5 min-w-0 px-3 pb-2.5 whitespace-nowrap">
+                <span className="flex flex-col min-w-0"><TileLabel label={label} /></span>
+                <span className="shrink-0 text-[11px] leading-4 text-muted">{fileTypeLabel(fullPath)}</span>
+              </span>
+            </>
+          )
+          : <FileTileFace name={fullPath} label={label} glyph={<Play size={18} aria-hidden="true" />} />}
+      </Btn>
+    </span>
   )
 }
 
@@ -502,7 +636,7 @@ function FileAttachmentCard({ fullPath, label, onFileOpen }: { fullPath: string;
  *  Files referenced inline stay inline chips; the rest become block cards.
  *  Images keep their inline `![image](path)` markdown and are excluded here. */
 function renderFileSegment(opts: FileSegmentOpts) {
-  const { content, meta, onFileOpen, keyBase = 'seg', dirMap, onFolderOpen, onArtifactOpen, linkPreviews, onSessionOpen, sessions, activeSession, messageTs } = opts
+  const { content, meta, onFileOpen, keyBase = 'seg', dirMap, onFolderOpen, onArtifactOpen, linkPreviews, onSessionOpen, sessions, activeSession, messageTs, remoteFiles } = opts
   const parsedFiles = parseFiles(content, meta)
   const dirKeys = dirMap ? [...dirMap.keys()].filter(k => tokenPresent(content, k)).slice(0, 20) : []
 
@@ -577,7 +711,7 @@ function renderFileSegment(opts: FileSegmentOpts) {
   const cards = allCardPaths.length ? (
     <div key={`${keyBase}-cards`} className={CARD_ROW}>
       {allCardPaths.map((p, i) => (
-        <FileAttachmentCard key={`${keyBase}-c${i}`} fullPath={p} label={labels.get(p) || p} onFileOpen={onFileOpen} />
+        <SentAttachment key={`${keyBase}-c${i}`} fullPath={p} label={labels.get(p) || p} onFileOpen={onFileOpen} remoteFiles={remoteFiles} />
       ))}
     </div>
   ) : null

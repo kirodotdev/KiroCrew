@@ -28,6 +28,29 @@
 // `desktop-agent:shell-stop`, to end its own listening and sends, and sends no
 // stop of its own, since a second one would find the first winding down and
 // end the turn hard. The panel's own Stop button is the panel's one request.
+//
+// The panel never listens while its window is hidden. Whatever hid it (the
+// agent turned off, the gateway no longer this app's, the panel's own hide,
+// macOS), the window's `hide` tells the panel's document so
+// (`desktop-agent:panel-hidden`), and the document ends its listening. A
+// screen lock, which leaves the window on screen behind it, tells it the same.
+// Either one drops a press still waiting for the document to load, and a press
+// or the tray's Ask behind a locked screen starts nothing. A document that
+// reports listening while the window is hidden or the screen is locked (a
+// press it heard only after either) is told the same.
+//
+// The Ask app (native/ask-app/) reaches the panel through one link the
+// deep-link handler hands here: `kirocrew://ask` is `ask()`, which shows the
+// panel as the tray's Ask does, but the panel hears `desktop-agent:summon`,
+// never the shortcut: any program can open the link, so the field takes the
+// keys and a click is never a listen, a send or a stop. It takes them only
+// while the app in front when the link arrived is still in front
+// (front-app.js), and only for the latest ask's panel, still shown and not
+// listening. Settings opens the Ask app itself
+// (`desktop-agent:open-ask-app`, ask-app.js). The Ask app's Quit opens
+// `kirocrew://ask/quit`, which is `askAppQuit()`: the panel's document ends
+// its listening as a hidden window tells it to, and nothing shows, hides or
+// stops a run.
 
 const { createDesktopAgentHotkey, SUGGESTED_HOTKEY } = require("./hotkey");
 const { createPanelWindow } = require("./panel-window");
@@ -36,14 +59,15 @@ const { registerDesktopAgentIpc } = require("./ipc");
 const { createMicOwner } = require("./mic-owner");
 const { createRunStopper } = require("./run-stop");
 const { ownsSpawnedGateway } = require("../../computer-use-grant");
+const { sameFrontApp } = require("./front-app");
 
 const ENABLED_KEY = "desktopAgent.enabled";
 const HOTKEY_KEY = "desktopAgent.hotkey";
 
 /**
  * @param {object} deps
- * @param {object} deps.electron `ipcMain`, `globalShortcut`, `BrowserWindow`,
- *   `screen`, `webContents` and `systemPreferences`
+ * @param {object} deps.electron `app`, `ipcMain`, `globalShortcut`,
+ *   `BrowserWindow`, `screen`, `webContents` and `systemPreferences`
  * @param {{ get: Function, set: Function }} deps.store the app's electron-store
  * @param {string} deps.platform `process.platform`
  * @param {string} deps.backendUrl
@@ -59,11 +83,16 @@ const HOTKEY_KEY = "desktopAgent.hotkey";
  * @param {{ reserve: Function, isReserved: Function }} deps.reservations
  * @param {() => void} deps.refreshTrayMenu
  * @param {(url: string) => void} [deps.openExternal]
+ * @param {() => Promise<string|null>} [deps.frontApp] the app in front now
+ *   (front-app.js `readFrontApp`)
+ * @param {() => Promise<boolean>} [deps.openAskApp] open the nested Ask app
+ *   (ask-app.js `createAskAppOpener`); answers whether it was opened
  * @param {(url: string, init: object) => Promise<object>} [deps.fetchFn] the
  *   shell's own requests to the gateway (run-stop.js)
  * @param {(line: string) => void} [deps.log]
  * @returns {{ refresh: () => Promise<void>, trayItems: () => object[],
- *   isPanelContents: (webContents: object) => boolean,
+ *   isPanelContents: (webContents: object) => boolean, ask: (request?: object) => boolean,
+ *   askAppQuit: () => void, whenAskSettled: () => Promise<void>,
  *   whenStopSettled: () => Promise<void>, dispose: () => void }}
  */
 function init({
@@ -83,10 +112,12 @@ function init({
   reservations,
   refreshTrayMenu,
   openExternal = () => {},
+  frontApp = async () => null,
+  openAskApp = async () => false,
   fetchFn,
   log = () => {},
 }) {
-  const { ipcMain, globalShortcut, BrowserWindow, screen, webContents, systemPreferences } = electron;
+  const { app, ipcMain, globalShortcut, BrowserWindow, screen, webContents, systemPreferences, powerMonitor } = electron;
 
   let offered = false;
   let live = false;
@@ -99,6 +130,14 @@ function init({
   let reports = 0;
   /** The shell's stop in flight, or null. */
   let settling = null;
+  /** An ask's check of the front app in flight, or null. */
+  let asking = null;
+  /** Counts the asks, so only the latest one's check gives the panel the keys. */
+  let asks = 0;
+  /** The panel's document last reported it is listening. */
+  let listening = false;
+  /** The screen is locked: from `lock-screen` until `unlock-screen`. */
+  let locked = false;
 
   const stopper = createRunStopper({ backendUrl, mintLocalToken, fetchFn, log });
 
@@ -122,6 +161,7 @@ function init({
     openExternal,
     log,
     onGone: () => panelGone(),
+    onHidden: () => tellHidden(),
   });
   const mic = createMicOwner({ webContents, systemPreferences, platform, backendUrl, log });
   const hotkey = createDesktopAgentHotkey({
@@ -131,6 +171,29 @@ function init({
     onPress: () => press(),
     log,
   });
+  // A screen lock leaves the panel's window on screen behind the lock, so no
+  // hide reaches its document, and nothing in reach ends its listening: the
+  // document is told as a hide tells it, until the screen unlocks. Electron
+  // emits `lock-screen` and `unlock-screen` on macOS and Windows only, as for
+  // the dashboard's relay (session-lock.js).
+  const onScreenLocked = () => {
+    locked = true;
+    tellHidden();
+  };
+  const onScreenUnlocked = () => {
+    locked = false;
+  };
+  let unwatchLock = () => {};
+  try {
+    powerMonitor.on("lock-screen", onScreenLocked);
+    powerMonitor.on("unlock-screen", onScreenUnlocked);
+    unwatchLock = () => {
+      powerMonitor.removeListener("lock-screen", onScreenLocked);
+      powerMonitor.removeListener("unlock-screen", onScreenUnlocked);
+    };
+  } catch (err) {
+    log(`desktop agent: could not watch for screen lock: ${err && err.message}`);
+  }
 
   function setLive(next) {
     if (live === next) return;
@@ -144,6 +207,7 @@ function init({
   // `live` holds every run that document started: it asked only after this
   // shell applied its live report.
   function panelGone() {
+    listening = false;
     if (disposed || !live) return;
     orphaned = true;
     void settle();
@@ -186,6 +250,14 @@ function init({
       }
       return;
     }
+  }
+
+  /** The panel's document ends its listening: nothing on screen could end it.
+   *  A press still waiting for a document that loads is dropped with it, so
+   *  that document does not start listening there either. */
+  function tellHidden() {
+    panel.drop("desktop-agent:shortcut");
+    panel.notify("desktop-agent:panel-hidden");
   }
 
   // The agent turned off, or this app no longer runs its gateway: the panel
@@ -306,7 +378,8 @@ function init({
   // During a run a press is the shell's stop. Otherwise what it means (listen,
   // send) is the panel document's to decide.
   function press() {
-    if (!usable()) return;
+    // Behind a locked screen a press never listens; during a run it still stops.
+    if (!usable() || (locked && !live)) return;
     present();
     if (live) {
       void shellStop();
@@ -332,7 +405,7 @@ function init({
       // stop it, even with the agent turned off or its panel gone.
       live: live && offered && !disposed,
       onAsk: () => {
-        if (!usable()) return;
+        if (!usable() || locked) return;
         present();
         // During a run the tray's own Stop is the stop; Ask only shows the panel.
         if (!live) panel.send("desktop-agent:shortcut");
@@ -354,15 +427,26 @@ function init({
         if (!(await readOffered())) return { granted: false, error: "unavailable" };
         return mic.ask(arrival);
       },
-      reportState: ({ live: running }) => {
+      reportState: ({ live: running, listening: hearing }) => {
         // A panel document that reports owns the run's state again. Applied
         // before the report is answered, so a live report the panel was told
         // the shell took is live here whatever happens to the panel next.
         reports += 1;
         orphaned = false;
+        listening = hearing === true;
+        const hidden = !panel.isVisible();
         setLive(running === true);
+        // A window hidden, or a screen locked, before this report did so while
+        // its document was not listening yet, so the one listening now is told
+        // here. A hide setLive makes tells the document itself.
+        if (listening && (hidden || locked)) tellHidden();
       },
       hidePanel: () => panel.hide(),
+      // Settings' Open: only while the panel could show, as the button reads it.
+      openAskApp: async () => {
+        if (!(await readOffered()) || !usable()) return false;
+        return openAskApp();
+      },
       claimMic: (sender) => mic.claim(sender),
       fitPanel: (size) => panel.fitSize(size),
       isPanelContents: (wc) => panel.isPanelContents(wc),
@@ -374,6 +458,45 @@ function init({
     refresh,
     trayItems,
     isPanelContents: (wc) => panel.isPanelContents(wc),
+    /**
+     * `kirocrew://ask`: show the panel as the tray's Ask does. Outside a run
+     * the panel hears a summon, which records it and focuses the field but
+     * never listens or sends; during one it only shows. False when the panel
+     * may not show now, and the link opens the agent's setup page instead.
+     * *request.front* is the app in front when the link arrived: the panel
+     * takes the keys only while that app is still in front, since a cold
+     * launch can show it long after the click. They go only to the panel the
+     * latest ask showed, still on screen and not listening: a check that
+     * answers after Escape, a newer ask or the start of dictation gives none.
+     */
+    ask(request = {}) {
+      if (!usable()) return false;
+      const turn = ++asks;
+      panel.show({ focus: false });
+      if (live) return true;
+      panel.send("desktop-agent:summon");
+      asking = sameFrontApp(request && request.front, frontApp()).then((kept) => {
+        if (!kept || turn !== asks || !panel.isVisible() || listening || live || !usable()) return;
+        panel.show({ focus: true });
+      });
+      return true;
+    },
+    /**
+     * `kirocrew://ask/quit`, the Ask app's Quit: the panel's document ends its
+     * listening as a hidden window or a locked screen tells it to, so a
+     * hands-free session closes, its reply stops and the microphone and the
+     * gateway's stream close with it; a press still waiting for the document
+     * is dropped. Any program can open the link, so it does nothing else, as
+     * the screen lock any program can start does nothing else: the panel stays
+     * as it is, and a run goes on with its Stop. Every time, whether the agent
+     * is usable or not.
+     */
+    askAppQuit() {
+      if (disposed) return;
+      tellHidden();
+    },
+    /** Resolves once the last ask's front check has acted (tests await it). */
+    whenAskSettled: () => asking || Promise.resolve(),
     /** Resolves once the stop in flight has answered, at once when none is (tests await it). */
     whenStopSettled: () => settling || Promise.resolve(),
     /**
@@ -387,6 +510,7 @@ function init({
       }
       disposed = true;
       offered = false;
+      unwatchLock();
       try {
         hotkey.dispose();
       } catch (err) {

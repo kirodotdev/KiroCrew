@@ -70,6 +70,11 @@ export interface VirtualTranscriptHandle {
    *  host covers the transcript with a skeleton for exactly this window (see
    *  `useVirtualChat`'s own `restoreGate`). */
   restoreGate: boolean
+  /** Count a reader gesture the host forwarded to the transcript from outside
+   *  the scroller (the pinned prompt card's wheel or touch move) as real input
+   *  for the `earlier` walk, which otherwise trusts only input on the scroller.
+   *  Optional because test doubles of this handle leave it out. */
+  noteReaderInput?: () => void
 }
 
 export interface VirtualTranscriptProps {
@@ -206,7 +211,7 @@ const VirtualTranscript = forwardRef<VirtualTranscriptHandle, VirtualTranscriptP
     // reader climbs to the bar, so the bar is not one click per page. Reads the
     // virtualizer's follow and measurement state, which is why it lives here
     // and not in each host.
-    useEarlierHistoryWalk({
+    const { noteReaderInput, loadEarlierByHand } = useEarlierHistoryWalk({
       scrollerRef,
       sessionId,
       earlier,
@@ -235,6 +240,7 @@ const VirtualTranscript = forwardRef<VirtualTranscriptHandle, VirtualTranscriptP
       getFollow: virt.getFollow,
       farmIsMeasured: virt.farmIsMeasured,
       restoreGate: virt.restoreGate,
+      noteReaderInput,
     }), [
       virt.scrollToBottom,
       virt.mountIndex,
@@ -242,6 +248,7 @@ const VirtualTranscript = forwardRef<VirtualTranscriptHandle, VirtualTranscriptP
       virt.getFollow,
       virt.farmIsMeasured,
       virt.restoreGate,
+      noteReaderInput,
     ])
 
     const { isAtBottom } = virt
@@ -259,10 +266,7 @@ const VirtualTranscript = forwardRef<VirtualTranscriptHandle, VirtualTranscriptP
         onScrollerElement={bindScroller}
         onScroll={handleScroll}
         virt={virt}
-        loadingOlder={earlier?.loading ?? false}
-        // The bar carries its own busy state; the header-pinned overlay
-        // belongs to the page's overlay header, which these hosts do not have.
-        spinnerNearTop={false}
+        // The bar carries its own busy state.
         headerSpacer={false}
         announcement={announcement}
         scrollerStyle={scrollerStyle}
@@ -271,7 +275,7 @@ const VirtualTranscript = forwardRef<VirtualTranscriptHandle, VirtualTranscriptP
             <EarlierMessagesBar
               loading={earlier.loading}
               failed={earlier.failed}
-              onLoad={earlier.onLoad}
+              onLoad={loadEarlierByHand}
               onFocusRelease={releaseFocusToScroller}
               handOff={earlier.handOff}
             />

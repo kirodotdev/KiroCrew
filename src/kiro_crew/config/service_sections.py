@@ -31,13 +31,13 @@ DEFAULT_MAX_PARALLEL_STEPS = (
 @dataclass
 class TaskRunnerConfig:
     enabled: bool = field(
-        default=True,
+        default=False,
         metadata=_meta(
             "Enabled",
-            "Show Task Runner in the sidebar and let new runs start. Off hides the "
-            "sidebar row and refuses every new start (the page, the task_run tool, "
-            "the task run command and a saved task-plan workflow); runs already "
-            "going keep going and their pages stay open.",
+            "Show Task Runner in the sidebar and let new runs start. Off by default. "
+            "Off hides the sidebar row and refuses every new start (the "
+            "page, the task_run tool, the task run command and a saved task-plan "
+            "workflow); runs already going keep going and their pages stay open.",
         ),
     )
     max_parallel_steps: int = field(
@@ -185,6 +185,20 @@ class CronHistoryConfig:
         metadata=_meta("Max Index Records", "Max records in the global index."),
     )
 
+    def __post_init__(self) -> None:
+        # A negative cap is unreadable: ``trace[:-1024]`` drops the END of the trace and
+        # a negative summary cap does the same. Read it as the field default; 0 keeps its
+        # current meaning (``_trim_file`` skips trimming at 0).
+        for name in (
+            "cron_summary_cap",
+            "cron_trace_cap_kb",
+            "cron_max_records_per_job",
+            "cron_max_index_records",
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                setattr(self, name, field_default(CronHistoryConfig, name))
+
 
 @dataclass
 class MonitoringConfig:
@@ -233,10 +247,13 @@ class MonitoringConfig:
             "review decision, review threads -- and not generic comments or "
             "advisory review findings, so an objective that depends on reading "
             "those still needs the prompt loop. And this key is reversible but "
-            "an already-armed structured monitor is not: stopping one records a "
-            "retained USER_STOP outcome that refuses a re-arm, so moving such a "
-            "session to the prompt loop needs its owner to clear that record in "
-            "the dashboard's monitor popover first.",
+            "a person's stop of an armed structured monitor is not: a Stop from "
+            "the dashboard records a retained USER_STOP outcome that refuses a "
+            "re-arm, so moving such a session to the prompt loop needs its owner "
+            "to clear that record in the dashboard's monitor popover first. A "
+            "stop the agent makes through monitor_stop does not hold the "
+            "session: that session's own monitor_watch or monitor_start can arm "
+            "again.",
         ),
     )
 
@@ -518,6 +535,7 @@ class WorkLedgerConfig:
             "as crew_busy when less is free. The default covers the largest measured "
             "worker session process tree. Used only with remote_dispatch on; a "
             "value that is not a positive number uses the default.",
+            exclusive_min=0,
         ),
     )
     remote_dispatch_disk_gb: float = field(
@@ -529,6 +547,7 @@ class WorkLedgerConfig:
             "measured size of one self-contained clone with its dependencies. Used "
             "only with remote_dispatch on; a value that is not a positive number "
             "uses the default.",
+            exclusive_min=0,
         ),
     )
     remote_dispatch_retire_minutes: float = field(
@@ -539,6 +558,7 @@ class WorkLedgerConfig:
             "conductor's next ledger read retires that binding and leaves the item "
             "unbound for redispatch on another crew. Used only with remote_dispatch "
             "on; a value that is not a positive number uses the default.",
+            exclusive_min=0,
         ),
     )
     remote_dispatch_tags: list[str] = field(

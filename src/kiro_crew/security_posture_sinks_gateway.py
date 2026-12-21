@@ -180,36 +180,21 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "the route is owner-only.",
     ),
     (
-        "Tool-call risk questions sent to the decision judge",
-        "decisions/points/tool_risk.py",
-        "The tool name, its arguments and the message excerpt that one `tool.risk` "
-        "question carries to the third-party judge. Unlike its sibling "
-        "`decisions/gate.py` -- which SCANS the same request and refuses the whole "
-        "call on a hit, emitting nothing -- this module scrubs, and the scrubbed "
-        "bytes are what leaves the machine: a credential in a tool argument is "
-        "ordinary (an `aws` command, a curl header), so refusing on it would mean "
-        "the seam never looks at the calls most worth looking at. Each field passes "
-        "the shared credential chain (inside URLs too) and is clipped only "
-        "AFTER that, because clipping first can halve a secret into a fragment "
-        "neither redactor matches; a scanner that raises drops the field instead of "
-        "sending it. The gate then scans the placeholder, so a request it clears "
-        "carries no unredacted byte.",
-    ),
-    (
         "Mid-turn handling decisions",
         "decisions/points/message_steer.py",
         "The running turn's own request and its newest assistant text and tool "
         "activity, sent to the third-party judge that decides whether a message "
-        "typed into that turn interrupts it or waits for the next one. Unlike the "
-        "gate above it, this module EMITS its redacted bytes: the cleaned excerpt "
+        "typed into that turn interrupts it or waits for the next one. Unlike "
+        "`decisions/gate.py`, which scans the same request and refuses the whole "
+        "call on a hit, this module EMITS its redacted bytes: the cleaned excerpt "
         "is what leaves the machine, because refusing on it would turn 'the reply "
         "quoted an env file' into 'the seam stopped deciding'. Both scanners run, "
         "in the order credential-then-URL, over each half in FULL, and the clip to "
         "the consented budget is taken AFTER them -- a cut placed first can halve a "
-        "secret, and a half is a fragment neither pattern matches, which is the "
-        "same order `tool_risk.scrubbed` states; a scanner that fails yields the empty "
-        "string rather than the input, and the gate's own scan still refuses the "
-        "whole request for a spelling this pass missed. Nothing else about the "
+        "secret, and a half is a fragment neither pattern matches; a scanner that "
+        "fails yields the empty string rather than the input, and the gate's own "
+        "scan still refuses the whole request for a spelling this pass missed. "
+        "Nothing else about the "
         "turn is sent -- private reasoning is excluded at the read.",
     ),
     (
@@ -221,7 +206,7 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "never leaves the machine at any fitting stage -- each result is replaced by "
         "its own character count (`result_placeholder`), which is the widest single "
         "omission in this table and is what keeps the largest half of a transcript "
-        "local. Like the two points above it this module EMITS its redacted bytes "
+        "local. Like the point above it this module EMITS its redacted bytes "
         "rather than refusing on a hit: a credential in a tool argument is ordinary, "
         "and refusing would mean the measurement never runs on the transcripts most "
         "worth measuring. Both scanners run, credential-then-URL, over each field in "
@@ -238,20 +223,20 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "URL pass runs on top, because the shim covers credentials. "
         "Authorized by a THIRD keystone scope (`consent.STATE_KEY_COMPACTION`), "
         "because neither the message excerpt the main switch records nor the "
-        "single-call `tool_args` scope describes it.",
+        "single-argument `tool_args` scope describes it.",
     ),
     (
         "Recalled-memory questions sent to the decision judge",
         "decisions/points/memory_recall.py",
         "A snippet of each memory vector similarity recalled for this turn, sent to "
         "the third-party judge that decides which of them are worth their place in "
-        "the prompt. Like the three points above it this module EMITS its redacted "
+        "the prompt. Like the two points above it this module EMITS its redacted "
         "bytes rather than refusing: a recalled episode is text the agent wrote down "
         "turns or days ago, so refusing on a single episode that happens to quote an "
         "env file would stop the point firing on that store at all. Both scanners "
         "run over each snippet in FULL, credential then URL, and the clip to 200 "
         "characters is taken AFTER them -- a cut placed first can halve a secret into "
-        "a fragment neither pattern matches, the same order `tool_risk.scrubbed` "
+        "a fragment neither pattern matches, the same order the mid-turn row above "
         "states; a scanner that fails yields the empty string rather than the input, "
         "and the gate's own scan still refuses the whole request for a spelling this "
         "pass missed.",
@@ -361,6 +346,13 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "Retired episode text and supersession references, plus backup and restore "
         "failure details served to the memory recovery panel. These fields pass "
         "through the shared credential chain (inside URLs too) before egress.",
+    ),
+    (
+        "Kiro Memory read responses",
+        "dashboard/handlers/memory_kiro.py",
+        "The Kiro agent engine's own memories (list, one memory, sync status) "
+        "served to the machine owner's dashboard. Every string and every key of "
+        "a data-keyed map passes through the memory redactor before egress.",
     ),
     (
         "Memory record editor responses",
@@ -1024,6 +1016,15 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "it is written to the record.",
     ),
     (
+        "Crew API json_schema result",
+        "dashboard/crew_api_structured_output.py",
+        "The result a json_schema turn of POST /v1/responses hands in with its "
+        "submit_result tool. Each string in it, property names included, is redacted "
+        "with the route's _redact, and then the whole JSON text is; a result that "
+        "either pass would change past its schema or when read back is refused as the "
+        "tool's error and never kept. The kept result is the turn's reply text.",
+    ),
+    (
         "Crew API response read-back",
         "dashboard/crew_api_response_reads.py",
         "The reply text, the failure reason and the input texts of a kept POST "
@@ -1076,8 +1077,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "Crew API chat items",
         "dashboard/crew_api_chat_items.py",
         "The text of each message item served by GET /v1/crew/chats/{chat_id}/items to "
-        "the machine owner, user text included. It passes the exfiltration-URL scanner, "
-        "then the credential scanner.",
+        "the machine owner, user text included, and each mcp_call item's tool name, "
+        "server label, arguments, output and refusal text. For the owner's own dashboard "
+        "(the owner however the dashboard signed in, not an Authorization credential, not an "
+        "app or a teammate, and not pane-relayed) each gets only "
+        "the dashboard's own display pass for the same field, which follows the owner's "
+        "redaction setting and leaves the user's own text as the slot detail shows it; for "
+        "every other caller each passes the exfiltration-URL scanner, then the credential "
+        "scanner in full, whatever the setting.",
     ),
     (
         "Crew API knowledge search",
@@ -1086,6 +1093,25 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "the owner and to an app that holds knowledge.read and knowledge:read, pass the "
         "knowledge redactor (exfiltration URLs, then credentials) before the snippet is "
         "cut to its length cap. The score is a number and source_id an id; the query is "
+        "never logged or audited.",
+    ),
+    (
+        "Crew API Kiro bot messaging timeline",
+        "dashboard/crew_api_bot_messaging.py",
+        "The text of each message row served by /v1/crew/bot-messaging/* to the owner "
+        "passes the URL and credential redactors, the owner's own posts too, since a Bot "
+        "can write to the chat with its own key past the facade's scrub.",
+    ),
+    (
+        "Crew API memory recall",
+        "dashboard/crew_api_memory.py",
+        "The text of each row served by POST /v1/crew/memory/recall, to the owner and to an "
+        "app that holds memory.read, memory.global, memory:read and the grant's Global "
+        "memory switch, is checked with the memory redactor at every JSON-escape layer, "
+        "before and after invisible characters are removed: a row that holds a "
+        "credential, including one inside a link, is withheld whole, and so is a row the "
+        "recall cut short; ordinary links are kept. Only Global memory's facts "
+        "and episodes are read; source is the kind alone and score a number; the query is "
         "never logged or audited.",
     ),
     (
@@ -1381,5 +1407,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "their way to the chat's `background_task_update` frames and its notice rows. "
         "Each string becomes one printable line and passes the credential and "
         "exfiltration-URL redactors before it is stored in the record.",
+    ),
+    (
+        "A background job's output",
+        "dashboard/handlers/background_tasks.py",
+        "The lines a chat's background-job output route returns from Kiro Agent's "
+        "job output, on their way to the browser. They pass the host's credential "
+        "policy (`redact_via_context`) as one text, read with lines above the asked "
+        "window so a key is seen whole; a key the read cut is withheld, and a "
+        "redaction that fails shows nothing.",
     ),
 )

@@ -23,6 +23,7 @@ import {
   useMemoryStores,
 } from './MemoryStoreCard'
 import { MemoryEmbeddedLine } from './memoryPage/MemoryEmbeddedLine'
+import { MemoryUndecodableNotice } from './memoryPage/MemoryUndecodableNotice'
 import { MemoryGraphPanel } from './memoryPage/MemoryGraphPanel'
 import MemoryRetiredCard from './MemoryRetiredCard'
 import MemoryBackupsCard from './MemoryBackupsCard'
@@ -549,7 +550,7 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
       queryClient.invalidateQueries({ queryKey: prefix })
     }
   }, [refreshTrigger, showLessons, queryClient])
-  const consolidate = async () => {
+  const runConsolidate = async () => {
     if (consolidateClearRef.current !== null) {
       clearTimeout(consolidateClearRef.current)
       timeoutsRef.current = timeoutsRef.current.filter(t => t !== consolidateClearRef.current)
@@ -673,6 +674,21 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
     setConsolidateStanding(failed === 0 && skipped > 0)
     if (failed === 0 && skipped === 0) consolidateClearRef.current = scheduleClear(() => { consolidateClearRef.current = null; setConsolidateMsg('') }, 4000)
   }
+  // An unexpected throw (a list of the wrong shape) must not leave the button on "Running".
+  const consolidate = async () => {
+    try {
+      await runConsolidate()
+    } catch (err) {
+      setConsolidateFailure({
+        title: i18nT('pages.overview.memoryTab.consolidate_list_failed'),
+        summary: i18nT('pages.overview.memoryTab.consolidate_list_failed_summary'),
+        raw: err instanceof Error ? err.message : String(err),
+        count: 0,
+      })
+    } finally {
+      setConsolidating(false)
+    }
+  }
   // Clamped to the inputs' own min/max (the server clamps to the same bounds),
   // so an emptied box saves and shows the minimum rather than sending 0.
   const savePinnedMemory = async (on: boolean) => {
@@ -680,7 +696,11 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
     setRemindersSaving(true)
     try {
       await api.saveMemorySettings({ pinned_memory: on ? 'enforce' : 'off' })
-      setPinnedMemory(on)
+      // The switch shows what the runtime applies, read back from the server: off
+      // on a half-read config even after an on was saved. The saved value stands
+      // in when that read fails.
+      const read = await api.memorySettings().catch(() => null)
+      setPinnedMemory(read ? (read.pinned_memory ?? 'off') !== 'off' : on)
       // Each chat's Pinned memory item and pin lines follow the switch at once.
       void queryClient.invalidateQueries({ queryKey: ['chat-pinned-memory'] })
     } catch (e: unknown) {
@@ -814,7 +834,7 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
   }
   const globalLabel = i18nT('memoryPage.global_memory')
   return (<>
-    <MemoryPageShell id="default" label={globalLabel} onDraftChange={onNewDraft} switcher={switcher} switcherLine={switcherLine} notices={notices} embedded={<MemoryEmbeddedLine store="" />} mountAll initialTab={keptTab ?? (focusFailures ? 'failures' : focusGraph ? 'graph' : focusSettings ? 'settings' : 'memories')} onTabChange={onTabChange} canCreate canRecall onCreated={() => { void showLessons('load') }}
+    <MemoryPageShell id="default" label={globalLabel} onDraftChange={onNewDraft} switcher={switcher} switcherLine={switcherLine} notices={<>{notices}<MemoryUndecodableNotice gate={leave} /></>} embedded={<MemoryEmbeddedLine store="" />} mountAll initialTab={keptTab ?? (focusFailures ? 'failures' : focusGraph ? 'graph' : focusSettings ? 'settings' : 'memories')} onTabChange={onTabChange} canCreate canRecall onCreated={() => { void showLessons('load') }}
       memories={controls => <>
         {/* With vector memory off the store has no records to list; its lessons are the card below. */}
         {!(vectorSettled && !vectorActive) && <MemoryList jump={controls.jump} store="default" storeName={globalLabel} privateMemory={false} focusKey={focusLessons ? focusLessonKey : undefined} focusLessons={focusLessons}

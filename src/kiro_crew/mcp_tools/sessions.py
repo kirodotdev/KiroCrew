@@ -242,7 +242,9 @@ def _crew_list_sessions(crew: str, limit: int, session_key: str) -> str:
     return mcp_core._redact_history_output("\n".join(lines))
 
 
-def _crew_get_session(crew: str, key: str, max_messages: int, session_key: str) -> str:
+def _crew_get_session(
+    crew: str, key: str, max_messages: int, session_key: str, budget: int | None = None
+) -> str:
     qs = _crew_qs({"crew": crew, "key": key, "max_messages": str(max_messages)})
     resp = mcp_core._get(f"/api/crew-sessions/read?{qs}", session_key)
     if not isinstance(resp, dict) or resp.get("error"):
@@ -252,7 +254,7 @@ def _crew_get_session(crew: str, key: str, max_messages: int, session_key: str) 
         return mcp_core._redact_history_output(
             f"No readable messages for `{key}` on crew '{crew}'."
         )
-    return _transcript_reply(f"\U0001f4dc Conversation `{key}` on crew '{crew}':", msgs)
+    return _transcript_reply(f"\U0001f4dc Conversation `{key}` on crew '{crew}':", msgs, budget)
 
 
 #: How each hit says it matched, when the meaning leg answered (RFC session
@@ -267,8 +269,8 @@ _HISTORY_UNCONFIRMED = (
 )
 
 
-def _owner_history_refusal(session_key: str) -> str:
-    """Why the transcript read for *session_key* must not go on, or ``""``.
+def _owner_history_refusal(session_key: str) -> tuple[str, int | None]:
+    """Why the transcript read for *session_key* must not go on, or ``""``; and its budget.
 
     These tools read the transcripts in this process, so the gateway cannot refuse
     the read itself; it refuses this question instead, for a session a Slack shared
@@ -278,20 +280,24 @@ def _owner_history_refusal(session_key: str) -> str:
     case is ``cli``). Any other answer stops it: the refusal, a timeout, an error
     status, an unexpected body, or a refused connection for any other session (a
     gateway-minted key whose gateway is down).
+
+    The budget is the answer's ``read_budget``, which the gateway names for a caller
+    whose engine cuts a tool result shorter than the tool-reply cut, else ``None``.
     """
     from kiro_crew.slack.turn_requester import SHARED_TURN_REFUSAL, SHARED_TURN_REFUSED_CODE
     from kiro_crew.validation_parts.input_bounds import infer_use_case
 
     answer = mcp_core._post("/api/sessions/history-access", {}, session_key=session_key)
     if not isinstance(answer, dict):
-        return _HISTORY_UNCONFIRMED
+        return _HISTORY_UNCONFIRMED, None
     if answer.get("refused") is True:
-        return "" if infer_use_case(session_key) == "cli" else _HISTORY_UNCONFIRMED
+        return ("" if infer_use_case(session_key) == "cli" else _HISTORY_UNCONFIRMED), None
     if answer.get("ok") is True and "error" not in answer:
-        return ""
+        budget = answer.get("read_budget")
+        return "", budget if isinstance(budget, int) else None
     if answer.get("code") == SHARED_TURN_REFUSED_CODE:
-        return str(answer.get("error") or SHARED_TURN_REFUSAL)
-    return _HISTORY_UNCONFIRMED
+        return str(answer.get("error") or SHARED_TURN_REFUSAL), None
+    return _HISTORY_UNCONFIRMED, None
 
 
 class _ScanListedLog(ConversationLog):
@@ -340,7 +346,7 @@ def search_chat_history(name: str, args: dict[str, Any]) -> str:
     )
     if refusal:
         return refusal
-    refusal = _owner_history_refusal(session_key)
+    refusal, _ = _owner_history_refusal(session_key)
     if refusal:
         return refusal
     query = args["query"]
@@ -502,7 +508,7 @@ def get_chat_session(name: str, args: dict[str, Any]) -> str:
     )
     if refusal:
         return refusal
-    refusal = _owner_history_refusal(session_key)
+    refusal, budget = _owner_history_refusal(session_key)
     if refusal:
         return refusal
     key = args["session_key"]
@@ -533,7 +539,7 @@ def get_chat_session(name: str, args: dict[str, Any]) -> str:
         refusal = _refuse_crew_read(session_key, "get_chat_session")
         if refusal:
             return refusal
-        return _crew_get_session(crew, key, max_messages, session_key)
+        return _crew_get_session(crew, key, max_messages, session_key, budget)
 
     cl = ConversationLog()
     if not cl.has_log(key):
@@ -626,7 +632,9 @@ def get_chat_session(name: str, args: dict[str, Any]) -> str:
         return mcp_core._redact_history_output(f"Conversation `{key}` has no readable messages.")
 
     title = meta.get("title") or key
-    output = _transcript_reply(f"\U0001f4dc Conversation: **{title}**  ·  `{key}`", messages)
+    output = _transcript_reply(
+        f"\U0001f4dc Conversation: **{title}**  ·  `{key}`", messages, budget
+    )
     mcp_core.sel().log_tool_invocation(
         session_key=session_key,
         source="mcp",
@@ -637,7 +645,7 @@ def get_chat_session(name: str, args: dict[str, Any]) -> str:
     return output
 
 
-def _transcript_reply(header: str, messages: list[dict]) -> str:
+def _transcript_reply(header: str, messages: list[dict], budget: int | None = None) -> str:
     """*messages* under *header*, redacted, fitted to the tool-reply cut.
 
     The cut keeps the first ``MAX_RESPONSE_LEN`` characters of the sanitized reply,
@@ -648,6 +656,10 @@ def _transcript_reply(header: str, messages: list[dict]) -> str:
     the title names the newer ones left out and the ``max_messages`` that reads them.
     The oldest are kept because ``max_messages`` counts back from the newest: that
     call reaches every message left out while the conversation does not grow.
+
+    *budget* is the gateway's ``read_budget`` for a caller whose engine cuts a tool
+    result shorter: when it is smaller it stands in for both the cut and
+    ``MAX_READ_REPLY_CHARS``.
 
     shortcut: a message added between the two reads moves the window, so the second
     read skips that many; the note says so, and a race-free resume needs an offset
@@ -672,17 +684,19 @@ def _transcript_reply(header: str, messages: list[dict]) -> str:
             lines += [row, ""]
         return mcp_core._redact_history_output("\n".join(lines))
 
+    ceiling = MAX_RESPONSE_LEN if budget is None else min(budget, MAX_RESPONSE_LEN)
     text = render({"entries": rows, "next_offset": len(rows)})
     # One message has no boundary to cut at, so it goes out whole for the tool layer to cut.
-    if len(rows) == 1 or len(text) * 3 <= MAX_RESPONSE_LEN:
+    if len(rows) == 1 or len(text) * 3 <= ceiling:
         return text
-    if len(sanitize_string(text)) <= MAX_RESPONSE_LEN:
+    if len(sanitize_string(text)) <= ceiling:
         return text
     # Sized by raw length, so the render below is usually the only one: fit_page_reply
     # returns it when it fits, and leaves more out when sanitizing lengthens it.
     # shortcut: text sanitizing shrinks (hidden characters) keeps fewer messages than
     # would fit; size by the sanitized rows if such chats turn up.
-    room = MAX_READ_REPLY_CHARS - len(render({"entries": [], "next_offset": 0}))
+    limit = MAX_READ_REPLY_CHARS if budget is None else min(budget, MAX_READ_REPLY_CHARS)
+    room = limit - len(render({"entries": [], "next_offset": 0}))
     shown = 0
     while shown < len(rows) and room >= len(rows[shown]) + 2:
         room -= len(rows[shown]) + 2
@@ -692,7 +706,7 @@ def _transcript_reply(header: str, messages: list[dict]) -> str:
         # and the tool layer cuts it.
         return render({"entries": rows[:1], "next_offset": 1})
     page = {"entries": rows[:shown], "has_more": True, "next_offset": shown}
-    return fit_page_reply(page, 0, render)
+    return fit_page_reply(page, 0, render, budget)
 
 
 def _get_tool_call_output(cl: ConversationLog, key: str, call_id: str, session_key: str) -> str:
@@ -790,7 +804,7 @@ def list_sessions(name: str, args: dict[str, Any]) -> str:
     )
     if refusal:
         return refusal
-    refusal = _owner_history_refusal(session_key)
+    refusal, _ = _owner_history_refusal(session_key)
     if refusal:
         return refusal
     limit = args.get("limit", 20)

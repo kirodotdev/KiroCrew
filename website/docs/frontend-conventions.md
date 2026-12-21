@@ -355,6 +355,7 @@ and every other concern has one owner under `components/markdown/`.
 | `markdown/contentDirection.ts` | semantic direction for sanitized prose and technical text, and direction/language attributes forwarded by styled overrides |
 | `markdown/treeTransforms.ts` | fenced-code marking, block unwrapping, soft breaks, source positions, position-stable root keys |
 | `markdown/streamingEffects.ts` | the streaming tail's glow, reveal and caret |
+| `markdown/parseCache.ts` | the bounded cache of parsed blocks, so a transcript row that mounts again does not parse its markdown again; `ParsedMarkdown` builds the key |
 | `markdown/linkBoundaryRepair.ts` | the source-level link repairs gated on remark's own parse: CJK autolink boundaries and refused link destinations |
 | `markdown/elements.tsx` | the restyle-only element overrides and the sanitizer-derived attribute forwarding they share (`sp` / `spa`) |
 | `markdown/typography.ts` | the heading, list, table-cell and inline-run class strings `markdown/elements.tsx` and the Office preview's `OfficeBlockList` (`FileRenderers.tsx`) both render; `markdownTypographyParity.test.tsx` pins the two surfaces to it |
@@ -656,8 +657,9 @@ input has focus — the Ctrl+digit session jumps and the Settings chord among
 them. A dialog holding unsaved input must stop those chords, or one mistyped
 Ctrl+digit navigates away and unmounts the dialog with the draft still in it.
 
-A window that answers no shell chord at all, the desktop agent's panel
-(`/desktop-agent`, `lib/framedWindow.ts`), passes `chordsOff` to
+A window that answers no shell chord at all, the desktop agent's panel or its
+permission guide (`/desktop-agent`, `/desktop-agent/guide`,
+`lib/framedWindow.ts`), passes `chordsOff` to
 `useShellKeyboard`. That registers none of the `useKeyboardShortcuts` listeners
 (its `off`, which also covers the chords that ignore `disabled`), no palette
 trigger and no instance digits; Escape still stops a reply being read aloud.
@@ -813,6 +815,12 @@ line number, in a desktop-app window whose gateway the shell confirms is on this
 machine (`canPickFolderNatively`); a plain click is unchanged. A line number takes
 it only where every hunk header carries numbers, and never on a tool call's edit
 card, which counts the replaced text from 1.
+
+In any embedded pane, a plain click on a link with no target to another origin
+opens with `window.open` too (`lib/paneLinkOpen.ts`, installed by
+`EmbeddedHostBridge`), so it goes where a `target="_blank"` link goes: the system
+browser in the desktop app, a new tab in a browser. Followed in place, it would
+take the pane off the crew, and the hub's `frame-src` refuses most sites.
 
 How a refused destination RENDERS is part of the contract: the
 transform's rejection sentinel is `''`, and `MdAnchor`'s `!href` guard renders
@@ -1167,7 +1175,8 @@ files own it:
   order. Each is one contiguous slice of the cascade, so some also hold a
   neighbouring rule that has no file of its own; those strays are named:
   - `font-faces.css` owns every `@font-face`: the script-fallback and
-    straight-quote aliases, the brand faces and OpenDyslexic.
+    straight-quote aliases, the brand faces, OpenDyslexic and Atkinson
+    Hyperlegible Next / Mono.
   - `design-tokens.css` owns the custom properties every theme shares and the
     default dark and light palette.
   - `theme-palettes.css` owns one `[data-theme]` block pair per named theme.
@@ -1358,9 +1367,83 @@ editor changes. Editable live diffs use the same
 predicate and degrade to the ordinary editable file surface rather than becoming
 read-only; the editor reports that drop through `onLiveDiffDegraded`, and a
 Files panel tab in diff mode then shows a clean buffer's read-only diff view in
-its place. There, and only on the visible tab, the pair starts its worker diff
-without the click (`autoLineByLine`); chat file cards and the Turn Diff tab stay
-click-to-start. Do not duplicate or weaken the limits at call sites.
+its place. An opened, visible pair starts its diff without the click
+(`autoLineByLine`): the visible Files panel tab, an opened chat file card and
+the standalone diff tab. A closed transcript card mounts no pair, so it computes
+nothing. When the caller names the file (`gatewayDiff`, set only when the two
+texts are exactly what the gateway reads, such as a clean buffer against HEAD),
+the gateway computes the patch (`components/largeDiff/gatewayPatch.ts`) and the
+browser worker runs only when the gateway has no patch to give. Do not
+duplicate or weaken the limits at call sites.
+
+## Any-size file diffs
+
+The Files panel's diff mode and the chat Changes tab read a file's diff from the
+gateway (`/api/file-diff/*`, client `src/api/fileDiff.ts`, wire types
+`src/api/fileDiffTypes.ts`). When the summary carries `small`, the panel keeps
+the in-panel pair above. Otherwise, and for every byte-backed type
+(`BYTE_BACKED_FILE_TYPES`), it mounts `PagedFileDiff`
+(`src/components/largeDiff/`, loaded on first use through `lazyRetry` in
+`MarkdownPanelBody.tsx`, so the first page load does not carry it): a header with the change counts, a base picker
+(HEAD, the staged copy, the chat's snapshot when a slot is given, or a named
+commit), a view switcher from `summary.views` and "Open in <editor>"; a body of
+hunks fetched a page at a time as the reader scrolls, each on the `PierrePatch`
+surface (so plain-diff mode holds), with each gap of unchanged lines expandable
+through the lines API. `media` shows the two versions side by side
+(`largeDiff/MediaSides.tsx`: `<img>` for an image or SVG, the browser's PDF
+renderer, a video or audio player, each read from `/api/file-diff/blob`; an
+added or deleted side is left out), and `cells` of a csv or sheet is drawn as
+the hunk list. The hunk list pages through one frame (`HunkPages`): a loading state, a blocking
+`ErrorNotice` with a retry when the first page fails, the next page read as its
+sentinel nears the viewport (or by the Load more button), and an inline notice
+with a retry when a later page fails; a failed read is never drawn as an empty
+diff. A hunk segment with
+`line_cut` says the line was cut and offers the file's download. A hunks or
+lines read that answers 404 `diff_expired` refetches the summary and resets the
+diff's page and context queries (`largeDiff/diffRecovery.ts`), by itself once
+per `diff_id` and from each retry after that. A lines page may hold fewer lines
+than asked (the gateway caps its bytes), so a gap advances by the lines that
+came back, and the next press starts after the last one shown. Each page an
+expanded gap read is drawn as its own context-only `PierrePatch` at its own
+old/new lines (`contextPatches`), so no patch string grows with the pages; each
+gap is keyed by its `diff_id` and coordinates (`gapKey`), so another base or
+view starts with nothing expanded. A media side that fails to load (a
+`diff_expired` blob read, a decode failure, or a PDF frame that loaded the
+gateway's JSON answer instead of the file) says so in its place in an
+`ErrorNotice` with a retry;
+the first failure per `diff_id` runs the `diff_expired` recovery, and the retry
+runs it again and then remounts that side. A save, and a
+watched read that found new bytes, mark the path's summaries stale beside
+`['file-diff', path]` (`invalidateFileDiffs` / `invalidateFileDiffSummaries` in
+`largeDiff/fileDiffQueries.ts`); a refetched summary of changed bytes names a
+new `diff_id`, so its pages move to new keys. The credential-redaction purge
+(`purgeDocumentBodiesForRedactionChange`) resets, and so cancels, every family
+in `FILE_DIFF_PAGED_QUERY_FAMILIES` (summary, hunks, lines) beside
+`['file-read']` and `['file-diff']`. The chat's session-file-diff answer for a
+change held as stored whole sides (`snapshot: true` with `available: false`, or
+any `before_blob` / `after_blob`; `isSnapshotBackedDiff`) is never drawn as its
+empty inline pair: `SessionFilesList` hands it to `onOpenSnapshotDiff` when the
+host gives one, else opens the working-tree diff. The side panel gives one:
+`openSnapshotDiff(path, slot, change)` opens the same `diff:<path>` tab with
+`snapshotSlot` set, `snapshotChange` naming the recorded edit (its Edited
+row's `ts` and the blob ids, `recordedChangeId`) and no texts, and its body is
+`PagedFileDiff` with the `snapshot` base, that slot and `change`, which is in
+the summary's query key (never sent), so re-opening the tab for a newer edit of
+the file reads a fresh diff. The dashboard branch of the App SDK's
+`SessionChanges` passes the edit's `ts` as `change` the same way. The App SDK's
+`SessionChanges` with an app's client, whose scoped client
+cannot reach the owner-only paged routes, says the diff is unavailable. Every `FileDiffReason` renders as
+its own blocking notice (the main read failed) with one action: retry, download
+the file, or choose another base. "Open in <editor>" (the header, and each hunk at
+its first new line; only the `text` view keeps the file's own line numbers, so
+another view, a diff that replaced a credential (a multi-line secret collapses
+and shifts every later line), or a recorded chat edit (the link opens the file on
+disk now, which a later edit may have shifted), links the header to line 1 and its hunks to no line,
+`keepsSourceLines`) reuses `remoteEditorUrl` when `dashboard.remote_editor`
+names an editor and a host, else the local `<editor>://file` link
+(`editorFileUrl` in `DiffBlock.tsx`, `kiro` unless the setting names `vscode`)
+once the desktop shell says the gateway runs on this machine; with neither, or
+for a deleted file, no action shows.
 
 ## Typography scale
 

@@ -610,6 +610,9 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
         project_path = (getattr(args, "project_path", "") or "").strip()
         if project_path:
             fields["project_path"] = project_path
+        # The same for ``--strict-schedule``: only an add that turns it on carries it.
+        if getattr(args, "strict_schedule", False):
+            fields["strict_schedule"] = True
         # The same for ``--on-tab-close``: only an add that names it carries it.
         on_tab_close = getattr(args, "on_tab_close", None)
         if on_tab_close is not None:
@@ -1066,6 +1069,7 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             "persistent_session",
             "minimal_context",
             "hide_in_chat",
+            "strict_schedule",
             "silent",
             "on_tab_close",
         ):
@@ -1098,7 +1102,7 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
                 sys.exit(1)
             kwargs["agent_id"] = agent_val
         if getattr(args, "approval_mode", None) is not None:
-            kwargs["approval_mode"] = "" if args.approval_mode == "default" else args.approval_mode
+            kwargs["approval_mode"] = args.approval_mode  # the store translates every spelling
         if getattr(args, "project_path", None) is not None:
             kwargs["project_path"] = args.project_path.strip()
         # "" is no caption; None (``--header=``) is back to the default caption.
@@ -1315,7 +1319,8 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
 
 def _cron_preview(args: argparse.Namespace) -> None:
     """Dry-run a script cron with real MCP tools but suppressed hooks."""
-    # Imported here (not at module top) to avoid a cron_script import cycle.
+    # Imported here (not at module top) to avoid a cron_script import cycle, and
+    # because a module-level name would be served by the pinned cli_commands facade.
     from kiro_crew.cron_script import (
         Done,
         KeptMcpServers,
@@ -1327,6 +1332,7 @@ def _cron_preview(args: argparse.Namespace) -> None:
         _scanned_tool_args,
         resolve_script_path,
     )
+    from kiro_crew.sandbox import SandboxUnavailableError
 
     # Resolve and validate script path (same validation as production cron runner:
     # format, existence, sensitive path, containment under ~/.kiro/crew/crons/)
@@ -1404,6 +1410,8 @@ def _cron_preview(args: argparse.Namespace) -> None:
             # Bare on purpose: the preview presents no cron identity to its servers.
             self._kept_servers = KeptMcpServers()
             self._returned: dict[str, str] = {}
+            # Set even when the script catches the error, so the end of the run can say why.
+            self.nested_sandbox_refused = False
 
         def call_tool(self, server: str, tool: str, args: dict) -> str:
             # The argument scan, told what the same server returned earlier in the run, and
@@ -1418,6 +1426,8 @@ def _cron_preview(args: argparse.Namespace) -> None:
                 outcome = "error"
                 if isinstance(exc, McpToolError) and exc.returned:
                     _keep_returned(self._returned, server, exc.returned)
+                if isinstance(exc, SandboxUnavailableError) and exc.kind == "foreign_sandbox":
+                    self.nested_sandbox_refused = True
                 raise
             finally:
                 sel().log_tool_invocation(
@@ -1521,6 +1531,14 @@ def _cron_preview(args: argparse.Namespace) -> None:
             outcome=outcome,
             source="cli",
             resources=f"script={script_path}:{func_name}",
+        )
+    if ctx.nested_sandbox_refused:
+        print(
+            "Note: ctx.call_tool failed because this preview runs inside a macOS sandbox, "
+            "such as an agent's shell, and macOS cannot start an MCP server's own sandbox "
+            "inside another one. Test the script with a one-shot cron_add job or cron_trigger, "
+            "which the gateway runs, or preview it from your own terminal.",
+            file=sys.stderr,
         )
     if outcome == "error":
         sys.exit(1)

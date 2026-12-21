@@ -70,15 +70,21 @@ export function sidePanelDefaultWidth(rowW: number): number {
  * FILL the chat column. Mobile always fills (its viewport cannot seat both, and
  * its sidebar is a fixed-position drawer that consumes no row width).
  *
+ * On mobile the overlay reserves the rail as padding and stays inside the side
+ * insets the shell clears. Apply the panel minimum to the window width, then
+ * subtract the full side insets (`insetX`).
+ *
  * Pure and loop-free on purpose: every input is a shell-level fact that does
  * NOT change when the panel opens. Feeding it the chat container's painted
  * width instead would oscillate, since opening the panel shrinks that width.
  */
 export function sidePanelFillWidth(
-  { winW, railW, sidebarW, isMobile }:
-  { winW: number; railW: number; sidebarW: number; isMobile: boolean },
+  { winW, railW, sidebarW, isMobile, insetX = 0 }:
+  { winW: number; railW: number; sidebarW: number; isMobile: boolean; insetX?: number },
 ): number | undefined {
-  if (isMobile) return Math.max(SIDE_PANEL_MIN_W, winW)
+  // The floor is the window's, then the insets come off: a floor applied
+  // after them would make the panel wider than its padded overlay.
+  if (isMobile) return Math.max(SIDE_PANEL_MIN_W, winW) - insetX
   const chatAvail = winW - railW - sidebarW
   if (chatAvail >= SIDE_PANEL_MIN_W + CHAT_PANE_MIN_W) return undefined
   return Math.max(SIDE_PANEL_MIN_W, chatAvail)

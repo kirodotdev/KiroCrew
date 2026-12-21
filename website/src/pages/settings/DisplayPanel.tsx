@@ -30,7 +30,7 @@ import {
   DEFAULT_TERMINAL_FONT_SIZE,
   TERMINAL_CURSOR_STYLES,
 } from '../../hooks/useTerminalFont'
-import { FONT_FAMILY_OPTIONS, OPENDYSLEXIC_MONO_FAMILY_NAME } from '../../utils/fontFamilyOptions'
+import { FONT_FAMILY_OPTIONS, OPENDYSLEXIC_MONO_FAMILY_NAME, ATKINSON_MONO_FAMILY_NAME } from '../../utils/fontFamilyOptions'
 import { isMac } from '../../utils/platform'
 import { useFontOptions } from '../../hooks/useFontOptions'
 import { isFontInstalled, monospaceFontStack, proportionalFontStack } from '../../utils/fontDetect'
@@ -43,7 +43,6 @@ import { ThemeExperienceSettings } from './ThemeExperienceSettings'
 import { TaskRunnerSetting } from './TaskRunnerSetting'
 import { ThemeScheduleMethodSetting } from './ThemeScheduleMethodSetting'
 import { ChannelsSetting } from './ChannelsSetting'
-import { KeepBotsRosterOpenSetting } from './KeepBotsRosterOpenSetting'
 import ErrorNotice from '../../components/ErrorNotice'
 import { REMOTE_EDITORS } from '../../utils/remoteEditorUrl'
 import { useImeGuard } from '../../hooks/useImeGuard'
@@ -184,21 +183,38 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
   // no dep change ever invalidates it. Resolved inline instead, like the
   // description beside it.
   const fontRows = useMemo(
-    () => fontFamilies.map(family => ({ value: family, label: family, ...fontPreview(family) })),
+    () =>
+      fontFamilies
+        // A user with a bundled a11y mono face installed (Detect Fonts granted)
+        // would otherwise get a duplicate OS-detected row beside the inlined one
+        // — two indistinguishable options, both aria-selected in the single-select
+        // listbox. Drop detected families that match a bundled terminal row; the
+        // inlined row already offers that face.
+        .filter(
+          family =>
+            family !== OPENDYSLEXIC_MONO_FAMILY_NAME && family !== ATKINSON_MONO_FAMILY_NAME,
+        )
+        .map(family => ({ value: family, label: family, ...fontPreview(family) })),
     [fontFamilies],
   )
-  // The bundled OpenDyslexicMono row sits between the Default row and the OS-
-  // detected list. Always selectable regardless of what Local Font Access
-  // reports, because the browser has the family loaded from the page's own
-  // @font-face declaration. Users who pick OpenDyslexic for the dashboard can
-  // apply OpenDyslexicMono to the terminal without having to type the family
-  // name. A future bundled mono face becomes a second inlined row.
+  // The two bundled a11y mono rows (OpenDyslexicMono, AtkinsonHyperlegibleMono)
+  // sit between the Default row and the OS-detected list, in the same order as
+  // the a11y body fonts in the Font Family picker. Always selectable regardless
+  // of what Local Font Access reports, because the browser has each family loaded
+  // from the page's own @font-face declaration. Users who pick an a11y font for
+  // the dashboard can apply its mono face to the terminal without having to type
+  // the family name. A future bundled mono face becomes a further inlined row.
   const fontOptions = [
     { value: '', label: i18nT('pages.settings.displayPanel.terminal_font_default') },
     {
       value: OPENDYSLEXIC_MONO_FAMILY_NAME,
       label: OPENDYSLEXIC_MONO_FAMILY_NAME,
       ...fontPreview(OPENDYSLEXIC_MONO_FAMILY_NAME),
+    },
+    {
+      value: ATKINSON_MONO_FAMILY_NAME,
+      label: ATKINSON_MONO_FAMILY_NAME,
+      ...fontPreview(ATKINSON_MONO_FAMILY_NAME),
     },
     ...fontRows,
   ]
@@ -1037,7 +1053,6 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
             checked={!discoverHidden}
             onChange={on => { if (on === discoverHidden) toggleAppNavHidden(BUILTIN_SURFACE_NAV.apps.navId) }}
           />
-          <KeepBotsRosterOpenSetting />
           <ChannelsSetting />
         </SettingsCard>
       </SettingsSection>

@@ -133,15 +133,30 @@ def _kiro_family_runtime_gate_patches(tmp_path: Path) -> tuple:
     freshness checks, skill projection and voice workspace guards."""
     from unittest.mock import AsyncMock, patch
 
+    from kiro_crew.acp import kas_bundle
     from kiro_crew.acp import runtime as runtime_mod
     from kiro_crew.acp.skill_projection import NativeSkillProjection
+    from kiro_crew.agent_sdk.kas_bundle import pinned_version
 
+    # A KAS launch runs Kiro Crew's own engine: one answered as installed, so the
+    # launch neither installs it (a download, and an install metric) nor prewarms it.
+    server = tmp_path / "acp-server.js"
+    server.write_text("// golden engine\n", encoding="utf-8")
+    engine = kas_bundle.InstalledKasBundle(
+        version=pinned_version(),
+        node_version="",
+        root=tmp_path,
+        node_bin=Path(capture_mod._KIRO_BIN),
+        acp_server=server,
+    )
     return (
         patch.object(
             client_mod,
             "_resolve_kiro_bin_for_spawn",
             new=AsyncMock(return_value=capture_mod._KIRO_BIN),
         ),
+        patch.object(kas_bundle, "installed_bundle", return_value=engine),
+        patch("kiro_crew.acp.harness.kas.ensure_engine_bundle_cache", return_value=None),
         patch("kiro_crew.agent.ensure_agent_materialized", return_value=None),
         patch.object(runtime_mod, "ensure_agent_materialized", return_value=None),
         patch("kiro_crew.agent.require_fork_governance", return_value=None),
@@ -954,6 +969,41 @@ def test_a_session_mask_refuses_an_unwrapped_launch_and_reclaims_the_launcher(
     assert host.cleanup_discards == 1
     assert host._sandbox_cleanup is None
     assert not cleanup.exists()
+
+
+@pytest.mark.parametrize(
+    "hard, scoped, refused",
+    [(True, False, True), (True, True, False), (False, False, False)],
+    ids=["hard-unscoped", "hard-scoped", "off-unscoped"],
+)
+def test_hard_mode_refuses_a_launch_whose_argv_has_no_scope(
+    monkeypatch, tmp_path, hard: bool, scoped: bool, refused: bool
+) -> None:
+    """Every start, the first one and any retry, is checked on the argv it would run.
+
+    The user manager can go away after admission or after a retry's own check, and then
+    ``cgroup_scope_argv`` returns the argv unwrapped; in Shared Crew hard mode that start
+    must be refused with nothing spawned, not run without its ceilings.
+    """
+    from kiro_crew.acp import launch as launch_mod
+    from kiro_crew.shared_crew.containment import ContainmentUnavailable
+
+    _launch_env(monkeypatch)
+    monkeypatch.setattr(launch_mod, "_hard_limits_on", lambda: hard, raising=False)
+    host = _FakeHost(tmp_path)
+    rec = _Recording()
+    discards: list[int] = []
+    monkeypatch.setattr(host, "_discard_sandbox_cleanup", lambda: discards.append(1))
+    tools = _launch_tools(rec, scratch=_Scratch(tmp_path / "scratch"), scoped=scoped)
+
+    if refused:
+        with pytest.raises(ContainmentUnavailable, match="without a cgroup scope"):
+            _run_launch(host, _request(), tools)
+        assert "create_subprocess_limited" not in rec.calls, "nothing starts unscoped"
+        assert discards == [1], "the launcher file the wrap made is reclaimed"
+    else:
+        _run_launch(host, _request(), tools)
+        assert "create_subprocess_limited" in rec.calls
 
 
 def test_a_forward_the_wrap_dropped_is_the_one_the_tail_records_and_scrubs_with(

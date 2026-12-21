@@ -20,6 +20,7 @@ credential-path asks, and their callers hand them in.
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import os
 import re
@@ -162,8 +163,15 @@ def _carry_own_file_asks(
     return settings
 
 
+def _own_ask_sets(client: object) -> tuple[set[str], set[str]]:
+    """``(credential-path, write-protected)``: the ask rules this session built itself."""
+    return set(getattr(client, "_claude_credential_asks", ())), set(
+        getattr(client, "_claude_write_asks", ())
+    )
+
+
 def _fit_inline_own_file_asks(
-    client: ClaudeAcpClient,
+    own: tuple[set[str], set[str]],
     inline: dict[str, Any],
     project_asks: set[str],
     *,
@@ -177,10 +185,10 @@ def _fit_inline_own_file_asks(
     Otherwise, past the command-line budget (*fits*), the write-protected asks go first,
     and the credential-path asks only if the rest still does not fit; one warning names
     the last set dropped. A project file's own rules (*project_asks*) stay, since leaving those
-    out is what the later re-read refuses.
+    out is what the later re-read refuses. *own* is the session's own asks
+    (:func:`_own_ask_sets`), or the sets an auxiliary request builds the same way.
     """
-    credential = set(getattr(client, "_claude_credential_asks", ()))
-    write = set(getattr(client, "_claude_write_asks", ()))
+    credential, write = own
 
     def strip(rules: set[str]) -> None:
         permissions = inline.get("permissions")
@@ -202,3 +210,34 @@ def _fit_inline_own_file_asks(
     if credential:
         strip(credential)
         log_credential_over()
+
+
+def _note_own_asks_past_budget(
+    client: ClaudeAcpClient,
+    settings: dict[str, Any],
+    hold: Any,
+    *,
+    fits: _Fits,
+    log_credential_over: Callable[[], None],
+) -> None:
+    """Record whether Crew's own file asks are what keep held-tier settings too long.
+
+    *settings* are the envelope's finished settings, carrying Crew's own seed inline
+    for a held tier, measured as they are sent. Past the command-line budget (*fits*)
+    they go over stdin as written, every rule kept, which a plain ``claude`` takes and a
+    launcher that adds its own ``--settings`` refuses. When they would fit without
+    Crew's own credential-path and write-protected asks (``_claude_own_asks_past_budget``),
+    the refusal's message names those rules instead of the folder's. The held files' own
+    rules always stay.
+    """
+    held_asks = {rule for kind, rule in hold.restrictions if kind == "ask"}
+    least = copy.deepcopy(settings)
+    _fit_inline_own_file_asks(
+        _own_ask_sets(client),
+        least,
+        held_asks,
+        side=True,
+        fits=fits,
+        log_credential_over=log_credential_over,
+    )
+    client._claude_own_asks_past_budget = not fits(settings) and fits(least)

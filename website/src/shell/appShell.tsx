@@ -52,9 +52,11 @@ import { useMetricsReadout } from './topbar/metricsReadout'
 import { useCapsuleFold } from './topbar/capsuleFold'
 import { Package } from 'lucide-react'
 import { useFirstRunChapters } from './boot/firstRun'
+import { shownAuthBanner, useOwnerCheckSignIn } from './boot/ownerCheckSignIn'
 import { PREVIEW_EXPAND_EVENT } from '../components/WebPreviewPanel'
 import { useMobileConnect } from '../components/mobileConnect'
 import { useMayLeaveForNavigation } from '../components/NavigationLeaveGuard'
+import { hearConfirms } from '../components/ConfirmDialog'
 import { useMotionValue, useTransform } from 'framer-motion'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { escapeFromAnotherDialog } from '../components/chat-input/escapeOwners'
@@ -63,7 +65,7 @@ import { useDrawerSwipe, animateDrawer, registerDrawerTargets, takeOverDrawer, s
 import { useTopbarCollapse } from '../lib/useTopbarCollapse'
 import { usePersistedBool } from '../hooks/usePersistedBool'
 import { usePaletteShortcutsEnabled } from '../hooks/useCommandPalette'
-import { showNativeDevTools, subscribeNativeNavigate, useMacFullscreen } from './platform/electronBridge'
+import { showNativeDevTools, subscribeGuideHandoff, subscribeNativeNavigate, useMacFullscreen } from './platform/electronBridge'
 import { useNativeHistoryStep } from './platform/nativeHistoryStep'
 import { useFullScreenExitHint } from './platform/fullScreenExitHint'
 import { useCrewAddressLink, usePaneOpenSlot } from '../lib/crewDeepLink'
@@ -95,7 +97,7 @@ import { useConfigPendingCount } from '../pages/settings/configPendingQuery'
 import { resolveSlotOverlays, type SlotOwners } from '../apps/overlaySlots'
 import { isChatRoute, useRouteActiveModel } from './nav/routeActive'
 import { appPathname } from '../lib/basePath'
-import { isDesktopAgentPanelPath, isFramedWindowPath } from '../lib/framedWindow'
+import { isDesktopAgentWindowPath, isFramedWindowPath } from '../lib/framedWindow'
 import { useAppNavHidden } from '../lib/appNavHidden'
 import { BUILTIN_SURFACE_NAV } from '../surfaces/surfaceData'
 import { slotRowByKey } from '../store/slotIndex'
@@ -215,11 +217,12 @@ export function useAppShell() {
   // fallback does a full location.assign to the main view, which is a fresh
   // document load and correctly re-evaluates to false there.
   // The desktop agent's panel window (`/desktop-agent`) is one more frame of
-  // this kind: a single chat with no dashboard chrome.
+  // this kind: a single chat with no dashboard chrome. So is its permission
+  // guide (`/desktop-agent/guide`).
   const isPopout = useRef(isFramedWindowPath(appPathname())).current
-  // That panel answers no dashboard chord: its window holds only the desktop
-  // chat, whose own keys are the panel's.
-  const isDesktopAgentPanel = useRef(isDesktopAgentPanelPath(appPathname())).current
+  // Those windows answer no dashboard chord: the panel holds only the desktop
+  // chat, whose own keys are the panel's, and the guide a tile and a close.
+  const isDesktopAgentPanel = useRef(isDesktopAgentWindowPath(appPathname())).current
   // The load-time popout URL: App's popout wildcard route re-pins any stray
   // in-window navigation back to this frame instead of escaping to '/'.
   const initialPopoutPath = useRef(appPathname() + window.location.search).current
@@ -450,14 +453,19 @@ export function useAppShell() {
   // One applier, three channels: artifact, app and file pop-outs coordinate on
   // separate BroadcastChannels (so no feature's liveness map sees another's
   // windows), but a forwarded navigation means the same thing from any of
-  // them, so all three register the same handler here.
+  // them, so all three register the same handler here. The permission guide's
+  // "Ask the agent" arrives through the desktop app instead, which sends its
+  // staged prompts to the main window only, and lands the same way: a fresh
+  // chat on /chat, after this page's leave check. Its answer goes back to the
+  // app, which closes the guide only once the chat holds the prompts, so a
+  // leave the page keeps refusing keeps the guide and its notice on screen.
   useEffect(() => {
     if (isPopout || isEmbed) return
-    const perform = (intent: NavIntent) =>
+    const apply = (intent: NavIntent, mayLeave: () => boolean) =>
       applyNavIntentInMain(intent, {
         navigate,
         switchSlot: (slotKey) => { dispatch(switchSlot({ key: slotKey, announceOnMissing: true, pick: true })) },
-        mayLeave: mayLeaveForNavigation,
+        mayLeave,
         appendToOpenComposer: (slotKey, text) => {
           const path = pathnameRef.current
           const onChat = path === '/chat' || path.startsWith('/chat/')
@@ -476,10 +484,43 @@ export function useAppShell() {
           }
         },
       })
+    const perform = (intent: NavIntent) => apply(intent, mayLeaveForNavigation)
     const unsetArtifact = setArtifactNavIntentHandler(perform)
     const unsetApp = setAppNavIntentHandler(perform)
     const unsetFile = setFileNavIntentHandler(perform)
-    return () => { unsetArtifact(); unsetApp(); unsetFile() }
+    // The desktop app checked this hand-off's time and any newer one when this
+    // window took it up, before this runs: from here it has no deadline. The
+    // page on screen is asked once, with the staging as the leave's
+    // continuation, and that continuation never refuses: a page that discarded
+    // its work to resume it always gets the chat with the prompts, so no work
+    // is lost for nothing. The answer is no only when the page refused without
+    // asking, or once every confirm it asked was answered and the leave did not
+    // resume, read a task after the answer so a guard's own resume runs first.
+    const unsetGuide = subscribeGuideHandoff(prompts => new Promise<boolean>(resolve => {
+      let staged = false
+      let asking = 0
+      let stopHearing = () => {}
+      const answer = (yes: boolean) => {
+        stopHearing()
+        resolve(yes)
+      }
+      stopHearing = hearConfirms(answered => {
+        asking += 1
+        void answered.then(() => {
+          asking -= 1
+          setTimeout(() => { if (!staged && asking === 0) answer(false) }, 0)
+        })
+      })
+      const stage = () => {
+        if (staged) return
+        staged = true
+        apply({ path: '/chat', errorHandoffs: prompts }, () => true)
+        answer(true)
+      }
+      if (mayLeaveForNavigation(stage)) stage()
+      else if (asking === 0) answer(false)
+    }))
+    return () => { unsetArtifact(); unsetApp(); unsetFile(); unsetGuide?.() }
   }, [isPopout, isEmbed, navigate, dispatch, mayLeaveForNavigation, appStore])
 
   // Publish the router navigator and the current page's leave answer for the
@@ -527,13 +568,24 @@ export function useAppShell() {
   // them shut: the host's first run is not theirs to answer. Unconfirmed also
   // counts as unread, so the tour this browser's flags would seed waits too.
   // A failed check is said, with a retry, wherever first run is still owed.
+  // Except where the auth banner already says the cause: it names the one fix,
+  // and Try again cannot answer until that is done. The check is read again
+  // once the sign-in works (`useOwnerCheckSignIn`).
+  // The banner is read off the page at render, not only from `authRequired`:
+  // the client puts it up before the refused read rejects, but react-query
+  // renders the failure at once (a store change is a sync render) while the
+  // banner's event reaches `authRequired` in a later render, which left one
+  // frame of notice. `authRequired` is what renders this again when the banner
+  // comes or goes.
   const ownerCheck = useViewerIsNotOwner()
+  const signInSaysOwnerCheck = useOwnerCheckSignIn(ownerCheck, shownAuthBanner())
   const hostFlagsReady = themeBootReady && (themeBootRead || onboarded)
   const firstRun = useFirstRunChapters({
     onboarded, importOnboarded,
     themeBootReady: hostFlagsReady && ownerCheck.owner,
     hostStateUnread: (themeBootReady && !themeBootRead && !onboarded) || !ownerCheck.owner,
-    ownerCheckFailed: ownerCheck.failed && hostFlagsReady && (!importOnboarded || !onboarded),
+    ownerCheckFailed: ownerCheck.failed && !signInSaysOwnerCheck
+      && hostFlagsReady && (!importOnboarded || !onboarded),
     retryOwnerCheck: ownerCheck.retry,
     markOnboarded,
   })

@@ -598,11 +598,15 @@ def _apply_kas_turn_completion(self: AcpSessionHandle, kiro: dict) -> None:
     the total is ASSIGNED, not accumulated: a duplicate or resume-replayed
     ``turn_completion`` reports the same total and must not inflate the
     displayed cost. A malformed frame (``turn_credits`` returns ``None``)
-    leaves the prior value untouched rather than zeroing.
+    leaves the prior value untouched rather than zeroing. The frame's
+    ``requestIds`` (``kas_wire.turn_request_ids``) are assigned by the same rule.
     """
     total = kas_wire.turn_credits(kiro)
     if total is not None:
         self.last_prompt_stats.credits = total
+    listed = kas_wire.turn_request_ids(kiro)
+    if listed is not None:
+        self.last_prompt_stats.request_ids, self.last_prompt_stats.request_ids_dropped = listed
     if _kas_turn_running(self):
         kas_profile.record_breakdown(self.last_prompt_stats, kiro)
 

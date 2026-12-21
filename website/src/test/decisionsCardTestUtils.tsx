@@ -1,14 +1,16 @@
 /**
- * Fixtures and queries shared by decisionsCard.test.tsx and decisionsCard.scopes.test.tsx:
- * the section render, the main and tool-argument switches, the gateway's consent payload
- * and point rows, and the stub for the gateway reads every case starts from.
+ * Fixtures and queries shared by decisionsCard.test.tsx, decisionsCard.scopes.test.tsx and
+ * decisionsCard.deriveGate.test.tsx: the section render, the main and tool-argument
+ * switches, the gateway's consent payload and point rows, the ceiling for a point's panel
+ * to draw, and the stub for the gateway reads every case starts from.
  */
 import { vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { api, type DecisionsConsentData } from '../api/client'
 import { FeaturePreviewsSection } from '../pages/settings/FeaturePreviewsSection'
+import { namedCeiling } from './namedCeiling'
 
 /** Rendered through the whole section, because that is where the card ships. */
 export function renderSection(path = '/') {
@@ -36,19 +38,19 @@ export const ENDPOINT = 'https://api.typesafe.ai/v1/systemone'
  */
 export const pointsOf = (
   enabled: boolean,
-  toolArgs = false,
   compaction = false,
   memoryText = false,
   judgeProvider = 'auto',
   nudgeEvidence = false,
   browser = true,
+  desktopText = false,
 ) => {
   const granted: Record<string, boolean> = {
-    tool_args: toolArgs,
     compaction,
     memory_text: memoryText,
     nudge_evidence: nudgeEvidence,
     browser,
+    desktop_text: desktopText,
   }
   const status = (scope: string | null) =>
     !enabled ? 'off' : scope && !granted[scope] ? 'needs_scope' : 'active'
@@ -60,7 +62,6 @@ export const pointsOf = (
     judgeProvider === 'jev' ? 'jev' : judgeProvider === 'llm' ? 'llm' : jevArmed ? 'jev' : 'llm'
   return [
     { id: 'skills.select', needs_scope: null, status: status(null) },
-    { id: 'tool.risk', needs_scope: 'tool_args', status: status('tool_args') },
     { id: 'message.steer', needs_scope: null, status: status(null) },
     { id: 'model.route', needs_scope: null, status: status(null) },
     { id: 'compaction.keep', needs_scope: 'compaction', status: status('compaction') },
@@ -82,6 +83,8 @@ export const pointsOf = (
     // The browser point. Its outline scope is the one the gateway reports granted when
     // the keystone does not mention it, so the fixture's default is `true`.
     { id: 'browser.step', needs_scope: 'browser', status: status('browser') },
+    // The desktop agent's addressee check, on its strict scope.
+    { id: 'voice.addressed', needs_scope: 'desktop_text', status: status('desktop_text') },
   ]
 }
 
@@ -91,9 +94,10 @@ export const consentOf = (enabled: boolean, overrides: Partial<DecisionsConsentD
   endpoint: enabled ? ENDPOINT : '',
   configured_endpoint: ENDPOINT,
   permits: enabled,
-  // The tool-argument egress scope. FALSE by default here on purpose: that is what
-  // a keystone recorded before the scope existed reads as, and it is the state the
-  // overwhelming majority of consented installs are in.
+  // The tool-argument egress scope a sub-agent start's routing question needs. FALSE
+  // by default here on purpose: that is what a keystone recorded before the scope
+  // existed reads as, and it is the state the overwhelming majority of consented
+  // installs are in.
   tool_args: false,
   // The whole-transcript egress scope, false by default for the same reason: it is
   // what a keystone recorded before the scope existed reads as, and no narrower yes
@@ -103,17 +107,19 @@ export const consentOf = (enabled: boolean, overrides: Partial<DecisionsConsentD
   memory_text: false,
   // The wake judge's evidence scope, false on the same terms.
   nudge_evidence: false,
+  // What is said near the desktop agent, false on the same terms.
+  desktop_text: false,
   // The browser point's two scopes: both on by default once consent stands.
   browser: true,
   browser_images: true,
   points: pointsOf(
     enabled,
-    overrides.tool_args === true,
     overrides.compaction === true,
     overrides.memory_text === true,
     overrides.nudge_evidence === true,
     false,
     overrides.browser !== false,
+    overrides.desktop_text === true,
   ),
   ...overrides,
 })
@@ -125,21 +131,37 @@ export const pointRow = (name: string) =>
   })
 
 /** Open a point's own panel. Highlighting is not selection: nothing else moves. */
-export const openPoint = (name: string) => pointRow(name).click()
+export const openPoint = (name: string) => fireEvent.click(pointRow(name))
+
+/**
+ * Ceiling for the point panel to draw, behind the React.lazy DecisionsPointPanel boundary.
+ * `openPoint` is a bare click and returns before that panel draws, so the first read of
+ * the panel after it waits under this ceiling.
+ */
+export const PANEL_DRAWS = namedCeiling('PANEL_DRAWS', 5000)
 
 /** The accessible name of each scope's consent switch, as the card labels it. */
 export const SCOPE_SWITCH: Record<string, string> = {
-  tool_args: 'Also send tool-call arguments so the decision model can flag risky calls',
+  tool_args: 'Also send sub-agent tasks so the decision model can pick their model',
   compaction: 'Also send the conversation and tool-call inputs so the decision model can score compaction',
   memory_text:
     'Also send snippets of recalled memories so the decision model can drop the ones that do not help',
   nudge_evidence: 'Also send what a watching loop has found so the decision model can skip a turn',
+  desktop_text:
+    'Also send what Kiro Crew hears on the desktop so the decision model can tell whether it was meant for it',
   browser: "Send outlines of the agent's browser tab",
   browser_images: "Also send screenshots of the agent's browser tab",
 }
 
-/** The tool-argument consent switch, on `tool.risk`'s own panel. */
+/** The tool-argument consent switch, on `model.route`'s panel. */
 export const toolArgsSwitch = () => screen.getByRole('switch', { name: SCOPE_SWITCH.tool_args })
+
+/**
+ * The config with `decisions.model_route_derive` on: the only state in which a
+ * sub-agent start is routed, so the only one in which the card draws the switch above.
+ * A case that opens that switch passes it to `stubGateway`.
+ */
+export const DERIVE_ON_CONFIG = { decisions: { bucket: 100, model_route_derive: true } }
 
 /**
  * Stub all three reads: the governance answer that decides whether the card is

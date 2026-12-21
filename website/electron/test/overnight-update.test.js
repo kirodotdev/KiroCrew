@@ -36,8 +36,9 @@ function rig({
     pendingVersion: () => pending,
     check: (options) => calls.push(options && options.installedOnly ? "local-check" : "check"),
     install: async () => calls.push("install"),
-    relaunch: () => calls.push("relaunch"),
+    relaunch: (options) => { calls.push("relaunch"); relaunchOptions.push(options); },
   };
+  const relaunchOptions = [];
   const gateway = {
     isOwn: async () => own,
     readSetting: async () => { calls.push("read-setting"); return setting; },
@@ -54,10 +55,16 @@ function rig({
     readSystemZone: () => ZONE,
     log: { info: (m) => logs.push(m), error: (m) => logs.push(m) },
   });
-  return { cycle, calls, store, logs, restarts: () => calls.filter((c) => c === "relaunch").length };
+  return { cycle, calls, store, logs, relaunchOptions, restarts: () => calls.filter((c) => c === "relaunch").length };
 }
 
 beforeEach(() => relaunchIntent.resetForTests());
+
+test("the overnight restart tells the lane it is unattended, so no install window opens", async () => {
+  const r = rig();
+  await r.cycle.step();
+  assert.deepStrictEqual(r.relaunchOptions, [{ unattended: true }]);
+});
 
 test("inside the window it arms and restarts once, as a relaunch (userStop=false)", async () => {
   const r = rig();
@@ -129,6 +136,28 @@ test("a restart that brought the target in marks nothing as failed", () => {
   });
   overnight.settleLastNight({ store, currentVersion: "2.0.0", log: { error: () => {} } });
   assert.strictEqual(store.data[overnight.FAILED_KEY], undefined);
+  assert.deepStrictEqual(overnight.takeNoticeEnvironment(store), {});
+});
+
+test("a build that did not come in is handed to the next gateway started, once, for its bell entry", () => {
+  const store = memoryStore({
+    [overnight.RECORD_KEY]: { night: "2026-12-08", from: "1.0.0", to: "2.0.0", at: 1 },
+  });
+  overnight.settleLastNight({ store, currentVersion: "1.0.0", log: { error: () => {} } });
+  overnight.settleLastNight({ store, currentVersion: "1.0.0", log: { error: () => {} } });
+  assert.deepStrictEqual(overnight.takeNoticeEnvironment(store), { KIROCREW_OVERNIGHT_NOT_INSTALLED: "2.0.0" });
+  assert.deepStrictEqual(overnight.takeNoticeEnvironment(store), {}, "a later gateway start posts nothing again");
+  assert.strictEqual(overnight.failedVersion(store), "2.0.0", "Settings > About still names it");
+});
+
+test("a notice no gateway took is dropped once the app runs another version", () => {
+  // No gateway was spawned on 1.0.0 (one was adopted), and the person installed the target before the next start.
+  const store = memoryStore({
+    [overnight.RECORD_KEY]: { night: "2026-12-08", from: "1.0.0", to: "2.0.0", at: 1 },
+  });
+  overnight.settleLastNight({ store, currentVersion: "1.0.0", log: { error: () => {} } });
+  overnight.settleLastNight({ store, currentVersion: "2.0.0", log: { error: () => {} } });
+  assert.deepStrictEqual(overnight.takeNoticeEnvironment(store), {});
 });
 
 test("OFF on the gateway's overnight_update stops it, and is kept for the lane", async () => {
@@ -138,12 +167,18 @@ test("OFF on the gateway's overnight_update stops it, and is kept for the lane",
   assert.strictEqual(overnight.overnightPreference(r.store), false);
 });
 
-test("an old autoDownloadUpdates OFF does not carry over", async () => {
-  const store = memoryStore({ autoDownloadUpdates: false });
-  assert.strictEqual(overnight.overnightPreference(store), true);
+test("an old autoDownloadUpdates value does not carry over; absent is OFF", async () => {
+  const store = memoryStore({ autoDownloadUpdates: true });
+  assert.strictEqual(overnight.overnightPreference(store), false);
   const r = rig({ store, setting: { enabled: null, zone: ZONE } });
   await r.cycle.step();
-  assert.strictEqual(r.restarts(), 1, "an older gateway with no key leaves the default ON");
+  assert.strictEqual(r.restarts(), 0, "an older gateway with no key leaves the default OFF");
+});
+
+test("a cached ON from the gateway's switch turns it on", () => {
+  assert.strictEqual(overnight.overnightPreference(memoryStore({ [overnight.PREF_KEY]: true })), true);
+  assert.strictEqual(overnight.overnightPreference(memoryStore({ [overnight.PREF_KEY]: "true" })), false);
+  assert.strictEqual(overnight.overnightPreference({ get: () => { throw new Error("x"); } }), false);
 });
 
 test("a gateway this app does not run is never read and never restarted for", async () => {
@@ -272,18 +307,20 @@ test("the switch read ON allows the download and asks for a check once", async (
   assert.strictEqual(r.known.length, 1);
 });
 
-test("an OFF set in this window holds on a local gateway the app did not start, never from a remote crew", async () => {
+test("a switch set in this window holds on a local gateway the app did not start, never from a remote crew", async () => {
   const quiet = { info: () => {}, error: () => {} };
   const notOwn = { isOwn: async () => false, readSetting: async () => ({ enabled: true, zone: ZONE }) };
   const local = memoryStore();
+  await overnight.savePreference({ store: local, gateway: notOwn, enabled: true, isLocal: () => true, log: quiet });
+  assert.strictEqual(overnight.overnightPreference(local), true, "the person's ON is kept");
   await overnight.savePreference({ store: local, gateway: notOwn, enabled: false, isLocal: () => true, log: quiet });
   assert.strictEqual(overnight.overnightPreference(local), false, "the person's OFF is kept");
   const remote = memoryStore();
-  await overnight.savePreference({ store: remote, gateway: notOwn, enabled: false, isLocal: () => false, log: quiet });
-  assert.strictEqual(overnight.overnightPreference(remote), true, "a remote crew's switch is not this app's");
+  await overnight.savePreference({ store: remote, gateway: notOwn, enabled: true, isLocal: () => false, log: quiet });
+  assert.strictEqual(overnight.overnightPreference(remote), false, "a remote crew's switch is not this app's");
   const broken = memoryStore();
-  await overnight.savePreference({ store: broken, gateway: notOwn, enabled: false, isLocal: () => { throw new Error("x"); }, log: quiet });
-  assert.strictEqual(overnight.overnightPreference(broken), true);
+  await overnight.savePreference({ store: broken, gateway: notOwn, enabled: true, isLocal: () => { throw new Error("x"); }, log: quiet });
+  assert.strictEqual(overnight.overnightPreference(broken), false);
   // The app's own gateway: its switch is read back, whatever the window sent.
   const own = memoryStore();
   const ownGateway = { isOwn: async () => true, readSetting: async () => ({ enabled: true, zone: ZONE }) };
@@ -300,8 +337,15 @@ test("a gateway that never answers keeps it off until the grace ends, then the c
   r.clock.t = 60_000;
   r.timers.shift().fn();
   await settle();
-  assert.strictEqual(r.gate.allowed(), true, "no cached OFF: on, as before");
+  assert.strictEqual(r.gate.allowed(), false, "no cached value: off, the default");
   assert.deepStrictEqual(r.known, [true]);
+  const cached = gateRig({ own: false, store: memoryStore({ [overnight.PREF_KEY]: true }) });
+  cached.gate.start();
+  await settle();
+  cached.clock.t = 60_000;
+  cached.timers.shift().fn();
+  await settle();
+  assert.strictEqual(cached.gate.allowed(), true, "a cached ON decides after the grace");
 });
 
 test("an install that throws before the quit spends the night but marks no version failed", async () => {
@@ -327,4 +371,144 @@ test("an install that throws before the quit spends the night but marks no versi
   assert.strictEqual(rec.to, undefined, "no target: the next start reads nothing as failed");
   overnight.settleLastNight({ store: r.store, currentVersion: "1.0.0", log: { error: () => {} } });
   assert.strictEqual(r.store.get(overnight.FAILED_KEY, ""), "");
+});
+
+// 2026-12-08 23:00 PST, the evening before NIGHT_MS's night.
+const EVENING_MS = Date.UTC(2026, 11, 9, 7, 0);
+
+function clockRig({ enabled = () => true, random = () => 0, store = memoryStore(), zone = () => ZONE, staged = () => null, install = async () => {} } = {}) {
+  const clock = { at: EVENING_MS };
+  const logs = [];
+  const cycle = overnight.createOvernightUpdate({
+    lane: { pendingVersion: staged, check: () => {}, install, relaunch: () => {} },
+    store,
+    gateway: { isOwn: async () => true, readSetting: async () => ({ enabled: enabled(), zone: zone() }) },
+    currentVersion: () => "1.0.0",
+    now: () => clock.at,
+    random,
+    readSystemZone: zone,
+    log: { info: (m) => logs.push(m), error: (m) => logs.push(m) },
+  });
+  const missed = () => logs.filter((m) => m.includes("ended before the update could run"));
+  return { cycle, clock, missed };
+}
+
+test("a night the computer slept through leaves one line at the first tick after it", async () => {
+  const line = "[update] overnight update: the night of 2026-12-09 ended before the update could run (this computer may have been asleep, or its clock or time zone changed); the next night's window is 00:00 to 06:00 on 2026-12-10 (America/Los_Angeles)";
+  // Asleep from the evening before until 07:00: no tick inside the window.
+  const asleep = clockRig();
+  await asleep.cycle.step();
+  asleep.clock.at = MORNING_MS;
+  await asleep.cycle.step();
+  asleep.clock.at = MORNING_MS + 15 * 60 * 1000;
+  await asleep.cycle.step();
+  assert.deepStrictEqual(asleep.missed(), [line]);
+  // Asleep again at 00:05, before the night's 00:10 time (random 0.5 -> 10 minutes).
+  const early = clockRig({ random: () => 0.5 });
+  await early.cycle.step();
+  early.clock.at = NIGHT_MS;
+  await early.cycle.step();
+  early.clock.at = MORNING_MS;
+  await early.cycle.step();
+  assert.deepStrictEqual(early.missed(), [line]);
+});
+
+test("a night that ran, a night restarted in an earlier run, a run that began after it, and a switch off during it leave no missed-night line", async () => {
+  const ran = clockRig();
+  await ran.cycle.step();
+  ran.clock.at = NIGHT_MS; // 00:05: the night looks, nothing staged
+  await ran.cycle.step();
+  ran.clock.at = MORNING_MS;
+  await ran.cycle.step();
+  const started = clockRig();
+  started.clock.at = MORNING_MS;
+  await started.cycle.step();
+  started.clock.at = MORNING_MS + 15 * 60 * 1000;
+  await started.cycle.step();
+  let on = true;
+  const off = clockRig({ enabled: () => on });
+  await off.cycle.step();
+  on = false;
+  off.clock.at = NIGHT_MS;
+  await off.cycle.step();
+  on = true;
+  off.clock.at = MORNING_MS;
+  await off.cycle.step();
+  // The night's restart ran in the run before: this one ticks at 00:07, before its own 00:15 time
+  // (random 0.75 -> 15 minutes), and the computer sleeps until 07:00.
+  const restarted = clockRig({
+    random: () => 0.75,
+    store: memoryStore({ [overnight.RECORD_KEY]: { night: "2026-12-09", from: "1.0.0", to: "2.0.0", at: NIGHT_MS } }),
+  });
+  restarted.clock.at = NIGHT_MS + 2 * 60 * 1000;
+  await restarted.cycle.step();
+  restarted.clock.at = MORNING_MS;
+  await restarted.cycle.step();
+  assert.deepStrictEqual([...ran.missed(), ...restarted.missed(), ...started.missed(), ...off.missed()], []);
+});
+
+test("a local date that a zone change brings back neither repeats a night's missed-night line nor names a night that ran or the switch was off for", async () => {
+  const TOKYO = "Asia/Tokyo";
+  const line = "[update] overnight update: the night of 2026-12-09 ended before the update could run (this computer may have been asleep, or its clock or time zone changed); the next night's window is 00:00 to 06:00 on 2026-12-10 (Asia/Tokyo)";
+  const evening = Date.UTC(2026, 11, 8, 14, 0); // 2026-12-08 23:00 in Tokyo
+  const midnight = Date.UTC(2026, 11, 8, 15, 5); // 2026-12-09 00:05 in Tokyo
+  const morning = Date.UTC(2026, 11, 8, 22, 0); // 2026-12-09 07:00 in Tokyo
+  let zone = TOKYO;
+  const roundTrip = async (r) => {
+    zone = ZONE;
+    r.clock.at = morning + 15 * 60 * 1000; // 2026-12-08 14:15 in Los Angeles
+    await r.cycle.step();
+    zone = TOKYO;
+    r.clock.at = morning + 30 * 60 * 1000; // 2026-12-09 07:30 in Tokyo
+    await r.cycle.step();
+  };
+  // Asleep from the evening before until 07:00: the 07:00 tick names the night, the round trip again names none.
+  const asleep = clockRig({ zone: () => zone });
+  asleep.clock.at = evening;
+  await asleep.cycle.step();
+  asleep.clock.at = morning;
+  await asleep.cycle.step();
+  await roundTrip(asleep);
+  assert.deepStrictEqual(asleep.missed(), [line]);
+  // The switch off at 00:05 and on again only at 07:00: no line then, and none after the round trip.
+  let on = true;
+  const off = clockRig({ enabled: () => on, zone: () => zone });
+  off.clock.at = evening;
+  await off.cycle.step();
+  on = false;
+  off.clock.at = midnight;
+  await off.cycle.step();
+  on = true;
+  off.clock.at = morning;
+  await off.cycle.step();
+  await roundTrip(off);
+  assert.deepStrictEqual(off.missed(), []);
+  // The night looks at 00:05, then a tick in Honolulu (2026-12-08 05:20, inside that date's window)
+  // looks for another date before Tokyo's 07:00: the night that ran gets no line.
+  const looked = clockRig({ zone: () => zone });
+  looked.clock.at = evening;
+  await looked.cycle.step();
+  looked.clock.at = midnight;
+  await looked.cycle.step();
+  zone = "Pacific/Honolulu";
+  looked.clock.at = midnight + 15 * 60 * 1000;
+  await looked.cycle.step();
+  zone = TOKYO;
+  looked.clock.at = morning;
+  await looked.cycle.step();
+  assert.deepStrictEqual(looked.missed(), []);
+  // The same detour with a staged build whose install throws: the 00:05 restart and the Honolulu one each
+  // record their own date, and the night that tried to restart gets no line.
+  const tried = clockRig({ zone: () => zone, staged: () => "2.0.0", install: async () => { throw new Error("boom"); } });
+  tried.clock.at = evening;
+  await tried.cycle.step();
+  tried.clock.at = midnight;
+  await tried.cycle.step();
+  zone = "Pacific/Honolulu";
+  tried.clock.at = midnight + 15 * 60 * 1000;
+  await tried.cycle.step();
+  zone = TOKYO;
+  tried.clock.at = morning;
+  await tried.cycle.step();
+  assert.deepStrictEqual(tried.missed(), []);
 });

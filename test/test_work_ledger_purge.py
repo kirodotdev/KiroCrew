@@ -18,6 +18,7 @@ import pytest
 import work_ledger_helpers
 from work_ledger_helpers import CONDUCTOR, WORKER, _new_item
 
+from conftest import requires_symlinks
 from kiro_crew import platform_compat
 from kiro_crew import work_ledger as wl
 
@@ -289,9 +290,7 @@ def test_purge_conductor_removes_a_headerless_itemless_residue_with_allow_unread
     assert not directory.exists()
 
 
-@pytest.mark.skipif(
-    not platform_compat.IS_POSIX, reason="symlink creation needs no privilege on POSIX"
-)
+@requires_symlinks
 def test_the_content_walker_unlinks_a_linked_items_directory_as_a_name(tmp_path):
     """Defence in depth behind the census and the purge's own refusal: even called
     directly on a store whose ``items/`` is a link, the walker removes the LINK
@@ -923,6 +922,25 @@ def test_census_tolerates_a_naive_closed_at_beside_an_aware_one():
 
     assert census.closed == 2
     assert census.newest_closed_at in stamps.values()
+
+
+@pytest.mark.parametrize("stamp", ["0001-01-01T00:00:00", "9999-12-31T23:59:59"])
+def test_census_tolerates_a_naive_closed_at_at_either_end_of_the_calendar(stamp):
+    """A naive sentinel cannot shift into the local zone (``astimezone`` raises
+    ValueError); the census, which must not raise, reads it as UTC."""
+    item_id = _new_item()
+    wl.apply_conductor_action(CONDUCTOR, "verdict", item_id=item_id, verdict="pass")
+    wl.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="accepted")
+    path = wl.item_path(CONDUCTOR, item_id)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["closed_at"] = stamp
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+    directory = wl.conductor_dir(CONDUCTOR)
+    census = wl.census_items(directory)
+
+    assert census.closed == 1 and census.newest_closed_at == stamp
+    assert wl._newest_activity(directory, census) is not None
 
 
 def test_a_purge_racing_a_finished_purge_recreates_nothing(monkeypatch):

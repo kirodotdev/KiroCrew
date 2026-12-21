@@ -350,6 +350,12 @@ def _actual_type_name(value: object) -> str:
 #:   never repaired to ``""``: the section builder passes it through and
 #:   ``RelaySettings.validate`` refuses it, naming the setting.
 #:
+#: * ``dashboard.feature_previews``: absent turns ``installed_app_crew_api`` on
+#:   (``FEATURE_PREVIEW_DEFAULT_ON``), so repairing a ``false`` written in place of the
+#:   map to absent would turn it ON. Preserved, the loader
+#:   (``loader_builders._feature_previews``) reads a value that is not an object as
+#:   every default-on preview off.
+#:
 #: Exact-match only: this is a per-path judgment, not a subtree rule. The
 #: registry is only half of a fix — a preserved value changes nothing unless a
 #: gate reads it: for most paths the loader RECORDS the degradation and a gate
@@ -363,6 +369,7 @@ _FAIL_CLOSED_PATHS = frozenset(
         "publish.allowed_destinations",
         "dashboard",
         "dashboard.tailscale",
+        "dashboard.feature_previews",
         "memory",
         "workspaces",
         "hooks",
@@ -883,22 +890,24 @@ def validate_config_data(data: dict) -> dict:
     if isinstance(agent, dict):
         for harness_key in ("acp_backend", "member_acp_backend"):
             if harness_key in agent and not isinstance(agent[harness_key], str):
-                from kiro_crew.acp_backends import (
+                from kiro_crew.agent_sdk.backends import (
                     backend_to_stored,
-                    floor_label,
+                    fallback_backend,
                     governance_floor_backend,
+                    landing_label,
                 )
 
+                # Named by where the loader lands it (``fallback_backend``), so a
+                # policy that denied the floor is not reported as the floor.
                 logger.warning(
-                    "Ignoring agent.%s %r (not a backend id); using the %s floor",
+                    "Ignoring agent.%s %r (not a backend id); using %s",
                     harness_key,
                     agent[harness_key],
-                    floor_label(),
+                    landing_label(fallback_backend()),
                 )
-                # ``agent.acp_backend`` gets a marker, not ``"kiro"``: a stored Kiro
-                # CLI pick can run on KAS (``KIRO_SELECTION_BACKEND``), and this is
-                # the floor for an unusable value, not that pick. The loader reads
-                # the marker as the floor (``_read_backend_choice``).
+                # ``agent.acp_backend`` gets a marker, not a backend id: the loader
+                # reads it as where an unusable choice lands (``_read_backend_choice``),
+                # the floor unless a policy denied it.
                 agent[harness_key] = (
                     MALFORMED_BACKEND_FLOOR
                     if harness_key == "acp_backend"

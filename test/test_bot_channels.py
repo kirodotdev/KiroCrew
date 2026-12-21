@@ -97,6 +97,48 @@ class TestCatalog:
         assert caught.value.code == code
         assert BOT_TOKEN not in str(caught.value)
 
+    @pytest.mark.parametrize(
+        "bad", ["B0177", "T0177", "C0177", "u0177", "U", "U0177 W0188", 5, None, ["U0177"]]
+    )
+    def test_an_owner_id_that_is_not_a_member_id_is_refused(self, bad):
+        with pytest.raises(bot_channels.ChannelRequestError) as caught:
+            bot_channels.parse_request("slack", _request(owner_id=bad), creating=True)
+        assert caught.value.code == "invalid_owner_id"
+
+    def test_the_owner_id_is_written_kept_and_cleared(self, tmp_path):
+        first = _entry(owner_id=" U0OWNER1 ")
+        assert first["bots"][MOMO]["owner_id"] == "U0OWNER1"
+        spec = parse_server("slack-momo", first)
+        assert spec is not None and spec.bots[0].owner_id == "U0OWNER1"
+        # Left out of the body: the stored one is kept.
+        kept = bot_channels.build_entry(
+            "slack",
+            MOMO,
+            MOMO,
+            bot_channels.parse_request("slack", _request(tokens={}), creating=False),
+            now=6.0,
+            rev="r2",
+            current=first,
+        )
+        assert kept["bots"][MOMO]["owner_id"] == "U0OWNER1"
+        # An empty string clears it.
+        cleared = _entry(rev="r3", current=first, tokens={}, owner_id="")
+        assert "owner_id" not in cleared["bots"][MOMO]
+        rows = bot_channels.connections_for({"slack-momo": first}, MOMO, MOMO, tmp_path, {})
+        assert rows[0]["owner_id"] == "U0OWNER1"
+
+    def test_an_omitted_owner_id_under_a_key_edited_by_hand_is_dropped(self):
+        first = _entry(owner_id="U0OWNER1")
+        first["bots"]["renamed"] = first["bots"].pop(MOMO)
+        edit = _entry(rev="r2", current=first, tokens={}, allow_conversations=[])
+        assert "owner_id" not in edit["bots"][MOMO]
+
+    def test_an_unreadable_owner_id_keeps_the_bot_and_names_nobody(self):
+        entry = _entry()
+        entry["bots"][MOMO]["owner_id"] = ["U0OWNER1"]
+        spec = parse_server("slack-momo", entry)
+        assert spec is not None and spec.bots[0].owner_id == ""
+
     def test_an_edit_may_leave_the_tokens_out(self):
         parsed = bot_channels.parse_request("slack", _request(tokens={}), creating=False)
         assert parsed["tokens"] == {}
@@ -115,6 +157,8 @@ class TestCatalog:
                 "managed": True,
                 "valid": True,
                 "allow_senders": [OWNER],
+                "allow_conversations": [],
+                "owner_id": "",
                 "denied": False,
                 "restart_needed": True,
                 "has_bot_token": True,
@@ -294,7 +338,7 @@ def _app() -> web.Application:
 def _route_cfg(preview: bool = True) -> KiroCrewConfig:
     cfg = KiroCrewConfig.load()
     cfg.agents = {MOMO: KiroCrewAgentConfig(kiro_agent="kirocrew", description="Momo")}
-    cfg.dashboard.feature_previews = {"channel_servers": preview}
+    cfg.dashboard.feature_previews = {"slack_v2": preview, "mcp_events": True}
     return cfg
 
 
@@ -351,31 +395,6 @@ class _Patched:
             p.stop()
 
 
-class TestTrustHold:
-    """The host holds every message for a chat that trusts all tools; the page says so."""
-
-    def _ask(self, approval_mode: str, *, binding=None, slots=None):
-        from kiro_crew.dashboard.handlers import bot_channels as route
-
-        cfg = SimpleNamespace(agents={MOMO: SimpleNamespace(approval_mode=approval_mode)})
-        state = SimpleNamespace(_slots=slots or {})
-        with patch("kiro_crew.members.read_dm_binding", return_value=binding):
-            return route._chat_trusts_all_tools(state, cfg, MOMO, MOMO)
-
-    def test_a_bot_with_no_approval_mode_opens_in_trust_and_is_held(self):
-        assert self._ask("") is True
-
-    def test_a_bot_set_to_ask_is_not_held(self):
-        assert self._ask("normal") is False
-
-    def test_the_open_chat_answers_over_the_record(self):
-        binding = {"member": MOMO, "slot_key": "member-momo"}
-        trusted = SimpleNamespace(_trust=True)
-        asks = SimpleNamespace(_trust=False)
-        assert self._ask("normal", binding=binding, slots={"member-momo": trusted}) is True
-        assert self._ask("", binding=binding, slots={"member-momo": asks}) is False
-
-
 class TestRoute:
     @pytest.mark.asyncio
     async def test_add_read_edit_remove(self):
@@ -395,9 +414,11 @@ class TestRoute:
                 got = await (await client.get(f"/api/members/{MOMO}/channels?member={MOMO}")).json()
                 assert BOT_TOKEN not in json.dumps(got)
                 assert got["preview"] is True
+                # No owner id is saved in this test's home, so the prefill is empty.
+                assert got["saved_owner_id"] == ""
                 assert got["connections"][0]["restart_needed"] is True
-                # The test Bot names no approval mode, so its chat opens in Trust.
-                assert got["trust_holds_messages"] is True
+                # A chat that trusts all tools holds nothing, so the read has no warning.
+                assert "trust_holds_messages" not in got
                 edit = await client.put(
                     f"/api/members/{MOMO}/channels/slack",
                     json={"member": MOMO, **_request(tokens={}, allow_senders=[OWNER, "U0ABC"])},

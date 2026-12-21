@@ -39,7 +39,10 @@
  * Time zone: the gateway's `overnight_update_tz` when it names a zone this
  * runtime can load, else the system zone. The loop sleeps at most 15 minutes at
  * a time and re-reads the wall clock, so sleep, a clock jump or a zone change is
- * seen on the next tick.
+ * seen on the next tick. The first tick past a night's 06:00 end writes one log
+ * line when that night never ran while the app was running (the computer asleep
+ * from before its window until after it, say); a wake inside a later night's
+ * window runs that night and names no earlier one.
  */
 
 const { noteRelaunch } = require("../../relaunch-intent");
@@ -50,6 +53,11 @@ const { noteRelaunch } = require("../../relaunch-intent");
 const PREF_KEY = "overnightUpdate";
 const RECORD_KEY = "overnightUpdateRecord";
 const FAILED_KEY = "overnightUpdateFailed";
+// That version again, until the next gateway this app starts takes it in
+// NOTICE_ENV (update_overnight.DESKTOP_NOT_INSTALLED_ENV) and posts the one bell
+// entry: this app runs the night of the gateway it hosts, which skips its own.
+const NOTICE_KEY = "overnightUpdateNotice";
+const NOTICE_ENV = "KIROCREW_OVERNIGHT_NOT_INSTALLED";
 
 const WINDOW_END_MINUTES = 6 * 60;
 const JITTER_MAX_MINUTES = 20;
@@ -59,9 +67,9 @@ const PENDING_POLL_MS = 60 * 1000;
 // A night with nothing staged looks again this often (a local check only).
 const RECHECK_MS = 15 * 60 * 1000;
 
-/** Whether the overnight update (and the lane's auto-download) is on. Absent = ON. */
+/** Whether the overnight update (and the lane's auto-download) is on. Absent = OFF. */
 function overnightPreference(store) {
-  try { return store.get(PREF_KEY, true) !== false; } catch { return true; }
+  try { return store.get(PREF_KEY, false) === true; } catch { return false; }
 }
 
 function loadableZone(name) {
@@ -183,13 +191,18 @@ function createPreferenceGate({
 /**
  * Settle the record of last night's restart at app start: an app that came back
  * on the version it left did not bring the target in, so that target is marked
- * (the About page reads it); the next night tries it again.
+ * (the About page reads it, and the next gateway this app starts posts the bell
+ * entry for it); the next night tries it again, and a start on another version
+ * drops a notice no gateway took.
  */
 function settleLastNight({ store, currentVersion, log = console }) {
   const rec = store.get(RECORD_KEY, null);
+  // A notice no gateway took is stale once the app runs another version than that restart came back on.
+  if (rec && rec.from !== currentVersion && store.get(NOTICE_KEY, "")) store.set(NOTICE_KEY, "");
   if (!rec || typeof rec !== "object" || rec.settled || !rec.to) return;
   if (currentVersion === rec.from && rec.to !== rec.from) {
     store.set(FAILED_KEY, rec.to);
+    store.set(NOTICE_KEY, rec.to);
     log.error(`[update] the overnight restart did not bring ${rec.to} in (still ${currentVersion}); the next night tries it again`);
   }
   store.set(RECORD_KEY, { ...rec, settled: true });
@@ -201,6 +214,24 @@ function failedVersion(store) {
     const failed = store.get(FAILED_KEY, "");
     return typeof failed === "string" ? failed : "";
   } catch { return ""; }
+}
+
+/** The spawn environment that hands settleLastNight's version to one gateway: `{}` once taken. */
+function takeNoticeEnvironment(store) {
+  try {
+    const version = store.get(NOTICE_KEY, "");
+    if (typeof version !== "string" || !version) return {};
+    store.set(NOTICE_KEY, "");
+    return { [NOTICE_ENV]: version };
+  } catch { return {}; }
+}
+
+/** Put a takeNoticeEnvironment result back, so the next gateway takes it: nothing for `{}`. */
+function returnNoticeEnvironment(store, environment) {
+  try {
+    const version = environment[NOTICE_ENV];
+    if (typeof version === "string" && version) store.set(NOTICE_KEY, version);
+  } catch {}
 }
 
 /**
@@ -228,6 +259,14 @@ function createOvernightUpdate({
   let stopped = true;
   let configuredZone = "";
   let tonight = null;
+  // Whether this run's last tick had the switch on: only then can a tick past a
+  // night's window tell that the night never ran in this run.
+  let watching = false;
+  // The nights whose window end a tick already saw in this run, so each line is written once.
+  const endedNights = new Set();
+  // The nights that ran in this run (a look for a staged build, a restart, or a
+  // skip), kept when a zone or clock change moves `tonight` to another date.
+  const ranNights = new Set();
 
   function nightState(night) {
     if (!tonight || tonight.night !== night) {
@@ -237,8 +276,21 @@ function createOvernightUpdate({
     return tonight;
   }
 
+  /** The first tick past a night's window: one line when that night never ran (asleep through it, say). */
+  function endWindow(night, zone, watched) {
+    if (endedNights.has(night)) return;
+    endedNights.add(night);
+    const rec = store.get(RECORD_KEY, null);
+    const ran = (rec && rec.night === night) || ranNights.has(night);
+    if (!watched || ran) return;
+    const [y, m, d] = night.split("-").map(Number);
+    const next = new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
+    log.info(`[update] overnight update: the night of ${night} ended before the update could run (this computer may have been asleep, or its clock or time zone changed); the next night's window is 00:00 to 06:00 on ${next} (${zone})`);
+  }
+
   function endNight(state, why) {
     state.done = true;
+    ranNights.add(state.night);
     log.info(`[update] overnight update skipped for ${state.night}: ${why}`);
     return CHUNK_MS;
   }
@@ -247,10 +299,19 @@ function createOvernightUpdate({
   async function step() {
     const setting = await refreshPreference({ store, gateway, log });
     if (setting && typeof setting.zone === "string") configuredZone = setting.zone;
-    if (!overnightPreference(store)) return CHUNK_MS;
+    if (!overnightPreference(store)) {
+      watching = false;
+      return CHUNK_MS;
+    }
     const at = now();
-    const { night, minutes } = localClock(at, resolveZone(configuredZone, readSystemZone));
-    if (minutes >= WINDOW_END_MINUTES) return CHUNK_MS;
+    const zone = resolveZone(configuredZone, readSystemZone);
+    const { night, minutes } = localClock(at, zone);
+    const watched = watching;
+    watching = true;
+    if (minutes >= WINDOW_END_MINUTES) {
+      endWindow(night, zone, watched);
+      return CHUNK_MS;
+    }
     const state = nightState(night);
     if (state.done) return CHUNK_MS;
     if (minutes < state.jitter) return Math.min(CHUNK_MS, (state.jitter - minutes) * 60 * 1000);
@@ -265,6 +326,7 @@ function createOvernightUpdate({
       if (state.checkedAt === null || at - state.checkedAt >= RECHECK_MS) {
         const first = state.checkedAt === null;
         state.checkedAt = at;
+        ranNights.add(night);
         try {
           if (first) lane.check();
           else lane.check({ installedOnly: true });
@@ -282,13 +344,15 @@ function createOvernightUpdate({
     if (!overnightPreference(store) || lane.pendingVersion() !== version) return PENDING_POLL_MS;
     store.set(RECORD_KEY, { night, from: running, to: version, at });
     state.done = true;
+    ranNights.add(night);
     log.info(`[update] overnight update: restarting ${running} -> ${version}`);
     try {
       await lane.install();
       // A restart, not a Quit the person chose: main.js stops the gateway with
       // userStop=false, so YOLO and chat trust are kept.
       noteRelaunch();
-      lane.relaunch();
+      // Unattended: the install opens no window of its own on macOS.
+      lane.relaunch({ unattended: true });
     } catch (err) {
       log.error("[update] overnight restart failed before the quit", err);
       // No restart ran, so the next start must not read the target as failed;
@@ -350,6 +414,8 @@ module.exports = {
   createPreferenceGate,
   settleLastNight,
   failedVersion,
+  takeNoticeEnvironment,
+  returnNoticeEnvironment,
   resolveZone,
   localClock,
   PREF_KEY,

@@ -360,7 +360,9 @@ async def test_logout_retires_running_identity_store_runtimes():
             self.calls = 0
             self.fail = fail
 
-        async def retire_kiro_identity_sessions(self):
+        async def retire_kiro_identity_sessions(self, *, fingerprint="", spare_children=False):
+            assert fingerprint == ""
+            assert spare_children is False
             self.calls += 1
             if self.fail:
                 raise RuntimeError("sweep exploded")

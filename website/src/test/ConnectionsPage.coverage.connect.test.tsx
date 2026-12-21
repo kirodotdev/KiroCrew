@@ -262,7 +262,17 @@ describe('connecting a new provider', () => {
     {
       reason: 'mint_kiro_cli_missing',
       state: 'failed',
-      expected: 'Action failed: Connect needs kiro-cli installed and signed in on this machine. Install kiro-cli, run kiro-cli login, then try connecting again.',
+      expected: 'Action failed: Kiro Crew cannot sign in to Notion on this machine yet.',
+    },
+    {
+      reason: 'mint_saved_sign_in_off',
+      state: 'failed',
+      expected: 'Action failed: Turn on Remember MCP sign-ins across sessions in Settings, then press Connect again.',
+    },
+    {
+      reason: 'mint_saved_sign_in_off_local',
+      state: 'failed',
+      expected: 'Action failed: Set agent.kas_persist_mcp_sign_in to true in config.local.json, then press Connect again.',
     },
     {
       reason: 'mint_kiro_cli_signed_out',
@@ -288,6 +298,29 @@ describe('connecting a new provider', () => {
     await waitFor(() => {
       expect(within(card('notion')).getByRole('alert')).toHaveTextContent(expected)
     })
+  })
+
+  it('names the Kiro Crew sign-in switch, never kiro-cli, when a Connect it would serve finds no kiro-cli', async () => {
+    connectionsStatus.mockResolvedValue({
+      schema_version: 1,
+      connections: [{ slug: 'notion', status: 'not_connected', grantPresent: false, crewSignInOffered: true }],
+    })
+    connectionsMintState.mockResolvedValue({
+      slug: 'notion', state: 'failed', reason: 'mint_kiro_cli_missing', token: 'tok1',
+    })
+    mount()
+    await waitFor(() => expect(connectionsStatus).toHaveBeenCalled())
+
+    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+
+    await waitFor(() => {
+      expect(within(card('notion')).getByRole('alert')).toHaveTextContent(
+        'Action failed: Turn on MCP sign-in by Kiro Crew, then press Connect again.',
+      )
+    })
+    expect(card('notion')).not.toHaveTextContent('kiro-cli')
+    const link = within(card('notion')).getByRole('link', { name: 'Open Kiro Crew sign-in setting' })
+    expect(link.getAttribute('href')).toContain('feature-previews')
   })
 
   it('names the Kiro Crew sign-in switch when turning it on would serve a card whose server asked no sign-in', async () => {

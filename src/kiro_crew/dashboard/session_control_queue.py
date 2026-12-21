@@ -34,6 +34,23 @@ QUEUE_FROM_PERSON = "person"
 QUEUE_FROM_OTHER = "other"
 
 
+def announce_queue_order(state: "DashboardState", slot: Any) -> None:
+    """Seat *slot*'s queued rows in its queue order and send that order to every tab.
+
+    Called after a run-now promotion moves an entry while a turn runs: a tab draws
+    the order the last ``queue_reorder`` frame gave it, and its reorder arrows PUT
+    that order back. ``queue_target``'s move runs the same steps inline.
+    """
+    order = [item["id"] for item in slot._queue]
+    _reorder_queued_rows(slot.messages, order)
+    slot.invalidate_source_links()
+    state.broadcast_ws("queue_reorder", {"slot": slot.key, "order": order})
+    try:
+        state.push_slots_update()
+    except Exception:  # pragma: no cover - sidebar refresh is best-effort
+        logger.debug("queue order: push_slots_update failed", exc_info=True)
+
+
 def _queue_entry_from(entry: dict[str, Any], caller_key: str, caller_tab: str) -> str:
     """Who queued *entry*, as ``queue_target`` reports it.
 

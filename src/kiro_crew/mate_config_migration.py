@@ -52,7 +52,7 @@ from kiro_crew.mate_restriction_carry import (  # noqa: F401 - carried_policy: i
     carried_policy,
     carry_restrictions,
 )
-from kiro_crew.mate_spec_policy import POLICY_KEYS, SpecPolicyUncarried
+from kiro_crew.mate_spec_policy import POLICY_KEYS, SpecPolicyUncarried, object_form_hooks
 from kiro_crew.mate_worker import (
     MATE_CONDUCTOR_AGENT,
     MATE_WORKER_AGENT,
@@ -703,18 +703,16 @@ def _hook_entries(spec: dict[str, Any]) -> set[tuple[str, str]]:
     """``(event, entry)`` for every hook *spec* declares, each entry canonical."""
     hooks = spec.get("hooks")
     if isinstance(hooks, list):
-        # The array form: each entry names its own event (``trigger``, or ``event``).
-        return {
-            (
-                (
-                    str(e.get("trigger") or e.get("event") or "hook")
-                    if isinstance(e, dict)
-                    else "hook"
-                ),
-                _canon(e),
-            )
-            for e in hooks
-        }
+        # An array entry the worker fires alike reads as its object-form entry, one
+        # switched off as none (``object_form_hooks``); any other names its own
+        # event (``trigger``, or ``event``).
+        found: set[tuple[str, str]] = set()
+        for e in hooks:
+            twin = object_form_hooks([e])
+            named = (e.get("trigger") or e.get("event")) if isinstance(e, dict) else None
+            raw = {(str(named or "hook"), _canon(e))}
+            found |= raw if twin is None else _hook_entries({"hooks": twin})
+        return found
     if not isinstance(hooks, dict):
         return set()
     out: set[tuple[str, str]] = set()
@@ -1341,12 +1339,17 @@ def migrate_existing_crewmates(
                 continue
             verified.append(name)
             continue
-        shadow = _crew_owned_shadow(cfg, name) if _shadowed_by_user_agent(name) else None
+        # A hit is kept for the pass; only a miss is looked up again below, as a
+        # spec another process held open may be readable by then. A crewmate on
+        # its own file is a candidate only because ``_candidates`` found it shadowed.
+        on_own_file = source == name and has_mate_config(name)
+        shadowed = on_own_file or _shadowed_by_user_agent(name)
+        shadow = _crew_owned_shadow(cfg, name) if shadowed else None
         if shadow is not None:
             # The shadowing spec is this crewmate's own private copy, which Kiro
             # Crew wrote: it moves, and the copy is retired before its repoint.
             retire[name] = shadow
-        elif _shadowed_by_user_agent(name):
+        elif shadowed or _shadowed_by_user_agent(name):
             # A user-level agent Kiro Crew does not own carries the crewmate's id,
             # so a file under that id would never be read: resolution prefers the
             # user level. Kept where it is, said once; that spec is never written.

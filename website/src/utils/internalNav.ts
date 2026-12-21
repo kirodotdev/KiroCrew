@@ -86,8 +86,9 @@ const DESTINATIONS: readonly Destination[] = [
   // Any settings sub-page: the settings router owns which ones exist.
   { matches: (s) => s[0] === 'settings' && s.length <= 4, params: ['tab', 'sub', 'section', 'highlight', 'channel'] },
   { matches: exactly('capabilities'), params: ['tab'] },
-  // `member` is the parameter MembersPage selects by (`MEMBER_PARAM`).
-  { matches: exactly('members'), params: ['member'] },
+  // `member` is the parameter MembersPage selects by (`MEMBER_PARAM`); `session`
+  // opens one of that Bot's sessions in its side panel.
+  { matches: exactly('members'), params: ['member', 'session'] },
   { matches: exactly('sessions'), params: [] },
   { matches: exactly('session-dashboards'), params: [] },
   { matches: exactly('notifications'), params: [] },

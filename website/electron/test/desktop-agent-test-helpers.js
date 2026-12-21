@@ -5,6 +5,10 @@
 // runtime/desktop-agent/ is handed, and a harness that composes the real owner
 // around them.
 
+const path = require("node:path");
+const Module = require("node:module");
+const { EventEmitter } = require("node:events");
+
 const { createShortcutReservations } = require("../shell-shortcut-reservations");
 const { parseRecordedHotkey } = require("../global-hotkey");
 const { watchRealInput } = require("../computer-use-grant");
@@ -18,6 +22,8 @@ const BACKEND_URL = "http://localhost:5476";
  * instead of holding the whole run.
  */
 const BOUNDED = Object.freeze({ timeout: 5_000 });
+// The app in front in the harness, the same at an ask's arrival and when it shows.
+const FRONT_APP = "ASN:0x0-0x1a2b3c:";
 
 /** A WebContents double: events, sends, the per-contents `ipc`, and a session. */
 function fakeWebContents({ url = `${BACKEND_URL}/chat` } = {}) {
@@ -124,7 +130,13 @@ function fakeBrowserWindowClass() {
     showInactive() { this.record("showInactive"); this.visible = true; }
     show() { this.record("show"); this.visible = true; }
     focus() { this.record("focus"); }
-    hide() { this.record("hide"); this.visible = false; }
+    // As Electron does, a window that hides emits `hide`.
+    hide() {
+      this.record("hide");
+      const was = this.visible;
+      this.visible = false;
+      if (was) this.emit("hide");
+    }
     isVisible() { return this.visible; }
     isDestroyed() { return this.destroyed; }
     destroy() {
@@ -261,6 +273,8 @@ function harness({
   throws = [],
   micStatus = "not-determined",
   askAnswer = true,
+  openAskApp,
+  frontApp = async () => FRONT_APP,
 } = {}) {
   const handlers = new Map();
   const listeners = new Map();
@@ -273,6 +287,7 @@ function harness({
   const asks = [];
   let clock = 1_000_000;
   let trayRebuilds = 0;
+  let frontReads = 0;
   // `probe`, when set, stands in for the port probe the registrar's gate awaits
   // after its other checks: a test holds a call at the gate with it.
   const state = { ownership, listener, micStatus, askAnswer, token: "minted-token", probe: null };
@@ -283,8 +298,17 @@ function harness({
   const globalShortcut = fakeGlobalShortcut({ taken, throws });
   const reservations = createShortcutReservations({ platform: "darwin" });
   const store = fakeStore(storeValues);
-  const app = { on: (name, fn) => appListeners.push({ name, fn }) };
+  // Electron's `app`: the real-input watch listens on it. `dock` lists any
+  // activation-policy or Dock call, in order; the desktop agent makes none.
+  const dock = [];
+  const app = {
+    on: (name, fn) => appListeners.push({ name, fn }),
+    setActivationPolicy: (policy) => dock.push(["setActivationPolicy", policy]),
+    dock: { show: () => { dock.push(["dock.show"]); } },
+  };
   const inputWatch = watchRealInput({ app, now: () => clock });
+  // Electron's `powerMonitor`: the panel listens for the screen lock on it.
+  const powerMonitor = new EventEmitter();
   const created = (wc) => {
     allContents.push(wc);
     for (const { name, fn } of appListeners) if (name === "web-contents-created") fn({}, wc);
@@ -298,6 +322,7 @@ function harness({
   }
   const agent = init({
     electron: {
+      app,
       ipcMain: {
         handle: (channel, fn) => handlers.set(channel, fn),
         on: (channel, fn) => listeners.set(channel, fn),
@@ -306,6 +331,7 @@ function harness({
       BrowserWindow: TrackedWindow,
       screen,
       webContents: { getAllWebContents: () => allContents.filter((wc) => !wc.destroyed) },
+      powerMonitor,
       systemPreferences: {
         getMediaAccessStatus: (kind) => {
           if (kind !== "microphone") throw new Error(`asked for ${kind}`);
@@ -347,6 +373,11 @@ function harness({
     parseRecordedHotkey,
     reservations,
     refreshTrayMenu: () => { trayRebuilds += 1; },
+    openAskApp,
+    frontApp: () => {
+      frontReads += 1;
+      return frontApp();
+    },
     log: (line) => lines.push(line),
   });
 
@@ -364,12 +395,14 @@ function harness({
 
   return {
     agent,
+    powerMonitor,
     handlers,
     listeners,
     lines,
     gated,
     made,
     panel,
+    dock,
     screen,
     store,
     globalShortcut,
@@ -384,12 +417,67 @@ function harness({
     mints: () => mints,
     advance: (ms) => { clock += ms; },
     trayRebuilds: () => trayRebuilds,
+    frontReads: () => frontReads,
   };
+}
+
+const PRELOAD = path.join(__dirname, "..", "preload.js");
+
+/**
+ * The dashboard preload, loaded against a fake `electron`: `exposed` holds every
+ * bridge it exposed, `api` the desktop agent's. `emit(channel)` delivers a
+ * main-process send with a payload; `listening(channel)` counts its listeners.
+ * `options.invoke(channel, ...args)`, when given, is what main answers an invoke.
+ */
+function loadPreload(options = {}) {
+  // `remote` is what the shell answers the preload's remote check; given as
+  // undefined, the check goes unanswered.
+  const remote = "remote" in options ? options.remote : false;
+  const platform = options.platform || "darwin";
+  const exposed = {};
+  const calls = [];
+  const on = new Map();
+  const fakeElectron = {
+    contextBridge: { exposeInMainWorld: (key, api) => { exposed[key] = api; } },
+    ipcRenderer: {
+      send: (channel, ...args) => calls.push(["send", channel, ...args]),
+      sendSync: (channel) => (channel === "dashboard:is-remote-gateway" ? remote : undefined),
+      invoke: (channel, ...args) => {
+        calls.push(["invoke", channel, ...args]);
+        return Promise.resolve(options.invoke ? options.invoke(channel, ...args) : `answer:${channel}`);
+      },
+      on: (channel, fn) => {
+        if (!on.has(channel)) on.set(channel, new Set());
+        on.get(channel).add(fn);
+      },
+      removeListener: (channel, fn) => on.get(channel)?.delete(fn),
+    },
+    webUtils: { getPathForFile: () => "" },
+  };
+  const emit = (channel, payload = "payload") => {
+    for (const fn of [...(on.get(channel) || [])]) fn({ sender: "ipc" }, payload);
+  };
+  const origLoad = Module._load;
+  const realPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { ...realPlatform, value: platform });
+  Module._load = function (request, ...rest) {
+    if (request === "electron") return fakeElectron;
+    return origLoad.call(this, request, ...rest);
+  };
+  try {
+    delete require.cache[require.resolve(PRELOAD)];
+    require(PRELOAD);
+  } finally {
+    Module._load = origLoad;
+    Object.defineProperty(process, "platform", realPlatform);
+  }
+  return { exposed, api: exposed.desktopAgentAPI, calls, emit, listening: (channel) => (on.get(channel) || new Set()).size };
 }
 
 module.exports = {
   BACKEND_URL,
   BOUNDED,
+  FRONT_APP,
   fakeWebContents,
   fakeBrowserWindowClass,
   fakeScreen,
@@ -397,4 +485,5 @@ module.exports = {
   fakeGlobalShortcut,
   fakeStore,
   harness,
+  loadPreload,
 };

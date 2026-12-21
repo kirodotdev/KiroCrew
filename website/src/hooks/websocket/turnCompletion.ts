@@ -15,7 +15,7 @@ import { quietsWorkerChat } from '../quietWorkerChats'
 import { takeTurnErrored } from '../turnError'
 import { isMemberThreadSlot, takeMemberThreadSpoke } from '../unreadOnAttention'
 import { postNativeNotification } from '../../lib/nativeNotify'
-import { isSoundMuted, loadSoundSettings } from '../useNotificationSound'
+import { isSoundMuted, loadSoundSettings, presetForKind } from '../useNotificationSound'
 import { normalizeRunSessionKey } from '../../components/workflows/runModel'
 import { dashboardAutomationSlotKey } from '../../monitoring/automation'
 import { i18nT } from '../../i18n/t'
@@ -164,8 +164,13 @@ export function useTurnCompletion({ dispatch, queryClient, reconnectingRef }: Tu
         // Best-effort (same as approval): the helper swallows Android
         // Chrome's "Illegal constructor" and relays to the parent frame
         // when this dashboard is an embedded instance pane. A timed mute or
-        // the time being outside the sound hours keeps its OS sound off too.
-        const silent = questionPending || isSoundMuted(loadSoundSettings())
+        // the time being outside the sound hours keeps its OS sound off too,
+        // and so does the in-app sound this finish just requested: the OS
+        // sound plays only when that sound is off, never on top of it.
+        const sound = loadSoundSettings()
+        const inAppKind = completionNeedsInput || turnErrored ? APPROVAL_KIND : TURN_DONE_KIND
+        const silent = questionPending || isSoundMuted(sound)
+          || (presetForKind(inAppKind, sound) !== 'none' && sound.volume > 0)
         postNativeNotification(doneTitle, { body: doneBody, tag: `kirocrew-chat-done:${doneSlot}`, silent })
       }
       // Off screen: badge the session, and warm its cache so switching to

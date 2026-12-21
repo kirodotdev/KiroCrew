@@ -98,7 +98,7 @@ describe('MarkdownRenderer path probes while a reply streams', () => {
     expect(onFileOpen).toHaveBeenCalledWith(CLOSED)
   })
 
-  it('copies a span in the typed text inside its click, with no probe', () => {
+  it('copies a span in the typed text inside its click, with no probe', async () => {
     const fn = stubPathKinds(() => 'file')
     const onFileOpen = vi.fn()
     const { container } = render(
@@ -111,6 +111,7 @@ describe('MarkdownRenderer path probes while a reply streams', () => {
     // Synchronously, before anything is awaited: the write runs inside the
     // click's user activation, which is what WebKit checks.
     expect(copyToClipboard).toHaveBeenCalledWith(TAIL)
+    await act(async () => {}) // the write's answer lands and draws the copied mark
     expect(onFileOpen).not.toHaveBeenCalled()
     expect(probedPaths(fn)).toEqual([])
   })
@@ -151,6 +152,7 @@ describe('MarkdownRenderer path probes while a reply streams', () => {
     expect(missing.getAttribute('data-chip-action')).toBe('copy')
     fireEvent.click(missing)
     expect(copyToClipboard).toHaveBeenCalledWith(TAIL)
+    await act(async () => {}) // the write's answer lands and draws the copied mark
     expect(onFileOpen).not.toHaveBeenCalled()
   })
 

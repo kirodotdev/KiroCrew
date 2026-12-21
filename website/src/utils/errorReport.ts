@@ -473,8 +473,10 @@ export function attachReport<E extends object>(error: E, report: ErrorReport): E
 }
 
 /** The report {@link attachReport} pinned to this rejection, if any. Shape-checked rather than
- *  trusted, because the error is `unknown` and the key is an ordinary property. */
-function attachedReport(error: unknown): ErrorReport | undefined {
+ *  trusted, because the error is `unknown` and the key is an ordinary property. Unlike
+ *  {@link reportForError} it never falls back to a message match, so a caller can tell
+ *  whether THIS rejection was journaled yet. */
+export function attachedReport(error: unknown): ErrorReport | undefined {
   if (typeof error !== 'object' || error === null) return undefined
   const pinned = (error as Record<string, unknown>)[ATTACHED_REPORT]
   if (typeof pinned !== 'object' || pinned === null) return undefined
@@ -730,8 +732,10 @@ export function installSoftNavigate(
  * installs the frame's own exit hand-off (`AppPopoutFrame`), which drains the
  * prompt staged in this window's sessionStorage and forwards it to the main
  * window over the pop-out channel, so {@link sendErrorToChat} performs no page
- * load here. Both sides are plain JS, so a crashed React tree cannot take the
- * sink down with it, which is the whole point of `hard`.
+ * load here. The permission guide installs `PermissionGuideHardExit`, which
+ * hands those prompts to the main window through the desktop app. Both sides
+ * are plain JS, so a crashed React tree cannot take the sink down with it,
+ * which is the whole point of `hard`.
  */
 export function installHardExit(fn: ((to: string) => void) | null): void {
   _hardExit = fn
@@ -740,7 +744,8 @@ export function installHardExit(fn: ((to: string) => void) | null): void {
 /**
  * Leave this window for `to` (an app-space path with any query) by a full page
  * load, or through the sink {@link installHardExit} installed when there is one.
- * In an app pop-out that sink sends every `to` to the main window.
+ * In an app pop-out that sink sends every `to` to the main window; in the
+ * permission guide it sends the staged prompts there.
  */
 export function hardNavigate(to: string): void {
   if (_hardExit) {

@@ -127,7 +127,7 @@ def check_schema(schema: Any, _root: bool = True) -> None:
             if not isinstance(value, list):
                 raise ValueError(f"enum must be an array, got {value!r}")
         elif key == "maxLength":
-            if isinstance(value, bool) or not _is_type(value, "integer") or value < 0:
+            if not _is_type(value, "integer") or value < 0:
                 raise ValueError(f"maxLength must be a non-negative integer, got {value!r}")
         elif key == "pattern":
             if not isinstance(value, str):

@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import contextlib
 import json
 import logging
+import sys
 import threading
 
 from aiohttp import web
@@ -100,6 +102,8 @@ async def api_log_level(request: web.Request) -> web.Response:
 
     Also persists the new level to config so it survives restarts, so a dashboard
     session that is neither the owner nor an admitted teammate is refused first.
+    While ``config.local.json`` sets ``agent.log_level`` a change is refused with
+    ``409 config_overlay_owned``: neither the level nor the config moves.
     """
     from kiro_crew.dashboard.handlers._shared import (
         body_not_object_error,
@@ -122,8 +126,24 @@ async def api_log_level(request: web.Request) -> web.Response:
             {"error": "level must be a string", "code": "invalid_field_type"}, status=400
         )
     level_name = level_name.upper()
-    if not apply_log_level(level_name, source="dashboard"):
+    if level_name not in _LOG_LEVELS:
         return web.json_response({"error": f"invalid level: {level_name}"}, status=400)
+    # 409, nothing written and the level left as it is, while config.local.json sets
+    # the key: it merges over config.json, so the next start would run the overlay's
+    # level (the Settings save's answer, ``core_config_patch``).
+    from kiro_crew.config.loader import overlay_pins
+
+    if await asyncio.to_thread(overlay_pins, "agent", "log_level"):
+        return web.json_response(
+            {
+                "error": "agent.log_level is set in config.local.json, which overrides "
+                "this setting. Change or remove it there.",
+                "code": "config_overlay_owned",
+                "overlay_override": True,
+            },
+            status=409,
+        )
+    apply_log_level(level_name, source="dashboard")
 
     # Persist to config so the level survives restarts: a DELTA read-modify-
     # write of the one key this endpoint owns, inside a single sidecar-flock
@@ -165,6 +185,9 @@ class _QueueLogHandler(logging.Handler):
     handler with no state, or whose state knows no loop, puts directly.
     """
 
+    #: The record attribute holding the ring's count of entries once it took the record.
+    RING_SEQ = "_kiro_crew_ring_seq"
+
     def __init__(
         self,
         queue: asyncio.Queue,  # type: ignore[type-arg]
@@ -175,8 +198,12 @@ class _QueueLogHandler(logging.Handler):
         self._state = state
         self._in_flight = 0  # hand-overs the loop has not run yet
         self._counting = threading.Lock()  # held only to change _in_flight
+        #: The ring's entries up to this count are in the stream's replay, so not queued.
+        self.replayed_through = 0
 
     def emit(self, record: logging.LogRecord) -> None:
+        if getattr(record, self.RING_SEQ, self.replayed_through + 1) <= self.replayed_through:
+            return
         try:
             msg = _stream_safe(self.format(record))
             data = json.dumps({"level": record.levelname, "msg": msg})
@@ -296,6 +323,7 @@ class _RingLogHandler(logging.Handler):
         self._ring = ring
         self._max = max_size
         self._state: DashboardState | None = None
+        self.appended = 0  # entries appended so far, changed under the handler's lock
 
     def set_state(self, state: DashboardState) -> None:
         """Attach DashboardState for WS log broadcasting."""
@@ -306,6 +334,8 @@ class _RingLogHandler(logging.Handler):
             msg = _stream_safe(self.format(record))
             data = json.dumps({"level": record.levelname, "msg": msg})
             self._ring.append(data)
+            self.appended += 1
+            setattr(record, _QueueLogHandler.RING_SEQ, self.appended)
             # Push to WS log subscribers. emit() runs on ARBITRARY threads (any
             # logger call anywhere), so the send is handed to the dashboard's one
             # serving loop rather than to a copy latched by this handler.
@@ -347,7 +377,8 @@ async def api_logs(request: web.Request) -> web.StreamResponse:
       - ``lines``: max ring-buffer entries to replay on connect (default 200, max 1000).
 
     On connect, replays the last *lines* log entries from the ring buffer
-    so the client sees history even if the Logs page wasn't open.
+    so the client sees history even if the Logs page wasn't open. Lines
+    logged while it is written follow it once, in order, up to the live queue's 500.
 
     An app token reads it only with the ``log`` (or ``log:all``) event scope
     declared, checked before the stream starts and again before each replayed and
@@ -400,49 +431,61 @@ async def api_logs(request: web.Request) -> web.StreamResponse:
     except ConnectionResetError:
         return resp
 
-    # Replay buffered history first (capped by ?lines=N)
-    ring_snapshot = list(_log_ring)
-    for data in ring_snapshot[-lines_cap:]:
-        # Re-checked per entry: the scope can be revoked while prepare() or a
-        # write yields, and history is as private as a live line.
-        if not still_granted():
-            return resp
-        try:
-            await resp.write(f"data: {data}\n\n".encode())
-        except ConnectionResetError:
-            return resp
-
     log_queue: asyncio.Queue[str] = asyncio.Queue(maxsize=500)
     state: DashboardState = request.app["state"]
     handler = _QueueLogHandler(log_queue, state)
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     root = logging.getLogger("kiro_crew")
-    root.addHandler(handler)
+    # The live tail starts before the ring is copied for the replay, as ``subscribe_logs``
+    # subscribes before it copies: a line logged while the replay is written is queued
+    # for the tail (up to the queue's 500), not lost. With the ring's writer held, the
+    # copy and the tail's cut-off agree, so a line the copy holds is not queued again;
+    # the handler is added before that lock is taken, never under it.
+    ring_handler = _log_ring_handler
     try:
-        while not shutdown_event.is_set():
-            # Drain any queued log entries
-            while not log_queue.empty():
+        # Every entry the ring takes before the copy is in it.
+        handler.replayed_through = sys.maxsize
+        root.addHandler(handler)
+        with ring_handler.lock if ring_handler and ring_handler.lock else contextlib.nullcontext():
+            handler.replayed_through = ring_handler.appended if ring_handler else 0
+            # Replay buffered history first (capped by ?lines=N)
+            ring_snapshot = list(_log_ring)
+        for data in ring_snapshot[-lines_cap:]:
+            # Re-checked per entry: the scope can be revoked while prepare() or a
+            # write yields, and history is as private as a live line.
+            if not still_granted():
+                return resp
+            try:
+                await resp.write(f"data: {data}\n\n".encode())
+            except ConnectionResetError:
+                return resp
+
+        # Only the tail swallows a cancel; a cancel during the replay propagates.
+        try:
+            while not shutdown_event.is_set():
+                # Drain any queued log entries
+                while not log_queue.empty():
+                    try:
+                        data = log_queue.get_nowait()
+                        if not still_granted():
+                            return resp
+                        await resp.write(f"data: {data}\n\n".encode())
+                    except asyncio.QueueEmpty:
+                        break
+
+                # Wait for new entries or keepalive timeout
                 try:
-                    data = log_queue.get_nowait()
+                    data = await asyncio.wait_for(log_queue.get(), timeout=_LOG_KEEPALIVE_SECS)
                     if not still_granted():
                         return resp
                     await resp.write(f"data: {data}\n\n".encode())
-                except asyncio.QueueEmpty:
-                    break
-
-            # Wait for new entries or keepalive timeout
-            try:
-                data = await asyncio.wait_for(log_queue.get(), timeout=_LOG_KEEPALIVE_SECS)
-                if not still_granted():
-                    return resp
-                await resp.write(f"data: {data}\n\n".encode())
-            except asyncio.TimeoutError:
-                # Judged on an idle wait too: a lapsed credential ends a reader with no line.
-                if not still_granted():
-                    return resp
-                await resp.write(b": keepalive\n\n")
-    except (ConnectionResetError, asyncio.CancelledError):
-        pass
+                except asyncio.TimeoutError:
+                    # Judged on an idle wait too: a lapsed credential ends a reader with no line.
+                    if not still_granted():
+                        return resp
+                    await resp.write(b": keepalive\n\n")
+        except (ConnectionResetError, asyncio.CancelledError):
+            pass
     finally:
         root.removeHandler(handler)
     return resp

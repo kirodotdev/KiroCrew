@@ -11,6 +11,12 @@ import { ApiError } from '../api/apiError'
 import { RELAY_VIEWER_CREWS_KEY } from '../hooks/useRelayViewerCrews'
 import { KAS_LOGIN_STATUS_KEY } from '../hooks/useKasLogin'
 import { parseKiroUsagePayload } from '../api/kiroUsage'
+import { isRelayedPane } from '../lib/basePath'
+
+vi.mock('../lib/basePath', async importOriginal => ({
+  ...await importOriginal<typeof import('../lib/basePath')>(),
+  isRelayedPane: vi.fn(() => false),
+}))
 
 vi.mock('../api/client', async importOriginal => {
   const mod = await importOriginal<typeof import('../api/client')>()
@@ -29,6 +35,8 @@ vi.mock('../api/client', async importOriginal => {
         name_pending: false,
       }),
       kasLoginLogout: vi.fn().mockResolvedValue({ ok: true }),
+      kasApiKeySave: vi.fn().mockResolvedValue({ ok: true }),
+      kasApiKeyRemove: vi.fn().mockResolvedValue({ ok: true }),
       kasLoginBeginDevice: vi.fn().mockResolvedValue({
         login_id: 'login-1',
         user_code: 'ABCD-EFGH',
@@ -81,6 +89,12 @@ const SIGNED_IN: KasLoginStatus = {
 async function openSignIn() {
   await screen.findByTestId('kiro-sign-in-inline')
 }
+
+beforeEach(() => {
+  vi.mocked(isRelayedPane).mockReset().mockReturnValue(false)
+  vi.mocked(api.kasApiKeySave).mockReset().mockResolvedValue({ ok: true })
+  vi.mocked(api.kasApiKeyRemove).mockReset().mockResolvedValue({ ok: true })
+})
 
 describe('KiroSignInCard', () => {
   beforeEach(() => {
@@ -241,17 +255,438 @@ describe('KiroSignInCard', () => {
     expect(await screen.findByRole('button', { name: 'Continue with Google' })).toBeInTheDocument()
   })
 
-  it('signed out while Kiro Agent signs in with KIRO_API_KEY: no Sign out, and the card says how to stop using the key', async () => {
+  it('signed out while Kiro Agent signs in with KIRO_API_KEY: no Sign out, but the key has its own Replace and Remove', async () => {
     kasLoginStatus.mockResolvedValue(SIGNED_OUT)
     const { queryClient } = renderWithProviders(<KiroSignInCard />)
     act(() => {
       queryClient.setQueryData(['kirocrewConfig'], ON_KAS)
-      queryClient.setQueryData(['kas-bundle'], { api_key_in_use: true, api_key_ignored: false })
+      queryClient.setQueryData(['kas-bundle'], {
+        api_key_in_use: true, api_key_ignored: false, api_key_source: 'env_file',
+      })
     })
-    const stop = await screen.findByTestId('kiro-sign-in-api-key-stop')
-    expect(stop).toHaveTextContent('To stop using the key, set agent.kas_api_key_sign_in to false and restart Kiro Crew.')
+    expect(await screen.findByRole('button', { name: 'Replace key' })).toBeInTheDocument()
+    expect(screen.getAllByTestId('kiro-api-key-in-use')).toHaveLength(1)
+    // Already in use: nothing to turn on.
+    expect(screen.queryByRole('button', { name: 'Use this key' })).toBeNull()
     // The key is not a sign-in stored here, so nothing offers to sign it out.
     expect(screen.queryByTestId('kiro-sign-in-logout')).toBeNull()
+    // No second way to add a key while one is in use.
+    expect(screen.queryByTestId('kiro-api-key-choice')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove key' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent("Kiro Crew removes the key from this machine and stops using it.")
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove key' }))
+    await waitFor(() => expect(api.kasApiKeyRemove).toHaveBeenCalledTimes(1))
+  })
+
+  it.each([
+    ['signed out with no key', SIGNED_OUT, ''],
+    ['signed in with no key', SIGNED_IN, ''],
+    ['signed out with an inactive launch key', SIGNED_OUT, 'launch'],
+    ['signed in with an inactive launch key', SIGNED_IN, 'launch'],
+  ])('a relayed pane %s offers no key choice or form', async (_label, status, source) => {
+    vi.mocked(isRelayedPane).mockReturnValue(true)
+    kasLoginStatus.mockResolvedValue(status)
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], ON_KAS)
+      queryClient.setQueryData(['kas-bundle'], { api_key_in_use: false, api_key_source: source })
+    })
+    await screen.findByTestId(status.authenticated ? 'kiro-sign-in-summary' : 'kiro-sign-in-inline')
+    expect(screen.queryByTestId('kiro-api-key-choice')).toBeNull()
+    expect(screen.queryByTestId('kiro-api-key-form')).toBeNull()
+    expect(screen.queryByTestId('kiro-api-key-remove')).toBeNull()
+  })
+
+  it.each([
+    ['unused saved key', 'env_file', false],
+    ['active saved key', 'env_file', true],
+    ['active launch key', 'launch', true],
+  ])('a relayed pane with an %s shows status without key actions', async (_label, source, inUse) => {
+    vi.mocked(isRelayedPane).mockReturnValue(true)
+    kasLoginStatus.mockResolvedValue(SIGNED_IN)
+    vi.mocked(api.kasApiKeySave).mockReset().mockResolvedValue({ ok: true })
+    vi.mocked(api.kasApiKeyRemove).mockReset().mockResolvedValue({ ok: true })
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], ON_KAS)
+      queryClient.setQueryData(['kas-login'], SIGNED_IN)
+      queryClient.setQueryData(['kas-bundle'], {
+        api_key_in_use: inUse, api_key_first: true, api_key_source: source,
+        api_key_can_take_priority: true,
+      })
+    })
+    if (inUse) await screen.findByRole('heading', { name: 'Running on KIRO_API_KEY' })
+    else await screen.findByTestId('kiro-sign-in-summary')
+    expect(screen.queryByTestId('kiro-api-key-choice')).toBeNull()
+    expect(screen.queryByTestId('kiro-api-key-replace')).toBeNull()
+    expect(screen.queryByTestId('kiro-api-key-use')).toBeNull()
+    expect(screen.queryByTestId('kiro-api-key-use-sign-in')).toBeNull()
+    expect(screen.queryByTestId('kiro-api-key-form')).toBeNull()
+    expect(screen.queryByTestId('kiro-api-key-remove')).toBeNull()
+    expect(api.kasApiKeySave).not.toHaveBeenCalled()
+    expect(api.kasApiKeyRemove).not.toHaveBeenCalled()
+  })
+
+  it('signed out with a saved key that is not used: Use this key turns it on, with no setting to edit', async () => {
+    kasLoginStatus.mockResolvedValue(SIGNED_OUT)
+    vi.mocked(api.kasApiKeySave).mockClear()
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], ON_KAS)
+      queryClient.setQueryData(['kas-bundle'], {
+        api_key_in_use: false, api_key_ignored: true, api_key_source: 'env_file',
+      })
+    })
+    const use = await screen.findByRole('button', { name: 'Use this key' })
+    expect(screen.getByRole('button', { name: 'Replace key' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Remove key' })).toBeVisible()
+    // The button replaces the setting-and-restart step.
+    expect(screen.queryByTestId('kiro-sign-in-api-key-ignored')).toBeNull()
+    expect(screen.queryByText(/agent\.kas_api_key_sign_in/)).toBeNull()
+    fireEvent.click(use)
+    await waitFor(() => expect(api.kasApiKeySave).toHaveBeenCalledWith({ first: true }))
+    expect(screen.queryByTestId('kiro-api-key-form')).toBeNull()
+  })
+
+  it('signed out with a saved key that is not used: one line above its buttons says a key is saved, with no part of the key', async () => {
+    kasLoginStatus.mockResolvedValue(SIGNED_OUT)
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], ON_KAS)
+      queryClient.setQueryData(['kas-bundle'], {
+        api_key_in_use: false, api_key_ignored: true, api_key_source: 'env_file',
+      })
+    })
+    const line = await screen.findByTestId('kiro-api-key-saved-unused')
+    expect(line).toHaveTextContent(/^An API key is saved on this machine but not in use\.$/)
+    const use = screen.getByRole('button', { name: 'Use this key' })
+    // Above the buttons it names.
+    expect(line.compareDocumentPosition(use) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getAllByTestId('kiro-api-key-saved-unused')).toHaveLength(1)
+  })
+
+  it.each([
+    ['signed out, the saved key in use', SIGNED_OUT, { api_key_in_use: true, api_key_ignored: false, api_key_source: 'env_file' }, 'kiro-api-key-remove'],
+    ['signed out, an unused key set at launch', SIGNED_OUT, { api_key_in_use: false, api_key_ignored: true, api_key_source: 'launch' }, 'kiro-sign-in-api-key-ignored'],
+    ['signed in, the saved key not in use', SIGNED_IN, { api_key_in_use: false, api_key_ignored: true, api_key_source: 'env_file', api_key_first: false }, 'kiro-api-key-use'],
+  ])('%s: no saved-key line', async (_label, status, engine, shown) => {
+    kasLoginStatus.mockResolvedValue(status)
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], ON_KAS)
+      queryClient.setQueryData(['kas-bundle'], engine)
+    })
+    expect(await screen.findByTestId(status.authenticated ? 'kiro-sign-in-summary' : 'kiro-api-key-in-use')).toBeInTheDocument()
+    expect(await screen.findByTestId(shown)).toBeInTheDocument()
+    expect(screen.queryByTestId('kiro-api-key-saved-unused')).toBeNull()
+  })
+
+  it.each(['', 'test-key-value-0001'])('a hidden priority checkbox is omitted when saving key %j', async key => {
+    kasLoginStatus.mockResolvedValue(SIGNED_IN)
+    vi.mocked(api.kasApiKeySave).mockClear()
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], ON_KAS)
+      queryClient.setQueryData(['kas-bundle'], {
+        api_key_in_use: false, api_key_source: 'env_file', api_key_can_take_priority: false,
+      })
+    })
+    const replace = await screen.findByRole('button', { name: 'Replace key' })
+    expect(screen.getByRole('button', { name: 'Remove key' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Use this key' })).toBeNull()
+    fireEvent.click(replace)
+    const form = await screen.findByTestId('kiro-api-key-form')
+    expect(within(form).getByLabelText('API key')).toBeVisible()
+    expect(within(form).queryByLabelText('Use this key instead of my sign-in')).toBeNull()
+    const save = within(form).getByRole('button', { name: 'Save key' })
+    expect(save).toBeEnabled()
+    fireEvent.change(within(form).getByLabelText('API key'), { target: { value: key } })
+    fireEvent.click(save)
+    await waitFor(() => expect(api.kasApiKeySave).toHaveBeenCalledExactlyOnceWith(key ? { key } : {}))
+    await waitFor(() => expect(screen.queryByTestId('kiro-api-key-form')).toBeNull())
+  })
+
+  it('signed out with a saved inactive key: offers Replace and Remove without activating it', async () => {
+    kasLoginStatus.mockResolvedValue(SIGNED_OUT)
+    vi.mocked(api.kasApiKeyRemove).mockClear()
+    vi.mocked(api.kasApiKeySave).mockClear()
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], ON_KAS)
+      queryClient.setQueryData(['kas-bundle'], {
+        api_key_in_use: false, api_key_source: 'env_file',
+      })
+    })
+    expect(await screen.findByRole('button', { name: 'Continue with Google' })).toBeVisible()
+    expect(await screen.findByRole('button', { name: 'Replace key' })).toBeVisible()
+    expect(screen.getAllByTestId('kiro-api-key-in-use')).toHaveLength(1)
+    expect(screen.queryByTestId('kiro-api-key-choice')).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'Running on KIRO_API_KEY' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Remove key' }).querySelector('.lucide-trash-2')).not.toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove key' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove key' }))
+    await waitFor(() => expect(api.kasApiKeyRemove).toHaveBeenCalledTimes(1))
+    expect(api.kasApiKeySave).not.toHaveBeenCalled()
+  })
+
+  it('signed out with the key first: no sign-in choices, since a sign-in here would not be used', async () => {
+    kasLoginStatus.mockResolvedValue(SIGNED_OUT)
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], ON_KAS)
+      queryClient.setQueryData(['kas-bundle'], { api_key_in_use: true, api_key_first: true, api_key_source: 'env_file' })
+    })
+    expect(await screen.findByTestId('kiro-api-key-in-use')).toBeInTheDocument()
+    // jsdom applies no stylesheet, so the wrapper's `hidden` class is the check.
+    const google = await screen.findByRole('button', { name: 'Continue with Google' })
+    expect(google.closest('.hidden')).not.toBeNull()
+  })
+
+  it('a key set only in the environment is stopped, not removed or replaced', async () => {
+    kasLoginStatus.mockResolvedValue(SIGNED_OUT)
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], ON_KAS)
+      queryClient.setQueryData(['kas-bundle'], { api_key_in_use: true, api_key_source: 'launch' })
+    })
+    const stop = await screen.findByRole('button', { name: 'Stop using key' })
+    expect(stop.querySelector('.lucide-circle-slash')).not.toBeNull()
+    expect(stop.querySelector('.lucide-trash-2')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Remove key' })).toBeNull()
+    // The save route refuses a new key while the environment sets one (key_from_environment).
+    expect(screen.queryByRole('button', { name: 'Replace key' })).toBeNull()
+    expect(screen.queryByTestId('kiro-api-key-replace')).toBeNull()
+    // The confirm names the way back by the button that offers it.
+    fireEvent.click(stop)
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog).toHaveTextContent('Agents stop using the key. Turn it on again from Use a Kiro API key.')
+  })
+
+  it.each([
+    [SIGNED_OUT, {}],
+    [SIGNED_IN, { first: true }],
+  ])('an inactive launch key on the relay allows a priority-only save but no stop action', async (status, body) => {
+    kasLoginStatus.mockResolvedValue(status)
+    vi.mocked(api.kasApiKeySave).mockClear()
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], ON_KAS)
+      queryClient.setQueryData(['kas-bundle'], {
+        api_key_in_use: false, api_key_ignored: false, api_key_source: 'launch',
+      })
+    })
+    expect(await screen.findByTestId('kiro-api-key-in-use')).toBeInTheDocument()
+    expect(screen.getAllByTestId('kiro-api-key-in-use')).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: 'Stop using key' })).toBeNull()
+    expect(screen.queryByTestId('kiro-api-key-remove')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Remove key' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Replace key' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Use this key' })).toBeNull()
+    fireEvent.click(await screen.findByTestId('kiro-api-key-choice'))
+    const form = await screen.findByTestId('kiro-api-key-form')
+    expect(within(form).queryByLabelText('API key')).toBeNull()
+    expect(within(form).queryByTestId('kiro-api-key-input')).toBeNull()
+    const priority = within(form).queryByLabelText('Use this key instead of my sign-in')
+    if (status.authenticated) expect(priority).toBeChecked()
+    else expect(priority).toBeNull()
+    const save = within(form).getByRole('button', { name: 'Use this key' })
+    expect(save).toBeEnabled()
+    fireEvent.click(save)
+    await waitFor(() => expect(api.kasApiKeySave).toHaveBeenCalledExactlyOnceWith(body))
+    await waitFor(() => expect(screen.queryByTestId('kiro-api-key-form')).toBeNull())
+  })
+
+  it.each([SIGNED_OUT, SIGNED_IN])('hides launch-key activation when the key cannot take priority: %j', async status => {
+    kasLoginStatus.mockResolvedValue(status)
+    vi.mocked(api.kasApiKeySave).mockClear()
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], ON_KAS)
+      queryClient.setQueryData(['kas-bundle'], {
+        api_key_in_use: false, api_key_source: 'launch', api_key_can_take_priority: false,
+      })
+    })
+    await screen.findByTestId(status.authenticated ? 'kiro-sign-in-summary' : 'kiro-sign-in-inline')
+    expect(await screen.findByTestId('kiro-api-key-in-use')).toBeInTheDocument()
+    expect(screen.queryByTestId('kiro-api-key-choice')).toBeNull()
+    expect(screen.queryByTestId('kiro-api-key-form')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Use this key' })).toBeNull()
+    expect(api.kasApiKeySave).not.toHaveBeenCalled()
+  })
+
+  it('removes an open launch-key form when the key can no longer take priority', async () => {
+    kasLoginStatus.mockResolvedValue(SIGNED_IN)
+    vi.mocked(api.kasApiKeySave).mockClear()
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], ON_KAS)
+      queryClient.setQueryData(['kas-bundle'], {
+        api_key_in_use: false, api_key_source: 'launch', api_key_can_take_priority: true,
+      })
+    })
+    fireEvent.click(await screen.findByTestId('kiro-api-key-choice'))
+    expect(await screen.findByRole('button', { name: 'Use this key' })).toBeEnabled()
+    act(() => {
+      queryClient.setQueryData(['kas-bundle'], {
+        api_key_in_use: false, api_key_source: 'launch', api_key_can_take_priority: false,
+      })
+    })
+    await waitFor(() => expect(screen.queryByTestId('kiro-api-key-form')).toBeNull())
+    expect(screen.queryByTestId('kiro-api-key-choice')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Use this key' })).toBeNull()
+    expect(api.kasApiKeySave).not.toHaveBeenCalled()
+  })
+
+  it('signed out on Kiro Agent: the form has no priority checkbox, and the save sends no first', async () => {
+    kasLoginStatus.mockResolvedValue(SIGNED_OUT)
+    vi.mocked(api.kasApiKeySave).mockClear()
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], ON_KAS)
+      queryClient.setQueryData(['kas-bundle'], {
+        api_key_in_use: false, api_key_ignored: false, api_key_can_take_priority: true,
+      })
+    })
+    fireEvent.click(await screen.findByTestId('kiro-api-key-choice'))
+    const form = await screen.findByTestId('kiro-api-key-form')
+    const save = within(form).getByRole('button', { name: 'Save key' })
+    expect(save).toBeDisabled()
+    expect(within(form).queryByLabelText('Use this key instead of my sign-in')).toBeNull()
+    expect(within(form).queryByTestId('kiro-api-key-first')).toBeNull()
+    fireEvent.change(within(form).getByLabelText('API key'), { target: { value: '  test-key-value-0001  ' } })
+    fireEvent.click(save)
+    await waitFor(() => expect(api.kasApiKeySave).toHaveBeenCalledExactlyOnceWith({ key: 'test-key-value-0001' }))
+    // Saved: the form closes.
+    await waitFor(() => expect(screen.queryByTestId('kiro-api-key-form')).toBeNull())
+  })
+
+  it('signed in on Kiro Agent: the form offers the key first, ticked by default', async () => {
+    kasLoginStatus.mockResolvedValue(SIGNED_IN)
+    vi.mocked(api.kasApiKeySave).mockClear()
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], ON_KAS)
+      queryClient.setQueryData(['kas-login'], SIGNED_IN)
+      queryClient.setQueryData(['kas-bundle'], { api_key_in_use: false, api_key_ignored: false })
+    })
+    expect(await screen.findByTestId('kiro-sign-in-summary')).toBeInTheDocument()
+    fireEvent.click(await screen.findByTestId('kiro-api-key-choice'))
+    const form = await screen.findByTestId('kiro-api-key-form')
+    expect(within(form).getByLabelText('Use this key instead of my sign-in')).toBeChecked()
+    // The label itself names what the key is chosen over, so no tip sits beside it.
+    expect(within(form).queryByText('Chats use this key even when you are signed in.')).toBeNull()
+    expect(within(form).queryByTitle('Chats use this key even when you are signed in.')).toBeNull()
+    fireEvent.change(within(form).getByLabelText('API key'), { target: { value: 'test-key-value-0001' } })
+    fireEvent.click(within(form).getByRole('button', { name: 'Save key' }))
+    await waitFor(() => expect(api.kasApiKeySave).toHaveBeenCalledExactlyOnceWith({ key: 'test-key-value-0001', first: true }))
+  })
+
+  it('the key form links to the page where a Kiro API key is made', async () => {
+    kasLoginStatus.mockResolvedValue(SIGNED_OUT)
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], ON_KAS)
+      queryClient.setQueryData(['kas-bundle'], { api_key_in_use: false })
+    })
+    fireEvent.click(await screen.findByTestId('kiro-api-key-choice'))
+    const form = await screen.findByTestId('kiro-api-key-form')
+    const link = within(form).getByRole('link', { name: 'Get a Kiro API key' })
+    expect(link).toHaveAttribute('href', 'https://app.kiro.dev/settings/api-keys')
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+  })
+
+  it('"Use another way" leaves the form for the sign-in choices', async () => {
+    kasLoginStatus.mockResolvedValue(SIGNED_OUT)
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], ON_KAS)
+      queryClient.setQueryData(['kas-bundle'], { api_key_in_use: false })
+    })
+    fireEvent.click(await screen.findByTestId('kiro-api-key-choice'))
+    fireEvent.click(await screen.findByTestId('kas-login-back-to-options'))
+    expect(screen.queryByTestId('kiro-api-key-form')).toBeNull()
+    expect(await screen.findByRole('button', { name: 'Continue with Google' })).toBeVisible()
+  })
+
+  it('signed in with the key first: the key header replaces the account, and the sign-in can come first again', async () => {
+    kasLoginStatus.mockResolvedValue(SIGNED_IN)
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], ON_KAS)
+      queryClient.setQueryData(['kas-bundle'], {
+        api_key_in_use: true, api_key_first: true, api_key_source: 'env_file',
+      })
+    })
+    expect(await screen.findByRole('heading', { name: 'Running on KIRO_API_KEY' })).toBeInTheDocument()
+    expect(screen.queryByTestId('kiro-sign-in-summary')).toBeNull()
+    const kept = await screen.findByTestId('kiro-api-key-sign-in-kept')
+    expect(kept).toHaveTextContent('Your Kiro sign-in is kept but not used.')
+    fireEvent.click(within(kept).getByRole('button', { name: 'Use my sign-in instead' }))
+    await waitFor(() => expect(api.kasApiKeySave).toHaveBeenCalledWith({ first: false }))
+  })
+
+  it.each([
+    ['expired without renewal', { expired: true, has_refresh_token: false, usable: false }],
+    ['renewal refused', { refresh_rejected: true }],
+  ])('key first with a %s sign-in: renews before offering to use it', async (_label, lapse) => {
+    vi.mocked(api.kasApiKeySave).mockClear()
+    kasLoginStatus.mockResolvedValue({ ...SIGNED_IN, ...lapse })
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], ON_KAS)
+      queryClient.setQueryData(['kas-bundle'], {
+        api_key_in_use: true, api_key_first: true, api_key_source: 'env_file',
+      })
+    })
+    const summary = await screen.findByTestId('kiro-sign-in-summary')
+    expect(summary).toHaveAttribute('data-lapsed', 'true')
+    expect(summary).toHaveTextContent('Chats still use your API key.')
+    expect(summary).not.toHaveTextContent('resume sessions and agent work')
+    expect(screen.queryByTestId('kiro-api-key-use-sign-in')).toBeNull()
+    fireEvent.click(within(summary).getByRole('button', { name: 'Sign in again' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(await within(dialog).findByRole('button', { name: 'Continue with Google' })).toBeVisible()
+    expect(api.kasApiKeySave).not.toHaveBeenCalled()
+    // Once renewal lands, the existing priority switch is available again.
+    act(() => { queryClient.setQueryData(['kas-login'], SIGNED_IN) })
+    expect(await screen.findByTestId('kiro-api-key-use-sign-in')).toBeInTheDocument()
+  })
+
+  it('signed in on Kiro Agent with no key in use: a key can still be added', async () => {
+    kasLoginStatus.mockResolvedValue(SIGNED_IN)
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], ON_KAS)
+      queryClient.setQueryData(['kas-bundle'], { api_key_in_use: false })
+    })
+    expect(await screen.findByTestId('kiro-sign-in-summary')).toBeInTheDocument()
+    expect(await screen.findByTestId('kiro-api-key-choice')).toBeInTheDocument()
+  })
+
+  it('signed in with a saved but unused key: removal stays reachable without activating the key', async () => {
+    kasLoginStatus.mockResolvedValue(SIGNED_IN)
+    vi.mocked(api.kasApiKeyRemove).mockClear()
+    vi.mocked(api.kasApiKeySave).mockClear()
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], ON_KAS)
+      queryClient.setQueryData(['kas-bundle'], {
+        api_key_in_use: false, api_key_ignored: true, api_key_source: 'env_file', api_key_first: false,
+      })
+    })
+    expect(await screen.findByTestId('kiro-sign-in-summary')).toBeInTheDocument()
+    expect(await screen.findByTestId('kiro-sign-in-api-key-ignored')).toHaveTextContent('Your Kiro sign-in is used instead of KIRO_API_KEY.')
+    expect(screen.getByRole('button', { name: 'Use this key' })).toBeVisible()
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove key' }))
+    expect(screen.queryByTestId('kiro-api-key-choice')).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'Running on KIRO_API_KEY' })).toBeNull()
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove key' }))
+    await waitFor(() => expect(api.kasApiKeyRemove).toHaveBeenCalledTimes(1))
+    expect(api.kasApiKeySave).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -267,7 +702,8 @@ describe('KiroSignInCard', () => {
     expect(screen.queryByTestId('kiro-sign-in-api-key-ignored')).toBeNull()
     act(() => {
       queryClient.setQueryData(['kirocrewConfig'], ON_KAS)
-      queryClient.setQueryData(['kas-bundle'], { api_key_in_use: false, api_key_ignored: true })
+      // Set at launch: the card cannot turn it on, so the line keeps the step.
+      queryClient.setQueryData(['kas-bundle'], { api_key_in_use: false, api_key_ignored: true, api_key_source: 'launch' })
     })
     const hint = await screen.findByTestId('kiro-sign-in-api-key-ignored')
     expect(hint).toHaveTextContent(line)

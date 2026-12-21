@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_persistence import (
         TRANSCRIPT_REPLACE_BUDGET_SECONDS,
         DashboardState,
+        HistoryLockBusy,
         SlotRegistry,
         TakeoverBasis,
         _ChatSlot,
@@ -900,6 +901,9 @@ def _save_slot_to_history(
             state.conversation_log._invalidate_cache(history_key)
             state.conversation_log.note_tab_id(history_key, tab_id)
             return True
+    except HistoryLockBusy:
+        # A save that asked not to wait found the chat busy; its caller retries.
+        raise
     except Exception:
         logger.error("Failed to save slot %s to history", slot.key, exc_info=True)
         raise
@@ -986,8 +990,10 @@ async def save_slot_off_loop(
     because the child's rows are copies of the parent's. Verdicts are keyed by the
     text and the rules, not by the session, so a reused verdict is the one a scan
     would return. The scope opens inside the worker thread, because
-    ``run_in_executor`` does not carry the caller's context. It only helps when
-    the source's tags were stored under the same exempt-host set the save judges
+    ``run_in_executor`` does not carry the caller's context. The scope is
+    lookup-only: it writes nothing to the source's sidecar, and this slot's
+    post-commit projection stores its own verdicts. It only helps when the
+    source's tags were stored under the same exempt-host set the save judges
     with, so fork passes it only for a workspace with no allowed link hosts.
 
     ``rows_only``: write the window but leave the metadata line's slot-owned
@@ -1078,7 +1084,10 @@ async def save_slot_off_loop(
                 return _save()
             # Not preloaded: on a warm process cache the read scope never parses
             # the sidecar, and on a cold one it loads after a few misses.
-            with _display_verdicts.session(verdict_source):
+            # Lookup-only: this slot's post-commit projection stores its own
+            # verdicts, and a scope that never loaded the source's sidecar would
+            # append strings the source already stores.
+            with _display_verdicts.session(verdict_source, lookup_only=True):
                 return _save()
         finally:
             SlotRegistry.close_takeover_basis(state, _owned_basis)

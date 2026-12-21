@@ -17,6 +17,8 @@ import {
   canRequestGrant,
   checkFailedKey,
   grantAnswerFailed,
+  grantStep,
+  holderName,
   isHolderKind,
   macosCheckPassed,
   openSystemSettings,
@@ -31,6 +33,7 @@ import {
   runsDesktopCheck,
   sessionKindKey,
   STEP_ACTION_LABEL,
+  type AskableGrant,
   type GrantAnswer,
   type HolderKind,
   type PermissionStep,
@@ -121,38 +124,52 @@ function ResponsibleLine({ responsible, step }: { responsible: ComputerUseRespon
  *  read per window, which the card and the dialog share. */
 const GRANT_ASKABLE_QK = ['computer-use-grant-askable']
 
-/** Ask macOS for Accessibility through the desktop app, for one button's click
- *  handler: the answer to show, whether the ask is still out, and whether the
- *  button is `offered`: only where a click can ask, so never on a gateway the
- *  desktop app did not start, and never before that is known. `onAsked` runs when
- *  the person is now in macOS's request or System Settings. */
-export function useAccessibilityAsk(onAsked?: () => void): { asking: boolean; answer: GrantAnswer | null; offered: boolean; ask: () => void } {
+/** Ask macOS for `grant` through the desktop app, for one button's click
+ *  handler: the answer to show and whether the ask is still out. `onAsked` runs
+ *  when the person is now in macOS's request or System Settings: after an ask,
+ *  now or earlier in the app's run, the app opens the grant's pane. */
+export function useGrantRequest(grant: AskableGrant, onAsked?: (answer: GrantAnswer) => void): { asking: boolean; answer: GrantAnswer | null; ask: () => void } {
   const [answer, setAnswer] = useState<GrantAnswer | null>(null)
   const [asking, setAsking] = useState(false)
-  const askable = useQuery({ queryKey: GRANT_ASKABLE_QK, queryFn: canAskForGrant, enabled: canRequestGrant(), retry: false })
   // Only from a click: the desktop app refuses a call no real click came just before.
   const ask = () => {
     setAsking(true)
-    void requestGrant('accessibility').then(next => {
+    void requestGrant(grant).then(next => {
       setAsking(false)
       setAnswer(next)
-      if (next === 'asked' || next === 'already_granted') onAsked?.()
+      if (next === 'asked' || next === 'already_asked' || next === 'already_granted') onAsked?.(next)
     })
   }
+  return { asking, answer, ask }
+}
+
+/** Ask macOS for Accessibility through the desktop app (`useGrantRequest`), and
+ *  whether the button is `offered`: only where a click can ask, so never on a
+ *  gateway the desktop app did not start, and never before that is known. */
+export function useAccessibilityAsk(onAsked?: () => void): { asking: boolean; answer: GrantAnswer | null; offered: boolean; ask: () => void } {
+  const { asking, answer, ask } = useGrantRequest('accessibility', onAsked && (() => onAsked()))
+  const askable = useQuery({ queryKey: GRANT_ASKABLE_QK, queryFn: canAskForGrant, enabled: canRequestGrant(), retry: false })
   // After any answer but no_click, no later click can have macOS ask: it asks once
   // per run, not for a grant already on, and never for an app that cannot ask.
   return { asking, answer, offered: askable.data === true && (answer === null || answer === 'no_click'), ask }
 }
 
-/** The desktop app's answer to Ask macOS for Accessibility, on the card and in the
- *  dialog: a refused or failed ask through `ErrorNotice`, any other answer as
- *  status. `handoff` is the host's decision, as for its other notices. */
-export function GrantAnswerLine({ answer, handoff, testId, className = '' }: { answer: GrantAnswer; handoff: boolean; testId: string; className?: string }) {
-  const text = i18nT(GRANT_ANSWER_KEY[answer], { button: i18nT('pages.settings.computerUseSetup.ask_accessibility') })
+/** The desktop app's answer to an ask, on the card and in the dialog: a refused
+ *  or failed ask through `ErrorNotice`, its hand-off in the neutral link colour
+ *  so it does not read as part of the error, any other answer as status.
+ *  `not_owner` names `holder`, the app macOS holds responsible (`holderName` of
+ *  the gateway's `permissions.responsible`), when the host has it, and says "the
+ *  app that started" Kiro Crew otherwise. `button` is the label of the button
+ *  that asked, which `no_click` names. `handoff` is the host's decision, as for
+ *  its other notices. */
+export function GrantAnswerLine({ answer, handoff, testId, className = '', button, holder = '' }: { answer: GrantAnswer; handoff: boolean; testId: string; className?: string; button?: string; holder?: string }) {
+  const text = answer === 'not_owner' && holder
+    ? i18nT('pages.settings.computerUseSetup.grant_not_owner_named', { app: holder })
+    : i18nT(GRANT_ANSWER_KEY[answer], { button: button ?? i18nT('pages.settings.computerUseSetup.ask_accessibility') })
   if (grantAnswerFailed(answer)) {
     return (
       <div className={className} data-testid={testId} data-answer={answer}>
-        <ErrorNotice variant="inline" askAgent={handoff} message={text} />
+        <ErrorNotice variant="inline" askAgent={handoff} askAgentTone="neutral" message={text} />
       </div>
     )
   }
@@ -374,6 +391,13 @@ export function ComputerUseSetupStatus({
   // Run check sits with the card's other actions, and a step that asks for a restart
   // offers Close alone, so it gets no grant button here.
   const grantStepHere = missingPane ? permissionStep(missingPane, permissions.responsible, askOffered) : null
+  // Under a Needs permission badge, the grant it waits on and the app to turn it on
+  // for: the dialog's heading for that step. Where the rows show too, that heading
+  // already sits under the grant's own row.
+  const badgeGrant = readiness === 'needs_permission' && !details ? grantStep(doc, permissions) : null
+  const badgeLine = badgeGrant === 'accessibility' || badgeGrant === 'screen_recording'
+    ? permissionStep(badgeGrant, permissions.responsible, false).title
+    : null
   const grantActions = grantStepHere ? [grantStepHere.primary, grantStepHere.secondary].filter(a => a === 'ask' || a === 'open_settings') : []
   const grantHelp = missingPane && grantStepHere ? (
     <motion.div layoutId={grantHelpLayoutId} data-testid="cu-status-grant-help" data-pane={missingPane} data-need={grantStepHere.need}>
@@ -403,7 +427,7 @@ export function ComputerUseSetupStatus({
       )}
       {/* No hand-off unless `handoff`: More, where this row shows, holds the limit drafts. */}
       {grantStepHere.line === 'grant_answer' && grantAnswer && (
-        <GrantAnswerLine answer={grantAnswer} handoff={handoff} testId="cu-status-grant-answer" className="pb-1 text-[12px]" />
+        <GrantAnswerLine answer={grantAnswer} handoff={handoff} holder={holderName(permissions.responsible)} testId="cu-status-grant-answer" className="pb-1 text-[12px]" />
       )}
     </motion.div>
   ) : null
@@ -416,6 +440,11 @@ export function ComputerUseSetupStatus({
           <Row label={i18nT('pages.settings.computerUseSetup.row_status')}>
             <Badge variant={READINESS_VARIANT[readiness]}>{i18nT(READINESS_KEY[readiness])}</Badge>
           </Row>
+          {badgeLine && (
+            <p className="m-0 pb-1 text-right text-[12px] text-muted" data-testid="cu-status-badge-grant">
+              {i18nT(badgeLine.key, badgeLine.vars)}
+            </p>
+          )}
           <PrivateDesktopRow doc={doc} locked={locked} handoff={handoff} onOpenSetup={onOpenSetup} />
           {problem ? (
             <div className="pt-1" data-testid="cu-status-problem">

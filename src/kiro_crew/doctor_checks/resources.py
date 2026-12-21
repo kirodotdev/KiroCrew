@@ -1338,14 +1338,10 @@ def _doctor_cli_installer_residue(issues: list[str]) -> None:
     print("\nkiro-cli installer residue")
     print(f"  files:       ⚠️  {count_label} in {where}")
     print(f"  reclaimable: {size_label}")
-    print("               Auto-update downloads that could not be applied while")
-    print("               kiro-cli was running, and are not cleaned up. Crew starts")
-    print("               a kiro-cli per session, so one accumulates per start.")
-    print(f"               Fix: delete {_CLI_INSTALLER_GLOB} from {where}, then stop")
-    print("               the gateway and run `kiro-cli update` deliberately.")
-    print("               To stop the downloads: `kiro-cli settings")
-    print("               app.disableAutoupdates true` — note this is per-user, so it")
-    print("               also pauses updates for your own interactive kiro-cli.")
+    print("               kiro-cli auto-update downloads that could not be applied")
+    print("               while kiro-cli was running, and are not cleaned up. Kiro")
+    print("               Crew does not run kiro-cli, so these are left from earlier.")
+    print(f"               Fix: delete {_CLI_INSTALLER_GLOB} from {where}.")
     issues.append("kiro-cli installer residue in temp")
 
 

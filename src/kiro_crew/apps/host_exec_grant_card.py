@@ -209,8 +209,16 @@ def _dashboard_state(request: Any) -> Any | None:
 
 
 def _slot_of(request: Any) -> str:
-    """The dashboard tab of the calling session, or ``""``. Where the card shows, nothing more."""
+    """The dashboard tab of the calling session, or ``""``. Where the card shows, nothing more.
+
+    The tab running a turn on the key comes first (``_displaying_slot``), so two
+    result tabs on one closed chat show the card in the one the owner is using.
+    Otherwise the published tab name comes first (``dashboard_tab_name``), so a
+    Task Runner result chat and a workflow result tab are found; the key's fold
+    answers when no published name names one.
+    """
     from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
+    from kiro_crew.session_surface import dashboard_tab_name
 
     headers = getattr(request, "headers", None)
     try:
@@ -218,7 +226,20 @@ def _slot_of(request: Any) -> str:
     except Exception:  # noqa: BLE001 - an unreadable header names no tab
         return ""
     key = key.strip() if isinstance(key, str) else ""
-    return dashboard_slot_key(key) if key else ""
+    if not key:
+        return ""
+    state = _dashboard_state(request)
+    if state is not None:
+        try:
+            from kiro_crew.dashboard.state import _displaying_slot
+
+            slot = _displaying_slot(state, key)
+        except Exception:  # noqa: BLE001 -- an unreadable state keeps the published name
+            slot = None
+        name = getattr(slot, "key", "") if slot is not None else ""
+        if isinstance(name, str) and name:
+            return name
+    return dashboard_tab_name(key) or dashboard_slot_key(key)
 
 
 async def _ask(app: str, state: Any, slot: str, text: str, purpose: str) -> bool:

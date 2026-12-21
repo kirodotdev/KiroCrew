@@ -1194,6 +1194,7 @@ class TestSingleOfferConcurrency:
             cfg.dashboard.tips_snooze_hours = 48.0
             cfg.dashboard.tips_recency_decay = 0.6
             cfg.dashboard.tips_explore_ratio = 0.0
+            cfg.dashboard.tips_generated = True
 
             async def noop_refresh(*a: object, **k: object) -> None:
                 return None

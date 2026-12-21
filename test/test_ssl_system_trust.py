@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ssl
+import subprocess
 import sys
 from unittest.mock import MagicMock
 
@@ -11,6 +12,7 @@ import pytest
 from conftest import forget_env_at_teardown
 from kiro_crew import _ssl_compat
 from kiro_crew.doctor_checks import install as doctor_install
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _SSL_MARKER = "KIROCREW_EXPORTED_SSL_CERT_FILE"
 
@@ -145,3 +147,25 @@ def test_a_failed_build_is_reported_even_after_a_successful_startup_patch(monkey
     _ssl_compat.system_trust_context()
     note = _ssl_compat.system_trust_note()
     assert note is not None and "no Security.framework" in note
+
+
+@pytest.mark.skipif(sys.platform in ("darwin", "win32"), reason="truststore is used there")
+def test_truststore_is_not_imported_where_it_is_not_used(tmp_path) -> None:
+    """Off macOS and Windows nothing calls truststore, so the import is skipped
+    even where another package installed it (``mcp`` -> ``httpx2`` on Linux)."""
+    probe = (
+        "import sys\n"
+        "from kiro_crew import _ssl_compat\n"
+        "print(_ssl_compat.truststore is None, 'truststore' in sys.modules)\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr[-4000:]
+    assert done.stdout.split() == ["True", "False"]

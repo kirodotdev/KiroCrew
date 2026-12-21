@@ -93,7 +93,7 @@
       "missing_code": 1
     },
     "dashboard/chat_folders.py": {
-      "missing_code": 6
+      "missing_code": 4
     },
     "dashboard/chat_folders_routes.py": {
       "missing_code": 8
@@ -172,7 +172,7 @@
     },
     "dashboard/handlers/cron_jobs.py": {
       "dynamic_status": 4,
-      "missing_code": 17
+      "missing_code": 16
     },
     "dashboard/handlers/cron_lessons.py": {
       "missing_code": 5

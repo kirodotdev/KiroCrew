@@ -427,7 +427,9 @@ jobs:
               # macOS app left the macos-15 leg uninstantiated on a PR. `ci.yml`'s
               # own filter has the qualified form; this copy had drifted.
               - 'packaging/build-desktop.sh'
-              # Also run by that script, so they are packaging inputs too: the
+              # Run by electron-builder's beforePack stage on every macOS pack.
+              - 'packaging/desktop-ask-app.sh'
+              # Also run by build-desktop.sh, so they are packaging inputs too: the
               # bytecode steps it sources and the closure helper the macOS
               # lane runs.
               - 'scripts/stamp-distribution.sh'

@@ -65,9 +65,9 @@ docker run -d --name kirocrew \
 
 ---
 
-## 2. kiro-cli login fails inside the container
+## 2. `kirocrew kas login` fails inside the container
 
-**Symptoms:** `docker exec kirocrew kiro-cli login` hangs, shows garbled
+**Symptoms:** `docker exec kirocrew kirocrew kas login` hangs, shows garbled
 output, or immediately exits with "not a terminal."
 
 The login command itself, and where its credentials persist, are covered by
@@ -76,17 +76,18 @@ covers what makes that command fail.
 
 ### Allocate a TTY
 
-`kiro-cli login` is interactive and needs a pseudo-terminal. Always use
+`kirocrew kas login` is interactive and needs a pseudo-terminal. Always use
 `-it`:
 
 ```bash
-docker exec -it kirocrew kiro-cli login
+docker exec -it kirocrew kirocrew kas login
 ```
 
 If you omit `-it`, the login prompt has no TTY to read from and fails.
 
-Login is therefore a **one-time interactive step**; there is no supported
-non-interactive equivalent. Credentials persist in the volume
+Login is therefore a **one-time interactive step**. The one non-interactive
+alternative is `KIRO_API_KEY` with `agent.kas_api_key_sign_in` set to `true`
+([docker.md → Configuration](docker.md#configuration)). Credentials persist in the volume
 ([docker.md → State and upgrades](docker.md#state-and-upgrades)), so a
 CI-driven deployment logs in once against the volume it will keep reusing —
 don't try to bake the login into the pipeline itself.
@@ -97,13 +98,13 @@ Git Bash / MINGW terminals sometimes break TTY passthrough. Use PowerShell
 or `cmd.exe` instead:
 
 ```powershell
-docker exec -it kirocrew kiro-cli login
+docker exec -it kirocrew kirocrew kas login
 ```
 
 Or prefix with `winpty` in Git Bash:
 
 ```bash
-winpty docker exec -it kirocrew kiro-cli login
+winpty docker exec -it kirocrew kirocrew kas login
 ```
 
 ---
@@ -383,9 +384,10 @@ agent execution is disabled by design. See [section 4](#4-sandbox-related-errors
 
 ### Missing tools in the container
 
-The image ships `git`, `curl`, `ripgrep` and `unzip` alongside Python and
-`kiro-cli`. It carries no second language runtime and no compiler toolchain,
-so `node`, `gcc` and `npm` are not available by default (`pip` and `dnf` are
+The image ships `git`, `curl`, `ripgrep`, `unzip`, `diff`, `hostname` and `which`
+alongside Python and Kiro Crew's own KAS engine. The engine's Node runtime is private to it and not
+on `PATH`, and the image carries no compiler toolchain, so `node`, `gcc` and
+`npm` are not available by default (`pip` and `dnf` are
 there, being Python's and Amazon Linux 2023's own; the image is based on
 `public.ecr.aws/amazonlinux/amazonlinux:2023`).
 
