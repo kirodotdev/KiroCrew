@@ -229,8 +229,9 @@ class _Turn:
     calls: dict[str, dict[str, str]] = field(default_factory=dict)
     #: The tool call ids whose final result came.
     done: set[str] = field(default_factory=set)
-    #: Per open tool call id, the latest non-empty output its mid-stream frames sent:
-    #: the dashboard keeps it when the final frame carries none.
+    #: Per open tool call id, the latest non-empty output of its mid-stream frames that the
+    #: record kept, or :data:`_TEXT_CUT` when a watched record refused the call's first one
+    #: past :data:`MAX_TOOL_CHARS`: the dashboard keeps it when the final frame carries none.
     outputs: dict[str, str] = field(default_factory=dict)
     #: Kept for a reader of its slot after it ends (:func:`watch`).
     watched: bool = False
@@ -793,9 +794,8 @@ def note_tool_call(state: Any, key: str, frame: dict[str, Any]) -> None:
         # A call past MAX_PARTS is refused by _add before its size is weighed.
         cut = record.watched and _has_room(record) and _past_tools(record, size)
         if cut:
-            merged["arguments"] = (
-                known["arguments"] if known else _TEXT_CUT if merged["arguments"] else ""
-            )
+            held = known["arguments"] if known else ""
+            merged["arguments"] = held if merged["arguments"] == held else _TEXT_CUT
             size = len(call) + sum(len(v) for v in merged.values())
         if merged == known:
             return
@@ -859,6 +859,10 @@ def note_tool_result(state: Any, key: str, frame: dict[str, Any]) -> None:
                     else:
                         record.size += cost
                     record.outputs[call] = output
+                elif record.watched and held is None:
+                    # Refused past the bound: a final frame with no output gives it as cut.
+                    record.tool_size += len(call) + len(_TEXT_CUT)
+                    record.outputs[call] = _TEXT_CUT
             return
         if held is not None:
             # The result part holds the output now and is charged for it below.
