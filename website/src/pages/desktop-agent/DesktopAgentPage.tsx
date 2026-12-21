@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, type CSSProperties } from 'react'
 import { motion } from 'framer-motion'
-import { ArrowUp, Keyboard, Loader2, Mic, MicOff, Pause, Play, SquarePen } from 'lucide-react'
+import { ArrowUp, CircleStop, Keyboard, Loader2, Mic, MicOff, Pause, Play, SquarePen } from 'lucide-react'
 import { Btn, IconButton, Input, SendBtn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import PendingQuestionCard from '../../components/PendingQuestionCard'
@@ -17,7 +17,7 @@ import { i18nT } from '../../i18n/t'
 import { panelStatusKey, useDesktopAgentPanel, type DesktopAgentPanel } from './useDesktopAgentPanel'
 import { ghostMood, markMood, markWordKey, runRowText, type GhostMood } from './desktopAgentIsland'
 import { Mark, StopButton, useCapsulePress } from './DesktopAgentMark'
-import { IslandGhost, PillGhost, SurfaceGhost } from './DesktopAgentGhost'
+import { IslandGhost, PillGhost, SurfaceGhost, TakeHeard } from './DesktopAgentGhost'
 import DesktopAgentSurface from './DesktopAgentSurface'
 import PermissionsCard from './PermissionsCard'
 import { Reply, StepList } from './DesktopAgentStepList'
@@ -102,18 +102,26 @@ function NewButton({ onNew }: { onNew: () => void }) {
 }
 
 /** The request field and what sits beside it: Send once there are words, New
- *  where the last chat can be left, and the switch to the other input. On the
- *  pill the ghost leads it. */
-function FieldRow({ panel, ghost, onNew }: { panel: DesktopAgentPanel; ghost: React.ReactNode; onNew?: () => void }) {
+ *  where the last chat can be left, and in one slot the switch to the other
+ *  input or, while it listens, Stop listening (the switch stays on Command+D),
+ *  which is Stop reading while a reply is read aloud and then stops only the
+ *  reply, so the listening goes on.
+ *  On the pill the ghost's spot leads it; while words the session judged not
+ *  meant for the agent are kept, that spot is Send with those words, and the
+ *  field's Send gives way to it (Enter still sends the field). */
+function FieldRow({ panel, pill = false, onNew }: { panel: DesktopAgentPanel; pill?: boolean; onNew?: () => void }) {
   const ime = useImeGuard()
-  const { listening, mode } = panel
+  const { listening, speaking, mode } = panel
+  const taking = pill && panel.handsFree.holding
   // The switch shows and names what a press does: the input it switches to.
   const SwitchIcon = mode === 'typing' ? Mic : Keyboard
   const switchLabel = i18nT(mode === 'typing' ? 'components.chatInput.switch_to_voice' : 'components.chatInput.type_label')
-  const placeholder = i18nT(listening ? 'desktopAgent.panel.status_listening' : 'desktopAgent.ask')
+  // While it listens, the pill says whether the agent is reading a reply aloud.
+  const placeholder = i18nT(listening ? (speaking ? 'desktopAgent.panel.status_speaking' : 'desktopAgent.panel.status_listening') : 'desktopAgent.ask')
+  const stopLabel = i18nT(speaking ? 'desktopAgent.panel.stop_voice' : 'desktopAgent.panel.stop_listening')
   return (
     <div className="flex h-13.5 shrink-0 items-center gap-1.5 px-2.5" data-testid="desktop-agent-field-row">
-      {ghost}
+      {pill && (taking ? <TakeHeard words={panel.handsFree.heard ?? ''} round={panel.handsFree.pulse} onTake={() => { panel.handsFree.takeHeard() }} /> : <PillGhost />)}
       <Input
         ref={panel.fieldRef}
         className="min-w-0 flex-1 border-transparent bg-transparent px-1.5"
@@ -129,7 +137,7 @@ function FieldRow({ panel, ghost, onNew }: { panel: DesktopAgentPanel; ghost: Re
         data-testid="desktop-agent-field"
         data-desktop-agent-field=""
       />
-      {panel.text && (
+      {panel.text && !taking && (
         <SendBtn
           onClick={() => void panel.submit()}
           disabled={!panel.text.trim()}
@@ -143,17 +151,43 @@ function FieldRow({ panel, ghost, onNew }: { panel: DesktopAgentPanel; ghost: Re
       )}
       {onNew && <NewButton onNew={onNew} />}
       {/* The native tooltip, drawn outside the panel's small window, not the
-          in-page hint, which the window's edge would cut. */}
-      <IconButton
-        aria-label={switchLabel}
-        title={switchLabel}
-        onClick={panel.toggleMode}
-        className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg"
-        data-testid="desktop-agent-mode"
-        data-mode={mode}
-      >
-        <SwitchIcon size={16} aria-hidden="true" />
-      </IconButton>
+          in-page hint, which the window's edge would cut. Stop listening is a
+          recorder's stop, in the listening color: the field beside it says
+          Listening, or Reading aloud while the stop, named Stop reading, ends only
+          the reply. While a reply is read aloud the stop shows that name next
+          to its icon: it widens to show it and narrows back once the reply is
+          over. The name is the button's own, so the text is not read twice. */}
+      {listening ? (
+        <IconButton
+          variant="active"
+          aria-label={stopLabel}
+          title={stopLabel}
+          onClick={speaking ? panel.stopReply : panel.stopListening}
+          className="inline-flex h-8 min-w-8 shrink-0 items-center justify-center rounded-lg px-2"
+          data-testid="desktop-agent-stop-listening"
+        >
+          <CircleStop size={16} className="shrink-0" aria-hidden="true" />
+          <span
+            aria-hidden="true"
+            className={`overflow-hidden whitespace-nowrap text-[13px] transition-[max-width,opacity,padding] duration-200 ease-[cubic-bezier(.16,1,.3,1)] motion-reduce:transition-none ${speaking ? 'max-w-48 pl-1.5 opacity-100' : 'max-w-0 pl-0 opacity-0'}`}
+            data-testid="desktop-agent-stop-name"
+            data-shown={speaking}
+          >
+            {i18nT('desktopAgent.panel.stop_voice')}
+          </span>
+        </IconButton>
+      ) : (
+        <IconButton
+          aria-label={switchLabel}
+          title={switchLabel}
+          onClick={panel.toggleMode}
+          className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg"
+          data-testid="desktop-agent-mode"
+          data-mode={mode}
+        >
+          <SwitchIcon size={16} aria-hidden="true" />
+        </IconButton>
+      )}
     </div>
   )
 }
@@ -167,7 +201,7 @@ function IslandHead({ panel, view, mood, status }: { panel: DesktopAgentPanel; v
   const working = live && mood === 'working'
   return (
     <div className="flex h-13.5 shrink-0 items-center gap-2 px-2.5" data-testid="desktop-agent-run-row">
-      <IslandGhost onClose={view.collapse} />
+      {panel.handsFree.holding ? <TakeHeard words={panel.handsFree.heard ?? ''} round={panel.handsFree.pulse} onTake={() => { panel.handsFree.takeHeard() }} /> : <IslandGhost onClose={view.collapse} />}
       {working && <Loader2 size={13} className="shrink-0 animate-spin text-accent" aria-hidden="true" />}
       {/* A step's words are heard as each lands; status words are the status line's. */}
       <span className="min-w-0 flex-1 truncate text-[13px] text-text" aria-live={step ? 'polite' : undefined} aria-hidden={step ? undefined : true} data-testid="desktop-agent-now">
@@ -216,7 +250,12 @@ export default function DesktopAgentPage() {
     return set ? (size: IslandSize) => set(size) : undefined
   }, [bridge])
   const fit = useIslandFit(report)
-  const hide = useCallback(() => { bridge?.hidePanel() }, [bridge])
+  // A hands-free session stays on screen across runs: a finished run's mark
+  // gives way to the listening pill rather than hiding the panel. While Send
+  // what you said shows, the working ghost rests instead of floating, so it
+  // stays inside that button.
+  const { isOpen: sessionOpen, holding, pulse } = panel.handsFree
+  const hide = useCallback(() => { if (!sessionOpen()) bridge?.hidePanel() }, [bridge, sessionOpen])
 
   useEffect(() => { document.title = i18nT('desktopAgent.ask') }, [])
 
@@ -232,14 +271,18 @@ export default function DesktopAgentPage() {
   const cardUp = cards && (Boolean(approval.pendingApproval) || questionUp)
 
   const hasFeed = feed.steps.length > 0 || !!feed.reply
-  const statusKey = panelStatusKey(state, live, listening, hasFeed, panel.stopping)
+  const statusKey = panelStatusKey(state, live, listening, hasFeed, panel.stopping, panel.speaking)
   const unavailable = !live && statusKey !== null && UNAVAILABLE_KEYS.has(statusKey)
   const unconfirmed = panel.unconfirmed ? i18nT('pages.chatSidebar.needsMeCard.unconfirmed') : ''
   const stateFailed = panel.stateFailed ? i18nT('desktopAgent.panel.state_failed') : ''
-  const alert = panel.error || stateFailed || panel.chatFailure || panel.voiceError || unconfirmed || ''
+  // The run's own failure decides how it ended. A capture's (the voice's error,
+  // the listening that stopped) shows with it, and leaves a run that answered
+  // done.
+  const failure = panel.error || stateFailed || panel.chatFailure || unconfirmed || ''
+  const alert = failure || panel.voiceError || panel.listeningEnded || ''
   // A finished run reads the way its mark reads it: the status line and the
   // opened island's row say how it ended, and the ghost takes that pose.
-  const endedAs = state && !live && !listening && hasFeed && !unavailable ? islandEnding(state.run.reason, feed.steps, alert) : null
+  const endedAs = state && !live && !listening && hasFeed && !unavailable ? islandEnding(state.run.reason, feed.steps, failure) : null
   const mood = markMood(ghostMood(statusKey, live), endedAs)
   const status = endedAs
     ? i18nT(markWordKey(mood, false, endedAs))
@@ -251,6 +294,7 @@ export default function DesktopAgentPage() {
     reply: feed.reply,
     request: feed.request ?? '',
     reason: state?.run.reason ?? '',
+    failure,
     alert,
     cardUp,
     summons: panel.summons,
@@ -260,18 +304,23 @@ export default function DesktopAgentPage() {
 
   // Escape closes the opened island, above the panel's own Escape (which
   // hides an idle panel and never stops a run). A card the chat waits on
-  // holds it open.
-  const closable = view.view === 'island' && !cardUp
+  // holds it open, and so does an open hands-free session: its Escapes are
+  // the panel layer's, where two in a row close the listening.
+  const closable = view.view === 'island' && !cardUp && !panel.handsFree.open
   useEscapeLayer(closable, e => {
     if (e.isComposing) return 'yield'
     if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return 'pass'
+    // A held key's repeat is not a press: it closes nothing.
+    if (e.repeat) return 'take'
     view.collapse()
     return 'take'
   }, ESCAPE_PRIORITY.composer)
 
   const face = view.view
   const opened = face === 'island'
-  // One press for the capsule and for its copy while it changes face.
+  // One press for the capsule and for its copy while it changes face: it opens
+  // the island, and nothing else. Words the session kept go only by Send what
+  // you said, which takes its own press.
   const capsulePress = useCapsulePress(view.expand)
   const coverPress = useMemo(() => ({ mark: capsulePress.onPointerDown }), [capsulePress])
   const markShows = markMood(mood, view.ending)
@@ -294,7 +343,7 @@ export default function DesktopAgentPage() {
             face={face}
             fit={fit}
             still={still}
-            ghost={<SurfaceGhost mood={ghost} still={still} float={face === 'mark' && ghost === 'working'} />}
+            ghost={<SurfaceGhost mood={ghost} still={still} float={face === 'mark' && ghost === 'working' && !holding} pulse={pulse} />}
             coverPress={coverPress}
           >
             {face === 'mark' ? (
@@ -306,7 +355,7 @@ export default function DesktopAgentPage() {
                 {opened ? (
                   <IslandHead panel={panel} view={view} mood={mood} status={status} />
                 ) : (
-                  <FieldRow panel={panel} ghost={<PillGhost />} onNew={hasFeed ? panel.startNew : undefined} />
+                  <FieldRow panel={panel} pill onNew={hasFeed ? panel.startNew : undefined} />
                 )}
 
                 {opened && feed.steps.length > 0 && <StepList feed={feed} live={live} run={panel.run} still={still} />}
@@ -342,6 +391,7 @@ export default function DesktopAgentPage() {
                   <ErrorNotice variant="inline" message={stateFailed || null} testId="desktop-agent-state-error" />
                   <ErrorNotice variant="inline" message={panel.chatFailure} testId="desktop-agent-chat-error" />
                   <ErrorNotice variant="inline" message={panel.voiceError} testId="desktop-agent-voice-error" />
+                  <ErrorNotice variant="inline" message={panel.listeningEnded || null} testId="desktop-agent-listening-ended" />
                   {unconfirmed && (
                     <div className="text-[12px] text-warn-text" role="status" data-testid="desktop-agent-unconfirmed">{unconfirmed}</div>
                   )}
@@ -362,7 +412,7 @@ export default function DesktopAgentPage() {
                   )}
                 </div>
 
-                {opened && <div className="border-t border-border"><FieldRow panel={panel} ghost={null} /></div>}
+                {opened && <div className="border-t border-border"><FieldRow panel={panel} /></div>}
               </div>
             )}
           </DesktopAgentSurface>

@@ -63,7 +63,7 @@ _MAX_TRACKED_KEYS = 512
 #: prewarmed and stops occupying a slot — without waiting for 512 hotter keys
 #: to evict it. 14 days comfortably spans a work cycle (a vacation, a sprint
 #: boundary) so a still-active-but-quiet key is never expired prematurely.
-_MAX_KEY_AGE_SECS = 14 * 24 * 60 * 60  # 14 days
+_MAX_KEY_AGE_SECS = 14 * 24 * 60 * 60
 
 #: In-memory high-water mark. record() runs on the event loop and does no IO,
 #: but the flush slice above bounds only the *file* — _entries itself would

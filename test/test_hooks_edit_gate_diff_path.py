@@ -172,42 +172,20 @@ class TestADiffBlockRoutesOntoTheWritePlane:
         assert is_edit_call("", _WRITE_ONLY) is True
         assert is_edit_call("read", _WRITE_ONLY) is True
         assert is_edit_call("edit", "") is True
+        assert is_edit_call("delete", "") is True
         assert is_edit_call("", "") is False
         assert is_edit_call("read", "") is False
-
-    def test_the_two_write_readings_differ_only_on_delete(self) -> None:
-        """``is_edit_call`` is the gates' write-plane routing and answers True
-        for a KAS ``delete``; ``is_workspace_edit_call`` is the ``tool.risk``
-        caution-badge carve-out's edit-only reading and does not -- a deletion
-        is not "easy to put back". Everywhere else the two agree."""
-        from kiro_crew.platform.tool_paths import (
-            WRITE_PLANE_KINDS,
-            is_edit_call,
-            is_workspace_edit_call,
-        )
-
-        assert is_edit_call("delete", "") is True
-        assert is_workspace_edit_call("delete", "") is False
-        for kind in ("", "read", "edit", "execute", "other"):
-            for diff_path in ("", _WRITE_ONLY):
-                assert is_edit_call(kind, diff_path) is is_workspace_edit_call(kind, diff_path), (
-                    kind,
-                    diff_path,
-                )
-        assert WRITE_PLANE_KINDS == frozenset({"edit", "delete"})
 
     @pytest.mark.parametrize("bad_kind", [[], {}, 7, None, ["edit"], ("delete",)])
     def test_a_non_string_kind_classifies_instead_of_raising(self, bad_kind) -> None:
         """The ACP ``kind`` is an unvalidated frame value from the harness
         subprocess. An unhashable one in a set-membership test would raise and
-        abort the turn; both readings answer it as "not on the plane by kind",
+        abort the turn; the routing answers it as "not on the plane by kind",
         so only a diff block can route it."""
-        from kiro_crew.platform.tool_paths import is_edit_call, is_workspace_edit_call
+        from kiro_crew.platform.tool_paths import is_edit_call
 
         assert is_edit_call(bad_kind, "") is False
         assert is_edit_call(bad_kind, _WRITE_ONLY) is True
-        assert is_workspace_edit_call(bad_kind, "") is False
-        assert is_workspace_edit_call(bad_kind, _WRITE_ONLY) is True
 
     def test_governance_classifies_a_kindless_diff_block_call_as_a_write(self) -> None:
         from kiro_crew.platform.governance import classify_tool_args

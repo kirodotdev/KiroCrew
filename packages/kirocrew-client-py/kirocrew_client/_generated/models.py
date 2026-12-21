@@ -241,6 +241,24 @@ class Crew(BaseModel):
     Known values: idle, running, needs_approval. Open set: a later server may send others.
     """
     title: str | None = None
+    workdir: str | None = None
+    """
+    The turn's working directory as stored, present when the conversation was made with crew (workspace amendment, 2026-12-18, proposed).
+    """
+
+
+class ConversationWorkspace(BaseModel):
+    """
+    The working directory every turn of the conversation runs in, fixed when it is made (workspace amendment, 2026-12-18, proposed).
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    workdir: Annotated[str, Field(max_length=1024)]
+    """
+    An absolute path written without . or .., an existing directory, through no symbolic link, strictly inside a folder the caller's grant gives (`GET /v1/crew/grant` `workspace_roots`).
+    """
 
 
 class CreateArtifactRequest(BaseModel):
@@ -330,16 +348,22 @@ class Format(BaseModel):
 
 class Format1(BaseModel):
     """
-    The crew validates the last reply against this schema; when it does not conform the whole turn is failed with error.code structured_output_invalid.
+    Amendment, 2026-12-18, proposed, in place of a failed turn with error.code structured_output_invalid: the turn's session is given one tool, submit_result, whose input schema is `schema`, and the agent hands its result in it. Arguments that do not match are answered as the tool's error, so the agent can call again in the same turn. The answer's output_text is the last matching arguments, as JSON. A turn that ends without a result is asked once more; with still none it is incomplete with reason output_schema_mismatch and no output. A schema outside the subset the gateway checks is 400 invalid_request.
     """
 
     description: str | None = None
+    """
+    What the result is; the agent reads it with the tool.
+    """
     name: Annotated[str, Field(max_length=64, pattern="^[A-Za-z0-9_-]+$")]
     schema_: Annotated[dict[str, Any], Field(alias="schema")]
     """
-    JSON Schema; at most 100 properties and 5 levels.
+    JSON Schema; at most 100 properties and 5 levels. Amendment, 2026-12-18, proposed: the root is an object schema, and every subschema uses only type, required, properties, additionalProperties, items, enum, const, pattern (at most 508 characters, each `$` counted as two, each `.` as seven, each `\\s` as 17, each `\\S` as 18, each `\\B` as six, each `(?<name>` as one more, and each `[`, `&`, `|`, `~` and `-` that is not a range operator inside a character class as two; read as ECMAScript without the `u` flag, so `\\d` and `\\w` match ASCII, `\\s` the ECMAScript whitespace set, `$` only the end and `.` no line terminator; a pattern outside this subset is refused with 400: literal characters up to U+FFFF, `^ $ . |`, groups `( (?: (?= (?! (?<= (?<!` and `(?<name>` with an ASCII name, the quantifiers `* + ?`, `{n}`, `{n,}` and `{n,m}`, each maybe lazy, after something other than a lookaround, the escapes `\\d \\D \\w \\W \\s \\S \\b \\B \\t \\n \\r \\f \\v`, `\\xHH`, `\\uHHHH` other than a surrogate, `\\0` before no digit and a backslash before ASCII punctuation, and character classes of those characters and escapes other than `\\S` and `\\B`, and not `[]` or `[^]`; back-references, inline flags and a `{` that starts no quantifier are refused), minimum, maximum, exclusiveMinimum, exclusiveMaximum, minLength, maxLength, minItems, maxItems and uniqueItems, beside annotations such as title, description, default and format. When a subschema lists properties, a property it does not list is accepted unless additionalProperties is false or a subschema that refuses it. Every `type` names a JSON Schema type and a `type` list is not empty, length and item limits are non-negative integers, and no value in the schema nests deeper than 32 levels. The schema and the description take at most 64 KiB together as JSON (a proposed limit).
     """
     strict: bool | None = True
+    """
+    Amendment, 2026-12-18, proposed: accepted and changes nothing; the result is always checked against the schema.
+    """
     type: Literal["json_schema"]
 
 
@@ -1242,7 +1266,7 @@ class Error2(BaseModel):
 class IncompleteDetails(BaseModel):
     reason: str | None = None
     """
-    Open enum. Known values: turn_token_limit, tool_call_limit, turn_time_limit, grant_unverified. Open set: a later server may send others.
+    Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. Known values: turn_token_limit, tool_call_limit, turn_time_limit, grant_unverified, output_schema_mismatch. Open set: a later server may send others.
     """
 
 
@@ -1676,6 +1700,7 @@ class ConversationList(BaseModel):
 
 
 class CreateConversationRequest(BaseModel):
+    crew: ConversationWorkspace | None = None
     items: Annotated[list[Any] | None, Field(max_length=0)] = None
     """
     Initial items are not accepted (they would put a conversation that never happened into history).
@@ -2574,6 +2599,10 @@ class GrantSelf(BaseModel):
     """
     After a revocation the token stops working and this object cannot be read (401 token_revoked). Known values: active, throttled, paused. Open set: a later server may send others.
     """
+    workspace_roots: list[str] | None = None
+    """
+    The folders this grant's conversations may work in (POST /v1/conversations `crew.workdir`). An installed App's grant has one, its own work folder `<workspace root>/apps/<App name>`, made by the gateway outside the Kiro Crew data home; every other grant has none (workspace amendment, 2026-12-18, proposed).
+    """
 
 
 class InputItemList(BaseModel):
@@ -2624,7 +2653,7 @@ class ScheduleList(BaseModel):
 
 class CreateResponseRequest(BaseModel):
     """
-    Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`.
+    Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null included, is 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).
     """
 
     background: bool | None = False

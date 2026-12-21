@@ -1,0 +1,265 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, render } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { Provider } from 'react-redux'
+import { configureStore } from '@reduxjs/toolkit'
+import chatReducer, { setActiveSlot, setAgentSwitchNotice } from '../../../store/chatSlice'
+import dashboardReducer from '../../../store/dashboardSlice'
+import notificationsReducer from '../../../store/notificationsSlice'
+
+vi.mock('../../../api/client', () => ({
+  api: {
+    backgroundTasks: vi.fn(),
+    backgroundTaskMove: vi.fn(),
+  },
+}))
+
+import { api } from '../../../api/client'
+import type { BackgroundTask } from '../../../api/client/backgroundTasks'
+import type { ChatMessage, ToolActivity } from '../../../types'
+import { moveToBackgroundAnswered, requestMoveToBackground } from '../../../lib/moveToBackgroundShortcut'
+import { BACKGROUND_TASKS_PREVIEW_KEY } from './backgroundTasksData'
+import { runningShellCallIds, useMoveToBackgroundShortcut } from './moveAllToBackground'
+
+const SLOT = 'chat-1'
+
+const shell = (id: string, over: Partial<ToolActivity> = {}): ToolActivity => ({ type: 'tool', text: 'Running: sleep', ts: 1, tool_call_id: id, is_shell: true, ...over })
+// A permission card for *id*: open until it is resolved, as the server writes it.
+const perm = (id: string, resolved?: string): ChatMessage => ({ role: 'permission', content: 'Allow sleep?', cls: '', meta: { tool_call_id: id, ...(resolved ? { resolved } : {}) } })
+const task = (toolCallId: string): BackgroundTask => ({
+  id: 'j-' + toolCallId, slot: SLOT, backend: 'kas', kind: 'shell', description: '', status: 'running', stop_reason: null,
+  started_at: null, ended_at: null, duration_ms: null, exit_code: null, tool_call_id: toolCallId, can_cancel: true, can_read_output: true, updated_at: '',
+})
+
+// A mock answer set by one test never reaches the next, in either describe.
+beforeEach(() => { vi.resetAllMocks() })
+
+describe('runningShellCallIds', () => {
+  it('lists each running shell call once, and none that returned, ended, waits or already moved', () => {
+    const log: ToolActivity[] = [
+      shell('a'),
+      shell('a', { output: 'partial', output_partial: true }),
+      shell('b', { output: 'done' }),
+      shell('c', { turn_ended: true }),
+      shell('d', { rejected: true }),
+      shell('e', { approval_id: 'ap-1' }),
+      shell('f'),
+      { type: 'tool', text: 'Read file', ts: 1, tool_call_id: 'g' },
+      shell('h', { is_shell: undefined, kind: 'execute' }),
+    ]
+    expect(runningShellCallIds(log, [task('f')])).toEqual(['a', 'h'])
+  })
+
+  it('leaves out a call whose approval card is still open, as the tool row does', () => {
+    // A KAS call's approval lives in its permission message, so its tool-log entry has no approval_id.
+    expect(runningShellCallIds([shell('a'), shell('b')], [], new Set(['a']))).toEqual(['b'])
+  })
+})
+
+function Probe({ slot }: { slot: string | null }) {
+  useMoveToBackgroundShortcut(slot)
+  return null
+}
+
+function mount(toolLog: ToolActivity[], slot: string | null = SLOT, otherLog: ToolActivity[] = [], messages: ChatMessage[] = [], otherMessages: ChatMessage[] = []) {
+  const base = chatReducer(undefined, setActiveSlot(SLOT))
+  const chat = { ...base, toolLog, messages, slotMessages: { ...base.slotMessages, 'chat-other': otherMessages }, slotActivity: { ...base.slotActivity, 'chat-other': { ...(base.slotActivity?.['chat-other'] ?? {}), toolLog: otherLog } } } as typeof base
+  const store = configureStore({ reducer: { chat: chatReducer, dashboard: dashboardReducer, notifications: notificationsReducer }, preloadedState: { chat } })
+  const view = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Provider store={store}><Probe slot={slot} /></Provider>
+    </QueryClientProvider>,
+  )
+  return { store, view }
+}
+
+const flush = () => act(async () => { await vi.advanceTimersByTimeAsync(0) })
+const list = (move: boolean) => ({ slot: SLOT, enabled: true, backend: 'kas', actions: { cancel: true, move, output: true }, tasks: [], wake_paused_until: null })
+
+describe('useMoveToBackgroundShortcut', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: false })
+    localStorage.clear()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    localStorage.clear()
+  })
+
+  it('does not answer the chord with the preview off, so it falls through as on main', async () => {
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list(true))
+    mount([shell('a')])
+    await flush()
+    expect(moveToBackgroundAnswered()).toBe(false)
+    expect(api.backgroundTasks).not.toHaveBeenCalled()
+  })
+
+  it('does not answer for an engine that cannot move a call', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list(false))
+    mount([shell('a')])
+    await flush()
+    expect(moveToBackgroundAnswered()).toBe(false)
+  })
+
+  it('moves every running shell call of the chat and says so; a held key moves nothing more', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list(true))
+    vi.mocked(api.backgroundTaskMove).mockResolvedValue({ outcome: 'moved', task_id: 'j' })
+    const { store, view } = mount([shell('a'), shell('b')])
+    await flush()
+    expect(moveToBackgroundAnswered()).toBe(true)
+    requestMoveToBackground(false)
+    await flush()
+    expect(vi.mocked(api.backgroundTaskMove).mock.calls).toEqual([[SLOT, 'a'], [SLOT, 'b']])
+    expect(store.getState().chat.agentSwitchNotice).toEqual({ message: 'Running tasks moved to the background.' })
+    requestMoveToBackground(true)
+    await flush()
+    expect(api.backgroundTaskMove).toHaveBeenCalledTimes(2)
+    view.unmount()
+    expect(moveToBackgroundAnswered()).toBe(false)
+  })
+
+  it('says so when one call moved and another failed', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list(true))
+    vi.mocked(api.backgroundTaskMove)
+      .mockResolvedValueOnce({ outcome: 'moved', task_id: 'j' })
+      .mockResolvedValueOnce({ outcome: 'move_failed' })
+    const { store } = mount([shell('a'), shell('b')])
+    await flush()
+    requestMoveToBackground(false)
+    await flush()
+    // A failure is an error notice (with the agent hand-off), even beside a move.
+    expect(store.getState().chat.agentSwitchNotice).toEqual({ message: 'Some running tasks moved to the background; others could not.', error: true })
+  })
+
+  it('tells a call the engine would not move as a failure, and one that ended first as nothing', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list(true))
+    vi.mocked(api.backgroundTaskMove)
+      .mockResolvedValueOnce({ outcome: 'moved', task_id: 'j' })
+      .mockResolvedValueOnce({ outcome: 'not_movable' })
+      .mockResolvedValueOnce({ outcome: 'ended' })
+    const { store } = mount([shell('a'), shell('b'), shell('c')])
+    await flush()
+    requestMoveToBackground(false)
+    await flush()
+    expect(store.getState().chat.agentSwitchNotice).toEqual({ message: 'Some running tasks moved to the background; others could not.', error: true })
+  })
+
+  it('moves the calls of the slot it answers for, a split pane that is not the active slot included', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue({ ...list(true), slot: 'chat-other' })
+    vi.mocked(api.backgroundTaskMove).mockResolvedValue({ outcome: 'moved', task_id: 'j' })
+    mount([shell('mine')], 'chat-other', [shell('theirs')])
+    await flush()
+    expect(moveToBackgroundAnswered()).toBe(true)
+    requestMoveToBackground(false)
+    await flush()
+    expect(vi.mocked(api.backgroundTaskMove).mock.calls).toEqual([['chat-other', 'theirs']])
+  })
+
+  it('leaves a notice published while the moves ran (a closed chat\'s Undo) in place', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list(true))
+    let settle: (v: unknown) => void = () => {}
+    vi.mocked(api.backgroundTaskMove).mockReturnValue(new Promise(r => { settle = r }) as never)
+    const { store } = mount([shell('a')])
+    await flush()
+    requestMoveToBackground(false)
+    await flush()
+    const undo = { message: 'Chat closed.' }
+    act(() => { store.dispatch(setAgentSwitchNotice(undo)) })
+    settle({ outcome: 'move_failed' })
+    await flush()
+    expect(store.getState().chat.agentSwitchNotice).toEqual(undo)
+  })
+
+  it('still tells a failed move when the notice shown at the press was cleared meanwhile', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list(true))
+    let settle: (v: unknown) => void = () => {}
+    vi.mocked(api.backgroundTaskMove).mockReturnValue(new Promise(r => { settle = r }) as never)
+    const { store } = mount([shell('a')])
+    await flush()
+    act(() => { store.dispatch(setAgentSwitchNotice({ message: 'Agent switched.' })) })
+    requestMoveToBackground(false)
+    await flush()
+    // The shown notice expires (its timer) before the move answers.
+    act(() => { store.dispatch(setAgentSwitchNotice(null)) })
+    settle({ outcome: 'move_failed' })
+    await flush()
+    expect(store.getState().chat.agentSwitchNotice).toEqual({ message: "Couldn't move the running tasks to the background.", error: true })
+  })
+
+  it('leaves a closed chat\'s Undo on the banner, whatever the move found', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list(true))
+    vi.mocked(api.backgroundTaskMove).mockResolvedValue({ outcome: 'move_failed' })
+    const undo = { message: 'Chat closed.', undoClose: { key: 'chat-old' } as never }
+    const empty = mount([])
+    await flush()
+    act(() => { empty.store.dispatch(setAgentSwitchNotice(undo)) })
+    requestMoveToBackground(false)
+    await flush()
+    expect(empty.store.getState().chat.agentSwitchNotice).toEqual(undo)
+    empty.view.unmount()
+    const busy = mount([shell('a')])
+    await flush()
+    act(() => { busy.store.dispatch(setAgentSwitchNotice(undo)) })
+    requestMoveToBackground(false)
+    await flush()
+    expect(api.backgroundTaskMove).toHaveBeenCalledTimes(1)
+    expect(busy.store.getState().chat.agentSwitchNotice).toEqual(undo)
+  })
+
+  it('says when nothing can move, and when a move failed', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list(true))
+    const { store, view } = mount([])
+    await flush()
+    requestMoveToBackground(false)
+    await flush()
+    expect(api.backgroundTaskMove).not.toHaveBeenCalled()
+    expect(store.getState().chat.agentSwitchNotice).toEqual({ message: 'No running task can move to the background.' })
+    view.unmount()
+    vi.mocked(api.backgroundTaskMove).mockRejectedValue(new Error('HTTP 502'))
+    const second = mount([shell('a')])
+    await flush()
+    requestMoveToBackground(false)
+    await flush()
+    expect(second.store.getState().chat.agentSwitchNotice).toEqual({ message: "Couldn't move the running tasks to the background.", error: true })
+  })
+
+  it('skips a call whose approval card is open and moves the rest, the other chat\'s cards included', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list(true))
+    vi.mocked(api.backgroundTaskMove).mockResolvedValue({ outcome: 'moved', task_id: 'j' })
+    const { store, view } = mount([shell('a'), shell('b'), shell('c')], SLOT, [], [perm('a'), perm('c', 'allow_once')])
+    await flush()
+    requestMoveToBackground(false)
+    await flush()
+    expect(vi.mocked(api.backgroundTaskMove).mock.calls).toEqual([[SLOT, 'b'], [SLOT, 'c']])
+    expect(store.getState().chat.agentSwitchNotice).toEqual({ message: 'Running tasks moved to the background.' })
+    view.unmount()
+    vi.mocked(api.backgroundTaskMove).mockClear()
+    vi.mocked(api.backgroundTasks).mockResolvedValue({ ...list(true), slot: 'chat-other' })
+    mount([], 'chat-other', [shell('x'), shell('y')], [], [perm('x')])
+    await flush()
+    requestMoveToBackground(false)
+    await flush()
+    expect(vi.mocked(api.backgroundTaskMove).mock.calls).toEqual([['chat-other', 'y']])
+  })
+
+  it('says a call waits for approval, not that nothing runs, when every running call does', async () => {
+    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list(true))
+    const { store } = mount([shell('a')], SLOT, [], [perm('a')])
+    await flush()
+    requestMoveToBackground(false)
+    await flush()
+    expect(api.backgroundTaskMove).not.toHaveBeenCalled()
+    expect(store.getState().chat.agentSwitchNotice).toEqual({ message: "A task that waits for your approval can't move to the background yet." })
+  })
+})

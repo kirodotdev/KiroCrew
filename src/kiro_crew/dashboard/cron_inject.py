@@ -30,6 +30,7 @@ from kiro_crew.dashboard.chat_utils_slots import (
 )
 from kiro_crew.dashboard.display_floor import DISPLAY_FLOOR_KEY, clip_to_floor, read_display_floor
 from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key, gateway_key_holder
+from kiro_crew.dashboard.slot_persistence.message_entries import _attach_variants
 from kiro_crew.dashboard.slot_persistence.metadata_values import (
     _mark_source_links_off_unread,
     _restore_source_links_off,
@@ -1718,10 +1719,17 @@ def hydrate_slot_from_history(
         if content in held:
             continue
         ts = msg.get("ts")
+        # The row's stored class wins, as _load_rehydrated_window replays it: a
+        # Stop card's JSON class is its only record of being one, and the save
+        # writes the window's classes back. The fallback stays this replay's own
+        # (not default_row_cls), so a row with no stored class reads as before.
+        cls = msg.get("cls")
+        if not isinstance(cls, str) or not cls:
+            cls = f"msg msg-{'a' if role == 'assistant' else 'u'}"
         slot.append(
             role,
             content,
-            f"msg msg-{'a' if role == 'assistant' else 'u'}",
+            cls,
             # The row's own time, as _load_rehydrated_window replays it: the save
             # writes the window back, so a missing ts would stamp the reopen's time.
             ts=ts if isinstance(ts, str) else "",
@@ -1729,3 +1737,5 @@ def hydrate_slot_from_history(
             meta=(msg["meta"] if isinstance(msg.get("meta"), dict) else None),
             mint_mid=False,
         )
+        # The replies Regenerate kept: the save writes them back from the window.
+        _attach_variants(slot, msg)

@@ -18,7 +18,6 @@ vi.mock('../api/client', async () => ({
     acpBackendRecheck: vi.fn(),
     kirocrewConfig: vi.fn(),
     patchConfig: vi.fn(),
-    kiroPrerequisite: vi.fn(),
     kasLoginStatus: vi.fn(),
   },
 }))
@@ -79,6 +78,7 @@ describe('FirstRunHarnessSetup', () => {
     vi.mocked(api.kasBundleStatus).mockResolvedValue({ enabled: true, engine_choice: 'engine' } as never)
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: 'kas' } } as never)
     vi.mocked(api.patchConfig).mockResolvedValue({} as never)
+    vi.mocked(api.acpBackendRecheck).mockReset()
     vi.mocked(api.kasLoginStatus).mockResolvedValue(signedOut as never)
     backends(kiroMissing, strands)
   })
@@ -89,8 +89,8 @@ describe('FirstRunHarnessSetup', () => {
     expect(screen.queryByRole('radio', { name: /Built-in harness/ })).not.toBeInTheDocument()
     expect(await screen.findByTestId('harness-setup-ready', {}, WAIT)).toHaveTextContent("You're all set")
     expect(api.patchConfig).toHaveBeenCalledWith('agent.acp_backend', 'kas')
-    expect(api.patchConfig).toHaveBeenCalledWith('agent.kas_bundle', true)
-    expect(api.patchConfig).toHaveBeenCalledTimes(2)
+    // KAS always runs Kiro Crew's own engine: no `agent.kas_bundle` is written.
+    expect(api.patchConfig).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByTestId('harness-setup-start'))
     expect(onDone).toHaveBeenCalled()
   })
@@ -104,18 +104,8 @@ describe('FirstRunHarnessSetup', () => {
     fireEvent.click(await screen.findByTestId('harness-setup-back', {}, WAIT))
     fireEvent.click(await screen.findByTestId('harness-setup-continue-with-kiro', {}, WAIT))
     expect(await screen.findByTestId('harness-setup-ready', {}, WAIT)).toBeInTheDocument()
-    expect(api.patchConfig).toHaveBeenCalledWith('agent.kas_bundle', true)
-  })
-
-  it('a sign-in landing while Continue with Kiro CLI saves starts no second save', async () => {
-    backends(kiroInstalled, strands)
-    vi.mocked(api.patchConfig).mockReturnValue(new Promise(() => {}) as never)
-    renderStep({ installed: true, authenticated: true })
-    fireEvent.click(await screen.findByTestId('harness-setup-continue-with-kiro-cli', {}, WAIT))
-    await waitFor(() => expect(api.patchConfig).toHaveBeenCalledTimes(1), WAIT)
-    fireEvent.click(screen.getByRole('button', { name: 'stub sign-in' }))
-    expect(api.patchConfig).toHaveBeenCalledTimes(1)
-    expect(api.patchConfig).not.toHaveBeenCalledWith('agent.kas_bundle', true)
+    expect(api.patchConfig).toHaveBeenCalledWith('agent.acp_backend', 'kas')
+    expect(api.patchConfig).not.toHaveBeenCalledWith('agent.kas_bundle', expect.anything())
   })
 
   it('already signed in to Kiro: one Continue with Kiro instead of the choices', async () => {
@@ -125,75 +115,54 @@ describe('FirstRunHarnessSetup', () => {
     expect(screen.getByTestId('harness-setup-signed-in-as')).toHaveTextContent('Signed in with GitHub')
     expect(screen.queryByRole('button', { name: 'stub sign-in' })).not.toBeInTheDocument()
     expect(await screen.findByTestId('harness-setup-ready', {}, WAIT)).toBeInTheDocument()
-    expect(api.patchConfig).toHaveBeenCalledWith('agent.kas_bundle', true)
+    expect(api.patchConfig).toHaveBeenCalledWith('agent.acp_backend', 'kas')
+    expect(api.patchConfig).not.toHaveBeenCalledWith('agent.kas_bundle', expect.anything())
   })
 
-  it('offers Continue with Kiro CLI on the first screen only when Kiro CLI is signed in', async () => {
+  it('with a KIRO_API_KEY in use, Continue with Kiro saves the built-in harness with no sign-in', async () => {
+    // A fresh Docker install: the key signs the engine in and the vault is empty.
+    vi.mocked(api.kasBundleStatus).mockResolvedValue({ enabled: true, engine_choice: 'engine', api_key_in_use: true } as never)
+    const { onDone } = renderStep()
+    fireEvent.click(await screen.findByTestId('harness-setup-continue-with-kiro', {}, WAIT))
+    expect(screen.getByTestId('harness-setup-signs-in-with-key')).toHaveTextContent('KIRO_API_KEY')
+    // No sign-in is offered: one made here would replace the key with a stored account.
+    expect(screen.queryByRole('button', { name: 'stub sign-in' })).not.toBeInTheDocument()
+    expect(await screen.findByTestId('harness-setup-ready', {}, WAIT)).toHaveTextContent("You're all set")
+    expect(api.patchConfig).toHaveBeenCalledWith('agent.acp_backend', 'kas')
+    expect(api.patchConfig).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByTestId('harness-setup-start'))
+    expect(onDone).toHaveBeenCalled()
+  })
+
+  it('never offers Kiro CLI on the first screen, even with a signed-in kiro-cli installed', async () => {
     backends(kiroInstalled, strands)
-    const view = renderStep({ installed: true, authenticated: false })
+    renderStep({ installed: true, authenticated: true })
     await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT)
     expect(screen.queryByTestId('harness-setup-continue-with-kiro-cli')).not.toBeInTheDocument()
-    view.unmount()
-    renderStep({ installed: true, authenticated: true })
-    fireEvent.click(await screen.findByTestId('harness-setup-continue-with-kiro-cli', {}, WAIT))
-    expect(await screen.findByTestId('harness-setup-ready', {}, WAIT)).toHaveTextContent('Kiro CLI')
-    expect(api.patchConfig).toHaveBeenCalledWith('agent.kas_bundle', false)
   })
 
   it('Bring your harness says what the Kiro sign-in gives, lists the harnesses and goes back', async () => {
     renderStep()
     fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
     expect(screen.getByTestId('harness-setup-without-sign-in')).toHaveTextContent(/built-in harness or Kiro models/)
-    expect(await screen.findByRole('radio', { name: /Kiro CLI/ }, WAIT)).toBeInTheDocument()
     // Strands comes from the backends read, not the status prop: wait for it.
     expect(await screen.findByRole('radio', { name: /Strands/ }, WAIT)).toBeInTheDocument()
+    // Kiro Crew no longer ships the Kiro CLI harness, so it has no row.
+    expect(screen.queryByRole('radio', { name: /Kiro CLI/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('radio', { name: /Built-in harness/ })).not.toBeInTheDocument()
     expect(screen.getByTestId('harness-setup-back')).toHaveClass('mc-touch-hit')
     fireEvent.click(screen.getByTestId('harness-setup-back'))
     expect(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT)).toBeInTheDocument()
   })
 
-  it('lists a missing Kiro CLI with its install command, Continue off and Check again', async () => {
-    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status() as never)
-    renderStep({ installed: false })
-    fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
-    fireEvent.click(await screen.findByRole('radio', { name: /Kiro CLI/ }, WAIT))
-    expect((await screen.findAllByText(/cli\.kiro\.dev\/install/, {}, WAIT)).length).toBeGreaterThan(0)
-    expect(screen.getByTestId('harness-setup-continue')).toBeDisabled()
-    fireEvent.click(screen.getByTestId('harness-setup-check-again'))
-    await waitFor(() => expect(api.kiroPrerequisite).toHaveBeenCalledWith('explicit'), WAIT)
-  })
-
   it('shows a failed Check again', async () => {
-    vi.mocked(api.kiroPrerequisite).mockRejectedValue(new Error('probe failed'))
+    backends(probe({ ...strands, installed: 'missing' }))
+    vi.mocked(api.acpBackendRecheck).mockRejectedValue(new Error('probe failed'))
     renderStep({ installed: false })
     fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
-    fireEvent.click(await screen.findByRole('radio', { name: /Kiro CLI/ }, WAIT))
+    fireEvent.click(await screen.findByRole('radio', { name: /Strands/ }, WAIT))
     fireEvent.click(await screen.findByTestId('harness-setup-check-again', {}, WAIT))
     expect(await screen.findByTestId('harness-setup-recheck-error', {}, WAIT)).toBeInTheDocument()
-  })
-
-  it('saves Kiro CLI on KAS and asks for its own sign-in when it is signed out', async () => {
-    backends(kiroInstalled, strands)
-    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({ installed: true, authenticated: true }) as never)
-    renderStep({ installed: true, authenticated: false })
-    fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
-    expect(await screen.findByRole('radio', { name: /Kiro CLI/ }, WAIT)).toBeChecked()
-    fireEvent.click(screen.getByTestId('harness-setup-continue'))
-    expect(await screen.findByRole('heading', { name: 'Sign in to Kiro CLI' }, WAIT)).toBeInTheDocument()
-    expect(screen.getByTestId('harness-setup-back')).toHaveClass('mc-touch-hit')
-    expect(api.patchConfig).toHaveBeenCalledWith('agent.kas_bundle', false)
-    fireEvent.click(screen.getByRole('button', { name: /Check sign-in again/ }))
-    await waitFor(() => expect(api.kiroPrerequisite).toHaveBeenCalledWith('explicit'), WAIT)
-  })
-
-  it('goes straight to ready, with no extra sign-in, for a signed-in Kiro CLI', async () => {
-    backends(kiroInstalled, strands)
-    renderStep({ installed: true, authenticated: true })
-    fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
-    fireEvent.click(await screen.findByRole('radio', { name: /Kiro CLI/ }, WAIT))
-    fireEvent.click(screen.getByTestId('harness-setup-continue'))
-    expect(await screen.findByTestId('harness-setup-ready', {}, WAIT)).toHaveTextContent('Kiro CLI')
   })
 
   it('saves another harness as itself and says what sign-in is left', async () => {
@@ -231,7 +200,7 @@ describe('FirstRunHarnessSetup', () => {
     fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
     // The row comes from the backends read, its pick from the config read: wait for both.
     await waitFor(() => expect(screen.getByRole('radio', { name: /Claude/ })).toBeChecked(), WAIT)
-    expect(screen.getByRole('radio', { name: /Kiro CLI/ })).not.toBeChecked()
+    expect(screen.queryByRole('radio', { name: /Kiro CLI/ })).not.toBeInTheDocument()
     await waitFor(() => expect(screen.getByTestId('harness-setup-continue')).toBeEnabled(), WAIT)
     fireEvent.click(screen.getByTestId('harness-setup-continue'))
     await screen.findByTestId('harness-setup-ready', {}, WAIT)
@@ -258,12 +227,13 @@ describe('FirstRunHarnessSetup', () => {
     await waitFor(() => expect(vi.mocked(api.acpBackends).mock.calls.length).toBeGreaterThan(reads), WAIT)
   })
 
-  it('starts on a saved Kiro CLI even while it is missing, with its install command', async () => {
+  it('a saved "kiro" (it runs on KAS) picks no row and lists no Kiro CLI install', async () => {
     vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: 'kiro' } } as never)
     renderStep({ installed: false })
     fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
-    await waitFor(() => expect(screen.getByRole('radio', { name: /Kiro CLI/ })).toBeChecked(), WAIT)
-    expect((await screen.findAllByText(/cli\.kiro\.dev\/install/, {}, WAIT)).length).toBeGreaterThan(0)
+    expect(await screen.findByRole('radio', { name: /Strands/ }, WAIT)).not.toBeChecked()
+    expect(screen.queryByRole('radio', { name: /Kiro CLI/ })).not.toBeInTheDocument()
+    expect(screen.queryByText(/cli\.kiro\.dev\/install/)).not.toBeInTheDocument()
     expect(screen.getByTestId('harness-setup-continue')).toBeDisabled()
   })
 
@@ -286,11 +256,12 @@ describe('FirstRunHarnessSetup', () => {
       { outsideApp: true },
     )
     fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
-    expect(await screen.findByRole('radio', { name: /Kiro CLI/ }, WAIT)).toBeChecked()
+    fireEvent.click(await screen.findByRole('radio', { name: /Strands/ }, WAIT))
+    await waitFor(() => expect(screen.getByTestId('harness-setup-continue')).toBeEnabled(), WAIT)
     fireEvent.click(screen.getByTestId('harness-setup-continue'))
     const notice = await screen.findByTestId('harness-setup-save-error', {}, WAIT)
     expect(notice).toHaveTextContent(sentence)
-    expect(notice).not.toHaveTextContent("Couldn't save Kiro CLI")
+    expect(notice).not.toHaveTextContent("Couldn't save Strands")
     expect(notice.querySelector(`a[href="${CONFIG_UNREADABLE_URL}"], a[href="${FILE_PENDING_REVIEW_URL}"]`)).toBeNull()
     // Continue stays the retry, and the control the sentence names is on the screen.
     expect(screen.getByTestId('harness-setup-continue')).toBeEnabled()
@@ -312,8 +283,9 @@ describe('FirstRunHarnessSetup', () => {
         { outsideApp: true },
       )
       fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
-      expect(await screen.findByRole('radio', { name: /Kiro CLI/ }, WAIT)).toBeChecked()
-      fireEvent.click(screen.getByTestId('harness-setup-continue'))
+      fireEvent.click(await screen.findByRole('radio', { name: /Strands/ }, WAIT))
+      await waitFor(() => expect(screen.getByTestId('harness-setup-continue')).toBeEnabled(), WAIT)
+        fireEvent.click(screen.getByTestId('harness-setup-continue'))
       const notice = await screen.findByTestId('harness-setup-save-error', {}, WAIT)
       await waitFor(() => expect(scrolled.some(el => el.contains(notice))).toBe(true), WAIT)
       expect(scrolled).toHaveLength(1)
@@ -327,21 +299,6 @@ describe('FirstRunHarnessSetup', () => {
     } finally {
       Element.prototype.scrollIntoView = original
     }
-  })
-
-  it('says Couldn\'t save for a Kiro CLI pick whose second key a first-run setup 503 never wrote', async () => {
-    backends(kiroInstalled, strands)
-    vi.mocked(api.patchConfig).mockRejectedValueOnce(new ApiError(
-      503,
-      'Agent selection was saved, but setup completion could not be recorded. Try again.',
-      JSON.stringify({ code: 'setup_marker_write_failed', config_saved: true }),
-    ))
-    renderStep({ installed: true, authenticated: true })
-    fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
-    expect(await screen.findByRole('radio', { name: /Kiro CLI/ }, WAIT)).toBeChecked()
-    fireEvent.click(screen.getByTestId('harness-setup-continue'))
-    expect(await screen.findByTestId('harness-setup-save-error', {}, WAIT)).toHaveTextContent("Couldn't save Kiro CLI")
-    expect(api.patchConfig).not.toHaveBeenCalledWith('agent.kas_bundle', expect.anything())
   })
 
   it('turns Set up later off while a pick is being saved', async () => {
@@ -359,7 +316,8 @@ describe('FirstRunHarnessSetup', () => {
     vi.mocked(api.patchConfig).mockReturnValue(new Promise(() => {}) as never)
     renderStep({ installed: true, authenticated: true })
     fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
-    expect(await screen.findByRole('radio', { name: /Kiro CLI/ }, WAIT)).toBeChecked()
+    fireEvent.click(await screen.findByRole('radio', { name: /Strands/ }, WAIT))
+    await waitFor(() => expect(screen.getByTestId('harness-setup-continue')).toBeEnabled(), WAIT)
     fireEvent.click(screen.getByTestId('harness-setup-continue'))
     await waitFor(() => expect(screen.getByTestId('harness-setup-back')).toBeDisabled(), WAIT)
     fireEvent.click(screen.getByTestId('harness-setup-back'))
@@ -385,17 +343,38 @@ describe('FirstRunHarnessSetup', () => {
     expect(await screen.findByTestId('harness-setup-backends-error', {}, WAIT)).toBeInTheDocument()
   })
 
-  it('opens on the harness list with no Back where policy denies KAS, and saves Kiro CLI as itself', async () => {
+  it('opens on the harness list with no Back and no Kiro CLI row where policy denies KAS', async () => {
     schemaQuery.value = { schema: new Map([['agent.acp_backend', { enum: ['kiro', 'strands'] }]]), error: null }
     backends(kiroInstalled, strands)
     renderStep({ installed: true, authenticated: true })
-    expect(await screen.findByRole('radio', { name: /Kiro CLI/ }, WAIT)).toBeChecked()
+    fireEvent.click(await screen.findByRole('radio', { name: /Strands/ }, WAIT))
+    await waitFor(() => expect(screen.getByTestId('harness-setup-continue')).toBeEnabled(), WAIT)
+    expect(screen.queryByRole('radio', { name: /Kiro CLI/ })).not.toBeInTheDocument()
     expect(screen.queryByTestId('harness-setup-bring-your-harness')).not.toBeInTheDocument()
     expect(screen.queryByTestId('harness-setup-back')).not.toBeInTheDocument()
     fireEvent.click(screen.getByTestId('harness-setup-continue'))
-    await screen.findByTestId('harness-setup-ready', {}, WAIT)
-    expect(api.patchConfig).toHaveBeenCalledWith('agent.acp_backend', 'kiro')
+    await screen.findByTestId('harness-setup-own-sign-in', {}, WAIT)
+    expect(api.patchConfig).toHaveBeenCalledWith('agent.acp_backend', 'strands')
     expect(api.patchConfig).not.toHaveBeenCalledWith('agent.kas_bundle', expect.anything())
+  })
+
+  it.each([
+    ['the status', { policy_denies_every_harness: true }, {}],
+    ['the KAS row', {}, { policy_denied: true, policy_refusal: 'policy_denies_every_harness: ask the administrator.' }],
+  ])('where a policy denies every harness (named by %s) it shows the refusal, never "all set"', async (_by, over, row) => {
+    // The gateway keeps KAS listed (the schema enum) only as the policy's placeholder.
+    schemaQuery.value = { schema: new Map([['agent.acp_backend', { enum: ['kas'] }]]), error: null }
+    backends(probe({ id: 'kas', policy_id: 'kas', installed: 'installed', independent_setup: false, ...row }))
+    vi.mocked(api.kasLoginStatus).mockResolvedValue({ ...signedOut, authenticated: true, provider: 'Github' } as never)
+    renderStep(over)
+    const refusal = await screen.findByTestId('harness-setup-policy-denied', {}, WAIT)
+    expect(refusal).toHaveTextContent('policy_denied' in row
+      ? 'policy_denies_every_harness: ask the administrator.'
+      : 'Blocked by policy')
+    expect(screen.queryByTestId('harness-setup-continue-with-kiro')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('harness-setup-ready')).not.toBeInTheDocument()
+    expect(screen.getByTestId('harness-setup-continue')).toBeDisabled()
+    expect(api.patchConfig).not.toHaveBeenCalled()
   })
 
   it('opens on the harness list with the reason where the built-in harness cannot run', async () => {
@@ -412,15 +391,16 @@ describe('FirstRunHarnessSetup', () => {
     expect(api.patchConfig).not.toHaveBeenCalled()
   })
 
-  it('tells its host how the person got past it: Kiro CLI and another harness are their own answers', async () => {
+  it('tells its host how the person got past it: the Kiro sign-in and another harness are their own answers', async () => {
     backends(kiroInstalled, strands)
+    vi.mocked(api.kasLoginStatus).mockResolvedValue({ ...signedOut, authenticated: true } as never)
     const onAnswer = vi.fn()
     const view = renderWithProviders(
       <FirstRunHarnessSetup status={status({ installed: true, authenticated: true })} onDone={vi.fn()} onAnswer={onAnswer} />,
     )
-    fireEvent.click(await screen.findByTestId('harness-setup-continue-with-kiro-cli', {}, WAIT))
+    fireEvent.click(await screen.findByTestId('harness-setup-continue-with-kiro', {}, WAIT))
     await screen.findByTestId('harness-setup-ready', {}, WAIT)
-    expect(onAnswer.mock.calls).toEqual([['kiro_cli']])
+    expect(onAnswer.mock.calls).toEqual([['sign_in']])
     view.unmount()
 
     onAnswer.mockClear()

@@ -38,7 +38,6 @@ Builds use plain `pip` + `npm`/Vite + `pytest`, driven by the repo-root
 |-------------|------------|-------|
 | **Python** | Backend | `>= 3.12` (`requires-python` in `pyproject.toml`; `make build` provisions a 3.12 `.venv` by default) |
 | **Node.js + npm** | Building the dashboard | `>= 22.12.0` (`website/package.json` `engines`; Node 24 LTS recommended); on x86_64 Amazon Linux 2, the glibc-217 fallback installs Node 24 because official builds need a newer glibc (no glibc-217 arm64 build is available) |
-| **`kiro-cli`** | Driving the LLM | Used by the default KAS backend when installed; required for the `kiro` backend; see below |
 
 Node is only needed to *build* the dashboard. The prebuilt wheel, the DMG, the
 AppImage, and the Linux `.deb` / `.rpm` packages all ship the dashboard already
@@ -49,29 +48,18 @@ bundled, so end users of those artifacts need neither Node nor a compiler.
 Kiro Crew drives its agent over the
 [Agent Client Protocol](https://github.com/zed-industries/agent-client-protocol)
 (ACP). Other ACP backends can be selected with `agent.acp_backend`. A fresh
-configuration uses the KAS harness: it runs through `kiro-cli`'s own ACP relay
-(`kiro-cli acp --agent-engine v3`) when `kiro-cli` is installed and can sign in,
-and through Kiro Crew's own bundled KAS engine otherwise. The `route:` line in
-the KAS backend section of `kirocrew doctor` names the one this host uses. Setting `agent.acp_backend` to `kiro` keeps
-`kiro-cli`: it still uses the relay when `kiro-cli` offers v3, and
-`kiro-cli acp --agent <name>` when it does not.
+configuration uses the KAS harness, which always runs Kiro Crew's own bundled
+KAS engine, at the version this release pins. A saved `agent.acp_backend: kiro`
+runs on it too, so no `kiro-cli` is needed. The `route:` line in the KAS backend
+section of `kirocrew doctor` names the engine this host uses.
 
-Install `kiro-cli` per its own docs, put it on your `PATH`, and log in:
-
-```bash
-kiro-cli login
-```
-
-With `agent.acp_backend` set to `kiro`, a missing `kiro-cli` makes spawning a
-session fail with `kiro-cli not found (<searched directories>)`, followed by the
-install link and the `KIROCREW_KIRO_BIN` override for a binary outside those
-directories; the default backend runs the bundled engine instead. On the first
-dashboard launch the **Set up Kiro** page detects the missing prerequisite,
-shows copyable installer commands for the host's platform and the login commands
-to run yourself, and offers a **Use other coding agents** picker so another
-configured harness can finish setup instead. Kiro Crew does not run the install
-or the login itself. `kirocrew doctor` reports both the binary and the login
-state.
+The engine signs in with Kiro Crew's own sign-in: sign in to Kiro on the dashboard's **Kiro account** page, or run
+`kirocrew kas login` on the gateway host.
+An existing `kiro-cli login` is not read. On the first dashboard launch the
+**Set up Kiro** page shows the sign-in, or the reason the engine cannot start
+here (the engine download or its error, the sandbox, the agent specs), and
+offers a **Use other coding agents** picker so another configured harness can
+finish setup instead. On a host the engine cannot run on, pick another harness.
 
 ### Embeddings: nothing to install
 
@@ -617,9 +605,7 @@ on Linux, and an assisted NSIS Setup.exe on Windows, under
 drag-to-Applications layout carrying the opening animation's artwork. The
 Windows wizard keeps native controls and its
 per-user default while carrying matching Kiro Crew artwork through its sidebar
-and header. Its Finish page links to the external Kiro CLI setup guide and names
-the login command required by the default agent before offering to launch Kiro
-Crew. On macOS the default is ONE universal DMG: the Electron shell is
+and header. Its Finish page offers to launch Kiro Crew. On macOS the default is ONE universal DMG: the Electron shell is
 lipo-merged, and the backend, which cannot be lipo-merged, ships as two complete
 PBS trees selected at launch by `process.arch`. The x86_64 backend is built
 under Rosetta 2, so a universal build needs an Apple-Silicon host;
@@ -747,40 +733,32 @@ app" interstitial.
 
 ## First run
 
-After any install, the desktop app included, install Kiro CLI from
-<https://kiro.dev/cli/> and sign in for the default agent:
+After any install, the desktop app included, sign Kiro Crew in to Kiro for the
+default agent, from the **Kiro sign-in** card on Settings → Kiro account or in a
+terminal:
 
 ```bash
-kiro-cli login
+kirocrew kas login
 ```
 
-On Linux the Kiro CLI installer needs `unzip`; the one-line install (`cli.sh`)
-says so before its next steps when the host has neither `unzip` nor `kiro-cli`.
+The default agent runs Kiro Crew's own built-in KAS engine. No install (the
+desktop app, the Docker image, a Run on AWS box, the one-line install or a source
+checkout) installs kiro-cli. The desktop app and the Docker image carry the
+engine (`BUNDLE_KAS=1` at build time), so there is nothing to download. The
+one-line install (`cli.sh`) and `bash install.sh` download the engine version this
+release pins by running `kirocrew kas install` once Kiro Crew is installed,
+unless the platform wheel already carries it, and the gateway installs it when it
+starts and finds none; a failed install is reported as an error by
+`kirocrew kas status` and `kirocrew doctor`. To retry, run `kirocrew kas install`
+yourself.
 
-The desktop app does not carry its own kiro-cli: it detects the one you
-installed, and the **Set up Kiro** page shows the install and sign-in commands
-until it finds one. (A build made with `BUNDLE_KIRO_CLI=1` stages a copy inside
-the app; that copy is not on your shell `PATH`, so the page then serves the
-login command with the bundled binary's absolute path.) If you updated from a
-version that included kiro-cli and never installed your own, install it from
-<https://kiro.dev/cli/>; your sign-in carries over, since both copies read the
-same account store.
-
-The built-in KAS engine is an alternative that needs no Kiro CLI. Every install
-(the desktop app, the one-line install or a source checkout) prefers it once you
-are signed in to Kiro Crew; a host signed in only to kiro-cli keeps kiro-cli, and
-Settings > Kiro account says that a sign-in there moves new chats to the engine. The one-line install (`cli.sh`) and `bash install.sh` download
-the engine version this release pins by default, by running `kirocrew kas
-install` once Kiro Crew is installed, unless the platform wheel already carries
-it. `--no-kas` skips that download and saves the Kiro CLI choice
-(`agent.kas_bundle: false`), and the gateway then installs the engine when
-it starts; a failed install is reported as an error by `kirocrew kas status` and
-`kirocrew doctor`. To retry, run `kirocrew kas install` yourself. The desktop app ships that engine inside the app
-(`BUNDLE_KAS=1` at build time), so there is nothing to download. To pick the
-engine yourself, choose **Built-in engine** or **Kiro CLI** on the KAS row of
-Settings → Agent Harness (or `kirocrew config set agent.kas_bundle true|false`)
-and restart; on the built-in engine you sign in from the **Kiro sign-in** card on
-Settings → Kiro account, and `kiro-cli login` is not used.
+A kiro-cli you installed yourself still works while the Kiro CLI harness exists:
+a host signed in only to kiro-cli keeps kiro-cli until Kiro Crew is signed in,
+and Settings > Kiro account says that a sign-in there moves new chats to the
+engine. `--no-kas` skips the engine download and saves the Kiro CLI choice
+(`agent.kas_bundle: false`). To pick yourself, choose **Built-in engine** or
+**Kiro CLI** on the KAS row of Settings → Agent Harness (or
+`kirocrew config set agent.kas_bundle true|false`) and restart.
 
 Then start Kiro Crew:
 
@@ -1359,15 +1337,15 @@ Always start with `kirocrew doctor`.
 
 ### `AcpTimeoutError: ACP prompt timed out`
 
-The `kiro-cli` backend did not answer in time. Five common causes:
+The agent backend did not answer in time. Five common causes:
 
-1. **`kiro-cli` is not installed.** With `agent.acp_backend` set to `kiro`,
-   the gateway raises `kiro-cli not found (<searched directories>)`. Install
-   it, point `KIROCREW_KIRO_BIN` at the binary, or use the dashboard's
-   **Set up Kiro** page.
-2. **Not logged in.** Run `kiro-cli login`. An expired session normally
-   surfaces as the distinct, non-retryable "kiro-cli is not logged in" error
-   rather than a timeout, so check this even when the message differs.
+1. **The engine is not installed.** Run `kirocrew kas install`, or use the
+   dashboard's **Set up Kiro** page, which shows the engine download and any
+   error.
+2. **Not signed in.** Sign in on the dashboard's **Kiro account** page, or run
+   `kirocrew kas login`. An expired sign-in normally surfaces as a distinct,
+   non-retryable sign-in error rather than a timeout, so check this even when
+   the message differs.
 3. **A broken or stale MCP config.** Rebuild it with
    `kirocrew setup --agent-only --clean`. A single unreachable MCP server can
    consume the whole initialization window.

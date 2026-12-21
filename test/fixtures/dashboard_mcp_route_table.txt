@@ -58,6 +58,8 @@ DELETE /api/connection-proxy api_connection_proxy
 POST /api/aws-access api_aws_access
 POST /api/slack/permissions api_slack_permissions
 POST /api/pinned-memory api_pinned_memory
+POST /api/memory/rate api_memory_rate
+POST /api/crew-api/turn-result api_crew_api_turn_result
 HEAD /api/crew-board api_work_ledger_board
 GET /api/crew-board api_work_ledger_board
 POST /api/crew-board/action api_work_ledger_board_action
@@ -86,9 +88,16 @@ POST /api/member-records/{slug} api_member_record
 HEAD /api/chat/slots/{slot}/background-tasks api_background_tasks
 GET /api/chat/slots/{slot}/background-tasks api_background_tasks
 POST /api/chat/slots/{slot}/background-tasks/move api_background_task_move
+POST /api/chat/slots/{slot}/background-tasks/cancel-all api_background_task_cancel_all
 POST /api/chat/slots/{slot}/background-tasks/{task_id}/cancel api_background_task_cancel
 HEAD /api/chat/slots/{slot}/background-tasks/{task_id}/output api_background_task_output
 GET /api/chat/slots/{slot}/background-tasks/{task_id}/output api_background_task_output
+HEAD /api/crons/{job_id}/background-jobs api_cron_background_jobs
+GET /api/crons/{job_id}/background-jobs api_cron_background_jobs
+POST /api/crons/{job_id}/background-jobs/{task_id}/stop api_cron_background_job_stop
+HEAD /api/spawn/{agent_id}/background-jobs api_spawn_background_jobs
+GET /api/spawn/{agent_id}/background-jobs api_spawn_background_jobs
+POST /api/spawn/{agent_id}/background-jobs/{task_id}/stop api_spawn_background_job_stop
 HEAD /api/members/{slug}/dashboard api_member_dashboard
 GET /api/members/{slug}/dashboard api_member_dashboard
 POST /api/members/{slug}/dashboard/refetch api_member_dashboard_refetch

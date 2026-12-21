@@ -325,11 +325,12 @@ so keep a fresh crash home until its logs and sessions are no longer needed.
 
 ## Recipe 4b: fake a spent usage limit and a usage answer
 
-Two test doubles show the usage-limit paths with no real account and no spent
-limit. Unset, neither changes anything.
+Three test doubles show the usage-limit paths with no real account and no spent
+limit. Unset, none changes anything.
 
 | Variable | The file holds | What changes |
 |---|---|---|
+| `KIROCREW_BUNDLED_KAS_DIR` | a fake KAS engine root (a directory) | the pod's KAS chats run the packaged fake ACP backend instead of the engine; `pod up` refuses a root the pod's gateway would not run (no complete engine for the checkout's pin, or another engine found first) |
 | `KIROCREW_FAKE_ACP_SCRIPT` | a reply script for the packaged fake ACP backend ([scripted-test-model](../../src/kiro_crew/docs/scripted-test-model.md)) | the first chat turn of each session fails with the script's JSON-RPC `error` object, over the real ACP transport |
 | `KIROCREW_DEV_FAKE_USAGE_FILE` | one GetUsageLimits body | the credit refresh reads it through the real mapping, with no credential or network call ([`usage_limit_dev_fakes.py`](../../src/kiro_crew/usage_limit_dev_fakes.py)); ignored, with a warning, unless `KIROCREW_HOME` is an isolated home, which a pod always is |
 
@@ -339,22 +340,32 @@ the fake bodies live, built from
 `write` command writes `kas-402-script.json` (today's KAS shape,
 `data.errorType: UsageLimitReachedError`), `new-402-script.json` (the assumed new
 shape, with a window and a reset), `usage-today.json`, `usage-new.json` and
-`usage-new-percent-only.json`. It also writes `kiro-cli`, a launcher for the fake
-backend whose `whoami` names a fake account: the turn runs on no model, and the
-credit refresh, which publishes a reading only for a signed-in account, needs no
-real sign-in. POSIX only.
+`usage-new-percent-only.json`. It also writes `engine`, a fake KAS engine root
+([`fake_kas_engine.py`](../../src/kiro_crew/testing/fake_kas_engine.py)) whose
+chats run the fake backend, so the turn runs on no model. The credit refresh
+publishes a reading only for a signed-in account, so the recipe puts a
+placeholder sign-in in the pod's own home; it never leaves that home and no
+request uses it. Run it from a worktree that has no pod and no pod home: the
+block stops before `pod up` when one exists, so it never touches an existing
+pod, and it removes only the pod it created.
 
 ```bash
 set -euo pipefail
 WT="$(basename "$PWD")"
+POD_HOME="$(.venv/bin/python -c 'import sys; from kiro_crew.pod.config import PodConfig; print(PodConfig.load().home_dir(sys.argv[1]))' "$WT")"
+if [ -e "$POD_HOME" ]; then
+  echo "A pod home exists for $WT ($POD_HOME); use a fresh worktree for this recipe." >&2
+  exit 1
+fi
 FAKES="$(mktemp -d)"
 .venv/bin/python test/usage_limit_fakes.py write "$FAKES"
 
 kirocrew pod up "$WT" --seed minimal \
-  --env KIROCREW_KIRO_BIN="$FAKES/kiro-cli" \
+  --env KIROCREW_BUNDLED_KAS_DIR="$FAKES/engine" \
   --env KIROCREW_FAKE_ACP_SCRIPT="$FAKES/new-402-script.json" \
   --env KIROCREW_DEV_FAKE_USAGE_FILE="$FAKES/usage-new.json"
 trap 'kirocrew pod down "$WT"' EXIT
+.venv/bin/python -c 'import pathlib, sys; from kiro_crew.testing.fake_kas_engine import seed_placeholder_sign_in; seed_placeholder_sign_in(pathlib.Path(sys.argv[1]))' "$POD_HOME"
 
 # The usage answer: the fake body's 120.5 of 1000 credits reach the endpoint.
 kirocrew pod api "$WT" POST /api/sessions/usage/refresh --allow-write | jq -e '

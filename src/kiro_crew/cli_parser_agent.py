@@ -54,8 +54,7 @@ _HEADER_HELP = (
     "reminders and the dashboard notification keep their own"
 )
 
-# Helper for commands with examples
-_fmt = argparse.RawDescriptionHelpFormatter
+_examples_formatter = argparse.RawDescriptionHelpFormatter
 
 
 def register_chat_parser(sub: _Commands, _jail_opts: argparse.ArgumentParser) -> None:
@@ -79,7 +78,7 @@ Tool permission prompt (same keys as kiro-cli chat):
   n  deny (default; anything else also denies)
   o  deny and type a reply to the agent instead
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
         parents=[_jail_opts],
     )
     chat_parser.add_argument(
@@ -107,7 +106,7 @@ Tool permission prompt (same keys as kiro-cli chat):
         dest="continue_chat",
         action="store_true",
         help="Reopen the newest terminal chat started in this directory with the same --agent, "
-        "on KAS or Kiro CLI. Exits 1, starting no new chat, when it cannot be restored "
+        "on KAS. Exits 1, starting no new chat, when it cannot be restored "
         "(unless --or-new)",
     )
     earlier.add_argument(
@@ -224,7 +223,7 @@ Examples:
   kirocrew models --json           # The same list for scripts
   kirocrew models claude-sonnet    # Is this name valid? Exit 1 with the closest if not
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
     )
     models_parser.add_argument("name", nargs="?", default=None, help="A model name to check")
     models_parser.add_argument("--json", action="store_true", help="Print JSON instead of text")
@@ -251,7 +250,7 @@ Examples:
   kirocrew cron remove <job-id>
   kirocrew cron history <job-id> --status error
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
     )
     cron_sub = cron_parser.add_subparsers(dest="cron_action")
     cron_list = cron_sub.add_parser("list", help="List cron jobs")
@@ -280,7 +279,7 @@ Examples:
   kirocrew cron add "disk" "" --every 600 --command "df -h /" --timeout 30 --timeout-secs 60
   kirocrew cron add "reminder" "call the vet" --at "tomorrow 9am"
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
     )
     cron_add.add_argument("name", help="Job name")
     cron_add.add_argument(
@@ -679,7 +678,7 @@ Examples:
   kirocrew resource-subs list
   kirocrew resource-subs remove rsub_0123456789abcdef
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
     )
     actions = parser.add_subparsers(dest="resource_subs_action")
     actions.add_parser("list", help="List every session's MCP resource subscriptions")
@@ -700,7 +699,7 @@ Examples:
   kirocrew spawn run --model MODEL_ID 'task'    # Run on model MODEL_ID
   kirocrew spawn list                           # Show subagents that no session started
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
     )
     spawn_sub = spawn_parser.add_subparsers(dest="spawn_action")
     spawn_run = spawn_sub.add_parser("run", help="Spawn a subagent")
@@ -750,7 +749,7 @@ Examples:
   kirocrew run TASK.md --no-test        # Skip test verification
   kirocrew run TASK.md --timeout 3600   # 1 hour timeout
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
         parents=[_jail_opts],
     )
     run_parser.add_argument("spec", help="Path to the spec/task file (e.g. TASK.md)")
@@ -830,7 +829,7 @@ Examples:
 Computer use is OFF by default and is enabled only from the dashboard
 (Settings -> Computer Use). An agent cannot enable it.
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
     )
     computer_parser.add_argument(
         "computer_args",
@@ -849,7 +848,7 @@ Examples:
   kirocrew learn add 'use snake_case for variables' --category tool
   kirocrew learn remove 'snake_case'
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
     )
     learn_sub = learn_parser.add_subparsers(dest="learn_action")
     learn_add = learn_sub.add_parser("add", help="Save a lesson")
@@ -897,7 +896,7 @@ Examples:
   kirocrew skills list --all --json
   kirocrew skills show candidate-slug
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
     )
     skills_sub = skills_parser.add_subparsers(dest="skills_action")
     skills_list = skills_sub.add_parser("list", help="List pending or live skills")
@@ -928,7 +927,7 @@ Examples:
   kirocrew artifact versions cr-queue
   kirocrew artifact delete cr-queue
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
     )
     art_sub = art_parser.add_subparsers(dest="artifact_action")
 
@@ -1425,7 +1424,7 @@ Examples:
   kirocrew trace show 3f2a9c1e5b7d4a6c8e0f1a2b3c4d5e6f
   kirocrew trace show <session key>
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
     )
     trace_sub = trace_parser.add_subparsers(dest="trace_action", required=True)
     trace_show = trace_sub.add_parser(
@@ -1502,7 +1501,7 @@ Examples:
   kirocrew app info oncall-watchtower
   kirocrew app uninstall oncall-watchtower
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
     )
     app_sub = app_parser.add_subparsers(dest="app_action")
     app_install = app_sub.add_parser(

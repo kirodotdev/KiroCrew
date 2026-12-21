@@ -24,7 +24,10 @@ sent as its bare url runs here instead, on a KAS engine process of its own:
 
 An entry with an ``oauth`` block (an operator's pre-registered client, which only
 kiro-cli reads) or with headers keeps the kiro-cli mint, and so does every sign-in
-while chats run on another backend or with sign-in persistence off.
+while chats run on another backend or with sign-in persistence off. On a host with
+no kiro-cli such a Connect fails: with persistence off as the only cause the card
+names that setting (``mint_saved_sign_in_off``), else it names no kiro-cli step
+(``mint_kiro_cli_missing``).
 
 The row, its holdings and their release are the cold mint's (``MintState``,
 ``_dispose_mint``), read through that module at call time, so a test that swaps
@@ -187,16 +190,45 @@ def kas_sign_in_routes(names: list[str]) -> dict[str, bool] | None:
     if not mcp_grant_kas.persistence_enabled():
         return dict.fromkeys(names, False)
     servers = _configured_servers()
-    routes: dict[str, bool] = {}
-    for name in names:
-        provider = get_provider(name)
-        entry = servers.get(mcp_server_alias(name))
-        routes[name] = (
-            (provider is None or not is_preregistered(provider))
-            and isinstance(entry, dict)
-            and _sent_bare(entry)
-        )
-    return routes
+    return {name: _kas_sign_in_server(name, servers.get(mcp_server_alias(name))) for name in names}
+
+
+def _kas_sign_in_server(name: str, entry: object) -> bool:
+    """Whether a KAS chat signs in to the server *name* with *entry* through the vault."""
+    provider = get_provider(name)
+    return (
+        (provider is None or not is_preregistered(provider))
+        and isinstance(entry, dict)
+        and _sent_bare(entry)
+    )
+
+
+def kas_sign_in_servers() -> dict[str, str] | None:
+    """The url of every main-spec MCP server a KAS chat signs in to through the vault. Blocking.
+
+    By server name: the servers :func:`kas_sign_in_routes` routes to the KAS engine,
+    from one read of the main agent spec. ``None`` while ordinary chats do not run on
+    KAS, ``{}`` with sign-in persistence off: no KAS chat reads a saved sign-in then.
+    """
+    if not _status.chat_backend_is_kas():
+        return None
+    if not mcp_grant_kas.persistence_enabled():
+        return {}
+    return kas_sign_in_urls(_configured_servers())
+
+
+def kas_sign_in_urls(servers: Mapping[str, Any]) -> dict[str, str]:
+    """The url of each entry of *servers* a KAS chat signs in to through the vault, by name.
+
+    The entry half of :func:`kas_sign_in_servers` for an ``mcpServers`` map read
+    from anywhere; the caller has already asked whether chats run on KAS with
+    persistence on.
+    """
+    return {
+        str(name): str(entry["url"])
+        for name, entry in servers.items()
+        if _kas_sign_in_server(str(name), entry)
+    }
 
 
 def kas_sign_in_entry(slug: str, pinned: dict[str, Any] | None = None) -> dict[str, Any] | None:
@@ -205,14 +237,64 @@ def kas_sign_in_entry(slug: str, pinned: dict[str, Any] | None = None) -> dict[s
     *pinned* is the validated entry of an owner-added server; a registry provider's
     entry is read from the main agent spec. Blocking (reads the spec and config).
     """
+    entry = _candidate_entry(slug, pinned)
+    if entry is None or not kas_signs_in(entry):
+        return None
+    return entry
+
+
+def _candidate_entry(slug: str, pinned: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The entry a KAS sign-in for *slug* would mount, before the backend and saving checks.
+
+    ``None`` for a pre-registered provider and for a slug the spec does not hold.
+    Blocking (reads the spec).
+    """
     if pinned is None:
         provider = get_provider(slug)
         if provider is not None and is_preregistered(provider):
             return None
-    entry = dict(pinned) if pinned is not None else _configured_entry(slug)
-    if entry is None or not kas_signs_in(entry):
+    return dict(pinned) if pinned is not None else _configured_entry(slug)
+
+
+def only_saving_keeps_off_kas(slug: str, pinned: dict[str, Any] | None = None) -> bool:
+    """Whether "Remember MCP sign-ins" is all that keeps *slug*'s Connect off KAS. Blocking.
+
+    :func:`kas_sign_in_entry` with ``agent.kas_persist_mcp_sign_in`` read as on: not a
+    pre-registered provider, an entry the engine is sent bare, chats on KAS, and
+    persistence off by a healthy read (a degraded config is not the setting). A
+    Connect that then finds no kiro-cli names that setting on its card, since
+    turning it on is the owner's choice and moves this sign-in to KAS.
+    Never raises: the mint's failure handler asks it, and an unreadable spec is False.
+    """
+    try:
+        entry = _candidate_entry(slug, pinned)
+        return (
+            entry is not None
+            and _sent_bare(entry)
+            and _status.chat_backend_is_kas()
+            and mcp_grant_kas.persistence_setting() is False
+        )
+    except Exception:  # noqa: BLE001 - a failure reason must never fail the handler
+        logger.debug("Connect: could not tell whether saving keeps %r off KAS", slug, exc_info=True)
+        return False
+
+
+def saved_sign_in_off_reason(slug: str, pinned: dict[str, Any] | None = None) -> str | None:
+    """The card reason when :func:`only_saving_keeps_off_kas`, else ``None``. Blocking.
+
+    ``mint_saved_sign_in_off_local`` when ``config.local.json`` sets the switch, whose
+    Settings toggle cannot save over it, so the card names the file and the key;
+    ``mint_saved_sign_in_off`` otherwise.
+    """
+    if not only_saving_keeps_off_kas(slug, pinned):
         return None
-    return entry
+    try:
+        from kiro_crew.config.loader import overlay_pins
+
+        local = overlay_pins("agent", "kas_persist_mcp_sign_in")
+    except Exception:  # noqa: BLE001 - a failure reason must never fail the handler
+        local = False
+    return "mint_saved_sign_in_off_local" if local else "mint_saved_sign_in_off"
 
 
 def forget_kas_sign_in(mcp_url: str) -> bool | None:

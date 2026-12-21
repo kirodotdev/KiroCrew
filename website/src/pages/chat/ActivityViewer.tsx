@@ -56,6 +56,7 @@ const RemoteGitPanel = lazyRetry(() => import('./RemoteGitPanel'), {
 import SessionSummaryTab from './SessionSummaryTab'
 import ThinkingBlock from './ThinkingBlock'
 import { SubagentToolCalls } from './SubagentToolCalls'
+import RunBackgroundJobs from '../../components/RunBackgroundJobs'
 import { followsAfterScroll, tailPosition, type TailPosition } from './tailFollow'
 import { i18nT } from '../../i18n/t'
 import { isNeverStarted, neverStartedKind, queuedWaitText } from './subagentQueuedReason'
@@ -517,6 +518,9 @@ function SubagentPane({ a, slot, onClick, selected }: { a: SubagentActivity; slo
         </div>
       </div>
       <SubagentToolCalls a={a} slot={slot} isRunning={isRunning} />
+      {/* A spawn_run run's KAS background jobs, each with its Stop (kas_background_jobs preview).
+          Hand-off on: nothing in this panel is unsaved. */}
+      {isRunning && !isNative && !a.engine && <RunBackgroundJobs source="spawn" id={a.id} askAgent className="px-3 pb-2" />}
       {/* Error details — a backend-reported subagent failure, so it takes the
           shared notice (hand-off on: nothing in this panel is unsaved). */}
       {a.error && (

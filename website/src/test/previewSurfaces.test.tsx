@@ -424,7 +424,8 @@ describe('Settings > Developer > Feature Previews', () => {
     })
 
   /** Declared rows the stubbed state does not draw, because their gate is closed. */
-  const ROWS_GATED_OFF_IN_STUB = new Set(['Remote dispatch', 'Shared Crew', 'Wake bots to update out-of-date fields'])
+  // The long-commands row draws only while the KAS background jobs preview is on.
+  const ROWS_GATED_OFF_IN_STUB = new Set(['Move long commands to the background automatically', 'Remote dispatch', 'Shared Crew', 'Wake bots to update out-of-date fields'])
 
   it('gives every drawn row the InfoTip its declaration asks for', async () => {
     // A `hint` the row was given but does not show leaves an unfinished feature

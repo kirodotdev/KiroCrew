@@ -1161,7 +1161,10 @@ def _kiro_cli_version() -> str:
         if binary is None:
             if unpinned_exists:
                 return f"not pinned ({PATH_ONLY_INSTALL_NOTE})"
-            if kas_bundle.kas_bundle_route():
+            if (
+                kas_bundle.kas_selected_for_a_role()
+                and crewmate_harness.kiro_cli_outside_installation()
+            ):
                 # Absent AND not part of this installation: the selected harness
                 # runs Crew's own engine (``kas_engine:`` beside this line). A bare
                 # ``unavailable`` would read as the gap it is on the relay route.
@@ -1194,7 +1197,7 @@ def _kas_engine_version() -> str:
     from kiro_crew.agent_sdk import kas_bundle
 
     try:
-        if not kas_bundle.kas_bundle_route():
+        if not kas_bundle.kas_selected_for_a_role():
             return "not selected"
         engine = kas_bundle.installed_engine_label()
         pin = kas_bundle.host_pin_version()

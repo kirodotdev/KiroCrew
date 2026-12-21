@@ -180,7 +180,14 @@ carrying a second policy in the warm engine or dashboard handler.
 A cold mint whose kiro-cli cannot start names the cause for the card. A failure
 with no reason of its own records the coarse `mint_<exception type>` (for example
 `mint_acperror`), which the card shows as its generic setup failure. A spawn
-refused with the `kiro_cli_missing` tag records `mint_kiro_cli_missing`. Any
+refused with the `kiro_cli_missing` tag records `mint_kiro_cli_missing`, or
+`mint_saved_sign_in_off` when "Remember MCP sign-ins across sessions"
+(`agent.kas_persist_mcp_sign_in`) is all that kept the Connect off the KAS
+engine (`mint_kas.only_saving_keeps_off_kas`: not pre-registered, an entry the
+engine is sent bare, chats on KAS, persistence off by a healthy read,
+`mcp_grant_kas.persistence_setting`; a degraded config keeps the missing reason), or
+`mint_saved_sign_in_off_local` when `config.local.json` sets that switch, whose
+Settings toggle cannot save over it, so the card names the file and the key. Any
 other such failure of the readiness wait (an `ensure_ready` error, for example,
 or the `_MINT_READY_TIMEOUT_SECONDS` deadline) then asks kiro-cli whether it is
 signed out, through `kiro_prerequisite.kiro_signed_out_confirmed()` (its
@@ -192,8 +199,16 @@ below), and the outcomes of the wait for the server's report,
 `mint_server_failed` and `mint_process_gone`, come after kiro-cli started:
 none of them is asked about, except kiro-cli turning MCP off for the session
 (below). The
-card shows the same `mint_failure_kiro_cli_missing` sentence for the missing and
-the signed-out reason: Connect needs kiro-cli installed and signed in. The
+card shows `mint_failure_kiro_cli_missing` (Connect needs kiro-cli installed and
+signed in) for the signed-out reason only, where kiro-cli is installed. Kiro Crew
+ships no kiro-cli, so the missing reason names no install step: on a card that
+"MCP sign-in by Kiro Crew" would serve (`crewSignInOffered`) it names that
+preview with its link (`mint_failure_turn_on_crew_sign_in`), and otherwise says
+plainly that Kiro Crew cannot sign in to that server on this machine yet
+(`mint_failure_sign_in_unsupported`). `mint_saved_sign_in_off` names the
+"Remember MCP sign-ins across sessions" setting. A pre-registered provider, an
+entry with an `oauth` block or headers, and a chat backend other than KAS have
+no sign-in path without kiro-cli outside that preview (#55278). The
 verdict comes from kiro-cli, never from the error's text: a remote server's own
 401 can sit in the same stderr tail. A failure anywhere else in the mint (the
 spec write, the URL gate) keeps its coarse reason.
@@ -579,6 +594,41 @@ bare), so the row says a KAS chat signs in from the chat. `again`: the row's Sig
 the KAS engine, but the grant the row reads as Signed in is one the KAS vault does not hold
 (a kiro-cli mint wrote it), so the row says to sign in again. Any other row has no key and no
 line.
+
+**The Kiro CLI harness's sign-ins are copied once.** On an install that used Kiro CLI
+(`kiro_cli_install.install_used_kiro_cli`: a saved `"kiro"` harness choice or Bot pin,
+remembered in `<data_home>/kas/used-kiro-cli` at the first gateway start),
+`mcp_grant_import.copy_kiro_cli_sign_ins` runs post-bind on a worker thread
+(`maintenance._kick_kiro_cli_carry_over`, both entrypoints). kiro-cli names each pair only
+by a hash of the server's url, so the servers come from Kiro Crew's configuration
+(`mcp_grant_import._servers`): the main spec (`mint_kas.kas_sign_in_servers`), the mcp.json
+files a KAS chat reads outside any workspace (`kas_settings_mcp.settings_file_servers`:
+Crew's global file and the one under `KIRO_HOME`), and every agent spec in the agents
+directory (`agent_discovery.iter_declared_specs`). A server only a workspace's mcp.json
+names is not copied: no workspace is known at gateway start. The whole pass, from listing
+the servers to the last vault write, holds the MCP config lock a Disconnect holds
+(`_get_mcp_lock_sync`), so a server disconnected during a start is purged and its pair
+unlinked either before the pass lists it or after the pass wrote its entries, which the
+Disconnect then removes; a lock that cannot be taken leaves the pass for the next start. A
+url whose kiro-cli cache key cannot be derived (a port that is not a number) is skipped by
+name, and the other servers are still copied. For each of those servers the
+rule above routes to the KAS engine (`mint_kas.kas_sign_in_urls`, the same predicate as
+`kas_sign_in_routes`), when the vault holds none of the server's saved sign-in entries, it
+reads kiro-cli's v2 pair (`mcp_grant.grant_artifact_paths`) without following a
+link, at most 64 KiB each, as a JSON object, and writes the engine's `client` and `tokens`
+entries in one vault write (`SecretVault.set_many_if_absent_sync`, which checks the names
+again under the store lock, so a sign-in the engine saved meanwhile wins). `created_at` is
+each file's mtime, and `expires_at` the token file's mtime plus its `expires_in`. An expired
+token with no refresh token, a token without `access_token`/`token_type` and a registration
+without `client_id` are not copied. Each file read is an SEL audit-only read event
+(`mcp_grant_import.kiro_cli_sign_in`), fail-closed on `success`; kiro-cli's files are never
+changed, its 3.x `~/.kiro/secrets.json` is never read, and the log names servers and a count
+only. A pass that cannot finish (chats not on KAS, persistence off, nothing configured, an
+mcp.json, the agents directory, the vault or a file unreadable, an audit not recorded)
+records nothing; a finished one creates
+`<data_home>/kas/copied-kiro-cli-mcp-sign-ins` and the copy never runs again. A copied row
+then reads as signed in on the vault, so it carries no `again`. Decision: `2026-12-19-kiro-crew-copies-the-mcp-sign-ins-the-kiro-cli-harness-kept.md` in
+`docs/decisions/`.
 
 The same lists stamp `harnessSignInUnused` (`mcp_probe._annotate_harness_sign_in`) on the
 same rows (OAuth asked, Crew does not hold the sign-in) while `agent.acp_backend` names a
@@ -1604,6 +1654,21 @@ A `connection.connect` change card records which grant it saw by the same rule
 the card's verdict reads the vault, the digest of the vault's tokens entry at that url
 (`mcp_grant_kas.kas_grant_fingerprint`, ciphertext only, never decrypted), so a new
 sign-in in either store reads as a different grant.
+
+**The gateway raises that card itself when a Crew-held sign-in stops working**
+(`dashboard/connect_card_raise.py`, RFC `rfc-crew-oauth-sign-in-redesign` §7.3). When the
+Connection proxy refuses a `tools/call` with `needs_auth` (no usable token, or the
+provider answered 401 to a fresh one), it remembers the stored grant's vault revision as
+dead and proposes `connection.connect` for that slug in the calling session's chat,
+through `propose_in_slot`. Only a turn the person sent in the dashboard gets one, by the
+card route's own admission (`dashboard_user_turn_slot`): a sub-agent, a cron or workflow
+slot, an app's session, a channel turn and a turn the person did not send raise none.
+A chat keeps one open card per provider: while one waits, a second refusal proposes
+nothing and does not redraw it. A refused `initialize` or `tools/list` raises no card.
+The refusal text gains "A Connect card is shown to the user." only when a card is in
+the chat. While the stored revision is the dead one, the card reads `needs_auth` and
+offers "Reconnect <slug>" instead of refusing `no_change`; a new sign-in writes a new
+revision. The record is in gateway memory: a restart forgets it until the next refusal.
 
 A row whose sign-in Crew holds (`dashboard.feature_previews.crew_oauth` while chats run
 on a bridged harness, `ACP_BACKENDS_CREW_OAUTH_BRIDGE`) carries

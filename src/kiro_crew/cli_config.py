@@ -333,6 +333,11 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
         d = cfg.to_dict(live=True)
         key = getattr(args, "key", None)
         _show_policy_registry_mode(d, key)
+        if isinstance(d.get("memory"), dict):
+            from kiro_crew import pinned_memory
+
+            # The runtime's reading, so a half-read config prints off here too.
+            d["memory"]["pinned_memory"] = pinned_memory.effective_mode(cfg)
         sel().log_api_access(
             caller="cli",
             operation="config_get",
@@ -519,11 +524,13 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
             # value outside it is to degrade the setting with a WARNING nobody
             # reads. `stt.provider off` was accepted this way while `off` did not
             # exist, and the loader turned it into the one provider the user was
-            # trying to escape (kirodotdev/KiroCrew#13179).
+            # trying to escape (kirodotdev/KiroCrew#13179). An object is checked
+            # leaf by leaf, so `agent '{"sandbox": "zzz"}'` is refused as
+            # `agent.sandbox zzz` is.
             try:
-                parsed = _declared_enum_value(key, parsed)
+                parsed = _declared_enum_leaves(key, parsed)
             except ValueError as enum_error:
-                print(f"❌ {key}: {enum_error}", file=sys.stderr)
+                print(f"❌ {enum_error}", file=sys.stderr)
                 sys.exit(1)
             # `stt.threads` stores an int but accepts `auto` as the spelling of 0.
             # Refused here rather than written and degraded at load, for the same
@@ -1623,6 +1630,26 @@ def _declared_enum_value(key: str, value: object) -> object:
                 return candidate
     allowed = ", ".join(str(v) for v in entry.enum_values)
     raise ValueError(f"{value!r} is not one of the selectable values: {allowed}")
+
+
+def _declared_enum_leaves(key: str, value: object) -> object:
+    """:func:`_declared_enum_value` at *key*, then at every leaf of an object *value*.
+
+    An object written at a key above a declared enum holds each such leaf to it as
+    the dotted key would, and writes it in the enum's own spelling. A ``null`` leaf
+    is not checked: it is saved as before. The ``ValueError`` names the dotted key
+    it is about.
+    """
+    try:
+        value = _declared_enum_value(key, value)
+    except ValueError as error:
+        raise ValueError(f"{key}: {error}") from None
+    if not isinstance(value, dict):
+        return value
+    return {
+        name: leaf if leaf is None else _declared_enum_leaves(f"{key}.{name}", leaf)
+        for name, leaf in value.items()
+    }
 
 
 def _stt_model_canonical(value: str) -> str | None:

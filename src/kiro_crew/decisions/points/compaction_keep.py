@@ -70,8 +70,8 @@ The whole slot transcript, at the fitting stage below: user and assistant text,
 every tool-call input redacted and clipped, and every tool RESULT replaced by
 ``ok, N chars (omitted)`` -- results are never sent, only their sizes. That is a
 category neither of the keystone's existing scopes covers: ``tool_args`` was
-reviewed as the arguments of the one call about to run, not as everything the
-session has run, in a request one to two orders of magnitude larger. So this point
+reviewed as one tool-call argument, not as everything the session has run, in a
+request one to two orders of magnitude larger. So this point
 needs a THIRD scope, ``consent.STATE_KEY_COMPACTION``, which absent reads as NOT
 consented (``gate.POINTS_NEEDING_COMPACTION``, refused by
 ``gate._scope_consented``). An install that consented before this scope existed --
@@ -1164,10 +1164,9 @@ async def _record(
 ) -> dict[str, Any] | None:
     """Write one row and return it, or ``None`` when it did not land. Never raises.
 
-    OFF THE LOOP and bounded, the shape ``gate._write`` and
-    ``tool_risk._record_outcome`` already use for the same write on the same loop:
-    this coroutine runs on the gateway's event loop, so a synchronous append would
-    put a lock wait and a filesystem write there.
+    OFF THE LOOP and bounded, the shape ``gate._write`` already uses for the same
+    write on the same loop: this coroutine runs on the gateway's event loop, so a
+    synchronous append would put a lock wait and a filesystem write there.
     """
     try:
         row = _log.build_row(

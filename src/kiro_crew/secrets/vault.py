@@ -193,6 +193,11 @@ class SecretVault:
         _note_reads((name,))
         return value, entry_revision(entry)
 
+    def revision_of(self, name: str) -> Optional[str]:
+        """The :func:`entry_revision` of *name*, or None; nothing is decrypted."""
+        entry = self._load_entries().get(name)
+        return entry_revision(entry) if entry is not None else None
+
     def _default_field(self, name: str, entry: Any, key: bytes) -> SecretValue:
         item_type = entry_item_type(entry)
         plaintext = self._decrypt_entry(name, entry, key).decode("utf-8")
@@ -471,6 +476,33 @@ class SecretVault:
                 **{n: self._encrypt_entry(n, v.encode("utf-8")) for n, v in values.items()},
             }
         )
+
+    def set_many_if_absent_sync(
+        self, values: dict[str, str], *, unless_present: Iterable[str] = ()
+    ) -> bool:
+        """Store every ``name -> value`` in *values* in ONE store write, only if none is held.
+
+        Nothing is written when any name in *values* or *unless_present* is already
+        stored: the check runs inside the cross-process store lock, as in
+        :meth:`set_if_absent`, so an entry another writer stored first always wins
+        and is never overwritten. True when this call wrote the entries. Same locking
+        rationale as ``set_sync``.
+        """
+        guarded = {*values, *unless_present}
+        written = False
+
+        def _mutate(entries: dict) -> dict:
+            nonlocal written
+            if any(name in entries for name in guarded):
+                return entries
+            written = True
+            return {
+                **entries,
+                **{n: self._encrypt_entry(n, v.encode("utf-8")) for n, v in values.items()},
+            }
+
+        self._write_store(_mutate)
+        return written
 
     def delete_sync(self, name: str) -> None:
         """Remove a secret synchronously. No-op if it does not exist.

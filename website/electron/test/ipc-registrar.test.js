@@ -1310,6 +1310,7 @@ test("registerUpdater owns the preload's update handlers and preserves lazy gate
     disabled: "test-disabled",
     policyGoverned: false,
     overnightFailed: "",
+    installRetryFailed: "",
   });
   assert.deepEqual(h.handlers.get("update:check")(), { ok: true });
   assert.deepEqual(h.handlers.get("update:download")(), { ok: true });
@@ -1535,6 +1536,7 @@ test("updater initialization is fail-open and still installs all IPC", async () 
     disabled: "init-failed",
     policyGoverned: false,
     overnightFailed: "",
+    installRetryFailed: "",
   });
   assert.deepEqual(h.handlers.get("update:check")(), { ok: true });
   assert.deepEqual(h.handlers.get("update:download")(), { ok: true });

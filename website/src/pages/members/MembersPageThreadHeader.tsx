@@ -34,6 +34,7 @@ import { type MembersPageLayout } from './useMembersPageLayout'
 import { type MembersPageNavigation } from './useMembersPageNavigation'
 import { type MembersPageRosterSignals } from './useMembersPageRoster'
 import { BAR_STACK_FLOOR_REM, useBarStackCap } from './useBarStackCap'
+import { useBotMessagingSwitcherSlot } from './botMessaging/useBotMessaging'
 
 interface MembersPageThreadHeaderProps {
   layout: MembersPageLayout
@@ -123,6 +124,10 @@ export function MembersPageThreadHeader({
     threadHeaderRef, setSwitcherOpenRequest, switcherOpenRequest, topbarSlot, headerInBar, pillActivity,
   } = threadView
   const { automationOf, isLoopOn, signalsOf } = rosterSignals
+  // bot messaging (dev builds only): a channel covering the thread hosts the
+  // folded switcher in its own header, so it stays reachable there.
+  const channelSwitcherSlot = useBotMessagingSwitcherSlot()
+  const switcherHost = rosterPinned ? null : channelSwitcherSlot
   const { faceFlight } = profileFlight
   const { openMember } = navigation
   const othersUnread = useMemo(
@@ -144,6 +149,26 @@ export function MembersPageThreadHeader({
   const leadCellRef = useRef<HTMLDivElement>(null)
   const trailCellRef = useRef<HTMLDivElement>(null)
   const stackCap = useBarStackCap(headerInBar, barHeaderRef, leadCellRef, trailCellRef)
+  const switcher = (
+    <CrewmateSwitcher
+      members={orderedMembers}
+      activeName={active.name}
+      signals={signalsOf}
+      automationOf={automationOf}
+      onPick={(name) => {
+        const m = orderedMembers.find((row) => row.name === name)
+        if (m) void openMember(m)
+      }}
+      onCreate={createHeld ? undefined : openQuick}
+      canImport={!importHeld}
+      onShowRoster={() => setRosterPin(true)}
+      onKeepRosterOpen={keepRosterOpen ? undefined : turnOnKeepRosterOpen}
+      onToggleStar={toggleStar}
+      starPending={starPending}
+      openRequest={switcherOpenRequest}
+      faceOnStageFor={entranceFaceHidden ? active.name : ''}
+    />
+  )
   const threadHeader = (
     <header
       ref={headerInBar ? barHeaderRef : threadHeaderRef}
@@ -188,24 +213,7 @@ export function MembersPageThreadHeader({
           className={`hidden md:flex duration-200 motion-reduce:transition-none ${rosterPinned ? 'opacity-0 invisible transition-[opacity,visibility]' : 'opacity-100 visible transition-opacity'}`}
           data-testid="crewmate-switcher-slot"
         >
-        <CrewmateSwitcher
-          members={orderedMembers}
-          activeName={active.name}
-          signals={signalsOf}
-          automationOf={automationOf}
-          onPick={(name) => {
-            const m = orderedMembers.find((row) => row.name === name)
-            if (m) void openMember(m)
-          }}
-          onCreate={createHeld ? undefined : openQuick}
-          canImport={!importHeld}
-          onShowRoster={() => setRosterPin(true)}
-          onKeepRosterOpen={keepRosterOpen ? undefined : turnOnKeepRosterOpen}
-          onToggleStar={toggleStar}
-          starPending={starPending}
-          openRequest={switcherOpenRequest}
-          faceOnStageFor={entranceFaceHidden ? active.name : ''}
-        />
+        {switcherHost ? createPortal(switcher, switcherHost) : switcher}
         </div>
         <HeaderControl
           inBar={headerInBar}

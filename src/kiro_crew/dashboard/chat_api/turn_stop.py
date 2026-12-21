@@ -1118,33 +1118,53 @@ async def api_chat_slot_stop(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     force = request.query.get("force", "").lower() == "true"
-    if not request_app:
-        from kiro_crew.dashboard import mate_thread_wakes
-
-        mate_thread_wakes.hold_after_stop(state, slot)
-    cron_cancel = await _may_cancel_cron_run(request, state, cancel_key)
-    from kiro_crew.dashboard import stop_report_hold
-
-    # The turn's sub-agents keep running; a person's Stop holds their reports for
-    # the tab's next turn. Set with no await before the stop, so the stopped turn's
-    # own end starts none either.
-    held = None if request_app else stop_report_hold.hold(state, slot)
-    before_stop = (slot._stop_generation, slot._stop_state)
     # The audit has to name who asked: ``stop_slot_turn`` defaults its
     # ``source`` to ``dashboard`` and logs it as the SEL line's ``via``, so the
     # default would audit an app's stop — soft, force or the escalated second
     # press — as the owner's dashboard press. This route is the only layer
     # holding the request the token rode on; the same value the deny checks
     # just authorized against is the one recorded.
+    answer = await stop_slot_turn_for_person(
+        state,
+        slot,
+        person=not request_app,
+        cron_cancel_of=lambda: _may_cancel_cron_run(request, state, cancel_key),
+        force=force,
+        cancel_key=cancel_key,
+        source=f"app:{request_app}" if request_app else "dashboard",
+    )
+    return web.json_response(answer)
+
+
+async def stop_slot_turn_for_person(
+    state: DashboardState,
+    slot: _ChatSlot,
+    *,
+    person: bool,
+    cron_cancel_of: Callable[[], Awaitable[bool]] | None = None,
+    **stop_kwargs: Any,
+) -> dict[str, Any]:
+    """:func:`stop_slot_turn` with the holds a person's Stop sets around it.
+
+    One sequence for the chat's Stop and Stop all's stop of a wake turn
+    (``handlers/background_tasks._stop_wake``). With *person* the Stop holds a
+    Bot thread's next wake and the turn's sub-agent reports, and undoes the
+    report hold when the stop did not take; an app's Stop holds neither.
+    *cron_cancel_of*, awaited between the two holds, decides ``cron_cancel``.
+    """
+    from kiro_crew.dashboard import mate_thread_wakes, stop_report_hold
+
+    if person:
+        mate_thread_wakes.hold_after_stop(state, slot)
+    if cron_cancel_of is not None:
+        stop_kwargs["cron_cancel"] = await cron_cancel_of()
+    # The turn's sub-agents keep running; a person's Stop holds their reports for
+    # the tab's next turn. Set with no await before the stop, so the stopped turn's
+    # own end starts none either.
+    held = stop_report_hold.hold(state, slot) if person else None
+    before_stop = (slot._stop_generation, slot._stop_state)
     try:
-        answer = await stop_slot_turn(
-            state,
-            slot,
-            force=force,
-            cancel_key=cancel_key,
-            source=f"app:{request_app}" if request_app else "dashboard",
-            cron_cancel=cron_cancel,
-        )
+        answer = await stop_slot_turn(state, slot, **stop_kwargs)
     except BaseException:
         # Raised before the stop moved the slot's stop state, which it does before
         # any await: nothing was stopped, so nothing is held. After that it stays.
@@ -1157,7 +1177,7 @@ async def api_chat_slot_stop(request: web.Request) -> web.Response:
     if held is not None and len(slot._queue) < len(held):
         # An open dashboard still shows the reports the Stop set aside as queued.
         state.push_slots_update()
-    return web.json_response(answer)
+    return answer
 
 
 def _unchoose_restored_card(slot: _ChatSlot, queue_id: str) -> None:
@@ -1490,6 +1510,9 @@ async def api_chat_slot_interrupt(request: web.Request) -> web.Response:
                 meta[SOUND_AUTOMATION_META_KEY] = False
             # The person's choice outranks one an agent made earlier.
             clear_run_now_choice(slot)
+            from kiro_crew.dashboard.session_control_queue import announce_queue_order
+
+            announce_queue_order(state, slot)
         if promoted and slot._queue[0].get(RESTORED_QUEUE_KEY):
             slot._queue[0][RESTORED_SEND_CHOSEN_KEY] = True
             chosen_restored = True

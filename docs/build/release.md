@@ -27,13 +27,10 @@ mapping to get wrong. `test_publish_feed_contract.py` pins the channel set
 against `publish-cli.yml`, and `cli.sh` rejects anything outside it before
 touching the CDN.
 
-Every build prefers Kiro Crew's own KAS engine for an unset
-`agent.kas_bundle`, a source checkout included: neither the distribution
+Every build runs KAS on Kiro Crew's own pinned engine, a source checkout
+included (`acp/kas_route.py`): neither the distribution
 `scripts/stamp-distribution.sh` bakes nor the lane decides, so nightly, insider
-and stable behave alike and a stable that ships the insider candidate's bytes
-behaves exactly as that candidate did
-(`acp/kas_build_default.kas_bundle_preferred_by_build`). Pinned by
-`test_kas_bundle_nightly_default.py`.
+and stable behave alike.
 
 Channel is derived from the tag, and nothing else. `release.yml`'s `version` job
 treats **any** prerelease label as insider and maps it to a PEP 440 `rcN` wheel
@@ -222,58 +219,19 @@ code.
      `release/X.Y` before the RC is cut. Rebuilt stable bytes already carry the
      bare stamp, but insider, legacy promoted installs, and the byte-reuse escape
      hatch still depend on the display contract.
-   - *kiro-cli pin (every release: the published Docker image installs exactly
-     this version, and a `BUNDLE_KIRO_CLI=1` desktop build bundles it)*:
-     compare `packaging/kiro-cli-version` with the version the release
-     manifest names today
+   - *kiro-cli pin (the Kiro CLI harness's tested release; no image, app or
+     cloud box installs kiro-cli)*: `packaging/kiro-cli-version` names the
+     release the Kiro CLI harness was tested against
+     (`acp/client_turn_control.py`, `test/test_real_adapter_fixture_pins.py`).
+     Compare it with the version the release manifest names today
      (`https://desktop-release.q.us-east-1.amazonaws.com/latest/manifest.json`)
-     and decide whether to bump it — after testing the app against the newer
-     release, never blind. That manifest names the newest release only;
-     `index.json` on the same host lists every release with its sha256s, for
-     a pin older than latest. No 3.x release publishes `Kiro CLI.dmg`, the
-     file the macOS bundle stages. A bump is two files in one commit: the
-     version in `packaging/kiro-cli-version`, and in
-     `packaging/kiro-cli-sha256` the
-     manifest's `sha256` for each staged artifact (`<version>/Kiro CLI.dmg`,
-     `<version>/kirocli-x86_64-linux.zip`, `<version>/kirocli-aarch64-linux.zip`,
-     `<version>/kiro-cli-x86_64-pc-windows-msvc.msi`, and the two
-     `<version>/kirocli-<arch>-linux-musl.zip`) as
-     `<sha>  <version>/<file>` lines, replacing the previous version's. The
-     EC2 bootstrap (`src/kiro_crew/cloud/templates/kirocrew-ec2.yaml`) carries
-     the version and the two musl sha256s as literals, and
-     `test/test_cloud_ec2.py` fails until they match both files. A
-     Linux pin bump must also measure each staged binary's highest `GLIBC_*`
-     requirement as described in [desktop-app](desktop-app.md); neither arch
-     may exceed the desktop app's documented `GLIBC_2.34` compatibility floor.
-     A version bump without its sha lines FAILS a `BUNDLE_KIRO_CLI=1` desktop
-     build with that
-     procedure in the error, never by shipping unverified bytes. A stale pin is
-     not a build failure: the pinned artifact stays downloadable under its own
-     version prefix, which is also why a hotfix rebuild of an older tag keeps
-     working after upstream releases. See [desktop-app](desktop-app.md) "Bundled
-     kiro-cli". Whether or not you bump the kiro-cli pin, compare the trigger
-     alias table of the engine the newest kiro-cli release runs with
-     Kiro Crew's, as the paragraph after "Bumping:" in
-     `src/kiro_crew/acp/kas_pin.py` describes, and open an issue for any
-     difference no open issue already tracks and no `docs/decisions/` entry
-     settles: that engine can be newer than the pin, and a spelling Kiro Crew
-     lacks is a spec hook it refuses.
-   - *VC++ runtime pin (read by the same `BUNDLE_KIRO_CLI=1` Windows build)*:
-     `packaging/vc-runtime-pin.json` pins the Microsoft Visual C++
-     redistributable whose `vcruntime140*.dll` and `msvcp140*.dll` are staged
-     beside `kiro-cli.exe`. Bump it when a newer kiro-cli needs a newer runtime
-     (it was built with a newer MSVC toolset), or for a Microsoft runtime fix.
-     Resolve `https://aka.ms/vs/17/release/vc_redist.x64.exe` to the immutable
-     `download.visualstudio.microsoft.com/download/pr/<id>/<SHA256>/VC_redist.x64.exe`
-     URL it redirects to (`curl -sI`), download it
-     (`curl -fsSLo VC_redist.x64.exe <that url>`), then run
-     `python3 packaging/vc_runtime.py pin <that url> VC_redist.x64.exe`: it
-     prints the new installer and DLL sha256 values; fill in `version` with the
-     redistributable's ProductVersion and replace the file in one commit. Run
-     `test/test_vc_runtime_pin.py`, and prove the bump with a
-     `BUNDLE_KIRO_CLI=1` Windows packaging probe, whose `--version` probe runs
-     the staged binary against the staged runtime. A sha mismatch fails the
-     build closed; a stale pin is not a failure, since the URL is immutable.
+     and bump it only after testing the harness against the newer release.
+     Whether or not you bump it, compare the trigger alias table of the engine
+     the newest kiro-cli release runs with Kiro Crew's, as the paragraph after
+     "Bumping:" in `src/kiro_crew/acp/kas_pin.py` describes, and open an issue
+     for any difference no open issue already tracks and no `docs/decisions/`
+     entry settles: that engine can be newer than the pin, and a spelling Kiro
+     Crew lacks is a spec hook it refuses.
    - *Installer tool pins*: the source installers download mise
      (`scripts/lib/pinned-mise.sh`) and the AWS CLI and Session Manager plugin
      (`packaging/pins/aws-tools.env`) at pinned versions and refuse a sha256
@@ -1402,7 +1360,11 @@ of the new build resumes. It does not wait for idle. With nothing staged, the
 night's first look is the lane's full check; every 15 minutes after it until
 06:00 it looks again with `check({ installedOnly: true })` (`overnight.RECHECK_MS`),
 so a build an install manager installs later that night still comes in that
-night. A managed `checkCommand` that honours `KIROCREW_UPDATE_CHECK_SCOPE`
+night. When the first tick past a night's 06:00 end finds that the night never
+ran while the app was running (the computer asleep from before its window until
+after it, say), it leaves one `[update]` line naming that night. After a sleep
+through several nights only the last is named, and a wake inside a later night's
+window runs that night and names none. A managed `checkCommand` that honours `KIROCREW_UPDATE_CHECK_SCOPE`
 makes no remote lookup for these looks; one that ignores it runs its full check,
 and the feed lane skips them. It runs on macOS, Windows
 and a Linux AppImage (`overnight.installsUnattended`); a .deb or .rpm asks for a

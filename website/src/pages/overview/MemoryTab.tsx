@@ -23,6 +23,7 @@ import {
   useMemoryStores,
 } from './MemoryStoreCard'
 import { MemoryEmbeddedLine } from './memoryPage/MemoryEmbeddedLine'
+import { MemoryUndecodableNotice } from './memoryPage/MemoryUndecodableNotice'
 import { MemoryGraphPanel } from './memoryPage/MemoryGraphPanel'
 import MemoryRetiredCard from './MemoryRetiredCard'
 import MemoryBackupsCard from './MemoryBackupsCard'
@@ -695,7 +696,11 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
     setRemindersSaving(true)
     try {
       await api.saveMemorySettings({ pinned_memory: on ? 'enforce' : 'off' })
-      setPinnedMemory(on)
+      // The switch shows what the runtime applies, read back from the server: off
+      // on a half-read config even after an on was saved. The saved value stands
+      // in when that read fails.
+      const read = await api.memorySettings().catch(() => null)
+      setPinnedMemory(read ? (read.pinned_memory ?? 'off') !== 'off' : on)
       // Each chat's Pinned memory item and pin lines follow the switch at once.
       void queryClient.invalidateQueries({ queryKey: ['chat-pinned-memory'] })
     } catch (e: unknown) {
@@ -829,7 +834,7 @@ function GlobalMemoryTab({ switcher, switcherLine, notices, refreshTrigger, onDi
   }
   const globalLabel = i18nT('memoryPage.global_memory')
   return (<>
-    <MemoryPageShell id="default" label={globalLabel} onDraftChange={onNewDraft} switcher={switcher} switcherLine={switcherLine} notices={notices} embedded={<MemoryEmbeddedLine store="" />} mountAll initialTab={keptTab ?? (focusFailures ? 'failures' : focusGraph ? 'graph' : focusSettings ? 'settings' : 'memories')} onTabChange={onTabChange} canCreate canRecall onCreated={() => { void showLessons('load') }}
+    <MemoryPageShell id="default" label={globalLabel} onDraftChange={onNewDraft} switcher={switcher} switcherLine={switcherLine} notices={<>{notices}<MemoryUndecodableNotice gate={leave} /></>} embedded={<MemoryEmbeddedLine store="" />} mountAll initialTab={keptTab ?? (focusFailures ? 'failures' : focusGraph ? 'graph' : focusSettings ? 'settings' : 'memories')} onTabChange={onTabChange} canCreate canRecall onCreated={() => { void showLessons('load') }}
       memories={controls => <>
         {/* With vector memory off the store has no records to list; its lessons are the card below. */}
         {!(vectorSettled && !vectorActive) && <MemoryList jump={controls.jump} store="default" storeName={globalLabel} privateMemory={false} focusKey={focusLessons ? focusLessonKey : undefined} focusLessons={focusLessons}

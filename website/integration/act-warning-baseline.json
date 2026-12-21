@@ -1,12 +1,5 @@
 [
-  "src/pages/members/MembersPage.newCrewmate.test.tsx",
-  "src/pages/settings/decisionsCard.test.tsx",
   "src/test/ArtifactsPageCoverage.test.tsx",
-  "src/test/ChatInput.approval.test.tsx",
-  "src/test/ChatPage.dirStaging.test.tsx",
   "src/test/ChatPage.sid.test.tsx",
-  "src/test/FolderConfigModal.test.tsx",
-  "src/test/LexicalComposerInput.test.tsx",
-  "src/test/SettingsChatPanelCoverage.test.tsx",
   "src/test/toolDisclosureKey.renderSite.test.tsx"
 ]

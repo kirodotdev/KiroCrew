@@ -23,6 +23,7 @@ import hashlib
 import logging
 from collections.abc import Mapping
 from datetime import datetime, timezone
+from typing import Any
 
 from kiro_crew.auth.provider import KasAuthProvider
 from kiro_crew.auth.store import KasToken, TokenStore
@@ -112,9 +113,10 @@ def vault_holds_identity(*, warn: bool = True) -> bool:
 def api_key_sign_in_applies(environ: Mapping[str, str], *, warn: bool = True) -> bool:
     """True when a spawn of Crew's own engine bundle signs in with ``KIRO_API_KEY``.
 
-    All four must hold: the operator turned ``agent.kas_api_key_sign_in`` on, KAS
-    machine mode is off (``kas_machine.configured_machine_auth``; it wins, as the
-    spawn strips the key there), the vault holds no identity
+    All four must hold: ``agent.kas_api_key_sign_in`` is on as it applies
+    (:func:`api_key_sign_in_setting`: saved on, or unset on an install that used
+    Kiro CLI), KAS machine mode is off (``kas_machine.configured_machine_auth``; it
+    wins, as the spawn strips the key there), the vault holds no identity
     (:func:`vault_holds_identity`; a stored sign-in wins, as in
     :class:`KasAuthProvider`) or ``agent.kas_api_key_first`` puts the key ahead of
     it (never on a workload-identity host), and the key is set in *environ* or the
@@ -161,6 +163,68 @@ def api_key_waits_on_sign_out(environ: Mapping[str, str], *, warn: bool = True) 
         return False
 
 
+def container_api_key_verdict(environ: Mapping[str, str]) -> str:
+    """The container entrypoint's three answers about ``KIRO_API_KEY``, as words.
+
+    ``key``/``nokey``: the key is set in *environ* or the data home's ``.env``,
+    read by the credential parser the gateway uses. ``on``/``off``:
+    ``agent.kas_api_key_sign_in`` as the load merges it (``config.local.json``
+    over ``config.json``) and reads it (a real bool, else off); with the key set
+    in neither file, as :func:`api_key_sign_in_setting` answers it (on for an
+    install that used Kiro CLI). ``local``/``base``/
+    ``none``/``overlay-invalid``: which file sets that key, so a note names the write
+    that changes the effective value (``kirocrew config set --local`` for the overlay;
+    ``overlay-invalid`` when ``config.local.json`` replaces the ``agent`` section with a
+    value that is not an object, which must be fixed there).
+    ``docker/entrypoint.sh`` reads these instead of grepping files. It says nothing
+    about which credential a chat uses: a stored sign-in can come before the key
+    (:func:`api_key_sign_in_applies`), and that answer needs the full load and the
+    vault. Read-only: no full configuration load, which can rewrite ``config.json``
+    and the entrypoint never writes an existing one. Blocking file IO. Raises when
+    the ``.env`` cannot be read, so the entrypoint says so rather than guessing.
+    """
+    from kiro_crew.config.fields import _safe_bool
+    from kiro_crew.config.loader import CRED_KIRO_API_KEY, read_env_file_credential
+    from kiro_crew.config.loader_credentials import env_path
+    from kiro_crew.config.loader_locations import (
+        config_local_path,
+        config_path,
+        read_merged_config_files,
+    )
+
+    key = bool((environ.get(CRED_KIRO_API_KEY) or "").strip())
+    if not key:
+        # The shared reader answers "" for an unreadable file too; only a
+        # definitive read proves the key is absent.
+        definitive: list[bool] = []
+        key = bool(read_env_file_credential(CRED_KIRO_API_KEY, definitive=definitive))
+        if not key and definitive != [True]:
+            raise OSError(f"cannot read {env_path()}")
+    base, local = config_path(), config_local_path()
+    # Whole documents merged first, as the load merges them: an overlay that
+    # replaces the section (``"agent": null``) leaves no switch, so it reads off.
+    merged = read_merged_config_files(base, local)
+    # No ``agent`` section at all leaves the switch unset, as an empty one does.
+    agent = merged.get("agent") if "agent" in merged else {}
+    if not isinstance(agent, dict):
+        # A non-object section in the overlay replaces the whole one: a write to
+        # config.json cannot turn the switch on, so name the overlay as its owner.
+        overlay = read_merged_config_files(local)
+        owner = "overlay-invalid" if "agent" in overlay else "none"
+        return f"{'key' if key else 'nokey'} off {owner}"
+    on = _safe_bool(agent.get("kas_api_key_sign_in"), False)
+    owner = "none"
+    for name, path in (("local", local), ("base", base)):
+        section = read_merged_config_files(path).get("agent")
+        if isinstance(section, dict) and "kas_api_key_sign_in" in section:
+            owner = name
+            break
+    if owner == "none" and "kas_api_key_sign_in" not in agent:
+        # Unset reads as the gateway reads it: on for an install that used Kiro CLI.
+        on = _unset_sign_in_reads_on()
+    return f"{'key' if key else 'nokey'} {'on' if on else 'off'} {owner}"
+
+
 def _api_key_first() -> bool:
     """``agent.kas_api_key_first``: the key comes before a stored sign-in.
 
@@ -179,17 +243,82 @@ def _api_key_first() -> bool:
 
 
 def _api_key_sign_in_offered(environ: Mapping[str, str]) -> bool:
-    """The opt-in is on, KAS machine mode is off and the key is set: what
-    :func:`api_key_sign_in_applies` and :func:`api_key_waits_on_sign_out` share."""
+    """KAS machine mode is off, the key is set and :func:`api_key_sign_in_setting`
+    is on: what :func:`api_key_sign_in_applies` and :func:`api_key_waits_on_sign_out`
+    share. The setting is read last, so a host with no key never reads the install's
+    Kiro CLI history."""
     from kiro_crew.agent_sdk.kas_bundle import kiro_cli_api_key_set
     from kiro_crew.agent_sdk.kas_machine import configured_machine_auth
-    from kiro_crew.config.loader import KiroCrewConfig
 
     return (
-        bool(KiroCrewConfig.load().agent.kas_api_key_sign_in)
-        and configured_machine_auth() is None
+        configured_machine_auth() is None
         and kiro_cli_api_key_set(environ)
+        and api_key_sign_in_setting()
     )
+
+
+def api_key_sign_in_setting() -> bool:
+    """``agent.kas_api_key_sign_in`` as it applies: the saved value, else the install's history.
+
+    A value saved in ``config.json`` or the ``config.local.json`` overlay wins,
+    ``false`` included, which is what "Remove key" on Settings > Kiro account
+    writes. With none saved, an install that used Kiro CLI before the upgrade
+    (:func:`kiro_crew.kiro_cli_install.install_used_kiro_cli`) answers True and any
+    other install False
+    (the ``a-kiro-api-key-signs-in-an-install-that-used-kiro-cli`` entry in
+    ``docs/decisions/``).
+    A config that is unreadable or read degraded answers the loaded value: a
+    document that cannot be read may hold the owner's ``false``. Every reader of
+    the key sign-in goes through here. Blocking file IO; raises what the load raises.
+    """
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config.loader_document import merged_raw_agent_section
+    from kiro_crew.kiro_cli_install import install_used_kiro_cli
+
+    config = KiroCrewConfig.load()
+    if config.agent.kas_api_key_sign_in:
+        return True
+    if not _read_whole(config):
+        return False
+    if "kas_api_key_sign_in" in merged_raw_agent_section():
+        return False
+    return install_used_kiro_cli(config)
+
+
+def _read_whole(config: Any) -> bool:
+    """Whether *config* was read whole: no file unreadable, no ``agent`` section degraded.
+
+    A config read otherwise may hold the owner's ``false`` that the read lost, so
+    an unset ``agent.kas_api_key_sign_in`` is not answered from the install there.
+    """
+    from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
+
+    degraded = getattr(config, "degraded_sections", None) or ()
+    return not (
+        getattr(config, "_base_unreadable", False)
+        or getattr(config, "_overlay_unreadable", False)
+        or "agent" in degraded
+        or DEGRADED_WHOLE_CONFIG in degraded
+    )
+
+
+def _unset_sign_in_reads_on() -> bool:
+    """Whether an unset ``agent.kas_api_key_sign_in`` reads on, with no config write.
+
+    :func:`api_key_sign_in_setting`'s answer for an unset key, from a config built
+    without the load's write-back (``read_config_document`` then ``build_config``),
+    for the container entrypoint, which never rewrites ``config.json``. Blocking;
+    never raises: a config that cannot be built reads off.
+    """
+    from kiro_crew.config.loader_pipeline import build_config, read_config_document
+    from kiro_crew.kiro_cli_install import install_used_kiro_cli
+
+    try:
+        config = build_config(read_config_document())
+    except Exception:  # noqa: BLE001 - an unbuilt config keeps the switch off
+        logger.debug("could not build the config for the key sign-in default", exc_info=True)
+        return False
+    return _read_whole(config) and install_used_kiro_cli(config)
 
 
 #: The stored-identity fields that name WHICH account the vault is signed in as.

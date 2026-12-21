@@ -1,8 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo, lazy, Suspense } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Search, BookOpen, Circle, Network, FolderSync, HelpCircle, FileText, X, Copy, Settings } from 'lucide-react'
-import { Btn, Input, SearchInput, Badge, EmptyState, ContentSkeleton } from '../../components/ui'
-import Clickable from '../../components/Clickable'
+import { Search, BookOpen, Circle, Network, FolderSync, HelpCircle, FileText, Copy, Settings } from 'lucide-react'
+import { Btn, Input, SearchInput, EmptyState, ContentSkeleton } from '../../components/ui'
 import Modal from '../../components/Modal'
 import SimpleSelect from '../../components/SimpleSelect'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -304,7 +303,6 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
   // source would otherwise be swept into a bulk Delete).
   const [visibleBySource, setVisibleBySource] = useState<Record<string, KnowledgeItem[]>>({})
   const searchRef = useRef<HTMLDivElement>(null)
-  const entitySectionRef = useRef<HTMLDivElement>(null)
   const listContainerRef = useRef<HTMLDivElement>(null)
   const limit = query ? 20 : MAX_PAGE_SIZE
   // Source-first list: when nothing is searched the top level renders one row
@@ -411,12 +409,6 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
     }
     wasSyncingRef.current = isSyncing
   }, [sources, queryClient])
-
-  const { data: entityItems = [], error: entityItemsError } = useQuery({
-    queryKey: ['knowledge-entity-items', selectedEntity],
-    queryFn: () => knowledgeApi<KnowledgeItem[]>(`/entities/by-name/${encodeURIComponent(selectedEntity!)}/items`),
-    enabled: !!selectedEntity,
-  })
 
   // One row per source that has at least one matching item, ordered the way the
   // Sources tab orders them (most recently updated first) with the sourceless
@@ -556,12 +548,6 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
   useEffect(() => {
     setSelectedItems(new Set())
   }, [page, query, typeFilter, statusFilter, namespaceFilter, sortOrder, addedFrom, addedTo])
-
-  useEffect(() => {
-    if (selectedEntity && entitySectionRef.current) {
-      entitySectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-    }
-  }, [selectedEntity])
 
   const handleVisibleItemsChange = useCallback((sourceId: string, groupItems: KnowledgeItem[] | null) => {
     setVisibleBySource(prev => {
@@ -860,34 +846,10 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
         ) : tab === 'graph' ? (
           <div className="flex flex-col gap-4 flex-1 min-h-0">
             <Suspense fallback={<ContentSkeleton />}>
-              <KnowledgeGraph highlightEntity={selectedEntity} onSelectEntity={(name) => {
-                setSelectedEntity(name)
-              }} />
+              {/* A tapped entity lists its documents over the graph (KnowledgeEntityDetail). */}
+              <KnowledgeGraph selectedEntity={selectedEntity} onSelectEntity={setSelectedEntity}
+                onOpenItem={id => { setSelectedId(id); setTab('list') }} />
             </Suspense>
-            {selectedEntity && (
-              <div ref={entitySectionRef} className="border border-accent/30 rounded-lg p-4 bg-accent/5">
-                <div className="flex items-center gap-2 mb-2">
-                  <span className="text-sm font-medium text-text-strong">{i18nT('pages.knowledge.index.items_mentioning')} <Badge variant="aim">{selectedEntity}</Badge></span>
-                  <Btn className="border-border-strong bg-bg-elevated" aria-label={i18nT('pages.knowledge.index.clear_entity_selection')} onClick={() => { setSelectedEntity(null) }}><X size={12} /></Btn>
-                </div>
-                {/* Above any list from an earlier read, so a failed refresh is not passed off as current. */}
-                <ErrorNotice
-                  askAgent
-                  className="mb-2"
-                  testId="knowledge-entity-items-error"
-                  title={i18nT('pages.knowledge.index.entity_items_load_failed')}
-                  message={entityItemsError ? failureText(entityItemsError) : ''}
-                />
-                {entityItemsError && entityItems.length === 0 ? null : entityItems.length === 0 ? <span className="text-[13px] text-muted">{i18nT('pages.knowledge.index.no_items_found')}</span> : (
-                  <div className="flex flex-col gap-1">
-                    {entityItems.map(it => (
-                      <Clickable key={it.id} onClick={() => { setSelectedId(it.id); setTab('list') }}
-                        className="text-[13px] text-accent hover:underline">{it.title}</Clickable>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
           </div>
         ) : tab === 'settings' ? (
           <SettingsTab />

@@ -176,22 +176,7 @@ SAFE_SITES: dict[str, str] = {
 #: Sites whose fix waits on an open pull request that changes the same file. A row
 #: that matches no site any more fails like a stale SAFE_SITES row: the pull request
 #: that removes the site removes its row too.
-PENDING_SITES: dict[str, str] = {
-    **{
-        key: "waits on #44189, which changes this file"
-        for key in (
-            "scripts/ratchet_scope.py::added_lines::patch-header",
-            "scripts/ratchet_scope.py::added_lines_at::pathspec:diff",
-            "scripts/check_skill_split.py::_base_skill_files::names:ls-tree",
-            "src/kiro_crew/builtin_skills/security-conductor/scripts/check_fix_contract.py"
-            "::changed_paths::names:diff",
-            "src/kiro_crew/builtin_skills/security-conductor/scripts/check_fix_contract.py"
-            "::untracked_paths::names:ls-files",
-            "src/kiro_crew/builtin_skills/security-conductor/scripts/check_fix_contract.py"
-            "::tracked_paths::names:ls-tree",
-        )
-    },
-}
+PENDING_SITES: dict[str, str] = {}
 
 
 class Site(NamedTuple):

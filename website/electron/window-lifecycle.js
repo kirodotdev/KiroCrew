@@ -190,6 +190,10 @@ function createWindowLifecycle(options) {
     // Whether a webContents's mic request may raise macOS's one-shot prompt
     // (runtime/window/session-security.js).
     mayAskForMic = () => true,
+    // Told about every main window as it is built, the first and any rebuilt
+    // one, so a per-window listener (main.js's Windows session-end stop) is
+    // armed on a rebuilt window too.
+    onMainWindowCreated = () => {},
   } = options || {};
 
   if (!electron) throw new Error("createWindowLifecycle: electron is required");
@@ -525,6 +529,11 @@ function createWindowLifecycle(options) {
 
     mainWindow = new BaseWindow(opts);
     mainWindowShown = !hidden;
+    try {
+      onMainWindowCreated(mainWindow);
+    } catch (error) {
+      glog("main window: created hook failed: " + (error && error.message));
+    }
     // Maximized has no constructor option; the bounds above stay its restore frame.
     if (hidden) {
       const win = mainWindow;

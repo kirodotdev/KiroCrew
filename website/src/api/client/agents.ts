@@ -77,6 +77,8 @@ export interface BotChannelConnection {
   allow_senders: string[]
   /** The conversations the Bot listens in; empty is every conversation. */
   allow_conversations?: string[]
+  /** The owner's own member id on the chat app; empty when unset. */
+  owner_id?: string
   /** The channels policy denied this entry when Kiro Crew started; a restart does not start it. */
   denied?: boolean
   /** The host has not started this entry as it is now. */
@@ -89,6 +91,8 @@ export interface BotChannelsRead {
   preview: boolean
   channel_types: string[]
   connections: BotChannelConnection[]
+  /** The built-in Slack's saved owner id, for a new connection's owner field; empty when none. */
+  saved_owner_id?: string
 }
 
 /** `PUT /api/members/{slug}/channels/{kind}`. A token left out keeps the stored one. */
@@ -99,6 +103,8 @@ export interface BotChannelSave {
   allow_senders: string[]
   /** Empty is every conversation; left out keeps the stored list. */
   allow_conversations?: string[]
+  /** The owner's own member id on the chat app; empty clears it, left out keeps it. */
+  owner_id?: string
 }
 
 export interface MemberRosterRow {

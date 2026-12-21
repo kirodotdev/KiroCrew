@@ -91,6 +91,14 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # The ``pinned_memory`` tool's gateway leg. MCP-only: it changes the
         # pinned memory of the caller's attested session. No browser caller.
         "/api/pinned-memory",
+        # The ``memory_rate`` tool's gateway leg. MCP-only: it writes a verdict on a
+        # memory of the caller's own store, and the dashboard never rates. No
+        # browser caller.
+        "/api/memory/rate",
+        # The ``submit_result`` tool's gateway leg: it keeps the result of the
+        # caller's own ``json_schema`` turn (``handlers/crew_api_turn_result.py``).
+        # MCP-only, for the attested session. No browser caller.
+        "/api/crew-api/turn-result",
         # Computer use: the live-view (PiP) frame ingress. STRICT for the same
         # reason as ``invoke`` — its body is a frame of the operator's own desktop
         # and its only caller is this gateway's own capture thread, so no browser

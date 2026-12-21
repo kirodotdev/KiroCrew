@@ -1339,12 +1339,15 @@ def migrate_existing_crewmates(
                 continue
             verified.append(name)
             continue
-        shadow = _crew_owned_shadow(cfg, name) if _shadowed_by_user_agent(name) else None
+        # A hit is kept for the pass; only a miss is looked up again below, as a
+        # spec another process held open may be readable by then.
+        shadowed = _shadowed_by_user_agent(name)
+        shadow = _crew_owned_shadow(cfg, name) if shadowed else None
         if shadow is not None:
             # The shadowing spec is this crewmate's own private copy, which Kiro
             # Crew wrote: it moves, and the copy is retired before its repoint.
             retire[name] = shadow
-        elif _shadowed_by_user_agent(name):
+        elif shadowed or _shadowed_by_user_agent(name):
             # A user-level agent Kiro Crew does not own carries the crewmate's id,
             # so a file under that id would never be read: resolution prefers the
             # user level. Kept where it is, said once; that spec is never written.

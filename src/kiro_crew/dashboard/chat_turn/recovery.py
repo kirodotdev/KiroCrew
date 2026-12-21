@@ -236,6 +236,11 @@ async def _note_cycle_failure(
       the same bug every interval is exactly the no-progress waste this bound
       ends.
 
+    A spent usage limit (the ``usage_limit`` tag, read with ``getattr`` like the
+    others) is charged as ``spent_limit``: no cycle can pass it before it resets,
+    so the service charges the whole streak and the loop stands down before its
+    next cycle rather than after five failed ones.
+
     Scoped to the fired loop by BOTH its id (``loop_id``) AND its config
     generation (``expected_generation``), captured at fire time, so neither a
     stale completion of a since-revised loop (A->B->A) nor a stale completion of
@@ -273,7 +278,10 @@ async def _note_cycle_failure(
         svc = _autonudge_failed_get()
         if svc is not None:
             await svc.notify_cycle_failed(
-                slot_key, loop_id=loop_id, expected_generation=expected_generation
+                slot_key,
+                loop_id=loop_id,
+                expected_generation=expected_generation,
+                spent_limit=getattr(exc, "usage_limit", False) is True,
             )
     except Exception:
         logger.debug("autonudge.notify_cycle_failed failed", exc_info=True)

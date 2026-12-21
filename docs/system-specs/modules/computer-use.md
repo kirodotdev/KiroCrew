@@ -8450,9 +8450,10 @@ runner's display.
 
 The desktop agent is a chat the owner starts from a small panel over the app they are
 using on a Mac. The agent runs the same eleven tools through the same chokepoint; the
-desktop agent adds a hold on its own run, a screenshot switch, and eight owner-only
-routes. There is no Realtime path, no structured dispatch and no desktop text
-channel.
+desktop agent adds a hold on its own run, a screenshot switch, a hands-free voice
+session, and nine owner-only routes. There is no Realtime path and no structured
+dispatch. Its one decision point is `voice.addressed`, on the strict `desktop_text`
+scope ([The hands-free voice session](#the-hands-free-voice-session)).
 
 **The chat.** `POST /api/computer-use/desktop-agent/ask` makes or reuses a slot of
 origin `SlotOrigin.DESKTOP_AGENT` (`"desktop_agent"`), the newest one unless the body
@@ -8700,7 +8701,8 @@ pose (floating, still under reduced motion), a chip with the state word (`Workin
 capsule, a caption with the newest step's words for 4 s (`STEP_CAPTION_MS`), two lines
 at most with an ellipsis; the caption box's padding sits outside the clamped lines, so
 no part of a third line shows in it. A press anywhere on the capsule but Stop and
-Resume (the ghost, the chip's word, the caption or the room between them), or on its
+Resume (and the Send control for kept words while it shows: each takes its own press), that is the
+ghost, the chip's word, the caption or the room between them, or on its
 still copy while the capsule changes face (below), opens the island on its release
 wherever the release lands (`DesktopAgentMark.tsx` `useCapsulePress`): the document
 hears the release in its capture phase, so the press still opens when the caption under
@@ -8723,9 +8725,10 @@ order, so inline thinking, a choice marker such as `[OPTIONS: a | b]`, a discuss
 card's marker and steering acknowledgments never show in the caption or the island's
 reply) for 8 s (`REPLY_CAPTION_MS`), then fades and hides the panel (the view changes
 in the render the run ended in, so no frame shows the pill between); one that ended
-not done (an error, its last step failed with no Stop from the person, Computer Use
-turned off) keeps the stopped pose, `Not done` and its caption until the person opens
-it. How a run ended (`islandEnding`) is also what the status line and the opened
+not done (the run's own error, its last step failed with no Stop from the person,
+Computer Use turned off) keeps the stopped pose, `Not done` and its caption until the
+person opens it; a capture's error (the voice's, the listening that stopped) shows,
+and leaves the ending as the run made it. How a run ended (`islandEnding`) is also what the status line and the opened
 island's row say and the pose its ghost takes, whatever reason the State gives: a turn
 that ended on a refused step reads `Not done`, never `Done`, and a run the person
 stopped reads `Stopped` even when its last step failed, since the Stop refuses the
@@ -8797,11 +8800,22 @@ exhaustive switch: `dispatched` confirms the row, `queued` drops it for the chat
 queue row, `unknown` changes nothing, `refused` and `transport-error` give the words
 back with the error and release the hold through the panel's one Stop unless a Stop
 was pressed since the send. `response-late` with `unsent` (a Stop cancelled the POST)
-gives the words back and nothing else. Any other `response-late` gives the words back
-with the line "Not confirmed yet", then reads the chat's echo, its turn, the State and
-`GET /api/chat/slots`: a turn that started keeps the run and the words leave the field
-again; no turn releases a held run through the one Stop and says the send failed;
-nothing readable leaves the words, the line and Stop. Nothing is ever sent again on
+gives the words back and nothing else. Any other `response-late` shows the line "Not
+confirmed yet" and reads the chat's echo, its turn, the State and
+`GET /api/chat/slots`. The field's words come back at once; other words (an
+utterance's, a question card's answer), and the field's while a hands-free session is
+open, come back only once that read says no turn took them or says nothing, so an
+open session never keeps for a later utterance words a turn took. A turn that started keeps the run and the field's words leave it again;
+no turn releases a held run through the one Stop and says the send failed; nothing
+readable leaves the words, the line and Stop. A steer (the field's words while the
+turn runs, an utterance meant for the agent during a live run, a native question
+card's answer) carries a minted `sendId`, and its receipt follows chat-core's one
+steer policy (`applySteerReceipt`), as the chat's own steers do: the panel decides no
+steer's outcome itself. A `response-late` or `transport-error` whose echo with that
+`sendId` already reached the chat (`selectSendConfirmed`) stays sent, with nothing
+handed back and no line; otherwise `refused` and `transport-error` give the words back
+with the error and `response-late` gives them back with the line. The turn a steer
+goes into holds the run, so no Stop releases a hold for it. Nothing is ever sent again on
 its own; words a send or steer did not deliver come back into a focused field. A send
 that hands its words back is no run's ending, so once nothing runs they show on the pill,
 never on a mark with an earlier run's steps and reply: `useIslandView` takes a live span's
@@ -8812,7 +8826,14 @@ let go of. They outlive the panel's document: on `pagehide` (a quit, a relaunch 
 as the Permissions card's **Restart Kiro Crew** or an update's **Restart now**, a
 reload) words that are not blank are parked in `localStorage`
 (`UNSENT_WORDS_STORAGE_KEY`), and the next panel document starts with them in its
-field and removes the parked copy, so they come back once. A page shown again from
+field and removes the parked copy, so they come back once. With a hands-free session
+open the session says which words those are (`useHandsFreeSession` `draft`, a read
+with no effect): the field its `restoreField` check would leave, which is the field
+from before the utterance while the field holds exactly the voice's last write, and
+the field as it stands otherwise, with words a send handed back joined to either. So
+an utterance in progress, which no check has judged, is never parked. With no
+session open the field is parked as it is, push-to-talk dictation included, since
+only the person speaks to the field then. A page shown again from
 the back/forward cache removes it too, since its field still holds them. A send while the panel has no State yet (its first read still out or
 failed, and no frame since) keeps the chat `ask` readied and the run it set going in
 the panel itself until the first State arrives: the chat's rows show, the status
@@ -8847,7 +8868,14 @@ paused or stopped run stays as the State says. The status reads `Stopping` from 
 so does a live run the State says was stopped for any reason but Computer Use turned
 off (`panelStatusKey`), whoever sent the stop (this panel, the shell, or a panel
 document before this one): while its chat's turn still winds down it reads
-`Stopping`, never `Working`, and keeps its Stop.
+`Stopping`, never `Working`, and keeps its Stop. A capture, or an open hands-free
+session, reads `Listening` only while no run is live: while one is, the status, the
+ghost and the mark's word are the run's (`Working`, `Paused`, `Stopping`), though the
+microphone stays open. While it listens and a reply is read aloud (`chat.voicePlaying`
+or `chat.voicePreparing`, from the request of its first sentence until it ends or is
+stopped, also while its next sentence loads), the status and the field's placeholder
+read `Reading aloud` instead, the words of the chat's own playback bar, with the
+ghost's listening mood.
 Stop is the danger button, not the primary one, named `Stop` throughout. The chat's own slot-scoped
 `PendingQuestionCard` and approval row render in the panel: a deny-override card
 keeps the chat's `DenyOverrideDropdown` and `DenyOverrideWarning`, every other card
@@ -8911,7 +8939,7 @@ button is the renderer's one request. The tray's Stop, the shortcut pressed whil
 panel reports a live run, the panel going away during a run and quitting are the
 Electron shell's (`runtime/desktop-agent/index.js` `shellStop`, sent by
 `run-stop.js`). The shell sends `desktop-agent:shell-stop` to the panel, which then
-only ends its own listening, its unanswered sends and a reply waiting to be spoken
+only ends its own listening, its unanswered sends and the reply being read aloud
 (`stopLocally`). The shell keeps one stop in flight: a press while it is out joins it,
 and a quit while it is out sends none. A press after it answered is another Stop; a
 second stop while the first is pending is `stop_slot_turn`'s hard kill, which only a
@@ -8999,6 +9027,29 @@ run. The tray keeps Stop until one of those answers says the run is `idle` or
 reaches the stop route itself, and stays while a run is live even with the agent
 turned off.
 
+**When the panel window hides.** The panel never listens while its window is hidden.
+Whatever hides it (the agent turned off, which Settings' Clear shortcut does, the
+gateway no longer this app's, a run that ends with either, the panel's own hide, or
+macOS), the window's own `hide` event has the shell send `desktop-agent:panel-hidden`
+to the document it shows then (`panel-window.js` `onHidden` and `notify`, never kept
+for a document that loads later). A screen lock, which leaves the window on screen
+behind it, sends the same notice (`powerMonitor`'s `lock-screen`, emitted on macOS
+and Windows only, as for the dashboard's relay in `session-lock.js`, which reaches
+only dashboard views), and until `unlock-screen` a press or the tray's Ask starts
+nothing; a press during a run still stops it. The Ask app's Quit sends it too
+(`askAppQuit`, above), and changes nothing else. Each notice also drops a press still
+waiting for the document to load (`panel-window.js` `drop`), and the preload drops a
+press it kept for the page's first subscriber when the notice arrives first. The panel ends its listening on it
+(`onPanelHidden`, which is `stopListening`) as Stop listening ends it: the session closes as
+two Escapes close it, a plain capture stops as a draft, a start still waiting for the
+microphone status opens nothing, and one whose microphone or audio is still opening
+records nothing (`wanted`, below). A reply read aloud stops with it while a hands-free session
+listens or a start that opens one is out (`handsFreeListening`), also while its next
+sentence loads or is still on its way. With no session a reply
+plays on, as it does when a finished run's mark fades and hides the panel. A
+document that reports listening while the window is hidden or the screen is locked
+(a press it heard only after either) is told the same.
+
 **The Ask app** (`website/electron/native/ask-app/`). A small Mac app, Ask Kiro Crew
 (Ask Kiro Crew Nightly, Ask Kiro Crew LTS), nested at
 `Contents/Applications/Ask <display name>.app` in the desktop app, with the bundle id
@@ -9039,18 +9090,40 @@ launch, once the hand-off started it, or at the check below), a dispatch source 
 its pid for the kernel's exit event, beside the workspace's termination notification,
 which can arrive late or not at all for a hidden app. A hand-off before the app runs
 arms a 60 s check: the app still absent then, the Ask app quits; running, its pid is
-watched. No path leaves the Ask app running without its containing app. Its Quit only
-quits it: the panel keeps its own Stop and hide. The ids in its Info.plist are
+watched. No path leaves the Ask app running without its containing app. The person's
+Quit (the Dock's, Cmd-Q, a quit Apple Event, a logout) quits it and first tells its
+containing app (`AskQuitAsked`): while that app runs (`runningContainer`, by its path and
+id), `applicationShouldTerminate:` opens `kirocrew://ask/quit` at it with
+`activates = NO` and answers `NSTerminateLater`, and the quit goes on once that open
+answered or after `kQuitLinkWaitSeconds` (1 s), whichever comes first, once
+(`AskQuitTold`). AppKit runs the main run loop in its modal panel mode while a quit
+waits, so that wait is scheduled in the common modes (`NSRunLoopCommonModes`, in
+`allowed-symbols.txt` for it). With the containing app not running nothing is opened,
+since the link would start it, and the Ask app's own quit once that app is gone opens
+nothing either. LaunchServices has no open that only reaches a running app except an
+Apple Event, which would raise an Automation prompt, so a containing app that exits
+between that read and the open is started by the link. A crash of the Ask app runs no
+quit and sends nothing. The panel keeps its own Stop and hide. The ids in its Info.plist are
 the ones the build uses: the `beforePack` hook `scripts/ask-app-stage.js` stages the Ask
 app at the start of every macOS pack with electron-builder's own app id
 (`packager.appInfo.id`, so a `-c.appId=` override counts).
 
-The shell takes exactly that link (`deep-link.js`) and hands it to the owner, never to
-the dashboard (`deep-link-handler.js`). It compares the string it was handed with the
-link character by character, ignoring only ASCII case, and never a parsed URL, whose
-normalization would turn a dot segment, an escape, a tab or newline, an empty user or
-port, or a trailing slash into it: every other spelling and every path under it is
-refused. `kirocrew://ask` is `ask()`: while the agent is usable it
+The shell takes exactly those two links (`deep-link.js`) and hands them to the owner,
+never to the dashboard (`deep-link-handler.js`). It compares the string it was handed
+with each link character by character, ignoring only ASCII case in the scheme and host,
+and never a parsed URL, whose normalization would turn a dot segment, an escape, a tab
+or newline, an empty user or port, or a trailing slash into one: every other spelling
+and every other path under `ask` is refused. `kirocrew://ask/quit` is `askAppQuit()`:
+the owner sends the panel's document `desktop-agent:panel-hidden`, as a screen lock
+does (below), whether or not the agent is usable, so a hands-free session closes, the
+reply it reads aloud stops, its capture lets the microphone go and its socket to
+`/api/ws/stt` closes, which ends the stream at the gateway as any client's close does
+([stt-streaming](stt-streaming.md)). Nothing shows, hides, opens or stops: any program
+on the Mac can open the link, and the most it does is end the listening, which a screen
+lock any program can start also ends. A run goes on, with its Stop in the panel and the
+tray. The handler applies it at once, whether or not the agent is ready, never holds
+it, opens no route and leaves a held link as it is; a launch it started is no Ask
+launch, so its window is built shown. `kirocrew://ask` is `ask()`: while the agent is usable it
 shows the panel as the tray's Ask does, and the panel hears `desktop-agent:summon`.
 It takes the keys only while the app in front as the link arrived is still in front
 when the panel shows (`runtime/desktop-agent/front-app.js`, `lsappinfo front` read
@@ -9109,8 +9182,8 @@ line under the row (`desktopAgent.open_ask_app_failed`), which the next click cl
 
 **The routes** (`dashboard/handlers/computer_use_desktop_agent.py`): `GET
 /api/computer-use/desktop-agent` (`desktop_agent.read`) and `POST .../summon`,
-`.../ask`, `.../stop`, `.../pause`, `.../resume`, `.../panel-input`, each
-`unstable`. Every refusal body is `{"error": code, "code": code}` with a
+`.../ask`, `.../stop`, `.../pause`, `.../resume`, `.../panel-input`, `.../addressed`,
+each `unstable`. Every refusal body is `{"error": code, "code": code}` with a
 lower_snake `code`. The order: 403
 `internal_secret_required` for the internal secret, 403 `dashboard_user_required`
 for an app token, then `require_owner_for_dashboard_caller` (a Shared Crew teammate
@@ -9130,6 +9203,13 @@ during a read names no app.
 
 Panel-input answers `{"ok": true}` and is not audited when it succeeds: it moves
 nothing, and the gate audits a refusal.
+
+Addressed takes `{"text", "last_line", "spoke_recently"}` (each optional; 400
+`invalid_text`, `invalid_last_line` or `invalid_spoke_recently` for a wrong type, and
+the 4 KiB body cap), answers 409 `computer_use_off` while Computer Use is off, and
+otherwise `{"answer": "act" | "reply" | "none"}` from
+`computer_use/desktop_agent/addressed.py` `judge`. Nothing of the text is logged, and
+a judged utterance is not audited: one judged none may be other people's talk.
 
 `GET /api/computer-use/desktop-agent/settings-window`
 (`desktop_agent.settings_window`, `unstable`, in
@@ -9158,7 +9238,348 @@ is polled four times a second while the guide shows and moves nothing. Pinned by
 
 **Config.** `computer_use.desktop_agent.speak_replies` (default off) is a panel
 preference in `config.json`, parsed in `load()` and reported in the `State`. It
-grants no capability and applies live.
+grants no capability and applies live. While it is on and the panel shows the
+desktop chat, the panel registers that chat with `lib/autoSpeakSlots.ts`
+(`speakRepliesOf(slot, { clientFallback: true })`), and the dashboard's auto-speak path
+(`hooks/websocket/voicePlayback.ts`, voice-streaming.md "Dashboard auto-speak")
+reads its replies aloud sentence by sentence as they stream, whatever Settings >
+Voice's auto-speak says. A gateway that cannot synthesize them (`voice_unavailable`)
+has the webview's own speech read them instead, each sentence after the one before. Every Stop, the shortcut and the switch to voice end the
+reading (`stopSpeaking`, the `voice-stop` event) in either input mode, and starting
+to listen ends it too.
+
+### The hands-free voice session
+
+**Opening and closing** (`website/src/pages/desktop-agent/useHandsFreeSession.ts`,
+rules in `handsFree.ts`). With voice chosen, voice input ready, streaming in effect
+(`voice.streamEnabled`: `stt.streaming` on, with a provider and a browser that can
+stream) and Computer Use on (`State.available`), the switch to voice and the shortcut
+open a session instead of one capture; with Computer Use off they start one plain
+capture into the field, as with voice off, because a session listens to the room, and
+without streaming they do too, because only a stream's endpoints end an utterance (a
+batch capture would never end one). A session stays open across
+turns, and while it is open the panel does not hide after a run ends; it goes back to
+the listening pill. It closes on Stop, on Stop listening (a recorder's stop,
+`CircleStop` in the accent color, that takes the voice switch's place beside the field
+while it listens, so the row gains no control; the switch stays on Command+D;
+`stopListening`; outside a session it stops a plain capture as a draft; while a reply
+is read aloud, also while its next sentence loads (`voicePlaying` or `voicePreparing`),
+the same control is named Stop reading (the playback bar's Stop), shows that name next to its icon,
+widening to show it and narrowing back once the reply is over, and stops only the
+reply (`stopReply`, `stopSpeaking`): the session listens on; Stop listening itself
+also stops a reply still to come in a session, as the panel window hiding does), two Escapes
+within `DOUBLE_ESCAPE_MS` (600 ms; one Escape keeps the session and does not hide the panel; a held key's repeats are not presses, so they neither arm, close nor hide; the opened island's own
+Escape, which folds it, stands down while a session is open, so the island folds on
+the Escape after the two), the shortcut, the switch to
+typing, typing in the field (`editedDuringCapture` while the capture records),
+the panel window hiding, whatever hid it, or the notice a screen lock or the Ask app's
+Quit sends (above), Computer Use or streaming turned off, a voice error, a capture that will not start again,
+and `SESSION_IDLE_MS` (5 minutes) without an utterance meant for the agent. A bare
+name counts as one. At that idle deadline the session first waits for a decision still
+out (bounded by the panel's `ADDRESSED_DEADLINE_MS`, below; a decision a closed session
+started is not waited for) and for an utterance in progress up to
+`FOLLOW_UP_MS`, so that utterance is judged before the close; one still in progress
+after that stays in the field. An utterance in progress there is also one the last
+endpoint said had begun (`next_began`, below) whose own end has not come, though none
+of its words reached the panel yet. The shortcut also stops a reply being read, in a session as
+everywhere else, and sends the capture as a plain send, name included: it is the
+person's own act. Typing in the field stops the capture's endpoints, so it closes the
+session and keeps the field as the person made it: the capture stops as a draft
+(`stopVoice()` with no intent), which never sends. A duplex capture's span survives
+typing before or after its words (the span model's `keepsSpanOnEdit`, set by its
+`start`), so a hypothesis or the late final still replaces the utterance's words in
+place: the field holds the person's text and at most the one utterance, never a
+partial beside its final. An edit inside the words makes them the person's, as in
+the composer (stt-streaming.md, "Frozen-prefix behaviour"). A voice error keeps the field the
+same way, the words heard before it included. That close alone settles a capture that
+ended with an error (the microphone, a dropped stream, the stream's cap), even when the
+error and the capture's end come in one commit: the capture's course takes nothing out of
+the field, keeps nothing for a press and starts no capture while `voice.error` is set,
+so the error stays in the panel's voice error notice (a start would clear it).
+Every close forgets words kept for a press, which were never the field's. Every other close takes the words
+of the utterance in progress out of the field (`cancelVoice`, then `restoreField`,
+below), because nothing judged them. With
+no capture recording or draining (a next start still out, or the wait before a retry)
+no utterance is in progress, so the field holds only the person's words and keeps
+them. A close while a start is still out
+discards it at once (`cancelVoice`), which stops the tracks it opened and closes its
+socket and context while it still waits, and leaves it unwanted (`wanted`, below), so
+it records nothing and cannot become the next session's capture. A capture that will not start again (the
+voice refuses it, or it settles without recording, every `RESTART_RETRY_MS`, 100 ms,
+`RESTART_TRIES`, 20 times) closes the session with "Listening stopped" in the panel
+(`onLost`), never silently. A next start that fails with a voice error (a microphone
+that opened with no audio track) or rejects closes it that way at once, with no
+retry, and the session takes any rejection, so none reaches the page; a first start
+the voice refuses at once closes it with the setup line saying why, and a first
+start's error closes it on that error. "Listening stopped" is a notice of its own
+(`listeningEnded`, until the next listen, and only while no voice error shows, which
+already says why), apart from the panel's `error`: a
+capture's failure, it or the voice error, shows, and never decides how a run ended,
+so a run that answered still reads `Done` (`islandEnding` reads the run's own
+failure only). A start waits for macOS's microphone status (`getMicStatus`) first; a switch to typing, Stop listening, a Stop, the Escape that hides the panel, or the panel window hiding, made
+while that answer is out opens nothing (`listenAskRef`). One made while the microphone
+opens records nothing either: every start passes `wanted`, and the start asks it
+after each of its waits, before the next step is built. `useVoiceInput` (batch) waits
+only for `getUserMedia()`, and asks it before the recorder starts; `useStreamingStt`
+(stream) asks it before it opens the socket, again once the audio module loads, before
+the context resumes, and again after the resume, before the graph connects and the
+worklet starts. A false answer stops the tracks, and from the second ask on closes
+the socket and the context as a cancel does. Every close of an audio context goes
+through `closeContext` (`lib/audioContext.ts`), which handles the rejection of a
+second close, so a start let go after a cancel already closed its context leaves no
+rejection unhandled. The panel answers it with
+`listenAskRef`, the session with its `generation`, which its close bumps. A plain
+capture's start has no record in the panel until it records, so an end of listening
+leaves it unwanted and it stops at its next ask; the session's close also discards
+its start at once (above). The Ask app's Quit sends the notice the panel window's hide
+sends (above), so a start still out then opens and records nothing either.
+
+**One capture for the whole session.** The session runs one capture,
+`startVoice({ duplex: true })`, and the microphone stays open from its open to its
+close, also when the first ask with no chat, or after New chat, makes the chat it
+asks: a duplex stream follows the panel's composer to that chat (stt-streaming.md,
+`follows`). A duplex capture opens its stream with `?endpoint=vad` (stt-streaming.md, "The
+model-free endpoint"), so the server ends each utterance from the capture's own voice
+activity, with no model, whatever `stt.endpointing` says: the session works on the
+default config, and nothing it hears reaches a model before the addressee check; it
+holds the end while the audio still holds speech. A
+duplex capture also never runs AI Cleanup (`stt.polish`): its words are room talk
+until the check takes them. The endpoint (`useComposerVoice` `onAutoSubmit`) goes to
+`onEndpoint` instead of the send, which takes the utterance's words, the recognizer's
+transcript the voice wrote (below); the field goes back to what it held (`restoreField`), and `cutUtterance` (`useVoiceInput`
+`cut`, `useStreamingStt` `cut`) moves the capture's span to the field's end, so the
+same stream's next words start the next utterance with nothing lost between them.
+Words a send hands back while a session is open wait until no utterance is in
+progress, then join the field and become the next utterance's base; the shortcut's
+close adds any still waiting before it sends. Past `ROLL_AFTER_MS` (240 s) the capture
+ends at the next quiet moment, or at the next endpoint with no utterance already
+going or begun after it (`next_began`, below), and the next one starts
+(`silent`), below the server's 300 s stream cap; while the person is speaking it
+looks again every `SOUND_WITHOUT_WORDS_MS`, and at `ROLL_LATEST_MS` (280 s) it ends
+even with an utterance in progress, 20 s before the cap would end the stream with an
+error. That capture stops as a draft (`stopVoice` with no intent, which never sends
+and leaves dictation writing), so the drain's last words still land in the field, and
+the capture's end keeps them as a `none` is, as for any capture that ended with no
+error; nothing judges them. That roll, and a capture with no
+stream to cut, are the only gaps where the microphone closes between utterances. A
+capture the voice ends with an error closes the session (above); one it ends with no
+error leaves its unjudged words out of the field, kept as a `none` is (below), for a
+press to take.
+
+**Whose the field is.** Every place the session takes an utterance's words out of
+the field (an endpoint, a close, the roll with an utterance in progress, a capture
+that ended with no error, words handed back between utterances) goes through one
+call, `restoreField`, and it puts the field back only while the field still holds
+exactly what the voice last wrote. `useComposerVoice` records its writes as one run
+(`DictationWriteRun`: the value it last wrote; what the field held before the run's
+first write, or nothing once another writer came between two of them; and the words
+the last write carried, as the recognizer gave them), forgets it when a capture
+starts, at `cutUtterance` and at `disarmForSend`, and hands it out as `lastWrite`.
+The utterance's words are the run's words, the stream's transcript since the capture
+or the last cut, and they are never read off the field. Dictation writes at its
+caret, which the panel's field does not report, so a cancel leaves that caret where
+the cancelled words began, ahead of anything typed after them, and comparing the
+field with what it held cannot tell a spoken word from a typed one that reads the
+same: in an empty field, a partial, Stop listening, `Open` typed and then
+`Open Calendar` said leaves `Open Calendar Open`, which a comparison reads as
+`Calendar Open`. The comparison with the run's last value decides only whose the
+field is. Pinned by `useHandsFreeSession.words.test.tsx`, over the real composer.
+A field holding anything else was written by someone else (a send that
+emptied it, Clear, typing), so it stays as it is and no words are taken from it or
+kept for a press; words a send handed back join it either way. A send disarms the
+capture as it starts, so a send that empties the field while the capture drains
+leaves it empty; the roll with an utterance in progress does not disarm, so its words
+leave the field only when its drain has ended.
+
+**Why one stream, not a socket per utterance.** Keeping the microphone open across
+utterances had two shapes: one STT stream that carries many utterances, or a new
+socket per utterance fed from a pre-roll buffer of the frames captured while it
+connects. One stream was chosen because it needs no change to the transport's
+lifecycle: `useStreamingStt` keeps its single socket and its one `MediaStream`, and
+an utterance boundary is only a cut in the client's transcript. The socket-per-
+utterance shape would have to hand a live `MediaStream` from one socket to the next,
+buffer and replay frames across that handover, and open a second socket while the
+single-socket guard holds the first, which is more new code on the one path every
+dictation runs. The cost is the stream cap, which the roll above meets at a quiet
+moment.
+
+**Full duplex.** Every capture asks for `echoCancellation`, `noiseSuppression` and
+`autoGainControl` (`hooks/mic.ts` `CAPTURE_PROCESSING`, Chromium's defaults made
+explicit; stt-streaming.md "Capture"), and a `duplex` start does not dispatch
+`voice-stop`, so a reply keeps playing while the microphone is open. The reply plays in
+the same renderer, so the echo canceller has it as its reference. Barge-in
+(`BargeIn`): speech over a playing reply (capture level at least `BARGE_IN_LEVEL`,
+0.12, ending after `BARGE_IN_QUIET_MS` of quiet; a partial starts no stretch while the
+meter's last level is under it, it only judges the stretch in progress) that lasts `BARGE_IN_SPEECH_MS`
+(300 ms) stops the reply through `stopSpeaking` at once when a partial that is not the
+reply's own words has come, and `BARGE_IN_STOP_MS` (150 ms) later when none has. The
+self-echo guard: a partial or an utterance whose casefolded tokens (`Intl.Segmenter`
+words, no regex) are at least `ECHO_SHARE` (0.6) of the lines the agent's voice read
+aloud is the reply's own sound; a line handed to synthesis and still queued has not
+been heard, so it is not. `lib/spokenLines.ts` keeps one record of the agent's words,
+what played (`noteAudible`), and the lines handed to synthesis (`noteSpoken`, by
+`voicePlayback.ts`) only join the current reply: what the agent said last, which the
+addressee check sends as its last line, is the last of them that played (`lastHeard`).
+What played is the text the audio playing now voices (the oldest PCM chunk not yet
+ended, the audio element's, or the webview's speech once it starts: the `sentence`
+each `voice_chunk` says it voiced, markup taken out, else the request's text) and when
+each stopped. The panel registers its Speak
+replies `bySentence` (`lib/autoSpeakSlots.ts`), so `enqueueVoiceSynthesis` cuts what
+it is handed where each sentence and code fence ends (`voiceSentences`: a stop, `!` or
+`?` before a space or the end, or a CJK stop; never a line break, a clause or a mark
+inside a word, so a table's rows and a link's `?` stay one request) and joins nothing
+after it, and the live flush before it cuts at sentence ends only (`voiceBoundary`
+with `speaksRepliesBySentence`, never at the end of text still arriving): no request
+holds a second sentence or part of one, even
+when one stream flush brings several, and what played is the one sentence that plays. Every playback path notes it.
+The echo checks read only what played, `playedSince(since)`: every line that played
+at any moment from *since* on. A partial reads what played from `ECHO_TAIL_MS` before
+it, an utterance what played from `ECHO_TAIL_MS` before it began. Such a partial stops
+nothing. An utterance began when the
+capture level first reached `BARGE_IN_LEVEL` for it, or, when it never did,
+`SPEECH_ONSET_LEVEL` (0.08) (`SpeechStart`, fed every level whatever plays), never
+when its words arrived, so a voice too quiet to stop a reply is dated by its own
+sound, and the reply's own sound under `BARGE_IN_LEVEL` never dates a voice that
+reached it: a sound that stayed under its level for `SOUND_WITHOUT_WORDS_MS` (2 s)
+before any words came is forgotten, and with no such sound the utterance began at
+its boundary (the capture's start or the last endpoint). An endpoint can come after
+the next utterance began (a local decoder running behind sends a final and its
+boundary late), so at an endpoint a stretch of sound still going (under its level for
+less than `BARGE_IN_QUIET_MS`) that began after the ended utterance's onset is the
+next utterance's: it keeps the moment that stretch began, and is speech in progress
+(`SpeechStart.ended`). A stretch begins at the first level after `BARGE_IN_QUIET_MS`
+under the floor, a quiet shorter than the shortest `stt.silence_ms` (200 ms), so the
+pause that ended the last utterance parts the two. A capture's start keeps no sound
+from before it. A next utterance that had gone quiet by the endpoint is not told apart
+from the last one's own tail by the level alone, so the server says it: an endpoint sent once
+speech past the final's audio was confirmed carries `next_began` (stt-streaming.md,
+"The model-free endpoint"), passed through `useStreamingStt`, `useVoiceInput`,
+`useComposerVoice` `onAutoSubmit` and the panel to `onEndpoint`. The utterance after
+a marked endpoint takes no question window and leaves it to the next one (the
+name-only window, opened by the name's own endpoint, still takes it), and no roll
+ends the capture before that utterance's own end; a capture's start forgets the
+mark. Sound of the reply's own at
+`SPEECH_ONSET_LEVEL` can date a quiet answer before its follow-up window, which then
+waits for a press, as every quiet answer did before.
+That one time is what `voiceAt`, the follow-up windows, the addressee check's "spoke
+within 8 s" and the idle close read. Whether the person is speaking has one answer
+too, `SpeechStart.speaking`: a sound at `BARGE_IN_LEVEL` that is not forgotten, or
+words of the utterance (fed by each partial), until the utterance ends. The idle
+close's wait and the roll ask it or the mark (`inProgress`): every end of the capture
+the session makes waits for an utterance whose words can still come, so speech that
+has reached the speech level before its first words, or that a marked endpoint says
+began, counts as an utterance in progress, and a wait that runs out (`FOLLOW_UP_MS`
+for the idle close, `ROLL_LATEST_MS` for the roll) ends the capture only as a draft,
+which drains. A send's words handed back ask `speaking` alone:
+after a marked endpoint no word of the next utterance has reached the field, so putting
+the field back and cutting the capture again is what that endpoint itself just did. `voiceAt` says where an utterance
+began against the agent's voice: `over` (while it played), `tail` (within
+`ECHO_TAIL_MS`, 500 ms, after it stopped) or `clear`. Begun `over`, such an utterance
+is the agent's own voice. Begun in the `tail`, a follow-up window (below) takes it
+first, since a quick answer to "Notes or Mail?" repeats the question's words; with no
+window open it is the agent's own voice. The guard decides only that nothing sends
+the agent's own voice by itself: it may still be the person's (an answer begun over
+the end of a question repeats its words, and speech over a reply stops it before its
+words are known), so it is kept as a `none` is, below. A reply plays as several
+stretches of audio, so the guard keeps the last eight stretches (`PlaySpan`) and an
+utterance that began in any of them, or in the tail after one, counts. The guard counts once per stretch of speech; at `ECHO_STRIKES` (3)
+speech stops no reply for the rest of the session, and the shortcut and the mic still
+do. `BargeIn.dueAt` is the earlier of the stop deadline and the end of the stretch's
+quiet; a stretch that cannot stop the reply until its next level or partial (its words
+are the reply's own, or it went quiet short of `BARGE_IN_SPEECH_MS`) has only the
+quiet's end, or nothing while it goes on, so no check is scheduled at a deadline
+already past. `check` judges the stretch before a quiet that ran out ends it, so speech
+that lasted long enough and went quiet before its partial came still stops the reply
+at its deadline.
+
+**Who an utterance is for.** The core rules run first, in this order: the reply's own
+sound is none (begun in the tail, only when no follow-up window takes it); an utterance that begins with the product name (`getProductName()`, the
+edition's when it set one) or its first word as its first whole casefolded tokens,
+or as the tokens right after one greeting word (hey, hi, hello, ok, okay), is meant
+for the agent, with that address and the mark after it taken out (`leadingAddress`;
+the whole name where both match, so "Hey Kiro Crew, open Mail" sends "open Mail" and
+"Kiro, what is Kiro Crew?" sends "what is Kiro Crew?"; the name alone sends
+nothing and makes an utterance that starts within `FOLLOW_UP_MS`, 8 s, after it a
+follow-up, from where the name ended: the onset of an utterance already going at its
+endpoint, else the endpoint). The name said anywhere else is a mention, not an address: "Tell Kiro Crew
+to open Mail when you get back" and "open Mail, Kiro" keep every word and go on to
+the rules below, the follow-up windows and then the addressee check; an utterance that starts within `FOLLOW_UP_MS` after a whole reply that
+ended on a question played to its end is a follow-up. "Played to its end" is per
+reply, not per stretch of audio: `lib/spokenLines.ts` keeps a ledger per reply, and
+`onReplyPlayed` fires once the reply's stream is complete and its last sentence has
+finished playing, with the last of its lines the voice read aloud (`noteAudible`), so
+a line synthesized to no audio, as an emoji after a question, does not hide the question.
+A reply none of whose lines played opens no window.
+The window runs from when that line stopped playing, not from when the turn's
+`chat_done` arrived: a turn that ends after its audio went quiet opens no window
+later than the question ended, so one that ends more than `FOLLOW_UP_MS` after it
+leaves no window open. A barge-in, a Stop, or a sentence that failed to synthesize and that
+the webview did not read to its end instead, cuts the reply (`noteVoiceCut`) and opens
+no window, even when its last sentence then plays to its end: the cut holds until the
+next reply starts (a new turn, a replay or a Read aloud, `noteReplyStart`). A gap
+between sentences is no
+end, because nothing counts until the turn is over and nothing is still queued,
+playing or being synthesized (voice-streaming.md, "the reply ledger"). A window
+opens only while a session is open, takes one utterance, the first that began in it
+(one that began before it opened leaves it to the next), and closes with the
+session. These are all the core rules take without consent.
+Anything else goes to `POST .../addressed` with the agent's last spoken line (else its
+last written one) and whether it spoke within 8 s. `voice.addressed` is a
+`DECISION_POINT_NAMES` entry with one Choice over `act`, `reply` and `none`, on the
+strict `desktop_text` scope (decisions.md), and it asks only a provider that declares
+`latency_ms` within `REALTIME_LATENCY_MS` (500 ms) and waits at most that long. The
+route's settings reads around that wait have no bound of their own, so the panel
+gives the whole request, its answer read included, `ADDRESSED_DEADLINE_MS` (1,500 ms,
+`api/client/browserAndComputerUse.ts`). The
+Settings row reads Model too slow (`too_slow`) by the same `qualifies` while the
+selected provider does not. The
+state carries the utterance, the last line and the front app's name, each clipped to
+`computer_use.text_limit`; the panel first cuts the utterance and the last line to
+`ADDRESSED_TEXT_MAX_CHARS` (2,000) and the route's body cap fits them (decisions.md,
+section 18). An answer counts only at or above `ADDRESSED_ACT_P_MIN`
+(0.85) for `act` and `ADDRESSED_REPLY_P_MIN` (0.7) for `reply`
+(all three in `addressed.py`); no consent, a slow provider, a missed wait, no answer, a
+low score, a failure, a request past the panel's deadline and every client error read as `none`.
+
+**What each answer does.** `act` and `reply` are the person's send, as a typed send
+(there is no planner yet, so a reply is a send too), unless a later utterance's words
+went to the agent while the check was out: those words are held as a `none` is, so a
+check that answers late never sends an instruction after the correction said since.
+Each judged utterance takes the next number (`said`), each delivery records its own
+(`sent`; a press records the newest), and an answer whose number is below `sent` holds.
+While the run's turn runs they go in
+as a steer, as the field's words do, and nothing pauses the run: a pause is sticky
+and refuses every mutating verb until Resume (`hold.py`), so a spoken correction
+would leave the run unable to act on it. Otherwise they are a request through `ask`,
+as the field's words are, and the session that judged them owns them until the
+request is sent: `deliverUtterance` stamps the session's generation
+(`sameSession`) once, and `sendRequest` reads that stamp (`meant`) after each of its
+waits, the shell's live answer, the summon and `ask`. A session that ended during one
+(two Escapes, a hide, a screen lock, Computer Use turning off) sends nothing and hands
+the words back into the field; after `ask` answered, the send also releases the hold
+`ask` set going through the panel's `stop`, since no turn will end it. A Stop during a
+wait is checked first and keeps its own path (`holdIsOurs`, the Stop count, which also
+decides whether a refused send releases the hold), so a Stop and a lock together send
+one stop. A `none` is kept in the panel's memory for 8 s and
+nowhere else: it is not stored, logged or sent to the session, and no model saw it
+before the check other than the speech recognizer, because the capture's endpoint is
+model-free and it runs no AI Cleanup. The ghost pulses once
+(`GhostPulse`, scale or, under reduced motion, opacity), and for those 8 s one button,
+Send with the kept words quoted (`TakeHeard`, `take_heard_words`: the ghost's spot under
+its art, a Not sent chip (`not_sent`), and those words beside it, which are its name and its native tooltip, cut
+short on screen past 11 rem with the whole of them kept in both, so the person reads
+what a press sends; `useHandsFreeSession` `heard`), takes the utterance as meant for the agent.
+A line along its foot runs down over those 8 s, starting again with each hold
+(`pulse`), and is left out under reduced motion; the chip and the line are for the
+eye only, so the button's name stays the action. Its
+rounded end is 4 px wider than the ghost's spot on each side and centered on it, so
+the art stays inside the button while the layout keeps the spot's 32 px, and the
+working ghost rests there instead of floating. It takes
+the place of the face's own ghost control on the folded mark and the opened island's
+run row, and on the pill, of Send (Enter still sends the field), so no row gains a
+control. It is the only way to take the words: a press on the capsule only opens the
+island. The agent's own voice from the self-echo guard is kept the same
+way, begun while the voice played or in the tail.
 
 ### The permissions card and the guide
 
@@ -9343,6 +9764,7 @@ never reopens by itself. Pinned by `website/electron/test/permission-guide.test.
 | `computer_use/tools_shape.py` | The result shaping `tools` hands out: the app list and snapshot renderers, the element and frame payload readers, the desktop sentence and its detail strip, and the notes appended to a result |
 | `computer_use/desktop_agent/__init__.py` | The desktop agent's fail-closed entry points the chokepoint and the gate call: `desktop_caller`, `screenshots_withheld`, `hold_refusal`, `pointer_refusal`, `note_target`, `own_input`, and the per-thread call record (`calling`, `call_attested`) the observation ceiling reads |
 | `computer_use/desktop_agent/identity.py` | Whether a session key is a desktop agent session: the run's key, a slot of origin `desktop_agent`, or a sub-agent lineage reaching one, through lookups the dashboard installs; `desktop_caller` reads that with whether the key was attested (an unattested key never has a root, and is a desktop caller while a desktop turn is live) |
+| `computer_use/desktop_agent/addressed.py` | `voice.addressed`: the question, the request state clipped to `text_limit`, the realtime qualification, the thresholds, and `judge`, which fails closed to `none` and logs no text |
 | `computer_use/desktop_agent/hold.py` | The desktop agent run's state machine (a desktop session's mutating verb runs only while it is `running`), its stop count, its takeover poller with the panel-input settle, and the pointer rule, over `macos_ffi.seconds_since_input` |
 | `computer_use/hid_witness.py` | The seam that tells the desktop agent's hold, event by event, what a global click or drag posts to the HID event tap (`gesture`, `witnessing`), so only those events count as the gateway's own |
 | `computer_use/tools_args.py` | The tools' argument vocabulary (the `ARG_*` wire names) and the readers that turn a validated payload into values: the optional int, bool and coordinate arguments, and the click and drag requests with `auto` resolved to a concrete method |
@@ -9433,8 +9855,8 @@ never reopens by itself. Pinned by `website/electron/test/permission-guide.test.
 | `computer_use/live_source.py` | The owner's live stream rules, platform-free: the closed reason set, `DrivingRegistry` (who drives which window), `LiveSource` (start, stop, pause, rate, flow, busy, stalled), the picture rungs and the walk fingerprint |
 | `dashboard/computer_use_live_hub.py` | The live stream's thread (`computer-use-live`), its facts, the hop to the event loop, the host-owner sinks and the start and stop audit |
 | `dashboard/handlers/computer_use_live.py` | The live stream's two owner-only routes, visibility and ack, and the hub's binding to the dashboard |
-| `dashboard/handlers/computer_use_desktop_agent.py` | The desktop agent panel's seven owner-only routes, its `State`, the identity lookups it installs and the state frame it pushes |
-| `dashboard/handlers/computer_use_settings_window.py` | The desktop agent's eighth route, System Settings' window frame for the permission guide, behind the same gate and the keystone |
+| `dashboard/handlers/computer_use_desktop_agent.py` | The desktop agent panel's eight owner-only routes, its `State`, the identity lookups it installs and the state frame it pushes |
+| `dashboard/handlers/computer_use_settings_window.py` | The desktop agent's ninth route, System Settings' window frame for the permission guide, behind the same gate and the keystone |
 | `computer_use/settings_window_macos.py` | System Settings' largest on-screen layer-0 window, from one window-list pass that reads owner pid, layer and bounds only |
 | `computer_use/cursor_motion.py` | Cursor Motion PATH MODEL — pure geometry (Bezier + arc + progress spring), plus `drag_points` for a multi-point drag. No ctypes, no AppKit, no config |
 | `computer_use/overlay.py` | Gateway-side overlay SUPERVISOR: the `cursor_motion` opt-in (macOS and Windows), the platform's child (`OVERLAY_WIN_MODULE` on Windows) and its lifecycle, motion commands naming the target window, and the live child's own window number or handle (`overlay_window`). Never raises, never blocks the loop |

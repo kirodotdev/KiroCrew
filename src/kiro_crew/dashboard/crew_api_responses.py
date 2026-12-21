@@ -60,11 +60,13 @@ from typing import Any, Final
 
 from aiohttp import web
 
+from kiro_crew import session_mounts
 from kiro_crew.agent_sdk import TURN_STOP_REASON_CANCELLED
 from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCEL_UNACKED
 from kiro_crew.context_assembly.markers import _apply_marker_spans, _marker_spans
 from kiro_crew.dashboard import crew_api_grant_turn
 from kiro_crew.dashboard import crew_api_idempotency as idempotency
+from kiro_crew.dashboard import crew_api_structured_output as structured
 from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
 from kiro_crew.dashboard.chat_delivery import COMMANDS_OFF_META_KEY, EXPANSIONS_OFF_META_KEY
 from kiro_crew.dashboard.chat_handlers import (
@@ -78,6 +80,7 @@ from kiro_crew.dashboard.chat_utils import (
     CARRIED_USER_SEGMENT_META_KEY,
     TEXT_INJECTED_META_KEY,
     _sync_dashboard_slots,
+    session_key_for,
 )
 from kiro_crew.dashboard.crew_api_app_turn import GRANT_SLOT_PREFIX, session_memory_mode
 from kiro_crew.dashboard.crew_api_approvals import (
@@ -89,10 +92,12 @@ from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_conversations import (
     CONVERSATIONS_KEY,
     OWNER,
+    WORKSPACE_FIELD,
     Caller,
     ConversationStore,
     busy_is_callers,
     metadata_refusal,
+    workspace_roots,
 )
 from kiro_crew.dashboard.crew_api_errors import (
     CREW_API_VERSION,
@@ -120,6 +125,7 @@ from kiro_crew.dashboard.crew_api_response_records import (
     MAX_REQUEST_BYTES,
     NAMESPACE,
     SCHEDULE_FIELD,
+    STOP_ASKED,
     STORE_KEY,
     RecordNotDurable,
     ResponseStore,
@@ -293,6 +299,8 @@ class ParsedRequest:
     #: is known to name anything yet.
     conversation: str | None = None
     previous_response_id: str | None = None
+    #: The ``json_schema`` format the answer is to be in; ``None`` for a text answer.
+    output_format: structured.ResultFormat | None = None
 
 
 def _flag(body: dict[str, Any], name: str) -> bool:
@@ -409,16 +417,21 @@ def _tools(body: dict[str, Any]) -> None:
         raise _invalid("tool_choice must be auto or none")
 
 
-def _output_format(body: dict[str, Any]) -> None:
+def _output_format(body: dict[str, Any]) -> structured.ResultFormat | None:
+    """The ``json_schema`` format the request asks its answer in; ``None`` for text."""
     text = body.get("text")
     if text is None:
-        return
+        return None
     output_format = text.get("format") if isinstance(text, dict) else "invalid"
     kind = output_format.get("type") if isinstance(output_format, dict) else output_format
-    if kind == "json_schema":
-        raise _not_served("text.format: json_schema")
+    if kind == "json_schema" and isinstance(output_format, dict):
+        try:
+            return structured.parse_format(output_format)
+        except structured.FormatRefused as refused:
+            raise _invalid(str(refused)) from None
     if kind not in (None, "text"):
-        raise _invalid("text.format.type must be text")
+        raise _invalid("text.format.type must be text or json_schema")
+    return None
 
 
 def _with_files(files: str, prompt: str) -> str:
@@ -444,13 +457,21 @@ def parse_request(body: object, files: FileReader | None = None) -> ParsedReques
         raise Refusal(400, "unsupported_parameter", f"{name} is not supported")
     if body.get("store") is not None and body.get("store") is not True:
         raise _invalid("store must be true")
+    if "crew" in body:
+        # Never accepted and ignored: a turn that asked for a working directory and ran
+        # elsewhere would not run where its caller meant.
+        raise Refusal(
+            400,
+            "unsupported_parameter",
+            "crew is set on POST /v1/conversations; a turn runs in its conversation's",
+        )
     for name in ("conversation", "previous_response_id"):
         if body.get(name) is not None and not isinstance(body[name], str):
             raise _invalid(f"{name} must be a string")
     stream = _flag(body, "stream")
     _switch(body, "background")
     _tools(body)
-    _output_format(body)
+    output_format = _output_format(body)
     reasoning = body.get("reasoning")
     if isinstance(reasoning, dict) and reasoning.get("summary") is not None:
         raise _not_served("reasoning.summary")
@@ -486,6 +507,7 @@ def parse_request(body: object, files: FileReader | None = None) -> ParsedReques
         instructions=instructions or "",
         conversation=body.get("conversation"),
         previous_response_id=body.get("previous_response_id"),
+        output_format=output_format,
     )
 
 
@@ -676,6 +698,49 @@ async def _answer(
     return answering.response("completed", text)
 
 
+@dataclass(frozen=True)
+class _ResultRun:
+    """A turn that wants its answer as data (``crew_api_structured_output``)."""
+
+    turn: structured.ResultTurn
+    #: Starts the one more turn a turn that ended without a result is given.
+    nudge: "Callable[[], asyncio.Task[Any]]"
+    #: Whether a stop was asked for the turn (the cancel route, a grant that ended):
+    #: then no more attempt starts.
+    stopped: "Callable[[], bool]" = lambda: False
+
+
+async def _answer_turn(
+    request: web.Request,
+    state: DashboardState,
+    slot: Any,
+    task: "asyncio.Task[Any]",
+    answering: _Answering,
+    said: "Callable[[str | None], Awaitable[None]] | None",
+    turn_stream: "_TurnStream | None",
+    result: _ResultRun | None,
+) -> dict[str, Any]:
+    """The ``Response`` the turn is answered with: :func:`_answer`'s for a text answer.
+
+    A turn that wants its answer as data is answered with its result, as JSON, and
+    never with its reply text. One that ends without a result is asked once more; with
+    still none it is ``incomplete``, reason ``output_schema_mismatch``. A turn that
+    did not complete keeps its own status and has no output.
+    """
+    final = await _answer(request, state, slot, task, answering, said, turn_stream)
+    if result is None:
+        return final
+    if final["status"] == "completed" and result.turn.result is None:
+        if result.stopped():
+            return answering.response("cancelled")
+        final = await _answer(request, state, slot, result.nudge(), answering, said, turn_stream)
+    if final["status"] != "completed":
+        return {**final, "output": []}
+    if result.turn.result is None:
+        return answering.response("incomplete", incomplete=structured.MISMATCH)
+    return answering.response("completed", structured.output_text(result.turn.result))
+
+
 async def _stream(
     request: web.Request,
     state: DashboardState,
@@ -684,11 +749,14 @@ async def _stream(
     answering: _Answering,
     keep: "Callable[[dict[str, Any], dict[str, Any] | None], Awaitable[None]]",
     turn_stream: "_TurnStream | None",
+    result: _ResultRun | None = None,
 ) -> web.StreamResponse:
     """Answer the turn as Responses stream events, and *keep* how it ended.
 
     The events end on the ``Response`` the JSON answer would be. The headers leave
     before the turn ends, so a turn that cannot be answered is an ``error`` event.
+    A turn that wants its answer as data streams none of its reply text: its result
+    is one text delta, sent once the turn has ended.
     """
     resp = web.StreamResponse()
     resp.content_type = "text/event-stream"
@@ -703,18 +771,25 @@ async def _stream(
         for event in batch:
             await write_sse_or_abort(request, resp, encode(event))
 
+    #: When the stream last sent a keepalive for reply text it did not send.
+    kept_alive = [time.monotonic()]
+
     async def _said(text: str | None) -> None:
-        if text is None:
-            await write_sse_or_abort(request, resp, b": keepalive\n\n")
-        else:
+        if result is None and text is not None:
             await _write(events.text(text))
+        elif text is None or time.monotonic() - kept_alive[0] >= WAKE_SECS:
+            # A turn whose reply text is not streamed still shows it is alive.
+            kept_alive[0] = time.monotonic()
+            await write_sse_or_abort(request, resp, b": keepalive\n\n")
 
     kept = False
     try:
         await resp.prepare(request)
         await _write(events.start(answering.response("in_progress")))
         try:
-            final = await _answer(request, state, slot, task, answering, _said, turn_stream)
+            final = await _answer_turn(
+                request, state, slot, task, answering, _said, turn_stream, result
+            )
         except CallerGone:
             # Stopped for a reader that left: the ending the write path below keeps.
             raise ConnectionResetError from None
@@ -723,7 +798,10 @@ async def _stream(
             final = answering.response("failed", error=refusal.message)
             closed_on_error = True
         else:
-            batch = events.end(final)
+            batch = []
+            if result is not None and final["output"]:
+                batch = events.delta(final["output"][0]["content"][0]["text"])
+            batch += events.end(final)
             final = batch[-1]["response"]
             closed_on_error = False
         # Kept before the last events leave: a reader that saw the turn end finds it.
@@ -1335,12 +1413,17 @@ async def _respond_parsed(
         raise Refusal(409, "response_in_progress", "the conversation already has a turn running")
     try:
         try:
+            # Judged before the continuation renews the conversation's retention: a
+            # turn refused here keeps nothing alive.
+            workspace = await asyncio.to_thread(
+                _workspace_of, request, conversations, conversation_id, caller
+            )
             prompt = await asyncio.to_thread(
                 _continued, parsed, conversation_id, conversations, store, caller
             )
         except OSError:
             raise _records_unreadable() from None
-        return await _run(request, parsed, prompt, items, conversation_id, caller, grant)
+        return await _run(request, parsed, prompt, items, conversation_id, caller, grant, workspace)
     finally:
         # Every way out, a refusal, a failure and a cancelled handler included: a
         # conversation left taken would answer 409 until the gateway restarts.
@@ -1357,6 +1440,91 @@ _GRANT_ROW_MARKS: Final = (
 )
 
 
+def _with_instruction(prompt: str, instruction: str) -> SegmentedPrompt:
+    """*prompt* with *instruction* after it, as injected context: never the caller's words."""
+    return SegmentedPrompt([*segments_of(prompt), (SOURCE_INJECTED, "\n\n" + instruction)])
+
+
+def _start_nudge(
+    request: web.Request, state: DashboardState, slot: Any, grant: GrantTurn | None
+) -> "asyncio.Task[Any]":
+    """Start the one more turn of a turn that ended without its result, on its session.
+
+    Its prompt is the gateway's (``crew_api_structured_output.NUDGE``), marked as
+    injected text, and the turn is charged to the caller as the first one was. Called
+    while the request's handler still holds the session's turns.
+    """
+    nudge = SegmentedPrompt([(SOURCE_INJECTED, structured.NUDGE)])
+    meta: dict[str, Any] = (
+        dict.fromkeys(_GRANT_ROW_MARKS, True)
+        if grant is not None
+        else {TEXT_INJECTED_META_KEY: True}
+    )
+    slot.append("user", nudge, "msg msg-u", meta=meta)
+    with initiated_by(actor_budget(request)):
+        task = spawn_guarded_turn(
+            state,
+            slot,
+            _run_chat(
+                state, slot, nudge, _directive_user_origin=grant is None, _message_is_typed=False
+            ),
+        )
+    slot.task = task
+    return task
+
+
+#: The releases in flight, held so the loop does not drop them.
+_RELEASING: set["asyncio.Future[None]"] = set()
+
+
+async def _release_workspace(state: Any, session_key: str, task: Any) -> None:
+    """Close *session_key*'s session once its turn has ended, then forget its workspace.
+
+    The binding outlives every process of the session: while a process is still alive
+    after the turn, the gateway's own writes for it stay inside its working directory
+    (``session_mounts.gateway_may_write``). A close that fails keeps the binding, which
+    only refuses more.
+    """
+    if task is not None and not task.done():
+        await asyncio.wait({task})
+    try:
+        await state.sessions.destroy(session_key)
+    except Exception as exc:  # noqa: BLE001 - kept bound: the fail-closed direction
+        logger.warning(
+            "Crew API session %s was not closed (%s); its workspace stays bound",
+            session_key,
+            type(exc).__name__,
+        )
+        return
+    session_mounts.unbind(session_key)
+
+
+def _workspace_of(
+    request: web.Request,
+    conversations: ConversationStore,
+    conversation_id: str,
+    caller: Caller,
+) -> session_mounts.SessionWorkspace | None:
+    """The workspace *conversation_id*'s turns run in, judged again against the caller's
+    grant as it is now; ``None`` for a conversation with none. Blocking.
+
+    Raises :class:`Refusal` when the grant does not give its folder now or the working
+    directory changed, and ``OSError`` when the record cannot be read.
+    """
+    record = conversations.load(conversation_id, caller)
+    if record is None or WORKSPACE_FIELD not in record:
+        return None
+    workspace = session_mounts.from_record(record[WORKSPACE_FIELD])
+    try:
+        return session_mounts.recheck(workspace, workspace_roots(request.get(CREDENTIAL_KEY)))
+    except session_mounts.WorkspaceRefused as refused:
+        if refused.code in ("workspace_not_granted", "mount_outside_grant", "mount_forbidden"):
+            status = 403
+        else:
+            status = 409
+        raise Refusal(status, refused.code, refused.message) from None
+
+
 async def _run(
     request: web.Request,
     parsed: ParsedRequest,
@@ -1365,6 +1533,7 @@ async def _run(
     conversation_id: str | None,
     caller: Caller,
     grant: GrantTurn | None,
+    workspace: session_mounts.SessionWorkspace | None = None,
 ) -> web.StreamResponse:
     """Run the one turn of a request on a session of its own, and answer it.
 
@@ -1386,14 +1555,27 @@ async def _run(
             429, "concurrency_limit", "too many sessions are live", extra={"limit": "turns"}
         )
     response_id = "resp_" + uuid.uuid4().hex
-    if grant is None:
-        slot = state.get_or_create_slot("resp-" + response_id.removeprefix("resp_"))
-    else:
-        slot = state.get_or_create_slot(
-            GRANT_SLOT_PREFIX + response_id.removeprefix("resp_"),
-            app=grant.claim,
-            memory_mode=session_memory_mode(grant.memory),
-        )
+    slot_key = ("resp-" if grant is None else GRANT_SLOT_PREFIX) + response_id.removeprefix("resp_")
+    # Bound before the slot exists, so no process of this session can start without
+    # the conversation's working directory; unbound once the slot is gone (below).
+    bound_key = session_key_for(slot_key, "") if workspace is not None else ""
+    if workspace is not None:
+        session_mounts.bind(bound_key, workspace)
+    try:
+        if grant is None:
+            slot = state.get_or_create_slot(slot_key)
+        else:
+            slot = state.get_or_create_slot(
+                slot_key,
+                app=grant.claim,
+                memory_mode=session_memory_mode(grant.memory),
+            )
+    except BaseException:
+        if bound_key:
+            session_mounts.unbind(bound_key)
+        raise
+    if workspace is not None:
+        slot.project = workspace.workdir
     # One request's session, removed when it returns: nobody views its card.
     slot._dashboard_card_exempt = True
     slot.agent = parsed.model
@@ -1439,6 +1621,16 @@ async def _run(
         # wrote a grant's, so it is always marked injected and a card's (no
         # auto-approval), with commands and mentions off, and never the person's: the
         # row is what a session reopened from History keeps, without the grant's owner.
+        result: _ResultRun | None = None
+        if parsed.output_format is not None:
+            # The session lists the tool the result is handed in from here on: its
+            # servers read its tool policy when the turn starts them.
+            prompt = _with_instruction(prompt, structured.instruction(parsed.output_format))
+            result = _ResultRun(
+                structured.attach(slot, parsed.output_format),
+                functools.partial(_start_nudge, request, state, slot, grant),
+                lambda: bool((store.live.get(response_id) or {}).get(STOP_ASKED)),
+            )
         if grant is not None:
             meta: dict[str, Any] | None = dict.fromkeys(_GRANT_ROW_MARKS, True)
         elif isinstance(prompt, SegmentedPrompt):
@@ -1513,11 +1705,16 @@ async def _run(
                     store.live[response_id]["stream"] = stream_of_turn
                 await asyncio.shield(stream_of_turn.started())
             if parsed.stream:
-                return await _stream(request, state, slot, task, answering, _keep, stream_of_turn)
-            final = await _answer(request, state, slot, task, answering, None, stream_of_turn)
+                return await _stream(
+                    request, state, slot, task, answering, _keep, stream_of_turn, result
+                )
+            final = await _answer_turn(
+                request, state, slot, task, answering, None, stream_of_turn, result
+            )
             await _keep(final, None)
             return web.json_response(final)
     finally:
+        structured.detach(slot)
         if started is not None:
             # The caller of this function releases a conversation it named.
             conversations.release(started)
@@ -1542,6 +1739,12 @@ async def _run(
             task.cancel()
         if state._slots.pop(slot.key, None) is not None:
             _sync_dashboard_slots(state)
+        if bound_key:
+            # Kept until the session's processes are gone, so the gateway's writes for
+            # anything still running in them stay in its working directory.
+            released = asyncio.ensure_future(_release_workspace(state, bound_key, task))
+            _RELEASING.add(released)
+            released.add_done_callback(_RELEASING.discard)
 
 
 async def _create_response(request: web.Request) -> web.StreamResponse:

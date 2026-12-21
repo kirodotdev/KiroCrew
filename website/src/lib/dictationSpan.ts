@@ -50,6 +50,10 @@ export interface DictationSpanState {
   uncommittedWrites: readonly string[]
   hostValue: string
   userInputPending: boolean
+  /** An edit that leaves the utterance's words and their separators as they
+   *  are moves the span with it instead of taking its words over, so a later
+   *  hypothesis or final still replaces them in place. */
+  keepsSpanOnEdit: boolean
 }
 
 export type DictationSpanEvent =
@@ -60,7 +64,7 @@ export type DictationSpanEvent =
   | { type: 'stop' }
   | { type: 'esc' }
   | { type: 'send' }
-  | { type: 'start' }
+  | { type: 'start'; keepsSpanOnEdit?: boolean }
   | { type: 'reset' }
   | { type: 'observe' }
   | { type: 'userInput' }
@@ -107,6 +111,7 @@ export function initialDictationSpanState(): DictationSpanState {
     uncommittedWrites: [],
     hostValue: '',
     userInputPending: false,
+    keepsSpanOnEdit: false,
   }
 }
 
@@ -164,6 +169,52 @@ function observedOwnValue(state: DictationSpanState, value: string): DictationSp
   }
 }
 
+/**
+ * The owned span moved onto `value`, an edit of the field it last wrote that
+ * lies wholly before or wholly after the dictated words. Null when the edit
+ * reaches the words themselves: they are the person's then.
+ */
+function rebaseOwned(state: DictationSpanState, value: string): OwnedDictationSpan | null {
+  const owned = state.owned
+  if (!owned) return null
+  const before = owned.value
+  let prefix = 0
+  while (prefix < before.length && prefix < value.length && before[prefix] === value[prefix]) prefix++
+  let suffix = 0
+  while (
+    suffix < before.length - prefix && suffix < value.length - prefix
+    && before[before.length - 1 - suffix] === value[value.length - 1 - suffix]
+  ) suffix++
+  const start = Math.min(owned.caret.start, owned.snapshot.length)
+  let snapshot: string
+  let caret: DictationCaret
+  let extent: DictationWriteExtent
+  if (prefix >= owned.write.caret) {
+    const from = prefix >= owned.write.replacementEnd ? owned.write.replacementEnd : owned.write.caret
+    snapshot = owned.snapshot.slice(0, owned.caret.end) + value.slice(from)
+    caret = owned.caret
+    extent = { caret: owned.write.caret, replacementEnd: from }
+  } else if (before.length - suffix <= start) {
+    const head = value.slice(0, value.length - (before.length - start))
+    const shift = head.length - start
+    snapshot = head + owned.snapshot.slice(start)
+    caret = { start: owned.caret.start + shift, end: owned.caret.end + shift }
+    extent = { caret: owned.write.caret + shift, replacementEnd: owned.write.replacementEnd + shift }
+  } else return null
+  // Typing hard against the words keeps their place; the next write of them
+  // separates the two the way any dictated insertion is separated.
+  const spliced = spliceDictationText(snapshot, joinTranscript([...state.parts.parts].slice(state.shown)), caret)
+  const write = spliced.value === value ? spliced : extent
+  return {
+    ...owned,
+    snapshot,
+    caret,
+    value,
+    anchor: value.slice(0, write.caret),
+    write,
+  }
+}
+
 function observeEdit(
   state: DictationSpanState,
   input: DictationSpanInput,
@@ -181,6 +232,24 @@ function observeEdit(
     return {
       state: { ...state, hostValue: input.value, userInputPending: false },
       edited: state.userInputPending,
+    }
+  }
+
+  const moved = state.keepsSpanOnEdit && written === state.owned?.value
+    ? rebaseOwned(state, input.value)
+    : null
+  if (moved) {
+    return {
+      state: {
+        ...state,
+        owned: moved,
+        lastWritten: input.value,
+        preWrite: null,
+        uncommittedWrites: [],
+        hostValue: input.value,
+        userInputPending: false,
+      },
+      edited: true,
     }
   }
 
@@ -388,6 +457,16 @@ function processFinal(
   if (state.disarmed) return { state, write: null, edited: false, mark: null }
   if (state.composing) {
     const observed = observeEdit(state, input)
+    if (observed.state.keepsSpanOnEdit && observed.state.owned) {
+      // The words still stand in the field: the final rewrites them in place
+      // once the composition commits.
+      return {
+        state: { ...observed.state, held: { final: true, parts: event.parts, session: event.session } },
+        write: null,
+        edited: observed.edited,
+        mark: null,
+      }
+    }
     const fresh = observed.state.taken
       ? continuation(event.parts, observed.state.taken).text
       : joinTranscript([...event.parts.parts].slice(observed.state.shown))
@@ -527,6 +606,7 @@ export function step(
         lastWritten: input.value,
         preWrite: input.value,
         hostValue: input.value,
+        keepsSpanOnEdit: !!event.keepsSpanOnEdit,
       },
       write: null,
       edited: false,
@@ -554,6 +634,22 @@ export function step(
 
   if (event.type === 'compositionStart') {
     const observed = observeEdit(state, input)
+    if (observed.state.keepsSpanOnEdit && observed.state.owned?.value === input.value) {
+      return {
+        state: {
+          ...observed.state,
+          composing: true,
+          lastWritten: input.value,
+          preWrite: null,
+          uncommittedWrites: [],
+          hostValue: input.value,
+          userInputPending: false,
+        },
+        write: null,
+        edited: true,
+        mark: null,
+      }
+    }
     const taken = observed.state.taken ?? takeOver(observed.state.parts)
     return {
       state: {
@@ -592,6 +688,16 @@ export function step(
       }
     }
     const held = next.held
+    if (held?.final && next.owned && next.keepsSpanOnEdit) {
+      next = { ...next, held: null }
+      if (held.session && held.session !== input.session) return { state: next, write, edited: false, mark }
+      const result = processFinal(
+        next,
+        { type: 'final', parts: held.parts, session: held.session },
+        { ...input, value, caret },
+      )
+      return { state: result.state, write: result.write ?? write, edited: false, mark: result.mark ?? mark }
+    }
     if (held && !held.final && next.taken && next.taken.seg < held.parts.finals) {
       const seg = next.taken.seg
       const current = {

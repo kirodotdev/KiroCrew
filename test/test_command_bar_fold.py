@@ -78,13 +78,16 @@ def test_the_app_is_a_migrated_builtin_that_no_longer_ships() -> None:
     assert NAME not in shipped_builtin_names()
     assert NAME not in _DEFAULT_ON_BUILTINS | _DEFAULT_ON_BACKFILL
     # Every folded switch names a real config flag that defaults to what its app's
-    # defaultEnabled was, because the carry writes only a state that differs.
+    # defaultEnabled was, because the carry writes only a state that differs. Task
+    # Runner (``projects``) is the one exception: its app shipped on, so the carry
+    # writes only an off record, and the setting itself now defaults off.
     for name, path in _FOLDED_BUILTIN_SWITCHES.items():
         assert name in _MIGRATED_BUILTINS
         value: object = KiroCrewConfig()
         for part in path.split("."):
             value = getattr(value, part)
-        assert value is (name not in _FOLDED_OFF_BY_DEFAULT), path
+        expected = name not in _FOLDED_OFF_BY_DEFAULT and name != "projects"
+        assert value is expected, path
 
 
 def test_an_enabled_record_is_removed_and_writes_nothing(app_home) -> None:  # noqa: F811

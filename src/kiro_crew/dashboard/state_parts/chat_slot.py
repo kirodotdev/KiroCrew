@@ -402,6 +402,7 @@ class _ChatSlot:
         "_turn_user_sent",
         "_run_automation_started",
         "_turn_owner_sent",
+        "_turn_goal_checkin",
         "_turn_agent_started",
         "_turn_kas_wake_sid",
         "_kas_typed_mark",
@@ -676,7 +677,7 @@ class _ChatSlot:
     _deny_waivers: set[str]
     _hook_continuation_depth: int
     _refusal_recovery_depth: int
-    _on_message: object | None
+    _on_message: Callable[[str, dict], None] | None
     _on_row: object | None
     _on_card_event: object | None
     _dashboard_card_identity: str
@@ -832,6 +833,8 @@ class _ChatSlot:
     # The final ``chat_done`` reports and resets it as ``automation_started``.
     _run_automation_started: bool
     _turn_owner_sent: bool
+    #: The turn running now is one of a Bot's own check-ins (``goal_reminder.fire``).
+    _turn_goal_checkin: bool
     #: The turn running now is one the agent started on its own between prompts
     #: (``chat_turn.agent_started``); its assistant rows carry ``meta.origin``.
     _turn_agent_started: bool

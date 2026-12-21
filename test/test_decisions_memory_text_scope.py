@@ -204,7 +204,7 @@ class TestTheGateRefusesWithoutIt:
             json.dumps({"enabled": True, "endpoint": DEFAULT_ENDPOINT, "tool_args": True}),
             encoding="utf-8",
         )
-        assert gate.is_enabled("tool.risk", config=_config()) is True
+        assert consent.consented_tool_args() is True
         assert gate.is_enabled("memory.recall", config=_config()) is False
 
     def test_the_refusal_is_said_out_loud_once_and_names_the_category(self, keystone, caplog):

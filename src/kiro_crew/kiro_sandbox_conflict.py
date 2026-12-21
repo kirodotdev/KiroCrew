@@ -102,39 +102,17 @@ def conflict_explanation(server: str = "kirocrew-core") -> str:
 
 
 def backend_spawns_kiro_cli(backend: str, pin: str = "") -> bool:
-    """True when a session on *backend* runs inside a kiro-cli process.
+    """True when a session on *backend* runs inside a kiro-cli process: the Kiro CLI backend.
 
-    The Kiro CLI backend, or KAS served through kiro-cli's relay. KAS on Kiro Crew's
-    own bundle runs Node with no kiro-cli, and every other harness launches on its
-    own, so kiro-cli's sandbox setting says nothing about why they failed. Resolves
-    the KAS route the way a spawn does, for *pin* (the session's own Bot pin as
-    stored, ``""`` for none); a resolve that fails answers False, so no hint claims
-    a cause it could not confirm.
+    KAS runs Kiro Crew's own engine with no kiro-cli (``acp/kas_route.py``), and every
+    other harness launches on its own, so kiro-cli's sandbox setting says nothing about
+    why they failed. *pin* (the session's own Bot pin) is accepted for the callers that
+    pass it and changes nothing.
     """
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
 
-    if backend == ACP_BACKEND_KIRO:
-        return True
-    if backend == ACP_BACKEND_KAS:
-        return _kas_runs_on_the_relay(pin)
-    return False
-
-
-def _kas_runs_on_the_relay(pin: str) -> bool:
-    """True when the next KAS spawn for *pin* takes kiro-cli's relay.
-
-    The spawn's own rule (``acp.kas_route.resolve_kas_route``), not
-    ``agent.kas_bundle`` alone: a build that prefers the engine runs the bundle
-    with the setting unset, and a Bot pinned to the Kiro CLI keeps the relay.
-    Blocking (config, vault, kiro-cli lookup), like the settings read beside it,
-    so callers already run this off the event loop.
-    """
-    try:
-        from kiro_crew.agent_sdk.kas_bundle import kas_route
-
-        return not kas_route(pin).bundle
-    except Exception:  # noqa: BLE001 - an unreadable route is not evidence
-        return False
+    del pin
+    return backend == ACP_BACKEND_KIRO
 
 
 def session_start_hint(error_text: str, backend: str, pin: str = "") -> str | None:

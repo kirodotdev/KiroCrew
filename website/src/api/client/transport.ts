@@ -20,6 +20,8 @@
  * exists here because one core endpoint owns one benign denial, and an edition
  * has no business opting out of a journal entry for a route it does not own.
  */
+import type { DeadlineOptions } from '../../lib/withDeadline'
+
 export interface ClientTransport {
   get: (url: string, sessionKey?: string, signal?: AbortSignal) => Promise<Response>
   post: (
@@ -79,6 +81,8 @@ export interface ClientTransport {
   jCrewBoard: (r: Response) => ReturnType<Response['json']>
   /** `j` that does not journal the slot-environment read's 403 `owner_only` (see client.ts). */
   jSlotEnvironment: (r: Response) => ReturnType<Response['json']>
+  /** `j` that does not journal a run's background-job list's 403 `owner_only` (see client.ts). */
+  jRunBackgroundJobs: (r: Response) => ReturnType<Response['json']>
   /** `j` that does not journal the Shared Crew preview read's 403 `owner_only` (see client.ts). */
   jSharedCrewPreview: (r: Response) => ReturnType<Response['json']>
   /** `j` that does not journal the members roster read's 403 `owner_only` (see client.ts). */
@@ -113,5 +117,6 @@ export interface ClientTransport {
     outer: AbortSignal | undefined,
     endpoint: string,
     attempt: (signal: AbortSignal) => Promise<T>,
+    options?: DeadlineOptions,
   ) => Promise<T>
 }

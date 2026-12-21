@@ -444,6 +444,11 @@ def _plane_env(root: Path, scratch: Path, fake_backend: Path | None) -> dict[str
     )
     if fake_backend is not None:
         env["KIROCREW_POD_KIRO_BIN"] = str(fake_backend)
+        # Every KAS chat runs Kiro Crew's own engine; this root is the same fake
+        # backend behind the engine's install record (``testing.fake_kas_engine``).
+        from kiro_crew.testing.fake_kas_engine import fake_kas_engine_root
+
+        env["KIROCREW_POD_KAS_ENGINE_DIR"] = str(fake_kas_engine_root(scratch / "kas"))
     return env
 
 

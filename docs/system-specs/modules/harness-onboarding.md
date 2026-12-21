@@ -196,14 +196,10 @@ old control an unselectable harness had no chip at all, which meant the harnesse
 an operator most needed to read about were the ones the page had least room for.
 
 The row that is in use and a harness this build never offers carry no Use button.
-Kiro CLI gets no row of its own while Kiro Agent can be picked and a Kiro CLI pick
-would run on KAS on this computer (`kiro_cli_runs_on_kas` on
-`GET /api/acp-backends`): the Kiro Agent row's **Engine** control already runs it
-on kiro-cli (the a-kiro-cli-choice-runs-on-kas entry in `docs/decisions/`). The
-Kiro CLI row comes back when it is the loaded `agent.acp_backend`; when Kiro Agent
-is not offered (the schema enum or the probe's `selectable: false`), where Kiro CLI
-is the floor; and when a Kiro CLI pick keeps the v2 launch (a kiro-cli without v3,
-the bundle route). `harnessList.test.ts` pins the cases.
+Kiro CLI gets no row of its own: the Kiro CLI harness is removed, a saved Kiro CLI
+pick loads as Kiro Agent, and `GET /api/acp-backends` carries no kiro-cli probe
+answer. There is no case where it comes back, whatever kiro-cli or the
+policy says; `harnessList.test.ts` pins the cases.
 
 That projection is why this stage costs a new harness nothing beyond the decisions
 it already owes. A harness that joins `ACP_BACKENDS_KNOWN` and decides every set
@@ -1068,7 +1064,7 @@ and it IS selectable.
 |---|---|
 | 1 vocabulary | Done — `ACP_BACKEND_STRANDS`, `PROVIDER_LABEL_STRANDS`, policy name mapped, its own `strands` model namespace. |
 | 2 capability sets | Decided for every set against Strands CLI **0.2.3** (`@strands-agents/cli`) over `strands-harness` 0.3.3, and re-checked on CLI **0.6.0** over `strands-harness` 0.6.0 (strands-agents 1.67.0). In the session MCP array (none of it on the wire), the zero-tool ban, `ACP_BACKENDS_HARNESS_OWNED_SESSIONS`, `ACP_BACKENDS_LOAD_WITHOUT_MODES` and `ACP_BACKENDS_LOCAL_CLEAR`; the new sets are `ACP_BACKENDS_MODEL_AT_LAUNCH` and `ACP_BACKENDS_EFFORT_AT_LAUNCH` (the model and effort are the CLI's `--model` and `--effort` launch arguments, project-mode ACP has no channel for either, and a change relaunches the process and reloads the session). Not a compaction, steering, usage or advertised-model member: project-mode ACP sends no model list and no compaction status, and the per-turn usage 0.6.0 started sending (a `usage_update` and prompt-result `usage`) is not yet read for it. Deliberately outside `ACP_BACKENDS_CONTEXT_RECYCLE` too: a full context is left to the project's own Strands context manager (strands-harness's `context_manager` defaults to `"auto"`), so Crew neither compacts nor recycles it and the gate logs the unclassified decline. That is a recorded gap, not a claim of harness-managed compaction: it closes when the CLI reports usage and offers `/compact` in project mode. |
-| native Windows | Refused, as for every enforced harness the Windows harness mask does not list (`tool_gate.WINDOWS_MASK_STATE_FOLDERS`): `tool_gate.enforce_sandbox_floor` names that Crew has no OS sandbox backend there to apply the credential mask. The launch applies that floor first, so the refusal comes before any install or Python setup advice and before the project folder is created. No Strands-specific bypass exists, and `agent.sandbox_allow_no_isolation` does not unlock an enforced harness. The Windows launch pieces (the `strands.cmd` shim, `.venv\Scripts\python.exe`, the PowerShell `&` setup command) are in place for when a backend exists. |
+| native Windows | Runs behind the Windows harness mask: the adapter sets its session's `wrap_child` and sends the gate read-back through the same wrap; `~/.strands` is its state folder. `agent.sandbox` must not be `"off"`; no Strands-specific bypass exists. The Windows launch pieces (the `strands.cmd` shim, `.venv\Scripts\python.exe`, the PowerShell `&` setup command) serve the masked launch. |
 | 3 spawn path | Done — `strands --acp-server --agent <crew home>/pi-gate/strands/agent.py [--model <id>] [--mcp-config <file>]` off the shared self-served ladder (`acp/harness/strands.py`). The Node under it is checked against the CLI's `engines.node` (22) with the same choice pi's launch makes. |
 | 4 handshake | Done — integer `1`. The CLI answers `agentInfo.version` with its release (0.2.x answered a constant `0.0.1`); the verified release is read from its `package.json`. |
 | 5 auth declaration | Done — `host_vault`, no leaf: the CLI stores no credential, and `agent.strands_env` carries provider settings from Crew's vault. |

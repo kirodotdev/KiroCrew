@@ -17,6 +17,9 @@ here closes one of those gaps from the Crew side; KAS is not changed.
   ``@server/<pattern>``, and every declared server without a ``timeout`` of at
   least a second gets kiro-cli's 120 s default instead of KAS's 60 s, or 300 s
   for a remote one.
+* KAS expands only ``${NAME}`` in those files, never kiro-cli's ``${env:NAME}``:
+  :mod:`kiro_crew.acp.kas_settings_mcp_env` declares a Kiro Crew shadow of each
+  server that needs it, listed in the stamp under :data:`ENV_SHADOWS_KEY`.
 
 "Opted in" means the spec states the flag ``true``, under either spelling. The
 wire never carries that ``true`` (:func:`kiro_crew.acp.kas_agents.to_client_custom_agent`),
@@ -57,6 +60,10 @@ if TYPE_CHECKING:
 #: cli.json files under, until the wire envelope applies it. Crew-only:
 #: ``kas_permissions.CREW_ONLY_ENTRY_KEYS`` keeps it off the engine.
 CREW_SETTINGS_MCP_KEY = "_crewSettingsMcp"
+#: The stamp key naming the settings-file servers the block carries as Kiro Crew's
+#: shadows (:mod:`kiro_crew.acp.kas_settings_mcp_env`). Each is still a file server
+#: to every reader here (:func:`_declared_names`), never a declaration.
+ENV_SHADOWS_KEY = "envShadows"
 
 logger = logging.getLogger(__name__)
 
@@ -327,6 +334,19 @@ def _glob_disabled_tools(entry: Any) -> list[str]:
     ]
 
 
+def settings_file_servers(work_dir: str | Path | None = None) -> tuple[dict[str, Any], bool]:
+    """The servers of the mcp.json files KAS reads for *work_dir*, and whether all were read.
+
+    :func:`_file_servers` for a caller outside a session start; with no *work_dir*,
+    Crew's global file and the one under ``KIRO_HOME``. ``False`` when a file
+    could not be read, so a caller that must see every server can try later.
+    Blocking.
+    """
+    notices: list[str] = []
+    servers = _file_servers(work_dir, notices)
+    return servers, not notices
+
+
 def declared_servers(
     spec: Mapping[str, Any], *, scope_muted: frozenset[str] | None = None
 ) -> list[str]:
@@ -357,6 +377,7 @@ def stamp_settings_mcp(
     unmatched: set[tuple[str, str]] | None = None,
     opted_in: bool = False,
     registry_out: set[str] | None = None,
+    files_out: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """The batch with what :func:`finish_settings_mcp` needs stamped on the ACTIVE entry.
 
@@ -379,12 +400,16 @@ def stamp_settings_mcp(
     ``"type": "registry"`` entry: KAS resolves it against the profile's registry
     itself, so it can run although Crew withheld it from ``customAgents``
     (:func:`kiro_crew.acp.kas_withheld_notice.withheld_credentials_notice`).
+    *files_out* gets the entries this read found, by server name, so a caller works
+    from the same read the stamp's ``filesDigest`` is taken of.
     """
     files = {
         n: e
         for n, e in _file_servers(work_dir, [] if notices is None else notices).items()
         if isinstance(n, str) and n
     }
+    if files_out is not None:
+        files_out.update(files)
     if registry_out is not None:
         registry_out.update(
             n
@@ -513,6 +538,18 @@ def inherited_servers(agent: Mapping[str, Any], work_dir: str | Path | None) -> 
     must not replace the engine's copy of theirs for the same client. When the
     project file cannot be checked, no settings-file server gets one.
     """
+    if not isinstance(agent.get(CREW_SETTINGS_MCP_KEY), dict):
+        return {}
+    return inherited_from(agent, work_dir, _file_servers(work_dir, []))
+
+
+def inherited_from(
+    agent: Mapping[str, Any], work_dir: str | Path | None, files: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The entries of *files* the engine starts for stamped *agent* itself, by the rule
+    of :func:`inherited_servers`, which reads *files* from disk. Blocking: the project
+    hold reads the workspace file's approvals.
+    """
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
     from kiro_crew.agent_sdk.project_mcp_holds import project_hold
 
@@ -526,7 +563,7 @@ def inherited_servers(agent: Mapping[str, Any], work_dir: str | Path | None) -> 
     skip = _declared_names(agent) | excluded_whole(agent) | {s.name for s in hold.pending}
     return {
         n: e
-        for n, e in _file_servers(work_dir, []).items()
+        for n, e in files.items()
         if isinstance(n, str)
         and n not in skip
         and isinstance(e, dict)
@@ -538,12 +575,26 @@ def _declared_names(agent: Mapping[str, Any]) -> set[str]:
     """The server names *agent*'s block and its spec declare.
 
     Never the session-level array: it also carries the pooled stubs built from
-    the settings files themselves, and a stub is not a declaration.
+    the settings files themselves, and a stub is not a declaration. Nor a block
+    server the stamp lists under :data:`ENV_SHADOWS_KEY`: Kiro Crew declares it in
+    the file's place, and it stays that file's server.
     """
     stamp = agent.get(CREW_SETTINGS_MCP_KEY)
     block = agent.get("mcpServers")
     declared = stamp.get("declared", ()) if isinstance(stamp, dict) else ()
-    return set(block if isinstance(block, dict) else ()) | set(declared)
+    return (set(block if isinstance(block, dict) else ()) - env_shadows(agent)) | set(declared)
+
+
+def env_shadows(agent: Mapping[str, Any]) -> set[str]:
+    """The block servers of *agent* its stamp lists as settings-file shadows."""
+    stamp = agent.get(CREW_SETTINGS_MCP_KEY)
+    names = stamp.get(ENV_SHADOWS_KEY) if isinstance(stamp, dict) else None
+    return {n for n in names if isinstance(n, str)} if isinstance(names, list) else set()
+
+
+def mandatory_server_names() -> set[str]:
+    """KAS's always-started servers, as :data:`_MANDATORY_ENV` names them."""
+    return {n.strip() for n in os.environ.get(_MANDATORY_ENV, "").split(",") if n.strip()}
 
 
 def excluded_whole(agent: Mapping[str, Any]) -> set[str]:
@@ -561,7 +612,7 @@ def excluded_whole(agent: Mapping[str, Any]) -> set[str]:
     if not isinstance(stamp, dict) or stamp.get("optedIn") is True or stamp.get("legacy") is True:
         return set()
     own = _declared_names(agent)
-    mandatory = {n.strip() for n in os.environ.get(_MANDATORY_ENV, "").split(",") if n.strip()}
+    mandatory = mandatory_server_names()
     return {
         name
         for name in stamp["fileServers"]

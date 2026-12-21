@@ -202,7 +202,14 @@ runs the gateway, so a reserved chord can always be given back.
   route on the dashboard's own session, signed in as the dashboard window is,
   and is created on first use and reused. It hides when the agent is turned off
   or the gateway stops being this app's, except during a run, whose Stop stays
-  on screen until the run ends. The local-dashboard gate admits its sender through
+  on screen until the run ends. Every hide, whatever made it (macOS included),
+  reaches the owner through the window's own `hide` event, which sends the
+  panel `desktop-agent:panel-hidden`, never kept for a later document, so the
+  panel ends its listening; a screen lock, which leaves the window on screen,
+  and a panel that reports listening while its window is hidden or the screen
+  is locked are told the same. Either notice drops a press still waiting for
+  the panel's document to load, and behind a locked screen a press or the
+  tray's Ask starts nothing (a press during a run still stops it). The local-dashboard gate admits its sender through
   `ipcRegistrar.admitLocalSurface`, and its mic requests never raise the macOS
   prompt (`mayAskForMic`). The window is frameless and transparent, with no
   vibrancy and the window's own shadow, redrawn after each fit: the page
@@ -259,7 +266,10 @@ runs the gateway, so a reserved chord can always be given back.
   `desktop-agent:summon`, which the panel answers by focusing its field, never
   by listening, sending or stopping, since any program can open the link; when
   the panel may not show, the link opens Settings > Computer Use. Quitting the
-  Ask app only quits it. A launch that an `ask` link started (the link arrives
+  Ask app opens `kirocrew://ask/quit` at the app it sits in while that app runs,
+  and the handler hands it to the owner's `askAppQuit()`: the panel's document
+  hears `desktop-agent:panel-hidden` and ends its listening, and nothing else
+  changes. A launch that an `ask` link started (the link arrives
   before `ready`) builds the main window hidden, unless a Dock click, a
   relaunch (`noteShowRequest`) or a bare `kirocrew://` came before the window
   existed, loads the
@@ -431,10 +441,10 @@ Notes:
   localized instructions remain native. Page boundaries use a short Win32
   alpha-blended cross-fade that follows the system client-area animation setting;
   extraction itself stays on the native progress page without timer-driven art.
-- A fresh install's native Finish page discloses that the default Kiro agent
-  needs a separately installed and authenticated Kiro CLI, names `kiro-cli
-  login`, and links to <https://kiro.dev/cli/>. It never runs either step.
-  Auto-updates skip the Finish page and keep their existing automatic relaunch.
+- A fresh install's native Finish page offers to launch the app; it names no
+  Kiro CLI prerequisite, since the default agent runs the KAS engine the app
+  carries. Auto-updates skip the Finish page and keep their existing automatic
+  relaunch.
 
 See `../../docs/guides/windows-install.md` for the CI-built installer and the
 current Windows support status.
@@ -734,8 +744,9 @@ left as the user set it.
   the user's machines can hand one over) and
   `kirocrew://members[?member=<name>]` (open the Bots page, on the Bot whose
   roster `name`, its config key, is `<name>` when one is given), and the Ask
-  app's `kirocrew://ask` (see [Desktop agent](#desktop-agent)), which takes no
-  query, fragment or path and never reaches the dashboard. The route is rebuilt from the validated pieces, never copied from the URL, and a
+  app's `kirocrew://ask` and `kirocrew://ask/quit` (see
+  [Desktop agent](#desktop-agent)), which take no query or fragment, no path but
+  the quit's, and never reach the dashboard. The route is rebuilt from the validated pieces, never copied from the URL, and a
   link only navigates: the detail page takes its install, update and enable
   trigger from router state, never from a URL, and the add link's values reach
   the form through the store, never the dashboard's URL, so the click stays the

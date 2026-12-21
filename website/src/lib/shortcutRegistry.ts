@@ -75,9 +75,9 @@ export interface Chord {
   /** The platform primary modifier: ⌘ on macOS, Ctrl on Windows/Linux. */
   mod?: boolean
   /**
-   * LITERAL Control on macOS (⌃). Only the two chords that must be Control on a
+   * LITERAL Control on macOS (⌃). Only the chords that must be Control on a
    * Mac use it (⌃G — the backend prints "ctrl+g"; ⌃1–9 — Option+digit types
-   * characters on non-US layouts). Off macOS `ctrl` and `mod` are the same key;
+   * characters on non-US layouts; ⌃⇧B — Option+Shift+B types a character). Off macOS `ctrl` and `mod` are the same key;
    * an `other` default should say `mod`.
    */
   ctrl?: boolean
@@ -270,6 +270,13 @@ export const SHORTCUT_REGISTRY: readonly ShortcutEntry[] = [
   // Literal Ctrl on every platform — see isAgentMonitorChord for why this one
   // does NOT follow the ⌘-on-Mac convention (`ctrl`, not `mod`, on both).
   { id: 'agent-monitor', group: 'actions', dispatch: 'code', defaults: both({ key: 'g', ctrl: true }) },
+  // Move the open chat's running shell calls to the background, kiro-cli's
+  // Ctrl+B with an empty prompt. Not Ctrl/⌘+B: that toggles the session list.
+  // Literal ⌃⇧B on macOS, where ⌥⇧B types a character and ⌘⇧B is the
+  // browser's bookmarks bar; Alt+Shift+B elsewhere. Claimed only while the
+  // open chat's engine can move a call
+  // (pages/chat/backgroundTasks/moveAllToBackground.ts), else it falls through.
+  { id: 'move-to-background', group: 'actions', dispatch: 'registry', defaults: mac({ key: 'b', ctrl: true, shift: true }, { key: 'b', alt: true, shift: true }) },
   // Bare Escape, handled by a capture-phase listener; listed for the reference.
   { id: 'stop-speaking', group: 'actions', dispatch: 'code', defaults: both({ key: 'Escape' }) },
   // Bare Up/Down, handled by NotificationFeed while one of its rows has focus

@@ -11,7 +11,7 @@ import { i18nT } from '../../../i18n/t'
 import { selectContinuable, selectResumeInterrupted, selectTrailingSendUnconfirmed } from '../../../store/chatSlice'
 import type { ChatMessage } from '../../../types'
 import { KIRO_SIGN_IN_PATH } from '../../developer/kiroSignInLink'
-import type { CapabilityFix, FreshSessionState, RepairImagesState } from '../ErrorCard'
+import { memberCapabilitiesLink, type CapabilityFix, type FreshSessionState, type RepairImagesState } from '../ErrorCard'
 import { authRequiredIsNewest, newestErrorOwnsRecovery } from '../transcriptRenderers'
 
 /** A slot's repair-images state and the error row it was pressed for. */
@@ -143,8 +143,9 @@ export function useTurnRecovery({
   // whose Built from field picks the agent (`foreign_private_copy`,
   // `parent_identity_changed`).
   const openMemberCapabilities = useCallback((member: string, fix: CapabilityFix = 'capabilities') => {
-    const pane = fix === 'capabilities' ? '&pane=capabilities' : ''
-    navigate(`/capabilities?tab=crews&crew=${encodeURIComponent(member)}${pane}`)
+    const { to, state } = memberCapabilitiesLink(member, fix)
+    if (state) navigate(to, { state })
+    else navigate(to)
   }, [navigate])
   // The newest error row can be one whose card has withheld Resume and names a
   // remedy of its own: the issue form for the seeded feature-request turn the

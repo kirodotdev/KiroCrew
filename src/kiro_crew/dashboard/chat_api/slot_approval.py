@@ -992,10 +992,11 @@ def _sweep_pending_approvals(
     """Approve *slot*'s pending tool prompts after a ``trust`` / ``yolo`` grant.
 
     *stop_of* is each deny rule's stop as saved now (``deny_scope.rule_stops_now``,
-    read off the loop by the caller). A YOLO sweep answers an override card by its
-    rule's stop as saved now, not as it was when the card was drawn: below YOLO
-    answers it Allow once, YOLO (or no *stop_of*) leaves it for a person. The
-    answer's own re-check of the saved stop still runs (``permission_prompt``).
+    read off the loop by the caller). A YOLO sweep answers an override card by the
+    stop as saved now of the rule that drew it (``deny_override.override_card_stop``),
+    not as it was when the card was drawn: below YOLO answers it Allow once, YOLO
+    (or no *stop_of*) leaves it for a person. The answer's own re-check of the saved
+    stop still runs (``permission_prompt``).
     """
     if not slot._approval_futures:
         # Nothing is waiting, so there is no row to read. A card is appended to
@@ -1009,6 +1010,7 @@ def _sweep_pending_approvals(
         DENY_OVERRIDE_KEY_SHOWN_AS,
         DENY_OVERRIDE_META_KEY,
         DENY_OVERRIDE_ONCE,
+        override_card_stop,
         slot_is_owners,
         turn_is_owners,
     )
@@ -1042,7 +1044,9 @@ def _sweep_pending_approvals(
             if _is_deny_override_card(slot, aid) and (
                 stop_of is None
                 or deny_scope.applies_in(
-                    stop_of(
+                    override_card_stop(
+                        stop_of,
+                        fut,
                         _get_pattern_from_pending(slot, aid, DENY_OVERRIDE_META_KEY),
                         shown=bool(
                             _get_pattern_from_pending(slot, aid, DENY_OVERRIDE_KEY_SHOWN_AS)
@@ -1051,9 +1055,8 @@ def _sweep_pending_approvals(
                     deny_scope.STOP_YOLO,
                 )
             ):
-                # The rule's stop as saved now is YOLO (a key the card shows
-                # redacted is mapped back to its rule), or was not read: the card
-                # stays open for a person.
+                # The stop as saved now of the rule that drew the card is YOLO, or
+                # was not read: the card stays open for a person.
                 continue
             _swept = True
             answer = DENY_OVERRIDE_ONCE if _is_deny_override_card(slot, aid) else "approved"

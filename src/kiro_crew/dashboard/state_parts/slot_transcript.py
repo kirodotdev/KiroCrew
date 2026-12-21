@@ -506,7 +506,7 @@ def append(
         and (role != "user" or broadcast_user)
         and not self._has_reader
     ):
-        self._on_message(self.key, msg)  # type: ignore[operator]
+        self._on_message(self.key, msg)
     # Record the row, which is a different question from delivering it. The
     # gate above answers "does anything still need to render this?"; this
     # one answers "did this row happen?", so the only conditions it may
