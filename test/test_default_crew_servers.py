@@ -1040,6 +1040,8 @@ _READ_AND_SHELL = [
     "execute_bash",
     "control_bash_process",
     "control_pwsh_process",
+    "job_list",
+    "job_cancel",
 ]
 
 
@@ -1083,7 +1085,9 @@ async def test_kas_keeps_a_narrow_agent_narrow(kas_layout, narrowing, excluded):
     entry = await _kas_entry("narrow", checkout, session_key="chat-abc")
 
     assert entry["id"] == "narrow"
-    assert entry["tools"] == _READ_AND_SHELL
+    # An excluded shell brings no job tools.
+    shell_out = "execute_bash" in narrowing.get("excludedTools", [])
+    assert entry["tools"] == (_READ_AND_SHELL[:-2] if shell_out else _READ_AND_SHELL)
     assert not entry.get("mcpServers")
     assert entry.get("excludedTools") == excluded
     if "permissions" in narrowing:

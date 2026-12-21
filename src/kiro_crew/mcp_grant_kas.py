@@ -158,6 +158,14 @@ def kas_tokens_entry_name(mcp_url: str) -> str:
     return f"{_KEY_PREFIX}.{kas_connection_hash(mcp_url)}.{_TOKENS_KIND}"
 
 
+def kas_client_entry_name(mcp_url: str) -> str:
+    """The vault entry name the engine stores this server's client registration under.
+
+    The ``client`` kind, which goes with the ``tokens`` of :func:`kas_tokens_entry_name`.
+    """
+    return f"{_KEY_PREFIX}.{kas_connection_hash(mcp_url)}.{_CLIENT_KIND}"
+
+
 def kas_tokens_entry_names(mcp_url: str) -> tuple[str, ...]:
     """Every vault entry name an engine may store this server's tokens under."""
     digest = kas_connection_hash(mcp_url)
@@ -182,6 +190,21 @@ def _vault_entries(mcp_url: str, store_root: Path | None) -> dict[str, object] |
     """
     if not mcp_url.isascii():
         return None
+    return _store_entries(store_root)
+
+
+def kas_vault_names(*, store_root: Path | None = None) -> frozenset[str] | None:
+    """Every entry name the grant vault holds; empty with no vault yet, ``None`` when unknowable.
+
+    Unknowable as for :func:`kas_grant_presence`: a linked store directory or an
+    envelope that cannot be read. Names only; the key file is never opened. Blocking.
+    """
+    entries = _store_entries(store_root)
+    return None if entries is None else frozenset(entries)
+
+
+def _store_entries(store_root: Path | None) -> dict[str, object] | None:
+    """:func:`_vault_entries` for any url: the store half of that read."""
     if store_root is None:
         store_root = grant_store_root(data_home())
     for path in (store_root.parent, store_root, store_root / ".vault"):

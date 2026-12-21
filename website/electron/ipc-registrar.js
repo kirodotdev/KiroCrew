@@ -21,6 +21,7 @@ const { makeUpdaterLogger } = require("./update-logger");
 const { createUpdateArm } = require("./runtime/update/update-arm");
 const { createGatewayArm } = require("./runtime/update/gateway-arm");
 const overnight = require("./runtime/update/overnight");
+const installRetry = require("./runtime/update/install-retry");
 const { isRelaunching } = require("./relaunch-intent");
 const { detectWsl2 } = require("./wsl-detection");
 const { crashNoticeSummary } = require("./crash-collector");
@@ -86,6 +87,9 @@ function createIpcRegistrar({
   petContentProtection = null,
   // Whether the OS is ending the session (powerMonitor `shutdown`), for the updater.
   isOsSessionEnding = () => false,
+  // The install window (runtime/update/install-splash.js). Optional: absent, a
+  // quit-time install shows no window of its own.
+  installSplash = null,
 } = {}) {
   if (!electron) throw new Error("createIpcRegistrar: electron is required");
   if (!store) throw new Error("createIpcRegistrar: store is required");
@@ -526,6 +530,14 @@ function createIpcRegistrar({
         },
         onUpdateState: broadcastUpdateState,
         isOsSessionEnding,
+        // macOS: an install that did not land is tried again at the next start.
+        onInstallStarting: (install) => installRetry.noteInstall(store, install),
+        // Only when no dashboard window is in front of the person: an open one
+        // shows the update card's stages instead.
+        showInstallWindow: (version) => {
+          const win = windows.getMainWindow();
+          if (installSplash && !(win && !win.isDestroyed() && win.isVisible())) installSplash.show(version);
+        },
         log: makeUpdaterLogger(log),
       });
     } catch (error) {
@@ -551,6 +563,7 @@ function createIpcRegistrar({
       ...updater.getInfo(),
       disabled: updater.disabled, policyGoverned,
       overnightFailed: overnight.failedVersion(store),
+      installRetryFailed: installRetry.failedTarget(store, app.getVersion()),
     });
 
     // One-way notification from the renderer: the gateway status reported that

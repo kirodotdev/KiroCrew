@@ -512,9 +512,21 @@ every wheel apply checks the pin again under the update lock before downloading
   available version on stdout when an update is available, and exits non-zero
   when up to date; exit 0 with empty output is a failed check. `apply_command`
   exits 0 on success; non-zero means the apply failed and the install is intact.
+  What a command says is logged redacted, then cut. A check that exits
+  non-zero, or exits 0 with no version, and wrote to stderr logs the first 300
+  characters of it at INFO, on every such check. An apply that succeeds logs
+  the last 300 characters of its stdout at INFO, or only that its stdout
+  reached the 64 KiB the gateway keeps.
+  An apply that exits non-zero logs the first 500 characters of its stderr at
+  ERROR.
   One run may take `_APPLY_TIMEOUT_SECS` (600 s), its exit included: a command
   still running past it, even one that redirects its own output, is stopped and
-  the apply reported failed.
+  the apply reported failed. Both commands are waited for until they exit, not
+  until everything they started ends: their stdout and stderr each go to an
+  unlinked temporary file, not a pipe, so a command that exits 0 and leaves a
+  process running (`sleep 30 &`, an installer helper) gets its exit status as
+  the verdict, and
+  the process is left running with an output it can still write to.
   Applying needs both. They run unsandboxed as the gateway through a trusted
   `sh -c` with a system-only `PATH`, so name binaries absolutely. On Windows they
   never run (`_shell_exec_args` returns `None`), so a Windows host with a
@@ -3817,6 +3829,15 @@ ban pack installation wholesale. Consulted in `api_themes_install`
 "", fail_closed=True)`) **before any fetch/clone**; a denying policy — or a
 governance-evaluation error (admission chokepoint fails closed) — returns `403`
 and ingests nothing.
+
+**Bot self-apply row.** `capabilities.bot_self_apply` is a `SCOPE_CATALOG`
+capability row of the same data-only shape (`capability_default=True`; off in
+the LTS baseline, `BASELINE_CONTROLS`). It governs a Bot applying its own goal
+or milestone change without the owner's card, which happens only for a Bot its
+owner listed in `agents.<name>.self_apply` and only in one of its own check-in
+turns (`handlers/member_self_apply.py`, crew-mode spec). Consulted through
+`vet_and_audit(fail_closed=True)` before the write and again under the goal
+lock; a denying policy or an evaluation error leaves the card for the owner.
 
 Rationale for the tone-only surface (context, not a reason to leave it
 ungoverned):

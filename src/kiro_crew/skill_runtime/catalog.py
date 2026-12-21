@@ -45,17 +45,30 @@ def _disabled_app_names() -> frozenset[str]:
     flat link), so the first path segment names the owning app.
 
     Read once per matching pass rather than per skill: this runs on every
-    message, and ``is_app_enabled`` reads a JSON file per call. Failures return
+    message, and ``is_app_enabled`` reads a JSON file per call. Only each
+    installed record is read, as ``list_apps`` reads it (the owner's disable
+    applies, a damaged record is left out), and no ``app.json``. Failures return
     an EMPTY set on purpose — the gate then hides nothing, which keeps a
     transient read error from silently stripping an enabled app's skills.
     Deferred import: ``apps.manager`` is a higher layer than this module.
     """
     try:
-        from kiro_crew.apps.manager import list_apps
-
-        return frozenset(
-            str(a.get("name")) for a in list_apps() if a.get("name") and not a.get("enabled")
+        from kiro_crew.apps.manager import (
+            InstalledRecordShapeError,
+            _read_installed,
+            _recorded_app_names,
+            apps_dir,
         )
+
+        disabled: set[str] = set()
+        for name in _recorded_app_names(apps_dir()):
+            try:
+                meta = _read_installed(name, check_consent=False)
+            except InstalledRecordShapeError:
+                continue
+            if meta is not None and meta.name and not meta.enabled:
+                disabled.add(meta.name)
+        return frozenset(disabled)
     except Exception:
         logger.debug("skills: could not read app enablement", exc_info=True)
         return frozenset()

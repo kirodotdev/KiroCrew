@@ -92,7 +92,7 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # pod_host_sign_in preview is on (handlers/pod_host_sign_in.py).
     ("POST", "/api/pods/host-sign-in/token"): RouteAccess("pods.host_sign_in.token", PREVIEW),
     ("POST", "/api/pods/host-sign-in/refused"): RouteAccess("pods.host_sign_in.refused", PREVIEW),
-    # Owner dashboard only, while the conductor_worker_guidance preview is on
+    # Owner dashboard only, refused in the LTS edition
     # (handlers/worker_guidance_chip.py). Read-only.
     ("GET", "/api/crew-board/guidance"): RouteAccess("crew_board.guidance.read", PREVIEW),
     # Strict internal path: the ``app_store_search`` tool's read leg, called with the
@@ -116,6 +116,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # the internal secret for an attested session (handlers/pinned_memory.py). It
     # reads and changes only that session's pinned memory.
     ("POST", "/api/pinned-memory"): RouteAccess("memory.pinned_memory.change", UNSTABLE),
+    # Strict internal path: the ``memory_rate`` tool's gateway leg, called with the
+    # internal secret for the caller's own session (handlers/memory_rate.py). It
+    # writes one verdict on a memory of that session's own store.
+    ("POST", "/api/memory/rate"): RouteAccess("memory.rate", UNSTABLE),
     # Strict internal path: the ``submit_result`` tool's gateway leg, called with the
     # internal secret for an attested session (handlers/crew_api_turn_result.py). It
     # keeps a result only for that session's own ``json_schema`` turn.
@@ -238,13 +242,16 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # link's credential family for `kirocrew logout --link`.
     ("POST", "/api/logout/link"): RouteAccess("auth.logout_link.revoke", UNSTABLE),
     # The owner dashboard, or the slot's owner app through the slot-ownership checkpoint
-    # (handlers/background_tasks.py); the list writes nothing, cancel and move ask the
-    # chat's engine, and the output read is a redacted, rate-capped proxy.
+    # (handlers/background_tasks.py); the list writes nothing, cancel, cancel-all and
+    # move ask the chat's engine, and the output read is a redacted, rate-capped proxy.
     ("GET", "/api/chat/slots/{slot}/background-tasks"): RouteAccess(
         "chat.background_tasks.list", UNSTABLE
     ),
     ("POST", "/api/chat/slots/{slot}/background-tasks/move"): RouteAccess(
         "chat.background_tasks.move", UNSTABLE
+    ),
+    ("POST", "/api/chat/slots/{slot}/background-tasks/cancel-all"): RouteAccess(
+        "chat.background_tasks.cancel_all", UNSTABLE
     ),
     ("POST", "/api/chat/slots/{slot}/background-tasks/{task_id}/cancel"): RouteAccess(
         "chat.background_tasks.cancel", UNSTABLE
@@ -529,7 +536,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # and every internal-auth caller get 403. Ends YOLO for every session.
     ("POST", "/api/chat/yolo-off"): RouteAccess("chat.yolo.turn_off", UNSTABLE),
     # Machine owner only (dashboard/mode_scope.py); 403 for anyone else.
-    # Sets the All chats mode and applies it to every open chat with no own pick.
+    # Sets the All chats mode and applies it to every open chat, own picks included;
+    # "off" changes only the new-chat default.
     ("POST", "/api/chat/all-chats-mode"): RouteAccess("chat.all_chats_mode.set", UNSTABLE),
     # Machine owner only; moves YOLO to off, the whole gateway or per chat.
     ("POST", "/api/chat/yolo-scope"): RouteAccess("chat.yolo_scope.set", UNSTABLE),

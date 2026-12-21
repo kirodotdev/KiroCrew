@@ -65,7 +65,7 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.mcp")
 
 _mcp_probe_cache: list[dict] = []
 _mcp_probe_ts: float = 0.0
-_MCP_PROBE_CACHE_SECS = 600  # 10 min
+_MCP_PROBE_CACHE_SECS = 10 * 60
 _mcp_probe_in_progress = False
 # Handle on the one probe allowed to be in flight. `_mcp_probe_in_progress` is
 # the flag the request handlers below consult to avoid STACKING a re-probe; this

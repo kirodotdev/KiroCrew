@@ -418,8 +418,8 @@ default:
 - Turn on the built-in rule `credential-exfil-kirocrew-token` in **Settings →
   Security**. It is a command check on what the agent's shell runs, not a fence
   around the files, so it does not stop a read of either file.
-- Use Codex, OpenCode or Copilot CLI, behind the
-  [harness mask](#codex-opencode-and-copilot-cli-the-harness-mask), which keeps
+- Use Codex, OpenCode, Copilot CLI or Strands, behind the
+  [harness mask](#codex-opencode-copilot-cli-and-strands-the-harness-mask), which keeps
   the data folder's secrets unreadable. The copy of the local secret that a
   script cron run puts in `%TEMP%` is unreadable to it too, unless its folder
   cannot be labelled; the gateway log then warns.
@@ -461,11 +461,11 @@ while the other 503s. Concretely:
   an explicit `"off"` logs a one-time `SECURITY` warning where no OS-level
   isolation ends up active.
 
-### Codex, OpenCode and Copilot CLI: the harness mask
+### Codex, OpenCode, Copilot CLI and Strands: the harness mask
 
-These three harnesses approve some of their own file reads, so Kiro Crew starts
+These four harnesses approve some of their own file reads, so Kiro Crew starts
 them only where it can keep them away from your credential files. Windows still
-has no Kiro Crew sandbox backend. For these three, Kiro Crew uses a narrower
+has no Kiro Crew sandbox backend. For these four, Kiro Crew uses a narrower
 mechanism, the Windows harness mask:
 
 - The harness, and everything it starts, runs as a standard user at **Low
@@ -476,7 +476,7 @@ mechanism, the Windows harness mask:
   own programs run at Medium or higher and read them as before. No access list
   on a credential file is edited.
 - The harness can write only its project folder, its own state folder
-  (`%USERPROFILE%\.codex`, `.copilot`, OpenCode's four folders), its session
+  (`%USERPROFILE%\.codex`, `.copilot`, OpenCode's four folders, `.strands`), its session
   scratch and its temp folder. Those folders get a Low label.
 
 What to know before you rely on it:
@@ -500,7 +500,7 @@ What to know before you rely on it:
   keep the linked file inside a masked folder.
 - Once two of these harnesses have run, each can read the other's state folder,
   sign-in file included: one integrity level cannot keep them apart.
-- `agent.sandbox` must not be `"off"`. With `"off"` the three harnesses are
+- `agent.sandbox` must not be `"off"`. With `"off"` the four harnesses are
   refused, and the message names the setting.
 - A session whose project folder is your user folder, the Kiro Crew data folder, a
   folder that contains either, or a drive root is refused. Start it in a folder
@@ -526,6 +526,18 @@ What to know before you rely on it:
 - To take a label off by hand, as yourself:
   `icacls "<path>" /setintegritylevel M /T` returns a folder and everything below
   it to the default; leave out `/T` for a single file.
+- If Codex, OpenCode or Copilot CLI ran on this machine before Strands joined the
+  mask, they labelled Kiro Crew's `pi-gate` folder, and a Strands chat then
+  reports that its gate did not load. Take that label off once, in PowerShell:
+  `icacls "$env:USERPROFILE\.kiro\crew\pi-gate" /setintegritylevel M /T` (use
+  your data folder's path if you moved it). Kiro Crew no longer labels this folder.
+- A Strands chat cannot be given provider keys on Windows yet, from Kiro Crew's
+  vault or a provider preset: another masked session could read the file that
+  carries them. Use a provider that needs no key, such as a local model. For the
+  same reason a Strands chat on Windows starts without its remote (URL) MCP
+  servers and those whose headers or environment carry values, which can include Kiro Crew's own; its MCP
+  report names each one. A private handoff for both is tracked in
+  [#56055](https://github.com/kirodotdev/KiroCrew/issues/56055).
 - The sign-in of GitHub Copilot CLI lives in Windows Credential Manager, which a
   Low-integrity process of your account can read. The mask does not cover it.
 - A program that reads the Windows certificate store, such as a credential
@@ -575,7 +587,7 @@ on native Windows.
 
 | Feature | Status on Windows |
 |---------|-------------------|
-| OpenAI Codex, OpenCode and GitHub Copilot CLI harnesses | work behind the Windows harness mask: Low integrity, credential files unreadable, writes limited to the project, state, scratch and temp folders (see [above](#codex-opencode-and-copilot-cli-the-harness-mask)). Refused with `agent.sandbox` `"off"`. Kiro Crew tools that call the gateway are refused inside these sessions. Every other enforced harness is refused on native Windows |
+| OpenAI Codex, OpenCode, GitHub Copilot CLI and Strands harnesses | work behind the Windows harness mask: Low integrity, credential files unreadable, writes limited to the project, state, scratch and temp folders (see [above](#codex-opencode-copilot-cli-and-strands-the-harness-mask)). Refused with `agent.sandbox` `"off"`. Kiro Crew tools that call the gateway are refused inside these sessions. Every other enforced harness is refused on native Windows |
 | Core gateway / chat / dashboard | works without `sandbox_allow_unsandboxed_exec`. The default KAS harness runs unconfined under this platform's default (declare `sandbox_allow_unsandboxed_exec=false` to refuse it); a saved Kiro CLI pick runs on KAS too, unconfined or refused like any KAS chat, and no chat is confined by Kiro CLI's sandbox (see [above](#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)). An unconfined agent can also obtain an owner dashboard credential; the same section lists the opt-ins that narrow it. The parent scrubs sensitive environment variables either way. A source install with a built `website/dist` is linked into `src/kiro_crew/static/dist` at gateway start via a **directory junction** (`platform_compat.symlink_or_junction`), which needs no privilege; a symlink there would need `SeCreateSymbolicLinkPrivilege` and would leave a non-elevated install serving the "not built" page |
 | Project skills (`<project>/.kiro/skills`) | not yet — Python on Windows does not expose handle-relative directory traversal that can reject every reparse point before resolving it. Catalog, consent and loading fail closed before canonicalizing the project path, preventing a raced junction to a UNC share from initiating SMB authentication. Global and installed skills continue to work. |
 | Theme-pack install, detail, assets, overlays, topbars, and removal | works — opened pack files are contained with `GetFinalPathNameByHandleW`; descriptor resolution fails closed instead of trusting a pathname-only check |
@@ -641,9 +653,9 @@ they are.
    then set up your profile there with `aws configure sso` or `aws configure`.
    Ubuntu has its own `~/.aws` and does not read the Windows one.
 4. Install Kiro Crew inside Ubuntu with the
-   [one-line installer](install.md#a-one-line-install-fastest), install Kiro CLI
-   as [First run](install.md#first-run) describes, then run `kirocrew setup` and
-   `kirocrew gateway`.
+   [one-line installer](install.md#a-one-line-install-fastest), then run
+   `kirocrew setup` and `kirocrew gateway`, and sign in to Kiro as
+   [First run](install.md#first-run) describes.
 5. Open the dashboard URL the gateway prints in your Windows browser. WSL 2
    forwards `localhost` to Windows by default. Then open **Settings → Remote Crew
    → Add Crew → Set up a new Crew**.

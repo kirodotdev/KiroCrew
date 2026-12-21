@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.agent_sdk.drivers.acp_vocab import EngineFallbackWalk
 from kiro_crew.dashboard.background_tasks import (
     bot_wake_session,
+    creator_vouches,
     is_kas_wake_slot,
     wake_follows_chat_mode,
 )
@@ -30,6 +31,7 @@ from kiro_crew.history_schema import first_run_provenance_marks
 from kiro_crew.llm_helpers import _NO_PRIOR_STATS
 from kiro_crew.metrics.usage_attrs import set_current_trigger, trigger_for_dashboard_turn
 from kiro_crew.security import StreamRedactor
+from kiro_crew.slack.turn_requester import bind_turn_slot
 from kiro_crew.start_priority import StartPriority, person_priority
 from kiro_crew.stats import Stats
 
@@ -375,6 +377,10 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         slot._turn_channel_narrowed = False
         slot._turn_run_from_channel = False
         slot._turn_foreign_steered = False
+        # One of a Bot's own check-ins, from this turn's own dispatch
+        # (``mate_welcome.dispatch_hidden_turn``), never from the slot.
+        slot._turn_goal_checkin = turn._goal_checkin is True
+        bind_turn_slot(slot)
         slot._turn_channel_origin = bool(_directive_channel_origin)
         slot._turn_user_sent = bool(_directive_user_origin) and not _directive_channel_origin
         # A retry or continuation the runner queued carries user origin but is
@@ -392,7 +398,13 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # Whether this turn's deny-rule refusals follow the chat's mode, and whether
         # it marks the chat for its later background turns (``deny_override``).
         _kas_wake_turn = turn._agent_started and is_kas_wake_slot(state, slot)
-        note_turn_opener(slot, _crew_log_actor, slot._turn_owner_sent, background=_kas_wake_turn)
+        note_turn_opener(
+            slot,
+            _crew_log_actor,
+            slot._turn_owner_sent,
+            background=_kas_wake_turn,
+            creator_sent=creator_vouches(state, slot, turn._live_sender_key),
+        )
         if _kas_wake_turn and not wake_follows_chat_mode(slot):
             # A job's wake follows the chat's mode only where its approvals do (never
             # in a Bot's chat), so no deny-rule override is answered by YOLO or Trust.
@@ -805,6 +817,11 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # tool_call_id -> the call's PostToolUse ``tool_input``: what its PreToolUse got
     # (``hooks.hook_tool_input``), from its tool_call frame or permission request.
     turn._pending_tool_inputs = {}
+    # Each call PostToolUse fired for, for the Stop hook's ``turn_transcript``: the
+    # id of the last reply row saved when it finished and its entry, bounded as it
+    # was kept; and how many calls past the list's bound were only counted.
+    turn._stop_hook_calls = []
+    turn._stop_hook_calls_left_out = 0
     # The `ts` of every row ALREADY in this slot when the turn began, so a row
     # this turn appended can be told from one that predates it.
     #

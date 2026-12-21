@@ -19,7 +19,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 
 from kiro_crew.slack.code_channels.store import StoreUnavailable, store
 
@@ -33,12 +33,17 @@ NOT_STOPPED = frozenset({"not running", "compacting"})
 _ENDED = frozenset({"not running"})
 
 
+class _HelperStop(NamedTuple):
+    slot_key: str
+    stop_info: str
+
+
 @dataclass
 class Tally:
     """What one Stop stopped: the channel's own session's answer, then the rest."""
 
     own: str = "idle"  # the channel session's stop info ("idle" when it was not running)
-    helpers: list[tuple[str, str]] = field(default_factory=list)  # (slot key, stop info)
+    helpers: list[_HelperStop] = field(default_factory=list)
     subagents: int = 0
     #: Helpers whose stop was refused (``ok: False``), raised or was cancelled: not stopped.
     refused: set[str] = field(default_factory=set)
@@ -140,7 +145,7 @@ async def _stop_one(
     except Exception:
         logger.warning("code channel stop: helper %s not stopped", key, exc_info=True)
     finally:
-        tally.helpers.append((key, info))
+        tally.helpers.append(_HelperStop(key, info))
     return result
 
 

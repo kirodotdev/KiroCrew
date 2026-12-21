@@ -124,9 +124,12 @@ class _ChatTurn:
     _card_origin: "bool"
     _prompt_on_channel: "bool"
     _mirror_reply_only: "bool"
+    _goal_checkin: "bool"
     _slack_voice: "tuple[str, str, bool] | None"
     _turn_actor: "str"
     _sound_automation: "bool | None"
+    # A peer's live send's resolved caller slot key (``_run_chat``'s ``_live_sender_key``).
+    _live_sender_key: "str"
     regenerate_hint: "str"
     _on_consumed: "Callable[[bool], None] | None"
     _on_irreversibly_consumed: "Callable[[], Awaitable[None] | None] | None"
@@ -370,6 +373,8 @@ class _ChatTurn:
     _stop_class: "StopClass"
     _stop_gen_at_entry: "int"
     _stop_gen_turn_start: "Any | int"
+    _stop_hook_calls: "list[tuple[str | None, dict]]"
+    _stop_hook_calls_left_out: int
     _stop_reason: "str"
     _tcid_collapsed: "set[str]"
     _tcid_first_source: "dict[str, str]"
@@ -514,9 +519,11 @@ class _ChatTurn:
         _card_origin: "bool",
         _prompt_on_channel: "bool" = False,
         _mirror_reply_only: "bool" = False,
+        _goal_checkin: "bool" = False,
         _slack_voice: "tuple[str, str, bool] | None" = None,
         _turn_actor: "str",
         _sound_automation: "bool | None",
+        _live_sender_key: "str" = "",
         regenerate_hint: "str",
         _on_consumed: "Callable[[bool], None] | None",
         _on_irreversibly_consumed: "Callable[[], Awaitable[None] | None] | None",
@@ -566,9 +573,11 @@ class _ChatTurn:
         self._card_origin = _card_origin
         self._prompt_on_channel = _prompt_on_channel
         self._mirror_reply_only = _mirror_reply_only
+        self._goal_checkin = _goal_checkin
         self._slack_voice = _slack_voice
         self._turn_actor = _turn_actor
         self._sound_automation = _sound_automation
+        self._live_sender_key = _live_sender_key
         self.regenerate_hint = regenerate_hint
         self._on_consumed = _on_consumed
         self._on_irreversibly_consumed = _on_irreversibly_consumed

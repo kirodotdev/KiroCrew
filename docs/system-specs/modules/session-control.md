@@ -1134,7 +1134,8 @@ that key never triggers. An empty list, a non-list and an over-long key are
 refused (`invalid_skills`, `invalid_field_type`). An accepted list is set on the
 slot (`slot.trigger_skills`) and rides the birth metadata line as
 `trigger_skills`, a codec row that is set once and never cleared, like `backend`,
-so restore brings it back. With `crew` the remote create refuses it as a
+so restore brings it back, and a fork inherits it beside the pick
+(`_shape_fork_child`). With `crew` the remote create refuses it as a
 local-only field. What the list does at each turn is in
 [context-management](../../architecture/context-management.md).
 
@@ -1222,7 +1223,8 @@ pending-rewrite flush being the fork's own save; then the rotated-archive rebuil
 through the child's mint, message copy, save and the deleted-source rollback. The
 session-control verb calls the same two, so what an agent's fork copies and what
 it inherits — agent, model, memory store and mode bound at birth, project,
-folder, tags, sidebar color, `forked_from`, the harness pick (`slot.backend`) —
+folder, tags, sidebar color, `forked_from`, the harness pick (`slot.backend`), a
+worker's trigger list (`slot.trigger_skills`) —
 is by construction what a person's
 fork copies and inherits, except the sidebar pin (last table row) and the folder of a
 conductor mode caller's child, which is cleared (§ `session_create`'s conductor mode
@@ -3400,7 +3402,7 @@ Wave 1 of [rfc-conductor-remote-dispatch.md](../../request-for-change/rfc-conduc
 
 | Verb | Peer call |
 |---|---|
-| create | `POST api/chat/slots` `{memory_mode, agent?, model?}`; with a work item the title rides it, otherwise `PATCH api/chat/slots/{s}/title` follows when a title was given |
+| create | `POST api/chat/slots` `{memory_mode, agent?, model?, refuse_unserved_model?}`; with a work item the title rides it, otherwise `PATCH api/chat/slots/{s}/title` follows when a title was given |
 | send | `POST api/chat?ws=1` `{message, slot, turn_origin: "agent", steer?}` |
 | read | `GET api/chat/slots/{s}?limit=N` (1-100); with `since=S`, `?before=S+N&limit=N` |
 | stop | `POST api/chat/slots/{s}/stop` |
@@ -3421,7 +3423,7 @@ A crew read returns each row's `index` and a `next_since`, like the local read, 
 
 Every send carries `turn_origin: "agent"` (`dashboard/agent_origin.py`), so the crew runs it as an agent's turn that holds no person-only right. Outgoing message and title text passes the exfiltration-URL then the credential redactor; an incognito or temporary caller is refused `ephemeral_caller`.
 
-A crew create takes only `title`, `agent`, `agent_kind`, `model`, `work_item` and `requires` (`crew_field_unsupported` for anything else; `_CREATE_FIELDS`). It also takes the `request_id` and `request_attempt` the tool posts once per call with (`session_control_replay`), which stay on the hub. `requires` is read on this hub only (below) and never sent to the peer. `agent_kind` takes the local create's one value, `template`, and rides the peer create so a same-named crew member there is not selected; any other value is refused `invalid_agent_kind`, and a kind with no `agent` `agent_kind_requires_agent`, before any peer call. Without it the peer resolves `agent` name-first, a bare `kirocrew-worker` included. `memory_mode` is always this hub's `dashboard.default_memory_mode`. An omitted `agent` sends none, so the crew applies its own default. A crew create without `work_item` arms no patrol.
+A crew create takes only `title`, `agent`, `agent_kind`, `model`, `work_item` and `requires` (`crew_field_unsupported` for anything else; `_CREATE_FIELDS`). It also takes the `request_id` and `request_attempt` the tool posts once per call with (`session_control_replay`), which stay on the hub. `requires` is read on this hub only (below) and never sent to the peer. `agent_kind` takes the local create's one value, `template`, and rides the peer create so a same-named crew member there is not selected; any other value is refused `invalid_agent_kind`, and a kind with no `agent` `agent_kind_requires_agent`, before any peer call. Without it the peer resolves `agent` name-first, a bare `kirocrew-worker` included. `memory_mode` is always this hub's `dashboard.default_memory_mode`. An omitted `agent` sends none, so the crew applies its own default. A named `model` rides with `refuse_unserved_model: true`, and the crew's create then judges it as a local `session_create` does (`_child_model_pin`), on the harness its unnamed chat launches on: an id that harness does not serve is refused `model_rejected` before anything is made there, which the hub answers as `model_rejected` (400) with the crew's reason; a Kiro CLI alias is stored as the harness's own id, and the reply's `model` is the pin the crew stored. Without the field, the crew's create keeps a model as written, as a crew that predates it does. A crew create without `work_item` arms no patrol.
 
 ### Wave 4: a crew worker born bound, its reports pulled on read
 

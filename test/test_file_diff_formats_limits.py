@@ -423,11 +423,39 @@ def test_an_old_gnu_sparse_map_of_any_length_is_read_past_and_not_kept(tmp_path)
         _cur, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
+    # The map is kept as one CRC-32: the header's four extents, then each block's.
+    extents = zipfile.crc32(b"0 0\n" * 4)
+    for block in [bytes(extension)] * (blocks - 1) + [bytes(last)]:
+        extents = zipfile.crc32(block[:504], extents)
     assert entries == [
-        ("sparse.img", 1 << 20, "-", "S 0644", ""),
+        ("sparse.img", 1 << 20, f"{extents:08x}", "S 0644", ""),
         ("after.txt", 0, "00000000", "- 0644", ""),
     ]
     assert peak < 4 * 1024 * 1024
+
+
+def test_a_pax_size_record_on_an_old_gnu_sparse_member_keeps_the_walk_going(tmp_path):
+    # A PAX ``size`` record overrides the header's size field, and with it where
+    # the next header starts: the member's checksum reads up to that header only.
+    data = b"data"
+    pax = tarfile.TarInfo._create_pax_generic_header(  # type: ignore[attr-defined]
+        {"size": str(len(data))}, tarfile.XHDTYPE, "utf-8"
+    )
+    info = tarfile.TarInfo("sparse.img")
+    info.type = tarfile.GNUTYPE_SPARSE
+    info.size = 4096  # the header's own field, past the next header
+    header = bytearray(info.tobuf(tarfile.GNU_FORMAT))
+    header[386:410] = b"%011o\0%011o\0" % (0, len(data))
+    header[483:495] = b"%011o\0" % 8192  # the expanded size
+    tail = tarfile.TarInfo("after.txt")
+    tail.size = 0
+    body = pax + _with_checksum(header) + data + bytes(508) + tail.tobuf(tarfile.GNU_FORMAT)
+    src = tmp_path / "pax-size.tar"
+    src.write_bytes(body + bytes(1024))
+    result, dst = _run("archive", "listing", src, tmp_path)
+    assert result.ok, result.reason
+    names = [row.split("\t")[0] for row in dst.read_text().splitlines()]
+    assert names == ["after.txt", "sparse.img"]
 
 
 def test_a_gnu_1_0_sparse_map_of_any_length_is_read_past_and_not_kept(tmp_path):

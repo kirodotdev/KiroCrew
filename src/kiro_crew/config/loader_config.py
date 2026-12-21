@@ -638,6 +638,13 @@ class KiroCrewConfig:
     #: answer this for one load: its whole-config marker lasts the process.
     _overlay_unreadable: bool = field(default=False, repr=False, compare=False)
 
+    #: True when ``config.json`` or ``config.local.json`` exists as a name but read as
+    #: absent this load (a link whose target is gone). Describes this read; never
+    #: serialized. A default-on Feature Preview (``edition_locks._previews_unread``)
+    #: and ``agent.kas_api_key_sign_in`` (``auth.bridge._read_whole``) read it as
+    #: off: every other setting loads as for an absent file.
+    _config_layer_unread: bool = field(default=False, repr=False, compare=False)
+
     @property
     def degraded_sections(self) -> frozenset[str]:
         """Sections this load discarded (see ``_degraded_sections``)."""
@@ -1022,8 +1029,8 @@ class KiroCrewConfig:
         # reader about one host. On a fresh install there is no file yet, which reads
         # as undeclared and is exactly right: the document this call creates should
         # not contain the key at all.
-        # ``agent.kas_bundle`` is stripped the same way: it is ignored, and Kiro
-        # Crew never writes a key the user did not save.
+        # ``agent.kas_bundle`` (ignored) and ``agent.kas_api_key_sign_in`` (unset
+        # has its own meaning) are stripped the same way while undeclared.
         strip_undeclared_resolved_defaults(d)
         # Same rule for ``telemetry.enabled``: its absence is load-bearing too.
         # The default is on, and ``metrics.provider.outbound_consented`` reads a

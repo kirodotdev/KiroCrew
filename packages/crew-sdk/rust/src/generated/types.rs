@@ -1894,6 +1894,13 @@ pub struct ConversationCrew {
     pub status: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub title: ::std::option::Option<::std::string::String>,
+    #[doc = "The turn's working directory as stored, present when the conversation was made with crew (workspace amendment, 2026-12-18, proposed)."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub workdir: ::std::option::Option<::std::string::String>,
     /// Fields the spec does not list, as the server sent them.
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
@@ -2090,6 +2097,75 @@ impl ::std::str::FromStr for ConversationObject {
         }
     }
 }
+#[doc = "The working directory every turn of the conversation runs in, fixed when it is made (workspace amendment, 2026-12-18, proposed)."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationWorkspace {
+    #[doc = "An absolute path written without . or .., an existing directory, through no symbolic link, strictly inside a folder the caller's grant gives (`GET /v1/crew/grant` `workspace_roots`)."]
+    pub workdir: ConversationWorkspaceWorkdir,
+}
+#[doc = "An absolute path written without . or .., an existing directory, through no symbolic link, strictly inside a folder the caller's grant gives (`GET /v1/crew/grant` `workspace_roots`)."]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, PartialEq,)]
+#[serde(transparent)]
+pub struct ConversationWorkspaceWorkdir(::std::string::String);
+impl ::std::ops::Deref for ConversationWorkspaceWorkdir {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl ::std::convert::From<ConversationWorkspaceWorkdir> for ::std::string::String {
+    fn from(value: ConversationWorkspaceWorkdir) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::TryFrom<&str> for ConversationWorkspaceWorkdir {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 1024usize {
+            return Err("longer than 1024 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ConversationWorkspaceWorkdir {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value.as_str())
+    }
+}
+impl ::std::fmt::Display for ConversationWorkspaceWorkdir {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl ::std::str::FromStr for ConversationWorkspaceWorkdir {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        ::std::convert::TryFrom::try_from(value)
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for ConversationWorkspaceWorkdir {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::convert::TryFrom::try_from(::std::string::String::deserialize(deserializer)?)
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
+    }
+}
 #[doc = "The `webapp` and `dashboard` kinds are not open to third parties."]
 #[derive(
     :: serde :: Deserialize,
@@ -2201,6 +2277,12 @@ impl<'de> ::serde::Deserialize<'de> for CreateCommentRequestText {
 #[doc = "`CreateConversationRequest`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, Eq, PartialEq)]
 pub struct CreateConversationRequest {
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub crew: ::std::option::Option<ConversationWorkspace>,
     #[doc = "Initial items are not accepted (they would put a conversation that never happened into history)."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub items: ::std::option::Option<::std::vec::Vec<::serde_json::Value>>,
@@ -2662,7 +2744,7 @@ impl<'de> ::serde::Deserialize<'de> for CreateNotificationRequestTitle {
             })
     }
 }
-#[doc = "Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`."]
+#[doc = "Rule: support what can be done; refuse with 400 what would change what runs or what is stored (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields that only tune generation or do bookkeeping, and list them in the response's `crew.ignored_parameters`. Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities` reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null included, is 400 unsupported_parameter, never ignored: a turn runs in the working directory of its conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed)."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct CreateResponseRequest {
     #[doc = "Returns queued at once. A background run started by a delegated credential holds a 5-minute lease; if the grant can no longer be verified when the lease runs out, the run ends incomplete with reason grant_unverified."]
@@ -4017,6 +4099,9 @@ pub struct Grant {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub wake_limits: ::std::option::Option<WakeLimits>,
+    #[doc = "The work folders the owner gave a local grant and has not taken back with PATCH, as given; empty for an installed App's grant, whose work folder is its own (GET /v1/crew/grant) (work folder amendment, 2026-12-20, proposed)."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub workspace_roots: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     /// Fields the spec does not list, as the server sent them.
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
@@ -4327,6 +4412,9 @@ pub struct GrantRequest {
     #[doc = "Only when approved; what the owner gave, which may be fewer than requested (amendment, accepted by a maintainer on 2026-12-02)"]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub granted_scopes: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[doc = "Only when approved; the work folders the owner gave, which may be none (work folder amendment, 2026-12-20, proposed)."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub granted_workspace_roots: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     pub id: ::std::string::String,
     #[doc = "The group this record belongs to. Stored on every record; today it has one fixed value."]
     pub namespace: GrantRequestNamespace,
@@ -4345,6 +4433,9 @@ pub struct GrantRequest {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub requested_entitlements: ::std::option::Option<::std::vec::Vec<Entitlement>>,
     pub requested_scopes: ::std::vec::Vec<::std::string::String>,
+    #[doc = "The folders the app asks its conversations may work in (POST /v1/conversations crew.workdir), sent as the repeated workspace_roots query parameter of GET /oauth/authorize, one folder per occurrence; empty when it sent none. Each is an absolute path written without . or .., at most 1024 characters, with no repeat and at most 32 of them; any other value redirects with error=invalid_request. Asking reads no filesystem, and asking again requires the same values in the same order (work folder amendment, 2026-12-20, proposed)."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub requested_workspace_roots: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[doc = "Only on a pending request that asks for chats:list; up to three titles of the newest chats the scope would list, redacted and cut as the app would get them, so the owner sees what titles show (amendment, 2026-12-06, proposed)."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub sample_titles: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
@@ -4551,6 +4642,9 @@ pub struct GrantRequestDecision {
     #[doc = "Only with approve: the scopes to give. Must be a subset of requested_scopes. Left out: all requested scopes except bots:chat, which is given only when scopes names it (amendment, accepted by a maintainer on 2026-12-03)."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub scopes: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[doc = "Only with approve: the work folders to give, a subset of requested_workspace_roots with no repeat; one the app did not ask for is 400 invalid_request. Left out: none, because a folder is never given by default. Each must be an existing directory now (400 mount_not_found) reached through no symbolic link (400 mount_is_link), and may not be, hold or sit in the Kiro Crew data home or the folder that holds the installed Apps' own work folders, <workspace root>/apps (403 mount_forbidden). The grant keeps each with the identity it has now, and a folder gives a working directory only while the same directory is at that path: one moved, replaced or turned into a link gives none until the owner gives it again in a new consent (work folder amendment, 2026-12-20, proposed)."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub workspace_roots: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
 }
 #[doc = "`GrantRequestDecisionDecision`"]
 #[derive(
@@ -4942,6 +5036,9 @@ pub struct GrantSelf {
     pub scopes: ::std::vec::Vec<::std::string::String>,
     #[doc = "After a revocation the token stops working and this object cannot be read (401 token_revoked). Known values: active, throttled, paused. Open set: a later server may send others."]
     pub status: ::std::string::String,
+    #[doc = "The folders this grant's conversations may work in (POST /v1/conversations `crew.workdir`). An installed App's grant has one, its own work folder `<workspace root>/apps/<App name>`, made by the gateway outside the Kiro Crew data home (workspace amendment, 2026-12-18, proposed). A local grant has the folders the owner gave it in the decision, each while the same directory is at its path (work folder amendment, 2026-12-20, proposed)."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub workspace_roots: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     /// Fields the spec does not list, as the server sent them.
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
@@ -9456,6 +9553,9 @@ pub struct UpdateGrantRequest {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub wake_limits: ::std::option::Option<WakeLimits>,
+    #[doc = "The new full list; it may only drop work folders the grant holds. Naming one it does not hold is 403 insufficient_scope, and the grant is not changed; an installed App's grant is 422 capability_unavailable. A conversation made in a dropped folder is refused from its next turn with 403 workspace_not_granted (work folder amendment, 2026-12-20, proposed)."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub workspace_roots: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
 }
 #[doc = "Bots can be removed only with mode selected; changing the mode needs a new consent."]
 #[derive(

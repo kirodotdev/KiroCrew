@@ -232,7 +232,10 @@ async def _gateway(
                 "Could not restore the launchd live-gateway launcher: %s", exc
             )
 
-    if not config_path().exists():
+    # A link whose target is gone reads as absent, but it is the owner's file: a
+    # default saved through it would replace the owner's settings.
+    cfg_file = config_path()
+    if not await asyncio.to_thread(lambda: cfg_file.exists() or cfg_file.is_symlink()):
         cfg = KiroCrewConfig()
         # Boot has installed the context, so an edition's default STT provider is
         # known here; seeding the field default would persist ``local`` as a choice.

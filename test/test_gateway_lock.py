@@ -348,7 +348,7 @@ def test_posix_dead_holder_contention_is_retried(tmp_path, monkeypatch):
         return attempts > 1
 
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
-    monkeypatch.setattr(platform_compat, "try_acquire_lock", acquire_after_teardown)
+    monkeypatch.setattr(platform_compat, "try_acquire_lock_or_raise", acquire_after_teardown)
     monkeypatch.setattr(
         platform_compat,
         "pid_liveness",
@@ -382,7 +382,7 @@ def test_posix_contention_without_confirmed_dead_holder_is_not_retried(
         return False
 
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
-    monkeypatch.setattr(platform_compat, "try_acquire_lock", always_busy)
+    monkeypatch.setattr(platform_compat, "try_acquire_lock_or_raise", always_busy)
     monkeypatch.setattr(platform_compat, "pid_liveness", lambda _pid: liveness)
 
     with pytest.raises(GatewayLockError):
@@ -406,7 +406,7 @@ def test_posix_out_of_range_holder_is_refused_without_retry(tmp_path, monkeypatc
 
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
     monkeypatch.setattr(platform_compat, "IS_POSIX", True)
-    monkeypatch.setattr(platform_compat, "try_acquire_lock", always_busy)
+    monkeypatch.setattr(platform_compat, "try_acquire_lock_or_raise", always_busy)
 
     with pytest.raises(GatewayLockError) as excinfo:
         GatewayLock(tmp_path).acquire()

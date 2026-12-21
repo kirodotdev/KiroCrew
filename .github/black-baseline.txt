@@ -135,7 +135,6 @@ test/test_app_context.py
 test/test_app_dev_mode.py
 test/test_app_e2e.py
 test/test_app_execution.py
-test/test_app_manager.py
 test/test_app_mcp_scoping.py
 test/test_app_proxy_auth.py
 test/test_app_routes.py

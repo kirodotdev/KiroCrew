@@ -652,9 +652,20 @@ def night(monkeypatch, tokyo_clock, tmp_path):
     )
     monkeypatch.setattr("kiro_crew.update_boot_apply.hosted_by_desktop", lambda: knobs.desktop)
     monkeypatch.setattr(update_overnight, "overnight_enabled", lambda: knobs.enabled)
-    monkeypatch.setattr(update_overnight, "waiting_version", lambda running: knobs.waiting)
+
+    def route(knob):
+        # Like the real reads, one that finds nothing names a reason.
+        def answer(running, why=None):
+            value = getattr(knobs, knob)
+            if not value and why is not None:
+                why.append(f"no {knob}")
+            return value
+
+        return answer
+
+    monkeypatch.setattr(update_overnight, "waiting_version", route("waiting"))
     knobs.relaunch_first = ""
-    monkeypatch.setattr(update_overnight, "relaunch_first", lambda running: knobs.relaunch_first)
+    monkeypatch.setattr(update_overnight, "relaunch_first", route("relaunch_first"))
     monkeypatch.setattr(
         update_overnight, "_record_path", lambda: tmp_path / "overnight_update.json"
     )

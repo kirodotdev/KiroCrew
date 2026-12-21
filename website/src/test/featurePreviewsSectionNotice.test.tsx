@@ -65,7 +65,6 @@ describe('Feature previews section, refused toggles', () => {
     [/^explore/i, 'Explore'],
     [/visual refresh/i, 'Visual refresh'],
     [/phone widgets/i, 'Phone widgets'],
-    [/quick worker check/i, 'Quick worker check before a hard choice'],
   ])('names the %s switch when the owner-only write is refused', async (name, label) => {
     vi.spyOn(api, 'patchConfig').mockRejectedValue(Object.assign(new Error('owner only'), { status: 403 }))
     renderSection()

@@ -127,6 +127,52 @@ class TestAllChats:
         assert isinstance(route.applied[0][2], list)
 
     @pytest.mark.asyncio
+    async def test_off_saves_all_chats_off_and_changes_no_chat(
+        self, route: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import kiro_crew.sel as sel_module
+        from kiro_crew.dashboard import yolo_migration
+
+        cancelled: list[bool] = []
+        monkeypatch.setattr(yolo_migration, "cancel", lambda: cancelled.append(True) or True)
+        # Off needs no mode the policy permits: it widens nothing.
+        monkeypatch.setattr(approval_mode_policy, "session_mode_permitted", lambda _m: False)
+        a = _slot(SESSION)
+        state = SimpleNamespace(_slots={a.key: a})
+        resp = await mode_scope.api_all_chats_mode(_Req(state, {"mode": "off", "slot": a.key}))
+        assert resp.status == 200 and _body(resp) == {"ok": True, "mode": "off", "applied": 0}
+        assert route.defaults == ["off"]
+        assert route.applied == []
+        assert cancelled == [True]
+        audit = sel_module.sel().log_api_access.call_args.kwargs
+        assert audit["operation"] == "all_chats_mode:off" and audit["outcome"] == "disabled"
+
+    @pytest.mark.asyncio
+    async def test_off_is_refused_while_the_old_yolo_move_drop_is_not_saved(
+        self, route: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.dashboard import yolo_migration
+
+        # A restart would turn All chats back on as Trust after this Off: nothing is written.
+        monkeypatch.setattr(yolo_migration, "cancel", lambda: False)
+        resp = await mode_scope.api_all_chats_mode(
+            _Req(SimpleNamespace(_slots={}), {"mode": "off"})
+        )
+        assert resp.status == 503 and _body(resp)["code"] == mode_scope.NOT_SAVED_CODE
+        assert route.defaults == [] and route.applied == []
+
+    @pytest.mark.asyncio
+    async def test_off_is_locked_while_yolo_is_on_for_the_gateway(
+        self, route: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_GATEWAY)
+        resp = await mode_scope.api_all_chats_mode(
+            _Req(SimpleNamespace(_slots={}), {"mode": "off"})
+        )
+        assert resp.status == 409 and _body(resp)["code"] == "gateway_yolo_on"
+        assert route.defaults == []
+
+    @pytest.mark.asyncio
     async def test_an_unknown_mode_is_refused(self, route: SimpleNamespace) -> None:
         state = SimpleNamespace(_slots={})
         resp = await mode_scope.api_all_chats_mode(_Req(state, {"mode": "yolo"}))
@@ -190,6 +236,24 @@ class TestTheAllChatsDefaultIsDurable:
         await mode_scope._write_default("trust")
         # The directory the locked writer replaced the file in: the link's target.
         assert calls == [("write", True), target]
+
+
+class TestANormalPressReadsBackAsOn:
+    @pytest.mark.asyncio
+    async def test_a_normal_press_is_lit_and_a_legacy_normal_is_off(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config.sections_dashboard import all_chats_choice
+
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+        # Every config a full save wrote before this change holds the old default.
+        (tmp_path / "config.json").write_text(
+            json.dumps({"dashboard": {"default_approval_mode": "normal"}}), encoding="utf-8"
+        )
+        assert all_chats_choice(KiroCrewConfig.load().dashboard.default_approval_mode) == "off"
+        await mode_scope._write_default("normal")
+        assert all_chats_choice(KiroCrewConfig.load().dashboard.default_approval_mode) == "normal"
 
 
 class TestARefusedDirectorySyncIsNotAFailedSave:
@@ -1309,6 +1373,42 @@ class TestTheOldYoloMove:
         answer = await mode_scope._press_all_chats(state, "normal", None, None)
         assert answer.status == 200
         assert notes and notes[0][2] == kept_grants.NOT_SAVED
+
+    @pytest.mark.asyncio
+    async def test_an_off_after_a_refused_drop_retries_the_drop(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    ) -> None:
+        monkeypatch.setattr(mode_scope, "_write_default", AsyncMock(return_value=True))
+        yolo_migration.mark("test")
+        disk_ok = False
+        monkeypatch.setattr(kept_grants, "remove_record", lambda *_a, **_k: disk_ok)
+        monkeypatch.setattr(kept_grants, "commit_then_publish", lambda *_a, **_k: disk_ok)
+        state = SimpleNamespace(_slots={}, push_slots_update=lambda: None, notify=lambda *a: None)
+        # The record may still name the move: a retried Off is refused until the drop holds.
+        for _ in range(2):
+            answer = await mode_scope._press_off(state, None)
+            assert answer.status == 503
+        mode_scope._write_default.assert_not_awaited()
+        disk_ok = True
+        answer = await mode_scope._press_off(state, None)
+        assert answer.status == 200
+        mode_scope._write_default.assert_awaited_once_with("off")
+
+    @pytest.mark.asyncio
+    async def test_an_off_after_boot_failed_to_drop_the_move_retries_the_drop(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    ) -> None:
+        monkeypatch.setattr(mode_scope, "_write_default", AsyncMock(return_value=True))
+        yolo_migration.mark("test")
+        disk_ok = False
+        monkeypatch.setattr(kept_grants, "remove_record", lambda *_a, **_k: disk_ok)
+        monkeypatch.setattr(kept_grants, "commit_then_publish", lambda *_a, **_k: disk_ok)
+        # Boot drops the move itself (a newer off-switch), and the disk refuses it.
+        assert yolo_migration._write(False, False) is False
+        state = SimpleNamespace(_slots={}, push_slots_update=lambda: None, notify=lambda *a: None)
+        assert (await mode_scope._press_off(state, None)).status == 503
+        disk_ok = True
+        assert (await mode_scope._press_off(state, None)).status == 200
 
     @pytest.mark.asyncio
     async def test_a_declared_grant_this_start_armed_is_never_moved_to_trust(

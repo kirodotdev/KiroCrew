@@ -8,8 +8,9 @@ back as the new YOLO. Instead:
 
 1. ``kept_yolo`` records the move here (:func:`mark`) and restores no grant;
 2. once the chats are back (:func:`apply_pending`), All chats is set to Trust
-   (``dashboard.default_approval_mode``) and every open chat with no pick of its
-   own takes Trust, as a press of the All chats pill would;
+   (``dashboard.default_approval_mode``) and every open chat the owner drives
+   with no pick of its own takes Trust (no press asked for it, so a chat's own
+   pick keeps its mode);
 3. the dashboard shows a one-time banner (:func:`notice_pending`) until the owner
    closes it (:func:`dismiss`). It says the old YOLO is now Trust on all chats,
    that Trust still shows cards (held rules, irreversible cloud commands, sub-agent
@@ -49,6 +50,9 @@ _cached: dict[str, Any] | None = None
 #: An All chats press happened in this process: a move marked or applied after it
 #: would overwrite the owner's newer pick, so none is (:func:`cancel`).
 _pressed = False
+#: A cancel whose drop the disk refused: the record may still name the move, so
+#: every later cancel tries the drop again instead of reading this process's state.
+_drop_unsaved = False
 _STATE_ATTR = "_yolo_migration_lock"
 
 
@@ -83,7 +87,7 @@ def _write_held(apply: bool, notice: bool, normal: bool = False) -> bool:
     again, whatever the disk kept, since a run now would overwrite a newer pick.
     Only a restart reads the old record, and the caller says so (not saved).
     """
-    global _cached
+    global _cached, _drop_unsaved
     previous = _cached
     body = {"apply": apply, "notice": notice, "normal": normal}
 
@@ -113,6 +117,10 @@ def _write_held(apply: bool, notice: bool, normal: bool = False) -> bool:
             if kept_grants.remove_record(RECORD):
                 _cached = {"apply": False, "notice": False, "normal": False}
                 return False
+    if not apply:
+        # A drop of the move the disk refused leaves a record that may still name
+        # it: every later cancel tries the drop again (:func:`cancel`).
+        _drop_unsaved = not saved and (_drop_unsaved or previous is None or previous["apply"])
     if not saved:
         logger.warning("Could not save the YOLO move record")
         if not apply and previous is not None:
@@ -205,7 +213,7 @@ def cancel() -> bool:
     global _pressed
     with _lock:
         _pressed = True
-    if _read()["apply"]:
+    if _read()["apply"] or _drop_unsaved:
         return _write(False, False)
     return True
 
@@ -263,7 +271,8 @@ async def apply_pending(state: Any) -> bool:
                 async with _all_chats_lock(state):
                     if not await asyncio.to_thread(pending):
                         return False  # a press before the move cancelled it (:func:`cancel`)
-                    plan = await all_chats_plan(state)
+                    # No press asked for it: a chat's own pick keeps its mode.
+                    plan = await all_chats_plan(state, own_picks=False)
 
                     def _no_off_since_start() -> bool:
                         return safety_override()._off_epoch == 0
@@ -326,7 +335,8 @@ def _not_saved(state: Any) -> None:
 
 
 def _reset_for_tests() -> None:
-    global _cached, _pressed
+    global _cached, _pressed, _drop_unsaved
     with _lock:
         _cached = None
         _pressed = False
+        _drop_unsaved = False

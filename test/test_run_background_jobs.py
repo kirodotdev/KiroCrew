@@ -172,6 +172,32 @@ def test_a_jobs_description_and_notice_reach_the_dashboard_redacted(held, cron_o
     assert secret not in (shown["notice"] or "")
 
 
+def test_a_crew_api_schedules_run_lists_and_stops_its_sessions_jobs(provider, cron_open):
+    """A Crew API schedule runs as a dashboard turn on its own session: no tracked run
+    holds its key, so the tab reads the live session the key names."""
+    resp_key = "dashboard:resp-0f3a"
+    state = SimpleNamespace(
+        crons=SimpleNamespace(job_session_keys=lambda job_id: [resp_key]),
+        sessions=SimpleNamespace(get_provider=lambda key: provider if key == resp_key else None),
+    )
+    body = _json(asyncio.run(routes.api_cron_background_jobs(_request(state, {"job_id": "n"}))))
+    assert sorted(j["id"] for j in body["jobs"]) == ["a", "b", "c"]
+    match = {"job_id": "n", "task_id": "a"}
+    resp = asyncio.run(routes.api_cron_background_job_stop(_request(state, match, "POST")))
+    assert resp.status == 202 and provider.cancels == [{"jobId": "a"}]
+
+
+def test_an_untracked_cron_key_does_not_read_its_kept_session(provider, cron_open):
+    """An ordinary cron key not yet tracked (registered, not yet started) or a kept
+    session's next run lists nothing from the session: its earlier jobs are not its own."""
+    state = SimpleNamespace(
+        crons=SimpleNamespace(job_session_keys=lambda job_id: [KEY]),
+        sessions=SimpleNamespace(get_provider=lambda key: provider),
+    )
+    body = _json(asyncio.run(routes.api_cron_background_jobs(_request(state, {"job_id": "n"}))))
+    assert body["jobs"] == []
+
+
 def test_with_the_preview_off_a_cron_run_lists_nothing_and_stops_nothing(
     held, cron_open, monkeypatch
 ):
@@ -317,6 +343,33 @@ def test_a_finished_sub_agent_runs_id_reaches_no_later_runs_jobs(spawn_held, mon
     match = {"agent_id": "ab12", "task_id": "b"}
     resp = asyncio.run(routes.api_spawn_background_job_stop(_request(state, match, "POST")))
     assert resp.status == 404 and provider.cancels == []
+
+
+@pytest.mark.asyncio
+async def test_a_sub_agent_on_its_parents_shared_runtime_lists_its_jobs():
+    """A shared-runtime sub-agent runs on a bare ``AcpSessionProvider``, not an
+    ``AcpProvider`` (``subagent_manager.run_start``); its run still holds its jobs."""
+    from kiro_crew.acp.session_handle_agent_turns import KasJobsFrameQueue
+    from kiro_crew.acp.session_provider import AcpSessionProvider
+
+    sid, key = "sid-shared-sub", "subagent:shared1"
+    provider = AcpSessionProvider.__new__(AcpSessionProvider)
+    watched: list[Any] = []
+    provider._handle = SimpleNamespace(
+        session_id=sid, _queue=KasJobsFrameQueue(), watch_agent_turns=watched.append
+    )
+    provider._runtime = SimpleNamespace(acp_backend="kas")
+    bt.STORE.upsert(sid, bt.BACKEND_KAS, "j1", status=bt.STATUS_RUNNING, description="sleep")
+    settle.admit(key)
+    try:
+        assert settle.track(key, provider) is True
+        assert [t.id for t in settle.run_jobs(key)[1]] == ["j1"]
+        # The run reads the turn a job's end starts: its wake watch is on the session.
+        assert len(watched) == 1 and callable(watched[0])
+    finally:
+        # Forgotten first, so the run's end has no running job to stop.
+        bt.STORE.forget(sid)
+        settle.release(key)
 
 
 def test_the_cron_tab_reaches_no_finished_runs_kept_alive_session() -> None:

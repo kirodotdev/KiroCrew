@@ -58,7 +58,6 @@ import {
   PREVIEW_DASHBOARD_STALE_FIELDS,
   PREVIEW_DASHBOARD_STALE_WAKE,
   PREVIEW_BRIDGE_APPROVALS,
-  PREVIEW_WORKER_GRILL,
   PREVIEW_APP_BROWSER_SDK,
   PREVIEW_WIDGETS,
   readPreviewFlag,
@@ -424,7 +423,8 @@ describe('Settings > Developer > Feature Previews', () => {
     })
 
   /** Declared rows the stubbed state does not draw, because their gate is closed. */
-  const ROWS_GATED_OFF_IN_STUB = new Set(['Remote dispatch', 'Shared Crew', 'Wake bots to update out-of-date fields'])
+  // The long-commands row draws only while the KAS background jobs preview is on.
+  const ROWS_GATED_OFF_IN_STUB = new Set(['Move long commands to the background automatically', 'Remote dispatch', 'Shared Crew', 'Wake bots to update out-of-date fields'])
 
   it('gives every drawn row the InfoTip its declaration asks for', async () => {
     // A `hint` the row was given but does not show leaves an unfinished feature
@@ -686,12 +686,10 @@ describe('Settings > Developer > Feature Previews', () => {
     expect(localStorage.getItem(PREVIEW_BRIDGE_APPROVALS)).toBe('1')
   })
 
-  it('offers the worker grill switch, off by default', async () => {
+  it('offers no switch for the worker grill or worker guidance, which are always on', () => {
     renderTab()
-    const grill = screen.getByRole('switch', { name: /^quick worker check before a hard choice$/i })
-    expect(grill.getAttribute('aria-checked')).toBe('false')
-    await act(async () => { grill.click() })
-    expect(localStorage.getItem(PREVIEW_WORKER_GRILL)).toBe('1')
+    expect(screen.queryByRole('switch', { name: /^quick worker check before a hard choice$/i })).toBeNull()
+    expect(screen.queryByRole('switch', { name: /^worker guidance for conductor chats$/i })).toBeNull()
   })
 
   it('offers the app browser access switch, off by default', async () => {

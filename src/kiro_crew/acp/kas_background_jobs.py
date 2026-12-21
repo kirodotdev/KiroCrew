@@ -72,11 +72,41 @@ _KAS_STOP_REASONS = frozenset({"user", "model", "session_close", "shutdown"})
 preview_on = bt.preview_on
 
 
-def jobs_settings(enabled: bool) -> dict[str, Any]:
-    """The ``_meta.kiro.settings`` entry a session's start states, on or off."""
+def jobs_settings(enabled: bool, *, auto_move: bool = True) -> dict[str, Any]:
+    """The ``_meta.kiro.settings`` entry a session's start states, on or off.
+
+    *auto_move* off (:func:`auto_background_on`) keeps a long call in its turn until
+    the person moves it; KAS still moves a call the model starts in the background.
+    """
     if enabled:
-        return {SETTING_KEY: {"enabled": True, "autoMoveToBackground": True}}
+        return {SETTING_KEY: {"enabled": True, "autoMoveToBackground": auto_move}}
     return {SETTING_KEY: {"enabled": False}}
+
+
+def auto_background_on(session_key: str, cfg: Any = None) -> bool:
+    """Whether a session's start states ``autoMoveToBackground`` on.
+
+    The person's Auto background switch (``agent.kas_auto_background``, on unless
+    stored ``false``; unreadable is on, the default). A cron run or a sub-agent that
+    reads its own jobs (:func:`run_reads_jobs`) keeps it on whatever the switch says:
+    no person is there to move its calls. *cfg* ``None`` reads the live snapshot,
+    else the config file, as :func:`started_turns_on`.
+    """
+    if run_reads_jobs(session_key):
+        return True
+    try:
+        if cfg is None:
+            from kiro_crew.config import live
+
+            cfg = live.snapshot()
+            if cfg is None:
+                from kiro_crew.config.loader import KiroCrewConfig
+
+                cfg = KiroCrewConfig.load()
+        return cfg.agent.kas_auto_background is not False
+    except Exception:  # noqa: BLE001 -- unread keeps the default
+        logger.debug("kas_auto_background unreadable; on", exc_info=True)
+        return True
 
 
 def run_reads_jobs(session_key: str) -> bool:
@@ -382,6 +412,7 @@ __all__ = [
     "chat_gets_jobs",
     "chat_kind",
     "is_bot_thread",
+    "auto_background_on",
     "jobs_settings",
     "observe_frame",
     "preview_on",

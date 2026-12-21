@@ -445,26 +445,26 @@ def _slide_lines(root: Any) -> list[str]:
         lines.extend(piece for piece in text.split("\n") if piece.strip())
 
     parts: list[str] = []
-    depth = 0  # how many paragraphs enclose the node being visited
+    open_paragraphs = 0
     stack: list[tuple[Any, bool]] = [(root, False)]
     while stack:
         node, leaving = stack.pop()
         if leaving:  # only a paragraph is revisited on the way out
-            depth -= 1
-            if depth == 0:
+            open_paragraphs -= 1
+            if open_paragraphs == 0:
                 keep("".join(parts))
                 parts = []
             continue
         tag = node.tag
         if tag == f"{_A_NS}p":
-            depth += 1
+            open_paragraphs += 1
             stack.append((node, True))
         elif tag == f"{_A_NS}t" and node.text:
-            if depth:
+            if open_paragraphs:
                 parts.append(node.text)
             else:
                 keep(node.text)
-        elif tag == f"{_A_NS}br" and depth:
+        elif tag == f"{_A_NS}br" and open_paragraphs:
             parts.append("\n")
         stack.extend((child, False) for child in reversed(node))
     return lines

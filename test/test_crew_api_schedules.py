@@ -812,6 +812,42 @@ async def test_a_run_continues_the_conversation_it_names(client) -> None:
     assert "Done." in client.turn.entered[1]["message"]
 
 
+def _give_workspace(client, conversation_id: str) -> None:
+    """Mark *conversation_id*'s record as one made with ``crew``."""
+    import json
+
+    from kiro_crew import session_mounts
+    from kiro_crew.dashboard.crew_api_conversations import WORKSPACE_FIELD
+
+    store = client.state._crew_api_schedule_runs.conversations
+    path = store._path(conversation_id)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw[WORKSPACE_FIELD] = session_mounts.to_record(
+        session_mounts.SessionWorkspace(roots=("/w/apps/app",), workdir="/w/apps/app/proj")
+    )
+    path.write_text(json.dumps(raw), encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_a_conversation_made_with_crew_is_never_scheduled(client) -> None:
+    # A scheduled run binds no working directory, so it would run elsewhere than its record.
+    response, conversation = await _call(client, "POST", "/v1/conversations", {})
+    assert response.status == 200, conversation
+    _give_workspace(client, conversation["id"])
+    response, body = await _create(client, {**ASK, "conversation": conversation["id"]})
+    _error(response, body, 400, "invalid_request", "conversation")
+
+
+@pytest.mark.asyncio
+async def test_a_run_never_continues_a_conversation_made_with_crew(client) -> None:
+    response, conversation = await _call(client, "POST", "/v1/conversations", {})
+    _, created = await _create(client, {**ASK, "conversation": conversation["id"]})
+    _give_workspace(client, conversation["id"])
+    await _call(client, "POST", _item(created["id"], run=True))
+    await _settled(client, created["id"])
+    assert client.turn.entered == []
+
+
 @pytest.mark.asyncio
 async def test_a_restart_hold_rejects_run_before_reserving_a_response(client, monkeypatch) -> None:
     _, created = await _create(client)

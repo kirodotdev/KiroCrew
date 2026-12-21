@@ -257,7 +257,13 @@ gateway started from the Dock or Finder has a minimal `PATH`.
   that binary. If you did not install the plugin from AWS yourself, or are not
   sure, reinstall it from
   [AWS's install page](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html)
-  first, then run the command. `kirocrew cloud doctor` reports the same.
+  first, then run the command. The row offers it only when every file and folder
+  the check refuses is inside that install folder and refused because another
+  account owns it. When a folder outside it is refused too, such as a
+  `/usr/local/bin` that belongs to the same account, the row offers no command and
+  gives the step of "belongs to another user account" below; once nothing outside
+  that folder is refused, re-check, and the row offers the command.
+  `kirocrew cloud doctor` reports the same.
 - **"Ask the administrator of the computer that runs Kiro Crew to stop other
   accounts from changing `<folder>` …"** The plugin is installed and passes the
   check, but its folder fails the folder check, or holds another refused program,

@@ -276,6 +276,8 @@ from kiro_crew.dashboard.messaging_api.slack_settings import (  # noqa: F401
     save_code_channel_dispatch,
 )
 from kiro_crew.dashboard.messaging_api.slack_workspace import (  # noqa: F401
+    _PROFILE_LOOKUP_WINDOW_SECS,
+    _PROFILE_LOOKUPS_PER_WINDOW,
     _missing_scope_message,
     api_slack_history,
     api_slack_manifest,

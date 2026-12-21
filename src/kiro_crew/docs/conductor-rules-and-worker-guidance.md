@@ -1,9 +1,8 @@
 # Conductor rules and worker guidance
 
 Two kinds of plain markdown files let you steer a conductor chat and its
-workers without changing any agent. Both work only while
-**Settings → Developer → Feature previews → Worker guidance for conductor
-chats** is on. Off, Kiro Crew reads neither.
+workers without changing any agent. Both work in every edition that offers
+conductor mode; the LTS edition reads neither.
 
 Each file only adds text to a prompt. It cannot give a conductor or a worker a
 tool, an MCP server, a model, an approval, a sandbox tier or a memory change.

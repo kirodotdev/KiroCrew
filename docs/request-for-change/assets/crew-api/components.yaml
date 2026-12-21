@@ -301,7 +301,9 @@ components:
         (tools outside the manifest, `store: false`, unsupported tool types, `prompt`); accept and ignore fields
         that only tune generation or do bookkeeping, and list them in the response''s `crew.ignored_parameters`.
         Phase 2 fields (images, files, json_schema, reasoning summaries) open per agent as `GET /v1/crew/capabilities`
-        reports; when the agent does not support one, 422 `capability_unavailable`.'
+        reports; when the agent does not support one, 422 `capability_unavailable`. A `crew` field, null
+        included, is 400 unsupported_parameter, never ignored: a turn runs in the working directory of its
+        conversation, set on POST /v1/conversations (workspace amendment, 2026-12-18, proposed).'
       properties:
         model:
           type: string
@@ -831,6 +833,10 @@ components:
               - idle
               - running
               - needs_approval
+            workdir:
+              type: string
+              description: The turn's working directory as stored, present when the conversation was made with
+                crew (workspace amendment, 2026-12-18, proposed).
     CreateConversationRequest:
       type: object
       properties:
@@ -841,6 +847,21 @@ components:
           maxItems: 0
           items: {}
           description: Initial items are not accepted (they would put a conversation that never happened into history).
+        crew:
+          $ref: '#/components/schemas/ConversationWorkspace'
+    ConversationWorkspace:
+      type: object
+      additionalProperties: false
+      required:
+      - workdir
+      description: The working directory every turn of the conversation runs in, fixed when it is made
+        (workspace amendment, 2026-12-18, proposed).
+      properties:
+        workdir:
+          type: string
+          maxLength: 1024
+          description: An absolute path written without . or .., an existing directory, through no symbolic link,
+            strictly inside a folder the caller's grant gives (`GET /v1/crew/grant` `workspace_roots`).
     UpdateConversationRequest:
       type: object
       required:
@@ -2748,6 +2769,15 @@ components:
       description: 'The app''s view of its own grant: which scopes it has, which Bots it may use, its quota and
         status, and the reason when it is paused. Only this grant; other apps are not visible.'
       properties:
+        workspace_roots:
+          type: array
+          items:
+            type: string
+          description: The folders this grant's conversations may work in (POST /v1/conversations `crew.workdir`).
+            An installed App's grant has one, its own work folder `<workspace root>/apps/<App name>`, made by the
+            gateway outside the Kiro Crew data home (workspace amendment, 2026-12-18, proposed). A local grant has
+            the folders the owner gave it in the decision, each while the same directory is at its path (work
+            folder amendment, 2026-12-20, proposed).
         id:
           type: string
           pattern: ^grt_

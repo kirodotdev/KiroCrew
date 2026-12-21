@@ -142,12 +142,15 @@ class EventsShim:
         *,
         timeout_ms: int = POLL_TIMEOUT_MS,
         proof: Callable[[], tuple[int, bytes]] = lambda: (0, b""),
+        turn: Callable[[], asyncio.Future[Any] | None] = lambda: None,
     ):
         self.server, self.bot, self.url, self.key = server, bot, url, events_key
         self.cursors, self.deliver, self.timeout_ms = cursors, deliver, timeout_ms
         #: The running server's start number, and the secret that start handed the
         #: host (empty for none): see ``_vouched``.
         self.proof = proof
+        #: The turn the bot's session runs now, or None: see ``_wait_held``.
+        self.turn = turn
         #: The event ``run`` polls for.
         self.event_name = _EVENT_NAME
         # Read from the store when ``run`` starts, off the event loop.
@@ -278,15 +281,27 @@ class EventsShim:
     async def _wait_held(self, client: Any, held_for: float) -> None:
         """Wait *held_for* seconds before the held message is tried again, answering
         this bot's Stop presses on the short timer meanwhile: the turn a Stop ends
-        may be what holds the message."""
+        may be what holds the message.
+
+        The wait ends early when the turn the session ran as it refused the message
+        ends: the session may be free then, whatever is left of *held_for*. Any other
+        hold (a closed or paused session, a live grant) has no such turn and waits
+        *held_for* out.
+        """
         loop = asyncio.get_running_loop()
         end = loop.time() + held_for
+        # Read before anything is awaited, so it is the turn that refused the message.
+        turn = self.turn()
         while True:
             await self._answer_held_stops(client)
             left = end - loop.time()
-            if left <= 0:
+            if left <= 0 or (turn is not None and turn.done()):
                 return
-            await asyncio.sleep(min(RETRY_FIRST_SECS, left))
+            if turn is None:
+                await asyncio.sleep(min(RETRY_FIRST_SECS, left))
+            else:
+                # Never cancels the turn: ``asyncio.wait`` only stops waiting.
+                await asyncio.wait({turn}, timeout=min(RETRY_FIRST_SECS, left))
 
     def _connect(self) -> Any:
         """The connection ``run`` polls on, as an async context manager."""
@@ -340,11 +355,17 @@ class EventsShim:
                             out = await self._poll(
                                 client, self.event_name, self.cursor, self.timeout_ms
                             )
+                        newest = next(reversed(self._seen), None)
                         if not await self._take(out):
                             # A held message is tried again on a growing wait, so a
                             # long hold (a closed session, a live YOLO grant) costs
                             # little; a Stop press past it is answered
                             # on the short timer meanwhile.
+                            if next(reversed(self._seen), None) != newest:
+                                # An event of this page was taken off the queue
+                                # before the held one, so this is a new hold: its
+                                # wait starts from the short value.
+                                held_for = 0.0
                             if not held_for:
                                 logger.info(
                                     "channel host: %s/%s holds a message the session "
@@ -422,8 +443,10 @@ class SpecEventsShim(EventsShim):
         cursors: CursorStore,
         deliver: Deliver,
         page: SpecPage | None = None,
+        *,
+        turn: Callable[[], asyncio.Future[Any] | None] = lambda: None,
     ):
-        super().__init__(server, bot, lambda: "", "", cursors, deliver)
+        super().__init__(server, bot, lambda: "", "", cursors, deliver, turn=turn)
         self._open = connect
         self.event_name = name
         self.arguments = arguments

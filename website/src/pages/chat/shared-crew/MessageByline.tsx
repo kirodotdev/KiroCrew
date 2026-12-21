@@ -105,6 +105,21 @@ export function useOwnMessage(meta: Record<string, unknown> | undefined): boolea
   return drawn.sender === null && !drawn.held
 }
 
+/** Classify each user row by the bubble's sender rule. Unstamped rows are
+ *  own; stamped rows may be held while sender attribution is unresolved.
+ *  The reader and the Crew's mode are read once for the whole transcript. */
+export function useSenderTest(): (meta: Record<string, unknown> | undefined) => 'own' | 'other' | 'held' {
+  const team = useTeamAttributionState()
+  const reader = useReader()
+  return (meta) => {
+    const author = messageAuthor(meta)
+    if (!author) return 'own'
+    const drawn = otherSender(author, team, reader)
+    if (drawn.held) return 'held'
+    return drawn.sender === null ? 'own' : 'other'
+  }
+}
+
 function useReader(enabled = true): Reader {
   const mode = useSharedCrewMode(false).data
   const viewer = useSharedCrewViewer(enabled).data ?? mode?.viewer

@@ -116,6 +116,67 @@ class TestRefreshNow:
         assert w.snapshot() is change.new
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("saved_previews", [{}, {"installed_app_crew_api": False}])
+    async def test_reload_exception_disables_default_on_preview_until_recovery(
+        self, cfg_file: Path, monkeypatch: pytest.MonkeyPatch, saved_previews: dict[str, bool]
+    ) -> None:
+        from kiro_crew.edition_locks import preview_on
+
+        w = ConfigWatch()
+        initial = KiroCrewConfig.load()
+        w.prime(initial, fingerprint=w._current_fingerprint())
+        monkeypatch.setattr(live, "_WATCH", w)
+        assert preview_on("installed_app_crew_api", initial) is True
+        fingerprint = w._fingerprint
+        _write(cfg_file, {"dashboard": {"feature_previews": saved_previews}})
+
+        with patch.object(
+            ConfigWatch, "_load_with_doc", side_effect=RecursionError("config too deep")
+        ) as load:
+            for _ in range(2):
+                assert await w._cycle() is None
+                assert preview_on("installed_app_crew_api", w.snapshot()) is False
+                assert preview_on("installed_app_crew_api") is False
+                assert live.current(initial, log_prefix="test") is w.snapshot()
+                assert w._doc == live.watch_document(w.snapshot())
+                assert w._fingerprint == fingerprint
+                assert w.last_error == "RecursionError: config too deep"
+            assert load.call_count == 2
+
+        await w._cycle()
+        assert w.snapshot() is not None
+        assert w.snapshot()._config_layer_unread is False
+        assert preview_on("installed_app_crew_api", w.snapshot()) is (not saved_previews)
+        assert w.last_error is None
+
+    @pytest.mark.asyncio
+    async def test_forced_reload_exception_retries_on_next_plain_tick(
+        self, cfg_file: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.edition_locks import preview_on
+
+        w = ConfigWatch()
+        initial = KiroCrewConfig.load()
+        w.prime(initial, fingerprint=w._current_fingerprint())
+        monkeypatch.setattr(live, "_WATCH", w)
+        assert preview_on("installed_app_crew_api", initial) is True
+
+        # A forced cycle (refresh_now, hold() release) on an unchanged file raises once.
+        with patch.object(
+            ConfigWatch, "_load_with_doc", side_effect=RecursionError("config too deep")
+        ):
+            assert await w.refresh_now() is None
+        assert preview_on("installed_app_crew_api", w.snapshot()) is False
+        assert w._fingerprint == w._current_fingerprint()
+
+        # The next plain tick must reload although the fingerprint did not move.
+        await w._cycle()
+        assert w.snapshot()._config_layer_unread is False
+        assert preview_on("installed_app_crew_api", w.snapshot()) is True
+        assert w.last_error is None
+        assert w._force is False
+
+    @pytest.mark.asyncio
     async def test_unchanged_file_returns_none(self, cfg_file: Path) -> None:
         w = ConfigWatch()
         w.prime(KiroCrewConfig.load())

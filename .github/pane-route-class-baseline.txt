@@ -528,6 +528,7 @@ POST /api/members/{slug}/import-files
 POST /api/members/{slug}/wake
 POST /api/memory/migrate
 POST /api/memory/promote
+POST /api/memory/rate
 POST /api/memory/provider/bench/evalsets
 POST /api/memory/provider/bench/runs
 POST /api/memory/provider/bench/runs/{id}/resume

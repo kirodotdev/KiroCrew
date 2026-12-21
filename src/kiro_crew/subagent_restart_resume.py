@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import time
 from collections.abc import Iterable
@@ -198,7 +199,11 @@ def _load_counts(now: float) -> dict[str, dict[str, float]]:
         count, at = entry.get("count"), entry.get("at")
         if type(count) is not int or not isinstance(at, (int, float)):
             continue
-        if now - float(at) <= _COUNT_TTL_SECS:
+        try:
+            age = now - float(at)
+        except OverflowError:  # an int past float range
+            continue
+        if math.isfinite(age) and age <= _COUNT_TTL_SECS:
             kept[key] = {"count": count, "at": float(at)}
     return kept
 

@@ -11,6 +11,7 @@ vi.mock('../../../api/client', () => ({
   api: {
     backgroundTasks: vi.fn(),
     backgroundTaskCancel: vi.fn().mockResolvedValue({ results: [] }),
+    backgroundTaskCancelAll: vi.fn().mockResolvedValue({ results: [] }),
     stopChatSlot: vi.fn().mockResolvedValue({}),
     spawnList: vi.fn().mockResolvedValue({ agents: [] }),
   },
@@ -59,6 +60,7 @@ describe('ActivityDock hide', () => {
     vi.setSystemTime(new Date('2026-12-16T10:10:00Z'))
     vi.mocked(api.backgroundTasks).mockReset()
     vi.mocked(api.backgroundTaskCancel).mockReset().mockResolvedValue({ results: [] })
+    vi.mocked(api.backgroundTaskCancelAll).mockReset().mockResolvedValue({ results: [] })
     localStorage.clear()
     localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
   })
@@ -118,6 +120,22 @@ describe('ActivityDock hide', () => {
     expect(screen.queryByTestId('background-tasks-show-in-chat')).toBeNull()
     // The panel closes, so the composer shows the bar at once.
     expect(store.getState().chat.activityOpen).toBe(false)
+  })
+
+  it('Show in chat also closes the host\'s own panel, which the store does not reach', async () => {
+    localStorage.setItem(dockHiddenKey(SLOT), JSON.stringify(['toolu_1']))
+    vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec()]))
+    const onClose = vi.fn()
+    const client = new QueryClient()
+    const store = configureStore({ reducer: { chat: chatReducer, dashboard: dashboardReducer, notifications: notificationsReducer }, preloadedState: { chat: chatReducer(undefined, setActiveSlot(SLOT)) } })
+    render(<QueryClientProvider client={client}><Provider store={store}><BackgroundTasksPanel slot={SLOT} onClose={onClose} /></Provider></QueryClientProvider>)
+    await flush()
+    act(() => { store.dispatch(openActivityPanel()) })
+    fireEvent.click(screen.getByTestId('background-tasks-show-in-chat'))
+    expect(onClose).toHaveBeenCalledTimes(1)
+    // The host's close alone: the chat page's own close toggles the store's flag,
+    // so closing it here as well would reopen the panel.
+    expect(store.getState().chat.activityOpen).toBe(true)
   })
 
   it('offers no Show in chat in Focus mode, where it could not bring the bar back, and offers it again after', async () => {
@@ -283,7 +301,10 @@ describe('ActivityDock hide', () => {
 
   it('keeps each chat\'s Stop failure when the other chat\'s Stop fails too', async () => {
     const fails: ((e: Error) => void)[] = []
-    vi.mocked(api.backgroundTaskCancel).mockImplementation(() => new Promise((_, reject) => { fails.push(reject) }) as never)
+    const failing = () => new Promise((_, reject) => { fails.push(reject) }) as never
+    // Stop all is one cancel-all call; a row's Stop is one task's cancel.
+    vi.mocked(api.backgroundTaskCancelAll).mockImplementation(failing)
+    vi.mocked(api.backgroundTaskCancel).mockImplementation(failing)
     vi.mocked(api.backgroundTasks).mockImplementation(async (slot: string) => list([rec({ slot })], slot))
     const { switchTo } = mount(SLOT)
     await flush()
@@ -301,23 +322,25 @@ describe('ActivityDock hide', () => {
     expect(screen.getByTestId('background-tasks-stop-error')).toBeTruthy()
   })
 
-  it('a Stop all queued offline still stops the tasks it was pressed for', async () => {
+  it('a Stop all pressed offline is sent at once, never held to replay after the reconnect', async () => {
+    // `all: true` replayed later would also stop a task that started after the press.
     vi.mocked(api.backgroundTasks).mockResolvedValue(list([rec()]))
+    vi.mocked(api.backgroundTaskCancelAll).mockRejectedValue(new TypeError('Failed to fetch'))
     const { switchTo } = mount(SLOT)
     await flush()
     act(() => { onlineManager.setOnline(false) })
     try {
       fireEvent.click(screen.getByTestId('background-tasks-stop-all'))
       await flush()
-      expect(api.backgroundTaskCancel).not.toHaveBeenCalled()
-      // The side panel opens on Background tasks: the dock lists no task now.
+      expect(api.backgroundTaskCancelAll).toHaveBeenCalledTimes(1)
+      expect(screen.getByTestId('background-tasks-stop-error')).toBeTruthy()
       switchTo(SLOT, false)
       await flush()
     } finally {
       act(() => { onlineManager.setOnline(true) })
     }
     await flush()
-    expect(api.backgroundTaskCancel).toHaveBeenCalledWith(SLOT, 'toolu_1')
+    expect(api.backgroundTaskCancelAll).toHaveBeenCalledTimes(1)
   })
 
   it('is hidden in Focus mode, and shows again when Focus mode ends', async () => {

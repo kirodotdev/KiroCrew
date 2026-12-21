@@ -185,6 +185,20 @@ class CronHistoryConfig:
         metadata=_meta("Max Index Records", "Max records in the global index."),
     )
 
+    def __post_init__(self) -> None:
+        # A negative cap is unreadable: ``trace[:-1024]`` drops the END of the trace and
+        # a negative summary cap does the same. Read it as the field default; 0 keeps its
+        # current meaning (``_trim_file`` skips trimming at 0).
+        for name in (
+            "cron_summary_cap",
+            "cron_trace_cap_kb",
+            "cron_max_records_per_job",
+            "cron_max_index_records",
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                setattr(self, name, field_default(CronHistoryConfig, name))
+
 
 @dataclass
 class MonitoringConfig:

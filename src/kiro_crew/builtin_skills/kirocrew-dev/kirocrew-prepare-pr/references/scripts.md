@@ -27,7 +27,7 @@ reads `main`, `origin/main` and `refs/remotes/origin/main` alike as origin's `ma
 | `pr_findings.py [pr#]` | 3 | failing log tails, unresolved threads, reviewer findings with stable `span=` ids, whole-design items first | 0 · 2 env |
 | `pr_findings.py [pr#] --rounds` | 1 / 3 | the loop's cross-round memory, read from the PR thread: goal, dispositions per judged head, spans, self-added code, mechanisms, recurrence | **0 · 30 retrospective due · 2 env** |
 | `fixed_pin_check.py --disposition-file F` | 3 | before posting a `> fixed in <sha>` disposition for a BLOCKING finding: did a test changed between the judged head and the fix reach the flagged file's module? `disposition-deferral-check.yml` runs it on every such comment and replies when not | **0 pinned / nothing to check · 3 fixed but not pinned · 2 env** |
-| `local_review.py --base refs/remotes/origin/<base>` | 2 | writes one review brief per profile reviewer, extracted from CI's own workflow | 0 · 40 parity failure · 2 env, or a bundled profile that is not the base ref's |
+| `local_review.py --base refs/remotes/origin/<base> [--screenshot PATH ...]` | 2 | writes one review brief per profile reviewer whose workflow would run on this diff, extracted from CI's own workflow | 0 · 40 parity failure · 2 env, or a bundled profile that is not the base ref's |
 | `monitor_armed.py [--pr N]` | 3 | did a `monitor_start` loop actually arm? | **0 armed · 20 not armed · 2 unreadable (treat as 20)** |
 | `prove.py [--base B] [--per-hunk]` | any | do the tests catch the bug? reverts production hunks in a throwaway worktree and re-runs the changed tests; prints the `Proof:` line and records it | **0 PROVEN · 20 NOT_PROVEN · 21 INCONCLUSIVE · 10 nothing · 11 frontend tests · 30 baseline red · 2 env** |
 | `enable_automerge.py [pr#] [method]` | 4 | `gh pr merge --auto` (default `squash`); idempotent | 0 enabled · 20 could-not-enable · 2 env |
@@ -57,7 +57,9 @@ write one.
 `pr_status.py` and `pr_findings.py` need the sibling `_review_contract.py`, and
 CI loads `pr_status.py` too: copy the whole `kirocrew-prepare-pr/` directory, never one
 entry point. `local_review.py` needs the siblings `_review_base_files.py`,
-`_review_models.py` (which model each review lane runs on) and
+`_review_models.py` (which model each review lane runs on), `_review_action_lanes.py`
+(the UX, First Principles, Design and Security Scope lanes), `_review_stale_copy.py`
+(the stale-copy hint on a parity failure) and
 `_review_quoting.py` (the commands that run the base commit's copy, and their POSIX,
 PowerShell and cmd.exe lines, which `resolve_profile.py` needs for its refusal too,
 `push_guard.py` for its refusals and `regen_shared.py` for its amend hint). The first reads a

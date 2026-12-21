@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -594,6 +595,124 @@ class TestRunChatRefusalFallback:
             LLMEvent(kind=EVENT_TEXT_CHUNK, text="follow-up answer"),
             LLMEvent(kind=EVENT_COMPLETE),
         ]
+
+
+class TestDeclineLogFields:
+    """Every content-filter decline WARNING ends with the same fields: the model
+    that declined, the turn's origin, whether it is a queued recovery, the
+    prompt's length and the context fill when the provider reports one. It never
+    carries the prompt text."""
+
+    _PROMPT = "summarise the quarterly numbers for the board"
+
+    @staticmethod
+    def _decline_lines(caplog) -> list[str]:
+        return [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "kiro_crew.dashboard.chat_runner"
+            and r.getMessage().startswith("Model refusal for slot")
+        ]
+
+    async def _run_declined(
+        self, tmp_path, monkeypatch, caplog, events, *, fallback, context, fallback_window=0
+    ):
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.chat_runner._configured_refusal_fallback", lambda: fallback
+        )
+        state = TestRunChatRefusalFallback._make_state_for_run_chat(tmp_path, monkeypatch)
+        slot = state.get_or_create_slot("s1")
+        prompts: list[str] = []
+        client = TestRunChatRefusalFallback._make_refusing_client(events, prompts)
+        client.context_used_tokens = MagicMock(return_value=context[0])
+        client.context_window_tokens = MagicMock(return_value=context[1])
+        if fallback_window:
+            _apply = client.set_model.side_effect
+
+            def _swap(mid: str) -> None:
+                _apply(mid)
+                client.context_window_tokens.return_value = fallback_window
+
+            client.set_model.side_effect = _swap
+        state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
+
+        from kiro_crew.dashboard.chat import _run_chat
+
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.dashboard.chat_runner"):
+            await _run_chat(state, slot, self._PROMPT)
+            if slot.task is not None:
+                await slot.task
+        return self._decline_lines(caplog), prompts
+
+    @pytest.mark.asyncio
+    async def test_a_streamed_explanation_decline_names_model_origin_size_and_context(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        from kiro_crew.acp.types import STOP_REASON_REFUSAL, RefusalInfo
+        from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
+
+        events = [
+            LLMEvent(kind=EVENT_TEXT_CHUNK, text="I can't help with that request."),
+            LLMEvent(
+                kind=EVENT_COMPLETE,
+                stop_reason=STOP_REASON_REFUSAL,
+                refusal=RefusalInfo(category="CYBER"),
+            ),
+        ]
+        lines, prompts = await self._run_declined(
+            tmp_path, monkeypatch, caplog, events, fallback="", context=(1200, 200000)
+        )
+
+        assert len(lines) == 1, lines
+        assert "after streamed explanation" in lines[0]
+        assert lines[0].endswith(
+            f"not retrying model='fable-5' origin=user recovery=False "
+            f"prompt_chars={len(prompts[0])} context=1200/200000"
+        )
+        assert self._PROMPT not in lines[0]
+
+    @pytest.mark.asyncio
+    async def test_a_text_less_decline_leaves_out_an_unreported_context(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        events = TestRunChatRefusalFallback._refusal_events(category="CYBER")
+        lines, prompts = await self._run_declined(
+            tmp_path, monkeypatch, caplog, events, fallback="", context=(0, 0)
+        )
+
+        assert len(lines) == 1, lines
+        assert lines[0].endswith(
+            f"visible_output=False] model='fable-5' origin=user recovery=False "
+            f"prompt_chars={len(prompts[0])}"
+        )
+        assert "context=" not in lines[0]
+        assert self._PROMPT not in lines[0]
+
+    @pytest.mark.asyncio
+    async def test_a_fallback_retry_names_the_model_that_declined_not_the_fallback(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        events = TestRunChatRefusalFallback._refusal_events(category="CYBER")
+        lines, prompts = await self._run_declined(
+            tmp_path,
+            monkeypatch,
+            caplog,
+            events,
+            fallback="opus-test",
+            context=(900, 100000),
+            fallback_window=250000,
+        )
+
+        # The primary's decline is retried on the fallback; the fallback declines too,
+        # on the queued recovery turn. The retry line carries the context read before
+        # the swap, not the fallback's window.
+        assert len(lines) == 2, lines
+        assert lines[0].endswith(
+            f"retrying once on refusal fallback 'opus-test' (tool_calls=0) model='fable-5' "
+            f"origin=user recovery=False prompt_chars={len(prompts[0])} context=900/100000"
+        )
+        assert "model='opus-test' origin=user recovery=True" in lines[1]
+        assert not any(self._PROMPT in line for line in lines)
 
 
 class TestRunChatEarlyExitHandOff:

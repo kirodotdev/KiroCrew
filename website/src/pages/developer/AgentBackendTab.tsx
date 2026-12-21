@@ -1363,8 +1363,7 @@ export function AgentBackendTab() {
           removed, and the server resolves the pick there
           (`agent_sdk.backends.KIRO_SELECTION_BACKEND`). The list below already
           marks KAS as in use. The callout only explains: it offers no one-click
-          save: the setting is left as written, and on macOS the engine's sandbox
-          carry (`acp.harness.kas.kiro_cli_confinement_carried_mode`) does not read it. */}
+          save: the setting is left as written. */}
       {kiroPickRunsOnKas && (
         <SettingsCard>
           <div data-testid="kiro-runs-on-kas" className="flex flex-wrap items-center gap-3">
@@ -1492,6 +1491,7 @@ export function AgentBackendTab() {
                       switching={patchMut.isPending && patchMut.variables === value}
                       onRecheck={canRecheck ? () => recheckMut.mutate(value) : undefined}
                       rechecking={recheckMut.isPending}
+                      stillMissing={recheckMut.isSuccess && recheckMut.variables === value && row?.installed === 'missing'}
                     />
                     {/* The switch, in words. The row in use carries no Use button
                         and no switch line, and the in-use word alone reads as

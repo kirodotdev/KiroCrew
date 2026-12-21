@@ -1115,7 +1115,7 @@ async def test_the_fork_route_registers_the_forks_first_turn_link(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_only_a_whole_board_read_puts_the_boards_health_on_the_turn(
+async def test_only_a_whole_or_open_board_read_puts_the_boards_health_on_the_turn(
     spans, recorded, monkeypatch
 ):
     await _goal(1)
@@ -1126,12 +1126,15 @@ async def test_only_a_whole_board_read_puts_the_boards_health_on_the_turn(
     for path in (
         "/api/work-ledger",
         "/api/work-ledger?compact=true",
+        "/api/work-ledger?state=open&compact=true",
         f"/api/work-ledger?item_id={first}",
+        "/api/work-ledger?state=accepted",
     ):
         response = await helpers.routes.api_work_ledger_get(helpers._req("GET", path, sk=CONDUCTOR))
         assert response.status == 200, response.text
-    # The filtered read shows one item, so its counts would undercount the board.
-    assert noted == [2, 2]
+    # The patrol's open read keeps every open item the counts are over; a read by
+    # item or of accepted items would undercount the board.
+    assert noted == [2, 2, 2]
 
 
 def test_a_patrol_turn_takes_only_the_newest_report_links(spans):

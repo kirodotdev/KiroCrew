@@ -388,6 +388,11 @@ def _get_static_system_info() -> dict[str, object]:
         except Exception:
             # Not Apple Silicon, or no answer: keep the arch as reported.
             pass
+    elif sys.platform == "win32":
+        # platform.machine() names the process on Windows (kiro_crew turns its
+        # WMI source off), so an x64 build on Windows on ARM64 reads AMD64; name
+        # the host beside it, as the diagnostics bundle's machine: line does.
+        arch = system_windows_probes.windows_machine_label(arch)
 
     info: dict[str, object] = {
         "hostname": platform.node(),

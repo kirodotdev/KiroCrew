@@ -2,9 +2,32 @@
 
 Moved verbatim from the kirocrew-prepare-pr `SKILL.md` core (Phase 2 step 2).
 
-2. **Local review — one subagent per profile reviewer**, briefed from CI's own workflows. Run `python3 $SKILL_DIR/scripts/local_review.py --base refs/remotes/origin/<base>` from the worktree: it resolves both SHAs itself and writes one task file per reviewer (`local-review-<name>.md`) with that reviewer's prompt **extracted literally from its `contract` workflow**, plus the base-ref `AUTOSDE.yaml` snapshots, the `BASE...HEAD` diff and the PR intent inside the workflow's own UNTRUSTED framing. It never calls a model.
+2. **Local review — one subagent per profile reviewer** that applies to this diff, briefed from CI's own workflows. Run `python3 $SKILL_DIR/scripts/local_review.py --base refs/remotes/origin/<base>` from the worktree, adding `--screenshot PATH` for each image the PR body will attach. It resolves both SHAs itself and writes one task file per reviewer (`local-review-<name>.md`) with that reviewer's prompt **extracted literally from its `contract` workflow**, plus the base-ref `AUTOSDE.yaml` snapshots, the `BASE...HEAD` diff and the PR intent inside the workflow's own UNTRUSTED framing. It never calls a model.
 
-   Dispatch one model-pinned `spawn_run` call per entry in `reviewers[]`, using
+   **When:** before the first push and before every later push, on the FULL diff of the exact head you will push. Fix-diff verifiers between rounds do not replace it. It counts against the per-head cap of 3 rounds.
+
+   **The lanes** (profile `reviewers[]`):
+
+   | Lane | CI check | Runs when |
+   |---|---|---|
+   | `gpt` | GPT Review | always; 3 parallel samples |
+   | `opus` | Opus Review | always |
+   | `ux` | UX Review | the workflow's `id: scope` step matches (UI paths) |
+   | `first-principles` | First Principles Review | its `id: scope` step matches (product or CI paths) |
+   | `design` | Design Review | always (the workflow has no scope step) |
+   | `security-scope` | Security Scope Review | its SCOPE-SURFACE paths are touched |
+
+   - **Skipped lanes:** a lane whose workflow `id: scope` step would skip this diff prints `SKIPPED` and gets no brief. Do not dispatch it, and keep it out of `pr_status.py --reviewers` (pin `gpt,opus`): a pinned lane that skipped reads as stale.
+   - **An owner-decided finding:** draft its override before the push and post it after the lane publishes (`references/overrides.md`, *A known owner decision*).
+   - **Samples:** `SAMPLES: [gpt] dispatch 3 parallel subagents` means three subagents on the same brief. Any sample's valid BLOCK is a BLOCK.
+   - **Screenshots:** a lane that reads a screenshot list (UX) refuses a UI diff with none: exit 2, every other brief still written. Pass the same files the body attaches, or commit them under `temp-screenshots/`.
+   - **PR body:** the UX, First Principles and Design lanes read `<git-dir>/prepare-pr-body.md` as the description (`--body-file` names another). Write the body before the round.
+   - **Blind stage:** UX prints `ux-blind -> <brief>`. Run that brief first, alone. If its reply ends with `[UX-BLIND-READ]`, save it verbatim at the printed path; otherwise save `BLIND READ UNAVAILABLE: the blind reader returned no complete report.` there, as CI does. Then dispatch the `ux` brief.
+   - **Security Scope:** the reviewer returns its candidate rows in its reply (it cannot write `candidates.json`). A BLOCK the reviewer states itself (a gap it demonstrates, such as an `UNADJUDICATED:` section) is a BLOCK, as it is in CI. A candidate row is a finding when main allows it and the head refuses it; check each row against both.
+   - **Labels:** a lane a PR label forces on in CI (`security-scope-review`) runs locally when the open PR carries that label.
+   - **Evidence:** images are staged under opaque names (`evidence/shot-NN.<ext>`), committed ones read from the reviewed head, never the working tree. Recordings (`.mp4`, `.webm`, `.mov`) are listed, not copied.
+
+   Dispatch one model-pinned `spawn_run` call per entry in `reviewers[]` that got a brief (and one per sample and per blind brief), using
    the `model=` the script prints for it, never the repair-family table. `model` is batch-wide per
    call, so separate calls carry independent pins: launch them back-to-back in one
    tool-call batch and they run concurrently. END THE TURN once after the whole

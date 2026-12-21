@@ -21,12 +21,14 @@ from kiro_crew.config.sections_agent_env import (
 from kiro_crew.config.sections_agent_fields import (
     _VALID_JAIL_MODES,
     _YOLO_DURATION_SECS,
+    AGENT_STARTED_TURNS_HELP,
     CODEX_EXTERNAL_SANDBOX_HELP,
     DEFAULT_CWD_ALLOWED_ROOTS,
     JAIL_MODE_AUTO,
     KAS_API_KEY_HELP,
     KAS_AUTH_CALLBACK,
     KAS_AUTH_MODES,
+    KAS_AUTO_BACKGROUND_META,
     KAS_BUNDLE_DEFAULT_URL,
     KAS_FAIL_CLOSED_WEB_FETCH_BLOCKED_HELP,
     KAS_MACHINE_HELP,
@@ -334,7 +336,7 @@ class AgentConfig:
         ),
     )
     kas_api_key_sign_in: bool = field(
-        default=False,
+        default=True,
         metadata=_meta(
             "KAS: sign in with KIRO_API_KEY on Kiro Crew's own engine",
             KAS_API_KEY_HELP["kas_api_key_sign_in"],
@@ -994,16 +996,9 @@ class AgentConfig:
     )
     agent_started_turns: bool = field(
         default=True,
-        metadata=_meta(
-            "Agent-started Turns",
-            "Show a reply the agent starts on its own between your messages, such "
-            "as Claude Code answering when a background command finishes, as its "
-            "own message in the dashboard chat, with its tool calls and "
-            "permission prompts. Only the claude backend starts such turns. Set "
-            "false to turn it off: that reply then shows under your next message. "
-            "Applies from the next turn.",
-        ),
+        metadata=_meta("Agent-started Turns", AGENT_STARTED_TURNS_HELP),
     )
+    kas_auto_background: bool = field(default=True, metadata=KAS_AUTO_BACKGROUND_META)
     max_subagents: int = field(
         default=0,
         metadata=_meta(

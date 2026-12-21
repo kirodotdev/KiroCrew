@@ -13,7 +13,7 @@ Instance fields written: ``_background_launches``, ``_between_turn_credits``,
 ``_claude_mode_settling``, ``_claude_mode_watched``, ``_crew_bridge_snapshots``,
 ``_last_activity``, ``_mcp_notifications``, ``_resumed``, ``_session_id``.
 
-Instance fields read: ``_session_mcp_snapshot``, ``last_prompt_stats``.
+Instance fields read: ``_session_key``, ``_session_mcp_snapshot``, ``last_prompt_stats``.
 
 The stale compaction-status state is cleared through
 :mod:`kiro_crew.acp.stale_compaction`, which owns those fields.
@@ -77,6 +77,11 @@ async def new_conversation(self: ClaudeAcpClient) -> None:
     # fresh array projects its own, so only those are left on the client.
     old_bridges, self._crew_bridge_snapshots = self._crew_bridge_snapshots, []
     try:
+        from kiro_crew.acp.launch import refuse_moved_workspace
+
+        # A fresh conversation writes the seed again without a spawn; the same check
+        # the spawn runs first comes before it (``launch.refuse_moved_workspace``).
+        await asyncio.to_thread(refuse_moved_workspace, self._session_key)
         governed = self._permission_surface_governed
         await self._seed_session_settings()
         if governed and not self._permission_surface_governed:

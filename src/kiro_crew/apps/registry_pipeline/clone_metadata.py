@@ -28,7 +28,7 @@ _HEAD_READ_LIMIT = 512  # bytes
 # agent-writable checkout content, so the read is capped rather than unbounded.
 # A shallow single-branch app clone packs a handful of refs; this ceiling covers
 # a realistic repo while still refusing a hostile multi-megabyte replacement.
-_PACKED_REFS_READ_LIMIT = 1 << 20  # 1 MiB
+_PACKED_REFS_READ_LIMIT = 1024 * 1024
 
 
 def _read_git_metadata_bounded(path: Path, limit: int) -> str | None:

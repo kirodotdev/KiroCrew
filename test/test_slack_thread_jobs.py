@@ -172,6 +172,19 @@ async def test_running_jobs_do_not_use_up_the_ended_rows(provider):
 
 
 @pytest.mark.asyncio
+async def test_a_user_at_host_argument_is_shown_whole(provider):
+    bt.STORE.upsert(
+        SID,
+        bt.BACKEND_KAS,
+        "j6",
+        status=bt.STATUS_RUNNING,
+        description="ssh build@example.org make",
+    )
+    reply, _ = await _run("", provider)
+    assert "`ssh build@example.org make`" in reply
+
+
+@pytest.mark.asyncio
 async def test_an_id_the_list_shows_is_the_id_stop_takes(provider):
     bt.STORE.upsert(SID, bt.BACKEND_KAS, "job_7_a", status=bt.STATUS_RUNNING, description="x")
     reply, _ = await _run("", provider)

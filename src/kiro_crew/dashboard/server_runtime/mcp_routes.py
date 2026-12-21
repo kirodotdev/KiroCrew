@@ -243,6 +243,9 @@ def _register_mcp_routes(app: web.Application) -> None:
     # The ``pinned_memory`` tool's gateway leg: strict internal, the caller's
     # attested session only.
     app.router.add_post("/api/pinned-memory", _deferred("pinned_memory", "api_pinned_memory"))
+    # The ``memory_rate`` tool's gateway leg: strict internal, the caller's own
+    # session, gated as a memory write (handlers/memory_rate.py).
+    app.router.add_post("/api/memory/rate", _deferred("memory_rate", "api_memory_rate"))
     # The ``submit_result`` tool's gateway leg: the result of the caller's own
     # ``json_schema`` turn of ``POST /v1/responses``. Strict internal, attested session.
     app.router.add_post(
@@ -271,8 +274,8 @@ def _register_mcp_routes(app: web.Application) -> None:
         "/api/crew-board/action",
         _deferred("work_ledger_board", "api_work_ledger_board_action"),
     )
-    # The conductor chat's worker guidance chip (``conductor_worker_guidance``
-    # preview). Cookie-authed and owner-only like the board, for the same reason.
+    # The conductor chat's worker guidance chip (``kiro_crew.worker_guidance``).
+    # Cookie-authed and owner-only like the board, for the same reason.
     app.router.add_get(
         "/api/crew-board/guidance",
         _deferred("worker_guidance_chip", "api_worker_guidance_get"),
@@ -338,6 +341,10 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post(
         "/api/chat/slots/{slot}/background-tasks/move",
         _deferred("background_tasks", "api_background_task_move"),
+    )
+    app.router.add_post(
+        "/api/chat/slots/{slot}/background-tasks/cancel-all",
+        _deferred("background_tasks", "api_background_task_cancel_all"),
     )
     app.router.add_post(
         "/api/chat/slots/{slot}/background-tasks/{task_id}/cancel",

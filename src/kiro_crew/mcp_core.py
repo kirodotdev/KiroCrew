@@ -13,6 +13,7 @@ Tools:
     learn_remove    — remove lessons by substring
     learn_update    — change one lesson's always/on_topic tier
     pinned_memory   — pin, unpin or list the memories this chat pins
+    memory_rate     — say a memory helped, or was wrong, after using it
     task_run        — start the autonomous task runner
 """
 

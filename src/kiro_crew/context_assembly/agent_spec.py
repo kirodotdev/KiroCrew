@@ -1248,8 +1248,8 @@ def _resolve_agent_prompt(
         background_jobs=lambda: _live_background_jobs(provider_type, key),
         member_dispatch_mounted=member_dispatch_mounted,
     )
-    # A repo's or the owner's conductor.md (the ``conductor_worker_guidance``
-    # preview), after a shipped conductor's whole contract. "" while it is off.
+    # A repo's or the owner's conductor.md (``kiro_crew.worker_guidance``), after a
+    # shipped conductor's whole contract. "" in the LTS edition.
     from kiro_crew import worker_guidance as _guidance
 
     if not rendered:
@@ -1403,9 +1403,9 @@ def _render_contract(
     # that held only the pointer empty: no block rather than a blank one.
     if not agent_prompt.strip():
         return ""
-    # A dispatched worker's guidance file (the ``conductor_worker_guidance``
-    # preview), after the stock prompt and after every placeholder above is filled,
-    # so nothing in a repo's text is ever resolved. "" while the preview is off.
+    # A dispatched worker's guidance file (``kiro_crew.worker_guidance``), after the
+    # stock prompt and after every placeholder above is filled, so nothing in a
+    # repo's text is ever resolved. "" in the LTS edition.
     from kiro_crew import worker_guidance as _guidance
 
     guidance = (

@@ -484,13 +484,13 @@ that should drive the host-versus-container decision at the end.
   on lets commands Codex counts as safe, such as plain reads, run without
   reaching Kiro Crew's gate at all.
 
-- **On Windows, Codex, OpenCode and Copilot CLI run behind a credential mask,
+- **On Windows, Codex, OpenCode, Copilot CLI and Strands run behind a credential mask,
   not a sandbox.** They run at Low integrity: they cannot read the credential
   files Kiro Crew masks (`.aws`, `.ssh`, `.netrc`, Kiro Crew's own secrets) and
   can write only their project, state, scratch and temp folders. The rest of
   your user folder stays readable, the network stays open, and Windows
   Credential Manager is not covered. The
-  [Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#codex-opencode-and-copilot-cli-the-harness-mask)
+  [Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#codex-opencode-copilot-cli-and-strands-the-harness-mask)
   lists the limits.
 
 - **A denied-command rule can be waived by its owner.** Where the override card

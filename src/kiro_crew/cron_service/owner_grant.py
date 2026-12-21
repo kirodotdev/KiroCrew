@@ -137,16 +137,17 @@ def owner_grant_holds(job: Any, execution: Any, config: Any) -> bool:
 
 
 def fire_approval_mode(job: Any, execution: Any, config: Any) -> str:
-    """The mode a single-agent fire of *job* runs with: ``"auto"`` or ``""``.
+    """The mode a single-agent fire of *job* runs with: ``"auto"``, ``"trust_reads"`` or ``""``.
 
     The job's own ``auto`` (the owner's switch, re-checked against policy), else
-    its Bot grant when :func:`owner_grant_holds`.
+    its Bot grant when :func:`owner_grant_holds`, else the job's own Reads.
     """
     from kiro_crew.cron_service.fields import effective_job_approval_mode
 
-    if effective_job_approval_mode(getattr(job, "approval_mode", "")) == "auto":
+    own = effective_job_approval_mode(getattr(job, "approval_mode", ""))
+    if own == "auto":
         return "auto"
-    return "auto" if owner_grant_holds(job, execution, config) else ""
+    return "auto" if owner_grant_holds(job, execution, config) else own
 
 
 def _proven_owner(record: dict[str, Any], config: Any) -> tuple[str, str]:

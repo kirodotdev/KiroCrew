@@ -234,6 +234,21 @@ a wrong quiet: on any quiet tick, once 2 h pass since the loop's persisted
 check. A missing or future stamp skips the check, so the floor delivers as it
 did without one. Report and stall
 wakes are untouched: they are `WAKE` verdicts and never reach the floor branch.
+
+Every full patrol turn of a `work-ledger` watch on a dashboard thread, wake or floor, carries the
+`[needs you]` list, under the cycle header (`ledger_attention.block_for`,
+inserted by `nudge_dashboard_fire._work_ledger_needs_you`): each open item that is `stale`
+or carries an unanswered `blocked` / `question` / `done` report, oldest first,
+at most `ledger_attention.MAX_ROWS` (8) rows and a count of the rest. A row is
+structural (id, case, age, status, worker state, pull request number), for the
+reason `ledger_wake.wake_brief` gives. A `done` whose worker still holds a loop
+that will report (`ledger_wake.worker_loop_can_report`, which a loop in its
+person-wait hold is not) waits on its merge and is not listed. The steer into a
+running turn carries the wake text alone. The heartbeat carries the same list with
+titles (`goal_reminder.needs_you_for`); a thread a loop drives
+(`goal_reminder._monitor_loop_drives`) skips its heartbeat, so every turn of a
+plain or gated loop on that thread carries the list of the thread's own ledger
+(`ledger_attention.block_for_thread`).
 One tick charges at most `irq._MAX_LIST` (8) wakes, as many as the kernel names
 in one wake body; the rest stay uncharged, and the next ticks name them in order.
 A deferred report whose event leaves the item's last `_EVENT_TAIL` events before
@@ -298,7 +313,14 @@ one per report; the item's `stale` flag still shows on every read and on the
 patrol's floor turn. The stall's observation key carries the episode too, so the
 kernel's `realert_secs` mask does not hide a re-armed stall. An item with an open
 `ask` record waits on a person, so the probe raises no stall for it while its
-worker session is open; the board's `stale` flag is unchanged.
+worker session is open; the board's `stale` flag is unchanged. The `[needs you]`
+list exempts an item only while the Board says it waits on a person
+(`work_ledger_board.awaits_person`: its `ask` stands, with no report and no
+person's `steer` since it), answers a report by the Board's own rule
+(`ledger_attention.is_unanswered` calls `work_ledger_board.answered_since_report`:
+a `decide`, a `decision` or a person's `steer` after it), and lists a `done`
+whose worker loop is failing (`ledger_wake.worker_loop_failing`) or only in its
+person-wait hold rather than treating it as a merge wait.
 A token is marked seen when the probe emits it, not when the turn lands. A woken
 turn that fails, a recovery it queued for itself that fails, or the turn that
 carries a steered wake (the running turn that took it, or the steer's own requeued

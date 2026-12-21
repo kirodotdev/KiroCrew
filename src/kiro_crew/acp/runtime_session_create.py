@@ -51,7 +51,7 @@ from kiro_crew.acp._dispatch import (
 )
 from kiro_crew.acp.kas_agents import hoist_servers_for_session
 from kiro_crew.acp.kas_agents_session_hoist import waited_start_secs
-from kiro_crew.acp.kas_background_jobs import jobs_settings, kas_jobs_on
+from kiro_crew.acp.kas_background_jobs import auto_background_on, jobs_settings, kas_jobs_on
 from kiro_crew.acp.kas_client_secret import client_credentials_names
 from kiro_crew.acp.kas_settings_mcp import without_excluded_stubs
 from kiro_crew.acp.mcp_projection_fingerprint import projection_fingerprint
@@ -106,6 +106,7 @@ from kiro_crew.bot_chat_ending_fence import (
 )
 from kiro_crew.config import live
 from kiro_crew.dashboard.side_readonly_spec import kas_offered, unavailable_mode_explanation
+from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.mcp_gateway.session_servers import attach_stub_start_priority
 from kiro_crew.providers.mirrors.registry import has_mirror
 from kiro_crew.start_priority import START_QUEUE_SESSION_NEW, StartPriority, notify_start_queue
@@ -187,29 +188,34 @@ def _merge_start_phases(phases: dict[str, float] | None, steps: dict[str, float]
 def _log_mcp_settle_times(runtime: AcpRuntime, session_id: str, sent_at: float) -> None:
     """Log, once the session is ready, how long its MCP servers took to report.
 
-    One INFO line, when a server finished initializing (up or failed) or a declared
-    one is still starting (``McpSessionReport.still_starting``): the time from the
-    ``session/new`` request, or a resume's ``session/load`` or ``session/resume``
-    (*sent_at*, ``time.monotonic``), to the ready session; ``servers=``, how many
-    servers finished initializing, up or failed (``McpSessionReport.settled_at``);
-    how many declared ones are still starting (they may settle after this line);
-    and the five slowest, each to the frame that first reported it up or failed. A
-    server that only asked for sign-in is not counted, and on its own does not cause
-    the line. Like the start's other structured lines it names no session.
+    One INFO line for every session with a report, even one where nothing reported:
+    the time from the ``session/new`` request, or a resume's ``session/load`` or
+    ``session/resume`` (*sent_at*, ``time.monotonic``), to the ready session;
+    ``servers=``, how many servers finished initializing, up or failed
+    (``McpSessionReport.settled_at``; not one that only asked for sign-in); how many
+    declared ones are still starting (they may settle after this line); the five
+    slowest, each to the frame that first reported it up or failed; ``crew=``, Kiro
+    Crew's own servers the session was sent or declares; and ``not_ready=``, each of
+    those in a ``McpSessionReport.not_ready`` state, with that state. Like the start's
+    other structured lines it names no session.
     """
     report = runtime._mcp_reports().get(session_id)
     if report is None:
         return
     starting = report.still_starting(report.declared)
-    if not report.settled_at and not starting:
-        return
     slowest = sorted(report.settled_at.items(), key=lambda item: item[1], reverse=True)[:5]
+    sent = {*report.configured, *report.declared}
+    crew = [name for name in KIROCREW_BIN_MCP_SERVERS if name in sent]
+    state_of = {name: state for state, names in report.not_ready().items() for name in names}
     logger.info(
-        "acp_session_mcp_init ready_ms=%.0f servers=%d starting=%d slowest=%s",
+        "acp_session_mcp_init ready_ms=%.0f servers=%d starting=%d slowest=%s"
+        " crew=%s not_ready=%s",
         (time.monotonic() - sent_at) * 1000.0,
         len(report.settled_at),
         len(starting),
         ",".join(f"{name}:{(at - sent_at) * 1000.0:.0f}" for name, at in slowest),
+        ",".join(crew),
+        ",".join(f"{name}:{state_of[name]}" for name in crew if name in state_of),
     )
 
 
@@ -763,7 +769,9 @@ async def create_session(
     if workflow_setting is not None:
         params = with_client_meta_settings(params, workflow_setting)
     if self._harness.client_meta_settings:
-        params = with_client_meta_settings(params, jobs_settings(kas_jobs))
+        # The Auto background switch, read at this start like the jobs setting itself.
+        auto = await asyncio.to_thread(auto_background_on, session_key or "") if kas_jobs else True
+        params = with_client_meta_settings(params, jobs_settings(kas_jobs, auto_move=auto))
     # The host's last word on the request and on the agent it activates
     # (harness-parity H13): every served host returns both unchanged, except
     # that KAS names the customAgents batch's first entry, the session's own
@@ -1002,6 +1010,7 @@ async def create_session(
             # with this failed start), so a host with per-session state has it
             # torn down rather than adopted.
             late_adopter=None if harness_state is not None else late_adopter,
+            start_t0=start_t0,
             kas_memory_mode=kas_memory_mode,
             memory_mode=memory_mode,
             session_key=session_key,
@@ -1186,6 +1195,7 @@ def _collect_late_start(
     projected_sources: dict[str, str],
     payload_snapshot: Any,
     late_adopter: "Callable[[AcpSessionHandle], Awaitable[bool]] | None",
+    start_t0: float = 0.0,
     kas_memory_mode: str = "",
     memory_mode: str = "persistent",
     session_key: str = "",
@@ -1300,6 +1310,7 @@ def _collect_late_start(
                 withheld_notice=withheld_notice,
                 prereg_clients=prereg_clients,
             )
+            _log_mcp_settle_times(self, session_id, start_t0)  # as a direct start does
             # A declining (or raising) adopter answers False and the
             # collector performs the one teardown, unless a refusal arm in
             # the tail above already closed the session.

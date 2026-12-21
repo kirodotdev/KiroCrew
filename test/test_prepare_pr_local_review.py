@@ -257,8 +257,9 @@ def _parity_repo_template(tmp_path_factory):
     root = tmp_path_factory.mktemp("parity-seed") / "repo"
     (root / ".github" / "workflows").mkdir(parents=True)
     (root / ".github" / "review-prompts").mkdir(parents=True)
-    shutil.copy(GPT_WORKFLOW, root / ".github" / "workflows" / GPT_WORKFLOW.name)
-    shutil.copy(OPUS_WORKFLOW, root / ".github" / "workflows" / OPUS_WORKFLOW.name)
+    for reviewer in KIROCREW_PROFILE["reviewers"]:
+        workflow = REPO_ROOT / reviewer["contract"]
+        shutil.copy(workflow, root / ".github" / "workflows" / workflow.name)
     for prompt in sorted(PROMPTS_DIR.glob("*.md")):
         shutil.copy(prompt, root / ".github" / "review-prompts" / prompt.name)
     (root / "AUTOSDE.yaml").write_text("rules: []\n", encoding="utf-8")
@@ -689,7 +690,10 @@ def test_branch_symlink_cannot_redirect_a_reviewers_contract(parity_repo, tmp_pa
         str(parity_repo), "main", str(tmp_path / "out1"), str(stage1)
     )
     lanes = {lane["name"]: lane for lane in summary["lanes"]}
-    assert sorted(summary["tasks"]) == ["gpt", "opus"], "the gpt lane must not be skipped"
+    # The commit touches .github/workflows/, so First Principles' scope step runs it too.
+    assert sorted(summary["tasks"]) == ["design", "first-principles", "gpt", "opus"], (
+        "the gpt lane must not be skipped"
+    )
     assert lanes["gpt"]["contract"] == ".github/workflows/{}".format(GPT_WORKFLOW.name)
     # Shape is the first discriminator: the workflow the symlink points at is
     # extracted through the prompt-files path, so a redirected lane could not
@@ -1650,7 +1654,7 @@ def test_assemble_writes_one_brief_per_reviewer(parity_repo, tmp_path, no_gh):
     stage_dir = tmp_path / "stage"
     summary = local_review.assemble(str(parity_repo), "main", str(out_dir), str(stage_dir))
 
-    assert sorted(summary["tasks"]) == ["gpt", "opus"]
+    assert sorted(summary["tasks"]) == ["design", "gpt", "opus"]
     lanes = {lane["name"]: lane for lane in summary["lanes"]}
     assert lanes["gpt"]["shape"] == "spliced-files"
     assert lanes["opus"]["shape"] == "prompt-files"
@@ -1737,7 +1741,7 @@ def test_cli_json_summary_is_machine_readable(parity_repo, tmp_path):
     )
     assert proc.returncode == local_review.EXIT_OK, proc.stderr
     payload = json.loads(proc.stdout)
-    assert sorted(payload["tasks"]) == ["gpt", "opus"]
+    assert sorted(payload["tasks"]) == ["design", "gpt", "opus"]
     assert payload["base_sha"] and payload["head_sha"]
 
 
@@ -1874,7 +1878,7 @@ def _check_older_install_hint(parity_repo, tmp_path, old, base_sha, short):
     )
     assert fixed.returncode == local_review.EXIT_OK, fixed.stderr
     assert sorted(p.name for p in out2.glob("local-review-*.md")) == [
-        "local-review-gpt.md", "local-review-opus.md",
+        "local-review-design.md", "local-review-gpt.md", "local-review-opus.md",
     ]
     subprocess.run(unlock, check=True, capture_output=True, env=_fixture_git_env())
     subprocess.run(remove, check=True, capture_output=True, env=_fixture_git_env())

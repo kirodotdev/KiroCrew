@@ -72,6 +72,20 @@ def _outranks_write(existing: dict, source: str, confidence: float) -> bool:
     return existing.get("source") == "user_explicit" or existing_confidence > confidence
 
 
+def _declined_by_outranking_row(existing: dict, report: str, source: str) -> LessonWriteResult:
+    """``deduped`` / ``higher_authority_overlap``: stored row *existing* (shown as *report*) wins.
+
+    Nothing has been deleted when this is returned: the scan only queues its supersedes.
+    """
+    logger.info("Lesson dedup: higher-authority %r kept over %s", existing["key"], source)
+    return LessonWriteResult(
+        LessonWriteOutcome.DEDUPED,
+        "higher_authority_overlap",
+        winner=report,
+        winner_repo_scope=_lessons._lesson_scope(json.loads(existing["value_json"])),
+    )
+
+
 def write_lesson(
     self: VectorMemoryStore,
     rule: str,
@@ -112,8 +126,10 @@ def write_lesson(
       over a lower-authority source, or strictly higher stored confidence),
       which reports ``deduped`` / ``semantic_similarity``.
 
-    No rule deletes a stored row that outranks this write: the two lexical rules
-    store the submission beside it instead.
+    No rule deletes a stored row that outranks this write. A submission that contains
+    such a row, or shares half its keywords, reports ``deduped`` /
+    ``higher_authority_overlap`` naming it, except a standing submission over an
+    ``on_topic`` row, which is stored beside it (``lessons.tier_permissions``).
 
     **A call that stores nothing deletes nothing.** Every supersede the scan
     decides on is QUEUED, and the queue drains only once ``set_semantic`` has
@@ -424,10 +440,10 @@ def write_lesson(
                 continue
             # PURE semantic matches only. A row the mutating scan's
             # substring or topic-overlap branch would claim FIRST (per-row
-            # branch order) is left to that branch: it declines a submission
-            # the row covers, as before, and otherwise stores the submission
-            # beside an outranking row. The predicates mirror the scan's own,
-            # on the same normalized text.
+            # branch order) is left to that branch, which declines against an
+            # outranking row too unless the write is standing and the row is an
+            # `on_topic` finding. The predicates mirror the scan's own, on the
+            # same normalized text.
             pre_lower = pre_text.lower()
             if rule_lower in pre_lower or pre_lower in rule_lower:
                 continue
@@ -492,10 +508,17 @@ def write_lesson(
         may_retire_existing, covering_row_arrives_less_often = _lessons.tier_permissions(
             existing, applies
         )
-        # No branch below retires a row that outranks this write: a consolidation
-        # rewording that overlaps the user's own lesson is stored beside it.
-        may_retire_existing = may_retire_existing and not _outranks_write(
-            existing, source, confidence
+        # No branch below retires a row that outranks this write. A lexical match
+        # against one declines the write, so a consolidation rewording of the user's
+        # own lesson is not stored beside it; a standing write over an `on_topic` row
+        # is still stored, the promotion ``tier_permissions`` allows.
+        outranks = _outranks_write(existing, source, confidence)
+        may_retire_existing = may_retire_existing and not outranks
+        # The legacy ``lessons.jsonl`` import carries rows the user already has (an
+        # exception to a blanket rule, say), so it is stored beside the row it
+        # matches, never declined; ``outranks`` above still keeps it from retiring one.
+        declines_on_match = (
+            outranks and not covering_row_arrives_less_often and source != "migration"
         )
 
         # Substring dedup
@@ -511,6 +534,8 @@ def write_lesson(
                 winner_repo_scope=_lessons._lesson_scope(json.loads(existing["value_json"])),
             )
         if existing_lower in rule_lower:
+            if declines_on_match:
+                return _declined_by_outranking_row(existing, existing_report, source)
             # Like the topic and semantic branches below, this one deletes nothing:
             # at most it queues the supersede, and the drain after ``set_semantic``
             # logs each queued row it retires or skips.
@@ -534,6 +559,8 @@ def write_lesson(
                 # two rules to genuinely be about the same thing.
                 ratio = len(overlap) / max(len(rule_words), len(existing_words))
                 if ratio >= 0.5:
+                    if declines_on_match:
+                        return _declined_by_outranking_row(existing, existing_report, source)
                     if may_retire_existing:
                         deferred_supersedes.append(
                             (
@@ -599,6 +626,7 @@ def write_lesson(
             facets if facets is not None else memory_schema.MemoryFacets()
         )
         facets = dataclasses.replace(prior, scope=repo_scope)
+    filed: list[tuple[int, bool]] = []
     err = self.set_semantic(
         key,
         value,
@@ -606,12 +634,21 @@ def write_lesson(
         source,
         facets=facets,
         metadata={"source_ref": source_ref} if source_ref else None,
+        proposals=filed,
     )
     if err is not None:
         # Nothing was deleted: the scan only QUEUED its supersedes, and the
         # queue drains below this return. So a value the store rejects costs
         # no stored row, and ``superseded`` is empty here by construction.
-        return LessonWriteResult(LessonWriteOutcome.REFUSED, err[0].value, tuple(superseded))
+        # A refusal the store kept as a review proposal names it, so no surface
+        # reports it as a bare refusal.
+        return LessonWriteResult(
+            LessonWriteOutcome.REFUSED,
+            err[0].value,
+            tuple(superseded),
+            proposal_id=filed[0][0] if filed else None,
+            proposal_restores=bool(filed and filed[0][1]),
+        )
     # THE WRITE HAS LANDED -- drain the supersede queue. Every route that
     # declines the submission returned above, so reaching this line is what
     # makes each queued deletion a genuine replacement rather than a loss.

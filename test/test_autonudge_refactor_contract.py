@@ -285,7 +285,7 @@ _BASE_SERVICE_MEMBERS: dict[str, tuple[str, str]] = {
     "mark_terminal_notification_delivered": ("method+async", "32d2569e33bd"),
     "monitor_dispatch_is_authorized": ("method+async", "909258b72a58"),
     "notify_approval_stalled": ("method", "2a34976b11b0"),
-    "notify_cycle_failed": ("method+async", "64f8660b7bbb"),
+    "notify_cycle_failed": ("method+async", "9cc2bf74b5b6"),
     "notify_cycle_landed": ("method", "2a34976b11b0"),
     "notify_cycle_start_failed": ("method", "2a34976b11b0"),
     "notify_turn_complete": ("method", "295ffab180e4"),

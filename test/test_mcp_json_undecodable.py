@@ -151,6 +151,18 @@ def test_the_reader_reports_each_file_it_skips_for_its_encoding(files, raw):
     assert skipped == [(bad, _UTF16)]
 
 
+def test_the_reader_names_a_latin1_file_with_the_chat_reason(files):
+    bad, _good = files
+    doc = '{"mcpServers": {"bad": {"command": "x", "description": "r\u00e9pertoire"}}}'
+    bad.write_bytes(doc.encode("latin-1"))
+    skipped: list[tuple[Path, str]] = []
+
+    by_source = mcp_discovery._load_mcp_json_by_source(skipped=skipped)
+
+    assert {name for bucket in by_source.values() for name in bucket} == {"live"}
+    assert skipped == [(bad, "it is not UTF-8 text; re-save it as UTF-8")]
+
+
 @pytest.mark.asyncio
 async def test_the_unreadable_route_names_the_file_from_home_and_the_reason(
     files, tmp_path, monkeypatch

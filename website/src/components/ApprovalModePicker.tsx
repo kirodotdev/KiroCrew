@@ -211,8 +211,11 @@ function ModeRow({ segment, selected, blocked, locked = false, onSelect }: {
  *  arrow-key roving and focus return.
  *
  *  A row sets this chat's mode. The row's All chats pill (the owner's, local
- *  chats only) sets the mode for every chat with no pick of its own and for new
- *  chats (`dashboard.default_approval_mode`); the pill of that mode is filled.
+ *  chats only) sets the mode for every open chat the owner drives, a mode
+ *  picked in a chat included, and for new chats (`dashboard.default_approval_mode`);
+ *  the pill of that mode is filled. Pressing the filled pill turns All chats
+ *  off (`"off"`): new chats open on Normal, open chats keep their mode, and no
+ *  pill is filled.
  *
  *  YOLO is set in Settings > Security. Per chat, a red YOLO row under a
  *  separator turns it on for this chat (Settings already asked the YOLO
@@ -330,6 +333,10 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
   // chat's YOLO, the network): shown in the menu, which re-opens, so the click
   // never does nothing.
   const [pickFailed, setPickFailed] = useState('')
+  // An All chats press in flight: no second press until it answers, since the
+  // toggle reads the All chats mode its answer sets.
+  const [allChatsPending, setAllChatsPending] = useState(false)
+  const allChatsPendingRef = useRef(false)
   const pickFailedId = useId()
   const [open, setOpen] = useState(false)
   const [spotlight, setSpotlight] = useState(false)
@@ -455,18 +462,28 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
     onOpenChange(false)
   }
 
-  // The All chats pill: this mode for every chat with no pick of its own, for
-  // new chats, and for this chat.
+  // The All chats pill: this mode for every open chat and for new chats. The
+  // filled pill turns All chats off instead.
   const pressAllChats = (m: 'normal' | 'trust_reads' | 'approve_for_me' | 'trust') => {
+    if (allChatsPendingRef.current) return
+    allChatsPendingRef.current = true
+    setAllChatsPending(true)
     setPolicyRefused('')
     setPickFailed('')
-    api.chatAllChatsMode(m, slotKey).then(() => {
+    api.chatAllChatsMode(m === allChatsMode ? 'off' : m, slotKey).then(reply => {
+      // The answer is the All chats mode now: the next press reads it, not a stale read.
+      if (typeof reply?.mode === 'string') {
+        dashboardQueryClient.setQueryData<{ default_approval_mode?: string }>(['dashboardConfig'], old => ({ ...(old ?? {}), default_approval_mode: reply.mode }))
+      }
       void dashboardQueryClient.invalidateQueries({ queryKey: ['dashboardConfig'] })
       if (approveForMe !== undefined) void queryClient?.invalidateQueries({ queryKey: ['slot-selection-capabilities', slotKey] })
     }, (e: unknown) => {
       if (failureCode(e) === 'mode_disabled_by_policy') setPolicyRefused(m)
       else setPickFailed(i18nT('components.approvalModePicker.all_chats_failed'))
       onOpenChange(true)
+    }).finally(() => {
+      allChatsPendingRef.current = false
+      setAllChatsPending(false)
     })
     closingFromPickRef.current = true
     onOpenChange(false)
@@ -554,11 +571,13 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
                   ? i18nT('components.approvalModePicker.all_chats_pill_current_aria', { mode: label })
                   : i18nT('components.approvalModePicker.all_chats_pill_aria', { mode: label })}
                 className="shrink-0"
+                disabled={allChatsPending}
                 onSelect={() => pressAllChats(s.key as 'normal' | 'trust_reads' | 'approve_for_me' | 'trust')}
               >
                 <span className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] ${allChats ? 'border-accent bg-accent-subtle text-accent font-medium' : 'border-border text-muted'}`}>
-                  {allChats && <Check size={11} className="lucide-inline" aria-hidden="true" />}
-                  {i18nT('components.approvalModePicker.all_chats_pill')}
+                  {allChats
+                    ? i18nT('components.approvalModePicker.all_chats_pill_on')
+                    : i18nT('components.approvalModePicker.all_chats_pill')}
                 </span>
               </DropdownMenuItem>
             )}
@@ -569,6 +588,25 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
         {ownerControls && allChatsMode === 'approve_for_me' && approveForMe === undefined && (
           <div className="px-2 py-1.5 text-[11px] text-muted" data-testid="approval-mode-afm-unavailable">
             {i18nT('components.approvalModePicker.all_chats_afm_unavailable')}
+          </div>
+        )}
+        {/* The All chats mode has no row here, or policy blocks its row, so no lit pill:
+            All chats still turns off. */}
+        {ownerControls && !gatewayLocked && allChatsMode !== undefined && allChatsMode !== 'off'
+          && APPROVAL_SEGMENTS.some(s => s.key === allChatsMode)
+          && (!isModeVisible(allChatsMode) || isModeBlocked(allChatsMode)) && (
+          <DropdownMenuItem
+            data-testid="approval-mode-all-chats-off"
+            disabled={allChatsPending}
+            onSelect={() => pressAllChats(allChatsMode as 'normal' | 'trust_reads' | 'approve_for_me' | 'trust')}
+          >
+            <span className="text-[12px] text-accent">{i18nT('components.approvalModePicker.all_chats_turn_off')}</span>
+          </DropdownMenuItem>
+        )}
+        {/* What a pill reaches, in view for every way the menu is opened, not only on hover. */}
+        {ownerControls && !gatewayLocked && (
+          <div className="px-2 pt-1 pb-1.5 text-[11px] text-muted" data-testid="approval-mode-all-chats-note">
+            {i18nT('components.approvalModePicker.all_chats_reach_note')}
           </div>
         )}
         {chatYoloOffered && (
