@@ -1190,6 +1190,33 @@ its own once the cache refreshes with a list that carries it.
   wins. A copied model the picker guard refuses, or one the worker's harness
   does not serve, is dropped and the session starts on the default; the full
   rule is in [session-control](../modules/session-control.md).
+  A scheduled turn on the Bot's own worker starts on that same pair
+  (`_worker_run_pick`, used by `_acquire_with_model_fallback` in
+  `slack/gateway_runtime/cron_fire.py`: the model as `model`, the effort as
+  `reasoning_effort_override`, on the first acquire and the model retry), because
+  that allocation names no crew for the factory's crew-pin tier to read. When the
+  job names its own model, that model is kept and only the profile's
+  `worker_reasoning_effort` rides it, as an explicit model does on a hand-off:
+  the Bot's own level was chosen for another model, so a Bot with a
+  `worker_model` and no `worker_reasoning_effort` pins no level. The pair comes
+  from `worker_start_pair`, the helper a hand-off uses, so the carried model
+  runs the hand-off's guards; one they refuse, or one the backend
+  rejects at start, is dropped and the run starts on the default, and the Bot's
+  own effort goes with it. If the backend refuses the model without an error,
+  the fire that starts the session asks it to take the profile's
+  `worker_reasoning_effort` on the default model. On the Bot's worker, a model
+  that the start left off as another harness's model counts as refused here,
+  although the session records no refusal for it (`_start_scoped_out`): the fire
+  reads `model_pin_scoped_out`, and it asks `model_scope.pin_applies` again with
+  the session's own model list, as a sub-agent spawn does for its pin. A run not
+  on the worker reads only `model_pin_refused`. The run on the worker reports a
+  job's own model that was left off as a downgrade. A later fire on a
+  retained session does not change its effort. A level the session does not take, or a
+  change that fails, is skipped and the run goes on. A cancellation during the
+  change, such as the job's deadline, releases the session's claim before it
+  propagates, so the job's next fire does not wait on it. The warning for a refused
+  carried model names the job and logs no model value. A run not on the worker
+  keeps the factory's chain.
 - **A Bot's own chat follows the person's latest choice.** Its `slot.model` and
   `slot.reasoning_effort` outrank the Bot's profile on every turn, and that chat
   shows no model or effort control, so a change of the Bot's `model` clears the
