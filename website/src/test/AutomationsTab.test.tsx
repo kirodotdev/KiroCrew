@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import userEvent from '@testing-library/user-event'
@@ -117,6 +117,23 @@ describe('AutomationsTab', () => {
     mount()
     await screen.findByTestId('automations-total')
     expect(api.automations).toHaveBeenCalledTimes(2)
+  })
+
+  it('a table wider than its pane says so with an edge fade', async () => {
+    const proto = window.HTMLElement.prototype
+    vi.spyOn(proto, 'clientWidth', 'get').mockReturnValue(300)
+    vi.spyOn(proto, 'scrollWidth', 'get').mockReturnValue(900)
+    vi.spyOn(proto, 'scrollLeft', 'get').mockReturnValue(0)
+    try {
+      renderWithProviders(<AutomationsTab />)
+      const section = await screen.findByTestId('automations-schedules')
+      const scroller = section.querySelector('table')!.parentElement!
+      act(() => { scroller.dispatchEvent(new Event('scroll')) })
+      expect(await screen.findByTestId('automations-schedules-cue-right')).toBeInTheDocument()
+      expect(screen.queryByTestId('automations-schedules-cue-left')).toBeNull()
+    } finally {
+      vi.restoreAllMocks()
+    }
   })
 
   it('a failed read shows one notice', async () => {

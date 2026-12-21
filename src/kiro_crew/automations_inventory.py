@@ -32,6 +32,7 @@ open Bot threads at run time (``channel_host.auto_boot``), so they are not liste
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from collections.abc import Callable
@@ -235,7 +236,13 @@ def _loop_state(row: dict) -> str:
     return "on"
 
 
-def _loop_rows(raw: bytes) -> list[AutomationRow]:
+#: A saved watch, subscription or source the gateway is not running reads as this.
+_SERVICE_OFF = "off ({service} is off)"
+
+
+def _loop_rows(raw: bytes, service_on: bool = True) -> list[AutomationRow]:
+    """*service_on* is AutoNudge's own switch (``autonudge.enabled``): off, the
+    gateway starts no loop, so a saved one shows off with no next fire."""
     doc = json.loads(raw.decode("utf-8"))
     loops = doc.get("loops") if isinstance(doc, dict) else None
     if not isinstance(loops, list):
@@ -247,7 +254,7 @@ def _loop_rows(raw: bytes) -> list[AutomationRow]:
         slot = row.get("slot_key") if isinstance(row.get("slot_key"), str) else ""
         monitor = row.get("monitor")
         target = (monitor.get("target") if isinstance(monitor, dict) else None) or slot
-        active = row.get("active") is True
+        active = row.get("active") is True and service_on
         rows.append(
             AutomationRow(
                 source="autonudge",
@@ -258,7 +265,7 @@ def _loop_rows(raw: bytes) -> list[AutomationRow]:
                 target=_text(target),
                 next_fire=_stamp(row.get("next_due_ts")) if active else None,
                 last_fire=_stamp(row.get("last_fire_ts")),
-                state=_loop_state(row),
+                state=_loop_state(row) if service_on else _SERVICE_OFF.format(service="AutoNudge"),
                 open=f"/chat?slot={quote(slot, safe='')}" if slot else None,
             )
         )
@@ -359,13 +366,11 @@ def _legacy_webhook_row(switch_on: bool) -> AutomationRow:
 
 
 def _stored_webhook_switch(path: Path) -> bool:
-    """The token store's kill switch; on when the store or the key is absent or
-    unreadable, as intake reads it (``WebhookTokenStore.is_switch_on``)."""
-    try:
-        raw = _read_bytes(path)
-        doc = json.loads(raw.decode("utf-8")) if raw else {}
-    except (OSError, ValueError):
-        return True
+    """The token store's kill switch; on when the store or the key is absent, as
+    intake reads it (``WebhookTokenStore.is_switch_on``). Read only for a store
+    :func:`collect` already read as missing or ok."""
+    raw = _read_bytes(path)
+    doc = json.loads(raw.decode("utf-8")) if raw else {}
     return not (isinstance(doc, dict) and doc.get("enabled") is False)
 
 
@@ -402,37 +407,51 @@ def _register_hook_rows(raw: bytes) -> list[AutomationRow]:
 # ── MCP resource subscriptions ──
 
 
-def _resource_rows(raw: bytes) -> list[AutomationRow]:
+def _chat_link(session_key: str) -> str | None:
+    """The chat page for a dashboard session key (stored as ``dashboard:chat-…``,
+    while the chat page's ``sid`` is the bare slot key); none for another channel."""
+    if not session_key.startswith("dashboard:"):
+        return None
+    return f"/chat?sid={quote(session_key.removeprefix('dashboard:'), safe='')}"
+
+
+def _resource_rows(raw: bytes, service_on: bool = True) -> list[AutomationRow]:
+    """Each held and each paused URI, in the state the subscription list itself
+    shows (``resource_subscriptions._row``: a per-holder or per-URI pause, or the
+    daily wake limit). *service_on* is ``mcp_gateway.resource_subscriptions.enabled``."""
+    from kiro_crew.dashboard.handlers.resource_subscriptions import rows_for
     from kiro_crew.mcp_gateway.resource_subscription_store import HolderRecord
 
     doc = json.loads(raw.decode("utf-8"))
     holders = doc.get("holders") if isinstance(doc, dict) else None
     if not isinstance(holders, list):
         raise ValueError("not a subscription store")
+    records = [r for r in (HolderRecord.from_json(entry) for entry in holders) if r is not None]
     rows = []
-    for entry in holders:
-        record = HolderRecord.from_json(entry)
-        if record is None:
-            continue
-        paused = {
-            uri: record.paused_uris[uri] for uri in record.paused_uris if uri not in record.uris
-        }
-        for uri in [*record.uris, *paused]:
-            reason = paused.get(uri) or record.paused_reason
-            rows.append(
-                AutomationRow(
-                    source="resource_subscription",
-                    id=_text(f"{record.server}:{uri}"),
-                    kind="resource subscription",
-                    name=_text(uri),
-                    owner=_text(record.session_key),
-                    target=_text(record.server),
-                    next_fire=None,
-                    last_fire=None,
-                    state=_text(f"paused ({reason})") if reason else "on",
-                    open=f"/chat?sid={quote(record.session_key, safe='')}",
-                )
+    for sub in rows_for(records):
+        if not service_on:
+            state = _SERVICE_OFF.format(service="Resource subscriptions")
+        elif sub["state"] == "paused":
+            state = _text(f"paused ({sub['reason']})")
+        else:
+            state = "on"
+        # Lossless and unique across chats: the same URI on the same server can be
+        # held by two sessions, and the page keys rows by id.
+        key = "\0".join((sub["session_key"], sub["server"], sub["uri"]))
+        rows.append(
+            AutomationRow(
+                source="resource_subscription",
+                id=sub["id"] or hashlib.sha256(key.encode("utf-8")).hexdigest()[:16],
+                kind="resource subscription",
+                name=_text(sub["uri"]),
+                owner=_text(sub["session_key"]),
+                target=_text(sub["server"]),
+                next_fire=None,
+                last_fire=None,
+                state=state,
+                open=_chat_link(sub["session_key"]),
             )
+        )
     return rows
 
 
@@ -458,27 +477,36 @@ def store_paths(home: Path, workspace: Path) -> dict[str, Path]:
 
 
 def collect(
-    home: Path, workspace: Path, *, now: float | None = None, legacy_webhook_token: bool = False
+    home: Path,
+    workspace: Path,
+    *,
+    now: float | None = None,
+    legacy_webhook_token: bool = False,
+    autonudge_on: bool = True,
+    subscriptions_on: bool = True,
 ) -> dict[str, Any]:
     """Every store's rows and state; ``total`` is the sum of the stores' row counts.
 
     *legacy_webhook_token* says ``hooks.webhook_token`` is set in config: intake
     accepts it whether or not the token store exists, so it is a webhook source
-    row either way (the caller reads config; this module reads only stores).
+    row either way, unless the store is unreadable, which intake refuses too.
+    *autonudge_on* and *subscriptions_on* are the services' own switches: a saved
+    row of a service that is off is listed, as off. The caller reads config and the
+    environment; this module reads only stores.
     """
     stamp = time.time() if now is None else now
     paths = store_paths(home, workspace)
     builders: dict[str, Callable[[bytes], list[AutomationRow]]] = {
         "cron": _cron_rows(stamp),
-        "autonudge": _loop_rows,
+        "autonudge": lambda raw: _loop_rows(raw, autonudge_on),
         "heartbeat": _heartbeat_rows,
         "webhook_source": _webhook_source_rows,
         "register_hook": _register_hook_rows,
-        "resource_subscription": _resource_rows,
+        "resource_subscription": lambda raw: _resource_rows(raw, subscriptions_on),
     }
     reports = [_report(source, paths[source], build) for source, build in builders.items()]
-    if legacy_webhook_token:
-        hooks = next(r for r in reports if r.source == "webhook_source")
+    hooks = next(r for r in reports if r.source == "webhook_source")
+    if legacy_webhook_token and hooks.state != STORE_UNREADABLE:
         hooks.rows.insert(0, _legacy_webhook_row(_stored_webhook_switch(paths["webhook_source"])))
     rows = [asdict(row) for report in reports for row in report.rows]
     return {

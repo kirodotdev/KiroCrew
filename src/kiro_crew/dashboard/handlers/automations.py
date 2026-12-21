@@ -22,12 +22,20 @@ PREVIEW = "automations"
 
 def _snapshot() -> dict:
     """Read every store in one worker-thread call, so the answer is one point in time."""
+    from kiro_crew import autonudge
     from kiro_crew.automations_inventory import collect
     from kiro_crew.config.paths import data_home
+    from kiro_crew.dashboard.handlers import resource_subscriptions
     from kiro_crew.dashboard.handlers.hooks_webhook_intake import _legacy_hook_token
     from kiro_crew.memory import workspace_dir
 
-    return collect(data_home(), workspace_dir(), legacy_webhook_token=bool(_legacy_hook_token()))
+    return collect(
+        data_home(),
+        workspace_dir(),
+        legacy_webhook_token=bool(_legacy_hook_token()),
+        autonudge_on=autonudge.enabled(),
+        subscriptions_on=resource_subscriptions._switch_on(),
+    )
 
 
 async def api_automations(request: web.Request) -> web.Response:

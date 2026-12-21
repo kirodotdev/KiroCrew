@@ -162,7 +162,8 @@ def test_each_row_says_what_it_is_and_where_it_is_controlled(stores) -> None:
     # Registering a callback is not running it.
     assert rows["register_hook"][0]["last_fire"] is None
     assert [r["name"] for r in rows["resource_subscription"]] == ["file:///a.md", "file:///b.md"]
-    assert rows["resource_subscription"][0]["open"] == "/chat?sid=dashboard%3Achat-2"
+    # The chat page's sid is the bare slot key, not the stored `dashboard:` key.
+    assert rows["resource_subscription"][0]["open"] == "/chat?sid=chat-2"
 
 
 def test_the_stale_wake_job_has_no_open_link(tmp_path) -> None:
@@ -197,6 +198,70 @@ def test_a_paused_subscription_uri_is_listed_with_its_reason(tmp_path) -> None:
     states = {r["name"]: r["state"] for r in payload["rows"]}
     assert states == {"file:///a.md": "on", "file:///b.md": "paused (server refused)"}
     assert payload["total"] == 2
+
+
+def _holder(session_key: str, uris: list[str]) -> HolderRecord:
+    return HolderRecord(
+        session_key=session_key,
+        channel_id="c1",
+        server="docs",
+        register={},
+        initialize={},
+        uris=uris,
+    )
+
+
+def test_the_same_uri_in_two_chats_is_two_rows_with_distinct_ids(tmp_path) -> None:
+    home = tmp_path / "home"
+    store = ResourceSubscriptionStore(home / "mcp-resource-subscriptions" / "subscriptions.json")
+    store.put(_holder("dashboard:chat-1", ["file:///a.md"]))
+    store.put(_holder("slack:C1:123", ["file:///a.md"]))
+    rows = inv.collect(home, tmp_path / "ws")["rows"]
+    assert len(rows) == 2 and len({r["id"] for r in rows}) == 2
+    # Only a dashboard chat has a chat page to open.
+    assert sorted(str(r["open"]) for r in rows) == ["/chat?sid=chat-1", "None"]
+
+
+def test_a_service_that_is_off_lists_its_saved_rows_as_off(stores) -> None:
+    home, workspace, _ = stores
+    payload = inv.collect(home, workspace, autonudge_on=False, subscriptions_on=False)
+    rows = _by_source(payload)
+    (loop,) = rows["autonudge"]
+    assert (loop["state"], loop["next_fire"]) == ("off (AutoNudge is off)", None)
+    assert {r["state"] for r in rows["resource_subscription"]} == {
+        "off (Resource subscriptions is off)"
+    }
+    # Still counted: the rows are saved, and the count is of saved rows.
+    assert payload["total"] == sum(s["rows"] for s in payload["stores"])
+
+
+def test_a_subscription_past_its_daily_wake_limit_reads_paused(tmp_path) -> None:
+    from kiro_crew.dashboard.resource_wakes import WAKES_PER_DAY, utc_day
+    from kiro_crew.mcp_gateway.resource_subscription_store import SubscriptionMeta
+
+    home = tmp_path / "home"
+    record = _holder("dashboard:chat-1", ["file:///a.md"])
+    record.subscriptions["file:///a.md"] = SubscriptionMeta(
+        id="sub-1", instruction="i", wakes=WAKES_PER_DAY, wake_day=utc_day()
+    )
+    ResourceSubscriptionStore(home / "mcp-resource-subscriptions" / "subscriptions.json").put(
+        record
+    )
+    (row,) = inv.collect(home, tmp_path / "ws")["rows"]
+    assert row["id"] == "sub-1"
+    assert row["state"].startswith("paused (") and "wakes today" in row["state"]
+
+
+def test_an_unreadable_token_store_lists_no_legacy_source(tmp_path) -> None:
+    home = tmp_path / "home"
+    path = inv.store_paths(home, tmp_path / "ws")["webhook_source"]
+    path.parent.mkdir(parents=True)
+    path.write_text("{not json", encoding="utf-8")
+    payload = inv.collect(home, tmp_path / "ws", legacy_webhook_token=True)
+    (store,) = [s for s in payload["stores"] if s["source"] == "webhook_source"]
+    # Intake refuses every source while the store cannot be read, the legacy one too.
+    assert (store["state"], store["rows"]) == ("unreadable", 0)
+    assert payload["total"] == 0
 
 
 def test_the_config_webhook_token_is_a_source_with_or_without_a_store(tmp_path) -> None:

@@ -16,7 +16,7 @@
  *
  * Kind and state values are the gateway's own words, shown as sent.
  */
-import { useId, useState } from 'react'
+import { useCallback, useId, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronRight } from 'lucide-react'
@@ -26,6 +26,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '.
 import ErrorNotice from '../../components/ErrorNotice'
 import { fmtDateTimeNumeric, fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
+import { useScrollEdges } from '../../hooks/useScrollEdges'
 
 type GroupId = 'time' | 'watches' | 'events'
 
@@ -97,6 +98,15 @@ function when(stamp: number | null): string {
 
 function TriggerSection({ section, store, rows }: { section: SectionDef; store: AutomationStore | undefined; rows: AutomationRow[] }) {
   const title = section.title()
+  // The scrollbar is hidden at rest, so a phone-width table would just end at
+  // State. Edge fades say columns are past the edge. `Table` owns the scroller
+  // (its wrapping div), so the hook binds to the table's parent, and observes
+  // the table itself, whose width moves with its rows.
+  const [attachEdges, edges, , attachContent] = useScrollEdges<HTMLElement>()
+  const tableRef = useCallback((node: HTMLTableElement | null) => {
+    attachEdges(node?.parentElement ?? null)
+    attachContent(node)
+  }, [attachEdges, attachContent])
   return (
     <section aria-label={title} data-testid={`automations-${section.id}`} className="mt-4">
       <h3 className="flex items-center gap-2 text-[13px] font-medium text-text mb-2">
@@ -113,8 +123,8 @@ function TriggerSection({ section, store, rows }: { section: SectionDef; store: 
       ) : rows.length === 0 ? (
         <p className="text-[13px] text-muted">{i18nT('pages.automationsPage.none')}</p>
       ) : (
-        <div className="overflow-x-auto">
-          <Table>
+        <div className="relative">
+          <Table ref={tableRef}>
             <TableHeader>
               <TableRow>
                 <TableHead>{i18nT('pages.automationsPage.col_name')}</TableHead>
@@ -153,6 +163,12 @@ function TriggerSection({ section, store, rows }: { section: SectionDef; store: 
               ))}
             </TableBody>
           </Table>
+          {edges.left && (
+            <div aria-hidden="true" data-testid={`automations-${section.id}-cue-left`} className="pointer-events-none absolute left-0 top-0 bottom-0 w-6 z-10 bg-gradient-to-r from-card to-transparent" />
+          )}
+          {edges.right && (
+            <div aria-hidden="true" data-testid={`automations-${section.id}-cue-right`} className="pointer-events-none absolute right-0 top-0 bottom-0 w-6 z-10 bg-gradient-to-l from-card to-transparent" />
+          )}
         </div>
       )}
     </section>
