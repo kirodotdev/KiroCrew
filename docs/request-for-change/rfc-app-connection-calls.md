@@ -334,6 +334,8 @@ is 401, because an app client renews its app token on a 401.
 | No grant, or the vendor refused the refreshed token | 409 | `connection_sign_in_required` |
 | Governance ceiling denies the tool | 403 | `connection_governance_denied` |
 | Tool not in the server's `tools/list` | 404 | `connection_tool_missing` |
+| Tool not on the 10 `tools/list` pages read, and the list goes on | 502 | `connection_tool_list_truncated` |
+| Vendor answered HTTP 403 (the account lacks access) | 403 | `connection_permission_denied` |
 | Arguments fail the tool's `inputSchema` | 400 | `connection_invalid_arguments` |
 | Vendor answered a JSON-RPC error | 502 | `connection_call_failed` |
 | Timeout or network error | 504 / 502 | `connection_unreachable` |

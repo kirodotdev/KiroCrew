@@ -297,6 +297,8 @@ class FakeMcp:
         self.unauthorized = 0
         self.stream = False
         self.status_for: dict[str, int] = {}
+        #: When set, every ``tools/list`` page names a next page.
+        self.next_cursor: str | None = None
         self.delay = 0.0
         #: Set when a ``tools/call`` arrives; while ``hold`` is set the answer waits on it.
         self.called = asyncio.Event()
@@ -327,6 +329,8 @@ class FakeMcp:
             result: Any = {"protocolVersion": msg["params"]["protocolVersion"], "capabilities": {}}
         elif method == "tools/list":
             result = {"tools": self.tools}
+            if self.next_cursor is not None:
+                result["nextCursor"] = self.next_cursor
         else:
             self.called.set()
             if self.hold is not None:
@@ -543,6 +547,44 @@ async def test_a_tool_the_server_does_not_offer_or_bad_arguments_are_not_called(
         await _call()
     assert (err.value.status, err.value.code) == (404, "connection_tool_missing")
     assert "tools/call" not in fake.methods()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_a_tool_past_the_pages_read_is_not_reported_missing(
+    mcp: tuple[FakeMcp, FakeSeams],
+) -> None:
+    """A list still continuing after the last page read is partial, also from the cache."""
+    fake, _seams = mcp
+    fake.next_cursor = "more"
+    fake.tools = [{"name": "somethingElse", "inputSchema": {"type": "object"}}]
+    calls._tools_cache.clear()
+    for _ in range(2):
+        with pytest.raises(calls.ConnectionCallError) as err:
+            await _call()
+        assert (err.value.status, err.value.code) == (502, "connection_tool_list_truncated")
+    assert fake.methods().count("tools/list") == calls.MAX_TOOL_PAGES
+    assert "tools/call" not in fake.methods()
+    # A tool on the pages read still runs from the partial list.
+    fake.tools = [{"name": TOOL, "inputSchema": SCHEMA}]
+    calls._tools_cache.clear()
+    assert await _call() == RESULT
+    assert "tools/call" in fake.methods()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
+async def test_a_provider_403_is_a_permission_denial_not_a_sign_in(
+    mcp: tuple[FakeMcp, FakeSeams],
+) -> None:
+    fake, seams = mcp
+    fake.status_for = {"tools/call": 403}
+    with pytest.raises(calls.ConnectionCallError) as err:
+        await _call()
+    assert (err.value.status, err.value.code) == (403, "connection_permission_denied")
+    assert err.value.upstream == {"status": 403, "type": "", "message": ""}
+    assert calls.SIGN_IN_HINT not in err.value.message
+    assert seams.dead == []
 
 
 @pytest.mark.asyncio

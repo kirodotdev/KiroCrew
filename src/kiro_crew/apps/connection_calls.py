@@ -432,8 +432,12 @@ class _Session:
         self._headers["MCP-Protocol-Version"] = negotiated_protocol_version(reply, version)
         await self._send("notifications/initialized", {}, notify=True)
 
-    async def list_tools(self) -> dict[str, Any]:
-        """Every tool's ``inputSchema`` by name, following ``nextCursor`` a bounded number of pages."""
+    async def list_tools(self) -> tuple[dict[str, Any], bool]:
+        """Every tool's ``inputSchema`` by name, and whether the list is whole.
+
+        ``nextCursor`` is followed :data:`MAX_TOOL_PAGES` pages at most; a list still
+        continuing past them is partial, so a tool missing from it is not known absent.
+        """
         tools: dict[str, Any] = {}
         cursor: str | None = None
         for _ in range(MAX_TOOL_PAGES):
@@ -447,9 +451,9 @@ class _Session:
                     tools[tool["name"]] = tool.get("inputSchema")
             nxt = result.get("nextCursor")
             if not isinstance(nxt, str) or not nxt:
-                break
+                return tools, True
             cursor = nxt
-        return tools
+        return tools, False
 
     async def call(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
         reply = await self._send("tools/call", {"name": tool, "arguments": arguments})
@@ -458,7 +462,16 @@ class _Session:
 
 
 def _http_error(status: int) -> ConnectionCallError:
-    if status in (403, 407):
+    if status == 403:
+        # The sign-in is valid; the account lacks access, so signing in again is no fix.
+        return ConnectionCallError(
+            403,
+            "connection_permission_denied",
+            "The provider refused this call for the signed-in account. "
+            "Check that account's access to this tool.",
+            upstream={"status": status, "type": "", "message": ""},
+        )
+    if status == 407:
         return ConnectionCallError(
             409,
             "connection_sign_in_required",
@@ -503,10 +516,11 @@ def _result(reply: Any, token: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-#: ``slug -> (read at, {tool name: inputSchema})``. A cached list only spares a
-#: round trip: the approval and the governance check are read fresh on every call.
-#: Per Connection: when the list was read, the grant it was read with, the tools.
-_tools_cache: dict[str, tuple[float, str, dict[str, Any]]] = {}
+#: ``slug -> (read at, grant id, {tool name: inputSchema}, whole)``: when the list was
+#: read, the grant it was read with, the tools, and whether the list was whole. A cached
+#: list only spares a round trip: the approval and the governance check are read fresh
+#: on every call.
+_tools_cache: dict[str, tuple[float, str, dict[str, Any], bool]] = {}
 _in_flight: dict[str, int] = {}
 
 
@@ -577,11 +591,18 @@ async def _session_call(
             and cached[1] == grant
             and time.monotonic() - cached[0] < TOOLS_CACHE_S
         ):
-            tools = cached[2]
+            tools, whole = cached[2], cached[3]
         else:
-            tools = await session.list_tools()
-            _tools_cache[slug] = (time.monotonic(), grant, tools)
+            tools, whole = await session.list_tools()
+            _tools_cache[slug] = (time.monotonic(), grant, tools, whole)
         if tool not in tools:
+            if not whole:
+                raise ConnectionCallError(
+                    502,
+                    "connection_tool_list_truncated",
+                    f"The Connection lists more than {MAX_TOOL_PAGES} pages of tools, "
+                    "and this tool was not on the pages read.",
+                )
             raise ConnectionCallError(
                 404, "connection_tool_missing", "The Connection's server offers no such tool."
             )

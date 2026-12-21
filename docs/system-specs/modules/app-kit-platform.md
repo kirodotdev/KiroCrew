@@ -19009,14 +19009,17 @@ arguments must satisfy its `inputSchema` through `validate_mcp_tool_arguments`, 
 request's id, at most 8 MiB. The whole call is bounded at 60 seconds (504
 `connection_unreachable`). A vendor 401 renews the sign-in once, naming the revision it
 refused (`usable_grant(refused=...)`, so a pair another call renewed since is sent as it
-is), and runs the session once more; a second 401 or an HTTP 403 is 409
-`connection_sign_in_required`. Each token read (the first and the renewal) returns the
+is), and runs the session once more; a second 401 is 409 `connection_sign_in_required`.
+An HTTP 403 is 403 `connection_permission_denied`: the sign-in is valid and its account
+lacks access, so no sign-in hint is given. Each token read (the first and the renewal) returns the
 token with the id of the grant it belongs to, from one pair; unless the app's approval of
 the tool names that id, the call refuses with 409 `connection_grant_changed` (a `denied`
 row) before the token is sent, so a sign-in replaced at any moment hands the call either
 the old grant, whose approval still matches, or the new one, which no approval names. The
 tool list is cached per Connection with the grant it was read under, and reread for
-another. The OS proxy settings are read once per call, off the event loop. A vendor JSON-RPC error or other HTTP error is 502
+another. `tools/list` is followed 10 pages at most; a list still continuing is cached as
+partial, and a tool missing from it is 502 `connection_tool_list_truncated`, never 404
+`connection_tool_missing`. The OS proxy settings are read once per call, off the event loop. A vendor JSON-RPC error or other HTTP error is 502
 `connection_call_failed` with `upstream: {status, type, message}`; a reply too large or not
 JSON-RPC 502 `connection_bad_reply`. A tool's own `isError: true` is a 200. Vendor tool
 annotations are never an authorization input.

@@ -385,6 +385,8 @@ agent.
 | `connection_grant_changed` | 409 | The person signed in again since approving the tool; nothing was sent, and the tool waits for their approval on the app's page |
 | `connection_governance_denied` | 403 | The governance policy forbids the tool |
 | `connection_tool_missing` | 404 | The Connection's server does not offer the tool |
+| `connection_tool_list_truncated` | 502 | The tool is not on the 10 pages of tools the gateway reads, and the server lists more |
+| `connection_permission_denied` | 403 | The vendor answered HTTP 403: the account that signed in lacks access to the tool, so signing in again does not help |
 | `connection_invalid_arguments` | 400 | The arguments do not fit the tool's `inputSchema` |
 | `connection_call_failed` | 502 | The vendor answered an error; `upstream` has `{status, type, message}` |
 | `connection_unreachable` | 502 / 504 | Network error, or no answer in 60 seconds |
