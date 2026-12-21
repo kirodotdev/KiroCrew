@@ -420,7 +420,8 @@ async def test_a_cursor_the_cloud_does_not_take_reads_as_gone(bff, status, error
 @pytest.mark.asyncio
 async def test_a_listing_follows_every_page_and_ends_at_the_target_version(bff) -> None:
     fake, origin = bff
-    entry = {"memoryId": "crew-a-0", "content": "Pacific", "title": "user.tz", "metadata": OURS}
+    first, second, third = [f"crew-{digit * 40}-0" for digit in "abc"]
+    entry = {"memoryId": first, "content": "Pacific", "title": "user.tz", "metadata": OURS}
     fake.replies = [
         (
             200,
@@ -429,10 +430,10 @@ async def test_a_listing_follows_every_page_and_ends_at_the_target_version(bff) 
                 "to": "v9",
                 "nextToken": "page-2",
                 "changes": [
-                    {"type": "ADD", "memoryId": "crew-a-0", "changedAt": 5000, "memory": entry},
+                    {"type": "ADD", "memoryId": first, "changedAt": 5000, "memory": entry},
                     {
                         "type": "ADD",
-                        "memoryId": "other",
+                        "memoryId": second,
                         "changedAt": 5000,
                         "memory": {"content": "x"},
                     },
@@ -444,7 +445,7 @@ async def test_a_listing_follows_every_page_and_ends_at_the_target_version(bff) 
             {
                 "namespace": NAMESPACE,
                 "to": "v9",
-                "changes": [{"type": "REMOVE", "memoryId": "crew-b-0", "changedAt": 6000}],
+                "changes": [{"type": "REMOVE", "memoryId": third, "changedAt": 6000}],
             },
         ),
     ]
@@ -452,7 +453,7 @@ async def test_a_listing_follows_every_page_and_ends_at_the_target_version(bff) 
     listing = await _memory(origin).list_changes("v3")
 
     assert listing.cursor == "v9"
-    assert listing.written == ("crew-a-0", "other") and listing.removed == ("crew-b-0",)
+    assert listing.written == (first, second) and listing.removed == (third,)
     assert [seen["input"].get("nextToken") for seen in fake.seen] == [None, "page-2"]
     assert all(seen["input"]["from"] == "v3" for seen in fake.seen)
 
@@ -478,3 +479,24 @@ async def test_a_listing_page_without_a_target_version_is_not_taken(bff) -> None
         await _memory(origin).list_changes(None)
 
     assert failed.value.kind == cloud.KIND_UNAVAILABLE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad", [None, "page", "total", "short", 17, "x" * 53, "crew-" + "a" * 40 + "-０"]
+)
+async def test_refuse_incomplete_or_unbounded_listing(bff, monkeypatch, bad):
+    fake, origin = bff
+    rid = "crew-" + "a" * 40 + "-0"
+    monkeypatch.setattr(cloud, "LIST_PAGE_SIZE", 2)
+    monkeypatch.setattr(cloud, "MAX_LIST_IDS", 3)
+    page = [{"type": "ADD", "memoryId": rid}] * 2
+    removals = [{"type": "REMOVE", "memoryId": rid if bad in ("page", "total") else bad}]
+    removals *= 3 if bad == "page" else 2 if bad == "total" else 1
+    fake.replies = [
+        (200, {"to": "v2", "changes": page, "nextToken": "two"}),
+        (200, {"to": "v2", "changes": removals}),
+    ]
+    with pytest.raises(cloud.CloudError) as err:
+        await _memory(origin).list_changes("v1")
+    assert err.value.kind == cloud.KIND_UNAVAILABLE

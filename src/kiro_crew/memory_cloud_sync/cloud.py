@@ -30,7 +30,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.memory_cloud_sync import control
+from kiro_crew.memory_cloud_sync import control, records
 
 if TYPE_CHECKING:
     from kiro_crew.apps.kiro_calls import SignedCall
@@ -43,6 +43,8 @@ LIST_PAGE_SIZE = 1000
 #: Pages one listing follows at most, so a backend that keeps answering a
 #: ``nextToken`` cannot keep a pass listing forever.
 MAX_LIST_PAGES = 200
+# Count both writes and removals, including duplicates, before retaining a page.
+MAX_LIST_IDS = 200_000
 
 #: The sign-in cannot be used: nothing more is sent until the person signs in.
 KIND_SIGN_IN = "sign_in"
@@ -358,13 +360,19 @@ class CloudMemory:
                 raise
             listed = answer.get("changes")
             to = answer.get("to")
-            if not isinstance(listed, list) or not isinstance(to, str) or not to:
+            if (
+                not isinstance(listed, list)
+                or len(listed) > LIST_PAGE_SIZE
+                or len(written) + len(removed) + len(listed) > MAX_LIST_IDS
+                or not isinstance(to, str)
+                or not to
+            ):
                 raise CloudError("ListMemoryChanges", KIND_UNAVAILABLE)
             target = to
             for raw in listed:
                 record_id = raw.get("memoryId") if isinstance(raw, dict) else None
-                if not isinstance(record_id, str) or not record_id:
-                    continue
+                if not records.is_remote_id(record_id):
+                    raise CloudError("ListMemoryChanges", KIND_UNAVAILABLE)
                 (removed if raw.get("type") == "REMOVE" else written).append(record_id)
             token = answer.get("nextToken") if isinstance(answer.get("nextToken"), str) else None
             if not token:
