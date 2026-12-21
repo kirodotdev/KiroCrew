@@ -267,7 +267,12 @@ nobody watches.
   is logged with the chat's key and changes no record; the chat's next turn sends it
   again before its claim whenever the record and the switch disagree (row 4 of "On
   the live session before the claim", below), and when that fails too the turn runs
-  with the old value and the log says so. Nothing is shown in the chat. A chat with
+  with the old value and the log says so. A failed call also marks the session
+  unsettled (`chat.note_unsettled_switch`), because KAS may have applied a set whose
+  answer did not come in time: an unsettled session is sent the switch at the next
+  flip or turn even where its record agrees, until a start, a load or an answered
+  set records it again, and a second call that gets no answer logs that the turn's
+  value is not known. Nothing is shown in the chat. A chat with
   no running process gets no call, only its next load's stated value (above). No
   sub-agent's or step's session is sent the option.
 - Runs already going when the switch goes off continue: their notices still reach

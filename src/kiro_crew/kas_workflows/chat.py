@@ -148,6 +148,7 @@ def forget_workflow_chat(session_key: str) -> None:
     """
     _ENABLED_CHATS.pop(_chat_id(session_key), None)
     _SWITCHABLE_CHATS.pop(_chat_id(session_key), None)
+    _UNSETTLED_CHATS.pop(_chat_id(session_key), None)
 
 
 def note_workflow_chat(session_key: str, session_id: str) -> None:
@@ -158,6 +159,7 @@ def note_workflow_chat(session_key: str, session_id: str) -> None:
     """
     _keep(_ENABLED_CHATS, _chat_id(session_key), _session_key_of(session_id))
     _keep(_SWITCHABLE_CHATS, _chat_id(session_key), _session_key_of(session_id))
+    _UNSETTLED_CHATS.pop(_chat_id(session_key), None)
 
 
 def note_switchable_chat(session_key: str, session_id: str) -> None:
@@ -170,6 +172,32 @@ def note_switchable_chat(session_key: str, session_id: str) -> None:
     """
     _ENABLED_CHATS.pop(_chat_id(session_key), None)
     _keep(_SWITCHABLE_CHATS, _chat_id(session_key), _session_key_of(session_id))
+    _UNSETTLED_CHATS.pop(_chat_id(session_key), None)
+
+
+def note_unsettled_switch(session_key: str, session_id: str) -> None:
+    """Record that a ``workflows`` set on *session_key*'s KAS session *session_id* failed.
+
+    KAS may have applied a set whose answer never came, so the record no longer says
+    what the session has: :func:`switch_unsettled` answers yes for that session, and
+    the switch is sent to it again even where the record agrees, until a start, a
+    load or a set KAS answered records the session anew.
+    """
+    _keep(_UNSETTLED_CHATS, _chat_id(session_key), _session_key_of(session_id))
+
+
+def switch_unsettled(session_key: str, provider: Any) -> bool:
+    """Whether *provider*, *session_key*'s live session, had a ``workflows`` set fail.
+
+    True for the very KAS session :func:`note_unsettled_switch` named, until a start,
+    a load or an answered set records it again.
+    """
+    from kiro_crew.kas_workflows.router_base import session_binding
+
+    binding = session_binding(provider)
+    if binding is None or not session_key:
+        return False
+    return _UNSETTLED_CHATS.get(_chat_id(session_key)) == _session_key_of(binding[1])
 
 
 def _keep(record: dict[str, str], chat_id: str, digest: str) -> None:
@@ -226,6 +254,9 @@ _ENABLED_CHATS: dict[str, str] = {}
 #: Chats whose session's agent list was sent the workflow tool names, so the switch
 #: can reach it (insertion-ordered, bounded the same way), each with that digest.
 _SWITCHABLE_CHATS: dict[str, str] = {}
+#: Chats whose session had a ``workflows`` set fail, so what it has is not known
+#: (bounded the same way), each with that session's digest.
+_UNSETTLED_CHATS: dict[str, str] = {}
 _MAX_ENABLED_CHATS = 1024
 
 
@@ -589,10 +620,12 @@ __all__ = [
     "has_kas_workflows",
     "note_dashboard_wiring",
     "note_switchable_chat",
+    "note_unsettled_switch",
     "note_workflow_chat",
     "is_chat_session_key",
     "runs_since",
     "started_with_workflows",
+    "switch_unsettled",
     "takes_workflow_switch",
     "wants_workflows",
     "with_workflow_tools",

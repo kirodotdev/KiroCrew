@@ -61,6 +61,7 @@ def _clean_records(_floor_monkeypatch):
     """Each test starts with no chat on record."""
     _floor_monkeypatch.setattr(kas_chat, "_ENABLED_CHATS", {})
     _floor_monkeypatch.setattr(kas_chat, "_SWITCHABLE_CHATS", {}, raising=False)
+    _floor_monkeypatch.setattr(kas_chat, "_UNSETTLED_CHATS", {}, raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -615,6 +616,44 @@ async def test_a_process_that_ends_during_or_after_the_call_leaves_no_chat_with_
     assert agent.had_tools() == [True, False]
     assert recorded is False
 
+
+@pytest.mark.parametrize("first", ["on", "off"])
+async def test_a_set_kiro_agent_applied_without_an_answer_is_sent_again_after_the_switch_flips_back(  # noqa: E501
+    tmp_path, monkeypatch, switch, router, caplog, first
+):
+    from kiro_crew.acp.session_handle import AcpTimeoutError
+
+    # Given: a chat on Kiro Agent session acp-1 whose workflows value is the
+    # opposite of *first*, through a turn
+    switch.on = first == "off"
+    agent = _KiroAgent(monkeypatch)
+    state = _state(tmp_path, agent)
+    slot = _open(state)
+    try:
+        await _turn(state, slot, "start")
+
+        # When: the switch flips to *first*, Kiro Agent applies the set but its answer
+        # never comes, and the switch flips back before the person sends
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.kas_workflows.chat_switch"):
+            agent.lost_answers.append(AcpTimeoutError("no answer"))
+            await _flip(state, switch, first == "on")
+            await _flip(state, switch, first == "off")
+            await _turn(state, slot, "next")
+    finally:
+        await state.sessions.close_all()
+
+    # Then: the set going back was sent though the record agreed with it, so the
+    # next turn ran with the switch as it is now, on the same session
+    back = "off" if first == "on" else "on"
+    assert _off_sets(agent) == [("acp-1", first), ("acp-1", back)]
+    assert agent.session_ids == ["acp-1"]
+    assert agent.had_tools() == [first == "off", first == "off"]
+    lost = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.kas_workflows.chat_switch" and "AcpTimeoutError" in r.getMessage()
+    ]
+    assert len(lost) == 1, lost
 
 
 # ── Row 3 ──

@@ -14,7 +14,10 @@ minimum, whose agent list was sent the workflow tool names
 one call. A chat with no running process gets nothing: its next ``session/load``
 states the switch. A failed call is logged and sent again by
 :func:`follow_switch_for_turn`, which the chat's next turn runs before its claim.
-The record (``chat.has_kas_workflows``) changes only on Kiro Agent's answer. A
+The record (``chat.has_kas_workflows``) changes only on Kiro Agent's answer; a
+failed call marks the session unsettled (``chat.note_unsettled_switch``), since a
+set whose answer never came may have been applied, and an unsettled session is
+sent the switch at the next flip or turn even where its record agrees. A
 sub-agent's or a step's session is never sent the option.
 """
 
@@ -66,22 +69,30 @@ async def follow_switch_for_turn(state: Any, session_key: str) -> None:
 
     Run by the chat's turn before its claim (``live_session_settle``), whose caller
     holds ``slot_switch_session_lock(session_key)``. When the call fails the turn
-    runs with the value the session has, and the log says so.
+    runs with the value the session has, and the log says so; when it gets no
+    answer in time the log says that value is not known.
     """
     from kiro_crew.kas_workflows.chat import chat_workflows_enabled
 
     # The switch's fallback reads config.json: off the loop.
     enabled = await asyncio.to_thread(chat_workflows_enabled)
+    from kiro_crew.acp.transport_errors import AcpTimeoutError
+
     failure = await _send_switch(state, session_key, enabled)
     if failure is not None:
+        # With no answer the set may have been applied, so the turn's value is not known.
+        outcome = (
+            "this turn may run with workflows on or off"
+            if isinstance(failure, AcpTimeoutError)
+            else f"this turn runs with workflows still {_VALUES[not enabled]}"
+        )
         logger.warning(
-            "%s: Kiro Workflows %s did not reach the chat's session again (%s: %s); "
-            "this turn runs with workflows still %s",
+            "%s: Kiro Workflows %s did not reach the chat's session again (%s: %s); %s",
             session_key,
             _VALUES[enabled],
             type(failure).__name__,
             failure,
-            _VALUES[not enabled],
+            outcome,
         )
 
 
@@ -100,6 +111,9 @@ async def _send_switch(state: Any, session_key: str, enabled: bool) -> Exception
     try:
         await provider.client.set_config_option(CONFIG_ID, _VALUES[enabled])
     except Exception as exc:  # noqa: BLE001 -- logged by the caller, sent again at the next turn
+        # A set whose answer never came may have been applied, so the next flip or
+        # turn sends the switch even where the record agrees with it.
+        chat.note_unsettled_switch(session_key, session_id)
         return exc
     if enabled:
         chat.note_workflow_chat(session_key, session_id)
@@ -113,7 +127,8 @@ def _takes_the_call(session_key: str, provider: Any, enabled: bool) -> bool:
 
     A dashboard chat's Kiro Agent session on a running process and an engine at the
     minimum, whose agent list has the workflow tool names and whose record differs
-    from *enabled*; for on, also on a process whose sink routes runs.
+    from *enabled* or had a set fail (``chat.switch_unsettled``); for on, also on a
+    process whose sink routes runs.
     """
     from kiro_crew.acp.kas_engine_features import engine_switches_workflows
     from kiro_crew.acp.workflow_sink import routes_runs
@@ -129,7 +144,9 @@ def _takes_the_call(session_key: str, provider: Any, enabled: bool) -> bool:
         return False
     if not chat.takes_workflow_switch(session_key, provider):
         return False
-    if chat.has_kas_workflows(session_key, provider) is enabled:
+    if chat.has_kas_workflows(session_key, provider) is enabled and not chat.switch_unsettled(
+        session_key, provider
+    ):
         return False
     if not engine_switches_workflows(getattr(runtime, "_harness", None)):
         return False
