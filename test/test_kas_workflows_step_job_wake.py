@@ -73,6 +73,7 @@ async def _noted_chat(
         turn_running=True,
         _trust=base == "trust",
         _others_wrote=others_wrote,
+        _wake_foreign_wrote=others_wrote,
         _turn_kas_wake_sid="",
     )
     cfg = SimpleNamespace(agent=SimpleNamespace(acp_backend="kas", kas_workflows=False))
