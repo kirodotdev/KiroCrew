@@ -644,9 +644,6 @@ _CREW_PRECREATE_READONLY_FILE_LEAVES: tuple[str, ...] = (
 #: existing empty root as usable, and proves the root writable before certifying
 #: any clone, so materialising it early changes nothing it relies on.
 _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
-    # Only the permanent parent. An empty parent is the legacy layout; creating
-    # active/ here would select a generation that the gateway has not published.
-    "memory-generation",
     "transfer-staging",
     # The file viewer's diff cache and snapshot store, made on first use while
     # sessions already run; made empty first so their masks keep a target.

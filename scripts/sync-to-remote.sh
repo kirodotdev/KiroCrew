@@ -25,8 +25,7 @@ Usage: sync-to-remote.sh [OPTIONS] [HOST] [PORT]
 
 Push KiroCrew state from LOCAL → REMOTE (one-way, local overwrites remote).
 Run this from your laptop/Mac. Patches remote config.json with the specified
-port and disables auto_open_browser. Both homes must use the legacy layout;
-stop both gateways and do not activate a generation during the transfer.
+port and disables auto_open_browser.
 
 Arguments:
   HOST    Remote hostname (default: $DEFAULT_HOST)
@@ -89,47 +88,6 @@ rsync_dry() {
 }
 
 echo "=== Syncing KiroCrew to $HOST (port=$PORT) $(${DRY_RUN} && echo '[DRY RUN]') ==="
-
-# The copy commands below target only the legacy layout. Check the exact same
-# homes on both ends before mkdir, SQLite backup or transfer. A permanently
-# masked, empty directory is normal. Never descend into or copy its contents.
-require_legacy_home() {
-  "$@" python3 -I -B -S - <<'PYTHON'
-import os
-from contextlib import ExitStack
-from pathlib import Path
-
-try:
-    with ExitStack() as stack:
-        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        fd = os.open(Path.home(), os.O_RDONLY | os.O_DIRECTORY)
-        stack.callback(os.close, fd)
-        for name in (".kiro", "crew", "memory-generation"):
-            try:
-                fd = os.open(name, flags, dir_fd=fd)
-            except FileNotFoundError:
-                break  # No generation parent yet.
-            stack.callback(os.close, fd)
-        else:
-            with os.scandir(fd) as entries:
-                if next(entries, None) is not None:
-                    raise SystemExit(
-                        "Cannot sync a nonempty memory-generation directory (active, pending or unknown state)."
-                    )
-except OSError:
-    raise SystemExit("Cannot verify the legacy Kiro Crew layout; refusing to sync.")
-PYTHON
-}
-require_legacy_home
-if ! $DRY_RUN; then
-  # A layout probe must not accept a new host key or update known_hosts.
-  require_legacy_home ssh -T -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -- "$HOST" || {
-    echo "Destination must be a known SSH host with a verifiable legacy layout. No data synced." >&2
-    exit 1
-  }
-else
-  echo "  [dry-run] Destination layout not checked (no SSH connection)."
-fi
 
 # --- Create remote dirs ---
 if ! $DRY_RUN; then

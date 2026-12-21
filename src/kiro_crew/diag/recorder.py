@@ -1016,11 +1016,9 @@ class Recorder:
             base = self._config_dir()
         except Exception:  # noqa: BLE001
             return
-        from kiro_crew.config.paths import config_leaf_path
-
         for name in WATCHED_CONFIG_FILES:
+            path = base / name
             try:
-                path = config_leaf_path(base, name)
                 st = path.stat()
                 current: tuple[float, int, int] | None = (st.st_mtime, st.st_ino, st.st_size)
             except OSError:

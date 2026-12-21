@@ -153,22 +153,10 @@ spec:
               chmod 700 {{ $credDir }}
               {{- end }}
               mkdir -p {{ $home }}/.kiro/crew {{ $home }}/.kiro/settings
-              crew_home={{ $home | quote }}/.kiro/crew
-              config="$crew_home/config.json"
-              if [ -e "$crew_home/memory-generation" ] || [ -L "$crew_home/memory-generation" ]; then
-                config=$(python3 -c 'from pathlib import Path; import sys; from kiro_crew.config.document_paths import base_config_path; print(base_config_path(Path(sys.argv[1])))' "$crew_home")
-              fi
-              [ ! -L "$config" ] || { echo 'seed: refusing redirected config' >&2; exit 1; }
-              case "$config" in
-                "$crew_home/config.json")
-                  if [ ! -e "$config" ]; then (umask 077; set -C; cat /seed/config.json > "$config"); fi ;;
-                "$crew_home/memory-generation/active/config.json") ;; # never seed a generation
-                *) echo 'seed: unexpected base config path' >&2; exit 1 ;;
-              esac
-              [ -f "$config" ] || { echo 'seed: base config is missing or not a file' >&2; exit 1; }
+              [ -f {{ $home }}/.kiro/crew/config.json ] || cp /seed/config.json {{ $home }}/.kiro/crew/config.json
               [ -f {{ $home }}/.kiro/settings/cli.json ] || cp /seed/cli.json {{ $home }}/.kiro/settings/cli.json
               chmod 700 {{ $home }}/.kiro/crew
-              chmod 600 "$config"
+              chmod 600 {{ $home }}/.kiro/crew/config.json
               {{- if .Values.workloadIdentity.enabled }}
               marker={{ $home }}/.kiro/crew/.kiro_cli_setup_complete
               [ -f "$marker" ] || { printf 'complete\n' > "$marker"; chmod 600 "$marker"; }

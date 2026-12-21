@@ -342,14 +342,6 @@ class ConfigReadError(Exception):
     """
 
 
-def _refuse_retired_base(path: Path) -> None:
-    """A pre-publication path held by a caller must not edit the old base."""
-    from kiro_crew.config.paths import is_retired_base
-
-    if is_retired_base(path):
-        raise ConfigWriteRefused("The base configuration moved; reload it before saving.")
-
-
 def read_config_for_update(path: Path | None = None) -> dict:
     """Read ``config.json`` for a read-modify-write, failing CLOSED.
 
@@ -377,7 +369,6 @@ def read_config_for_update(path: Path | None = None) -> dict:
     the write cannot create the torn window for the next reader.
     """
     p = path if path is not None else config_path()
-    _refuse_retired_base(p)
     try:
         # The read half of a read-modify-write must see what the LOADER sees
         # (read_config_document reads through the same helper): where the namespace
@@ -734,7 +725,6 @@ def write_config_atomically(
     updated the target. Symlinking the config into a dotfiles repo is a normal
     setup, so the target is resolved first to preserve that behavior.
     """
-    _refuse_retired_base(path)
     _refuse_unpublishable(data, path)
     _refuse_aws_project_profiles(data, path)
     # The name the caller asked for, before a symlinked config is resolved below: the
@@ -1149,7 +1139,6 @@ def update_config_locked(
         (including a contended ``wait_for_lock=False`` acquire).
     """
     p = path if path is not None else config_path()
-    _refuse_retired_base(p)
     # Judged by location, not spelling (the settings import builds *p* from the raw
     # KIROCREW_HOME), and before the symlink resolve below follows a symlinked file.
     base = config_path()
@@ -1162,8 +1151,6 @@ def update_config_locked(
     except OSError:
         pass
     with _config_write_lock(p, wait=wait_for_lock):
-        if is_base and config_path() != base:
-            raise ConfigWriteRefused("The base configuration moved; reload it before saving.")
         unreadable: ConfigReadError | None = None
         try:
             data = read_config_for_update(p)
@@ -1392,7 +1379,7 @@ def refresh_config_meta_stamp() -> bool:
     return wrote
 
 
-def _config_fingerprint(*paths: Path) -> tuple:
+def _config_fingerprint() -> tuple:
     """Cheap signature of the config files — changes whenever either is edited.
 
     Includes replacement identity (device + inode) and change time in addition
@@ -1403,7 +1390,7 @@ def _config_fingerprint(*paths: Path) -> tuple:
     A dangling symlink contributes its own identity so it differs from a missing file.
     """
     sig: list = []
-    for p in paths or (config_path(), config_local_path()):
+    for p in (config_path(), config_local_path()):
         try:
             st = p.stat()
             sig.append(

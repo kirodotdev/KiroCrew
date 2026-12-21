@@ -911,10 +911,6 @@ _CREW_SECRET_LEAVES: list[str] = [
     # services open their captured store directly. Global V1 retains its existing
     # file access behavior. See docs/system-specs/modules/security.md.
     MEMORY_STORES_DIR_NAME,
-    # Permanent private parent of active and pending generations. All descendants,
-    # including future files and SQLite sidecars, are off limits to raw file tools.
-    "memory-generation",
-    # Its gateway-owned sync ledger at the stable home is private as well.
     "memory_cloud_sync",
     *credential_masks.declared_crew_leaves(installed=False),  # built-ins' credentialMasks
 ]

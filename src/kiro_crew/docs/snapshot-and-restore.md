@@ -35,27 +35,6 @@ the command started), so a gateway still on the default port is seen too. Pass
 
 Both commands refuse to run on a platform that cannot open a directory relative to a file descriptor, because every component would then be re-opened by name and an ancestor swapped mid-walk could redirect the copy into a credential store. `--allow-unpinned-staging` accepts that by-name traversal instead; a snapshot taken that way records the weaker staging mode in its `MANIFEST.json`.
 
-### After loading memory from another instance
-
-A snapshot or dashboard ZIP export uses the active memory databases, named stores,
-`workspace/memory/` and base `config.json`. It keeps their usual archive names. The
-rest of `workspace/` and `config.local.json` still come from this install. Run the
-backup outside an agent sandbox, which hides the restored generation. The old
-`workspace/memory_index.db`, its SQLite sidecars, and `workspace/lessons.jsonl`
-are retired. Whole-workspace archives exclude those copies.
-
-Neither archive format restores a root `lessons.jsonl`. If the active generation
-contains that file, a snapshot selecting `memory` or `workspace` (including a
-default snapshot) and every dashboard ZIP export refuse to build a backup.
-Keep the original generation and its global lesson file; do not delete it to
-make the backup pass. You can still snapshot unrelated components, such as
-`--components config`. Named stores keep their own lessons in the archive.
-
-The dashboard cannot import a ZIP into an install with an active memory generation.
-The CLI also refuses to restore the `memory`, `workspace` or `config` components
-there: its rollback cannot cover both live roots. To recover those components from
-an archive, restore into a separate fresh install instead.
-
 ### Installs larger than 4 GiB
 
 `kirocrew restore` refuses an archive that declares more than 4 GiB of uncompressed
@@ -423,7 +402,7 @@ component was being replaced.
   A replace from a bundle with no `crew-teams/` tree removes the live team
   document (saved to the pre-restore backup first), unless the bundle's
   `MANIFEST.json` lists `crew-teams` or `crew-teams/teams.json` as skipped, as a
-  legacy sandbox snapshot may do (see [Scheduling your own backups](#scheduling-your-own-backups)):
+  scheduled snapshot's does (see [Scheduling your own backups](#scheduling-your-own-backups)):
   that bundle never read the team list, so the live one is kept, whichever
   system made the bundle
 
@@ -628,16 +607,18 @@ the way out.
 
 ## Scheduling your own backups
 
-For a recurring local backup, run `kirocrew snapshot --keep 7` from your operating
-system’s scheduler under the same account and with the same data home as your
-terminal. Check the exit status and use `kirocrew snapshot --list` to verify a new
-bundle appeared. The AWS Control app schedules its own off-host backups.
+`kirocrew snapshot` runs only when something runs it. OFF-HOST backups are scheduled
+by the AWS Control app, which drives a nightly run of its own. For a LOCAL-only
+schedule, add a cron job that runs the command -- for example by asking the agent to
+schedule `kirocrew snapshot --keep 7` daily. Verify it afterwards with
+`kirocrew snapshot --list`: an unverified backup job is the same as no backup.
 
-Do not use an agent-scheduled command for this job. Crew runs it inside a sandbox
-that hides `memory-generation/`. The command cannot distinguish an empty generation
-parent from a published one. It refuses the snapshot without writing or pruning a
-bundle, even if you have never loaded memory from another instance.
-
-Older sandboxes without a generation parent could snapshot the legacy stores, but
-not the hidden team list (`crew-teams/`). Their manifests list the team component
-as skipped (`masked_by_sandbox`); a replace restore keeps the live team list.
+A cron job runs its command inside Kiro Crew's sandbox, which hides the team
+list (`crew-teams/`) from every sandboxed process. A scheduled snapshot therefore
+cannot carry your Bot teams: it prints `Not carrying .../crew-teams`, and its
+`MANIFEST.json` lists `crew-teams` as skipped (`masked_by_sandbox`). `--keep`
+still prunes the scheduled bundles, because none of them holds the team list, but
+it keeps an older bundle that does hold it, such as one you made from your own
+terminal. To back up your teams, run `kirocrew snapshot` from a terminal now and
+then, for example after you change a team. A replace restore of a scheduled
+bundle keeps the team list you have instead of removing it.

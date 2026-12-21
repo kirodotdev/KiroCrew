@@ -944,52 +944,6 @@ def peek_data_home() -> Path:
     return _resolved_home if _resolved_home is not None else _default_home()
 
 
-# The directory a one-time memory load publishes under the data home; the same name as
-# ``kiro_crew.memory_generation.PARENT`` (``test_memory_generation_paths`` holds them equal).
-_MEMORY_GENERATION_DIR_NAME = "memory-generation"
-
-
-def _memory_generation_absent(home: Path) -> bool:
-    """Whether *home* has no ``memory-generation`` directory (one ``lstat``).
-
-    A home that never loaded memory from the account has none, and its base config is
-    ``<home>/config.json``. That one answer is given here, so a process that only reads
-    its config (each chat helper server) does not import the generation code. Every
-    other outcome, a directory that cannot be read included, is left to
-    :mod:`kiro_crew.config.document_paths`, which fails closed.
-    """
-    try:
-        os.lstat(home / _MEMORY_GENERATION_DIR_NAME)
-    except FileNotFoundError:
-        return True
-    except OSError:
-        return False
-    return False
-
-
-def base_config_path(home: Path) -> Path:
-    """``config.json`` of the supplied data home; a published memory generation moves it."""
-    if _memory_generation_absent(home):
-        return home / "config.json"
-    from kiro_crew.config.document_paths import base_config_path as published
-
-    return published(home)
-
-
-def config_leaf_path(home: Path, leaf: str) -> Path:
-    """Locate a known config/provenance leaf; only ``config.json`` moves."""
-    return base_config_path(home) if leaf == "config.json" else home / leaf
-
-
-def is_retired_base(path: Path) -> bool:
-    """Whether *path* is the base config a published memory generation replaced."""
-    if _memory_generation_absent(peek_data_home()):
-        return False
-    from kiro_crew.config.document_paths import is_retired_base as retired
-
-    return retired(path)
-
-
 def data_home_display(*parts: str) -> str:
     """A path under the data home, as an operator would type it (``~`` for home).
 
@@ -997,8 +951,7 @@ def data_home_display(*parts: str) -> str:
     nothing: a message that tells an operator which file to edit or read must name the
     one that is used. With the default home this is ``~/.kiro/crew/<parts>``.
     """
-    home = peek_data_home()
-    path = base_config_path(home) if parts == ("config.json",) else home.joinpath(*parts)
+    path = peek_data_home().joinpath(*parts)
     try:
         return "~/" + path.relative_to(Path.home()).as_posix()
     except (ValueError, RuntimeError):

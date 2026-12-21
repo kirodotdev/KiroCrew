@@ -51,21 +51,18 @@ def _account_refusal(audit_tool: str) -> str:
     return _controls(audit_tool)
 
 
-def _as_owner(
-    action: Callable[[], _T], expected: str | None = None, *, wait: bool = True
-) -> tuple[str, _T]:
+def _as_owner(action: Callable[[], _T], expected: str | None = None) -> tuple[str, _T]:
     """Run *action* under the vault's sign-out lock, for a completed, usable sign-in.
 
     The terminal restore's own check and its own vault, so both read one sign-in.
-    Blocking. A refusal carries a code and no text. With ``wait=False`` a lock that
-    somebody else holds refuses with ``in_progress`` at once.
+    Blocking. A refusal carries a code and no text.
     """
     from kiro_crew import cli_setup_restore as owner_terminal
     from kiro_crew.auth.store import TokenStoreError
 
     try:
         return owner_terminal._as_signed_in_owner(
-            owner_terminal.default_token_store(), action, expected, wait=wait
+            owner_terminal.default_token_store(), action, expected
         )
     except owner_terminal._Refused as refusal:
         code = refusal.code if refusal.code in (SIGN_IN_CHANGED, IN_PROGRESS) else NOT_SIGNED_IN

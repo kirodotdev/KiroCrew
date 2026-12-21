@@ -937,14 +937,10 @@ def test_the_last_check_passes_a_sealed_root_and_refuses_one_a_mask_covered(
     else:
         assert proc.returncode != 0, output
         assert not reports, output
-        # The root's name reaches the directory the ``.aws`` stand-in was given for it. So
-        # does the memory generation parent's, the other sealed root of this data home, and
-        # the check names whichever of the two it reaches first.
-        covered = (root, aws_home / "memory-generation")
-        assert any(
-            "BLOCKED -- the sealed root %s is not the sealed stand-in this spawn mounted" % each
+        # The root's name reaches the directory the ``.aws`` stand-in was given for it.
+        assert (
+            "BLOCKED -- the sealed root %s is not the sealed stand-in this spawn mounted" % root
             in proc.stderr
-            for each in covered
         ), output
     assert not (root / "runtime-stale").exists()
 

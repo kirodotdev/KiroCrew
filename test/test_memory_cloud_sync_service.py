@@ -1038,14 +1038,3 @@ def test_the_status_file_holds_counts_never_memory(rounds) -> None:
         "instance_record_at",
         "instance_record_name",
     }
-
-
-@pytest.mark.parametrize("damaged", [b"", b"not json", b"{}", b"\xff"])
-def test_a_damaged_restore_receipt_never_publishes_partial_memory(rounds, damaged):
-    from kiro_crew.memory_cloud_sync.restore_record import RECORD_FILE
-
-    folder = service._dir()
-    folder.mkdir(exist_ok=True)
-    (folder / RECORD_FILE).write_bytes(damaged)
-    assert asyncio.run(service.run_round())["stopped"] == "restore_incomplete"
-    assert not rounds.bff.calls and not rounds.passes

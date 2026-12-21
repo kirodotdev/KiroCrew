@@ -918,14 +918,13 @@ def _account_type_source() -> tuple[object, ...]:
     too, so no config is parsed here.
     """
     from kiro_crew.config.loader import config_dir
-    from kiro_crew.config.paths import base_config_path
     from kiro_crew.crewmate_harness import kiro_cli_session_started
     from kiro_crew.members import _SESSION_BACKEND_PICKS
 
     home = config_dir()
     stamps: list[object] = []
     for path in (
-        base_config_path(home),
+        home / "config.json",
         home / "config.local.json",
         home / "kas" / ".vault" / "secrets.enc",
     ):
@@ -934,7 +933,7 @@ def _account_type_source() -> tuple[object, ...]:
         except OSError:
             stamps.append(None)
             continue
-        stamps.append((str(path), st.st_mtime_ns, st.st_size))
+        stamps.append((st.st_mtime_ns, st.st_size))
     stamps.append(tuple(sorted({str(pick) for pick in list(_SESSION_BACKEND_PICKS.values())})))
     stamps.append(kiro_cli_session_started())
     return tuple(stamps)

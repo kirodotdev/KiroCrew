@@ -629,16 +629,6 @@ class GatewayLock:
             "an inode no other gateway will open",
         )
 
-    def owns_home(self, home: Path) -> bool:
-        """Prove this process holds both named POSIX anchors for a sensitive boot switch."""
-        return (
-            self._home_fd is not None
-            and self._fd is not None
-            and _is_same_file(self._home_fd, home)
-            and _is_same_file(self._fd, home / LOCK_FILENAME)
-            and _read_pid(self._fd) == os.getpid()
-        )
-
     def release(self) -> None:
         """Release both descriptors if held. Idempotent."""
         if self._home_fd is not None:

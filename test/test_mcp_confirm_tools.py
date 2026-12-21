@@ -232,7 +232,7 @@ def test_confirm_tool_patterns_reloads_after_an_in_process_save_the_fingerprint_
     # A coarse-timestamp filesystem that keeps the inode and size reports the
     # same fingerprint across a same-size replacement; freeze it to say so.
     frozen = loader._config_fingerprint()
-    monkeypatch.setattr(loader, "_config_fingerprint", lambda *_paths: frozen)
+    monkeypatch.setattr(loader, "_config_fingerprint", lambda: frozen)
     assert governance._confirm_tool_patterns() == ("@atlassian",)
     (home / "config.json").write_text(
         '{"hooks": {"confirm_tools": ["@githubXYZ"]}}', encoding="utf-8"

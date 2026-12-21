@@ -1,2 +1,2 @@
-+5
-The `memory-generation` and `memory_cloud_sync` leaves on the read+write floor in `paths_lists`: the private parent of a pending or active memory generation and the gateway-owned memory cloud sync state, neither of which a raw file tool may read or write.
++1
+The gateway-owned memory_cloud_sync ledger is private to protect delete propagation.

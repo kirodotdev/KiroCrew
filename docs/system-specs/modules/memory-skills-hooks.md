@@ -8406,7 +8406,7 @@ listing or download.
 |---|---|
 | a sync round (`service._run_round`) | `status.json` records `stopped: <code>`; the wait ends at the first visit after the control allows it again |
 | launch source discovery and authorization (`launch_sources`) | the list is empty; a submitted selection is refused before provisioning |
-| the gateway start that would publish a staged load (`restore_live._activate`) | the stage is discarded; loading takes a fresh selection |
+| the destination launch worker | the launch card reports a failed import |
 | `kirocrew setup --restore-memory` | exits with the reason before it lists anything |
 
 A refusal by the policy at one of these is written to the security event log; a permit is
@@ -8653,18 +8653,11 @@ Crew if registered. Launch sends only the optional source ID
 (`memory_source_instance_id`); starting without a snapshot omits the field. The wizard
 does not submit a restore to the launching Crew.
 
-The launch worker rechecks the catalog and resolves the account binding before provisioning.
-After destination sign-in, the worker sends the source ID and binding over the existing SSM
-channel to the instance returned by fresh provisioning. The destination stops its gateway,
-verifies both registrations using its own vault, stages and activates the snapshot under the
-gateway lock, then restarts the gateway. The launch card reports success only after an active
-receipt matches the source, destination and account and the service is running. An unconfirmed
-sign-in, reused instance, or interrupted import cannot silently become a successful import.
-The worker does not persist the account binding or replay the import on a later sign-in.
+The parent rechecks the selection and resolves its registered owner. After sign-in on the fresh instance, SSM stops the gateway and runs the worker as the service user. The worker checks the local policy, sync setting, personal-home status and the source registration using the destination’s own sign-in. No credentials travel over SSM.
 
-The catalog and launch selection both require the machine owner's own browser session. No dashboard route stages a selection in an existing home. The EC2 worker stages the snapshot in private storage and activates the staged stores before it returns its receipt. Vault, installed engine and admission state remain in the provisioned home.
+The worker holds the POSIX gateway directory lock. It refuses saved memory, private stores, unrecognized backups, pending restores and roster conflicts. It validates the snapshot in private sibling storage before replacing the empty stores, removes derived indexes and old sync checkpoints, and merges the roster through the config endorsement writer. The provisioned engine, admission policy and vault stay in place. The last write is a private receipt. The worker checks its contents and the installed stores; the launch card requires the worker’s marker and an active service. A failed install is not retried or rolled back: delete the Crew and launch again.
 
-Coverage: `test_launch_source_routes.py` covers the catalog's owner gate. `test_creation_memory_import.py` runs the launch worker with a synthetic destination and checks the two stores through their normal readers.
+The first sync registers a new identity and verifies the source owner again. If the gateway registered between provisioning and import, that separate empty registration remains in the account. The import neither forces registration nor deletes an existing registration. Launches without a selection follow the ordinary startup path.
 
 **Offline acceptance (repository root; no login, socket or cloud service).**
 

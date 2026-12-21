@@ -480,10 +480,7 @@ def apply_import(
     ``imports/replaced/<timestamp>/``. Only ``skills``, ``mcp_servers``, and
     ``workspaces`` have resolvable collisions — the rest are merge-only.
     """
-    from kiro_crew.memory_generation import memory_home
-
     destination = Path(data_home) if data_home is not None else config_dir()
-    memory = memory_home(destination)
     destination.mkdir(parents=True, exist_ok=True)
     selected = _selected_pairs(plan)
     roots = _plan_roots(plan)
@@ -549,9 +546,7 @@ def apply_import(
 
         cron_service = CronService(base_dir=destination)
     if lesson_store is None and any(category == "instructions" for _source, category in selected):
-        lesson_store = LessonStore(base_dir=memory)
-        if memory != destination and lesson_store.path.parent != memory:
-            raise ValueError("Cannot use the selected generation for imported lessons")
+        lesson_store = LessonStore(base_dir=destination)
 
     owned_vector_store: VectorMemoryStore | None = None
     needs_vector_store = any(
@@ -560,7 +555,7 @@ def apply_import(
         for item in scan.items["memories"]
     )
     if vector_store is None and needs_vector_store:
-        owned_vector_store = VectorMemoryStore(db_path=memory / "memory.db")
+        owned_vector_store = VectorMemoryStore(db_path=destination / "memory.db")
         owned_vector_store.embed_fn_factory = make_sync_embed_fn
         owned_vector_store.embed_fn = make_sync_embed_fn()
         owned_vector_store.init()

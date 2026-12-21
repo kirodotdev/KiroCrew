@@ -52,7 +52,6 @@ from kiro_crew.snapshot_merge import (
     _serialise_with_notification_writes,
 )
 from kiro_crew.snapshot_restore import (
-    _admit_archive_writer,
     _endorse_restored,
     _install_locked_document,
     _lock_down_restored,
@@ -87,7 +86,6 @@ def _copy_notifications(src_path: Path, dst_path: Path) -> None:
     _serialise_with_notification_writes(lambda: _install_notifications(src_path, dst_path))
 
 
-@_admit_archive_writer
 def _do_merge(
     snap: Path, mc: Path, components: list[str] | None, *, allow_unpinned: bool = False
 ) -> None:

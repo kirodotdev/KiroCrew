@@ -432,7 +432,6 @@ from kiro_crew.image_refs import PATH_MARKS  # noqa: F401 - owner: uploads
 from kiro_crew.memory_cloud_sync.control import (  # noqa: F401 - owner: dashboard_config
     policy_forbids as memory_cloud_sync_policy_forbids,
 )
-from kiro_crew.memory_generation import memory_home  # noqa: F401 - owner: pinned_io
 from kiro_crew.memory_stores import MEMORY_DB_FILE  # noqa: F401 - owner: pinned_io
 from kiro_crew.messaging.display_safety import redact_for_display  # noqa: F401
 from kiro_crew.messaging.outbound_files import OutboundFile  # noqa: F401

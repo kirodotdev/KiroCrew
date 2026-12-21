@@ -592,6 +592,29 @@ def test_the_imported_home_keeps_the_provisioned_state_and_holds_the_imported_me
     assert facts["config"]["endorsed_is_disk"] and facts["config"]["served"] == config_after
     assert facts["config"]["agents"] == ["alice", "default"]
     assert facts["config"]["stores"] == ["default", store]
+    # In a private mount namespace seal the config and the sync state read-only,
+    # as the Linux sandbox does. Read with the same resolver a gateway uses.
+    child_code = "from kiro_crew.config.loader import KiroCrewConfig, config_path; import json; print(json.dumps([str(config_path()), sorted(KiroCrewConfig.load().agents)]))"
+    probe = subprocess.run(
+        [
+            "unshare",
+            "-Urnm",
+            "--propagation",
+            "private",
+            "sh",
+            "-ec",
+            'for path in "$KIROCREW_HOME/config.json" "$KIROCREW_HOME/memory_cloud_sync"; do mount --no-mtab --bind "$path" "$path"; mount --no-mtab -o remount,bind,ro "$path"; done; exec "$@"',
+            "sh",
+            sys.executable,
+            "-c",
+            child_code,
+        ],
+        check=True,
+        capture_output=True,
+        encoding="utf-8",
+        env={**os.environ, "HOME": str(box.user)},
+    )
+    assert json.loads(probe.stdout) == [facts["config_path"], facts["config"]["agents"]]
     # B.6 -- the imported values, distinct per store, and a rebuilt index.
     reads = {(row["metadata"]["crew.store"], row["metadata"]["crew.id"]): row for row in ROWS}
     assert len(facts["reads"]) == len(ROWS)
@@ -643,3 +666,138 @@ def test_the_imported_home_keeps_the_provisioned_state_and_holds_the_imported_me
     for secret in box.secrets():
         if secret in logged:
             pytest.fail("credential present in captured output", pytrace=False)
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "saved_fact",
+        "private_store",
+        "pending",
+        "backup",
+        "receipt",
+        "source_owner",
+        "policy",
+        "sync_off",
+        "bad_snapshot",
+    ],
+)
+def test_refusal_preserves_provisioned_home(tmp_path, monkeypatch, reason):
+    from kiro_crew.config.loader_document import update_config_locked
+    from kiro_crew.memory_cloud_sync import cloud, control, launch_empty, launch_sources
+    from kiro_crew.memory_cloud_sync.restore_snapshot import InvalidSnapshot
+    from kiro_crew.vector_memory import VectorMemoryStore
+
+    box = Box(tmp_path, monkeypatch, register=False)
+    home = box.home
+    if reason in ("saved_fact", "backup"):
+        db = (
+            home / "memory.db"
+            if reason == "saved_fact"
+            else next((home / "backups").glob("memory.*.db"))
+        )
+        store = VectorMemoryStore(db_path=db)
+        store.init()
+        try:
+            store.set_semantic("project.saved", "Keep this", 1.0, "user_explicit")
+        finally:
+            store.close()
+    elif reason == "private_store":
+        (home / "memory_stores/member-existing").mkdir(parents=True)
+    elif reason == "pending":
+        (home / "backups/pending-v1-restore.json").write_text("{}")
+    elif reason == "receipt":
+        directory = home / "memory_cloud_sync"
+        directory.mkdir(exist_ok=True)
+        (directory / launch_empty.RECEIPT).write_text("{}")
+    elif reason == "source_owner":
+        box.remote.registrations[SOURCE] = "b" * 64
+    elif reason == "policy":
+        monkeypatch.setattr(control, "policy_forbids", lambda **_: True)
+    elif reason == "sync_off":
+
+        def off(data):
+            data["memory"]["cloud_sync_enabled"] = False
+            return data
+
+        update_config_locked(mutate=off)
+    else:
+        box.remote.data = b'{"invalid":true}\n'
+    before = _manifest(home)
+    expected = {
+        "source_owner": cloud.CloudError,
+        "policy": ValueError,
+        "sync_off": ValueError,
+        "bad_snapshot": InvalidSnapshot,
+    }.get(reason, launch_sources.LoadRefused)
+    with pytest.raises(expected):
+        box.install(monkeypatch)
+    assert _manifest(home) == before
+    assert box.remote.downloads == int(reason == "bad_snapshot")
+    assert not list(home.parent.glob(".crew-import-*"))
+
+
+@pytest.mark.parametrize(
+    "step",
+    ["_install_stores", "_clear_indexes", "_replace_sync", "_write_config", "receipt", "read_back"],
+)
+def test_partial_install_never_succeeds(tmp_path, monkeypatch, step):
+    from kiro_crew import atomic_write
+    from kiro_crew.memory_cloud_sync import launch_import
+
+    box = Box(tmp_path, monkeypatch, register=False)
+
+    def interrupt(*args, **kwargs):
+        raise OSError("synthetic interrupt")
+
+    if step == "receipt":
+        original = atomic_write.atomic_write
+
+        def fail_receipt(path, *args, **kwargs):
+            if Path(path).name == "launch-import.json":
+                interrupt()
+            return original(path, *args, **kwargs)
+
+        monkeypatch.setattr(atomic_write, "atomic_write", fail_receipt)
+    elif step == "read_back":
+        digest = launch_import._digest
+
+        def read_back(path):
+            if path.is_relative_to(box.home):
+                interrupt()
+            return digest(path)
+
+        monkeypatch.setattr(launch_import, "_digest", read_back)
+    else:
+        monkeypatch.setattr(launch_import, step, interrupt)
+    with pytest.raises(OSError, match="synthetic interrupt"):
+        box.install(monkeypatch)
+    assert not list(box.home.parent.glob(".crew-import-*"))
+
+
+def test_member_hot_backup_inspection(tmp_path, monkeypatch):
+    from member_memory_helpers import forget_declared_stores, write_member_home
+
+    from kiro_crew import memory_backup
+    from kiro_crew.memory_cloud_sync import launch_empty, launch_sources
+    from kiro_crew.vector_memory import open_member_database
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    write_member_home(tmp_path, "alice")
+    forget_declared_stores(monkeypatch)
+    path = tmp_path / "memory_stores/member-alice/memory.db"
+    backup = memory_backup.backup_store(path)
+    assert backup and backup.suffix == ".zip"
+    scratch = tmp_path / "inspect"
+    scratch.mkdir(mode=0o700)
+    launch_empty._member_backups(backup.parent.parent, scratch)
+    store = open_member_database(path, member_id="alice", store_id="member-alice")
+    try:
+        store.set_semantic("project.saved", "Keep this", 1.0, "user_explicit")
+    finally:
+        store.close()
+    assert memory_backup.backup_store(path)
+    scratch2 = tmp_path / "inspect-again"
+    scratch2.mkdir(mode=0o700)
+    with pytest.raises(launch_sources.LoadRefused):
+        launch_empty._member_backups(backup.parent.parent, scratch2)

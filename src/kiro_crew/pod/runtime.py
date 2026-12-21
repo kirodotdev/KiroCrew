@@ -1410,10 +1410,9 @@ def sanitized_seed_config(seed_dir: Path) -> dict | None:
     # ``--seed`` is a user-supplied path: refuse to read from a sensitive /
     # credential location before touching the file. Resolve first so a symlink or
     # ".." can't smuggle past the guard.
-    from kiro_crew.config.paths import base_config_path
     from kiro_crew.security import is_sensitive_path
 
-    src_cfg = base_config_path(seed_dir)
+    src_cfg = seed_dir / "config.json"
     if is_sensitive_path(os.path.realpath(str(src_cfg))):
         print(f"WARN: refusing to read seed config from sensitive path: {src_cfg} — skipping seed")
         return None

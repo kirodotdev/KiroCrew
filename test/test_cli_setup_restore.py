@@ -168,7 +168,7 @@ async def test_restore_requires_dashboard_login_to_finish(setup, monkeypatch, sa
 
     from kiro_crew.auth.store import TokenStore, TokenStoreError
     from kiro_crew.dashboard.handlers import kas_login
-    from kiro_crew.memory_cloud_sync import restore_live
+    from kiro_crew.memory_cloud_sync import launch_sources
 
     # Use a fresh reader of the same on-disk vault, as a separate terminal would.
     monkeypatch.setattr(picker, "default_token_store", lambda: TokenStore(setup.home))
@@ -189,8 +189,8 @@ async def test_restore_requires_dashboard_login_to_finish(setup, monkeypatch, sa
         assert TokenStore(setup.home).resolve() is None
         with pytest.raises(SystemExit, match="Sign in with"):
             picker.restore_memory("new-home")
-        with pytest.raises(restore_live.LoadRefused) as denied:
-            await restore_live._pinned_login()
+        with pytest.raises(launch_sources.LoadRefused) as denied:
+            await launch_sources._pinned_login()
         assert denied.value.code == "not_signed_in"
         setup.remote._login.assert_not_awaited()
         setup.remote.list_instances.assert_not_called()
@@ -215,7 +215,7 @@ async def test_restore_requires_dashboard_login_to_finish(setup, monkeypatch, sa
             assert result["status"] == "authorized"
             picker.restore_memory("new-home")
             setup.remote.list_instances.assert_called_once_with()
-            assert (await restore_live._pinned_login())[0] == generation
+            assert (await launch_sources._pinned_login())[0] == generation
             setup.remote._login.assert_awaited_once_with()
     finally:
         await service.close()
@@ -322,39 +322,6 @@ def test_same_named_instances_remain_distinguishable(setup, monkeypatch, capsys)
     output = capsys.readouterr().out
     assert f"Laptop ({left})" in output and f"Laptop ({right})" in output
     setup.remote.restore_instance.assert_called_once_with(right, destination=setup.target)
-
-
-def test_a_caller_that_must_not_wait_is_refused_while_the_vault_lock_is_held(tmp_path):
-    """The sign-out lock of a real store: a holder makes the non-waiting form answer
-    at once, without running the action, and the lock is free again afterwards."""
-    from kiro_crew.auth.store import TokenStore
-
-    store = TokenStore(tmp_path)
-    ran: list[str] = []
-    seen: list[bool] = []
-
-    store.with_signout_lock(
-        lambda: seen.append(store.try_with_signout_lock(lambda: ran.append("held")))
-    )
-
-    assert seen == [False] and ran == []
-    assert store.try_with_signout_lock(lambda: ran.append("free")) is True
-    assert ran == ["free"]
-    # Released: the waiting form is not left behind a lock nobody holds.
-    store.with_signout_lock(lambda: ran.append("again"))
-    assert ran == ["free", "again"]
-
-
-def test_the_owner_check_without_waiting_refuses_a_held_vault_as_in_progress(setup):
-    setup.store.try_with_signout_lock.return_value = False
-    action = Mock()
-
-    with pytest.raises(picker._Refused) as refused:
-        picker._as_signed_in_owner(setup.store, action, wait=False)
-
-    assert refused.value.code == "in_progress"
-    action.assert_not_called()
-    setup.store.with_signout_lock.assert_not_called()
 
 
 def test_a_host_that_cannot_restore_is_told_so_before_anything_is_listed(

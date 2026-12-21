@@ -92,14 +92,14 @@ def _config_bytes(home: Path, config: Any) -> tuple[bytes | None, bytes | None]:
 
     if config._base_unreadable or config._overlay_unreadable or config.degraded_sections:
         _refuse()
-    if (
-        _read(home / lp.RECORD_DIR_LEAF / lp._INFLIGHT_SUBDIR / (lp.LEAF_CONFIG + ".sha256"), 128)
-        is not None
-    ):
-        _refuse("unavailable")
     enforcing = lp.enforcement_active()
     blobs = []
     for leaf in (lp.LEAF_CONFIG, lp.LEAF_CONFIG_LOCAL):
+        if (
+            _read(home / lp.RECORD_DIR_LEAF / lp._INFLIGHT_SUBDIR / (leaf + ".sha256"), 128)
+            is not None
+        ):
+            _refuse("unavailable")
         endorsed = home / lp.RECORD_DIR_LEAF / lp.ENDORSED_SUBDIR / leaf
         if str(endorsed) in lp._unrestored:
             _refuse("unavailable")
@@ -140,19 +140,32 @@ def _schema(db: Any) -> dict[str, tuple[str, str | None]]:
     return result
 
 
-def _reference(scratch: Path) -> tuple:
+def _reference(scratch: Path, member: bool = False) -> tuple:
+    """The native DDL is the allowlist. Never execute a view or virtual table
+    just because a database with unrecognized DDL used a recognized table name."""
     from kiro_crew import memory_record_metadata
     from kiro_crew._sqlite_compat import sqlite3
     from kiro_crew.memory_cloud_sync.restore_stores import _write_store
 
-    path = scratch / "reference.db"
+    path = scratch / ("reference-member.db" if member else "reference-global.db")
     with ExitStack() as cleanup:
-        _write_store(path, None, {}, cleanup)
+        _write_store(path, "reference" if member else None, {}, cleanup)
         with closing(sqlite3.connect(path)) as db:
             required = _schema(db)
             with db:
                 memory_record_metadata.reconcile(db, full=True)
-            return required, _schema(db)
+            permitted = _schema(db)
+            # FTS has initialization records even in an empty DB. Compare with
+            # the current SQLite library's baseline, not a hardcoded blob.
+            fts = (
+                {
+                    tab: list(db.execute(f"SELECT * FROM {tab} ORDER BY 1"))
+                    for tab in ("memory_fts_data", "memory_fts_config")
+                }
+                if member
+                else {}
+            )
+            return required, permitted, fts
 
 
 _BOOT_EVENT = (
@@ -223,47 +236,65 @@ def _empty_repair_cursor(key: str, value: str) -> bool:
     )
 
 
-def _empty_database(path: Path, reference: tuple) -> None:
-    """Inspect a private copy including its WAL; never open SQLite in the live home."""
+def _empty_database(
+    path: Path, reference: tuple, *, store: str = "default", owner: str = ""
+) -> None:
     from kiro_crew import memory_schema
     from kiro_crew._sqlite_compat import sqlite3
     from kiro_crew.vector_memory_lifecycle import _MIGRATIONS
 
     with closing(sqlite3.connect(path)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
-        required, permitted = reference
+        db.execute("PRAGMA query_only=ON")
+        required, permitted, fts = reference
         actual = _schema(db)
         if required.keys() - actual.keys() or actual.items() - permitted.items():
             _refuse()
-        _boot_event_time(db)
+        tables = {name for name, (typ, _) in actual.items() if typ == "table"}
+        member = store != "default"
+        for tab, expected_rows in fts.items():
+            if list(db.execute(f"SELECT * FROM {tab} ORDER BY 1 LIMIT 4")) != expected_rows:
+                _refuse("not_empty")
+        # All names came from the native reference, never from arbitrary SQL.
+        # An additive table from a newer runtime is safe only while empty.
         bookkeeping = {
+            "member_database",
             "schema_version",
             "memory_meta",
-            "memory_events",
-            "sqlite_sequence",
             "memory_reconcile_state",
+            "memory_fts",
+            *fts,
         }
-        for tab, (typ, _) in actual.items():
-            if (
-                typ == "table"
-                and tab not in bookkeeping
-                and db.execute(f"SELECT 1 FROM {tab} LIMIT 1").fetchone()
-            ):
-                _refuse()
-        if memory_schema.detect_lineage(db) != memory_schema.LINEAGE_V1 or db.execute(
+        if not member:
+            _boot_event_time(db)
+            bookkeeping.update(("memory_events", "sqlite_sequence"))
+        for table in tables - bookkeeping:
+            if db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():
+                _refuse("not_empty")
+        lineage = memory_schema.LINEAGE_CREW if member else memory_schema.LINEAGE_V1
+        if memory_schema.detect_lineage(db) != lineage or db.execute(
             "PRAGMA quick_check(1)"
         ).fetchone() != ("ok",):
             _refuse()
-        if [v for v, in db.execute("SELECT version FROM schema_version ORDER BY version")] != [
-            v for v, _, _ in _MIGRATIONS
+        versions = list(
+            db.execute("SELECT version, applied_at FROM schema_version ORDER BY version LIMIT 5")
+        )
+        expected = [memory_schema.CREW_SCHEMA_VERSION] if member else [v for v, _, _ in _MIGRATIONS]
+        if [v for v, _ in versions] != expected:
+            _refuse()
+        meta = [
+            row
+            for row in db.execute("SELECT key,value,updated_at FROM memory_meta ORDER BY key")
+            if not _empty_repair_cursor(row[0], row[1])
+        ]
+        allowed_meta = [(memory_schema.LINEAGE_META_KEY, lineage)] if member else []
+        if [(k, v) for k, v, _ in meta] != allowed_meta:
+            _refuse("not_empty")
+        if member and list(db.execute("SELECT * FROM member_database LIMIT 2")) != [
+            (1, memory_schema.MEMBER_DATABASE_FORMAT, owner, store)
         ]:
             _refuse()
-        if any(
-            not _empty_repair_cursor(k, v)
-            for k, v in db.execute("SELECT key,value FROM memory_meta")
-        ):
-            _refuse()
-        if "memory_reconcile_state" in actual:
+        if "memory_reconcile_state" in tables:
             from kiro_crew.memory_record_metadata import _RECONCILED, _layout, _version
 
             seeded = {(rel, _version(), _layout(db, rel, pk)) for rel, _, pk in _RECONCILED}
@@ -305,6 +336,63 @@ def _store_copy(scratch: Path, path: Path, reference: tuple, *, backup: bool = F
         _empty_database(target, reference)
 
 
+def _member_backups(root: Path, scratch: Path) -> None:
+    """A stopped empty store may have left its lifetime lock and a seed-only hot backup."""
+    import hashlib
+    import re
+    import zipfile
+
+    from kiro_crew import member_memory_backup as backup
+    from kiro_crew.memory_cloud_sync.restore_stores import member_anchors
+    from kiro_crew.memory_stores import validate_memory_store_name
+
+    reference = None
+    anchors = {"memory/" + leaf: str(value).encode() for leaf, value in member_anchors({}).items()}
+    for store in _entries(root):
+        if store == ".namespace.lock":
+            _read(root / store, 0)
+            continue
+        validate_memory_store_name(store)
+        for leaf in _entries(root / store):
+            if leaf in (backup._STORE_USE_LOCK, ".restore.lock"):
+                _read(root / store / leaf, 0)
+                continue
+            if not re.fullmatch(r"memory\.\d{8}T\d{12}Z-[0-9a-f]{32}\.zip", leaf):
+                _refuse()
+            item = _read(root / store / leaf, _MAX_DB_BYTES)
+            if item is None:
+                _refuse()
+            with zipfile.ZipFile(io.BytesIO(item[0])) as bundle:
+                names = bundle.namelist()
+                if (
+                    len(names) != len(set(names))
+                    or set(names) - {backup.MANIFEST, "memory.db", *anchors}
+                    or sum(row.file_size for row in bundle.infolist()) > _MAX_DB_BYTES
+                ):
+                    _refuse()
+                manifest = json.loads(bundle.read(backup.MANIFEST))
+                owner = manifest["member_id"]
+                hashes = backup._manifest_valid(manifest, store, owner)
+                if set(names) != hashes.keys() | {backup.MANIFEST}:
+                    _refuse()
+                for name, expected in hashes.items():
+                    data = bundle.read(name)
+                    if hashlib.sha256(data).hexdigest() != expected:
+                        _refuse()
+                    if name in anchors:
+                        if data != anchors[name]:
+                            _refuse()
+                    elif name == "memory.db":
+                        if reference is None:
+                            reference = _reference(scratch, member=True)
+                        with tempfile.TemporaryDirectory(dir=scratch) as tmp:
+                            path = Path(tmp) / "memory.db"
+                            path.write_bytes(data)
+                            _empty_database(path, reference, store=store, owner=owner)
+                    else:
+                        _refuse()
+
+
 def inspect(home: Path, config: Any, scratch: Path) -> dict:
     from kiro_crew import memory_backup
     from kiro_crew.memory import PREFERENCES_FILE, PROJECTS_FILE, memory_dir
@@ -332,6 +420,8 @@ def inspect(home: Path, config: Any, scratch: Path) -> dict:
         _refuse()
     sync = home / "memory_cloud_sync"
     entries = _entries(sync)
+    if "instance.json" in entries:
+        _read(sync / "instance.json", _MAX_CONFIG_BYTES)
     own = instance.recorded(sync)
     known = {"instance.json", "upload.claim", "status.json"}
     if own:
@@ -344,10 +434,7 @@ def inspect(home: Path, config: Any, scratch: Path) -> dict:
     if _entries(stores) - {MEMBER_BACKUPS_DIR_NAME}:
         _refuse()
     locks = stores / MEMBER_BACKUPS_DIR_NAME
-    if _entries(locks) - {".namespace.lock", ".global-use.lock"}:
-        _refuse()
-    for lock in _entries(locks):
-        _read(locks / lock, 0)
+    _member_backups(locks, scratch)
     for path in (home / "lessons.jsonl", home / "workspace/lessons.jsonl"):
         _read(path, 0)
     docs = home / "workspace/memory"

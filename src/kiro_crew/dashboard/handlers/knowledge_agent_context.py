@@ -81,9 +81,7 @@ def _read_knowledge_config() -> dict:
     request-chosen paths use. A missing, unreadable, malformed or wrong-typed file or
     block reads as ``{}``.
     """
-    from kiro_crew.config.paths import base_config_path
-
-    cfg_path = base_config_path(data_home())
+    cfg_path = data_home() / "config.json"
     try:
         cfg = json.loads(read_config_text(cfg_path)) if cfg_path.exists() else {}
     except Exception:

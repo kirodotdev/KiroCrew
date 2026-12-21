@@ -68,27 +68,9 @@ def crew_template_refs(config_path: Path) -> list[tuple[str, str]]:
     answers ``[]``: this feeds a warning, never a refusal.
     """
     try:
-        return _template_refs(config_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-
-
-def _export_template_refs() -> list[tuple[str, str]]:
-    from kiro_crew.archive_layout import ArchiveLayout
-
-    layout = ArchiveLayout(_mc_dir())
-    with layout.pinned_root("config.json") as root:
-        try:
-            return _template_refs(root.read_text("config.json"))
-        except (OSError, ValueError):
-            return []
-
-
-def _template_refs(text: str) -> list[tuple[str, str]]:
-    try:
-        data = json.loads(strip_utf8_bom(text))
+        data = json.loads(strip_utf8_bom(config_path.read_text(encoding="utf-8")))
         rows = data.get("agents")
-    except (ValueError, AttributeError, RecursionError):
+    except (OSError, ValueError, AttributeError, RecursionError):
         return []
     named = [
         (str(crew), row.get("kiro_agent"))
@@ -115,7 +97,7 @@ def unbundled_agent_templates(bundled_stems: Iterable[str] = ()) -> tuple[list[s
     Returns ``(names, more)``: at most :data:`MAX_TEMPLATE_WARNINGS` clipped names,
     and how many further names were left out.
     """
-    names = sorted({template for _crew, template in _export_template_refs()})
+    names = sorted({template for _crew, template in crew_template_refs(_mc_dir() / "config.json")})
     stems = set(bundled_stems)
     if stems:
         carried = set(stems)
@@ -234,7 +216,7 @@ def bundled_agent_templates() -> tuple[list[tuple[str, dict[str, Any]]], int]:
         if isinstance(spec_name, str) and spec_name:
             by_name.setdefault(spec_name, (path.stem, data))
 
-    named = {template for _holder, template in _export_template_refs()}
+    named = {t for _holder, t in crew_template_refs(_mc_dir() / "config.json")}
     pending = deque(sorted(named))
     seen: set[str] = set()
     chosen: dict[str, dict[str, Any]] = {}

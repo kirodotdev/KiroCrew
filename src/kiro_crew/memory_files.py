@@ -44,14 +44,12 @@ from typing import Any, Iterator, List, Optional
 
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.bounded_read import bounded_read
-from kiro_crew.config.paths import peek_data_home
 from kiro_crew.hooks import (
     FileTooLargeError,
     is_unc_shape,
     safe_read_file_bytes_nolink,
     unc_probe_allowed,
 )
-from kiro_crew.memory_paths import MemoryPaths
 from kiro_crew.memory_startup import require_memory_ready
 from kiro_crew.pinned_fs import fd_real_path
 from kiro_crew.platform.interfaces import MemoryEntry, MemoryRoots
@@ -307,12 +305,7 @@ class LocalMemoryFiles:
         # choice below) landed one level up, and a later write staging inside
         # the still-absent directory raised FileNotFoundError.
         directory = path
-        # Created the way ``mkdir`` creates it (0700 inside the data home): a writer
-        # that takes this lock before it seeds the directory must not leave the
-        # directory readable by others.
-        from kiro_crew.owner_only_files import ensure_directory
-
-        ensure_directory(directory)
+        directory.mkdir(parents=True, exist_ok=True)
         name = ".append.lock" if directory == self._roots.history_dir else ".write.lock"
         lock_fd = self._open_lock_nofollow(directory / name)
         try:
@@ -545,19 +538,7 @@ class LocalMemoryFiles:
     def _read_entry_bytes(self, path: Path) -> bytes | None:
         """Read one bound memory file without consulting learned-memory state."""
         if self._roots.memory_version != 2 and not self._roots.store_name:
-            # Only the gateway-bound *global document tree* may read its own
-            # fenced files. No exemption for an arbitrary workspace in the
-            # generation, or for a symlink to some other store or config.
-            paths = MemoryPaths(peek_data_home())
-            if (
-                paths.root == paths.home
-                or self._roots.workspace != paths.root / "workspace"
-                or self._roots.memory_dir != self._roots.workspace / "memory"
-                or self._roots.history_dir != self._roots.memory_dir / "history"
-            ):
-                return safe_read_file_bytes_nolink(
-                    str(path), within_root=str(self._roots.memory_dir)
-                )
+            return safe_read_file_bytes_nolink(str(path), within_root=str(self._roots.memory_dir))
 
         # Named V1 stores share the member-store sensitive parent, so their
         # admitted memory files use the same descriptor checks as V2 anchors.

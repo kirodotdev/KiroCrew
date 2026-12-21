@@ -42,10 +42,9 @@ from kiro_crew._sqlite_compat import (
 from kiro_crew.config.loader import config_dir
 from kiro_crew.context_assembly.budget import _MEMORY_PROJECTS_CAP
 from kiro_crew.memory_history_stamps import is_history_day_header, is_history_stamp
-from kiro_crew.memory_paths import MemoryPaths, checked_writer_lock
 from kiro_crew.memory_recall import recall_spellings, recall_terms
 from kiro_crew.memory_startup import require_memory_ready
-from kiro_crew.memory_stores import memory_store_writer, named_store_operation, store_admission
+from kiro_crew.memory_stores import named_store_operation
 from kiro_crew.metrics.db_metrics import timed, timed_query
 from kiro_crew.owner_only_files import prepare_owner_only_sqlite
 from kiro_crew.platform_compat import IS_POSIX, restrict_to_owner
@@ -154,7 +153,7 @@ def workspace_dir() -> Path:
 
 
 def memory_dir() -> Path:
-    return MemoryPaths(config_dir()).root / WORKSPACE_DIR_NAME / MEMORY_DIR_NAME
+    return workspace_dir() / MEMORY_DIR_NAME
 
 
 def memory_file() -> Path:
@@ -172,8 +171,7 @@ def legacy_memory_present() -> bool:
     migration skips it with a warning naming it), any ``history/*.md`` file, or a
     non-trivial ``lessons.jsonl``.
     """
-    root = MemoryPaths(config_dir()).root
-    md = root / WORKSPACE_DIR_NAME / MEMORY_DIR_NAME
+    md = memory_dir()
     for name in (PREFERENCES_FILE, PROJECTS_FILE):
         f = md / name
         if not f.is_file():
@@ -187,7 +185,7 @@ def legacy_memory_present() -> bool:
     history = md / HISTORY_DIR_NAME
     if history.is_dir() and any(history.glob("*.md")):
         return True
-    lessons_path = root / "lessons.jsonl"
+    lessons_path = config_dir() / "lessons.jsonl"
     if lessons_path.is_file() and lessons_path.stat().st_size > 5:
         return True
     return False
@@ -285,19 +283,22 @@ class MemoryStore:
         this class independent of store-name/path policy. The caller also passes
         the resolved memory version: V2 retains history without age-based loss.
 
-        On the original layout an explicit default workspace has a second, derived
-        index beside its markdown tree. Keep that path before a restore. A restored
-        global store always uses the single index carried by the generation.
+        The fallback derivation carries a quirk worth knowing: a bare
+        ``MemoryStore()`` indexes to ``<home>/memory_index.db`` while
+        ``MemoryStore(workspace=workspace_dir())`` indexes to
+        ``<home>/workspace/memory_index.db``, though both share one
+        ``_workspace`` and one markdown tree. Both forms are in use (``cli_knowledge.py``
+        takes the first, ``context.py`` the second) and both work, because
+        ``rebuild_index`` regenerates the whole index from preferences.md,
+        projects.md and history/*.md and reads no index state — so the cost is a
+        duplicated rebuild, not a wrong answer. Only the root copy is in the
+        snapshot ``memory`` component, so collapsing the two moves a default
+        path, which takes a store name at every call site to do safely.
         """
         if memory_version not in (1, 2):
             raise ValueError("memory_version must be 1 or 2")
         self._memory_version = memory_version
-        paths = MemoryPaths(config_dir())
-        selected = workspace or paths.home / WORKSPACE_DIR_NAME
-        paths.reject_retired_store(selected)
-        self._legacy_memory_home = paths.legacy_binding(selected)
-        global_docs = selected in (paths.home / WORKSPACE_DIR_NAME, paths.root / WORKSPACE_DIR_NAME)
-        self._workspace = paths.root / WORKSPACE_DIR_NAME if global_docs else selected
+        self._workspace = workspace or workspace_dir()
         from kiro_crew.memory_stores import named_store_of_db
 
         self._memory_store_name = named_store_of_db(self._workspace / "memory.db")
@@ -305,21 +306,7 @@ class MemoryStore:
         self._history_dir = self._memory_dir / HISTORY_DIR_NAME
         self._preferences_file = self._memory_dir / PREFERENCES_FILE
         self._projects_file = self._memory_dir / PROJECTS_FILE
-        if global_docs and paths.root != paths.home:
-            if index_db not in (
-                None,
-                paths.root / INDEX_DB_FILE,
-                paths.home / INDEX_DB_FILE,
-                paths.home / WORKSPACE_DIR_NAME / INDEX_DB_FILE,
-            ):
-                raise ValueError("A restored global store must use its generation's index")
-            self._index_db = paths.root / INDEX_DB_FILE
-        else:
-            self._index_db = index_db or (workspace or paths.root) / INDEX_DB_FILE
-            paths.reject_retired_store(self._index_db)
-            self._legacy_memory_home = self._legacy_memory_home or paths.legacy_binding(
-                self._index_db
-            )
+        self._index_db = index_db or (workspace or config_dir()) / INDEX_DB_FILE
         self._vector_store: "VectorMemoryStore | None" = vector_store
         self._index_owner_only = False  # FTS index + sidecars restricted once per store
         # Paths whose last index update failed. The next update or search re-indexes
@@ -422,22 +409,18 @@ class MemoryStore:
         """
         self._files.write(path, content, newline=newline)
 
-    def _writer_lock(self, directory: Path):
-        return checked_writer_lock(self._files.lock(directory), self._legacy_memory_home)
-
-    @memory_store_writer
+    @named_store_operation
     def init(self) -> None:
         """Prepare legacy files or validate the attached member database."""
         if self._memory_version == 2:
             self._member_store()
             return
-        with self._writer_lock(self._memory_dir):
-            self._files.mkdir(self._memory_dir)
-            self._files.mkdir(self._history_dir)
-            if not self._files.exists(self._preferences_file):
-                self._atomic_write_text(self._preferences_file, _DEFAULT_PREFERENCES)
-            if not self._files.exists(self._projects_file):
-                self._atomic_write_text(self._projects_file, _DEFAULT_PROJECTS)
+        self._files.mkdir(self._memory_dir)
+        self._files.mkdir(self._history_dir)
+        if not self._files.exists(self._preferences_file):
+            self._atomic_write_text(self._preferences_file, _DEFAULT_PREFERENCES)
+        if not self._files.exists(self._projects_file):
+            self._atomic_write_text(self._projects_file, _DEFAULT_PROJECTS)
 
     # ── Preferences ──
 
@@ -455,7 +438,7 @@ class MemoryStore:
         # why this is ``read_text`` and not ``read_entry``.
         return self._files.read_text(self._preferences_file)
 
-    @memory_store_writer
+    @named_store_operation
     def write_preferences(self, content: str, *, expected_baseline: str | None = None) -> bool:
         """Write user preferences and update FTS index.
 
@@ -477,7 +460,7 @@ class MemoryStore:
         unconditionally (direct user intent wins). Returns ``True`` when the
         write happened.
         """
-        with self._writer_lock(self._memory_dir):
+        with self._files.lock(self._memory_dir):
             # One call, not compare-then-write: the baseline check and the write
             # have to be a single step, because between a separate check and a
             # later write the document can change again and the write would
@@ -491,7 +474,7 @@ class MemoryStore:
             self._index_file(self._preferences_file, content)
         return True
 
-    @memory_store_writer
+    @named_store_operation
     def add_preference(self, preference: str) -> None:
         """Append a preference line, avoiding duplicates."""
         content = self.read_preferences()
@@ -511,7 +494,7 @@ class MemoryStore:
         # callers, so a lossy read must not round-trip.
         return self._files.read_text(self._projects_file)
 
-    @memory_store_writer
+    @named_store_operation
     def write_projects(self, content: str, *, expected_baseline: str | None = None) -> bool:
         """Write active projects, adding header if missing, and update FTS index.
 
@@ -519,7 +502,7 @@ class MemoryStore:
         :meth:`write_preferences`.
         """
         full = normalize_projects_document(content, today=datetime.now().strftime("%Y-%m-%d"))
-        with self._writer_lock(self._memory_dir):
+        with self._files.lock(self._memory_dir):
             if not self._files.replace_if(self._projects_file, full, base=expected_baseline):
                 return False
             # Indexed inside the lock — see write_preferences.
@@ -527,7 +510,7 @@ class MemoryStore:
         _warn_projects_over_cap(full)
         return True
 
-    @memory_store_writer
+    @named_store_operation
     def write_private_profile_validated(
         self, filename: str, content: str, validate: Callable[[str], None]
     ) -> None:
@@ -542,7 +525,7 @@ class MemoryStore:
         else:
             normalized = content
             target = self._preferences_file
-        with self._writer_lock(self._memory_dir):
+        with self._files.lock(self._memory_dir):
             validate(normalized)
             # Owner documents are read as exact UTF-8 bytes. Translating
             # existing CRLF again on Windows would add CR on every save.
@@ -563,7 +546,7 @@ class MemoryStore:
             parts.append(projects)
         return "\n\n".join(parts)
 
-    @memory_store_writer
+    @named_store_operation
     def write(self, content: str) -> None:
         """Write combined memory — splits into preferences + projects sections."""
         if "# Active Projects" in content:
@@ -572,7 +555,7 @@ class MemoryStore:
             # Atomic write + index (not write_projects which adds header);
             # same lock as write_preferences/write_projects.
             projects_content = content[idx:].strip() + "\n"
-            with self._writer_lock(self._memory_dir):
+            with self._files.lock(self._memory_dir):
                 self._atomic_write_text(self._projects_file, projects_content)
                 # Indexed inside the lock — see write_preferences.
                 self._index_file(self._projects_file, projects_content)
@@ -585,7 +568,7 @@ class MemoryStore:
         date = datetime.now().strftime("%Y-%m-%d")
         return self._history_dir / f"{date}.md"
 
-    @memory_store_writer
+    @named_store_operation
     def append_history(self, entry: str) -> None:
         """Append a timestamped entry to today's daily history file.
 
@@ -604,7 +587,7 @@ class MemoryStore:
         path = self._today_history_file()
         timestamp = datetime.now().astimezone().strftime("%H:%M %Z")
 
-        with self._writer_lock(self._history_dir):
+        with self._files.lock(self._history_dir):
             # The leaf link / lone-inode admission is part of reading a file
             # the caller is about to rewrite, so it lives in
             # ``read_text_for_rewrite`` with the rest of the read hardening.
@@ -630,7 +613,7 @@ class MemoryStore:
             return self.read_recent_history()
         return self._member_store().read_editable_history()
 
-    @memory_store_writer
+    @named_store_operation
     def write_today_history(
         self,
         content: str,
@@ -651,7 +634,7 @@ class MemoryStore:
         path = self._today_history_file()
         wrote = False
         try:
-            with self._writer_lock(self._history_dir):
+            with self._files.lock(self._history_dir):
                 # Admission for a target we are about to rewrite (leaf link,
                 # lone-inode, size cap, double-stat retry) is applied by the
                 # ``read_entry(require_readable=True)`` below -- it opens with
@@ -690,7 +673,7 @@ class MemoryStore:
                 self._invalidate_history_cache()
         return True
 
-    @memory_store_writer
+    @named_store_operation
     def prune_history(self, keep_days: int = 365) -> int:
         """Delete daily history files older than *keep_days*. Returns count deleted."""
         require_memory_ready(self._memory_store_name)
@@ -1618,12 +1601,12 @@ class MemoryStore:
             lock_dirs = sorted({self._index_lock_dir(Path(p)) for p in self._index_stale})
         for lock_dir in lock_dirs:
             try:
-                with self._writer_lock(lock_dir), self._index_lock:
+                with self._files.lock(lock_dir), self._index_lock:
                     self._drain_stale_index_locked(lock_dir)
             except Exception:
                 logger.debug("FTS catch-up under %s skipped; kept", lock_dir, exc_info=True)
 
-    @memory_store_writer
+    @named_store_operation
     def rebuild_index(self) -> int:
         """Rebuild the full FTS index from all memory files.
 
@@ -1703,7 +1686,7 @@ class MemoryStore:
                 conn.close()
         return indexed
 
-    @memory_store_writer
+    @named_store_operation
     def index_row_count(self) -> int | None:
         """Rows in the FTS index, or ``None`` when the index cannot be read.
 
@@ -1737,7 +1720,7 @@ class MemoryStore:
             True for _ in self._files.glob(self._history_dir, "*.md")
         )
 
-    @memory_store_writer
+    @named_store_operation
     def catch_up_index(self) -> None:
         """Bring the notebook index up to date with its files, by the catch-up
         :meth:`search` runs first, so a file edited on disk is read as it is now.
@@ -1759,17 +1742,16 @@ class MemoryStore:
         one connection, so only those few are held. Raises when the index cannot be
         read; no documents is a notebook with no files, never a failed read. Run
         :meth:`catch_up_index` first. V1 only."""
-        with store_admission(self, writer=True):
-            conn = self._get_db()
-            try:
-                cursor = conn.execute("SELECT path, content FROM memory_fts")
-                while batch := cursor.fetchmany(16):
-                    for path, content in batch:
-                        yield str(path), str(content)
-            finally:
-                conn.close()
+        conn = self._get_db()
+        try:
+            cursor = conn.execute("SELECT path, content FROM memory_fts")
+            while batch := cursor.fetchmany(16):
+                for path, content in batch:
+                    yield str(path), str(content)
+        finally:
+            conn.close()
 
-    @memory_store_writer
+    @named_store_operation
     def search(
         self, query: str, limit: int = 5, *, match_any: bool = False, strict: bool = False
     ) -> list[dict]:

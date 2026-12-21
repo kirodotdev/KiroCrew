@@ -492,7 +492,6 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "<crew>/md-notebook-staging": "standard",
         "<crew>/member-memory-bindings": "standard",
         "<crew>/member-records": "standard",
-        "<crew>/memory-generation": "standard",
         "<crew>/memory_cloud_sync": "standard",
         "<crew>/memory_provider_bench": "standard",
         "<crew>/memory_provider_consent.json": "standard",

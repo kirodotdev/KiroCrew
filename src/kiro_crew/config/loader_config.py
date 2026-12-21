@@ -58,7 +58,6 @@ from kiro_crew.config.loader_document import (
     _invalidate_config_cache,
     _notify_live_watch,
     _raw_agent_section,
-    _refuse_retired_base,
     read_config_for_update,
     stamp_config_meta,
     strip_undeclared_resolved_defaults,
@@ -633,9 +632,6 @@ class KiroCrewConfig:
     #: since, because publishing it would still replace the repaired settings.
     _base_unreadable: bool = field(default=False, repr=False, compare=False)
 
-    #: A loaded snapshot must not overwrite a different base after generation publication.
-    _loaded_base_path: Path | None = field(default=None, repr=False, compare=False)
-
     #: True when the load that built this instance found ``config.local.json``
     #: present but unparseable, so nothing the overlay sets is here. Describes this
     #: read, like ``_base_unreadable``; never serialized. ``degraded_sections`` cannot
@@ -736,7 +732,7 @@ class KiroCrewConfig:
     def load(cls) -> KiroCrewConfig:
         """Load config from ~/.kiro/crew/config.json, falling back to defaults.
 
-        If ``config.local.json`` exists in the stable data home, it is
+        If ``config.local.json`` exists alongside ``config.json``, it is
         deep-merged on top. User overrides in the local file win over whatever
         is written to ``config.json``, including a whole-document replace
         (``kirocrew config set --file``, or a dashboard import in Replace mode).
@@ -830,7 +826,6 @@ class KiroCrewConfig:
 
         doc = read_config_document()
         cfg = build_config(doc, cls)
-        cfg._loaded_base_path = doc.path
         persist_write_back(cfg, doc)
         return cfg, doc.ticket, doc.content_digest
 
@@ -1109,8 +1104,6 @@ class KiroCrewConfig:
         # rename will replace — a lock beside the symlink would not serialize
         # against a writer that resolved first.
         p = config_path()
-        if self._loaded_base_path is not None and self._loaded_base_path != p:
-            _refuse_retired_base(self._loaded_base_path)
         try:
             if p.is_symlink():
                 p = p.resolve()

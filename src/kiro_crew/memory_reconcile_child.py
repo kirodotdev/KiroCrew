@@ -16,7 +16,6 @@ import multiprocessing
 from typing import Any
 
 from kiro_crew._sqlite_compat import sqlite3
-from kiro_crew.memory_paths import database_writer
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +39,6 @@ class _Collect(logging.Handler):
         self.messages.append(record.getMessage())
 
 
-@database_writer
 def run_child(db_path: str, conn: Any = None) -> None:
     """Spawn target: the same ``with db: reconcile(db, full=True)`` the parent would run.
 

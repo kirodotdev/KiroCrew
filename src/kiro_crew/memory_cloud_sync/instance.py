@@ -56,24 +56,6 @@ class Instance:
         """Remember which sign-in may retry the new restored registration after a crash."""
         return _save(directory, replace(self, first_sign_in=sign_in, credential_pin=credential_pin))
 
-    def record_source(self, directory: Path, source_id: str, owner_binding: str) -> Instance:
-        """Bind this registered home to the source a one-time load came from.
-
-        Only a home whose own registration the server confirmed for the same owner:
-        the next round verifies the source's owner before it sends anything, as it
-        does for a restored home.
-        """
-        if (
-            not is_instance_id(source_id)
-            or source_id == self.id
-            or not is_owner_binding(owner_binding)
-            or self.owner_binding != owner_binding
-            or self.first_sign_in is not None
-            or self.credential_pin is not None
-        ):
-            raise CloudError("BindUpload", KIND_ACCOUNT_UNVERIFIED)
-        return _save(directory, replace(self, source_id=source_id))
-
     def confirm_owner(self, directory: Path, binding: str) -> None:
         """Compare before releasing any items; promote a pending registration durably."""
         if not is_owner_binding(binding) or self.owner_binding not in (None, binding):
@@ -174,10 +156,6 @@ def _read(directory: Path, credential_pin: str | None) -> Instance | None:
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
-        from kiro_crew.memory_generation import memory_home
-
-        if memory_home(directory.parent) != directory.parent:
-            raise CloudError("BindUpload", KIND_ACCOUNT_UNVERIFIED) from None
         return None
     except OSError as exc:
         raise ValueError(f"the instance record could not be read ({type(exc).__name__})") from None
@@ -203,23 +181,6 @@ def _read(directory: Path, credential_pin: str | None) -> Instance | None:
         or (credential_pin is not None and owner is None and pin != credential_pin)
     ):
         raise CloudError("BindUpload", KIND_ACCOUNT_UNVERIFIED)
-    # A dashboard import belongs to an already registered destination. Its
-    # source binding travels inside the selected generation; it is effective
-    # even when boot died immediately after rename, before any sync could run.
-    from kiro_crew.memory_cloud_sync import restore_record
-    from kiro_crew.memory_generation import memory_home
-
-    if memory_home(directory.parent) != directory.parent:
-        receipt = restore_record.read(directory)
-        if (
-            receipt.get("destination") != raw["id"]
-            or receipt.get("owner") != owner
-            or not owner
-            or first_sign_in is not None
-            or source not in (None, receipt["source_id"])
-        ):
-            raise CloudError("BindUpload", KIND_ACCOUNT_UNVERIFIED)
-        source = receipt["source_id"]
     name = raw.get("name")
     created = raw.get("created_at")
     return Instance(

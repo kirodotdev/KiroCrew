@@ -32,39 +32,6 @@ def _written(tmp_path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-@pytest.mark.parametrize("pending", [False, True])
-def test_unpublished_parent_still_seeds_legacy_config(tmp_path: Path, pending: bool) -> None:
-    settings = make_settings(tmp_path)
-    parent = settings.config_dir / "memory-generation"
-    parent.mkdir(mode=0o700)
-    if pending:
-        (parent / "pending").mkdir(mode=0o700)
-    path = backend_mod.write_backend_config(settings)
-    assert path == settings.config_dir / "config.json"
-    assert json.loads(path.read_bytes())["telegram"]["enabled"] is False
-    assert not (parent / "active").exists()
-    assert not (parent / "pending/config.json").exists()
-
-
-def test_forced_settings_and_lock_follow_the_restored_base(tmp_path: Path) -> None:
-    settings = make_settings(tmp_path)
-    home = settings.config_dir
-    old = home / "config.json"
-    old.write_text('{"layout":"retired"}', encoding="utf-8")
-    parent = home / "memory-generation"
-    parent.mkdir(mode=0o700, exist_ok=True)
-    generation = parent / "active"
-    generation.mkdir(mode=0o700)
-    base = generation / "config.json"
-    base.write_text('{"layout":"active","telegram":{"enabled":true}}', encoding="utf-8")
-    assert backend_mod.write_backend_config(settings) == base
-    document = json.loads(base.read_bytes())
-    assert document["layout"] == "active"
-    assert document["telegram"]["enabled"] is False
-    assert (generation / "config.json.lock").is_file()
-    assert old.read_text() == '{"layout":"retired"}'
-
-
 def test_every_transport_is_off_in_the_written_config(tmp_path: Path) -> None:
     config = _written(tmp_path)
     on = [name for name in backend_mod.CHANNEL_SECTIONS if config.get(name, {}).get("enabled")]

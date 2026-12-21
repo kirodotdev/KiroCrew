@@ -240,7 +240,6 @@ from kiro_crew.snapshot_restore import (  # noqa: F401 - facade re-exports
     NamedStoresInUse,
     RollbackIncomplete,
     SourceComponentUnsound,
-    _admit_archive_writer,
     _allocate_rollback_dir,
     _backup_and_copy,
     _backup_tree_or_refuse,
@@ -845,8 +844,6 @@ def snapshot_main(
     name = f"kirocrew-snapshot-{ts}"
     root_name = name if complete else f"kirocrew-partial-{ts}"
 
-    from kiro_crew.archive_layout import ArchiveLayoutError
-
     # NO pre-staging WAL checkpoint: it needs a write open, and SQLite re-resolves the name,
     # so a swap after any check would truncate another database's log. The backup API
     # already copies WAL-resident rows, so every database stays `mode=ro`.
@@ -855,11 +852,7 @@ def snapshot_main(
         # Pre-flight size estimate, over what this run will actually stage. It refuses a
         # selection past the entry bound before staging copies any of it.
         if mc.is_dir():
-            try:
-                total_bytes, unreadable = _estimate_selected_bytes(mc, selected)
-            except ArchiveLayoutError as exc:
-                print(f"❌ {exc} No bundle was written.")
-                return 1
+            total_bytes, unreadable = _estimate_selected_bytes(mc, selected)
             total_mb = total_bytes / (1024 * 1024)
             if total_mb > 500:
                 print(f"⚠️  {mc} is {total_mb:.0f} MB — snapshot may be large and slow")
@@ -912,7 +905,7 @@ def snapshot_main(
         _audit("snapshot_rejected", f"reason=unpinnable_staging detail={exc}")
         print(f"❌ {exc}")
         return 1
-    except (UnsafeComponentRoot, ArchiveLayoutError) as e:
+    except UnsafeComponentRoot as e:
         # Raised before the archive was published, so this is a clean refusal rather than
         # a crash. Reported as one, for the same reason as the refusal above.
         _audit("snapshot_rejected", f"reason=unsafe_component_root detail={e}")
@@ -1640,13 +1633,6 @@ def restore_main(argv: list[str] | None = None, *, parsed: argparse.Namespace | 
                         f"reason=partial_replace_absent_tree from={snap_path.name}",
                     )
                     return 1
-        from kiro_crew.archive_layout import require_writable_archive_layout
-
-        try:
-            require_writable_archive_layout(mc, components)
-        except (OSError, ValueError) as exc:
-            print(f"❌ {exc}")
-            return 1
         if rejected_named and components is not None and NAMED_WORKSPACES in components:
             print(
                 f"❌ This archive contains {len(rejected_named)} entr"

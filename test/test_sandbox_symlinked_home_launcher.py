@@ -377,19 +377,7 @@ class _ReAimingAtTheLastMask(CoveringLibc):
 
 
 @_LINUX_ONLY
-@pytest.mark.parametrize(
-    "sealed_generation, answer",
-    [
-        # The alias read by itself: the home carries no sealed root of its own.
-        (False, "now that the masks are placed"),
-        # The home's sealed memory-generation parent is re-read after every mask too,
-        # and sees the same re-aim first.
-        (True, "now that every mask is placed"),
-    ],
-)
-def test_the_post_mount_alias_read_runs_after_every_hiding_mount(
-    symlinked_home, tmp_path, sealed_generation, answer
-) -> None:
+def test_the_post_mount_alias_read_runs_after_every_hiding_mount(symlinked_home, tmp_path) -> None:
     """Ordering is the guarantee: the second read sits after the last mask, the ssh one.
 
     A re-aim that lands while the ``~/.ssh`` mask is being bound -- after the first
@@ -409,21 +397,14 @@ def test_the_post_mount_alias_read_runs_after_every_hiding_mount(
         real_ssh.rename(moved / ".ssh")
         _re_aim_home(tmp_path, "elsewhere")
 
-    child = _child_plan(plan)
-    sealed = [root for root in child["seal_windowed_masks"] if root.startswith(str(data_home))]
-    assert sealed, "the plan seals no root inside the data home: the fixture drifted"
-    if not sealed_generation:
-        child["seal_windowed_masks"] = [
-            root for root in child["seal_windowed_masks"] if root not in sealed
-        ]
     libc = _ReAimingAtTheLastMask(real_ssh, _re_aim)
-    run = launch(tmp_path, child, libc=libc, environ={"HOME": str(link_home)})
+    run = launch(tmp_path, _child_plan(plan), libc=libc, environ={"HOME": str(link_home)})
 
     refused = refusal(program.run_child, run, ["/usr/bin/env", "kiro-cli"])
 
     assert libc.fired, "the ~/.ssh mask was never bound"
     assert libc.calls[-1].target_path == str(real_ssh), "the ~/.ssh mask is not the last mount"
-    assert refused is not None and answer in refused
+    assert refused is not None and "now that the masks are placed" in refused
     assert run.execs == []
 
 

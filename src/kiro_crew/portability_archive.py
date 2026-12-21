@@ -117,7 +117,7 @@ def _in_rebuildable_dir(rest: tuple[str, ...]) -> bool:
 def _mc_dir() -> Path:
     from kiro_crew.cron_service.store_location import LEGACY_CRONS_FILE, migrate_legacy_store
 
-    home = config_dir()  # The same validated, stable home as snapshot and store routing.
+    home = Path(os.environ.get("KIROCREW_HOME", config_dir()))
     if os.path.lexists(home / LEGACY_CRONS_FILE):
         migrate_legacy_store(home)  # for the reason ``snapshot_components._mc_dir`` gives
     return home

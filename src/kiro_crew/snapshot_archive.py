@@ -734,12 +734,10 @@ def _restage_databases(
     its byte copy stays (deleting it is data loss), but the bundle then holds a database
     that was not copied consistently.
     """
-    # Enumerate only what the staging walk admitted. In a split home the stable
-    # workspace can contain an obsolete memory tree which must not even be walked.
-    for dst in sorted(dst_dir.rglob("*")):
-        if dst.suffix not in _DB_SUFFIXES:
+    for src in sorted(src_dir.rglob("*")):
+        if src.suffix not in _DB_SUFFIXES:
             continue
-        src = src_dir / dst.relative_to(dst_dir)
+        dst = dst_dir / src.relative_to(src_dir)
         # The DESTINATION first, before the source is stat-ed: an entry the walk declined
         # has no byte copy here, and the walk already reported it, so it is not recorded
         # in MANIFEST.json twice. `lstat`, not `exists()`, so a link planted at the name
@@ -861,9 +859,7 @@ def _staging_is_pinned(*, allow_unpinned: bool, what: str) -> bool:
     )
 
 
-def _staging_ignore(
-    tree: str, root: Path, *, split_workspace: bool = False
-) -> Callable[[str, list[str]], set[str]]:
+def _staging_ignore(tree: str, root: Path) -> Callable[[str, list[str]], set[str]]:
     """The names the staging walk leaves out of the component tree *tree* rooted at *root*.
 
     Two rules composed. The by-NAME rule is the one every tree always had: SQLite sidecars
@@ -877,8 +873,6 @@ def _staging_ignore(
     Receives ``(directory_by_name, contents)`` exactly as ``shutil.copytree``'s ``ignore``
     does; both staging walks call it that way.
     """
-    from kiro_crew.archive_layout import is_memory_shadow
-
     by_name = shutil.ignore_patterns("hygiene_data", "insert_facts*.py", *_DB_SIDECAR_GLOBS)
     tree_parts = PurePosixPath(tree).parts
     root_str = str(root)
@@ -890,11 +884,7 @@ def _staging_ignore(
         for name in contents:
             parts = (*tree_parts, *below, name)
             # Derived layouts must not reach SQLite backup: a hot journal needs a write.
-            if (
-                (split_workspace and parts[:-1] == ("workspace",) and is_memory_shadow(name))
-                or _is_host_local(parts)
-                or is_graph_layout_file(parts)
-            ):
+            if _is_host_local(parts) or is_graph_layout_file(parts):
                 skipped.add(name)
         return skipped
 
