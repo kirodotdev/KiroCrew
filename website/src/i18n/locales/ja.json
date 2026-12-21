@@ -5483,7 +5483,7 @@
       "diagnostics_in_files_other": "{{n}} 個のファイルで",
       "done": "完了",
       "download_zip": "Zip をダウンロード",
-      "include_logs_hint": "ゲートウェイ + kiro-cli ログ。クラッシュレポートのみを送信するにはオフにしてください。",
+      "include_logs_hint": "ゲートウェイ + kiro-cli ログ。チャットの内容や個人情報が含まれることがあります。クラッシュレポートのみを送信するにはオフにしてください。",
       "include_recent_logs": "最近のログを含める",
       "note_placeholder": "例：更新後、すべてのメッセージが「process exited (rc=None)」で失敗します。",
       "open_github_issue": "GitHub イシューを開く",

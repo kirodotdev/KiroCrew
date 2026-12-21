@@ -5703,7 +5703,7 @@
       "diagnostics_in_files_other": "dans {{n}} fichiers",
       "done": "Terminé",
       "download_zip": "Télécharger le zip",
-      "include_logs_hint": "Journaux de la passerelle et de kiro-cli. Désactivez pour n’envoyer que les rapports de plantage.",
+      "include_logs_hint": "Journaux de la passerelle et de kiro-cli, qui peuvent contenir le texte des conversations et des données personnelles. Désactive pour n’envoyer que les rapports de plantage.",
       "include_recent_logs": "Inclure les journaux récents",
       "note_placeholder": "ex. : chaque message échoue avec « process exited (rc=None) » depuis la mise à jour.",
       "open_github_issue": "Ouvrir un ticket GitHub",

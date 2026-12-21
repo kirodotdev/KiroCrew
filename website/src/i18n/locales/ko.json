@@ -5483,7 +5483,7 @@
       "diagnostics_in_files_other": "파일 {{n}}개에서",
       "done": "완료",
       "download_zip": "zip 다운로드",
-      "include_logs_hint": "게이트웨이 + kiro-cli 로그입니다. 크래시 보고서만 보내려면 끄세요.",
+      "include_logs_hint": "게이트웨이 + kiro-cli 로그입니다. 채팅 내용과 개인 정보가 들어 있을 수 있습니다. 크래시 보고서만 보내려면 끄세요.",
       "include_recent_logs": "최근 로그 포함",
       "note_placeholder": "예: 업데이트 후 모든 메시지가 ‘process exited (rc=None)’로 실패합니다.",
       "open_github_issue": "GitHub 이슈 열기",

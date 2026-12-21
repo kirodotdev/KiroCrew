@@ -5703,7 +5703,7 @@
       "diagnostics_in_files_other": "en {{n}} archivos",
       "done": "Listo",
       "download_zip": "Descargar zip",
-      "include_logs_hint": "Registros del Gateway y de kiro-cli. Desactívalo para enviar solo los informes de fallos.",
+      "include_logs_hint": "Registros del Gateway y de kiro-cli, que pueden contener texto del chat y datos personales. Desactívalo para enviar solo los informes de fallos.",
       "include_recent_logs": "Incluir los registros recientes",
       "note_placeholder": "p. ej. Todos los mensajes fallan con \"process exited (rc=None)\" después de actualizar.",
       "open_github_issue": "Abrir incidencia en GitHub",

@@ -5593,7 +5593,7 @@
       "diagnostics_in_files_other": "{{n}}টি ফাইলে",
       "done": "সম্পন্ন",
       "download_zip": "zip ডাউনলোড করুন",
-      "include_logs_hint": "Gateway + kiro-cli লগ। শুধু ক্র্যাশ রিপোর্ট পাঠাতে এটি বন্ধ করুন।",
+      "include_logs_hint": "Gateway + kiro-cli লগ, যাতে চ্যাটের লেখা আর ব্যক্তিগত তথ্য থাকতে পারে। শুধু ক্র্যাশ রিপোর্ট পাঠাতে এটি বন্ধ করো।",
       "include_recent_logs": "সাম্প্রতিক লগ যুক্ত করুন",
       "note_placeholder": "যেমন: আপডেটের পর প্রতিটি মেসেজ “process exited (rc=None)” দিয়ে ব্যর্থ হচ্ছে।",
       "open_github_issue": "GitHub-এ issue খুলুন",

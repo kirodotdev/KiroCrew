@@ -7163,7 +7163,7 @@
       "diagnostics_secrets_redacted_other": "{{n}} gizli bilgi maskelendi",
       "done": "Bitti",
       "download_zip": "Zip dosyasını indir",
-      "include_logs_hint": "Ağ geçidi + kiro-cli günlükleri. Yalnızca kilitlenme raporlarını göndermek için kapatın.",
+      "include_logs_hint": "Ağ geçidi + kiro-cli günlükleri; sohbet metni ve kişisel bilgiler içerebilir. Yalnızca kilitlenme raporlarını göndermek için kapatın.",
       "include_recent_logs": "Son günlükleri dahil et",
       "note_placeholder": "ör. Güncellemeden sonra her ileti “process exited (rc=None)” hatasıyla başarısız oluyor.",
       "open_github_issue": "GitHub sorun kaydı aç",
