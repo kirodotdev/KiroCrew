@@ -909,7 +909,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                     stop=_stop,
                 )
                 if _by := override_answered_by(state, slot, turn, _override_key, event, stop=_stop):
-                    _bg().note_timed_grant_call(event, _by == "yolo", session_key)  # YOLO alone
+                    _bg().note_timed_grant_call(event, _by == "yolo", _bg().grant_chat(slot, turn))
                     return await _answer_override_by_grant(turn, event, turn._deny_override, _by)
                 _bg().note_card_call(event, slot.key)  # its card, which a YOLO may answer
                 return None
@@ -1722,8 +1722,8 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
             return _Flow.CONTINUE
         if await _pre_tool_hooks_refused(turn, event, validated_tool):
             return _Flow.CONTINUE
-        # Read before the approval's await, which the timed grant may outlive.
-        _yolo_only = yolo_active and not (slot_trusted or afm_allows) and _bg().timed_grant_on(slot)
+        _yolo_only = yolo_active and not (slot_trusted or afm_allows)
+        _yolo_by = _bg().timed_grant_chat(slot, turn) if _yolo_only else None  # before the await
         # always=False — Kiro Crew owns trust scope; per-call request_permission
         # is required for PreToolUse hooks to run on every tool invocation.
         approval_sent = await client.approve_tool(event.request_id, **_deny_waiver_kwargs(turn))
@@ -1733,7 +1733,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
         _wt_note_approved(turn, event)
         if (slot_trusted or yolo_active) and not afm_allows:
             note_grant_approved_call(turn, event)
-        _bg().note_timed_grant_call(event, _yolo_only, checked=True)
+        _bg().note_timed_grant_call(event, _yolo_by is not None, _yolo_by or "", checked=True)
         _tool_title = _broadcast_auto_tool(state, slot, event)
         # Defense-in-depth: re-redact before the sel log (idempotent).
         _tool_title, _ = redact_exfiltration_urls(_tool_title)
