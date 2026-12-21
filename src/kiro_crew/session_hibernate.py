@@ -2,7 +2,8 @@
 
 The idle sweep (``session_cleanup._expire_idle``) ends a resumable KAS session's
 resident copy once it has been idle past ``session_idle_clock.hibernate_limit``
-(five minutes; at once after a turn no person sent). The end is the ordinary
+(1,800 s on a shared process; on a process of its own 300 s, or 60 s after a turn
+no person sent; never past the idle timeout already in force). The end is the ordinary
 ``reset``: on a shared process it evicts the session with ``session/close`` and
 returns its lease (the process dies with its last holder), on a process of its
 own it ends the process. The conversation stays on disk, and the next message

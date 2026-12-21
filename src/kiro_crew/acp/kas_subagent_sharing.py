@@ -5,6 +5,9 @@ opens a session on the chat's own process (``subagent_manager/run_start.py``),
 where the engine dedupes MCP servers across sessions by server config and
 resolved cwd. So a sub-agent in the pool cwd joins the chat's user servers
 instead of starting its own fleet, and only its own per-session Crew servers start.
+With the runtime fabric on each user server's declaration carries its chat's scope,
+and the sub-agent takes its chat's (``kas_mcp_session_scope.share_parent_scope``), so
+the dedupe still joins them.
 
 Membership says the harness can; this says the one process in hand can. A KAS
 process may take sub-agents only when all hold, and otherwise every sub-agent
@@ -21,7 +24,9 @@ gets a dedicated process, as before:
 - it was not spawned under a looser ``agent.sandbox`` tier than a dedicated
   start would get now (``sandbox_tier_tightened``);
 - it does not serve other chats (``chat_runtime_sharing``), so a sub-agent never
-  lands on a process another chat holds the lease to;
+  lands on a process another chat holds the lease to. With the runtime fabric on
+  this one check is not asked (``AcpProvider.is_session_sharing_eligible``): chats
+  of one trust scope share a process by default, and their sub-agents join it;
 - this gateway does not serve the MCP registry loopback site
   (``kas_registry_loopback.host_is_registry_governed``), which tells a session
   by its engine process and so needs one session per process.
