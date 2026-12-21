@@ -370,6 +370,10 @@ export function isAuthBannerShown(): boolean {
  * exchange. A consumer that acts on recovery (dropping a stale auth failure)
  * must read the second; a consumer that only mirrors banner presence reads
  * the first.
+ *
+ * A refresh that rotated the session, silent or scheduled, is
+ * `mc-auth-renewed`, emitted by `refreshOnce` itself: with no banner up,
+ * `removeAuthBanner` returns before `mc-auth-recovered`.
  */
 function _emitAuthEvent(
   kind: 'mc-auth-required' | 'mc-auth-cleared' | 'mc-auth-recovered',
