@@ -1118,10 +1118,11 @@ def ensure_agents_slice_limits(*, tasks: bool = True) -> bool:
     lowered = lowered or (tasks and (prev_tasks or 0) > total_tasks)
     logger.log(
         logging.WARNING if lowered else logging.INFO,
-        "aggregate cgroup ceiling on %s: %s, "
+        "aggregate cgroup ceiling on %s: MemoryMax=%dM MemorySwapMax=0%s, "
         "was pids.max=%s memory.max=%s (per-scope ceilings unchanged)",
         unit,
-        " ".join(cmd[5:]),
+        total_mem_mb,
+        f" TasksMax={total_tasks}" if tasks else "",
         prev_tasks or "max",
         prev_mem or "max",
     )
