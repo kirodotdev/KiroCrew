@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import git_coord, shutdown_event
 from kiro_crew.execution_context import ExecutionContext
+from kiro_crew.git_coord import WorkspacePathTooLong
 from kiro_crew.messaging import owner_grants
 from kiro_crew.task_models import Project, TaskStatus
 from kiro_crew.task_planner import auto_name
@@ -265,6 +266,8 @@ async def run(
         await self._apersist_runs()  # persist tasks so resume works after crash
         try:
             await git_coord.init_workspace(run)
+        except WorkspacePathTooLong:
+            raise
         except Exception as exc:
             logger.warning("Git coordination init failed: %s", exc)
         checkpoint = load_checkpoint_steps(spec_path, spec_content)
