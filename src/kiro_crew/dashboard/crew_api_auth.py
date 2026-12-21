@@ -196,6 +196,7 @@ APP_SERVED_ROUTES: Final = frozenset(
         ("GET", "/v1/crew/artifacts/{artifact_id}/comments"),
         ("POST", "/v1/crew/artifacts/{artifact_id}/comments"),
         ("POST", "/v1/crew/github/commands/{command_id}"),
+        ("POST", "/v1/crew/bots"),
         ("POST", "/v1/crew/knowledge/search"),
         ("POST", "/v1/crew/memory/recall"),
         ("POST", "/v1/crew/notifications"),
@@ -223,6 +224,12 @@ SECRET_EXCHANGE_ROUTES: Final = frozenset({("POST", ENTRY_TOKEN_PATH)})
 #: credential is refused there by its row (``approval_requires_first_party``), and every
 #: other bearer by the handler.
 EMBED_ROUTES: Final = frozenset({("POST", "/v1/crew/approvals/{approval_id}/decision")})
+
+#: The routes of an installed App alone that do not exist for any other credential while
+#: the ``installed_app_crew_api`` preview is off: ``404 not_found`` there, before the
+#: entitlement only an installed App's grant can hold. An installed App's own credential
+#: is paused by the preview (:data:`GRANT_PAUSED`).
+INSTALLED_PREVIEW_ROUTES: Final = frozenset({("POST", "/v1/crew/bots")})
 
 #: The :data:`APP_SERVED_ROUTES` a paused grant's credential still reaches: the app's
 #: own grant, so it can tell the user why it stopped. Every other route answers it
@@ -475,6 +482,14 @@ async def recheck_app_credential(request: web.Request) -> web.Response | None:
     )
 
 
+def _installed_preview_off() -> bool:
+    """Whether the ``installed_app_crew_api`` feature preview is off. File IO."""
+    from kiro_crew import edition_locks
+    from kiro_crew.apps.crew_api_grant import PREVIEW_NAME
+
+    return not edition_locks.preview_on(PREVIEW_NAME)
+
+
 def _wrong_path(request: web.Request, found: local_authorization.LocalCredential) -> str | None:
     """Why *found* is not honoured on the way *request* reached the gateway, else ``None``.
 
@@ -508,7 +523,8 @@ async def judge_app_credential(
     request never reaches a handler. A credential of a paused grant that would be let
     in is refused ``403 grant_paused`` instead, on every route but
     :data:`PAUSED_SERVED_ROUTES`: a new app route is covered by joining
-    :data:`APP_SERVED_ROUTES`. A request let in is counted for its grant, once, off
+    :data:`APP_SERVED_ROUTES`. On :data:`INSTALLED_PREVIEW_ROUTES` any credential but an
+    installed App's is ``404 not_found`` while the preview is off. A request let in is counted for its grant, once, off
     :data:`OWN_LIMIT_ROUTES`; past the grant's :func:`request_limit` it is
     ``429 rate_limited`` with ``Retry-After``. It is accepted only from this machine, like the
     routes that issued it, except an entry grant's token, which is accepted only on the
@@ -544,6 +560,13 @@ async def judge_app_credential(
     request["is_dashboard_user"] = False
     request[crew_api_scopes.CREDENTIAL_KEY] = found
     key = crew_api_scopes.route_key(request)
+    if (
+        key in INSTALLED_PREVIEW_ROUTES
+        and found.kind != local_authorization.KIND_INSTALLED
+        and await asyncio.to_thread(_installed_preview_off)
+    ):
+        await _audit_app_credential(request, caller, "preview_off", resources)
+        return contract_error(404, "not_found", "not found", request_id_for(request))
     refusal = crew_api_scopes.refusal_for(
         key, found.scopes, app_owner_only_routes(), found.entitlements
     )
