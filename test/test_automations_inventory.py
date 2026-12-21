@@ -167,6 +167,28 @@ def test_each_row_says_what_it_is_and_where_it_is_controlled(stores) -> None:
     assert rows["resource_subscription"][0]["open"] == "/chat?sid=chat-2"
 
 
+def test_a_heartbeat_file_saved_with_a_bom_lists_the_tasks_it_runs(tmp_path) -> None:
+    from kiro_crew import heartbeat
+
+    home, workspace = tmp_path / "home", tmp_path / "ws"
+    workspace.mkdir(parents=True)
+    path = workspace / "HEARTBEAT.md"
+    path.write_bytes(b"\xef\xbb\xbf# Tasks\n\n- foo\n- bar\n")
+    names = [r["name"] for r in inv.collect(home, workspace)["rows"]]
+    runs = [task for task, _ in heartbeat._extract_tasks(heartbeat._read_heartbeat_file(path))]
+    assert names == runs == ["foo", "bar"]
+
+
+def test_a_loop_bound_to_a_messaging_session_has_no_chat_link(stores) -> None:
+    home, workspace, ids = stores
+    nudge = home / "autonudge.json"
+    doc = json.loads(nudge.read_text(encoding="utf-8"))
+    doc["loops"][0]["slot_key"] = "slack:1700000000.000100"
+    nudge.write_text(json.dumps(doc), encoding="utf-8")
+    (loop,) = _by_source(inv.collect(home, workspace))["autonudge"]
+    assert loop["open"] is None
+
+
 def test_a_check_in_whose_bot_is_gone_has_no_open_link(stores) -> None:
     home, workspace, ids = stores
     crons = {r["id"]: r for r in _by_source(inv.collect(home, workspace))["cron"]}

@@ -252,6 +252,8 @@ _SERVICE_OFF = "off ({service} is off)"
 def _loop_rows(raw: bytes, service_on: bool = True) -> list[AutomationRow]:
     """*service_on* is AutoNudge's own switch (``autonudge.enabled``): off, the
     gateway starts no loop, so a saved one shows off with no next fire."""
+    from kiro_crew.autonudge_service.model import is_channel_key
+
     doc = json.loads(raw.decode("utf-8"))
     loops = doc.get("loops") if isinstance(doc, dict) else None
     if not isinstance(loops, list):
@@ -275,7 +277,13 @@ def _loop_rows(raw: bytes, service_on: bool = True) -> list[AutomationRow]:
                 next_fire=_stamp(row.get("next_due_ts")) if active else None,
                 last_fire=_stamp(row.get("last_fire_ts")),
                 state=_loop_state(row) if service_on else _SERVICE_OFF.format(service="AutoNudge"),
-                open=f"/chat?slot={quote(slot, safe='')}" if slot else None,
+                # A loop bound to a messaging session (`slack:<ts>`) has no dashboard
+                # slot of that key, so it gets no link, as `_chat_link` does.
+                open=(
+                    f"/chat?slot={quote(slot, safe='')}"
+                    if slot and not is_channel_key(slot)
+                    else None
+                ),
             )
         )
     return rows
@@ -287,7 +295,9 @@ def _loop_rows(raw: bytes, service_on: bool = True) -> list[AutomationRow]:
 def _heartbeat_rows(raw: bytes) -> list[AutomationRow]:
     from kiro_crew import heartbeat
 
-    content = raw.decode("utf-8")
+    # As the heartbeat reads its file (`_read_heartbeat_file`): a leading BOM is
+    # dropped, so a file saved as "UTF-8 with BOM" lists the tasks it runs.
+    content = raw.decode("utf-8-sig").strip()
     rows = []
     for index, (task, deliver) in enumerate(heartbeat._extract_tasks(content)):
         rows.append(
