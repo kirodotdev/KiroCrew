@@ -548,6 +548,56 @@ def _selected_roles_run_codex(cfg: KiroCrewConfig) -> bool:
     return ACP_BACKEND_CODEX in configured_harness_choices(cfg, failover=False)
 
 
+def _is_native_executable(binary: str) -> bool:
+    """Whether *binary* resolves to an ELF, Mach-O or PE file, which runs without Node.
+
+    Any other file, a script or a ``.cmd``/``.ps1`` wrapper whose runtime may be the
+    ``node`` on PATH, or a file that cannot be read, is not taken as native.
+    """
+    real = Path(os.path.realpath(binary))
+    try:
+        with real.open("rb") as fh:
+            magic = fh.read(4)
+    except OSError:
+        return False
+    return magic in {
+        b"\x7fELF",
+        b"\xfe\xed\xfa\xce",
+        b"\xfe\xed\xfa\xcf",
+        b"\xce\xfa\xed\xfe",
+        b"\xcf\xfa\xed\xfe",
+        b"\xca\xfe\xba\xbe",
+    } or magic.startswith(b"MZ")
+
+
+def _selected_roles_need_path_node(cfg: KiroCrewConfig, *, bundle_route: bool) -> bool:
+    """Whether a selected role runs on the ``node`` found on PATH.
+
+    Over every configured role (``configured_harness_choices``, Bot pins and
+    failover members included). A role does not when it is KAS on the bundle
+    route, whose engine runs the bundle's own Node, or a harness that serves ACP
+    from its own binary (``ACP_BACKEND_LAUNCH``) resolved to a native executable.
+    Every other harness, and a self-served one that is missing or resolves to a
+    script, counts as needing it, so a harness added later keeps the install advice.
+    """
+    from kiro_crew.acp_backends import ACP_BACKEND_LAUNCH
+    from kiro_crew.agent_sdk.drivers.acp import self_served_binary
+    from kiro_crew.crewmate_harness import configured_harness_choices
+
+    choices = configured_harness_choices(cfg)
+    if not choices:
+        return True
+    for backend in choices:
+        if backend == ACP_BACKEND_KAS and bundle_route:
+            continue
+        if isinstance(backend, str) and backend in ACP_BACKEND_LAUNCH:
+            binary = self_served_binary(backend)
+            if binary and _is_native_executable(binary):
+                continue
+        return True
+    return False
+
+
 _KIRO_VERSION_TIMEOUT_SECS = 5
 
 
@@ -850,17 +900,20 @@ def _doctor(
             installed_engine = None
         if installed_engine is not None:
             bundle_node_version = installed_engine.node_version or None
-    # The node row treats PATH's Node as unused only when EVERY selected role runs
-    # on the bundle: a Bot role on another harness (Claude's adapter, say) spawns
-    # on the Node from PATH, so its floor still fails the run.
-    # Every configured role, Bot pins and failover members included
-    # (``crewmate_harness.configured_harness_choices``).
+    # The node row treats PATH's Node as unused only when NO selected role runs on
+    # it: a Bot role on another harness (Claude's adapter, say) spawns on the Node
+    # from PATH, so its floor still fails the run.
     from kiro_crew.crewmate_harness import configured_harness_choices
 
     roles_on_bundle = bundle_route and all(
         backend == ACP_BACKEND_KAS for backend in configured_harness_choices(cfg)
     )
-    _report_node(issues, bundle_route=roles_on_bundle, bundle_node_version=bundle_node_version)
+    _report_node(
+        issues,
+        bundle_route=roles_on_bundle,
+        bundle_node_version=bundle_node_version,
+        node_unused=not _selected_roles_need_path_node(cfg, bundle_route=bundle_route),
+    )
 
     # venv detection — used by the runtime section below. Windows venvs put the
     # interpreter under .venv\Scripts\python.exe, not .venv/bin/python3, so a
