@@ -187,7 +187,7 @@ async def observe(hooks: ChannelTurnHooks, event: Any) -> None:
     """Hand a streamed *event* to *hooks*: a call's names, and ``postToolUse`` once it finished.
 
     A mid-turn agent switch (a KAS mode switch) moves the rest of the turn to the new
-    agent's hooks, as on ``kirocrew chat`` (``cli_chat_spec_hooks.switched``).
+    agent's hooks, as on ``kirocrew chat`` (``ChannelTurnHooks.switched``).
     """
     from kiro_crew.agent_sdk.drivers.acp_vocab import (
         EVENT_AGENT_SWITCHED,

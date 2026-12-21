@@ -311,6 +311,30 @@ async def test_a_member_turn_fires_the_specs_other_four_events(tmp_path, runs, s
     assert [command for command, _ in runs] == ["spawn", "prompt", "post", "stop"]
 
 
+class _UnfinishedClient(_ObservedClient):
+    """A member's KAS session whose stream ends after the reply with no completion."""
+
+    async def stream(self, message):
+        self.prompts.append(str(message))
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="Ran it.")
+
+
+@pytest.mark.asyncio
+async def test_a_member_turn_with_no_completion_fires_no_stop(tmp_path, runs, sel_rows):
+    """A stream that ends with no EVENT_COMPLETE is not a landed turn: ``stop`` stays
+    silent. Fails with the ``stop_reason is not None`` guard in ``fire_stop`` removed."""
+    _write_observer_spec()
+    agent = SimpleNamespace(
+        id="a1", role="dev", agent_name=_AGENT, session_key="channel:c1:a1", _approval_future=None
+    )
+    channel = SimpleNamespace(id="c1", trusted=True, members={}, _broadcast=MagicMock())
+    channel.post = AsyncMock()
+
+    await _stream_task(agent, channel, _UnfinishedClient(tmp_path), "run echo hi")
+    channel.post.assert_awaited()
+    assert [command for command, _ in runs] == ["spawn", "prompt"]
+
+
 class _SwitchingClient(_ObservedClient):
     """A member's KAS session that switches agent between a call and its result."""
 
