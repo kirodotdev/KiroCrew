@@ -2,11 +2,10 @@
 
 The standard sandbox seals the stores tree: on Linux the namespace launcher binds it over
 itself and remounts that bind read-only, and on macOS the Seatbelt profile denies every
-write under it. The standard sandbox also hides the generation parent, so the reader
-must refuse both an empty and a published home. For the legacy no-parent contract we
-seal the synthetic stores with a real read-only mount or Seatbelt rule, with no
-publisher. The host writes through its own view. Every child proves its view refuses
-a write before running ``snapshot_main``.
+write under it. Each test here runs the reader as a child under that real sandbox,
+``namespace_argv`` or ``sandbox_exec_argv`` with the standard tier, while the test process
+plays the gateway and writes through its own view. The child first proves its view of
+the stores refuses a write, then runs ``snapshot_main``.
 
 What runs where: macOS runs every test, since Seatbelt needs no privilege. Linux needs
 unprivileged user and mount namespaces, which the namespace-sandbox CI job provides and
@@ -31,7 +30,6 @@ from test_snapshot import _setup_fake_kirocrew, unpinnable_argv
 from kiro_crew import member_memory_backup, platform_compat, sandbox, sandbox_plan
 from kiro_crew.memory_stores import MEMORY_DB_FILE, MEMORY_STORES_DIR_NAME
 from kiro_crew.sandbox import userns_available
-from kiro_crew.sandbox_launch_mark import SANDBOX_MARKER
 
 pytestmark = pytest.mark.skipif(
     not platform_compat.IS_POSIX, reason="the sandbox backends are POSIX-only"
@@ -109,13 +107,7 @@ else:
     os.unlink(probe)
     refused = None
 rdonly = bool(os.statvfs(stores).f_flag & os.ST_RDONLY)
-try:
-    os.lstat(os.path.join(home, "memory-generation", "active", "config.json"))
-except (FileNotFoundError, PermissionError):
-    active_visible = False
-else:
-    active_visible = True
-print("VIEW " + json.dumps({"refused": refused, "rdonly": rdonly, "active_visible": active_visible}), flush=True)
+print("VIEW " + json.dumps({"refused": refused, "rdonly": rdonly}), flush=True)
 if refused is None:
     sys.exit(98)
 
@@ -168,45 +160,18 @@ def _sandboxed(argv: list[str]) -> tuple[list[str], str | None]:
     return sandbox.namespace_argv(argv, "standard"), None
 
 
-def _legacy_sealed_stores(argv: list[str], stores: Path) -> list[str]:
-    """Exercise a real read-only legacy store without lifting any product sandbox mask."""
-    assert not (stores.parent / "memory-generation").exists()
-    if sys.platform == "darwin":
-        profile = '(version 1)(allow default)(deny file-write* (subpath (param "STORES")))'
-        return ["sandbox-exec", "-D", f"STORES={stores}", "-p", profile, *argv]
-    return [
-        "unshare",
-        "--user",
-        "--map-root-user",
-        "--mount",
-        "--propagation",
-        "private",
-        "sh",
-        "-ec",
-        'mount --bind "$1" "$1"; mount -o remount,bind,ro "$1"; shift; exec "$@"',
-        "seal-test-stores",
-        str(stores),
-        *argv,
-    ]
-
-
 class Reader:
-    """The snapshot command, run as a child with the current mask or a legacy store seal.
+    """The snapshot command, run as a child inside the standard sandbox.
 
     Spawn one through the ``readers`` fixture, which closes every reader at teardown, so
     a test that fails while a reader is paused still reaps the child and its profile.
     """
 
-    def __init__(self, home: Path, out: Path, *, pause: bool, legacy: bool) -> None:
+    def __init__(self, home: Path, out: Path, *, pause: bool) -> None:
         stores = home / MEMORY_STORES_DIR_NAME
         argv = [sys.executable, "-c", _READER, str(home), str(stores), str(out)]
         argv += ["pause" if pause else "run", *unpinnable_argv()]
-        env = dict(os.environ)
-        if legacy:
-            wrapped, self._cleanup = _legacy_sealed_stores(argv, stores), None
-            env[SANDBOX_MARKER] = "1"
-        else:
-            wrapped, self._cleanup = _sandboxed([*argv, "--keep", "1"])
+        wrapped, self._cleanup = _sandboxed(argv)
         self.lines: list[str] = []
         try:
             self.child = subprocess.Popen(
@@ -217,7 +182,7 @@ class Reader:
                 stderr=subprocess.STDOUT,
                 text=True,
                 encoding="utf-8",
-                env=env,
+                env=dict(os.environ),
             )
         except BaseException:
             self._remove_profile()
@@ -267,8 +232,8 @@ class Reader:
 def readers(home) -> Iterator[Callable[..., Reader]]:
     spawned: list[Reader] = []
 
-    def spawn(out: Path, *, pause: bool = False, legacy: bool = False) -> Reader:
-        reader = Reader(home, out, pause=pause, legacy=legacy)
+    def spawn(out: Path, *, pause: bool = False) -> Reader:
+        reader = Reader(home, out, pause=pause)
         spawned.append(reader)
         return reader
 
@@ -277,8 +242,8 @@ def readers(home) -> Iterator[Callable[..., Reader]]:
         reader.close()
 
 
-def _run_reader(readers: Callable[..., Reader], out: Path, *, legacy: bool) -> Reader:
-    reader = readers(out, legacy=legacy)
+def _run_reader(readers: Callable[..., Reader], out: Path) -> Reader:
+    reader = readers(out)
     reader.finish()
     return reader
 
@@ -435,7 +400,7 @@ def test_a_snapshot_inside_the_sandbox_carries_a_closed_store(home, tmp_path, re
     db = _store_db(home)
     before = _tree(stores)
 
-    reader = _run_reader(readers, tmp_path / "out", legacy=True)
+    reader = _run_reader(readers, tmp_path / "out")
 
     assert reader.child.returncode == 0, reader.output
     _assert_sealed(reader)
@@ -464,7 +429,7 @@ def test_a_store_a_live_writer_holds_is_snapshotted_from_inside_the_sandbox(
         writer.send("commit w")
         writer.send("hold v")
         before = _tree(stores)
-        reader = readers(tmp_path / "out", pause=True, legacy=True)
+        reader = readers(tmp_path / "out", pause=True)
         reader.until("PAUSED")
         writer.send("rollback")
         writer.send("commit u")
@@ -501,7 +466,7 @@ def test_a_writer_arriving_during_the_reader_lock_copy_is_not_blocked(home, tmp_
     stores = home / MEMORY_STORES_DIR_NAME
     db = _store_db(home)
     before = _tree(stores)
-    reader = readers(tmp_path / "out", pause=True, legacy=True)
+    reader = readers(tmp_path / "out", pause=True)
     reader.until("PAUSED")
     # The reader is inside its copy, and has created nothing to get there.
     assert _tree(stores) == before
@@ -521,43 +486,11 @@ def test_a_writer_arriving_during_the_reader_lock_copy_is_not_blocked(home, tmp_
     assert _tree(stores) == before
     assert _live(db) == ("ok", _keys("k", "u"))
 
-    again = _run_reader(readers, tmp_path / "out", legacy=True)
+    again = _run_reader(readers, tmp_path / "out")
 
     assert again.child.returncode == 0, again.output
     assert _archive(tmp_path / "out", tmp_path) == ("ok", _keys("k", "u"))
     assert _tree(stores) == before
-
-
-@real_view
-@pytest.mark.parametrize("published", [False, True], ids=["empty-parent", "active-masked"])
-def test_standard_sandbox_refuses_snapshot_with_hidden_generation(
-    home, tmp_path, readers, published
-):
-    stores = home / MEMORY_STORES_DIR_NAME
-    db = _store_db(home)
-    before = _tree(stores)
-    parent = home / "memory-generation"
-    parent.mkdir(mode=0o700)
-    if published:
-        active = parent / "active"
-        active.mkdir(mode=0o700)
-        (active / "config.json").write_bytes((home / "config.json").read_bytes())
-
-    out = tmp_path / "out"
-    out.mkdir()
-    previous = out / "kirocrew-snapshot-20000101T000000Z.tar.gz"
-    previous.write_bytes(b"previous backup")
-    reader = _run_reader(readers, out, legacy=False)
-
-    _assert_sealed(reader)
-    assert not reader.view()["active_visible"], reader.output
-    assert reader.child.returncode == 1, reader.output
-    assert "sandbox hides the memory generation" in reader.output
-    assert "No bundle was written" in reader.output
-    assert list(out.iterdir()) == [previous]
-    assert previous.read_bytes() == b"previous backup"
-    assert _tree(stores) == before
-    assert _live(db) == ("ok", _keys("k"))
 
 
 @real_view

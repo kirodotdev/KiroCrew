@@ -86,10 +86,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # only to REFUSE a file whose rules, crons or carried files hold a
         # credential-shaped string. It returns no redacted text.
         "crewmate_bundle.py",
-        # Gate-side: the first-run memory import runs `redact_credentials` on the base
-        # config's string values only to REFUSE a config that holds an inline secret.
-        # It returns no redacted text.
-        "memory_cloud_sync/restore_layout.py",
         # The on-demand channel SDK installer: `redact_url` cuts pip's output and
         # the index it names to scheme and host before they reach the gateway log
         # and the install error, so a mirror credential in a URL is never logged.

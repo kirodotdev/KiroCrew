@@ -157,9 +157,6 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # DIRECTORY rather than a leaf file, because the day files rotate by name and
     # the append pins the directory itself.
     "diag",
-    # Permanent private parent. The gateway publishes active/ from pending/ inside
-    # this directory; the inode masked before a spawn must never be replaced.
-    "memory-generation",
     # Channel credentials. Already file-masked in cc/strict via ``_CC_FILES``; listing
     # it here extends the same treatment to standard, where a spawned command could
     # otherwise read every Slack/Discord token off disk.
@@ -537,9 +534,7 @@ assert _CREW_UNREADABLE_MASK_LEAVES <= set(_CREW_HIDDEN_LEAVES)
 #: the private-state allocator returns none, and the deepseek and strands gate probes
 #: refuse the session, as for any failed allocation. Each entry must also be in
 #: ``_CREW_HIDDEN_LEAVES``, which is what masks it.
-#:
-#: The generation parent has no windows: keep its empty stand-in read-only too.
-_CREW_SEALED_MASK_LEAVES: tuple[str, ...] = ("scratch", "memory-generation")
+_CREW_SEALED_MASK_LEAVES: tuple[str, ...] = ("scratch",)
 
 #: Crew-home leaves masked at a RELOCATED data home on top of ``_CREW_HIDDEN_LEAVES``:
 #: the secret vault. The tier lists name the vault only at its two ``$HOME``-joined

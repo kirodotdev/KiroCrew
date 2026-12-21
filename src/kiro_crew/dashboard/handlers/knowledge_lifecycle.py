@@ -76,9 +76,7 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.knowledge")
 
 def _create_embedder(app):
     """Create embedder from Kiro Crew config. Returns None if disabled/unavailable."""
-    from kiro_crew.config.paths import base_config_path
-
-    cfg_path = base_config_path(config_dir())
+    cfg_path = config_dir() / "config.json"
     try:
         cfg = json.loads(read_config_text(cfg_path)) if cfg_path.exists() else {}
     except Exception:

@@ -330,27 +330,24 @@ class StoreLocal:
         the steps its own history writers take: the same admission and lock, the same
         write, the same search index update.
         """
-        from kiro_crew.memory_paths import store_admission
-
         memory = self._memory()
-        with store_admission(memory, writer=True):
-            if self._private:
-                vectors = self._vectors()
-                with vectors._db_lock:
-                    vectors.db.execute("BEGIN IMMEDIATE")
-                    try:
-                        vectors._write_history(day, "")
-                        vectors.db.commit()
-                    except BaseException:
-                        vectors.db.rollback()
-                        raise
-                return
-            path = memory._history_dir / f"{day}.md"
-            with memory._writer_lock(memory._history_dir):
-                if memory._files.exists(path):
-                    memory._atomic_write_text(path, "")
-                    memory._index_file(path, "")
-            memory._invalidate_history_cache()
+        if self._private:
+            vectors = self._vectors()
+            with vectors._db_lock:
+                vectors.db.execute("BEGIN IMMEDIATE")
+                try:
+                    vectors._write_history(day, "")
+                    vectors.db.commit()
+                except BaseException:
+                    vectors.db.rollback()
+                    raise
+            return
+        path = memory._history_dir / f"{day}.md"
+        with memory._files.lock(memory._history_dir):
+            if memory._files.exists(path):
+                memory._atomic_write_text(path, "")
+                memory._index_file(path, "")
+        memory._invalidate_history_cache()
 
 
 _Delete = Callable[[StoreLocal, str, str], Awaitable[bool]]

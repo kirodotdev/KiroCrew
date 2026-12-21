@@ -7,7 +7,7 @@ import errno
 import ntpath
 import os
 import stat as _stat_mod
-from pathlib import Path, PurePath
+from pathlib import PurePath
 from typing import TYPE_CHECKING, BinaryIO, NamedTuple
 
 from aiohttp import web
@@ -34,7 +34,6 @@ if TYPE_CHECKING:
         config_dir,
         is_sensitive_path,
         logger,
-        memory_home,
         open_access_control_source,
         pinned_fs,
         pinned_parent_replace_supported,
@@ -135,13 +134,11 @@ def _is_live_memory_store_file(path: str) -> bool:
         target = os.stat(path)
     except OSError:
         return False
-    home = Path(config_dir())
-    for root in {home, memory_home(home)}:
-        store = str(root / MEMORY_DB_FILE)
-        for name in (store, *(store + suffix for suffix in SQLITE_SIDECAR_SUFFIXES)):
-            with contextlib.suppress(OSError):
-                if os.path.samestat(target, os.stat(name)):
-                    return True
+    store = os.path.join(config_dir(), MEMORY_DB_FILE)
+    for name in (store, *(store + suffix for suffix in SQLITE_SIDECAR_SUFFIXES)):
+        with contextlib.suppress(OSError):
+            if os.path.samestat(target, os.stat(name)):
+                return True
     return False
 
 

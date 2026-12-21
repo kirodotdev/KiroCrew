@@ -39,7 +39,6 @@ import zlib
 from collections.abc import Callable, Iterable
 from contextlib import closing
 from datetime import datetime, timezone
-from functools import wraps
 from itertools import chain, islice
 from pathlib import Path
 from uuid import uuid4
@@ -48,14 +47,7 @@ from kiro_crew import member_memory_backup
 from kiro_crew import memory_record_metadata as record_meta
 from kiro_crew import platform_compat
 from kiro_crew._sqlite_compat import sqlite3
-from kiro_crew.archive_layout import (
-    ArchiveLayoutError,
-    require_backup_path,
-    require_backup_source,
-    require_visible_backup_home,
-)
 from kiro_crew.atomic_write import atomic_write, fsync_dir, replace_with_retry
-from kiro_crew.memory_paths import path_writer
 from kiro_crew.memory_stores import (
     DEFAULT_MEMORY_STORE,
     MEMBER_BACKUPS_DIR_NAME,
@@ -127,13 +119,9 @@ class MemoryBackupFailed(RuntimeError):
 
 def backup_dir_for(db_path: Path) -> Path:
     """Where *db_path*'s backups live. Does not create anything."""
-    require_backup_path(db_path)
     if member_memory_backup.is_member_store(db_path):
         return member_memory_backup.backup_directory(db_path)
-    out = db_path.parent / BACKUP_DIR_NAME
-    if platform_compat.is_link_or_junction(out):
-        raise ArchiveLayoutError("The memory backup directory is redirected.")
-    return out
+    return db_path.parent / BACKUP_DIR_NAME
 
 
 def _stamp(now: datetime | None = None) -> str:
@@ -180,19 +168,6 @@ def _sandboxed_backup_hint(exc: BaseException | None) -> str | None:
     )
 
 
-def _backup_writer(method):
-    @wraps(method)
-    def guarded(db_path, *args, **kwargs):
-        # A sandbox can see an empty generation parent. Reject that view before
-        # creating even a lock file, as for every other backup operation.
-        require_backup_path(db_path)
-        with path_writer(db_path):
-            return method(db_path, *args, **kwargs)
-
-    return guarded
-
-
-@_backup_writer
 def backup_store(db_path: Path, *, now: datetime | None = None) -> Path | None:
     """Copy *db_path* consistently into its backup directory. ``None`` if there is nothing.
 
@@ -209,7 +184,6 @@ def backup_store(db_path: Path, *, now: datetime | None = None) -> Path | None:
     """
     from kiro_crew.memory_startup import require_memory_ready
 
-    require_backup_source(db_path)
     require_memory_ready(named_store_of_db(db_path))
     if member_memory_backup.is_member_store(db_path):
         # The DIRECTORY, not the database file: a member store is declared in config
@@ -257,7 +231,6 @@ def backup_store(db_path: Path, *, now: datetime | None = None) -> Path | None:
             if probe.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise MemoryBackupFailed(f"the staged copy of {db_path} failed its integrity check")
         platform_compat.restrict_to_owner(partial)
-        require_backup_source(db_path)  # Publication may have retired this open store.
         replace_with_retry(partial, target)
         return target
     except MemoryBackupFailed:
@@ -356,7 +329,6 @@ def list_backups(db_path: Path, *, stamped_only: bool = False) -> list[Path]:
     return [path for _, _, path in keyed]
 
 
-@_backup_writer
 def prune_backups(db_path: Path, keep: int = DEFAULT_KEEP, *, now: datetime | None = None) -> int:
     """Delete all but the *keep* newest backups of *db_path*. Returns how many went.
 
@@ -413,7 +385,6 @@ def _plain_form(backup: Path) -> Path:
     return backup.with_name(backup.name.removesuffix(COMPRESSED_SUFFIX))
 
 
-@_backup_writer
 def compress_old_backups(
     db_path: Path,
     *,
@@ -583,7 +554,6 @@ def back_up_all_stores(
     """
     from kiro_crew.memory_startup import require_memory_prepared, require_memory_ready
 
-    require_visible_backup_home()
     require_memory_prepared()
     result = {"backed_up": 0, "skipped": 0, "pruned": 0, "failed": 0}
     stamp = now or datetime.now(timezone.utc)
@@ -710,15 +680,11 @@ def restore_from_backup(backup: Path, store: str = DEFAULT_MEMORY_STORE) -> Path
     require_memory_ready(store, allow_failed=True)
     if not backup.is_file():
         raise FileNotFoundError(f"backup {backup} does not exist")
+    if store != DEFAULT_MEMORY_STORE:
+        member_target = resolve_store_path(store)
+        if member_memory_backup.is_member_store(member_target):
+            return member_memory_backup.stage_restore(backup, member_target)
     target = resolve_store_path(store)
-    require_backup_path(target)
-    with path_writer(target):
-        if store != DEFAULT_MEMORY_STORE and member_memory_backup.is_member_store(target):
-            return member_memory_backup.stage_restore(backup, target)
-        return _stage_v1_restore(backup, target, store)
-
-
-def _stage_v1_restore(backup: Path, target: Path, store: str) -> Path:
     if target.name != MEMORY_DB_FILE:  # pragma: no cover - resolver contract
         raise ValueError(f"{target} is not a memory store file")
     out = backup_dir_for(target)
@@ -912,7 +878,6 @@ def _quarantine_invalid_v1_pending(db_path: Path, out: Path) -> bool:
     return True
 
 
-@_backup_writer
 def cancel_pending_restore(db_path: Path) -> bool:
     """Cancel an unpublished restore, retaining current memory and source backup."""
     if member_memory_backup.is_member_store(db_path):
@@ -938,7 +903,6 @@ def cancel_pending_restore(db_path: Path) -> bool:
             return True
 
 
-@_backup_writer
 def _apply_pending_v1_restore(db_path: Path) -> str | None:
     """Startup only: preserve the closed database/WAL pair and recover partial moves.
 

@@ -23,7 +23,6 @@ from kiro_crew.config.paths import (
     OUTBOX_DIR_NAME,
     _default_workspace_base,
     _safe_dir_name,
-    base_config_path,
     config_dir,
     config_package_dir,
 )
@@ -335,7 +334,7 @@ def outbox_dir() -> Path:
 
 
 def config_path() -> Path:
-    return base_config_path(config_dir())
+    return config_dir() / "config.json"
 
 
 def read_config_text(path: Path) -> str:
@@ -351,10 +350,6 @@ def read_config_text(path: Path) -> str:
     ``agent._load_json`` strip the same mark with
     :func:`~kiro_crew.user_json.strip_utf8_bom` directly.
     """
-    from kiro_crew.config.paths import is_retired_base
-
-    if is_retired_base(path):
-        raise RuntimeError("The base configuration moved; reload the active path.")
     return strip_utf8_bom(path.read_text(encoding="utf-8"))
 
 
@@ -617,8 +612,8 @@ def memory_cloud_sync_dir() -> Path:
     ``instance.json`` (this data home's instance id and name), one ``<namespace>.json``
     (the listing cursor and, per cloud record, the local item paired with it and a
     content digest; never memory text), ``status.json`` (when the next round is due
-    and what the last one did, in counts) and ``restore.json`` (the one-time load from
-    another instance, if any: its source id, a count and times). A row decides which local item a removal the
+    and what the last one did, in counts) and ``launch-import.json`` (the one-time import from
+    another instance, if any: its source, owner, destination and count). A row decides which local item a removal the
     owner made in Kiro Files deletes and which cloud record a missing local item
     deletes, so a writable copy would let an agent have a pass delete memory of its
     choosing: READONLY in the sandbox, written only by the gateway's sync pass.

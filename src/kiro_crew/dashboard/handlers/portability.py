@@ -17,7 +17,6 @@ from aiohttp import web
 from aiohttp.multipart import BodyPartReader
 
 from kiro_crew import pinned_fs, platform_compat
-from kiro_crew.archive_layout import ArchiveLayoutError
 from kiro_crew.config.paths import kiro_agents_dir
 from kiro_crew.dashboard import part_stream
 from kiro_crew.dashboard.folder_portability import live_folder_merge
@@ -312,13 +311,6 @@ async def api_portability_export(request: web.Request) -> web.StreamResponse:
             include_sessions=include_sessions,
             memory_only=memory_only,
             include_agent_templates=include_agent_templates,
-        )
-    except ArchiveLayoutError as exc:
-        _sel().log_api_access(
-            caller=caller, operation="portability.export", outcome="denied", error=str(exc)
-        )
-        return web.json_response(
-            {"error": str(exc), "code": "archive_layout_unsupported"}, status=409
         )
     except Exception as e:
         logger.exception("Export planning failed")

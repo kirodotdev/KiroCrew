@@ -209,12 +209,7 @@ def test_the_production_plan_seals_the_scratch_root_around_its_windows(
     spellings = {str(live_home / prefix / "scratch") for prefix in (".kiro/crew", ".kirocrew")}
     assert spellings <= set(wire["sensitive_dirs"])
     assert own in wire["private_dirs"] and tree in wire["private_dirs"]
-    # The memory generation parent is sealed with it: it has no window, so its whole
-    # stand-in is read-only.
-    generation = {
-        str(live_home / prefix / "memory-generation") for prefix in (".kiro/crew", ".kirocrew")
-    }
-    assert set(wire.get("seal_windowed_masks", [])) == spellings | generation
+    assert set(wire.get("seal_windowed_masks", [])) == spellings
     # The scratch root is a tier mask, so the caller opt-in still does not reach it.
     assert wire["seal_windowless_masks"] == []
 

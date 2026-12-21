@@ -40,7 +40,7 @@ from typing import Any
 
 from kiro_crew.memory_cloud_sync import control
 from kiro_crew.memory_cloud_sync import instance as sync_instance_id
-from kiro_crew.memory_cloud_sync import records, restore_record
+from kiro_crew.memory_cloud_sync import records
 from kiro_crew.memory_cloud_sync import state as sync_state
 from kiro_crew.memory_cloud_sync.cloud import (
     AUDIT_ROUND,
@@ -78,15 +78,13 @@ _RECORD_KEYS = ("instance_record_at", "instance_record_name")
 _REFUSED_KINDS = frozenset((KIND_SIGN_IN, KIND_ACCOUNT_UNVERIFIED, KIND_DISABLED, KIND_FORBIDDEN))
 
 
-#: One user of the home's stores at a time: a round, or the dashboard's one-time load
-#: (:mod:`.restore_live`). One lock per event loop; a gateway has one loop.
 _STORE_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
     weakref.WeakKeyDictionary()
 )
 
 
 def store_lock() -> asyncio.Lock:
-    """The lock a round and a one-time load hold while they read or write the stores."""
+    """The lock rounds hold while they read or write the stores."""
     return _STORE_LOCKS.setdefault(asyncio.get_running_loop(), asyncio.Lock())
 
 
@@ -211,11 +209,7 @@ async def _verify_registration(
         source = await registry.registration(instance.source_id)
         if source.owner_binding != instance.owner_binding:
             raise CloudError("BindUpload", KIND_ACCOUNT_UNVERIFIED)
-        # A dashboard restore must never bootstrap or recreate its existing registration.
-        from kiro_crew.memory_generation import memory_home
-
-        registered_restore = memory_home(_dir().parent) != _dir().parent
-        if not registered_restore and instance.first_sign_in is None:
+        if instance.first_sign_in is None:
             instance = await asyncio.to_thread(
                 instance.pin_first_login, _dir(), session.credential_pin, sign_in
             )
@@ -305,8 +299,6 @@ async def _run_round() -> dict[str, Any]:
     status["sign_in"] = sign_in or ""
     if refused:
         status["stopped"] = refused
-    elif await asyncio.to_thread(restore_record.upload_blocked, _dir()):
-        status["stopped"] = "restore_incomplete"
     elif sign_in is None:
         status["stopped"] = KIND_SIGN_IN
     else:

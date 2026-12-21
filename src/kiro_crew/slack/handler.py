@@ -78,7 +78,7 @@ from kiro_crew.config.loader import (  # noqa: F401 - read by the owners
     read_merged_config_files,
     update_config_locked,
 )
-from kiro_crew.config.paths import base_config_path, kiro_agents_dir, peek_data_home
+from kiro_crew.config.paths import kiro_agents_dir, peek_data_home
 from kiro_crew.config.resolution import _deep_merge  # noqa: F401 - read by the owners
 from kiro_crew.constants import (  # noqa: F401 - read by the owners
     DENY_CAUSE_APPROVAL_TIMEOUT,
@@ -733,7 +733,7 @@ def _build_phase_emojis(
 # there are no overrides to read, so peek first and load only when the file --
 # and therefore the directory -- already exists.
 try:
-    if (base_config_path(peek_data_home())).is_file():
+    if (peek_data_home() / "config.json").is_file():
         _overrides = KiroCrewConfig.load().slack.reactions
     else:
         _overrides = {}

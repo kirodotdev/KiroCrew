@@ -727,9 +727,10 @@ def probe_kiro_cli_auth(ctx: ProbeContext) -> dict[str, Any]:
 
 def probe_embedding_coverage(ctx: ProbeContext) -> dict[str, Any]:
     pid = "embedding_coverage"
-    from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, resolve_store_path
+    from kiro_crew.config.loader import config_dir
+    from kiro_crew.memory_stores import MEMORY_DB_FILE
 
-    path = resolve_store_path(DEFAULT_MEMORY_STORE)
+    path = config_dir() / MEMORY_DB_FILE
     if not path.is_file():
         return finding(pid, OK, "There is no vector memory yet.")
     dim = int(ctx.cfg.memory.embedding_dim)

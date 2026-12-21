@@ -122,7 +122,7 @@ def _publish(home: Path, restored: Path, base: dict, receipt: dict) -> None:
     _replace_sync(home, restored)
     _write_config(home, base, roster)
     path = home / "memory_cloud_sync" / launch_empty.RECEIPT
-    atomic_write(path, json.dumps(receipt), restrict_to_owner=True)
+    atomic_write(path, json.dumps(receipt), fsync=True, restrict_to_owner=True)
     if json.loads(path.read_bytes()) != receipt or any(
         _digest(home / rel) != expected for rel, expected in checks.items()
     ):

@@ -577,9 +577,6 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
     pod_os_home = (
         os.environ.get("KIROCREW_OS_HOME") if os.environ.get("KIROCREW_POD") == "1" else None
     )
-    from kiro_crew.sandbox_memory_generation import refuse_generation_grants
-
-    refuse_generation_grants(request, home, pod_os_home)
     relocated_policy_cache_dirs = tuple(_relocated_policy_cache_dirs())
     md_notebook_degraded_dirs = tuple(_md_notebook_degraded_mask_dirs())
     voice_runtime_roots = tuple(_voice_runtime_sandbox_paths())

@@ -7,8 +7,8 @@ Two controls on this machine decide it, before the Kiro service is asked anythin
   administrator sets in ``security_policy.json`` and nothing in the data home can lift.
 
 :func:`refusal` is the one answer. Every entry point that would send a request for
-this feature asks it first: a sync round, the first-run list and load, a gateway
-start that would publish a staged load, and the terminal restore. A refused entry
+this feature asks it first: a sync round, launch source discovery and the destination
+worker, and the terminal restore. A refused entry
 point signs nothing and sends nothing, so no registration, upload, listing or
 download leaves the machine. The Kiro account's own memory sync switch is a third,
 separate control: the service applies it, and only once a request is made.
@@ -75,10 +75,10 @@ def refusal(*, audit_tool: str = "") -> str:
 
 
 def host_can_restore() -> bool:
-    """Whether this host can publish a restored home or a staged generation.
+    """Whether this host can publish a staged restore.
 
     Publication is one exclusive directory rename under POSIX owner and mode checks,
-    and there is no other form of it. The first-run page, its routes and the terminal
+    and there is no other form of it. The launch picker and the terminal
     command ask this first, so a host that cannot restore says so before a sign-in is
     read or a backup is listed.
     """

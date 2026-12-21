@@ -262,7 +262,6 @@ def memory_silo_fence() -> MemorySiloFence:
     candidates: list[Path] = [
         base / WORKSPACE_DIR_NAME,
         base / MEMORY_STORES_DIR_NAME,
-        base / "memory-generation",
         # The base workspace directory (what an unmapped name resolves to),
         # from the placement rule alone -- no config read.
         workspace_dir_from_entry(None),

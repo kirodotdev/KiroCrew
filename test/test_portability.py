@@ -149,12 +149,7 @@ class TestExport:
         pat.parent.mkdir(parents=True, exist_ok=True)
         pat.write_text("secret")
         prefixed = "\\\\?\\" + os.path.realpath(patched_config_dir)
-        # The export walks the validated home (``config_dir()``), so the home takes this
-        # spelling under both of its names, as a KIROCREW_HOME spelled this way gives it.
-        with (
-            patch.dict(os.environ, {"KIROCREW_HOME": prefixed}),
-            patch("kiro_crew.portability.config_dir", return_value=Path(prefixed)),
-        ):
+        with patch.dict(os.environ, {"KIROCREW_HOME": prefixed}):
             zip_bytes, manifest = create_export_zip()
         assert manifest["contents"]["workspace_files"] >= 4
         assert manifest["contents"]["plan_memory_files"] == 1
@@ -300,7 +295,9 @@ class TestExport:
         # Walking from the link would descend on every platform and prove nothing
         # about whether `workspace/`'s own walk ever gets there.
         reached = [
-            p for p in (patched_config_dir / "workspace").rglob("*") if p.name == "not-ours.md"
+            p
+            for p in (patched_config_dir / "workspace").rglob("*")
+            if p.name == "not-ours.md"
         ]
         assert reached, "the walk never descended the link, so nothing was under test"
         assert reached[0].is_file() and not reached[0].is_symlink()
@@ -309,11 +306,13 @@ class TestExport:
         zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
         names = zf.namelist()
         zf.close()
-        assert not any(
-            "not-ours" in n for n in names
-        ), f"content from outside the crew dir was packaged: {names}"
+        assert not any("not-ours" in n for n in names), (
+            f"content from outside the crew dir was packaged: {names}"
+        )
 
-    def test_export_still_packages_a_real_nested_workspace_file(self, patched_config_dir):
+    def test_export_still_packages_a_real_nested_workspace_file(
+        self, patched_config_dir
+    ):
         """Negative control: ordinary nested content must still be exported."""
         nested = patched_config_dir / "workspace" / "memory" / "deep" / "keep.md"
         nested.parent.mkdir(parents=True, exist_ok=True)
@@ -402,14 +401,18 @@ class TestTheArchivedBytesAreTheValidatedBytes:
         nested.parent.mkdir(parents=True, exist_ok=True)
         nested.write_text("ours", encoding="utf-8")
 
-        fd = portability._open_verified(str(nested), os.path.realpath(patched_config_dir))
+        fd = portability._open_verified(
+            str(nested), os.path.realpath(patched_config_dir)
+        )
         assert fd is not None
         try:
             assert os.read(fd, 64) == b"ours"
         finally:
             os.close(fd)
 
-    def test_retargeting_the_link_after_validation_cannot_change_what_is_archived(self, tmp_path):
+    def test_retargeting_the_link_after_validation_cannot_change_what_is_archived(
+        self, tmp_path
+    ):
         """The race itself: a link accepted at validation is then retargeted out.
 
         The link resolves INSIDE the crew directory when the candidate is
@@ -458,9 +461,9 @@ class TestTheArchivedBytesAreTheValidatedBytes:
             # call touches what the link points at.
             _detach_dir_link(link)
             make_dir_link(link, outside)
-            assert (
-                candidate.read_text(encoding="utf-8") == "private notes"
-            ), "the swap did not take effect, so the race was never simulated"
+            assert candidate.read_text(encoding="utf-8") == "private notes", (
+                "the swap did not take effect, so the race was never simulated"
+            )
 
             with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
                 portability._add_from_fd(zf, fd, "export/note.md")
@@ -485,7 +488,9 @@ class TestTheArchivedBytesAreTheValidatedBytes:
         monkeypatch.setattr(portability.pinned_fs, "fd_real_path", lambda _fd: None)
         assert portability._open_verified(str(nested), root) is None
 
-    def test_a_sensitive_target_is_refused_on_the_descriptor(self, patched_config_dir, monkeypatch):
+    def test_a_sensitive_target_is_refused_on_the_descriptor(
+        self, patched_config_dir, monkeypatch
+    ):
         """`is_sensitive_path` runs again on the fd's real path, not only the name.
 
         Re-running it there is what keeps the protected-location rule from being
@@ -548,7 +553,9 @@ class TestTheArchivedBytesAreTheValidatedBytes:
         ordinary.write_text("ours", encoding="utf-8")
         assert os.stat(ordinary).st_nlink == 1
 
-        fd = portability._open_verified(str(ordinary), os.path.realpath(patched_config_dir))
+        fd = portability._open_verified(
+            str(ordinary), os.path.realpath(patched_config_dir)
+        )
         assert fd is not None
         os.close(fd)
 
@@ -574,10 +581,9 @@ class TestTheArchivedBytesAreTheValidatedBytes:
         zip_bytes, _ = create_export_zip()
 
         with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
-            assert (
-                zf.read(next(n for n in zf.namelist() if n.endswith("workspace/big.bin")))
-                == payload
-            )
+            assert zf.read(
+                next(n for n in zf.namelist() if n.endswith("workspace/big.bin"))
+            ) == payload
 
     def test_the_zip64_guard_can_actually_fail(self, patched_config_dir, monkeypatch):
         """Guard the guard: prove the lowered limit really selects the ZIP64 branch.
@@ -605,7 +611,10 @@ class TestTheArchivedBytesAreTheValidatedBytes:
         it reaches that, not turned into an unreadable archive entry."""
         adir = patched_config_dir / "workspace" / "adir"
         adir.mkdir(parents=True, exist_ok=True)
-        assert portability._open_verified(str(adir), os.path.realpath(patched_config_dir)) is None
+        assert (
+            portability._open_verified(str(adir), os.path.realpath(patched_config_dir))
+            is None
+        )
 
 
 pins_are_a_windows_property = pytest.mark.skipif(
@@ -691,9 +700,9 @@ class TestTheAncestorSwapIsRefusedNotDetected:
             )
         )
         try:
-            assert attempts and attempts[0].startswith(
-                "refused:"
-            ), f"the racing writer swapped a verified ancestor: {attempts}"
+            assert attempts and attempts[0].startswith("refused:"), (
+                f"the racing writer swapped a verified ancestor: {attempts}"
+            )
             assert found, "the guard refused every legitimate file; nothing proven"
             fd = next(fd for rel, fd in found if rel.name == "keep.md")
             assert os.read(fd, 64) == b"ours"
@@ -702,7 +711,9 @@ class TestTheAncestorSwapIsRefusedNotDetected:
                 with contextlib.suppress(OSError):
                     os.close(fd)
 
-    def test_the_same_rename_succeeds_once_nothing_is_pinned(self, patched_config_dir, tmp_path):
+    def test_the_same_rename_succeeds_once_nothing_is_pinned(
+        self, patched_config_dir, tmp_path
+    ):
         """Guard the guard: prove the refusal above is the pin and not the filesystem.
 
         Without this, the test above would pass just as happily on a host where that
@@ -745,7 +756,9 @@ class TestTheAncestorSwapIsRefusedNotDetected:
         finally:
             os.close(fd)
 
-    def test_an_ordinary_file_still_opens_through_the_no_follow_open(self, patched_config_dir):
+    def test_an_ordinary_file_still_opens_through_the_no_follow_open(
+        self, patched_config_dir
+    ):
         """Negative control for the leaf open: it must still return usable bytes.
 
         The descriptor is also the one `_add_from_fd` streams from, so it has to
@@ -811,9 +824,9 @@ class TestTheAncestorSwapIsRefusedNotDetected:
             == []
         )
         assert opened, "no component was pinned, so nothing was under test"
-        assert set(opened) <= set(
-            closed
-        ), f"pinned descriptors leaked: opened={opened} closed={closed}"
+        assert set(opened) <= set(closed), (
+            f"pinned descriptors leaked: opened={opened} closed={closed}"
+        )
 
 
 #: Calls that RESOLVE the pathname handed to them, i.e. follow a reparse point at
@@ -988,7 +1001,9 @@ class TestNothingIsProbedThroughAPlantedReparsePoint:
         not platform_compat.IS_WINDOWS,
         reason="the recorder is exercised against a Windows junction",
     )
-    def test_the_recorder_actually_catches_a_probe(self, patched_config_dir, tmp_path, monkeypatch):
+    def test_the_recorder_actually_catches_a_probe(
+        self, patched_config_dir, tmp_path, monkeypatch
+    ):
         """Guard the guard: an oracle that can never fire proves nothing.
 
         Every call here is one the previous build made on this exact path, so this
@@ -1110,20 +1125,6 @@ class TestValidate:
 # ── Import Tests ──
 
 
-def _without_notification_nofollow(monkeypatch, name):
-    # On Windows no generation can publish. Here the host may be POSIX: keep
-    # its real publisher lock and remove only the capability under test, for
-    # the duration of the actual notification copy/merge (including its I/O).
-    operation = getattr(portability, name)
-
-    def run(*args, **kwargs):
-        with monkeypatch.context() as scoped:
-            scoped.delattr(os, "O_NOFOLLOW", raising=False)
-            return operation(*args, **kwargs)
-
-    monkeypatch.setattr(portability, name, run)
-
-
 class TestImportMerge:
     def _make_export(self, source_dir):
         """Export from source_dir and return zip path."""
@@ -1179,21 +1180,11 @@ class TestImportMerge:
             target.mkdir()
             dst_db = target / "memory.db"
             conn = sqlite3.connect(str(dst_db))
-            conn.execute(
-                "CREATE TABLE semantic_memory (key TEXT PRIMARY KEY, value_json TEXT, confidence REAL, source TEXT, created_at TEXT, updated_at TEXT, embedding BLOB, is_deleted INTEGER DEFAULT 0)"
-            )
-            conn.execute(
-                "INSERT INTO semantic_memory (key, value_json, confidence, source, created_at, updated_at, is_deleted) VALUES ('user.team', '\"Platform\"', 0.95, 'agent', '2026-01-01', '2026-01-01', 0)"
-            )
-            conn.execute(
-                "CREATE TABLE episodic_memories (id TEXT PRIMARY KEY, conversation_id TEXT, text TEXT, embedding BLOB, tags TEXT, importance REAL, created_at TEXT, last_accessed_at TEXT, is_deleted INTEGER DEFAULT 0)"
-            )
-            conn.execute(
-                "CREATE TABLE knowledge_facts (subject TEXT, predicate TEXT, object TEXT, episode_id TEXT, created_at TEXT)"
-            )
-            conn.execute(
-                "CREATE TABLE knowledge_edges (source_key TEXT, target_key TEXT, relation TEXT, weight REAL, metadata TEXT, created_at TEXT)"
-            )
+            conn.execute("CREATE TABLE semantic_memory (key TEXT PRIMARY KEY, value_json TEXT, confidence REAL, source TEXT, created_at TEXT, updated_at TEXT, embedding BLOB, is_deleted INTEGER DEFAULT 0)")
+            conn.execute("INSERT INTO semantic_memory (key, value_json, confidence, source, created_at, updated_at, is_deleted) VALUES ('user.team', '\"Platform\"', 0.95, 'agent', '2026-01-01', '2026-01-01', 0)")
+            conn.execute("CREATE TABLE episodic_memories (id TEXT PRIMARY KEY, conversation_id TEXT, text TEXT, embedding BLOB, tags TEXT, importance REAL, created_at TEXT, last_accessed_at TEXT, is_deleted INTEGER DEFAULT 0)")
+            conn.execute("CREATE TABLE knowledge_facts (subject TEXT, predicate TEXT, object TEXT, episode_id TEXT, created_at TEXT)")
+            conn.execute("CREATE TABLE knowledge_edges (source_key TEXT, target_key TEXT, relation TEXT, weight REAL, metadata TEXT, created_at TEXT)")
             conn.commit()
             conn.close()
 
@@ -1276,13 +1267,7 @@ class TestImportMerge:
                     apply_import_zip(zip_path, mode="merge")
 
             # Should still have only 1 entry (same ts)
-            lines = [
-                line
-                for line in (target / "notifications.jsonl")
-                .read_text(encoding="utf-8")
-                .splitlines()
-                if line.strip()
-            ]
+            lines = [line for line in (target / "notifications.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
             assert len(lines) == 1
         finally:
             os.unlink(str(zip_path))
@@ -1314,9 +1299,9 @@ class TestImportMerge:
                     with pytest.raises(UnreadableRecord):
                         apply_import_zip(zip_path, mode="merge")
 
-            assert not (
-                target / "notifications.jsonl"
-            ).exists(), "an unvalidated prefix was installed where the reader will find it"
+            assert not (target / "notifications.jsonl").exists(), (
+                "an unvalidated prefix was installed where the reader will find it"
+            )
         finally:
             os.unlink(str(zip_path))
 
@@ -1331,14 +1316,14 @@ class TestImportMerge:
         entirely, would be the same bug class this change removes -- telling a caller the
         import succeeded when the records are not there.
 
-        On Windows the rest of the legacy import must still complete. A POSIX
-        host also needs no-follow support for its generation writer lock.
+        The rest of the import must still complete. A missing platform primitive is not a
+        reason to refuse the other components.
         """
         zip_path = self._make_export(patched_config_dir)
         try:
             target = tmp_path / "target_mc"
             target.mkdir()
-            _without_notification_nofollow(monkeypatch, "_copy_notifications")
+            monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
 
             with patch("kiro_crew.portability.config_dir", return_value=target):
                 with patch.dict(os.environ, {"KIROCREW_HOME": str(target)}):
@@ -1351,9 +1336,6 @@ class TestImportMerge:
             assert "O_NOFOLLOW" in notif[0], notif[0]
             assert not (target / "notifications.jsonl").exists()
             assert len(items) > 1, f"the whole import stopped on a platform refusal: {items}"
-            assert (target / "workspace/memory/preferences.md").read_bytes() == (
-                patched_config_dir / "workspace/memory/preferences.md"
-            ).read_bytes()
             # Flagged machine-readably so the handler logs the import as
             # partial, not a flat ok, over records that were not installed.
             assert "notifications" in (summary.get("refused_merges") or []), summary
@@ -1378,7 +1360,7 @@ class TestImportMerge:
             live = target / "notifications.jsonl"
             live.write_text(json.dumps({"ts": "1700000000", "title": "existing"}) + "\n")
             before = live.read_bytes()
-            _without_notification_nofollow(monkeypatch, "_merge_notifications")
+            monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
 
             with patch("kiro_crew.portability.config_dir", return_value=target):
                 with patch.dict(os.environ, {"KIROCREW_HOME": str(target)}):
@@ -1510,34 +1492,20 @@ class TestCrewTemplateWarnings:
     def test_refs_skip_rows_with_no_template_and_tolerate_a_bad_file(self, tmp_path):
         cfg = tmp_path / "config.json"
         cfg.write_text(
-            json.dumps(
-                {
-                    "agents": {
-                        "b": {"kiro_agent": "t2"},
-                        "a": {"kiro_agent": "t1"},
-                        "c": {"kiro_agent": ""},
-                        "d": "not-a-row",
-                        "m": {"kiro_agent": "kirocrew"},
-                        "w": {"kiro_agent": "kirocrew-worker"},
-                        "l": {"kiro_agent": "kirocrew-lite"},
-                    }
-                }
-            )
+            json.dumps({"agents": {"b": {"kiro_agent": "t2"}, "a": {"kiro_agent": "t1"},
+                                   "c": {"kiro_agent": ""}, "d": "not-a-row",
+                                   "m": {"kiro_agent": "kirocrew"},
+                                   "w": {"kiro_agent": "kirocrew-worker"},
+                                   "l": {"kiro_agent": "kirocrew-lite"}}})
         )
         assert portability.crew_template_refs(cfg) == [("a", "t1"), ("b", "t2")]
-        cfg.write_text(
-            json.dumps(
-                {
-                    "agent": {"default_agent": "d1"},
-                    "session": {"pool_agent": "p1"},
-                    "agents": {"a": {"kiro_agent": "t1"}},
-                }
-            )
-        )
+        cfg.write_text(json.dumps({
+            "agent": {"default_agent": "d1"},
+            "session": {"pool_agent": "p1"},
+            "agents": {"a": {"kiro_agent": "t1"}},
+        }))
         assert portability.crew_template_refs(cfg) == [
-            ("a", "t1"),
-            ("agent.default_agent", "d1"),
-            ("session.pool_agent", "p1"),
+            ("a", "t1"), ("agent.default_agent", "d1"), ("session.pool_agent", "p1")
         ]
         cfg.write_text("[not an object")
         assert portability.crew_template_refs(cfg) == []
@@ -1548,31 +1516,20 @@ class TestCrewTemplateWarnings:
     def test_missing_matches_by_stem_or_declared_name(self, tmp_path, monkeypatch):
         monkeypatch.setattr(portability, "kiro_agents_dir", lambda: self._agents_dir(tmp_path))
         cfg = tmp_path / "config.json"
-        cfg.write_text(
-            json.dumps(
-                {
-                    "agents": {
-                        "stem": {"kiro_agent": "by-stem"},
-                        "named": {"kiro_agent": "by-declared-name"},
-                        "gone": {"kiro_agent": "only-on-the-source"},
-                    }
-                }
-            )
-        )
+        cfg.write_text(json.dumps({"agents": {
+            "stem": {"kiro_agent": "by-stem"},
+            "named": {"kiro_agent": "by-declared-name"},
+            "gone": {"kiro_agent": "only-on-the-source"},
+        }}))
         assert portability.missing_crew_templates(cfg) == (
             [{"crew": "gone", "kiro_agent": "only-on-the-source"}],
             0,
         )
 
     def test_export_names_every_template_the_crews_use(self, patched_config_dir):
-        self._with_crews(
-            patched_config_dir,
-            {
-                "x": {"kiro_agent": "shared"},
-                "y": {"kiro_agent": "shared"},
-                "z": {"kiro_agent": "solo"},
-            },
-        )
+        self._with_crews(patched_config_dir, {
+            "x": {"kiro_agent": "shared"}, "y": {"kiro_agent": "shared"}, "z": {"kiro_agent": "solo"},
+        })
         assert portability.unbundled_agent_templates() == (["shared", "solo"], 0)
 
     def test_both_lists_are_bounded_in_count_and_length(
@@ -1595,13 +1552,9 @@ class TestCrewTemplateWarnings:
     def test_import_warns_about_the_missing_template_and_still_imports(
         self, patched_config_dir, tmp_path, monkeypatch, mode
     ):
-        self._with_crews(
-            patched_config_dir,
-            {
-                "ok": {"kiro_agent": "by-stem"},
-                "broken": {"kiro_agent": "only-on-the-source"},
-            },
-        )
+        self._with_crews(patched_config_dir, {
+            "ok": {"kiro_agent": "by-stem"}, "broken": {"kiro_agent": "only-on-the-source"},
+        })
         zip_path = TestImportMerge()._make_export(patched_config_dir)
         monkeypatch.setattr(portability, "kiro_agents_dir", lambda: self._agents_dir(tmp_path))
         target = tmp_path / "target_mc"
@@ -1637,9 +1590,7 @@ class TestCrewTemplateWarnings:
         finally:
             os.unlink(str(zip_path))
         assert "missing_agent_templates" not in summary
-        assert (
-            "broken" in json.loads((target / "config.json").read_text(encoding="utf-8"))["agents"]
-        )
+        assert "broken" in json.loads((target / "config.json").read_text(encoding="utf-8"))["agents"]
 
     def test_import_with_every_template_present_adds_no_warning(
         self, patched_config_dir, tmp_path, monkeypatch

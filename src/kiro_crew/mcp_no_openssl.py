@@ -142,28 +142,8 @@ def ollama_selected():
     loader ignores it too).
     """
     import json  # every server loads it to speak JSON-RPC
-    import stat
 
     for home in _homes():
-        # Before asyncio: don't import the backend selector. Only an active
-        # generation retires the legacy file. When the view is masked or the
-        # selector is unreadable, keep TLS without reading generation bytes.
-        parent = os.path.join(home, "memory-generation")
-        try:
-            info = os.lstat(parent)
-            if (
-                not stat.S_ISDIR(info.st_mode)
-                or bool(getattr(info, "st_reparse_tag", 0))
-                or os.environ.get("KIROCREW_SANDBOX_ACTIVE")
-            ):
-                return True
-            os.lstat(os.path.join(parent, "active"))
-        except FileNotFoundError:
-            pass
-        except OSError:
-            return True
-        else:
-            return True
         for leaf in CONFIG_LEAVES:
             try:
                 with open(os.path.join(home, leaf), encoding="utf-8-sig") as f:

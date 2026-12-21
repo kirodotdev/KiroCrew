@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Iterable, Iterator
 from uuid import uuid4
 
-from kiro_crew import memory_stores, pinned_fs, platform_compat
+from kiro_crew import memory_stores, platform_compat
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.atomic_write import atomic_write, replace_with_retry
 from kiro_crew.bounded_read import bounded_read
@@ -80,39 +80,18 @@ def is_member_store(db_path: Path) -> bool:
 
 def backup_directory(db_path: Path) -> Path:
     """Outside the swappable store tree, inside the same protected home leaf."""
-    return _member_state_directory(db_path, shared_use=False)
-
-
-def _member_state_directory(db_path: Path, *, shared_use: bool) -> Path:
-    from kiro_crew.archive_layout import refuse_shadow_store, require_backup_path
-
-    stores_root = memory_stores.memory_stores_root()
-    root = stores_root.resolve()
-    refuse_shadow_store(db_path)
+    root = memory_stores.memory_stores_root().resolve()
     name = db_path.parent.name
     memory_stores.validate_memory_store_name(name)
-    if db_path.parent.parent.resolve() != root:
-        # An explicit standalone V2 DB (e.g. evaluation) takes the original
-        # per-name shared lock. That does not make it an installed backup or
-        # restore target, or let an unpublished generation pose as standalone.
-        if (
-            not shared_use
-            or db_path.is_relative_to(stores_root)
-            or db_path.resolve().is_relative_to(root)
-        ):
-            raise memory_stores.UnknownMemoryStore(
-                "Member backup path is outside the active store root"
-            )
-        require_backup_path(db_path)
     target = root / memory_stores.MEMBER_BACKUPS_DIR_NAME / name
     if target.resolve() != target:
         raise ValueError("Member backup directory is redirected")
     return target
 
 
-def _open_store_use_lock(db_path: Path, *, shared_use: bool = False) -> int:
+def _open_store_use_lock(db_path: Path) -> int:
     """Open the stable owner-only lock outside the directory restore swaps."""
-    out = _member_state_directory(db_path, shared_use=shared_use)
+    out = backup_directory(db_path)
     # A read-only mount cannot be tightened: trying only logs an errno traceback
     # before the open below is refused the same way.
     if not (out.is_dir() and platform_compat.is_readonly_filesystem(out)):
@@ -145,12 +124,9 @@ def acquire_store_use_lock(db_path: Path) -> int | None:
     """
     if not platform_compat.IS_POSIX:
         return None
-    from kiro_crew.archive_layout import refuse_shadow_store
-
-    fd = _open_store_use_lock(db_path, shared_use=True)
+    fd = _open_store_use_lock(db_path)
     try:
         platform_compat.acquire_lock(fd, exclusive=False)
-        refuse_shadow_store(db_path)  # Publication may have won while this opener waited.
         return fd
     except BaseException:
         os.close(fd)
@@ -216,11 +192,6 @@ def hold_stores_for_read(stores_root: Path) -> Iterator[None]:
     ``memory_stores/`` a script cron's sandbox binds: both locks are then taken through
     read-only descriptors on the files the gateway's writers lock, where those exist.
     """
-    from kiro_crew.archive_layout import refuse_shadow_store
-
-    refuse_shadow_store(stores_root)
-    if platform_compat.is_link_or_junction(stores_root):
-        raise memory_stores.UnknownMemoryStore("Member backup store root is redirected")
     read_only_view = platform_compat.is_readonly_filesystem(stores_root)
     with (
         memory_stores.memory_store_namespace_lock(stores_root, read_only_ok=True),
@@ -558,10 +529,8 @@ def _manifest_valid(manifest: dict, name: str, owner: str) -> dict[str, str]:
 
 
 def backup_store(db_path: Path, *, now: datetime | None = None) -> Path:
-    from kiro_crew.archive_layout import require_backup_source
     from kiro_crew.memory_startup import require_memory_ready
 
-    require_backup_source(db_path)
     with ExitStack() as lifetime:
         fd = acquire_store_use_lock(db_path)
         lifetime.callback(release_store_use_lock, fd)
@@ -603,20 +572,7 @@ def backup_store(db_path: Path, *, now: datetime | None = None) -> Path:
                         # Read a source once: the hash and archive must describe the
                         # same bytes even if a Markdown writer replaces its file.
                         digest = hashlib.sha256()
-                        fd = platform_compat.open_file_no_reparse(path, nonblocking=True)
-                        with os.fdopen(fd, "rb") as source, bundle.open(relative, "w") as dest:
-                            info = os.fstat(fd)
-                            real = pinned_fs.fd_real_path(fd)
-                            if (
-                                not stat.S_ISREG(info.st_mode)
-                                or info.st_nlink != 1
-                                or real is None
-                                or Path(real)
-                                != Path(platform_compat.strip_extended_length_prefix(str(path)))
-                            ):
-                                raise ValueError(
-                                    "Member snapshot source is redirected or unreadable"
-                                )
+                        with path.open("rb") as source, bundle.open(relative, "w") as dest:
                             while chunk := source.read(1024 * 1024):
                                 total += len(chunk)
                                 if total > MAX_BUNDLE_BYTES:
@@ -634,7 +590,6 @@ def backup_store(db_path: Path, *, now: datetime | None = None) -> Path:
                     }
                     bundle.writestr(MANIFEST, json.dumps(manifest, sort_keys=True))
                 platform_compat.restrict_to_owner(partial)
-                require_backup_source(db_path)
                 replace_with_retry(partial, target)
             finally:
                 partial.unlink(missing_ok=True)

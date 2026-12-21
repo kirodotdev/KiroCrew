@@ -593,9 +593,6 @@ from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_mcp_sources_read_snapshot,
     _reset_operator_deny_unlisted_servers,
 )
-from conftest_resets_memory_cloud_restore import (  # noqa: E402,F401 -- bound for pytest and importers
-    _forget_memory_load_in_flight,
-)
 from conftest_resets_memory_edit import _isolate_memory_edit_caches  # noqa: E402,F401
 from conftest_resets_memory_graph import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_memory_graph_redactions,

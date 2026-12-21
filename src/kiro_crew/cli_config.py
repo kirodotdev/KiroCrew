@@ -40,7 +40,7 @@ from kiro_crew.config.loader import (
     update_config_locked,
     workspace_dir_from_entry,
 )
-from kiro_crew.config.paths import base_config_path, config_dir
+from kiro_crew.config.paths import config_dir
 from kiro_crew.config.resolution import (
     _SECTION_KEYS_EMITTED_ELSEWHERE,
     _deep_merge,
@@ -773,14 +773,14 @@ def _run_editor(editor: str, path: Path) -> int:
             signal.signal(signal.SIGINT, previous)
 
 
-def _read_config_for_edit(path: Path) -> str:
-    """The base document at *path* as the loader reads it, retrying the Windows sharing window.
+def _read_config_for_edit() -> str:
+    """``config.json`` as the loader reads it, retrying the Windows sharing window.
 
     A sync client or a virus scanner can hold the file open for a moment without read
     sharing, which fails the read with ``PermissionError``; the loader retries that
-    window, so the edit's reads do too. The caller resolves *path* once, so every read
-    and the publish of one edit name the same document.
+    window, so the edit's reads do too.
     """
+    path = config_path()
     return retry_read_sharing_window(lambda: read_endorsed_config_text(path), path)
 
 
@@ -793,18 +793,19 @@ def _edit_config_endorsed(editor: str) -> None:
     writes, so the edit takes effect at once instead of waiting as an outside change.
     """
     loosening_provenance.refuse_save_if_pending(loosening_provenance.LEAF_CONFIG)
-    base = config_path()
     try:
         # As the loader reads it, so bytes swapped onto the file are never what is edited.
-        original_text = _read_config_for_edit(base)
+        original_text = _read_config_for_edit()
     except UnicodeDecodeError as e:
         print(
-            f"❌ {base} is not UTF-8 text, so it cannot be edited here: {e}",
+            f"❌ {config_path()} is not UTF-8 text, so it cannot be edited here: {e}",
             file=sys.stderr,
         )
         sys.exit(1)
     except PermissionError as e:
-        print(f"❌ Could not read {base}, so the editor was not opened: {e}", file=sys.stderr)
+        print(
+            f"❌ Could not read {config_path()}, so the editor was not opened: {e}", file=sys.stderr
+        )
         sys.exit(1)
     original = original_text.encode("utf-8")
     # A corrupt original (the repair path) counts as empty: every edited value is new.
@@ -813,7 +814,7 @@ def _edit_config_endorsed(editor: str) -> None:
     except json.JSONDecodeError:
         original_raw = {}
     original_doc: dict = original_raw if isinstance(original_raw, dict) else {}
-    parent = base_config_path(config_dir()).parent / loosening_provenance.RECORD_DIR_LEAF
+    parent = config_dir() / loosening_provenance.RECORD_DIR_LEAF
     parent.mkdir(mode=0o700, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix="edit-", dir=parent))
     staged = staging / "config.json"
@@ -856,12 +857,12 @@ def _edit_config_endorsed(editor: str) -> None:
 
         def _mutate(_cur: dict) -> dict:
             try:
-                current: str | None = _read_config_for_edit(base)
+                current: str | None = _read_config_for_edit()
             except (FileNotFoundError, UnicodeDecodeError):
                 current = None
             except PermissionError as e:
                 raise ConfigWriteRefused(
-                    f"Could not read {base}, so this edit was not saved: {e}"
+                    f"Could not read {config_path()}, so this edit was not saved: {e}"
                 ) from e
             if current != original_text:
                 raise ConfigWriteRefused(
@@ -872,7 +873,7 @@ def _edit_config_endorsed(editor: str) -> None:
             return data
 
         try:
-            update_config_locked(base, mutate=_mutate, on_corrupt="reset")
+            update_config_locked(config_path(), mutate=_mutate, on_corrupt="reset")
         except (ConfigReadError, ConfigWriteRefused) as e:
             print(f"❌ {e}{kept}", file=sys.stderr)
             sys.exit(1)
@@ -881,13 +882,13 @@ def _edit_config_endorsed(editor: str) -> None:
             # a PermissionError that gets this far is another program's hold: the
             # harness mask refuses the staging copy before the editor runs.
             if platform_compat.IS_WINDOWS and isinstance(e, PermissionError):
-                hint = f"❌ Could not write {base} (another program may have it open): {e}"
+                hint = f"❌ Could not write {config_path()} (another program may have it open): {e}"
             else:
-                hint = _sandboxed_config_write_hint(e) or f"❌ Could not write {base}: {e}"
+                hint = _sandboxed_config_write_hint(e) or f"❌ Could not write {config_path()}: {e}"
             print(f"{hint.removesuffix('.')}{kept}", file=sys.stderr)
             sys.exit(1)
         keep = False
-        print(f"✅ Saved {base}")
+        print(f"✅ Saved {config_path()}")
     finally:
         if not keep:
             shutil.rmtree(staging, ignore_errors=True)

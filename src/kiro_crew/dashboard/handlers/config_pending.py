@@ -124,7 +124,7 @@ async def api_config_pending_list(request: web.Request) -> web.Response:
 
 def _config_writer(leaf: str, apply: bool, signature: str) -> Callable[[], None]:
     from kiro_crew.config.loader import update_config_locked
-    from kiro_crew.config.paths import config_dir, config_leaf_path
+    from kiro_crew.config.paths import config_dir
 
     def _write() -> None:
         def _mutate(endorsed: dict) -> dict:
@@ -137,7 +137,7 @@ def _config_writer(leaf: str, apply: bool, signature: str) -> Callable[[], None]
         # Only config.json carries the meta block: stamping config.local.json would
         # write bytes other than the ones the owner reviewed.
         update_config_locked(
-            config_leaf_path(config_dir(), leaf),
+            config_dir() / leaf,
             mutate=_mutate,
             stamp_meta=leaf == lp.LEAF_CONFIG,
             resolving_pending=True,

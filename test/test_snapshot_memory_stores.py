@@ -1024,24 +1024,6 @@ class TestThePortabilityRoutesAreOwnerOnly:
             )
         assert resp.status == 200
 
-    async def test_an_unsupported_archive_answers_with_the_reason(
-        self, handlers, tmp_path, monkeypatch
-    ):
-        ph, events = handlers
-        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
-        parent = tmp_path / "memory-generation"
-        parent.mkdir(mode=0o700)
-        generation = parent / "active"
-        generation.mkdir(mode=0o700)
-        (generation / "lessons.jsonl").write_text("private lesson", encoding="utf-8")
-        resp = await ph.api_portability_export(
-            self._request("GET", "/api/portability/export", user="local-app")
-        )
-        assert resp.status == 409
-        assert "global lessons.jsonl" in resp.text
-        assert "private lesson" not in resp.text
-        assert events[-1]["outcome"] == "denied"
-
     async def test_a_non_owner_cannot_import(self, handlers, tmp_path):
         ph, _ = handlers
         applied = []

@@ -146,7 +146,7 @@ _T = TypeVar("_T")
 
 
 def _as_signed_in_owner(
-    store: TokenStore, action: Callable[[], _T], expected: str | None = None, *, wait: bool = True
+    store: TokenStore, action: Callable[[], _T], expected: str | None = None
 ) -> tuple[str, _T]:
     """Bind one synchronous operation to a completed sign-in, not its display label.
 
@@ -157,10 +157,6 @@ def _as_signed_in_owner(
     A logout/login takes this same lock. The cloud call may renew its credential
     under a refresh lock (the vault's supported lock order); do not hold the
     sign-out lock while the owner is at the prompt.
-
-    With ``wait=False`` a lock somebody else holds is a refusal (``in_progress``)
-    and *action* does not run: a gateway start must not wait behind a restore that
-    keeps the lock for its whole download.
     """
     result: tuple[str, _T] | None = None
 
@@ -184,10 +180,7 @@ def _as_signed_in_owner(
             )
         result = generation, action()
 
-    if wait:
-        store.with_signout_lock(run)
-    elif not store.try_with_signout_lock(run):
-        raise _Refused("The Kiro sign-in is in use by another command. Try again.", "in_progress")
+    store.with_signout_lock(run)
     assert result is not None
     return result
 

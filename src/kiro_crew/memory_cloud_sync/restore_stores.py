@@ -475,27 +475,20 @@ def member_roster(member: str, store: str) -> tuple[dict, dict]:
     )
 
 
-class SnapshotRows:
-    """Decode a snapshot's rows by store: ``with rows: rows.add(row)``.
+class RestoreStores:
+    """Use ``with RestoreStores(private_empty_home) as stores: stores.add(row)``.
 
-    Only a clean context exit calls :meth:`_finish` with every row decoded. Duplicate
-    or unsupported rows poison the load even if a caller catches the exception inside
-    the block. Single-use. :class:`RestoreStores` builds a new home from the rows; the
-    running-home load (:mod:`.restore_live`) keeps them for its own writer.
+    Only a clean context exit writes the stores. This object never switches the
+    process's home or opens a live Crew store. The staging directory must remain
+    under the caller's exclusive control.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, home: Path) -> None:
         self._groups: dict[str, dict[str, _Record]] = {records.GLOBAL_STORE: {}}
         self._state = "new"
+        self._home = home.parent.resolve(strict=True) / home.name
 
-    def _begin(self) -> None:
-        """Check the destination before the first row is read."""
-
-    def _finish(self) -> None:
-        """Take the complete, decoded groups. Raises to refuse them."""
-        raise NotImplementedError
-
-    def __enter__(self) -> SnapshotRows:
+    def __enter__(self) -> RestoreStores:
         _require(self._state == "new", "RestoreStores is single-use")
         self._begin()
         self._state = "open"
@@ -527,19 +520,6 @@ class SnapshotRows:
         finally:
             self._groups = {}
             self._state = "closed"
-
-
-class RestoreStores(SnapshotRows):
-    """Use ``with RestoreStores(private_empty_home) as stores: stores.add(row)``.
-
-    Only a clean context exit writes the stores. This object never switches the
-    process's home or opens a live Crew store. The staging directory must remain
-    under the caller's exclusive control.
-    """
-
-    def __init__(self, home: Path) -> None:
-        super().__init__()
-        self._home = home.parent.resolve(strict=True) / home.name
 
     def _empty_home(self) -> os.stat_result:
         st = self._home.lstat()

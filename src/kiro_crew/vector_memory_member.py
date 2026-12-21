@@ -170,8 +170,8 @@ def read_member_database_identity(path: Path) -> tuple[str, str]:
 
 def create_member_database(path: Path, *, member_id: str, store_id: str) -> None:
     """Provision one new database exclusively; never overwrite existing bytes."""
+
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
-    from kiro_crew.memory_paths import path_writer
 
     _now_iso = vm._now_iso
     sqlite3 = vm.sqlite3
@@ -179,42 +179,39 @@ def create_member_database(path: Path, *, member_id: str, store_id: str) -> None
     if not member_id or not store_id or store_id == "default":
         raise ValueError("A member and store identity are required")
     path = Path(path)
-    # One function holds the admission and the member SQL: the lineage scan admits
-    # member-only relations by the name of the operation that writes them.
-    with path_writer(path):
-        platform_compat.make_owner_only_dir(path.parent)
-        # Exclusive creation prevents both clobbering data and concurrent provisioning,
-        # and the 0600 creation mode means the reservation is never readable by others.
-        with open(path, "xb", opener=owner_only_opener):
-            pass
-        platform_compat.restrict_to_owner(path)  # lockdown-ok: empty file; SQLite writes follow
-        db = sqlite3.connect(path, isolation_level=None)
-        try:
-            sqlite_wal.enable_wal(db, timeout_secs=5.0)
-            db.executescript(
-                "BEGIN IMMEDIATE;" + memory_schema.CREW_SCHEMA_SQL + memory_schema.MEMBER_SCHEMA_SQL
-            )
-            db.execute(memory_schema.MEMBER_FTS_PATH_INDEX_SQL)
-            record_meta.ensure_schema(db)
-            now = _now_iso()
-            db.execute("CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT)")
-            db.execute(
-                "INSERT INTO schema_version VALUES (?,?)", (memory_schema.CREW_SCHEMA_VERSION, now)
-            )
-            db.execute(
-                "INSERT INTO member_database VALUES (1,?,?,?)",
-                (memory_schema.MEMBER_DATABASE_FORMAT, member_id, store_id),
-            )
-            db.executemany(
-                "INSERT INTO memory_meta (key,value,updated_at) VALUES (?,?,?)",
-                ((memory_schema.LINEAGE_META_KEY, memory_schema.LINEAGE_CREW, now),),
-            )
-            db.commit()
-        except BaseException:
-            db.rollback()
-            raise
-        finally:
-            db.close()
+    platform_compat.make_owner_only_dir(path.parent)
+    # Exclusive creation prevents both clobbering data and concurrent provisioning,
+    # and the 0600 creation mode means the reservation is never readable by others.
+    with open(path, "xb", opener=owner_only_opener):
+        pass
+    platform_compat.restrict_to_owner(path)  # lockdown-ok: empty reservation; SQLite writes follow
+    db = sqlite3.connect(path, isolation_level=None)
+    try:
+        sqlite_wal.enable_wal(db, timeout_secs=5.0)
+        db.executescript(
+            "BEGIN IMMEDIATE;" + memory_schema.CREW_SCHEMA_SQL + memory_schema.MEMBER_SCHEMA_SQL
+        )
+        db.execute(memory_schema.MEMBER_FTS_PATH_INDEX_SQL)
+        record_meta.ensure_schema(db)
+        now = _now_iso()
+        db.execute("CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT)")
+        db.execute(
+            "INSERT INTO schema_version VALUES (?,?)", (memory_schema.CREW_SCHEMA_VERSION, now)
+        )
+        db.execute(
+            "INSERT INTO member_database VALUES (1,?,?,?)",
+            (memory_schema.MEMBER_DATABASE_FORMAT, member_id, store_id),
+        )
+        db.executemany(
+            "INSERT INTO memory_meta (key,value,updated_at) VALUES (?,?,?)",
+            ((memory_schema.LINEAGE_META_KEY, memory_schema.LINEAGE_CREW, now),),
+        )
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+    finally:
+        db.close()
 
 
 def open_member_database(

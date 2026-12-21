@@ -41,7 +41,6 @@ from kiro_crew import onboarding_scan, platform_compat
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config import write_provenance
 from kiro_crew.config.loader import ConfigReadError, update_config_locked
-from kiro_crew.config.paths import base_config_path
 from kiro_crew.mcp_utils import mcp_server_alias
 from kiro_crew.onboarding_plan import _SAFE_NAME_RE, _merge_missing
 from kiro_crew.onboarding_scan import _Item
@@ -265,7 +264,7 @@ def _write_workspace(
     ):
         return _WriteOutcome("rejected")
 
-    path = base_config_path(data_home)
+    path = data_home / "config.json"
     # ONE locked read-modify-write: a raw _load_json_dict + _write_json pair
     # takes no advisory lock, so a concurrent locked writer (CLI, dashboard)
     # landing between the read and the atomic write is silently reverted by this
@@ -686,7 +685,7 @@ def _write_skill(
 
 
 def _write_settings(item: _Item, data_home: Path) -> _WriteOutcome:
-    path = base_config_path(data_home)
+    path = data_home / "config.json"
     # ONE locked read-modify-write -- see the workspace importer above for why a
     # raw read+write pair loses concurrent updates.
     changed = False

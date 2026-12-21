@@ -40,13 +40,6 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # carrying nothing (off Windows its end-of-file ends the child); stdout and
         # stderr are DEVNULL. No agent or model text reaches argv, env or cwd.
         "memory_graph_layout.py::spawn_rebuild",
-        # Memory import workers: this interpreter with -I -S, the module's own file, a
-        # fixed verb, directory descriptors the gateway opened and a database name the
-        # worker holds to `memory.db` or `memory_index.db`. The environment is empty and
-        # stdin is DEVNULL or a pipe carrying nothing. No agent or model text reaches
-        # argv, env or cwd.
-        "memory_cloud_sync/restore_layout.py::_copy_worker",
-        "memory_cloud_sync/restore_layout.py::_sqlite_fence",
         # NOT a subprocess spawn: the AST heuristic matches ``asyncio.run``, which drives
         # the owner terminal's restore in-process.
         "memory_cloud_sync/restore.py::list_instances",

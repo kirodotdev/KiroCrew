@@ -75,7 +75,6 @@ from typing import Any, Callable, Iterator
 
 from kiro_crew import memory_schema
 from kiro_crew._sqlite_compat import sqlite3
-from kiro_crew.memory_paths import database_writer
 
 #: Ids one slice row of a named selection holds.
 SLICE_IDS = 2000
@@ -1091,7 +1090,6 @@ def end_run(store: Any, job_id: str, run: int, reason: str) -> dict:
     return {**head, "stale": True} if moved != 1 else head
 
 
-@database_writer
 def end_run_in_file(db_path: Path, job_id: str, run: int, reason: str) -> dict:
     """:func:`end_run` on a store file no route may open (no living bot binds it now)."""
     if reason not in REASONS:
@@ -1126,7 +1124,6 @@ def end_run_in_file(db_path: Path, job_id: str, run: int, reason: str) -> dict:
         conn.close()
 
 
-@database_writer
 def hold_file(db_path: Path, reason: str) -> int:
     """A restore or a bot delete: give the store file at *db_path* a new copy epoch.
 

@@ -402,6 +402,7 @@ test/test_perf_sampler.py
 test/test_persist_off_loop.py
 test/test_port_reclaim.py
 test/test_port_reclaim_cov80.py
+test/test_portability.py
 test/test_prepare_pr_local_review.py
 test/test_process_tree_kill.py
 test/test_project_alias.py

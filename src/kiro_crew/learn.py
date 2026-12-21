@@ -18,7 +18,6 @@ from pathlib import Path
 
 from kiro_crew import context_omissions
 from kiro_crew.atomic_write import atomic_write
-from kiro_crew.config.paths import peek_data_home
 from kiro_crew.lesson_validation import (
     LESSON_APPLIES_ALWAYS,
     LESSON_APPLIES_ON_TOPIC,
@@ -32,9 +31,8 @@ from kiro_crew.lesson_validation import (
     render_withheld_tier,
     tighter_lesson_budget,
 )
-from kiro_crew.memory_paths import MemoryPaths
 from kiro_crew.memory_startup import require_memory_ready
-from kiro_crew.memory_stores import memory_store_writer, named_store_operation
+from kiro_crew.memory_stores import named_store_operation
 from kiro_crew.project_scope import (
     canonical_scope,
     project_scope_satisfied,
@@ -360,32 +358,7 @@ class LessonStore:
     def __init__(self, base_dir: Path | None = None):
         from kiro_crew.security import is_sensitive_path
 
-        # On the original layout an explicit default workspace has its own JSONL file.
-        # In a complete generation all global readers share the one global file.
-        # Never fall back to a retired path when the restored tree is fenced.
-        if base_dir is None and _config_dir is not None:
-            try:
-                home = _config_dir()
-            except Exception:
-                logger.warning("config_dir() failed; checking the default", exc_info=True)
-                home = peek_data_home()
-                if MemoryPaths(home).root != home:
-                    raise
-                home = _DEFAULT_DIR
-        else:
-            home = peek_data_home() if base_dir is not None else _DEFAULT_DIR
-        paths = MemoryPaths(home)
-        if base_dir is not None:
-            paths.reject_retired_store(base_dir)
-        if paths.root != home and base_dir in (
-            None,
-            home,
-            paths.root,
-            home / "workspace",
-            paths.root / "workspace",
-        ):
-            self._dir = paths.root
-        elif base_dir:
+        if base_dir:
             from kiro_crew.memory_stores import memory_store_version, named_store_of_db
 
             store_name = named_store_of_db(base_dir / "memory.db")
@@ -406,16 +379,22 @@ class LessonStore:
                 # corrections append to the one global ``lessons.jsonl``.
                 self._dir = base_dir
             elif is_sensitive_path(str(base_dir)):
-                if paths.root != home:
-                    raise ValueError("Refusing a sensitive lesson directory")
                 self._reject_sensitive("base_dir", base_dir)
             else:
                 self._dir = base_dir
-        elif is_sensitive_path(str(home)):
-            self._reject_sensitive("config_dir()", home)
+        elif _config_dir is not None:
+            try:
+                candidate = _config_dir()
+            except Exception:
+                logger.warning("config_dir() failed; falling back to default", exc_info=True)
+                self._dir = _DEFAULT_DIR
+            else:
+                if is_sensitive_path(str(candidate)):
+                    self._reject_sensitive("config_dir()", candidate)
+                else:
+                    self._dir = candidate
         else:
-            self._dir = home
-        self._legacy_memory_home = paths.legacy_binding(self._dir)
+            self._dir = _DEFAULT_DIR
         self._path = self._dir / _LESSONS_FILE
         from kiro_crew.memory_stores import named_store_of_db
 
@@ -493,7 +472,7 @@ class LessonStore:
         self._cache = None
         return self.load_all()
 
-    @memory_store_writer
+    @named_store_operation
     def save(self, lesson: Lesson, *, new_lesson: bool = True) -> str:
         """Insert *lesson*, skipping a rule that is already stored.
 
@@ -514,7 +493,7 @@ class LessonStore:
         """
         return self._insert_or_enrich(lesson, enrich=False, new_lesson=new_lesson)
 
-    @memory_store_writer
+    @named_store_operation
     def save_or_enrich(self, lesson: Lesson, *, superseded_out: list[str] | None = None) -> str:
         """Insert *lesson*, or attach its NOT-clause to the record holding the same
         rule, in ONE lock acquisition. Returns
@@ -533,7 +512,7 @@ class LessonStore:
         """
         return self._insert_or_enrich(lesson, enrich=True, superseded_out=superseded_out)
 
-    @memory_store_writer
+    @named_store_operation
     def replace_rule(self, old_rule: str, old_repo_scope: str | None, lesson: Lesson) -> str:
         """Rewrite the row ``(old_rule, old_repo_scope)`` to *lesson*'s text, in place.
 
@@ -752,7 +731,7 @@ class LessonStore:
         logger.info("%s lesson: %s", outcome.capitalize(), _log_rule(lesson.rule))
         return outcome
 
-    @memory_store_writer
+    @named_store_operation
     def remove_row(self, row: Lesson, occurrence: int = 0) -> bool:
         """Remove ONE stored row: the *occurrence*-th (0-based) equal to *row*, field for field.
 
@@ -768,7 +747,7 @@ class LessonStore:
             self._write_all(lessons[:n] + lessons[n + 1 :])
         return True
 
-    @memory_store_writer
+    @named_store_operation
     def remove(
         self,
         rule_substring: str,

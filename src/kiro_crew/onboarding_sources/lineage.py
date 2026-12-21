@@ -21,7 +21,6 @@ from typing import Any
 # ``onboarding_import.<name>`` reaches this module too.
 from kiro_crew import onboarding_scan
 from kiro_crew.cron_service.store import _CRONS_FILE
-from kiro_crew.memory_generation import memory_home
 from kiro_crew.onboarding_plan import (
     _MAX_WORKSPACES,
     _add_db_directive,
@@ -77,12 +76,11 @@ def _scan_lineage_install(scan: _Scan) -> None:
     descriptor carries no layout field and never restates the layout.
     """
     root = scan.root
-    memory = memory_home(root)
     workspaces: set[str] = set()
     configs = _parse_configs(
         scan,
         [
-            (memory / "config.json", root, "json"),
+            (root / "config.json", root, "json"),
             (root / "mcp.json", root, "json"),
         ],
     )
@@ -123,9 +121,9 @@ def _scan_lineage_install(scan: _Scan) -> None:
             for filename in ("AGENTS.md", "CLAUDE.md")
         ],
     )
-    has_memory_db = _scan_lineage_memory_db(scan, memory)
-    _add_memories(scan, [memory / "workspace" / "memory"])
-    if not has_memory_db and memory == root:
+    has_memory_db = _scan_lineage_memory_db(scan)
+    _add_memories(scan, [root / "workspace" / "memory"])
+    if not has_memory_db:
         _add_memories(scan, [root / "memory"])
     schedule_paths = [
         path
@@ -154,8 +152,8 @@ def _row_is_workspace_scoped(value: Any) -> bool:
     return str(value).strip().casefold() not in _UNSCOPED_WORKSPACE_IDS
 
 
-def _scan_lineage_memory_db(scan: _Scan, memory: Path | None = None) -> bool:
-    path = (memory if memory is not None else memory_home(scan.root)) / "memory.db"
+def _scan_lineage_memory_db(scan: _Scan) -> bool:
+    path = scan.root / "memory.db"
     if not path.is_file():
         return False
     with _open_snapshot_db(path, scan.root, scan, "memories") as connection:

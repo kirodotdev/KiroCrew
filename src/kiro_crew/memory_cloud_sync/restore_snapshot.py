@@ -6,13 +6,10 @@ import json
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, BinaryIO
+from typing import Any, BinaryIO
 
 from kiro_crew.memory_cloud_sync import records
 from kiro_crew.memory_cloud_sync.instance import MAX_NAME_CHARS
-
-if TYPE_CHECKING:
-    from kiro_crew.memory_cloud_sync.restore_stores import SnapshotRows
 
 MAX_SNAPSHOT_BYTES = 64 * 1024 * 1024  # Files' download cap
 # The live comparison pages 100 IDs at a time, at most 200 pages.
@@ -144,13 +141,8 @@ def _record(row: dict) -> tuple[str, int]:
     return cloud_id, revision
 
 
-def materialize(
-    stream: BinaryIO, instance_id: str, home: Path | None, *, rows: SnapshotRows | None = None
-) -> tuple[str, dict[str, int]]:
-    """Read once into an empty, private stage. Never publish or change the active home.
-
-    *rows* takes the decoded rows in place of a staged home (the running-home load).
-    """
+def materialize(stream: BinaryIO, instance_id: str, home: Path) -> tuple[str, dict[str, int]]:
+    """Read once into an empty, private stage. Never publish or change the active home."""
     from kiro_crew.memory_cloud_sync.restore_stores import RestoreStores
 
     line = 1
@@ -159,11 +151,7 @@ def materialize(
         total = len(raw)
         version, count = _header(_parse(raw), instance_id)
         revisions: dict[str, int] = {}
-        if rows is None:
-            if home is None:
-                raise ValueError("a staged home or a row collector is required")
-            rows = RestoreStores(home)
-        with rows as stores:
+        with RestoreStores(home) as stores:
             while raw := stream.readline(_MAX_LINE + 1):
                 line += 1
                 total += len(raw)

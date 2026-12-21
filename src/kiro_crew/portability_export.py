@@ -177,7 +177,6 @@ def _walk_contained(
     keep: Callable[[PurePath], bool],
     *,
     fenced_ok: bool = False,
-    split_workspace: bool = False,
 ) -> Iterator[tuple[PurePath, int]]:
     """Yield ``(rel, fd)`` for every regular file under ``root_real / rel_dir``.
 
@@ -226,14 +225,7 @@ def _walk_contained(
     Containment on POSIX rests where it always did, on ``_open_verified``
     checking the descriptor's real path.
     """
-    yield from _walk_pinned(
-        root_real,
-        PurePath(),
-        rel_dir.parts,
-        keep,
-        fenced_ok=fenced_ok,
-        split_workspace=split_workspace,
-    )
+    yield from _walk_pinned(root_real, PurePath(), rel_dir.parts, keep, fenced_ok=fenced_ok)
 
 
 def _walk_pinned(
@@ -243,7 +235,6 @@ def _walk_pinned(
     keep: Callable[[PurePath], bool],
     *,
     fenced_ok: bool = False,
-    split_workspace: bool = False,
 ) -> Iterator[tuple[PurePath, int]]:
     """Pin ``root_real / rel_dir``, then walk it -- or step into *descend*'s first name.
 
@@ -268,12 +259,7 @@ def _walk_pinned(
     try:
         if descend:
             yield from _walk_pinned(
-                root_real,
-                rel_dir / descend[0],
-                descend[1:],
-                keep,
-                fenced_ok=fenced_ok,
-                split_workspace=split_workspace,
+                root_real, rel_dir / descend[0], descend[1:], keep, fenced_ok=fenced_ok
             )
             return
         try:
@@ -285,15 +271,8 @@ def _walk_pinned(
             if _entry_is_link(entry):
                 continue
             rel = rel_dir / entry.name
-            if split_workspace and rel_dir == PurePath("workspace"):
-                from kiro_crew.archive_layout import is_memory_shadow
-
-                if is_memory_shadow(entry.name):
-                    continue
             if entry.is_dir(follow_symlinks=False):
-                yield from _walk_pinned(
-                    root_real, rel, (), keep, fenced_ok=fenced_ok, split_workspace=split_workspace
-                )
+                yield from _walk_pinned(root_real, rel, (), keep, fenced_ok=fenced_ok)
             elif entry.is_file(follow_symlinks=False) and keep(rel):
                 fd = _open_verified(
                     os.path.join(root_real, *rel.parts), root_real, fenced_ok=fenced_ok
@@ -312,8 +291,8 @@ def _open_verified(target: str, root_real: str, *, fenced_ok: bool = False) -> i
     of it: the descriptor checks below are only worth anything while the path they
     were reached through is still the path that was verified.
 
-    *fenced_ok* admits a file the agent fence (`is_sensitive_path`) covers, for a named store
-    or the active generation's workspace/memory documents. The store tree is fenced so a crew's agent
+    *fenced_ok* admits a file the agent fence (`is_sensitive_path`) covers, and is set
+    for exactly one walk: ``memory_stores/``. That whole tree is fenced so a crew's agent
     cannot read another crew's memory; the export is the OPERATOR downloading their own
     install, and a private store is their memory as much as the default one is. The
     fence is not the only screen, so lifting it lifts nothing else: containment in the
@@ -355,8 +334,6 @@ def _open_verified(target: str, root_real: str, *, fenced_ok: bool = False) -> i
                 return None
         except ValueError:  # different drives on Windows
             return None
-        if fenced_ok and Path(real) != Path(platform_compat.strip_extended_length_prefix(target)):
-            return None  # a rename cannot broaden an admitted tree to a sibling
         if not fenced_ok and is_sensitive_path(real):
             return None
         # The fence's targets keep the root's own spelling, so ask in that one too.
@@ -375,9 +352,7 @@ def _open_verified(target: str, root_real: str, *, fenced_ok: bool = False) -> i
 
 
 @contextlib.contextmanager
-def _open_contained_file(
-    root_real: str, rel: PurePath, *, fenced_ok: bool = False
-) -> Iterator[int | None]:
+def _open_contained_file(root_real: str, rel: PurePath) -> Iterator[int | None]:
     """Open one export file with every ancestor pinned until its descriptor closes."""
     with contextlib.ExitStack() as held:
         here = root_real
@@ -389,7 +364,7 @@ def _open_contained_file(
         except OSError:
             yield None
             return
-        fd = _open_verified(os.path.join(root_real, *rel.parts), root_real, fenced_ok=fenced_ok)
+        fd = _open_verified(os.path.join(root_real, *rel.parts), root_real)
         if fd is not None:
             held.callback(os.close, fd)
         yield fd

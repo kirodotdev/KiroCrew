@@ -23,7 +23,6 @@ from pathlib import Path
 
 from kiro_crew import member_memory_backup, memory_backup, memory_schema, sqlite_wal
 from kiro_crew._sqlite_compat import sqlite3
-from kiro_crew.memory_paths import database_writer
 from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE, named_store_of_db
 
 logger = logging.getLogger(__name__)
@@ -47,7 +46,6 @@ def _purge_targets(lineage: str) -> list[tuple[str, str]]:
     return [("semantic_memory", ""), ("episodic_memories", "")]
 
 
-@database_writer
 def purge_tombstone_vectors(
     db_path: Path,
     *,

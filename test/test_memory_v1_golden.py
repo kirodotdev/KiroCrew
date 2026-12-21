@@ -789,26 +789,15 @@ def test_seeded_home_file_set_is_pinned(seeded: Seeded) -> None:
       (``config.loosening_provenance``), every platform.
     * ``superseded_acked.json`` and its ``.lock``: ``config.windows_exec_adoption``
       records an absent ``agent.sandbox_allow_unsandboxed_exec`` once, Windows only.
-
-    Two empty lock files come from the writer fences a memory import relies on
-    (``memory_paths``); neither holds memory:
-
-    * ``workspace/memory/.write.lock``: ``MemoryStore.init`` creates the default documents
-      under the Markdown writer lock.
-    * ``memory_stores/.member-backups/.global-use.lock``: the open Global store's shared
-      hold, POSIX only.
     """
     history = seeded.history_file.relative_to(seeded.home).as_posix()
     provenance = set() if sys.platform == "win32" else {"config-provenance/published"}
-    fences = {"workspace/memory/.write.lock"} | (
-        set() if sys.platform == "win32" else {"memory_stores/.member-backups/.global-use.lock"}
-    )
     exec_close = (
         {"superseded_acked.json", "superseded_acked.json.lock"}
         if config_loader.unsandboxed_exec_platform_default()
         else set()
     )
-    assert _home_files(seeded.home) == provenance | exec_close | fences | {
+    assert _home_files(seeded.home) == provenance | exec_close | {
         "agent-prompt.md",
         "config-provenance/endorsed/config.json",
         "config.json",

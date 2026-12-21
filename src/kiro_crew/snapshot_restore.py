@@ -570,12 +570,6 @@ def _refuse_unsafe_destination_roots(mc: Path, components: list[str] | None) -> 
     Both restore modes call this. Merge is additive and destroys nothing, but a merge
     that silently omits a tree is still a merge that claims to have imported it.
     """
-    from kiro_crew.archive_layout import require_writable_archive_layout
-
-    try:
-        require_writable_archive_layout(mc, components)
-    except ValueError as exc:
-        raise UnsafeComponentRoot(str(exc)) from exc
     offenders = []
     for comp in COMPONENTS:
         if not _want(components, comp):
@@ -927,22 +921,6 @@ def _discard_partial_rollback(*dirs: Path | None) -> None:
             )
 
 
-def _admit_archive_writer(method):
-    @functools.wraps(method)
-    def guarded(snap, mc, components, **kwargs):
-        from kiro_crew.archive_layout import archive_write_admission
-
-        with ExitStack() as lifetime:
-            try:
-                lifetime.enter_context(archive_write_admission(mc, components))
-            except ValueError as exc:
-                raise UnsafeComponentRoot(str(exc)) from exc
-            return method(snap, mc, components, **kwargs)
-
-    return guarded
-
-
-@_admit_archive_writer
 def _do_replace(
     snap: Path, mc: Path, components: list[str] | None, *, allow_unpinned: bool = False
 ) -> None:

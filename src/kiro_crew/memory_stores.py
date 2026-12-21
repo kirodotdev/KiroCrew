@@ -30,6 +30,7 @@ import threading
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -45,11 +46,6 @@ if TYPE_CHECKING:
         check_member_approval_mode,
         check_member_starters,
     )
-    from kiro_crew.memory_paths import (  # noqa: F401 -- typed re-exports
-        memory_store_writer,
-        named_store_operation,
-        store_admission,
-    )
 
 logger = logging.getLogger(__name__)
 
@@ -64,9 +60,6 @@ _GUARD_NAMES = {
     "_refuse_moved_approval_mode": _GUARD_OWNER,
     "check_member_approval_mode": _GUARD_OWNER,
     "check_member_starters": _GUARD_OWNER,
-    "memory_store_writer": "kiro_crew.memory_paths",  # admission decorators, same terms
-    "named_store_operation": "kiro_crew.memory_paths",
-    "store_admission": "kiro_crew.memory_paths",
 }
 
 
@@ -246,14 +239,8 @@ def validate_memory_store_name(name: str) -> str:
 def memory_stores_root() -> Path:
     """The directory holding one subdirectory per NAMED memory store."""
     from kiro_crew.config.loader import config_dir
-    from kiro_crew.memory_generation import memory_home
 
-    home = config_dir()
-    active = memory_home(home)
-    root = active / MEMORY_STORES_DIR_NAME
-    if active != home and root.resolve() != active.resolve() / MEMORY_STORES_DIR_NAME:
-        raise UnknownMemoryStore("The active memory stores root is redirected")
-    return root
+    return config_dir() / MEMORY_STORES_DIR_NAME
 
 
 def usable_store_names(declared: Iterable[str]) -> frozenset[str]:
@@ -393,9 +380,9 @@ def memory_store_dir_for(store: str) -> Path:
     """
     name = resolve_declared_store(store)
     if name == DEFAULT_MEMORY_STORE:
-        from kiro_crew.memory import memory_dir
+        from kiro_crew.memory import workspace_dir
 
-        return memory_dir().parent
+        return workspace_dir()
     return _named_store_dir(name)
 
 
@@ -427,9 +414,8 @@ def memory_index_path_for(store: str) -> Path:
         return resolve_store_path(name)
     if name == DEFAULT_MEMORY_STORE:
         from kiro_crew.config.loader import config_dir
-        from kiro_crew.memory_generation import memory_home
 
-        return memory_home(config_dir()) / INDEX_DB_FILE
+        return config_dir() / INDEX_DB_FILE
     return _named_store_dir(name) / INDEX_DB_FILE
 
 
@@ -445,9 +431,8 @@ def resolve_store_path(store: str) -> Path:
     name = resolve_declared_store(store)
     if name == DEFAULT_MEMORY_STORE:
         from kiro_crew.config.loader import config_dir
-        from kiro_crew.memory_generation import memory_home
 
-        return memory_home(config_dir()) / MEMORY_DB_FILE
+        return config_dir() / MEMORY_DB_FILE
     return _named_store_dir(name) / MEMORY_DB_FILE
 
 
@@ -653,9 +638,9 @@ def ensure_memory_store_dir(store: str) -> Path:
     name = resolve_declared_store(store)
     require_memory_ready(name)
     if name == DEFAULT_MEMORY_STORE:
-        from kiro_crew.memory import memory_dir
+        from kiro_crew.memory import workspace_dir
 
-        return memory_dir().parent
+        return workspace_dir()
     from kiro_crew import platform_compat
 
     with memory_store_namespace_lock():
@@ -876,6 +861,19 @@ def unusable_legacy_binding(config, member: str) -> str | None:
 _NAMESPACE_LOCK_STATE = threading.local()
 
 
+def named_store_operation(method):
+    """Hold replacement admission for a named store operation on every platform."""
+
+    @wraps(method)
+    def guarded(self, *args, **kwargs):
+        if not self._memory_store_name:
+            return method(self, *args, **kwargs)
+        with memory_store_namespace_lock():
+            return method(self, *args, **kwargs)
+
+    return guarded
+
+
 def is_lock_write_refusal(exc: OSError) -> bool:
     """Whether *exc* is this process's view refusing the write a lock open makes.
 
@@ -986,13 +984,8 @@ def memory_store_namespace_lock(
     so allocation, publication and replacement keep failing loudly on such a view.
     """
     from kiro_crew import platform_compat
-    from kiro_crew.config.paths import peek_data_home
-    from kiro_crew.memory_paths import check_generation
 
     root = (root if root is not None else memory_stores_root()).resolve()
-    home = peek_data_home()
-    legacy_home = home if root == home.resolve() / MEMORY_STORES_DIR_NAME else None
-    check_generation(legacy_home)
     held = getattr(_NAMESPACE_LOCK_STATE, "roots", None)
     if held is None:
         held = _NAMESPACE_LOCK_STATE.roots = set()
@@ -1023,8 +1016,6 @@ def memory_store_namespace_lock(
         return
     try:
         with platform_compat.file_lock(fd, exclusive=True, required=True):
-            # A publisher may have held the old namespace lock while this caller waited.
-            check_generation(legacy_home)
             held.add(root)
             try:
                 yield

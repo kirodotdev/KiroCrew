@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from kiro_crew.memory_cloud_sync import cloud, restore, restore_live, service
+from kiro_crew.memory_cloud_sync import cloud, launch_sources, restore, service
 from kiro_crew.shared_crew import preview
 
 
@@ -136,14 +136,14 @@ def test_no_credentials_or_transfer_at_personal_entry_points(switch, monkeypatch
     monkeypatch.setattr(service, "_sign_in", unexpected)
     monkeypatch.setattr(service, "_sync", unexpected)
     monkeypatch.setattr(restore.RestoreRemote, "from_login", unexpected)
-    monkeypatch.setattr(restore_live, "_pinned_login", unexpected)
+    monkeypatch.setattr(launch_sources, "_pinned_login", unexpected)
     assert not asyncio.run(service.gateway_visit(SimpleNamespace()))
     assert asyncio.run(service.run_round()) == {"stopped": "shared_crew"}
     assert service.read_status()["stopped"] == cloud.KIND_SIGN_IN
     with pytest.raises(cloud.CloudError, match="forbidden"):
         restore.list_instances()
     if os.name == "posix":
-        assert asyncio.run(restore_live.sources(False)) == ([], restore_live.SHARED_CREW)
-        with pytest.raises(restore_live.LoadRefused) as refused:
-            asyncio.run(restore_live.load("a" * 32, False))
-        assert refused.value.code == restore_live.SHARED_CREW
+        assert asyncio.run(launch_sources.launch_sources()) == ([], launch_sources.SHARED_CREW)
+        with pytest.raises(launch_sources.LoadRefused) as refused:
+            asyncio.run(launch_sources.launch_source_owner("a" * 32))
+        assert refused.value.code == launch_sources.SHARED_CREW

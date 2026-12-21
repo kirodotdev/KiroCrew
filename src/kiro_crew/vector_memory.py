@@ -80,7 +80,6 @@ from kiro_crew.lesson_validation import (  # noqa: F401
     tighter_lesson_budget,
 )
 from kiro_crew.memory_index.store_index import settings_from as _index_settings_from
-from kiro_crew.memory_paths import MemoryPaths, check_generation
 from kiro_crew.memory_recall_filters import RecallFilters
 from kiro_crew.memory_stores import MEMORY_DB_FILE
 from kiro_crew.metrics.db_metrics import timed
@@ -585,14 +584,7 @@ class VectorMemoryStore:
         decay_rates: dict[str, float] | None = None,
         config: object | None = None,
     ):
-        paths = MemoryPaths(config_dir())
-        self._db_path = (
-            paths.root / _DB_FILE
-            if db_path is None or db_path == paths.home / _DB_FILE
-            else db_path
-        )
-        paths.reject_retired_store(self._db_path)
-        self._legacy_memory_home = paths.legacy_binding(self._db_path)
+        self._db_path = db_path or (config_dir() / _DB_FILE)
         from kiro_crew.memory_stores import named_store_of_db
 
         self._memory_store_name = named_store_of_db(self._db_path)
@@ -630,7 +622,6 @@ class VectorMemoryStore:
         # ``None`` because SQLite's native file handle denies the directory
         # rename and platform_compat has no non-serializing shared lock there.
         self._store_use_lock_fd: int | None = None
-        self._global_writer_hold: ExitStack | None = None
         # Which schema lineage this FILE is. v1 is the floor and the only value a
         # store that never calls init() can have, so every derived statement
         # below renders in its v1 spelling until init() proves otherwise.
@@ -914,7 +905,6 @@ class VectorMemoryStore:
     def db(self) -> sqlite3.Connection:
         from kiro_crew.memory_startup import require_memory_ready
 
-        check_generation(self._legacy_memory_home)
         require_memory_ready(self._memory_store_name)
         if self._db is None:
             raise RuntimeError("VectorMemoryStore not initialized — call init() first")

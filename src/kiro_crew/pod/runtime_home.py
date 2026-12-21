@@ -28,7 +28,6 @@ from kiro_crew.atomic_write import atomic_write_at
 from kiro_crew.bounded_read import bounded_read_fd
 from kiro_crew.config import loosening_provenance
 from kiro_crew.config.loosening_provenance import LEAF_CONFIG
-from kiro_crew.config.paths import base_config_path
 from kiro_crew.identity_stores import StoreMapping, store_mappings
 from kiro_crew.platform_compat import is_link_or_junction, open_file_no_reparse, pin_directory
 from kiro_crew.pod import home_liveness, launchd, runtime
@@ -109,8 +108,13 @@ def _floored_config_text(raw: bytes | None) -> str:
     return json.dumps(data, indent=2)
 
 
-def _prepare_seeded_config_fd(home_fd: int) -> None:
-    """Apply the seed floor to the base and endorsement in this pinned config directory."""
+def _prepare_seeded_home_fd(home_fd: int) -> None:
+    """Finish pod-owned setup without reopening the seeded home by name.
+
+    The file is floored and published on every run, for a gateway that reads it as
+    written. Where enforcing, the POD's data home endorses the same bytes, or, when the
+    file differs from the pod's endorsed copy (a raw edit, left pending), that copy floored.
+    """
     enforcing = loosening_provenance.enforcement_active()
     endorsed = loosening_provenance.endorsed_copy_at(home_fd, LEAF_CONFIG) if enforcing else None
     disk: bytes | None = None
@@ -133,33 +137,6 @@ def _prepare_seeded_config_fd(home_fd: int) -> None:
         if enforcing:
             stack.enter_context(loosening_provenance.endorsing_at(home_fd, LEAF_CONFIG, copy))
         atomic_write_at(home_fd, LEAF_CONFIG, out, fsync=True, mode=0o600)
-
-
-def _prepare_seeded_home_fd(home_fd: int) -> None:
-    """Finish pod-owned setup without reopening the seeded home by name.
-
-    The file is floored and published on every run, for a gateway that reads it as
-    written. Where enforcing, the POD's data home endorses the same bytes, or, when the
-    file differs from the pod's endorsed copy (a raw edit, left pending), that copy floored.
-    """
-    # Resolve against the held home on Linux. On macOS the kernel supplies its
-    # current name; check its identity, and still open the child at the descriptor.
-    if sys.platform.startswith("linux"):
-        home = Path(f"/proc/self/fd/{home_fd}")
-    else:
-        witness = pinned_fs.fd_real_path(home_fd)
-        if not witness:
-            raise PodError("could not identify the pinned pod home")
-        home = Path(witness)
-    selected = base_config_path(home).parent
-    if not os.path.samestat(home.stat(), os.fstat(home_fd)):
-        raise PodError("pod home changed while choosing its config")
-    with contextlib.ExitStack() as held:
-        config_fd = home_fd
-        for part in selected.relative_to(home).parts:
-            config_fd = os.open(part, pinned_fs.dir_flags(), dir_fd=config_fd)
-            held.callback(os.close, config_fd)
-        _prepare_seeded_config_fd(config_fd)
 
     # Creating ``workspace`` and opening it are two syscalls, and a removal landing
     # between them is an interleaving no ordering closes; tolerating only the
@@ -437,8 +414,15 @@ def _seeded_scenario_in_dir(home_dir: Path) -> str | None:
         return None
 
 
-def _prepare_seeded_config_dir(config: Path) -> None:
-    """Floor the config under the caller's pinned Windows directory."""
+def _prepare_seeded_home_dir(home_dir: Path) -> None:
+    """Finish pod-owned setup on win32, under a home this process created.
+
+    The win32 twin of :func:`_prepare_seeded_home_fd`. Every path it touches is a
+    direct child of the caller-witnessed home, and each is screened for a reparse
+    point before it is read or written, because a by-name read that follows a link
+    would import config from outside the pod.
+    """
+    config = home_dir / "config.json"
     if pinned_fs.is_reparse_point(config):
         raise PodError(f"seeded config.json is a link; refusing to read it: {config}")
     data: dict = {}
@@ -459,22 +443,6 @@ def _prepare_seeded_config_dir(config: Path) -> None:
 
     runtime._apply_seed_config_floor(data)
     runtime.atomic_write(config, json.dumps(data, indent=2), fsync=True, mode=0o600)
-
-
-def _prepare_seeded_home_dir(home_dir: Path) -> None:
-    """Finish pod-owned setup on win32, under a home this process created.
-
-    The win32 twin of :func:`_prepare_seeded_home_fd`. Every path it touches is a
-    direct child of the caller-witnessed home, and each is screened for a reparse
-    point before it is read or written, because a by-name read that follows a link
-    would import config from outside the pod.
-    """
-    with contextlib.ExitStack() as held:
-        directory = held.enter_context(platform_compat.pinned_directory(home_dir))
-        config = base_config_path(home_dir)
-        for part in config.parent.relative_to(home_dir).parts:
-            directory = held.enter_context(directory.child(part))
-        _prepare_seeded_config_dir(config)
 
     workspace = home_dir / "workspace"
     if pinned_fs.is_reparse_point(workspace):
@@ -664,7 +632,7 @@ def write_pod_config(home_dir: Path, seed: str) -> None:
     # The pod's own workspace root (see build_pod_env's KIROCREW_WORKSPACE).
     # Created here so the gateway never falls back to the live workspace.
     runtime._ensure_pod_dir(home_dir / "workspace", what="pod workspace")
-    dst_cfg = base_config_path(home_dir)
+    dst_cfg = home_dir / "config.json"
     # The create-only guard is an LSTAT, not ``exists()``. ``exists()`` follows a
     # link, so a link planted at ``config.json`` pointing at any existing host file
     # read as "already configured" and the pod booted on the attacker's file. A link
@@ -678,8 +646,6 @@ def write_pod_config(home_dir: Path, seed: str) -> None:
         raise PodError(f"refusing to seed pod config: {dst_cfg} is a symbolic link or junction")
     if dst_cfg.exists():
         return
-    if dst_cfg.parent != home_dir:
-        raise PodError("restored pod configuration is missing; refusing to seed over it")
     sanitized = runtime.sanitized_seed_config(Path(seed)) if seed else None
     cfg_data = sanitized if sanitized is not None else {"tunnel": {"enabled": False}}
     # Create-only (the guard above): lock the temp down before any token-bearing

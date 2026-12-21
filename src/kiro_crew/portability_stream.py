@@ -22,18 +22,16 @@ import json
 import os
 import shutil
 import socket
-import stat
 import sys
 import tempfile
 import time
 import zipfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path, PurePath
 from types import ModuleType
 from typing import Any, cast
 
-from kiro_crew import pinned_fs, platform_compat
-from kiro_crew.archive_layout import MEMORY_DOCUMENTS, ArchiveLayout, ArchiveLayoutError
+from kiro_crew import pinned_fs
 from kiro_crew.cron_service.store_location import component_source
 from kiro_crew.member_memory_backup import hold_stores_for_read
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
@@ -110,8 +108,12 @@ def create_export_zip(
         include_sessions = False
         include_agent_templates = False
     _pf = _facade()
+    mc = _pf._mc_dir()
     ts = _pf.datetime.now(_pf.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     prefix = f"kirocrew-export-{ts}"
+
+    _pf._wal_checkpoint(mc / "memory.db")
+    _pf._wal_checkpoint(mc / "memory_index.db")
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
@@ -221,75 +223,6 @@ def _add_tree_database(
     raise OSError(f"{rel.as_posix()} kept changing while it was copied; export again")
 
 
-def _layout_tree(
-    layout: ArchiveLayout, mc_real: str, dirname: str, keep: Callable[[PurePath], bool]
-) -> Iterator[tuple[PurePath, int]]:
-    # Pin from the stable home, including memory-generation AND active. Both the
-    # exclusion rules and ZIP names use only logical components below that prefix.
-    prefix = layout.prefix(dirname)
-    for physical, fd in _facade()._walk_contained(
-        mc_real,
-        prefix / dirname,
-        lambda path: keep(path.relative_to(prefix)),
-        split_workspace=layout.split and dirname == "workspace",
-        fenced_ok=dirname == MEMORY_STORES_DIR_NAME
-        or (layout.split and dirname == MEMORY_DOCUMENTS),
-    ):
-        yield physical.relative_to(prefix), fd
-
-
-def _export_trees(
-    layout: ArchiveLayout, mc_real: str, memory_only: bool
-) -> Iterator[tuple[str, PurePath, int]]:
-    """Yield the same open files to the size planner and ZIP writer; caller closes each fd."""
-    trees = _facade().MEMORY_ONLY_TREES if memory_only else ("workspace", "plan_memory", "skills")
-    for dirname in layout.uncovered(layout.expand(trees)):
-        for rel, fd in _layout_tree(layout, mc_real, dirname, _keep_tree_member):
-            yield dirname, rel, fd
-
-
-def _export_core_files(layout: ArchiveLayout, mc_real: str) -> Iterator[tuple[str, int]]:
-    """Fixed names only. Plan and copy from the checked fd, including the base config."""
-    for name in (
-        "config.json",
-        *_facade()._SETTINGS_DOCUMENTS,
-        "hooks.json",
-        CRONS_HOME_FILE,
-        "notifications.jsonl",
-        "folders.json",
-        "project_dir",
-        "workspace_dir",
-        "crew-teams/teams.json",
-    ):
-        physical = layout.prefix(name) / component_source(layout.home, name)
-        with _facade()._open_contained_file(mc_real, physical, fenced_ok=True) as fd:
-            if fd is not None:
-                yield CRONS_ARCHIVE_FILE if name == CRONS_HOME_FILE else name, fd
-
-
-def _root_databases(layout: ArchiveLayout) -> Iterator[Path]:
-    # A raw open/close of the database can release SQLite's process-wide POSIX
-    # locks. Pin the containing directory instead, and let SQLite open the file.
-    with layout.pinned_root("memory.db") as root:
-        for name in ("memory.db", "memory_index.db"):
-            path = Path(root.path) / name
-            try:
-                info = (
-                    os.stat(name, dir_fd=root.fileno(), follow_symlinks=False)
-                    if platform_compat.IS_POSIX
-                    else path.lstat()
-                )
-            except FileNotFoundError:
-                continue
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or info.st_nlink != 1
-                or bool(getattr(info, "st_reparse_tag", 0))
-            ):
-                raise ArchiveLayoutError("Cannot back up a redirected memory database.")
-            yield path
-
-
 def _build_export_zip(
     zf: zipfile.ZipFile,
     prefix: str,
@@ -313,22 +246,49 @@ def _build_export_zip(
     """
     _pf = _facade()
     mc = _pf._mc_dir()
-    layout = ArchiveLayout(mc, backs_up_memory=True)
     contents_summary: dict = {}
-    mc_real = os.path.realpath(mc)
-    if not memory_only:
-        for archived, fd in _export_core_files(layout, mc_real):
-            if archived == "notifications.jsonl":
-                with os.fdopen(os.dup(fd), "rb") as fh:
+    # Core JSON/text files (none of them is memory)
+    core_files: tuple[str, ...] = (
+        ()
+        if memory_only
+        else (
+            "config.json",
+            *_pf._SETTINGS_DOCUMENTS,
+            "hooks.json",
+            CRONS_HOME_FILE,
+            "notifications.jsonl",
+            "folders.json",
+            "project_dir",
+            "workspace_dir",
+        )
+    )
+    for fname in core_files:
+        src = mc / component_source(mc, fname)
+        if src.is_file() and not src.is_symlink():
+            archived = CRONS_ARCHIVE_FILE if fname == CRONS_HOME_FILE else fname
+            with open(src, "rb") as fh:
+                if fname == "notifications.jsonl":
                     notes = without_restricted_notes(fh.read())
-                zf.writestr(f"{prefix}/{archived}", notes)
-                contents_summary[archived] = len(notes)
-            else:
-                _pf._add_from_fd(zf, fd, f"{prefix}/{archived}")
-                contents_summary[archived] = os.fstat(fd).st_size
+                    zf.writestr(f"{prefix}/{archived}", notes)
+                    contents_summary[archived] = len(notes)
+                    continue
+                _pf._add_from_fd(zf, fh.fileno(), f"{prefix}/{archived}")
+            contents_summary[archived] = src.stat().st_size
 
-    for src in _root_databases(layout):
-        contents_summary[src.name] = _add_sqlite_member(zf, src, f"{prefix}/{src.name}")
+    # The crewmate team list: one document in its own directory. Written by name like
+    # the core files above -- the directory holds nothing else that rides (its lock
+    # file is this host's runtime state), so the pinned tree walk below is not needed.
+    teams_src = mc / "crew-teams" / "teams.json"
+    if not memory_only and teams_src.is_file() and not teams_src.is_symlink():
+        with open(teams_src, "rb") as fh:
+            _pf._add_from_fd(zf, fh.fileno(), f"{prefix}/crew-teams/teams.json")
+        contents_summary["crew-teams/teams.json"] = teams_src.stat().st_size
+
+    # SQLite databases via backup API
+    for db_name in ("memory.db", "memory_index.db"):
+        src = mc / db_name
+        if src.is_file() and not src.is_symlink():
+            contents_summary[db_name] = _add_sqlite_member(zf, src, f"{prefix}/{db_name}")
 
     # Directory trees: workspace, plan_memory, skills
     #
@@ -336,27 +296,32 @@ def _build_export_zip(
     # RESOLVED root: ``$KIROCREW_HOME`` may itself legitimately be a link, and
     # ``pin_directory`` refuses a reparse point at a name, so pinning the
     # configured spelling would return an empty archive on such a host.
+    mc_real = os.path.realpath(mc)
     dir_counts: dict[str, int] = {}
     # ``skill_count`` counts skill directories, not files, the same way the CLI
     # backup manifest does: a skill with scripts and references is still one skill.
     skill_dirs: set[str] = set()
     # A memory-only export walks only the memory half of the workspace; its
     # files still count as ``workspace_files`` so the import preview reads them.
-    for dirname, rel, fd in _export_trees(layout, mc_real, memory_only):
-        try:
-            # A zip member name is POSIX-separated by spec; ``as_posix()`` keeps
-            # it from depending on ``ZipInfo`` rewriting ``os.sep``.
-            arcname = f"{prefix}/{rel.as_posix()}"
-            if is_product_tree_database(rel.as_posix()):
-                _add_tree_database(zf, mc_real, layout.prefix(dirname) / rel, fd, arcname)
-            else:
-                _pf._add_from_fd(zf, fd, arcname)
-        finally:
-            os.close(fd)
+    trees = _pf.MEMORY_ONLY_TREES if memory_only else ("workspace", "plan_memory", "skills")
+    for dirname in trees:
+        count = 0
+        for rel, fd in _pf._walk_contained(mc_real, PurePath(dirname), _keep_tree_member):
+            try:
+                # A zip member name is POSIX-separated by spec; ``as_posix()`` keeps
+                # it from depending on ``ZipInfo`` rewriting ``os.sep``.
+                arcname = f"{prefix}/{rel.as_posix()}"
+                if is_product_tree_database(rel.as_posix()):
+                    _add_tree_database(zf, mc_real, rel, fd, arcname)
+                else:
+                    _pf._add_from_fd(zf, fd, arcname)
+            finally:
+                os.close(fd)
+            count += 1
+            if dirname == "skills" and len(rel.parts) > 2:
+                skill_dirs.add(rel.parts[1])
         top = dirname.split("/", 1)[0]
-        dir_counts[top] = dir_counts.get(top, 0) + 1
-        if dirname == "skills" and len(rel.parts) > 2:
-            skill_dirs.add(rel.parts[1])
+        dir_counts[top] = dir_counts.get(top, 0) + count
     contents_summary["workspace_files"] = dir_counts.get("workspace", 0)
     if not memory_only:
         contents_summary["plan_memory_files"] = dir_counts.get("plan_memory", 0)
@@ -367,10 +332,9 @@ def _build_export_zip(
     # API like the root ones -- the gateway holds every store open under WAL while
     # this runs -- and the filter has already dropped their sidecars.
     stores: set[str] = set()
-    memory_real = Path(layout.real_root(MEMORY_STORES_DIR_NAME, mc_real))
-    with hold_stores_for_read(memory_real / MEMORY_STORES_DIR_NAME):
-        for rel, fd in _layout_tree(
-            layout, mc_real, MEMORY_STORES_DIR_NAME, _pf._keep_store_for_export
+    with hold_stores_for_read(Path(mc_real) / MEMORY_STORES_DIR_NAME):
+        for rel, fd in _pf._walk_contained(
+            mc_real, PurePath(MEMORY_STORES_DIR_NAME), _pf._keep_store_for_export, fenced_ok=True
         ):
             try:
                 arcname = f"{prefix}/{rel.as_posix()}"
@@ -435,7 +399,6 @@ def _build_export_zip(
         contents_summary["sessions_withheld"] = withheld
         contents_summary["sessions_skipped_size"] = skipped
         manifest["session_mtimes"] = session_mtimes
-    layout.check_current()
     zf.writestr(f"{prefix}/MANIFEST.json", json.dumps(manifest, indent=2))
 
     return manifest
@@ -462,34 +425,56 @@ def _measure_nonsession_footprint(
     """
     _pf = _facade()
     mc = _pf._mc_dir()
-    layout = ArchiveLayout(mc, backs_up_memory=True)
     members = 0
     nbytes = 0
 
-    if not memory_only:
-        for _archived, fd in _export_core_files(layout, mc_real):
+    core_files: tuple[str, ...] = (
+        ()
+        if memory_only
+        else (
+            "config.json",
+            *_pf._SETTINGS_DOCUMENTS,
+            "hooks.json",
+            CRONS_HOME_FILE,
+            "notifications.jsonl",
+            "folders.json",
+            "project_dir",
+            "workspace_dir",
+        )
+    )
+    for fname in core_files:
+        src = mc / component_source(mc, fname)
+        if src.is_file() and not src.is_symlink():
             members += 1
-            nbytes += os.fstat(fd).st_size
+            nbytes += src.stat().st_size
 
-    for src in _root_databases(layout):
+    teams_src = mc / "crew-teams" / "teams.json"
+    if not memory_only and teams_src.is_file() and not teams_src.is_symlink():
         members += 1
-        nbytes += _pf._sqlite_logical_size(src)
+        nbytes += teams_src.stat().st_size
 
-    for dirname, rel, fd in _export_trees(layout, mc_real, memory_only):
-        try:
+    for db_name in ("memory.db", "memory_index.db"):
+        src = mc / db_name
+        if src.is_file() and not src.is_symlink():
             members += 1
-            nbytes += os.fstat(fd).st_size
-            if is_product_tree_database(rel.as_posix()):
-                physical = layout.prefix(dirname) / rel.with_name(rel.name + "-wal")
-                with _pf._open_contained_file(mc_real, physical) as log:
-                    nbytes += 0 if log is None else os.fstat(log).st_size
-        finally:
-            os.close(fd)
+            nbytes += _pf._sqlite_logical_size(src)
 
-    memory_real = Path(layout.real_root(MEMORY_STORES_DIR_NAME, mc_real))
-    with hold_stores_for_read(memory_real / MEMORY_STORES_DIR_NAME):
-        for rel, fd in _layout_tree(
-            layout, mc_real, MEMORY_STORES_DIR_NAME, _pf._keep_store_for_export
+    trees = _pf.MEMORY_ONLY_TREES if memory_only else ("workspace", "plan_memory", "skills")
+    for dirname in trees:
+        for rel, fd in _pf._walk_contained(mc_real, PurePath(dirname), _keep_tree_member):
+            try:
+                members += 1
+                nbytes += os.fstat(fd).st_size
+                if is_product_tree_database(rel.as_posix()):
+                    # Its one member holds at most the main file and its log.
+                    with _pf._open_contained_file(mc_real, rel.with_name(rel.name + "-wal")) as log:
+                        nbytes += 0 if log is None else os.fstat(log).st_size
+            finally:
+                os.close(fd)
+
+    with hold_stores_for_read(Path(mc_real) / MEMORY_STORES_DIR_NAME):
+        for rel, fd in _pf._walk_contained(
+            mc_real, PurePath(MEMORY_STORES_DIR_NAME), _pf._keep_store_for_export, fenced_ok=True
         ):
             try:
                 if is_product_tree_database(rel.as_posix()):
@@ -510,7 +495,6 @@ def _measure_nonsession_footprint(
             members += 1
             nbytes += len(json.dumps(spec, indent=2).encode("utf-8"))
 
-    layout.check_current()
     return members, nbytes
 
 
@@ -569,7 +553,7 @@ def plan_export(
 ) -> ExportPlan:
     """Decide a streaming export's shape with a stat-only pass; no bytes are built.
 
-    Fixes the archive timestamp/prefix,
+    Runs the WAL checkpoints the build needs, fixes the archive timestamp/prefix,
     enumerates the agent templates that would be bundled, and -- when chats are
     asked for -- estimates the chat selection (:func:`_plan_sessions`) against a
     stat-only measurement of the non-session members (:func:`_measure_nonsession_footprint`).
@@ -584,10 +568,12 @@ def plan_export(
         include_agent_templates = False
     _pf = _facade()
     mc = _pf._mc_dir()
-    ArchiveLayout(mc, backs_up_memory=True)  # Check before sending headers.
     ts = _pf.datetime.now(_pf.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     prefix = f"kirocrew-export-{ts}"
     created_at = _pf.datetime.now(_pf.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    _pf._wal_checkpoint(mc / "memory.db")
+    _pf._wal_checkpoint(mc / "memory_index.db")
 
     mc_real = os.path.realpath(mc)
 

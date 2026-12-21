@@ -211,9 +211,7 @@ def migrate_from_markdown(self: VectorMemoryStore) -> dict[str, int]:
     # what legacy_memory_present() detects — hardcoding Path.home() would
     # migrate a different dir than was detected under a custom home, then
     # flip migrated=True having imported nothing (silent data loss).
-    from kiro_crew.memory_generation import memory_home
-
-    home = memory_home(config_dir())
+    home = config_dir()
     base = home / "workspace" / "memory"
     counts = {"semantic": 0, "episodic": 0, "skipped": 0}
     # The three markdown sources below are memory SOURCE text, so they are read

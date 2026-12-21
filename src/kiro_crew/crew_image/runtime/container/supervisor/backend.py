@@ -416,26 +416,6 @@ def write_backend_config(settings: Settings) -> Path:
     """
     bundle._mkdir_or_refuse(settings.config_dir, what="the config directory")
     path = settings.config_dir / "config.json"
-    if os.path.lexists(settings.config_dir / "memory-generation"):
-        # Only a backend supporting this layout can safely prepare it. Use its
-        # locked, endorsing writer so its own loader sees the required floor.
-        from kiro_crew.config.paths import base_config_path
-
-        path = base_config_path(settings.config_dir)
-    if path.parent != settings.config_dir:
-        from kiro_crew.config.loader import update_config_locked
-        from kiro_crew.config.paths import run_with_data_home
-
-        def apply_floor() -> None:
-            update_config_locked(
-                path,
-                mutate=lambda doc: build_backend_config(doc, internal_only=settings.internal_only),
-                stamp_meta=False,
-                fsync=True,
-            )
-
-        run_with_data_home(settings.config_dir, apply_floor)
-        return path
     if path.is_symlink():
         raise common.ConfigError(
             f"{path} is a symlink. The container writes its own configuration there and "

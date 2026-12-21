@@ -490,7 +490,6 @@ def code_channel_source_refusal(
         src = real(screened)
         outbox = real(config_loader.outbox_dir())
         memory = real(memory_dir())
-        legacy_memory = real(config_loader.data_home() / "workspace" / "memory")
     except (OSError, ValueError):
         return refuse("unresolvable_path")
     if _is_broad_root(str(cwd)) or is_sensitive_canonical_path(str(cwd)):
@@ -510,7 +509,7 @@ def code_channel_source_refusal(
         return refuse("outside_workdir")
     if src.is_relative_to(outbox):
         return refuse("outbox_copy")
-    if src.is_relative_to(memory) or src.is_relative_to(legacy_memory):
+    if src.is_relative_to(memory):
         return refuse("crew_memory")
     if any(part.startswith(".") for part in src.relative_to(root).parts):
         return refuse("dot_path")

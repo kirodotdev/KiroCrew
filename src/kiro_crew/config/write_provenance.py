@@ -44,7 +44,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from kiro_crew.atomic_write import atomic_write
-from kiro_crew.config.paths import config_dir, config_leaf_path
+from kiro_crew.config.paths import config_dir
 
 logger = logging.getLogger("kiro_crew.config.loader")
 
@@ -106,7 +106,7 @@ def launcher_record() -> tuple[str, str, tuple[str, ...]]:
     return (
         str(home / RECORD_DIR_LEAF / RECORD_FILE),
         _NONCE,
-        tuple(str(config_leaf_path(home, leaf)) for leaf in PUBLISHED_LEAVES),
+        tuple(str(home / leaf) for leaf in PUBLISHED_LEAVES),
     )
 
 
@@ -138,10 +138,7 @@ def staging_hook(name: Path) -> Callable[[int], None] | None:
     try:
         target = name.resolve()
         home = config_dir()
-        leaf = next(
-            (each for each in PUBLISHED_LEAVES if config_leaf_path(home, each).resolve() == target),
-            None,
-        )
+        leaf = next((each for each in PUBLISHED_LEAVES if (home / each).resolve() == target), None)
     except OSError:
         return None
     if leaf is None:

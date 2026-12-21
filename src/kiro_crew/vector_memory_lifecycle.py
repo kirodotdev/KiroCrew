@@ -27,7 +27,6 @@ import logging
 import sys
 import threading
 from asyncio import events as asyncio_events
-from contextlib import ExitStack
 from pathlib import Path
 from time import monotonic as _monotonic
 from typing import TYPE_CHECKING
@@ -391,70 +390,55 @@ def init(self: VectorMemoryStore) -> None:
     from kiro_crew.memory_startup import require_memory_ready
 
     require_memory_ready(self._memory_store_name)
-    # Serialize admission and open with close(), including repeated init(). A
-    # concurrent close must not release a hold between admission and connect.
-    from kiro_crew.memory_paths import check_generation, legacy_writer
+    if self._memory_store_name and self._store_use_lock_fd is None:
+        from kiro_crew import member_memory_backup
 
+        # Named V1 and V2 stores are both replaced as whole directories.
+        # Take admission before opening SQLite so restore cannot replace a live handle.
+        self._store_use_lock_fd = member_memory_backup.acquire_store_use_lock(self._db_path)
+    # A repeated init() replaces the handle. Close the one it replaces, or the
+    # orphan keeps its descriptors until the cyclic collector runs: on CPython
+    # 3.11+ an unclosed sqlite3.Connection is a reference cycle (its statement
+    # cache is an lru_cache wrapping the connection), so refcounting never
+    # frees it.
     with self._db_lock:
-        try:
-            if self._memory_store_name:
-                if self._store_use_lock_fd is None:
-                    from kiro_crew import member_memory_backup
-
-                    self._store_use_lock_fd = member_memory_backup.acquire_store_use_lock(
-                        self._db_path
-                    )
-                check_generation(self._legacy_memory_home)
-            elif self._legacy_memory_home is not None and self._global_writer_hold is None:
-                from kiro_crew import vector_memory as vm
-
-                self._global_writer_hold = ExitStack()
-                self._global_writer_hold.enter_context(
-                    legacy_writer(self._legacy_memory_home, current_home=vm.config_dir)
-                )
-
-            # A repeated init() replaces the handle. Close the one it replaces, or the
-            # orphan keeps its descriptors until the cyclic collector runs: on CPython
-            # 3.11+ an unclosed sqlite3.Connection is a reference cycle (its statement
-            # cache is an lru_cache wrapping the connection), so refcounting never
-            # frees it.
-            # Reads stay on the shared connection until the new one is migrated.
-            self._readers.disable()
-            if self._db is not None:
-                _close_shared(self._db, wal_kept_on_close=self._wal_kept_on_close)
-                self._db = None
-                # The validity token is per-connection (data_version), so a
-                # fresh connection's baseline can equal a retained snapshot's;
-                # drop both resident scoring sets on the swap or a stale one
-                # survives the reconnect. Matches close()'s clears.
-                self._episodic_scoring = None
-                self._episodic_scoring_refused = None
-                self._semantic_scoring = None
-                self._semantic_scoring_refused = None
-                # The row counts' token is per-connection too (see close()).
-                self._connection_generation += 1
-                self._count_cache = {}
-                self._count_cache_ignored = 0
-            self._init_database()
-            # Hand plain reads to the pool only once the file is open, migrated and in
-            # WAL mode. A file in another journal mode (a filesystem without shared
-            # memory, an old copy) keeps every read on the shared connection.
+        # Reads stay on the shared connection until the new one is migrated.
+        self._readers.disable()
+        if self._db is not None:
+            db, self._db = self._db, None
+            _close_shared(db, wal_kept_on_close=self._wal_kept_on_close)
+            # The validity token is per-connection (data_version), so a
+            # fresh connection's baseline can equal a retained snapshot's;
+            # drop both resident scoring sets on the swap or a stale one
+            # survives the reconnect. Matches close()'s clears.
+            self._episodic_scoring = None
+            self._episodic_scoring_refused = None
+            self._semantic_scoring = None
+            self._semantic_scoring_refused = None
+            # The row counts' token is per-connection too (see close()).
+            self._connection_generation += 1
+            self._count_cache = {}
+            self._count_cache_ignored = 0
+    try:
+        self._init_database()
+        # Hand plain reads to the pool only once the file is open, migrated and in
+        # WAL mode. A file in another journal mode (a filesystem without shared
+        # memory, an old copy) keeps every read on the shared connection.
+        with self._db_lock:
             row = self.db.execute("PRAGMA journal_mode").fetchone()
             main = self.db.execute("PRAGMA database_list").fetchone()
-            in_wal = row is not None and str(row[0]).lower() == "wal"
-            # SQLite names the -wal and -shm after the path it opened, which database_list gives.
-            opened = str(main[2]) if in_wal and main is not None and main[2] else ""
-            self._wal_files = (opened, sqlite_wal.wal_files_on_disk(opened)) if opened else None
-            if in_wal:
-                self._readers.enable(self._db_path)
-        except BaseException:
-            try:
-                self.close()
-            except Exception:
-                logger.warning(
-                    "Failed to close a partially initialized memory store", exc_info=True
-                )
-            raise
+        in_wal = row is not None and str(row[0]).lower() == "wal"
+        # SQLite names the -wal and -shm after the path it opened, which database_list gives.
+        opened = str(main[2]) if in_wal and main is not None and main[2] else ""
+        self._wal_files = (opened, sqlite_wal.wal_files_on_disk(opened)) if opened else None
+        if in_wal:
+            self._readers.enable(self._db_path)
+    except BaseException:
+        try:
+            self.close()
+        except Exception:
+            logger.warning("Failed to close a partially initialized memory store", exc_info=True)
+        raise
 
 
 def _init_database(self: VectorMemoryStore) -> None:
@@ -765,8 +749,8 @@ def close(self: VectorMemoryStore) -> None:
                     # The index is derived: it must never keep the store open.
                     logger.warning("memory index: close failed", exc_info=True)
             if self._db:
-                _close_shared(self._db, wal_kept_on_close=self._wal_kept_on_close)
-                self._db = None
+                db, self._db = self._db, None
+                _close_shared(db, wal_kept_on_close=self._wal_kept_on_close)
             self._wal_files = None
             self._space_generation += 1
             self._faiss_index = None
@@ -787,13 +771,7 @@ def close(self: VectorMemoryStore) -> None:
             self._count_cache = {}
             self._count_cache_ignored = 0
         finally:
-            # A failed close may leave a writable handle. Keep its admission
-            # until a subsequent close succeeds (or the process exits).
-            if self._db is None:
-                self._release_store_use_lock()
-                if self._global_writer_hold is not None:
-                    self._global_writer_hold.close()
-                    self._global_writer_hold = None
+            self._release_store_use_lock()
 
 
 def reopen_if_wal_unlinked(self: VectorMemoryStore) -> None:

@@ -38,7 +38,6 @@ from kiro_crew.platform_compat import (
     is_link_or_junction,
     make_owner_only_dir,
     release_lock,
-    try_acquire_lock_or_raise,
 )
 from kiro_crew.secrets import SecretVault
 from kiro_crew.sqlite_quarantine import reserve_quarantine_name
@@ -294,34 +293,6 @@ class TokenStore:
                 release_lock(fd)
         finally:
             os.close(fd)
-
-    def try_with_signout_lock(self, action: Callable[[], None]) -> bool:
-        """Run ``action`` under the sign-out lock only when nobody holds it.
-
-        ``False`` means a sign-in, a sign-out or a restore holds the lock and
-        ``action`` did not run. For a caller that must not wait behind them, such
-        as a gateway start. Any other lock failure is ``TokenStoreError``, as in
-        :meth:`with_signout_lock`.
-        """
-        try:
-            from kiro_crew.platform_compat import open_create_or_existing
-
-            fd = open_create_or_existing(str(self.signout_lock_path()), os.O_RDWR, 0o600)
-        except OSError as err:
-            raise TokenStoreError("could not take the sign-out lock") from err
-        try:
-            try:
-                if not try_acquire_lock_or_raise(fd, exclusive=True):
-                    return False
-            except OSError as err:
-                raise TokenStoreError("could not take the sign-out lock") from err
-            try:
-                action()
-            finally:
-                release_lock(fd)
-        finally:
-            os.close(fd)
-        return True
 
     def _with_refresh_lock(self, identity: str, action: Callable[[], None]) -> None:
         """Run ``action`` while holding the identity's refresh lock (:meth:`lock_path`).

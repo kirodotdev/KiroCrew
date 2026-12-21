@@ -5,8 +5,8 @@
 policy, which the running app cannot lift. ``memory_cloud_sync.control.refusal`` is
 the one answer both feed, and every entry point of the feature asks it before it
 signs or sends anything; those entry points are tested where they live
-(``test_memory_cloud_sync_service.py``, ``test_memory_cloud_sync_restore_live.py``,
-``test_memory_cloud_sync_restore_activation.py``, ``test_cli_setup_restore.py``).
+(``test_memory_cloud_sync_service.py``, ``test_provisioned_memory_import.py``,
+``test_creation_memory_import.py``, ``test_cli_setup_restore.py``).
 
 Here: the answer itself through the real evaluator, and the two write paths of the
 setting. A write path that stored ``true`` on a host whose policy forbids sync would
