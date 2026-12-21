@@ -17,8 +17,8 @@ superseded-by: []
 **Status:** draft. Nothing of it is on main; it changes no code. The implementation is open
 as #56249 and is not merged. Acceptance is requested from a maintainer: this RFC asks for a
 product-shape decision (memory leaves the machine by default) that only a maintainer can
-take. Crew code was read on main at `8e56740fae`; statements about the implementation were
-read on the head of #56249 and are marked as such.
+take. The main baseline is `8e56740fae`. The launch and restore design below describes the
+local implementation for #56249 at `f90a1f7eb1`.
 
 ## 1. Summary
 
@@ -40,9 +40,9 @@ This RFC proposes four things:
    no request of this feature at all.
 3. **Deletion from Kiro Files.** One change comes down: a memory the person deletes in
    Kiro Files is deleted in the Crew it came from, on that Crew's next pass.
-4. **One-time load.** A new, empty Crew can load the memory of one earlier Crew of the same
-   account, once, from the first-run page or from the owner's terminal. After that the two
-   are separate instances.
+4. **One-time load.** When provisioning a new personal EC2 Crew, the owner can import one
+   same-account snapshot into its fresh stores. The owner's terminal can instead restore
+   a separate sibling home. Neither path changes the source or links the copies.
 
 The question for a maintainer is in [§12](#12-open-questions): whether the upload may be
 on by default, and with which controls.
@@ -106,8 +106,9 @@ item without opening the Crew that holds it.
 ### 5.1 What is uploaded
 
 One cloud namespace per Crew instance (`CREW-<instance id>`), holding every store of that
-instance, plus one record per instance in a registry namespace (id, name, host name, Crew
-version, last sync). The instance id is minted once per data home.
+instance, plus one registry record per instance (id, name, host name, Crew version, last
+sync). An imported copy gets its own ID, distinct from the source and from any empty
+registration made during EC2 provisioning (§12).
 
 A kind of item is uploaded only when both ways back exist for it: a delete made in Kiro
 Files can be applied to it locally, and a load can rebuild it in a new home.
@@ -132,7 +133,7 @@ any request is signed; the third is applied by the Kiro service.
 
 | Control | Who sets it | Default | Off means |
 |---|---|---|---|
-| `memory.cloud_sync_enabled` | the owner: Settings → Advanced, `kirocrew config set`, or `config.json` | on | no registration, upload, listing or download request is made |
+| `memory.cloud_sync_enabled` | the owner: Settings → Memory, `kirocrew config set`, or `config.json` | on | no registration, upload, listing or download request is made |
 | `capabilities.memory_cloud_sync` in `security_policy.json` | an administrator | permitted when no policy names it; **off in an LTS build** until a policy names it | the same, and the owner's setting cannot be switched on from the dashboard or `kirocrew config set` |
 | the account's and organization's memory sync | the person or their organization, in Kiro | Kiro's own | the service refuses each request; Crew retries hourly |
 
@@ -170,25 +171,33 @@ tombstone. A missing file or an emptied document is not treated as proof of a de
 
 ### 5.4 The one-time load into a new home
 
-Two entry points, both for the machine owner only:
+- **New EC2 Crew.** In **My Crews → Add Crew → Set up a new Crew**, the owner can choose
+  one source before provisioning. Leaving the selection empty gives an ordinary launch
+  with no import step. The signed-in personal Crew running the wizard (the parent) lists
+  its account's sources if its setting and policy allow it; its own stores need not be
+  empty. It verifies the selection and sends the source ID and service-verified owner
+  binding to the new instance, never credentials.
+- **Terminal.** On Linux or macOS, `kirocrew setup --restore-memory <new home name>` uses
+  the owner's existing personal sign-in and publishes a complete, separate sibling data
+  home under an unused name. It does not replace the current home.
 
-- **First-run page.** A step of its own in first run lists the account's other Crew
-  instances (name, last sync). The owner picks one and confirms. Crew downloads a snapshot
-  from Kiro Files, builds a complete new set of stores beside the live ones, checks that
-  the source did not change while it was fetched, and asks for a restart. The next gateway
-  start switches to the new stores with one directory rename. The start asks the service
-  nothing. A stage older than 24 hours is discarded.
-- **Terminal.** `kirocrew setup --restore-memory <new home name>` builds a separate new
-  data home from a chosen instance.
+The wizard offers import only for a newly provisioned personal Linux EC2 Crew using the
+built-in launch flow with sign-in. It cannot target a reused instance, a non-EC2 launch
+or one that skips sign-in. After the new service signs in, the launch job stops it through
+SSM. The worker locks the home, checks its own setting and policy, and verifies the source
+owner with the destination's own sign-in. It must find fresh native stores, not existing
+memory, a prior import or a replacement provider.
 
-A home that already holds memory, was loaded before, is a Shared Crew or uses a memory
-provider is refused. A snapshot with a row the loader cannot rebuild is refused whole.
-The load is a copy taken at confirmation. Later changes in the source, deletions included,
-do not reach the loaded Crew, which registers as its own instance and uploads its own
-copy.
+In a private temporary sibling the worker rebuilds the snapshot and verifies that the
+source has not changed. It refuses the whole snapshot if any row cannot be rebuilt. It
+installs the validated memory in place and merges the roster into the destination's
+`config.json`, preserving its installed engine, admission policy, credentials and other
+non-roster settings. Success requires a verified private receipt and an active service
+after restart. There is no import from a running home's onboarding, manual restart prompt
+or later activation step.
 
-The load is refused on a host that cannot publish a restored home (anything but Linux and
-macOS today), and both entry points say so before they list anything.
+Both entry points leave the source untouched. The destination registers and uploads under
+its own ID. Later source edits and deletions do not propagate to it.
 
 ### 5.5 Which account
 
@@ -207,17 +216,19 @@ identity and never sent again.
 
 ## 6. Security and privacy
 
-- **What leaves the machine.** Saved memory text, redacted of credentials, to the signed-in
-  person's own Kiro account. Nothing else, and nothing when either local control is off.
-- **Who can start a load.** Only the machine owner's own browser session or interactive
-  terminal. Agents, apps, relayed panes, Shared Crew teammates and workload identities are
-  refused before anything is read. No route takes a file, a URL or a token.
+- **What leaves the machine.** The account receives redacted memory and the instance
+  registry information in §5.1. When either local control is off, that Crew sends no
+  memory-service request; a policy denial can still write a local security event.
+- **Who can start a load.** The owner's authenticated browser on the parent chooses a
+  source, not a destination path or credential. Only the new instance's worker can install
+  that selection. The separate CLI restore requires the owner's interactive terminal.
+  Neither entry point is available to agents, Shared Crew teammates or workload identities.
 - **The sync state** (which local item pairs with which cloud record) decides what a
   listed removal deletes, so it is read-only in every sandbox mode and withheld from a
   foreign harness.
-- **The staged load** sits in a directory the sandbox hides from confined agents. An agent
-  that runs without the sandbox can already read the whole home, so no launch is refused
-  because a load exists.
+- **During installation.** Only the worker uses the private scratch sibling; it is removed
+  on exit. There is no persistent staging directory to hide. The gateway and sandboxed
+  agents read the normal top-level config and native stores under the existing sandbox policy.
 - **Policy.** `capabilities.memory_cloud_sync` is read from the trust-root policy file,
   which the agent can neither read nor rewrite.
 
@@ -226,20 +237,18 @@ identity and never sent again.
 | Phase | Content | Exit criteria |
 |---|---|---|
 | 1 | This RFC accepted, with the default decided ([§12](#12-open-questions) Q1) | A maintainer's approval of the pull request that carries this document, or a recorded override on #56249 |
-| 2 | #56249: upload, the two local controls, deletion from Kiro Files, the one-time load | With `memory.cloud_sync_enabled` false, or the policy row off, a round and the first-run list send no request (asserted in tests). Every uploaded kind is deleted and loaded back in one round-trip test. A gateway start with a staged load makes no service call. |
+| 2 | #56249: upload, local controls, deletion and one-time load | Verify that either local control can prevent memory requests. Reject a foreign source and fail a selected import if the destination refuses it. Check each uploaded kind round-trips and deletes correctly. On a fresh EC2 launch, read Global and private memory through the native stores, check the sandbox sees the imported roster, and verify the first sync uploads under a different ID without changing the source. Also launch without a selection. |
 | 3 | User documentation and the Kiro Files side say what Crew uploads and how to turn it off | The setting and the policy row are documented where a person and an administrator look |
 
 Phase 2 is blocked on phase 1.
 
 ## 8. Backward compatibility
 
-- A home that never signs in, or has either control off, behaves as on main.
-- The local stores, their formats and every recall path are unchanged by the upload.
-- A load moves the home's memory under a new directory selected at gateway start. Readers
-  outside the gateway that know the old layout (the desktop shell's port lookup, the
-  container entrypoint, the Helm seed, `scripts/sync-to-remote.sh`) are updated in #56249
-  to follow it or to refuse it. This layout change is a one-way door for a home that
-  loads.
+- A home with no personal sign-in or with either local control off sends no memory.
+- Upload adds a protected sync ledger. Store formats, recall, backup and deployment paths
+  stay the same. Launch import writes to the native store paths and top-level `config.json`;
+  there is no generation directory to select at gateway startup. The desktop port lookup,
+  container entrypoint, Helm seed and `scripts/sync-to-remote.sh` need no changes.
 - An LTS build does not upload until a policy turns the row on.
 
 ## 9. Alternatives considered
@@ -255,9 +264,11 @@ needs a control the app cannot lift.
 **Two-way sync.** One memory on every machine. Rejected for now: it needs conflict rules
 and makes recall depend on what another machine wrote.
 
-**Load by merging into live stores.** No restart. Rejected: a failure halfway leaves a
-mixed home. A complete set built beside the live one and switched by one rename has one
-commit point.
+**Merge into a running or used home.** Rejected: a partial merge could damage memory the
+owner still needs. The EC2 worker replaces only fresh, stopped stores. Installation there
+is not atomic: a failure can leave a partial copy. If import fails or cannot be confirmed,
+the launch fails. The owner deletes that instance and launches a new one; the job never
+resumes or repairs the import. The CLI instead publishes a complete sibling home.
 
 **Reuse the engine's memory store.** Crew's rows carry fields the engine's store has no
 place for (provenance, validity, scopes per crewmate), and that store is the subject of a
@@ -281,11 +292,9 @@ Kiro service's decisions.
    this.
 2. **Is LTS-off the right baseline?** The proposal keeps an LTS build from uploading until
    a remote policy names the row.
-3. **A sign-in changed before the first registration finished.** The home starts a new
-   registration with a new instance ID (§5.5). If the first sign-in had already written its
-   registry record, that record stays in that account as an instance with no memory. Should
-   Crew try to remove it, or is deleting it in Kiro Files enough?
-4. **The 24-hour limit on a staged load.** Long enough for "restart tonight", short enough
-   that a copy does not go stale unseen. Is another bound wanted?
-5. **Edits in Kiro Files.** Out of scope here. Is read-only display enough for the first
+3. **Should Crew clean up empty registrations?** If sign-in changes during the first
+   registration (§5.5), an empty registry record may remain in the first account. A new
+   EC2 Crew can also register before import and leave an empty record when it adopts its
+   new destination ID. Should Crew remove these records, or is deletion in Kiro Files enough?
+4. **Edits in Kiro Files.** Out of scope here. Is read-only display enough for the first
    version?
