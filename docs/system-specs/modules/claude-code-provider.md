@@ -1695,15 +1695,18 @@ node properties (`&a`, `!!map`, `&a {`). A word inside a value after `key:` (a q
 bounded or possessive, and more than 10,000 property-led key positions hold the file.
 A parsed view only ever adds a hold (`_parsed_names_hooks`), and runs only on front
 matter that names `hooks` somewhere: the nesting-capped safe loader reads it when it is
-at most 16 KiB, a linear pre-scan puts its nesting (flow brackets plus block indent
-levels) at 64 or less, and the scan's parse budget (256 KiB for one `scan` and its card
-rows, in bytes only so the same files always give the same holds and digest) is not
-spent; any mapping key at any depth,
+at most 4 KiB, a linear pre-scan puts its nesting (flow brackets plus block indent
+levels) at 64 or less, and the scan's parse budget (64 KiB and 20,000 loader events for
+one `scan` and its card rows; bytes and events only, never time, so the same files
+always give the same holds and digest) is not spent; any mapping key at any depth,
 after merge resolution, that reads `hooks` holds. A front matter that is longer, nests
 deeper, finds the budget spent, does not parse, or holds an anchor, alias, tag,
 explicit `?` key or merge key is held without being built: building one that merges
-aliases can take minutes and gigabytes on PyYAML 6.0.3 and earlier. A row whose text is
-longer than 16 KiB says so and offers no Turn on, and `kirocrew project-settings status`
+aliases can take minutes and gigabytes on PyYAML 6.0.3 and earlier. A scan's answer is a pure function of its
+inputs, so it is kept by a digest of the candidates' paths and read bytes and the
+bounds (`_SCANS`, the 64 most recent): the hold checks of one chat start reuse one
+scan, and a file that changes between the two reads of a scan is not kept. A row whose
+text is longer than 16 KiB says so and offers no Turn on, and `kirocrew project-settings status`
 names that file to read and suggests no `allow` for its folder. A file that is not valid UTF-8 is held
 when its front matter, read byte for byte, names the key; its body never counts. Where the front matter ends is read every way, and the widest kept:
 lines ending at LF / CR only (as YAML 1.2 reads them), lines ending at every Unicode

@@ -107,7 +107,7 @@ def _status(folder: str) -> int:
             print(f"   runs on {_shown(event)}: {_shown(redact_credentials(command)[0])}")
         for k in item.keys:
             if k.startswith(UNSHOWN_PREFIX):
-                where = os.path.join(str(item.folder), k[len(UNSHOWN_PREFIX) : -1])
+                where = os.path.join(str(item.folder), *k[len(UNSHOWN_PREFIX) : -1].split("/"))
                 print(f"   too long to show here: read {_shown(where)} yourself first")
     # Each file is covered by its own folder's yes: a repository root's
     # settings.local.json by the root's, not the sub-folder's.

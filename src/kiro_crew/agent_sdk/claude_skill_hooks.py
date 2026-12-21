@@ -20,6 +20,7 @@ is held rather than trusted. A top-level ``- item`` after a key is that key's li
 from __future__ import annotations
 
 import codecs
+import collections
 import contextlib
 import contextvars
 import errno
@@ -70,14 +71,18 @@ def cut_key(reason: str, where: str = "") -> str:
 
 
 #: Front matter longer than this is not parsed; it is read as :func:`declares_hooks`
-#: reads one the loader refuses. shortcut: real front matter is a few KiB (the
-#: largest of 877 surveyed is 1.1 KiB); raise it if a real one ever gets near.
-_MAX_PARSE = 16 * 1024
+#: reads one the loader refuses. shortcut: real front matter is small (the largest
+#: of 877 surveyed is 1.1 KiB); raise it if a real one ever gets near.
+_MAX_PARSE = 4 * 1024
+#: Front matter longer than this is not shown on a card row or by the CLI status.
+_MAX_SHOW = 16 * 1024
 #: What one :func:`scan` may spend parsing, in characters. Once spent, the rest is
 #: read as front matter the loader refuses: held when it names ``hooks``, and its
 #: card row shows the whole text. Bytes only, never time: the same files must give
 #: the same holds and digest on any host, or a yes would stop covering them.
-_PARSE_BUDGET = 256 * 1024
+_PARSE_BUDGET = 64 * 1024
+#: The loader events one :func:`scan` may read, across every parse it makes.
+_EVENT_BUDGET = 20_000
 _BUDGET: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar(
     "claude_skill_hooks_parse_budget", default=None
 )
@@ -90,7 +95,7 @@ def parse_budget() -> Iterator[None]:
     if _BUDGET.get() is not None:
         yield
         return
-    token = _BUDGET.set([_PARSE_BUDGET])
+    token = _BUDGET.set([_PARSE_BUDGET, _EVENT_BUDGET])
     try:
         yield
     finally:
@@ -102,10 +107,19 @@ def _may_parse(size: int) -> bool:
     budget = _BUDGET.get()
     if budget is None:
         return True
-    if budget[0] < size:
+    if budget[0] < size or budget[1] <= 0:
         return False
     budget[0] -= size
     return True
+
+
+def _spend_events(count: int = 1) -> bool:
+    """Spend *count* loader events of the current budget, or False past it."""
+    budget = _BUDGET.get()
+    if budget is None:
+        return True
+    budget[1] -= count
+    return budget[1] >= 0
 
 
 _FENCE = "---"
@@ -184,7 +198,7 @@ def rows(
     too_long = unshown = ""
     for name, text in files:
         lines = hook_lines(text) or text
-        if len(lines) > _MAX_PARSE:
+        if len(lines) > _MAX_SHOW:
             # Far past what any surface shows: one row says so and names the file,
             # and neither the card nor the CLI offers a yes for it from here.
             out.append((name, f"({len(lines)} characters of front matter: too long to show here)"))
@@ -426,8 +440,12 @@ def _parsed_names_hooks(text: str) -> bool:
     try:
         loader = NestingCappedSafeLoader(text)
         try:
+            events = 0
             while not loader.check_event(yaml.events.StreamEndEvent):
                 event = loader.get_event()
+                events += 1
+                if not _spend_events():
+                    return True  # past the scan's event budget: held unparsed
                 if isinstance(event, yaml.events.AliasEvent) or getattr(event, "anchor", None):
                     # Never built: merging an alias copies its entries on some
                     # PyYAML versions, so a short text can expand without bound.
@@ -437,6 +455,8 @@ def _parsed_names_hooks(text: str) -> bool:
                     indirect = True
         finally:
             loader.dispose()
+        if not _spend_events(events):
+            return True  # building reads every event again
         loader = NestingCappedSafeLoader(text)
         try:
             data = loader.get_single_data()
@@ -532,15 +552,21 @@ def _clean_mapping(text: str) -> tuple[Any, bool]:
 
 def _parse_clean(text: str, yaml: Any, loader_cls: Any) -> tuple[Any, bool]:
     loader = loader_cls(text)
+    events = 0
     try:
         while not loader.check_event(yaml.events.StreamEndEvent):
             event = loader.get_event()
+            events += 1
+            if not _spend_events():
+                return None, False
             if isinstance(event, yaml.events.AliasEvent) or getattr(event, "anchor", None):
                 return None, False
             if getattr(event, "tag", None) is not None:
                 return None, False
     finally:
         loader.dispose()
+    if not _spend_events(events):
+        return None, False
     loader = loader_cls(text)
     try:
         node = loader.get_single_node()
@@ -710,14 +736,74 @@ def _scan(folder: Path) -> SkillHooks | None:
     except (OSError, RuntimeError):
         return SkillHooks((), "dirs")
     paths, cut = _candidates(claude, bound)
+    # The answer is a pure function of the files' bytes and the bounds, so the
+    # hold checks of one chat start (and any later scan of the same bytes) reuse
+    # one answer instead of parsing again. A file that changes between the two
+    # reads below gives another key, and that answer is not kept.
+    key = _inputs_key(folder, bound, cut, claude, paths, None)
+    if key in _SCANS:
+        _SCANS.move_to_end(key)
+        return _SCANS[key]
+    seen: list[tuple[str, bytes | str | None]] = []
+    found = _decide(claude, paths, cut, seen)
+    if _inputs_key(folder, bound, cut, claude, paths, seen) == key:
+        _SCANS[key] = found
+        while len(_SCANS) > _MAX_SCANS:
+            _SCANS.popitem(last=False)
+    return found
+
+
+#: Recent scan answers by :func:`_inputs_key`.
+_SCANS: collections.OrderedDict[str, SkillHooks | None] = collections.OrderedDict()
+_MAX_SCANS = 64
+
+
+def _inputs_key(
+    folder: Path,
+    bound: str,
+    cut: str,
+    claude: Path,
+    paths: list[Path],
+    seen: list[tuple[str, bytes | str | None]] | None,
+) -> str:
+    """A digest of everything a scan's answer depends on: the bounds, and each
+    candidate's path, whether it is protected and the bytes read (*seen*, the
+    reads :func:`_decide` made, or read now)."""
+    h = hashlib.sha256()
+    bounds = (MAX_FILES, MAX_DIRS, _MAX_KEPT, _MAX_READ, _MAX_PARSE, _MAX_SHOW)
+    h.update(json.dumps([str(folder), bound, cut, bounds, _PARSE_BUDGET, _EVENT_BUDGET]).encode())
+    reads = iter(seen) if seen is not None else None
+    for path in paths:
+        rel = path.relative_to(claude).as_posix()
+        if reads is not None:
+            name, raw = next(reads, ("", None))
+            if name != rel:
+                return ""  # the reads did not follow the candidates: never kept
+        else:
+            raw = None if _sensitive(path) else _head(path)
+        h.update(b"\0" + rel.encode("utf-8", "surrogateescape") + b"\0")
+        if isinstance(raw, bytes):
+            h.update(b"b" + hashlib.sha256(raw).digest())
+        else:
+            h.update(b"m" + str(raw).encode())
+    return h.hexdigest()
+
+
+def _decide(
+    claude: Path, paths: list[Path], cut: str, seen: list[tuple[str, bytes | str | None]]
+) -> SkillHooks | None:
+    """The scan's answer for *paths*; each read is appended to *seen*."""
     files: list[tuple[str, str]] = []
     kept = 0
     for path in paths:
+        rel = path.relative_to(claude).as_posix()
         # A link to a protected file is never read; Crew's sandbox keeps it from
         # Claude Code too.
         if _sensitive(path):
+            seen.append((rel, None))
             continue
         raw = _head(path)
+        seen.append((rel, raw))
         text = raw if isinstance(raw, str) else frontmatter(raw) if raw is not None else None
         if text is None:
             continue

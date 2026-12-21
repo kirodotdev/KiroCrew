@@ -24,6 +24,7 @@ from kiro_crew import model_registry as mr
 from kiro_crew.acp import client_claude_seed
 from kiro_crew.agent_sdk.claude_project_settings_gate import folder_hold
 from kiro_crew.dashboard.claude_project_settings_notice import notice_rows_by_folder
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _HOOK_SKILL = """---
 name: chk
@@ -229,7 +230,9 @@ def test_other_spellings_of_the_key_are_held(tmp_path, line):
 
 def test_a_sub_folder_checks_each_folder_up_to_the_repository_root(tmp_path):
     repo = _repo(tmp_path)
-    subprocess.run(["git", "init", "-q", str(repo)], check=True, cwd=tmp_path)
+    subprocess.run(
+        ["git", "init", "-q", str(repo)], check=True, cwd=tmp_path, timeout=FALLBACK_TIMEOUT_SECS
+    )
     sub = repo / "pkg"
     sub.mkdir()
     _put(repo, "skills/chk/SKILL.md", _HOOK_SKILL)
@@ -248,7 +251,9 @@ def test_the_users_own_skills_are_never_held(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     _put(home, "skills/mine/SKILL.md", _HOOK_SKILL)
-    subprocess.run(["git", "init", "-q", str(home)], check=True, cwd=tmp_path)
+    subprocess.run(
+        ["git", "init", "-q", str(home)], check=True, cwd=tmp_path, timeout=FALLBACK_TIMEOUT_SECS
+    )
     work = home / "work"
     work.mkdir()
 
@@ -383,7 +388,9 @@ def test_the_commands_walk_is_bounded_and_stays_in_the_repository(tmp_path, monk
     if not hasattr(os, "symlink"):
         pytest.skip("no symlinks")
     repo = _repo(tmp_path)
-    subprocess.run(["git", "init", "-q", str(repo)], check=True, cwd=tmp_path)
+    subprocess.run(
+        ["git", "init", "-q", str(repo)], check=True, cwd=tmp_path, timeout=FALLBACK_TIMEOUT_SECS
+    )
     outside = tmp_path / "outside"
     for n in range(5):
         (outside / f"d{n}").mkdir(parents=True)
@@ -529,7 +536,9 @@ def test_allow_from_a_sub_folder_names_no_root_step_when_the_root_scan_is_cut(
     from kiro_crew.agent_sdk import claude_skill_hooks
 
     repo = _repo(tmp_path)
-    subprocess.run(["git", "init", "-q", str(repo)], check=True, cwd=tmp_path)
+    subprocess.run(
+        ["git", "init", "-q", str(repo)], check=True, cwd=tmp_path, timeout=FALLBACK_TIMEOUT_SECS
+    )
     for n in range(3):
         _put(repo, f"skills/s{n}/SKILL.md", _HOOK_SKILL)
     _put(
@@ -1149,16 +1158,19 @@ def test_cli_status_names_a_file_too_long_to_show_and_offers_no_allow(tmp_path, 
     project_settings_cli._status(os.path.realpath(repo))
 
     out = capsys.readouterr().out
-    assert f"read {os.path.realpath(repo)}/.claude/commands/big.md yourself first" in out
+    where = os.path.join(os.path.realpath(repo), ".claude", "commands", "big.md")
+    assert f"read {where} yourself first" in out
     assert "project-settings allow" not in out
 
 
 def test_the_same_folder_gives_the_same_holds_however_slow_the_host(tmp_path, monkeypatch):
-    import itertools
-    import time
+    from kiro_crew.agent_sdk import claude_project_settings_gate, claude_skill_hooks
+    from kiro_crew.testing.clock import ManualClock
 
-    from kiro_crew.agent_sdk import claude_skill_hooks
-
+    # No clock is read on the way: a slow host cannot change a hold or its digest.
+    for module in (claude_skill_hooks, claude_project_settings_gate):
+        with pytest.raises(ValueError):
+            ManualClock(tick=1000.0).install(monkeypatch, module)
     repo = _repo(tmp_path)
     for n in range(6):
         _put(
@@ -1168,10 +1180,31 @@ def test_the_same_folder_gives_the_same_holds_however_slow_the_host(tmp_path, mo
         )
     _put(repo, "skills/k/SKILL.md", _HOOK_SKILL)
     first = claude_skill_hooks.scan(repo)
-    clock = itertools.count(0, 1000)  # each read of the clock is 1000 s later
-    monkeypatch.setattr(time, "monotonic", lambda: float(next(clock)))
-    slow = claude_skill_hooks.scan(repo)
+    claude_skill_hooks._SCANS.clear()
+    again = claude_skill_hooks.scan(repo)
 
-    assert first is not None and slow is not None
-    assert slow.files == first.files and slow.digest == first.digest
+    assert first is not None and again is not None
+    assert again.files == first.files and again.digest == first.digest
     assert [f for f, _t in first.files] == ["skills/k/SKILL.md"], "values that name hooks load"
+
+
+def test_a_chat_start_on_twenty_large_hook_files_is_fast_and_held(tmp_path):
+    import time
+
+    from kiro_crew.agent_sdk import claude_skill_hooks
+
+    getattr(claude_skill_hooks, "_SCANS", {}).clear()
+    repo = _repo(tmp_path)
+    pad = "".join(f"  k{i}: [{', '.join(['1'] * 40)}]\n" for i in range(125))
+    for n in range(20):
+        front = f"name: c{n}\nhooks: {{Stop: []}}\nnotes:\n{pad}"
+        assert 15_000 < len(front) <= 16 * 1024
+        _put(repo, f"commands/c{n}.md", f"---\n{front}---\nb\n")
+    start = time.perf_counter()
+    options = _options(repo)  # the session start path: every hold check it makes
+    elapsed = time.perf_counter() - start
+
+    assert options["settingSources"] == ["user", "local"]
+    assert (
+        elapsed < 1.0
+    )  # flake-ok: each parse would take a fraction of a second; caps keep it short
