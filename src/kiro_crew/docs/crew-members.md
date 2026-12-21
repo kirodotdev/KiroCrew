@@ -475,7 +475,9 @@ puts it on a card, and so does a milestone change that would end or thin an
 Undo of a removal you still have open: that one waits on a card for you to
 press. The list is empty by default, any other entry is left out
 with a warning, the Bot cannot change it, and an organisation policy can turn
-it off (`capabilities.bot_self_apply`). A Bot made from chat on a **Create Bot** card starts with the
+it off (`capabilities.bot_self_apply`). That policy row is on by default, but
+off in the LTS baseline: there the list alone does nothing, and every change
+stays a card until a policy turns the row on. A Bot made from chat on a **Create Bot** card starts with the
 card's goal as its goal; its description stays empty until it or you write one.
 What the Bot is working on right now is its task list on the Crew board,
 not part of the goal.
