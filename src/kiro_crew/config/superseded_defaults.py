@@ -208,8 +208,9 @@ def _written_before_key_controls(base: dict) -> bool:
         return False
     if version != (0, 17, 0):
         return version < (0, 17, 0)
-    # ``0.17.0-rc.N`` / ``0.17.0-insider.N`` (desktop) or ``0.17.0rcN`` (wheel).
-    candidate = re.fullmatch(r"0\.17\.0(?:-(?:rc|insider)\.|rc)(\d+)", stamp)
+    # ``0.17.0-rc.N`` / ``0.17.0-insider.N`` (desktop) or ``0.17.0rcN`` (wheel), and
+    # a nightly built from one (``0.17.0-rc.4.dev<ts>``, ``0.17.0-rc.4-nightly.<ts>``).
+    candidate = re.match(r"0\.17\.0(?:-(?:rc|insider)\.|rc)(\d+)(?![0-9])", stamp)
     if candidate:
         return int(candidate.group(1)) < _FIRST_KEY_CONTROLS_RC
     # A 0.17.0 nightly (main moved to 0.18.0 before key controls) is earlier;
