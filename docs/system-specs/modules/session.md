@@ -5342,6 +5342,20 @@ through `_sanitize_open_slot_key` (`dashboard/slot_persistence/restore_inputs.py
 original pretty form is preserved as the slot's initial title
 (redaction-scrubbed, non-pinned so auto-title can still override).
 
+**A Task Runner result tab names its transcript in the open-tab registry.**
+The restore finds a listed tab's transcript from its name
+(`slot_transcript_key`), but a result tab `task-review-<token>` runs on
+`taskrunner:<task>:chat:<token>` and its name does not hold the task. So
+`_persist_open_slots` also writes `transcripts`, mapping each such tab to that
+key. Restore reads the keys and mapping from one generation read, then reads the
+tab's line, rows, pin and link from that transcript
+(`read_open_slot_snapshot`, `_open_slot_transcript_key`). A transiently
+unreadable generation stays unknown: neither restore nor a later carried-key
+write may turn it into an empty mapping. Only the key `task_review_own_key`
+accepts for that tab's own token is read back, so the file cannot point a tab at
+another conversation. A listed tab with no live slot (carried unrestored, or the
+seed before the restore) keeps the key on disk.
+
 **Permanent history deletion keeps ownership exact.**
 `DELETE /api/sessions/{key}` unlinks the selected transcript first. History
 aliases may locate a slot candidate, but they do not prove ownership. Before the
