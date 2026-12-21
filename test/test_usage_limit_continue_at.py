@@ -648,6 +648,16 @@ class TestTheRoutes:
         assert "s1" not in limit_continue._ARMED
 
     @pytest.mark.asyncio
+    async def test_a_pressed_time_past_year_9999_is_not_the_rows(self):
+        slot = _slot("s1", [_limit_row(START + 3600)])
+        status, body = await self._call(
+            _state(slot), "POST", "s1", {"reset_at": "9999-12-31T23:59:59+00:00"}
+        )
+        assert status == 200 and body["ok"] is False
+        assert "not the one" in body["warning"]
+        assert "s1" not in limit_continue._ARMED
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "sent, armed",
         [

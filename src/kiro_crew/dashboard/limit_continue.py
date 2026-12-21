@@ -123,16 +123,23 @@ _STARTED: dict[str, _Started] = {}
 _FIRING: set[asyncio.Task[None]] = set()
 
 
-def _instant(raw: object) -> float | None:
-    """Epoch seconds of an ISO instant with a zone; ``None`` for anything else."""
+def _parsed_instant(raw: object) -> float | None:
+    """Epoch seconds of an ISO instant with a zone, with no upper bound; else ``None``."""
     if not isinstance(raw, str):
         return None
     try:
         moment = datetime.fromisoformat(raw)
-        epoch = moment.timestamp() if moment.tzinfo is not None else None
+        return moment.timestamp() if moment.tzinfo is not None else None
     except (ValueError, OverflowError, OSError):
         return None
-    # The resume time (reset plus margin) is printed as a UTC date, which stops at year 9999.
+
+
+def _instant(raw: object) -> float | None:
+    """Epoch seconds of a reset to schedule; ``None`` for anything else or past year 9999.
+
+    The resume time (reset plus margin) is printed as a UTC date, which stops at year 9999.
+    """
+    epoch = _parsed_instant(raw)
     if epoch is None or epoch > _LAST_EPOCH - RESUME_MARGIN_SECS:
         return None
     return epoch
@@ -371,7 +378,8 @@ async def _sent_reset_at(request: web.Request) -> tuple[float | None, str]:
     raw = body.get("reset_at")
     if raw is None:
         return None, ""
-    sent = _instant(raw)
+    # Compared as sent: only the stored reset that gets scheduled is bounded.
+    sent = _parsed_instant(raw)
     if sent is None:
         return None, "reset_at is not an ISO instant with a time zone, so it was ignored"
     return sent, ""
