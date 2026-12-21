@@ -72,13 +72,29 @@ _REAP_RETRY_SECS = 1.0
 
 
 def _note_place_wait(wait_ms: float) -> None:
-    """Count a wait for a start place as start queue time (``turn_timing``, the log)."""
+    """Count one wait for a start place in the turn's ``start_place_wait_ms``."""
     from kiro_crew import turn_timing_fabric
-    from kiro_crew.start_priority import START_QUEUE_LOG_MIN_MS
 
     turn_timing_fabric.place_wait(wait_ms)
-    if wait_ms >= START_QUEUE_LOG_MIN_MS:
-        logger.info("session_cold_start stage=queue_wait queue=start_place wait_ms=%.1f", wait_ms)
+
+
+def _log_place_waits(parked: list[float]) -> None:
+    """Log a start's waits for a place (*parked*, in ms) as one ``queue_wait`` line.
+
+    Written once, as the start leaves :meth:`FabricRuntimeOwnership.acquire`, from
+    ``START_QUEUE_LOG_MIN_MS`` summed: a place event on any key wakes every parked
+    start, so a line a wait would be one per start and event, where main's start permit
+    logs one a start.
+    """
+    from kiro_crew.start_priority import START_QUEUE_LOG_MIN_MS
+
+    waited_ms = sum(parked)
+    if waited_ms >= START_QUEUE_LOG_MIN_MS:
+        logger.info(
+            "session_cold_start stage=queue_wait queue=start_place wait_ms=%.1f waits=%d",
+            waited_ms,
+            len(parked),
+        )
 
 
 def start_burst() -> int:
@@ -281,7 +297,28 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         runtime may have filled, died, or never been published because its spawn
         raised or was cancelled. A founder's failure is its own; the waiter gets
         no share of it and simply looks again, founding itself if it must.
+
+        Every wait here for a place is start queue time (:meth:`_park`), and the
+        start's waits are logged once, summed, on its way out: placed, cancelled or
+        raised (:func:`_log_place_waits`).
         """
+        parked: list[float] = []
+        try:
+            return await self._acquire(key, session_key, spawn, cap=cap, clock=clock, parked=parked)
+        finally:
+            _log_place_waits(parked)
+
+    async def _acquire(
+        self,
+        key: Hashable,
+        session_key: str,
+        spawn: Callable[[], Awaitable[OwnedRuntime]],
+        *,
+        cap: int,
+        clock: Any,
+        parked: list[float],
+    ) -> Acquisition:
+        """:meth:`acquire`'s placement; each wait for a place appends to *parked*."""
         # A dead runtime this session was on is dropped, and reaped, before any
         # placement: its live engine would keep owning the session.
         self._drop_dead()
@@ -314,7 +351,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                 # At the host's engine ceiling a worker's start waits for a place on
                 # an engine (a start in flight finishing, a lease going): it is never
                 # refused and never piles onto an engine still connecting.
-                await self._park(PLACE_RECHECK_SECS, clock, queued=True)
+                await self._park(PLACE_RECHECK_SECS, clock, parked)
                 continue
             if founding is None and self._engines(key, person) >= engine_ceiling():
                 # At the host's engine ceiling a launch takes past its start burst.
@@ -329,7 +366,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                 if launches:
                     founding = min(launches, key=lambda f: len(f.sessions))
             if founding is None:
-                if cap > 1 and await self._wait_for_a_place(key, person, cap=cap, clock=clock):
+                if cap > 1 and await self._wait_for_a_place(key, person, cap, clock, parked):
                     continue
                 waited = 0.0 if held is None else AGENT_BUDGET.reading_at - held
                 overdue = waited >= self.FLOOR_HOLD_READINGS * LIMIT_TTL_SECS  # founds anyway
@@ -346,7 +383,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                     if held is None:
                         self._log_founding("held", key, person, room)
                         held = AGENT_BUDGET.reading_at
-                    await self._park(AGENT_BUDGET.reading_due_in(), clock, queued=True)
+                    await self._park(AGENT_BUDGET.reading_due_in(), clock, parked)
                     continue
                 break
             founding.sessions.append(session_key)
@@ -472,7 +509,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                 waiter.set_result(None)
 
     async def _wait_for_a_place(
-        self, key: Hashable, person: bool, *, cap: int, clock: Any = None
+        self, key: Hashable, person: bool, cap: int, clock: Any, parked: list[float]
     ) -> bool:
         """Park while this key's processes of *person*'s class are all starting and the
         budget is spent: a start counts only the engines :meth:`_pick` could give it.
@@ -492,15 +529,16 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             return False
         if not any(e.starting(now) for e in open_entries) and not foundings:
             return False
-        return await self._park(PLACE_RECHECK_SECS, clock, queued=True)
+        return await self._park(PLACE_RECHECK_SECS, clock, parked)
 
-    async def _park(self, bound: float, clock: Any, *, queued: bool) -> bool:
+    async def _park(self, bound: float, clock: Any, parked: list[float] | None) -> bool:
         """Park until the next place event, at most *bound* seconds; True when woken.
 
         The one wait for a place. Every way out (woken, at the bound, cancelled,
-        raised) drops the waiter and resumes the start's *clock*; with *queued*, set by
-        every wait inside :meth:`acquire`, it first counts the wait once as start queue
-        time (:func:`_note_place_wait`), with a clock or without one.
+        raised) drops the waiter and resumes the start's *clock*. *parked*, a start's
+        waits inside :meth:`acquire`, takes the wait first, and it is counted once in
+        the turn's ``start_place_wait_ms`` (:func:`_note_place_wait`), with a clock or
+        without one; ``None`` (no start is queued on the wait) counts nothing.
         """
         waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self._place_waiters.append(waiter)
@@ -512,8 +550,10 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         finally:
             if waiter in self._place_waiters:
                 self._place_waiters.remove(waiter)
-            if queued:
-                _note_place_wait((time.monotonic() - started) * 1000.0)
+            if parked is not None:
+                waited_ms = (time.monotonic() - started) * 1000.0
+                parked.append(waited_ms)
+                _note_place_wait(waited_ms)
             self._resume_start_clock(clock, started)
         return True
 
@@ -580,7 +620,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         a round: no start is queued on that wait, so it is not start queue time and
         writes no ``queue_wait`` line.
         """
-        await self._park(bound, None, queued=False)
+        await self._park(bound, None, None)
 
     # -- reads --
 
