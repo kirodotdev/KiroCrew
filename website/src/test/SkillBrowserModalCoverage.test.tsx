@@ -98,6 +98,9 @@ const SKILL_MD = [
   '# Wrangling widgets',
 ].join('\n')
 
+/** findBy* budget for a render that waits on a mocked search or install answer. */
+const ANSWER_MS = 5000
+
 function deferred<T>() {
   let settle!: (value: T) => void
   const promise = new Promise<T>(res => { settle = res })
@@ -734,6 +737,33 @@ describe('SkillBrowserModal', () => {
     expect(screen.queryByText(/Reinstall replaces your local copy/)).not.toBeInTheDocument()
     // Reinstalling does not navigate away: the row stays selected.
     expect(row).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('Reinstall of a skill kept under its earlier key says that folder is still there', async () => {
+    const earlierKey = 'skillsh/acme-widget-wrangler'
+    mockApi.discoverSkills.mockResolvedValue({
+      results: [aSkill({ installed: true, earlier_key: earlierKey })],
+      providers: ['skillsh'],
+    })
+    mockApi.installDiscoveredSkill.mockResolvedValue(anInstall({ earlier_key: earlierKey }))
+    renderModal()
+    await search('widget')
+
+    // The row renders once the mocked search answers.
+    fireEvent.click(await screen.findByRole('option', { name: 'widget-wrangler' }, { timeout: ANSWER_MS }))
+    const reinstall = await screen.findByRole('button', { name: 'Reinstall' })
+    // Reinstall writes a new copy and replaces nothing, so no hint says it does.
+    expect(reinstall).not.toHaveAccessibleDescription()
+    expect(screen.queryByText(/Reinstall replaces your local copy/)).not.toBeInTheDocument()
+    fireEvent.click(reinstall)
+
+    // The note renders once the mocked install answers, in the row and in the pane.
+    const notes = await screen.findAllByText(
+      'Installed as a new copy. The folder skillsh/acme-widget-wrangler from an earlier install is still there. Check what it holds before you delete it.',
+      undefined,
+      { timeout: ANSWER_MS },
+    )
+    expect(notes).toHaveLength(2)
   })
 
   it('keyboard: ArrowDown selects the first row and Enter installs it', async () => {

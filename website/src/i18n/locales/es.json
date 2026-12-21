@@ -6030,6 +6030,7 @@
       "overwrite": "Sobrescribir",
       "reinstall": "Reinstalar",
       "reinstall_hint": "Reinstalar reemplaza tu copia local por la última versión de {{provider}}, incluidos los cambios que hayas hecho.",
+      "earlier_copy_kept": "Se instaló como una copia nueva. La carpeta {{key}} de una instalación anterior sigue ahí. Revisa lo que contiene antes de borrarla.",
       "reinstalled": "Reinstalada",
       "reinstalled_files_one": "{{count}} archivo reinstalado",
       "reinstalled_files_many": "{{count}} archivos reinstalados",

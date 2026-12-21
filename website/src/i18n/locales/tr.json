@@ -7650,6 +7650,7 @@
       "popular_skills": "Popüler beceriler",
       "reinstall": "Yeniden kur",
       "reinstall_hint": "Yeniden kurma, yaptığınız düzenlemeler dâhil yerel kopyanızı {{provider}} kaynağındaki en son sürümle değiştirir.",
+      "earlier_copy_kept": "Yeni bir kopya olarak kuruldu. Önceki bir kurulumdan kalan {{key}} klasörü hâlâ duruyor. Silmeden önce içinde ne olduğunu kontrol edin.",
       "reinstalled": "Yeniden kuruldu",
       "reinstalled_files_one": "{{count}} dosya yeniden kuruldu",
       "reinstalled_files_other": "{{count}} dosya yeniden kuruldu",

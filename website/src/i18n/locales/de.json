@@ -5919,6 +5919,7 @@
       "overwrite": "Überschreiben",
       "reinstall": "Neu installieren",
       "reinstall_hint": "Neu installieren ersetzt deine lokale Kopie durch die neueste Version von {{provider}}, samt deiner eigenen Änderungen.",
+      "earlier_copy_kept": "Als neue Kopie installiert. Der Ordner {{key}} aus einer früheren Installation ist noch da. Sieh nach, was er enthält, bevor du ihn löschst.",
       "reinstalled": "Neu installiert",
       "reinstalled_files_one": "{{count}} Datei neu installiert",
       "reinstalled_files_other": "{{count}} Dateien neu installiert",

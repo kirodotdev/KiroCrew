@@ -5808,6 +5808,7 @@
       "overwrite": "上書き",
       "reinstall": "再インストール",
       "reinstall_hint": "再インストールすると、ローカルのコピーが {{provider}} の最新版に置き換わり、自分で加えた変更も失われます。",
+      "earlier_copy_kept": "新しいコピーとしてインストールしました。以前のインストールで作られたフォルダー {{key}} はそのまま残っています。削除する前に中身を確認してください。",
       "reinstalled": "再インストール済み",
       "reinstalled_files_other": "{{count}} 個のファイルを再インストールしました",
       "select_a_skill_to_preview": "プレビュー対象のスキルを選択してください",
