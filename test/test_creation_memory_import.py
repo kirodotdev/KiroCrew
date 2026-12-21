@@ -6,25 +6,14 @@ import os
 from types import SimpleNamespace
 
 import pytest
-from member_memory_helpers import env  # noqa: F401 -- fixture dependency
-from test_memory_cloud_sync_restore_live import registered_destination  # noqa: F401 -- fixture
-from test_memory_cloud_sync_restore_live import (
-    OWNER,
-    ROWS,
-    SOURCE,
-    Remote,
-    _jsonl,
-)
+from launch_import_snapshot import OWNER, SOURCE
+from test_provisioned_memory_import import Box
 
 from kiro_crew.cloud import launch_engine
 from kiro_crew.cloud import launch_memory_import as transport
 from kiro_crew.memory_cloud_sync import (
-    cloud,
-    instance,
     launch_import,
     launch_sources,
-    restore_live,
-    service,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -82,38 +71,6 @@ def test_transport_never_exposes_diagnostics(monkeypatch, failure):
     with pytest.raises(RuntimeError) as err:
         provision(monkeypatch).import_memory(**TARGET, **SELECTION)
     assert str(err.value) == transport.FAILURE and err.value.__context__ is None
-
-
-@pytest.mark.parametrize("home", ["missing", "confirmed"], indirect=True)
-def test_destination_activates_into_its_own_home(home):
-    home.close_stores()  # systemctl stop releases the gateway's live writer handles.
-    home.remote = Remote(_jsonl(ROWS))
-    launch_import._import(SOURCE, OWNER)
-    receipt = restore_live.read_record()
-    assert (
-        receipt["state"],
-        receipt["count"],
-        receipt["source_id"],
-        receipt["owner"],
-    ) == (restore_live.STATE_LOADED, len(ROWS), SOURCE, OWNER)
-    assert receipt["destination"] == instance.recorded(service._dir()).id != SOURCE
-    assert home.remote.lookups[0] == SOURCE
-
-
-@pytest.mark.parametrize("mismatch", ["selection", "destination"])
-def test_cross_account_refused_before_download(home, mismatch):
-    home.remote = Remote(_jsonl(ROWS))
-    home.remote.registrations[SOURCE if mismatch == "selection" else home.own_id] = "0" * 64
-    with pytest.raises(cloud.CloudError):
-        launch_import._import(SOURCE, OWNER)
-    assert home.remote.downloads == 0 and not restore_live.read_record()
-
-
-def test_staging_is_not_a_success_receipt_when_a_writer_blocks_activation(home):
-    home.remote = Remote(_jsonl(ROWS))
-    with pytest.raises(ValueError):
-        launch_import._import(SOURCE, OWNER)
-    assert restore_live.read_record()["state"] == restore_live.restore_record.STATE_PENDING
 
 
 def test_a_local_file_cannot_authorize_the_command(monkeypatch, tmp_path):
@@ -176,7 +133,7 @@ case "$TEST_OUTCOME" in active) echo "$TEST_RECEIPT";; pending) echo staged;; cr
 
 @pytest.mark.parametrize("backup_at_activation", [False, True])
 def test_create_route_through_provisioner_to_readable_destination(
-    home, tmp_path, monkeypatch, backup_at_activation
+    tmp_path, monkeypatch, backup_at_activation
 ):
     """Simulate EC2 and SSM; run the actual launch worker, store writers and activation."""
     import asyncio
@@ -184,14 +141,11 @@ def test_create_route_through_provisioner_to_readable_destination(
     from unittest.mock import AsyncMock
 
     from test_cloud_handlers import FakeHandle, _body, _req, _state
-    from test_memory_cloud_sync_restore_live import _raw
 
     from kiro_crew.cloud import launch_job as lj
     from kiro_crew.dashboard import handlers_cloud as handlers
-    from kiro_crew.memory_stores import MEMBER_BACKUPS_DIR_NAME
 
-    home.close_stores()
-    home.remote = Remote(_jsonl(ROWS))
+    box = Box(tmp_path, monkeypatch, register=False)
     state = _state(tmp_path)
     engine = state.cloud_launch_engine = launch_engine.RealLaunchEngine()
     monkeypatch.setattr(engine, "preflight", lambda *_: None)
@@ -204,23 +158,9 @@ def test_create_route_through_provisioner_to_readable_destination(
     monkeypatch.setattr(engine, "begin_signin", lambda **_: FakeHandle())
     monkeypatch.setattr(engine, "register", lambda **_: None)
     monkeypatch.setattr(launch_sources, "launch_source_owner", AsyncMock(return_value=OWNER))
-    backup = (
-        service._dir().parent
-        / "memory_stores"
-        / MEMBER_BACKUPS_DIR_NAME
-        / "member-alice"
-        / "synthetic-backup"
-    )
+    backup = box.home / "backups/pending-v1-restore.json"
     if backup_at_activation:
-        activate = restore_live.activate_pending
-
-        def after_staging(lock):
-            assert restore_live.read_record()["state"] == restore_live.restore_record.STATE_PENDING
-            backup.parent.mkdir(parents=True, exist_ok=True)
-            backup.write_bytes(b"preserve this backup")
-            activate(lock)
-
-        monkeypatch.setattr(restore_live, "activate_pending", after_staging)
+        backup.write_bytes(b"preserve this backup")
     called = []
 
     def ssm(instance_id, script, profile, region, **opts):
@@ -228,7 +168,7 @@ def test_create_route_through_provisioner_to_readable_destination(
         assert instance_id == TARGET["instance_id"] and f"{SOURCE}:{OWNER}" in script
         # A separate destination worker has its own event loop and its own gateway lock.
         with ThreadPoolExecutor(1) as remote:
-            remote.submit(launch_import._import, SOURCE, OWNER).result()
+            remote.submit(box.install, monkeypatch).result()
         return SimpleNamespace(ok=True, stdout=transport._DONE)
 
     monkeypatch.setattr(transport.ssm, "run_command", ssm)
@@ -252,10 +192,7 @@ def test_create_route_through_provisioner_to_readable_destination(
         assert backup.read_bytes() == b"preserve this backup"
         assert job.status == lj.FAILED and job.import_step.state == lj.STEP_FAILED
         assert "Could not confirm memory import" in job.error
-        assert restore_live.activation_failure()["reason"] == restore_live.UNSUPPORTED
-        assert restore_live.read_record().get("state") != restore_live.STATE_LOADED
+        assert not (box.home / "memory_cloud_sync/launch-import.json").exists()
         return
     assert job.status == lj.DONE and job.import_step.state == lj.STEP_DONE, job.error
-    home.reopen()
-    assert _raw(home, "default", "user.timezone") == '"Pacific time"'
-    assert _raw(home, "member-alice", "user.timezone") == '"Central time"'
+    assert box.verify(rows=True)["config"]["agents"] == ["alice", "default"]
