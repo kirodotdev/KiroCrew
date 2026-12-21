@@ -81,11 +81,7 @@ class ChannelTurnHooks:
         self._provider = provider
         self.turn = turn
         self.spec = spec
-        self.observed = (
-            spec
-            if turn.store_hooks
-            else spec._replace(hooks=[h for h in spec.hooks if h.spec_origin != _USER_FILE_ORIGIN])
-        )
+        self.observed = self._observed(spec)
         # tool_call_id -> the title a Hooks-page PostToolUse hook matches, and the
         # names a spec one does. Turn-local, bounded by the turn's tool calls.
         self._titles: dict[str, str] = {}
@@ -125,6 +121,27 @@ class ChannelTurnHooks:
             turn,
             await spec_hooks.turn_spec_hooks(provider, agent, project_hooks=project_hooks),
         )
+
+    def _observed(self, spec: TurnSpecHooks) -> TurnSpecHooks:
+        """*spec* as the events that cannot refuse a call fire it on this turn."""
+        if self.turn.store_hooks:
+            return spec
+        return spec._replace(hooks=[h for h in spec.hooks if h.spec_origin != _USER_FILE_ORIGIN])
+
+    async def switched(self, agent: str) -> None:
+        """Fire the hooks of *agent*, which a mid-turn switch moved the session to, from now on.
+
+        Swapped in place: the calls already noted keep their names, so a call that
+        started before the switch fires the new agent's ``postToolUse`` when it ends.
+        Nothing fires on the switch itself.
+        """
+        from kiro_crew.agent_sdk import spec_hooks  # deferred: see prepare
+
+        agent = spec_hooks.running_agent(
+            self._provider, spec_hooks.session_agent(self._provider, agent)
+        )
+        self.spec = await spec_hooks.turn_spec_hooks(self._provider, agent)
+        self.observed = self._observed(self.spec)
 
     def _acp_session_id(self) -> str:
         """The provider's ACP session id, read at fire time, or ``""``.

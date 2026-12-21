@@ -43,6 +43,7 @@ from kiro_crew.hooks import (
     ScriptHookStore,
 )
 from kiro_crew.providers.base import (
+    EVENT_AGENT_SWITCHED,
     EVENT_COMPLETE,
     EVENT_PERMISSION_REQUEST,
     EVENT_TEXT_CHUNK,
@@ -308,6 +309,53 @@ async def test_a_member_turn_fires_the_specs_other_four_events(tmp_path, runs, s
     runs.clear()
     await _stream_task(agent, channel, _ObservedClient(tmp_path), "once more")
     assert [command for command, _ in runs] == ["spawn", "prompt", "post", "stop"]
+
+
+class _SwitchingClient(_ObservedClient):
+    """A member's KAS session that switches agent between a call and its result."""
+
+    async def stream(self, message):
+        self.prompts.append(str(message))
+        yield LLMEvent(
+            kind=EVENT_TOOL_CALL,
+            tool_call_id="t1",
+            title="Running: echo hi",
+            tool_kind="execute",
+            is_shell=True,
+            harness_tool_id="run_command",
+        )
+        # The session handle records the switch before it reports it.
+        self.kas_projected_agent = "switched-member"
+        yield LLMEvent(kind=EVENT_AGENT_SWITCHED, text="switched-member")
+        yield LLMEvent(
+            kind=EVENT_TOOL_RESULT, tool_call_id="t1", tool_status="completed", tool_output="hi"
+        )
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="Ran it.")
+        yield LLMEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
+
+
+@pytest.mark.asyncio
+async def test_a_mid_turn_agent_switch_fires_the_new_agents_hooks(tmp_path, runs, sel_rows):
+    """The rest of the turn runs the switched-to agent's postToolUse and stop, and the
+    call that started before the switch still fires postToolUse. Fails with the old
+    agent's ``post`` and ``stop`` running instead."""
+    _write_observer_spec()
+    hooks = {
+        "postToolUse": [{"matcher": "execute_bash", "command": "post-switched"}],
+        "stop": [{"command": "stop-switched"}],
+    }
+    spec = {"name": "switched-member", "prompt": "p", "tools": ["*"], "hooks": hooks}
+    (paths_mod.kiro_agents_dir() / "switched-member.json").write_text(
+        json.dumps(spec), encoding="utf-8"
+    )
+    agent = SimpleNamespace(
+        id="a1", role="dev", agent_name=_AGENT, session_key="channel:c1:a1", _approval_future=None
+    )
+    channel = SimpleNamespace(id="c1", trusted=True, members={}, _broadcast=MagicMock())
+    channel.post = AsyncMock()
+
+    await _stream_task(agent, channel, _SwitchingClient(tmp_path), "run echo hi")
+    assert [command for command, _ in runs] == ["spawn", "prompt", "post-switched", "stop-switched"]
 
 
 @pytest.mark.asyncio

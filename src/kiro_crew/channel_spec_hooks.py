@@ -184,8 +184,13 @@ async def open_member_turn(
 
 
 async def observe(hooks: ChannelTurnHooks, event: Any) -> None:
-    """Hand a streamed *event* to *hooks*: a call's names, and ``postToolUse`` once it finished."""
+    """Hand a streamed *event* to *hooks*: a call's names, and ``postToolUse`` once it finished.
+
+    A mid-turn agent switch (a KAS mode switch) moves the rest of the turn to the new
+    agent's hooks, as on ``kirocrew chat`` (``cli_chat_spec_hooks.switched``).
+    """
     from kiro_crew.agent_sdk.drivers.acp_vocab import (
+        EVENT_AGENT_SWITCHED,
         EVENT_PERMISSION_REQUEST,
         EVENT_SUBAGENT_ACTIVITY,
         EVENT_TOOL_CALL,
@@ -202,6 +207,8 @@ async def observe(hooks: ChannelTurnHooks, event: Any) -> None:
         await hooks.on_tool_result(event)
     elif kind == EVENT_SUBAGENT_ACTIVITY:
         await hooks.on_child_result(event)
+    elif kind == EVENT_AGENT_SWITCHED:
+        await hooks.switched(str(getattr(event, "text", "") or ""))
 
 
 async def fire_stop(hooks: ChannelTurnHooks, stop_reason: str | None, reply: str) -> None:

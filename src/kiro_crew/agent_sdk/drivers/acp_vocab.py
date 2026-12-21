@@ -87,6 +87,7 @@ from kiro_crew.acp.transport_errors import (
     AcpTimeoutError,
 )
 from kiro_crew.acp.types import (
+    EVENT_AGENT_SWITCHED,
     EVENT_HARNESS_NOTICE,
     EVENT_MODEL_FALLBACK,
     EVENT_STRUCTURED_STATUS,
@@ -137,6 +138,7 @@ __all__ = [
     "is_user_worded_failure",
     "AUTO_REJECT_MISSING_SECURITY_CONTEXT",
     "AUTO_REJECT_STRANDED_BETWEEN_TURNS",
+    "EVENT_AGENT_SWITCHED",
     "EVENT_COMPLETE",
     "EVENT_ELICITATION_REQUEST",
     "EVENT_MODEL_FALLBACK",

@@ -40,6 +40,7 @@ from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.sections import KiroCrewAgentConfig
 from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY, ScriptHookResult, ToolHookResult
 from kiro_crew.providers.base import (
+    EVENT_AGENT_SWITCHED,
     EVENT_PERMISSION_REQUEST,
     EVENT_TEXT_CHUNK,
     EVENT_TOOL_CALL,
@@ -401,6 +402,50 @@ def test_a_native_turn_fires_the_specs_other_four_events(tmp_path, runs, monkeyp
     runs.clear()
     asyncio.run(turn("again", "m2"))
     assert runs == ["prompt", "post", "stop"]
+
+
+def _write_switched_to_spec(name: str) -> None:
+    """The agent a mid-turn switch moves the session to: its own postToolUse and stop."""
+    hooks = {
+        "postToolUse": [{"matcher": "execute_bash", "command": "post-switched"}],
+        "stop": [{"command": "stop-switched"}],
+    }
+    spec = {"name": name, "prompt": "p", "tools": ["*"], "hooks": hooks}
+    (paths_mod.kiro_agents_dir() / f"{name}.json").write_text(json.dumps(spec), encoding="utf-8")
+
+
+def test_a_mid_turn_agent_switch_fires_the_new_agents_hooks(tmp_path, runs, monkeypatch):
+    """A KAS mode switch between a call and its result moves the rest of the turn to
+    the new agent's hooks, and the call that started before it still fires
+    postToolUse. Fails with the old agent's ``post`` and ``stop`` running instead."""
+    monkeypatch.setattr(handler, "is_allowed_user", lambda user: user == "U_OWNER")
+    _write_observer_spec()
+    _write_switched_to_spec("switched-agent")
+
+    class _Switching(_KasProvider):
+        def __init__(self, cwd: str) -> None:
+            super().__init__(cwd)
+            self._events.insert(1, LLMEvent(kind=EVENT_AGENT_SWITCHED, text="switched-agent"))
+
+        async def stream(self, message, timeout=120.0):
+            async for event in super().stream(message, timeout):
+                if event.kind == EVENT_AGENT_SWITCHED:
+                    # The session handle records the switch before it reports it.
+                    self.kas_projected_agent = "switched-agent"
+                yield event
+
+    asyncio.run(
+        handler.handle_message(
+            MockSlackClient(),
+            FakeSessionManager(_Switching(str(tmp_path))),
+            "C1",
+            "run echo hi",
+            None,
+            "m1",
+            "U_OWNER",
+        )
+    )
+    assert runs == ["spawn", "prompt", "post-switched", "stop-switched"]
 
 
 def test_a_stop_during_the_specs_prompt_hooks_never_opens_the_stream(tmp_path, runs, monkeypatch):
