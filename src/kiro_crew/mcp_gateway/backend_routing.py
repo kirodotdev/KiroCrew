@@ -864,8 +864,9 @@ async def _route_backend_message(
     # attribute it unambiguously:
     # 1. _meta.relatedRequestId -> owning stub (MCP-spec aligned)
     # 2. Single attached stub -> trivial case
-    # Otherwise (multiple stubs, no relatedRequestId) we recycle the backend
-    # rather than guess, to avoid a cross-tenant leak.
+    # Otherwise (multiple stubs, no relatedRequestId) the server is answered
+    # with an error rather than a guess, to avoid a cross-tenant leak, and the
+    # shared backend is marked so each connection moves to a private one.
     if method is not None and msg_id is not None:
         if method == "roots/list" and _scope_hooks.claim_roots_request(self, msg):
             # The gateway answers it itself (``backend_caller_scope``).
