@@ -26,10 +26,10 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.fixture(autouse=True)
-def _fresh_pins(monkeypatch):
+def _fresh_pins(_floor_monkeypatch):
     """Each test gets its own pin store, and no pin it takes outlives it."""
 
-    monkeypatch.setattr(name_grant, "_PINS", type(name_grant._PINS)())
+    _floor_monkeypatch.setattr(name_grant, "_PINS", type(name_grant._PINS)())
 
 
 def _local_link(world, monkeypatch, name: str, target: str) -> str:
