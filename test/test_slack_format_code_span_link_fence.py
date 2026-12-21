@@ -171,3 +171,12 @@ def test_a_blank_row_at_the_read_ahead_edge_does_not_end_the_outer_fence():
     text = "\n".join(rows)
     expected = text.replace("**after**", "*after*")
     assert to_slack_mrkdwn(text) == expected
+
+
+def test_a_destination_that_is_not_a_link_once_its_code_span_returns_stays_as_typed():
+    for text in (
+        "[docs](https://example.com/`Widget_(v2`)",
+        "[example](https://example.com/`draft(`)",
+    ):
+        assert to_slack_mrkdwn(text) == text
+    assert to_slack_mrkdwn("[ok](https://example.com/`a(b)`)") == "<https://example.com/`a(b)`|ok>"

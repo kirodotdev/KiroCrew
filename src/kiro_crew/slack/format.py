@@ -1125,6 +1125,7 @@ def _convert_inline_markup(line: str, *, bold: str) -> str:
             or ">" in destination
             or ">" in label
             or any(c in label for c in "[]\n")
+            or not _LINK_RE.fullmatch(f"[{label}]({destination})")
         ):
             return m.group(0)
         return f"<{m.group(2)}|{m.group(1)}>"
