@@ -300,7 +300,7 @@ export function ShellHeader({ shell }: { shell: AppShell }) {
         // `topbar-no-search` is the desktop form with "Show search in the top
         // bar" turned off: the centre cell holds only the focus-mode toggle,
         // and the side tracks take the width the search box leaves.
-        className={`topbar topbar-glass relative pl-2 pr-3${mobileSingle ? ' topbar-single' : ''}${isMobile ? ' topbar-phone' : ' tb-measured'}${searchHidden ? ' topbar-no-search' : ''}`}
+        className={`topbar topbar-glass pl-rail-offset-2 pr-rail-offset-3 relative${mobileSingle ? ' topbar-single' : ''}${isMobile ? ' topbar-phone' : ' tb-measured'}${searchHidden ? ' topbar-no-search' : ''}`}
         // On a phone the chat title is portaled into this bar, above the
         // transcript: inert while a transcript selection is held, so a dragged
         // handle cannot land on the title (useSelectionInertOverlays).

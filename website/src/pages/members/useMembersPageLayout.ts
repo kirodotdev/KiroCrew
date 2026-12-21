@@ -16,6 +16,7 @@ import { useIsMobile } from '../../hooks/useIsMobile'
 import { hasNoCrewmates } from './rosterFilter'
 import { useMobileRosterBar, type MobileRosterBarState } from '../../components/MobileNavRailContext'
 import { SIDE_PANEL_MIN_W } from '../chat/LazySidePanel'
+import { safeAreaSideX } from '../../lib/safeAreaSideX'
 import { useColumnResize } from '../../hooks/useColumnResize'
 import { loadRosterWidth, panelChrome, panelSitsBeside, ROSTER_MAX, ROSTER_MIN, ROSTER_WIDTH_KEY } from './membersPageModel'
 import { type MembersPageRosterRead } from './useMembersPageRoster'
@@ -194,7 +195,7 @@ export function useMembersPageLayout({ rosterRead, teamsRead, activeName }: Memb
   // (sidePanelFillWidth's mobile branch); this is that branch. `undefined` off
   // the phone, where the panel keeps its own resizable width in both
   // placements — the docked/overlay split is panelSitsBeside's, not this.
-  const panelFillWidth = isMobile ? Math.max(SIDE_PANEL_MIN_W, winW) : undefined
+  const panelFillWidth = isMobile ? Math.max(SIDE_PANEL_MIN_W, winW) - safeAreaSideX() : undefined
   const onAssistant = useMemo(() => {
     const open = members.find((m) => m.name === activeName)
     return !!open && isAssistantMember(open)

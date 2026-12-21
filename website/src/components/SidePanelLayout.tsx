@@ -590,7 +590,7 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
         // clearance for the fixed search capsule must protect the LAST in-flow
         // element, and the version footer renders after the list.
         <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-24 relative">
-          <div className="flex items-center justify-between gap-3 pt-3 pb-1">
+          <div className="flex items-center justify-between gap-3 pl-rail-offset-0 pr-rail-offset-0 pt-3 pb-1">
             <div className="text-2xl font-bold tracking-tight text-text-strong">{title}</div>
             {headerRight && headerRightDock === 'header' && headerRight}
           </div>
@@ -732,7 +732,7 @@ export default function SidePanelLayout({ title, tabs, defaultTab, rememberKey, 
       <div className={`flex-1 min-w-0 min-h-0 flex flex-col ${fixed ? 'overflow-hidden' : 'overflow-y-auto'}`}>
         {isMobile && !subDrilled && <NavBackBar label={title} onBack={backToRoot} />}
         {!subDrilled && meta?.ownHeader && <h2 className="sr-only" data-testid="side-panel-header-hidden">{meta.label}</h2>}
-        {!subDrilled && !meta?.ownHeader && <div data-testid={isMobile ? 'mobile-detail-header' : 'side-panel-header'} className={`flex items-end justify-between gap-4 shrink-0 ${isMobile ? 'px-4 pb-2' : 'px-6 pt-2 pb-3'}`}>
+        {!subDrilled && !meta?.ownHeader && <div data-testid={isMobile ? 'mobile-detail-header' : 'side-panel-header'} className={`flex items-end justify-between gap-4 shrink-0 ${isMobile ? 'pl-rail-offset-4 pr-rail-offset-4 pb-2' : 'pl-rail-offset-6 pr-rail-offset-6 pt-2 pb-3'}`}>
           <div>
             {/* A heading, so the tab's title is the page's first heading for a
                 screen reader rather than plain text above its cards. */}
