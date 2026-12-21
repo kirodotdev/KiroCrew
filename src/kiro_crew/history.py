@@ -788,6 +788,8 @@ class ConversationLog:
         by_meaning: bool = True,
         meaning_accept: Callable[[dict], bool] | None = None,
         folders: FolderScope | None = None,
+        window: int = 0,
+        visible_only: bool = False,
     ) -> list[dict]:
         return self._catalog_projection.search_sessions(
             query,
@@ -797,6 +799,8 @@ class ConversationLog:
             by_meaning=by_meaning,
             meaning_accept=meaning_accept,
             folders=folders,
+            window=window,
+            visible_only=visible_only,
         )
 
     def warm_search(self) -> None:

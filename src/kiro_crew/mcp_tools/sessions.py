@@ -30,6 +30,7 @@ from kiro_crew.history_files import _sessions_dir
 from kiro_crew.history_search import (
     _searchable,
     search_coverage_note,
+    search_window_hint,
     semantic_coverage_note,
     split_title_scope,
 )
@@ -354,6 +355,9 @@ def search_chat_history(name: str, args: dict[str, Any]) -> str:
     limit = args.get("limit", 10)
     all_workspaces = args.get("all_workspaces", False)
     crew = args.get("crew")
+    window = args.get("window", 0)
+    if crew and window:
+        return "window searches this gateway's history only; call it without crew."
     if crew:
         # Remote crew scope: read that crew's sessions over the tunnel. Local
         # filters (before/after/all_workspaces) do not apply in this v1.
@@ -404,10 +408,17 @@ def search_chat_history(name: str, args: dict[str, Any]) -> str:
             limit=mcp_core._search_history_scan(query),
             snippets=False,
             meaning_accept=in_scope,
+            window=window,
+            # Incognito and temporary rows never surface here, so they take no
+            # window slot either: every window is a slice of the visible sessions.
+            visible_only=True,
         )
         # Said in the reply, empty or not: a session older than the scan window was
-        # never searched, and "no matches" must not read as "not in history".
-        coverage_note = search_coverage_note(ranked)
+        # never searched, and "no matches" must not read as "not in history". The
+        # hint names the window that searches the next older sessions.
+        coverage_note = " ".join(
+            note for note in (search_coverage_note(ranked), search_window_hint(ranked)) if note
+        )
         # While the meaning index is still being built, a missing hit may still arrive.
         semantic_note = semantic_coverage_note(ranked)
         # A leading ``title:`` term only picks which titles qualify; the transcript

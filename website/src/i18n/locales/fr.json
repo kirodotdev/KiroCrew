@@ -13142,7 +13142,14 @@
       "clear_search_scope": "Rechercher dans tous les dossiers au lieu de {{folder}}",
       "search_in_folder_placeholder": "Rechercher dans {{folder}}…",
       "no_sessions_in_folder_match": "Aucune session correspondante dans {{folder}}",
-      "search_scan_cut_short_folder": "Recherche effectuée dans les {{searched}} sessions les plus récentes sur {{total}} dans {{folder}} ; les sessions plus anciennes de ce dossier n’ont pas été recherchées."
+      "search_scan_cut_short_folder": "Recherche effectuée dans les {{searched}} sessions les plus récentes sur {{total}} dans {{folder}} ; les sessions plus anciennes de ce dossier n’ont pas été recherchées.",
+      "search_older_window_many": "Rechercher dans les {{number}} sessions plus anciennes suivantes",
+      "search_older_window_one": "Rechercher dans la {{number}} session plus ancienne suivante",
+      "search_older_window_other": "Rechercher dans les {{number}} sessions plus anciennes suivantes",
+      "search_older_window_range": "Sessions {{from}} à {{to}}",
+      "search_older_window_failed": "La recherche dans les sessions plus anciennes a échoué. Réessaie.",
+      "search_older_window_all_searched": "Toutes les sessions ont été recherchées",
+      "search_older_window_all_searched_local": "Toutes les sessions sur cette machine ont été recherchées"
     },
     "connectionsPage": {
       "action_failed": "Échec de l’action : {{error}}",

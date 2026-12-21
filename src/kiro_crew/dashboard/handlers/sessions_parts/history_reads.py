@@ -64,7 +64,6 @@ from kiro_crew.history_search import (
     SearchRows,
     _has_user_content,
     search_candidate_cap,
-    search_coverage,
     semantic_incomplete,
 )
 from kiro_crew.messaging.link import _in_namespace
@@ -534,9 +533,17 @@ def _app_search(
     q: str,
     limit: int,
     folders: FolderScope | None = None,
+    window: int = 0,
 ) -> list[dict]:
-    """*q* ranked over only the transcripts *request_app* owns. Blocking; off the loop."""
-    return log.search_sessions(q, limit, keys=_AppOwnedKeys(log, request_app), folders=folders)
+    """*q* ranked over only the transcripts *request_app* owns. Blocking; off the loop.
+
+    The newest scan window only: an older *window* answers no rows and no ``scan``,
+    since judging ownership past the newest window reads every transcript's owner
+    marker.
+    """
+    return log.search_sessions(
+        q, limit, keys=_AppOwnedKeys(log, request_app), folders=folders, window=window
+    )
 
 
 async def api_sessions_search(request: web.Request) -> web.Response:
@@ -556,6 +563,12 @@ async def api_sessions_search(request: web.Request) -> web.Response:
         scan window is taken (:meth:`~kiro_crew.history.ConversationLog.search_sessions`).
         A session with no folder never matches, and an unknown or empty id
         matches nothing. Opt-in: without it the search is unscoped.
+      - ``window``: which scan window to score, 0 (the default) for the newest
+        ``session.search_scan_window`` sessions, N for the N-th window past them
+        (keyword ranking only). Invalid values read as 0. The reply's ``scan``
+        carries ``start``, how many eligible sessions precede the window. An app
+        caller has the newest window only: an older one answers no rows, so a
+        ``scan`` on an app's ``title:`` search is informational, not an offer.
 
     Returns ``{sessions}`` — same metadata shape as:func:`api_sessions`.
     Session titles may be LLM-generated and are redacted before return.
@@ -570,6 +583,14 @@ async def api_sessions_search(request: web.Request) -> web.Response:
         limit = max(1, min(int(request.query.get("limit", "50")), 200))
     except (TypeError, ValueError):
         limit = 50
+    # Imported here: a module-level name of this owner is a line in the sessions facade.
+    from kiro_crew.config.sections_limits import SEARCH_WINDOW_INDEX_MAX
+
+    # A window past the store's oldest session reads nothing and answers no rows.
+    try:
+        window = min(max(int(request.query.get("window", "0")), 0), SEARCH_WINDOW_INDEX_MAX)
+    except (TypeError, ValueError):
+        window = 0
     request_app = str(request.get("app") or "")
     exclude_incognito = not request_app and _wants_incognito_excluded(request)
     folders: FolderScope | None = None
@@ -589,15 +610,20 @@ async def api_sessions_search(request: web.Request) -> web.Response:
         # The ownership filter runs inside the ranking, before the limit cap, so
         # other sessions' matches cannot crowd the app's off the page.
         log = state.conversation_log
-        sessions = await asyncio.to_thread(_app_search, log, request_app, q, limit, folders)
+        sessions = await asyncio.to_thread(_app_search, log, request_app, q, limit, folders, window)
         _audit_app_allow(request_app, "session_search", f"sessions={len(sessions)}")
     elif exclude_incognito:
         sessions = await asyncio.to_thread(
-            _search_excluding_incognito, state.conversation_log, q, limit, folders
+            _search_excluding_incognito,
+            state.conversation_log,
+            q,
+            limit,
+            folders=folders,
+            window=window,
         )
     else:
         sessions = await asyncio.to_thread(
-            state.conversation_log.search_sessions, q, limit, folders=folders
+            state.conversation_log.search_sessions, q, limit, folders=folders, window=window
         )
         # The dashboard's own search ranks open tabs first. Only this arm marks
         # them: an app caller and a remote crew read get the rows unchanged.
@@ -618,11 +644,15 @@ async def api_sessions_search(request: web.Request) -> web.Response:
         mark_rows(sessions, q)
     headers = {INCOGNITO_EXCLUDED_HEADER: "1"} if exclude_incognito else None
     body: dict[str, object] = {"sessions": sessions}
-    coverage = search_coverage(sessions)
-    if coverage is not None:
-        # Present only when the scan window left sessions out, so the list can
-        # say its results come from the newest sessions alone.
-        body["scan"] = {"searched": coverage[0], "total": coverage[1]}
+    # Imported here for the same line-cap reason as ``mark_rows`` above.
+    from kiro_crew.search_coverage import search_scan
+
+    scan = search_scan(sessions)
+    if scan is not None:
+        # Present when the scan window left older sessions out, so the list can
+        # say its results come from the newest ones and offer the next window, and
+        # for every older window, so the list can label the range it read.
+        body["scan"] = scan
     if semantic_incomplete(sessions):
         # Present only while the meaning index is still being built, so the list
         # can say a missing hit may still arrive (RFC 8.3). No count: see SearchRows.
@@ -667,6 +697,7 @@ def _search_excluding_incognito(
     limit: int,
     folders: FolderScope | None = None,
     may_read: Callable[[str], bool] | None = None,
+    window: int = 0,
 ) -> SearchRows:
     """Ranked search rows with every restricted session excluded, judged under lock.
 
@@ -697,8 +728,14 @@ def _search_excluding_incognito(
     from kiro_crew.search_shown_text import WITHHELD, rules_added
 
     added = rules_added()  # an excerpt then costs a read of the chat: only for rows kept
+    # Restricted rows are dropped below, so they take no window slot either.
     candidates = log.search_sessions(
-        q, search_candidate_cap(q), snippets=EXCERPT_LATER if added else True, folders=folders
+        q,
+        search_candidate_cap(q),
+        snippets=EXCERPT_LATER if added else True,
+        folders=folders,
+        window=window,
+        visible_only=True,
     )
     # The snippet looks for what the ranking searched: a leading ``title:`` term
     # only narrows the window (``search_sessions``), so it is not a content needle.
@@ -709,6 +746,8 @@ def _search_excluding_incognito(
         searched=getattr(candidates, "searched", 0),
         eligible=getattr(candidates, "eligible", 0),
         semantic=getattr(candidates, "semantic", None),
+        start=getattr(candidates, "start", 0),
+        size=getattr(candidates, "size", 0),
     )
     for row in candidates:
         if len(out) >= limit:

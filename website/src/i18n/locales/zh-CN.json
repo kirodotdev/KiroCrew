@@ -12488,7 +12488,12 @@
       "clear_search_scope": "搜索所有文件夹，而不仅是 {{folder}}",
       "search_in_folder_placeholder": "在 {{folder}} 中搜索…",
       "no_sessions_in_folder_match": "{{folder}} 中无匹配的会话",
-      "search_scan_cut_short_folder": "已搜索 {{folder}} 中 {{total}} 个会话里最近的 {{searched}} 个；更早的会话未搜索。"
+      "search_scan_cut_short_folder": "已搜索 {{folder}} 中 {{total}} 个会话里最近的 {{searched}} 个；更早的会话未搜索。",
+      "search_older_window_other": "搜索接下来的 {{number}} 个较早会话",
+      "search_older_window_range": "会话 {{from}} 至 {{to}}",
+      "search_older_window_failed": "搜索较早会话失败。请重试。",
+      "search_older_window_all_searched": "已搜索所有会话",
+      "search_older_window_all_searched_local": "已搜索此计算机上的所有会话"
     },
     "connectionsPage": {
       "action_failed": "操作失败：{{error}}",

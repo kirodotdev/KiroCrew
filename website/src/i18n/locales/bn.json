@@ -12815,7 +12815,13 @@
       "clear_search_scope": "শুধু {{folder}} নয়, সব ফোল্ডারে খুঁজুন",
       "search_in_folder_placeholder": "{{folder}}-এ খুঁজুন…",
       "no_sessions_in_folder_match": "{{folder}}-এ কোনো সেশন মেলেনি",
-      "search_scan_cut_short_folder": "{{folder}}-এর {{total}}টি সেশনের মধ্যে সাম্প্রতিকতম {{searched}}টি খোঁজা হয়েছে; সেখানকার পুরোনো সেশন খোঁজা হয়নি।"
+      "search_scan_cut_short_folder": "{{folder}}-এর {{total}}টি সেশনের মধ্যে সাম্প্রতিকতম {{searched}}টি খোঁজা হয়েছে; সেখানকার পুরোনো সেশন খোঁজা হয়নি।",
+      "search_older_window_one": "পরবর্তী {{number}}টি পুরোনো সেশন খোঁজো",
+      "search_older_window_other": "পরবর্তী {{number}}টি পুরোনো সেশন খোঁজো",
+      "search_older_window_range": "সেশন {{from}} থেকে {{to}}",
+      "search_older_window_failed": "পুরোনো সেশন খোঁজা ব্যর্থ হয়েছে। আবার চেষ্টা করো।",
+      "search_older_window_all_searched": "সব সেশন খোঁজা হয়েছে",
+      "search_older_window_all_searched_local": "এই মেশিনের প্রতিটি সেশন খোঁজা হয়েছে"
     },
     "connectionsPage": {
       "action_failed": "অ্যাকশন ব্যর্থ: {{error}}",
