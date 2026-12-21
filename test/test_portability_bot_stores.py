@@ -245,15 +245,38 @@ def test_edited_artifact_is_not_rebuilt_into_a_page(world: tuple[_Source, _Impor
     assert not os.path.lexists(dst.mc / "artifacts" / src.package)
 
 
-def test_artifact_bound_to_another_bot_is_not_rebuilt(world: tuple[_Source, _Import]) -> None:
+def test_a_snapshot_bound_to_another_bot_is_not_published_and_the_live_page_restores(
+    world: tuple[_Source, _Import],
+) -> None:
+    # The live content is this Bot's and is the pin; the numbered snapshot of the same
+    # layout names another Bot, as one saved before a rebind does.
     src, dst = world
     snap = dst.snap_from(src)
     _version_file(snap, src).write_text(
         dp.dump_package(_package(bound_to="crewmate:other")), encoding="utf-8"
     )
     rows = _run(snap, dst.mc)
+    assert rows["dashboard"] == PartOutcome(BOT.name, "dashboard", "restored")
+    assert _page_snapshots() == [f"{SLUG}.dashboard-page.{src.digest}.json"]
+    assert _page_snapshots("other") == []
+    installed = _tree(dst.mc / "artifacts" / src.package)
+    assert sorted(installed) == ["current.html", "meta.json", "versions/v1.html"]
+    assert installed["versions/v1.html"] == installed["current.html"]
+    assert all(b"crewmate:other" not in data for data in installed.values())
+
+
+def test_a_pinned_snapshot_bound_to_another_bot_is_refused_when_the_live_page_is_not_the_pin(
+    world: tuple[_Source, _Import],
+) -> None:
+    src, dst = world
+    snap = dst.snap_from(src)
+    other = dp.dump_package(_package(bound_to="crewmate:other", html="<p>another page</p>"))
+    live = dp.dump_package(_package(html="<p>another page</p>"))
+    _version_file(snap, src).write_text(other, encoding="utf-8")
+    (snap / BOT_ARTIFACTS_DIR / src.package / "current.html").write_text(live, encoding="utf-8")
+    rows = _run(snap, dst.mc)
     assert rows["dashboard"] == PartOutcome(
-        BOT.name, "dashboard", "page_not_rebuilt", "artifact_rejected"
+        BOT.name, "dashboard", "page_not_rebuilt", "digest_mismatch"
     )
     assert _page_snapshots() == []
     assert _page_snapshots("other") == []
@@ -1508,6 +1531,100 @@ def test_no_package_file_is_read_past_the_size_a_package_can_have(
     pages = [(name, cap) for name, cap in caps if name.endswith(".html")]
     assert {name for name, _cap in pages} == {"current.html", f"v{src.version}.html"}
     assert all(cap <= limit for _name, cap in pages), pages
+
+
+def _rebind_and_apply(src: _Source) -> str:
+    """Make *src*'s package one whose newest layout was saved under another Bot.
+
+    Version 2 is saved bound to ``crewmate:vega``. The write that binds the package to
+    this Bot again changes no layout, so the store replaces the live content and takes
+    no version, and applying then pins that live content under the unchanged number.
+    Returns the live content.
+    """
+    store = ArtifactStore(src.home / "artifacts")
+    for bound_to in ("crewmate:vega", f"crewmate:{SLUG}"):
+        store.update(
+            src.package,
+            content=dp.dump_package(_package(bound_to=bound_to, html="<p>a later page</p>")),
+            expected_token=store.get(src.package).content_token,
+        )
+    loaded = store.get(src.package)
+    assert int(loaded.version) == 2, "a rebind takes no version"
+    saved = (src.home / "artifacts" / src.package / "versions" / "v2.html").read_text("utf-8")
+    assert dp.live_binding_of(saved) == "crewmate:vega"
+    live = dp.canonical_package_content(loaded.content or "")
+    record = instance.apply_package(SLUG, package_slug=src.package, package_version=2, content=live)
+    src.version, src.digest = 2, record.package_digest
+    return live
+
+
+def test_a_dashboard_applied_after_a_rebind_restores(world: tuple[_Source, _Import]) -> None:
+    src, dst = world
+    first_digest = src.digest
+    live = _rebind_and_apply(src)
+    rows = _run(dst.snap_from(src), dst.mc)
+    assert rows["dashboard"] == PartOutcome(BOT.name, "dashboard", "restored")
+    pinned = instance.pinned_package(instance.read(SLUG))
+    assert pinned is not None and instance._page_digest(pinned.content) == src.digest
+    # The snapshot saved under the other Bot is not published. The live content, which
+    # has its layout under this Bot's binding, stands at its number.
+    installed = _tree(dst.mc / "artifacts" / src.package)
+    assert sorted(installed) == [
+        "current.html",
+        "meta.json",
+        "versions/v1.html",
+        "versions/v2.html",
+    ]
+    assert installed["versions/v2.html"] == installed["current.html"]
+    assert dp.canonical_package_content(installed["current.html"].decode("utf-8")) == live
+    assert all(b"crewmate:vega" not in data for data in installed.values())
+    assert _page_snapshots() == sorted(
+        f"{SLUG}.dashboard-page.{digest}.json" for digest in (src.digest, first_digest)
+    )
+
+
+def test_a_dashboard_restored_after_a_rebind_restores_from_the_next_export_too(
+    world: tuple[_Source, _Import], tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src, dst = world
+    _rebind_and_apply(src)
+    _run(dst.snap_from(src), dst.mc)
+    src.home = dst.mc  # the restored home is what the next export reads
+    third = _Import(tmp_path / "third-home", _floor_monkeypatch)
+    rows = _run(third.snap_from(src), third.mc)
+    assert rows["dashboard"] == PartOutcome(BOT.name, "dashboard", "restored")
+    assert f"{SLUG}.dashboard-page.{src.digest}.json" in _page_snapshots()
+
+
+def test_a_package_here_applied_after_a_rebind_gets_its_page_back(
+    world: tuple[_Source, _Import], tmp_path: Path, _floor_monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The store's own state after a rebind, judged where it is: the snapshot at the
+    # pinned number names the Bot the layout was saved under, and the live content is
+    # the pin.
+    src, _dst = world
+    _rebind_and_apply(src)
+    same = _Import(tmp_path / "src-home", _floor_monkeypatch)
+    snap = same.snap_from(src)
+    assert same.mc == src.home
+    page = panel_dir() / f"{SLUG}.dashboard-page.{src.digest}.json"
+    page.unlink()
+    rows = _run(snap, same.mc)
+    assert rows["dashboard"] == PartOutcome(BOT.name, "dashboard", "restored")
+    assert page.is_file()
+
+
+def test_live_content_with_a_layout_no_version_holds_is_refused(
+    world: tuple[_Source, _Import],
+) -> None:
+    # The store takes a version on every layout change, so the live content always
+    # has its highest version's layout. One that does not was never the store's.
+    src, dst = world
+    snap = dst.snap_from(src)
+    (_art_dir(snap, src) / "current.html").write_text(
+        dp.dump_package(_package(html="<p>never saved as a version</p>")), encoding="utf-8"
+    )
+    _assert_refused_and_only_the_record_installed(_run(snap, dst.mc), dst, src)
 
 
 def test_rewriting_a_staged_meta_goes_through_the_shared_pinned_writer(

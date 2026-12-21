@@ -37,9 +37,12 @@ outside the artifact's own directory) only as the store's own empty value of its
 type, or not at all, and decode with them empty, and must be a
 dashboard artifact in every version kind. Every file the package can serve is
 checked: the package holds only ``meta.json``, ``current.html`` and
-``versions/v<n>.html`` up to its version, every version is a dashboard package bound
-to ``crewmate:<slug>``, the pinned one's canonical bytes hash to the pinned digest, and
-``current.html`` equals the highest version. The store's ``comments.json``
+``versions/v<n>.html`` up to its version; ``current.html`` is a dashboard package
+bound to ``crewmate:<slug>`` that equals the highest version or has its layout (the
+store takes no version for a rebind); every version is a dashboard package, and one
+bound elsewhere is not published; and the canonical bytes of the pinned page (the
+pinned version, or the live content when the pin is at the highest version) hash to
+the pinned digest. The store's ``comments.json``
 (:data:`UNSTAGED_ARTIFACT_FILES`) is not staged. A package that passes has
 :data:`STRIPPED_META_FIELDS` (its ties to remote copies) removed from the staged
 ``meta.json`` before it is published, so it installs unpublished. A package is never
@@ -58,7 +61,8 @@ it is no dashboard, a live pointer or bound to nothing, ``unreadable_record`` wh
 cannot be read). It is this Bot's own only when both its live version (what
 ``scan_bound_dashboards`` reads: a copy with provenance, ``source_copy_only``, counts
 as any package; a live pointer never) and the version the record pins are dashboards
-bound to ``crewmate:<slug>`` (:func:`_owned_package`). When this Bot's
+bound to ``crewmate:<slug>``, or the pin is at the live version's number and the live
+content is the pinned page (:func:`_owned_package`). When this Bot's
 dashboard record is already here but the ``artifacts/<P>/`` it pins is not, a carried
 package that passes the same gate against the destination record's pin is published
 add-only. A kept record whose page or package could be brought back and was not is
@@ -79,7 +83,6 @@ refusal there never changes the record's row.
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import io
 import json
 import logging
@@ -90,7 +93,7 @@ import shutil
 import stat
 from collections.abc import Iterator, Sequence
 from pathlib import Path, PurePath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kiro_crew import pinned_fs, platform_compat, portability_bot_types
 from kiro_crew.atomic_write import atomic_write, atomic_write_at, rename_with_retry
@@ -611,30 +614,83 @@ def _package_file_cap() -> int:
     return min(MAX_FILE_BYTES, 2 * dashboard_package.MAX_PACKAGE_BYTES)
 
 
+def _same_layout(saved: str, live: str) -> bool:
+    """Whether *live* is a valid package with the layout of the valid package *saved*.
+
+    The store's own rule (``dashboard_package.layout_changed``, asked on every dashboard
+    write): it takes a version only when the layout changes, so the live content always
+    has its highest version's layout and differs from it at most outside the layout, as
+    after a rebind. ``False`` when either text is no valid package.
+    """
+    from kiro_crew.artifact_store import dashboard_package
+    from kiro_crew.artifact_store.model import ArtifactValidationError
+
+    try:
+        return not dashboard_package.layout_changed(saved, live)
+    except (ArtifactValidationError, ValueError, RecursionError):
+        return False
+
+
+class _Version(NamedTuple):
+    """One staged version file, as :func:`_staged_version` judged it."""
+
+    #: Its envelope is bound to this Bot.
+    own: bool
+    #: For the pinned version: why it is not the page (``""``: ``page`` is the page).
+    reason: str
+    page: str
+    #: For the highest version: the live content is the same file, or has its layout.
+    live: bool
+
+
 def _staged_version(
-    path: Path, binding: str, slug: str, digest: str | None
-) -> tuple[bytes, str, str] | None:
-    """Read and judge ONE staged version file; ``None`` when it is not *binding*'s.
+    path: Path, binding: str, slug: str, digest: str | None, live: tuple[bytes, str] | None
+) -> _Version | None:
+    """Read and judge ONE staged version file; ``None`` when it is no dashboard envelope.
 
-    The file must be a dashboard package envelope whose ``bound_to`` is *binding*. It
-    is read off the decoded envelope, before any layout validation, the way the
-    dashboard's ownership readers read a stored record
-    (``dashboard_package.resolve_bound_slug``, ``stored_package_binding``): a version
-    the validator would reject still names an owner there, so it must name this Bot.
+    Whose it is (``own``) is read off the decoded envelope, before any layout
+    validation, the way the dashboard's ownership readers read a stored record
+    (``dashboard_package.resolve_bound_slug``, ``stored_package_binding``): a version the
+    validator would reject still names an owner there. For the pinned version (*digest*
+    given) the verdict is :func:`_page_of`'s when the version is this Bot's, else
+    ``artifact_rejected``. For the highest version (*live* given: the bytes and the text
+    of ``current.html``) ``live`` says whether the live content is that version: the
+    same bytes, or the same layout (:func:`_same_layout`).
 
-    Returns ``(seal, reason, page)``: the SHA-256 of the file's bytes, and for the
-    pinned version (*digest* given) :func:`_page_of`'s verdict and canonical page, else
-    two empty strings. The file's bytes, its text and its decoded envelope are local to
-    this call, so a history is judged one version at a time and none of it is held
-    while the next is read. Raises one of :data:`_FAILURES` when the file cannot be
-    read or is over :func:`_package_file_cap`.
+    The file's bytes, its text and its decoded envelope are local to this call, so a
+    history is judged one version at a time and none of it is held while the next is
+    read. Raises one of :data:`_FAILURES` when the file cannot be read or is over
+    :func:`_package_file_cap`.
     """
     data = _read_staged(path, _package_file_cap())
-    raw, target = _envelope(_store_text(data))
-    if target != binding:
+    text = _store_text(data)
+    raw, target = _envelope(text)
+    if raw is None:
         return None
-    reason, page = ("", "") if digest is None else _page_of(raw, slug, digest)
-    return hashlib.sha256(data).digest(), reason, page
+    own = target == binding
+    reason, page = "artifact_rejected", ""
+    if own and digest is not None:
+        reason, page = _page_of(raw, slug, digest)
+    matches = live is not None and (data == live[0] or _same_layout(text, live[1]))
+    return _Version(own, reason, page, matches)
+
+
+def _unpublish_foreign(art_dir: Path, foreign: Sequence[int], highest: int, live: bytes) -> None:
+    """Take the staged version files that are not this Bot's out of the package.
+
+    A numbered version whose envelope names another binding, or none, was saved while
+    the package was bound elsewhere: a rebind leaves it behind, because it takes no
+    version. It is not published. When the highest version goes, the live content takes
+    its number: it has that version's layout (the gate checked) under this Bot's
+    binding, which is what the store's revert to it would write. So the published
+    package has the shape the store, this gate and the export expect, ``current.html``
+    equal to its highest version. Raises one of :data:`_FAILURES`.
+    """
+    for number in foreign:
+        name = f"v{number}.html"
+        os.unlink(art_dir / "versions" / name)
+        if number == highest:
+            _publish_file(live, art_dir / "current.html", art_dir, ("versions", name))
 
 
 def _staged_versions(art_dir: Path, highest: int) -> list[int] | None:
@@ -681,22 +737,33 @@ def _check_staged_artifact(
     * The package holds nothing but ``meta.json``, ``current.html`` and
       ``versions/v<n>.html`` for ``n`` in ``1..meta.version``
       (:func:`_staged_versions`).
-    * EVERY version file is a dashboard package bound to ``crewmate:<slug>``, read
-      off its envelope (:func:`_staged_version`); the pinned one must also pass
-      :func:`_page_of` (validated, canonical bytes hashing to *digest*).
-    * ``current.html`` is byte-equal to the highest version's file.
+    * ``current.html``, the live content, is a dashboard package bound to
+      ``crewmate:<slug>``, read off its envelope. It is byte-equal to the highest
+      version's file, or it is a valid package with that version's layout
+      (:func:`_same_layout`): the store takes a version only when the layout changes,
+      so a rebind leaves the two different.
+    * EVERY version file is a dashboard package envelope (:func:`_staged_version`). One
+      bound to another binding, or to none, was saved while the package was bound
+      elsewhere; it is not published, and the live content takes the highest version's
+      number when that one goes (:func:`_unpublish_foreign`).
+    * The page is the pinned version's when that version is this Bot's and passes
+      :func:`_page_of` (validated, canonical bytes hashing to *digest*). Otherwise it
+      is the live content's when the pin is at the highest version and the live content
+      passes :func:`_page_of`: applying after a rebind pins the live content under the
+      unchanged number. Any other pin is refused with the pinned version's reason
+      (the live content's when that version is not this Bot's).
 
     The file rules (every point after the first) are the import's alone: the export
     applies only the metadata rule, so a package can still be carried and then refused
     for its files.
 
     Each file is decoded the way the store reads it (UTF-8 text, universal newlines),
-    and none is read past :func:`_package_file_cap`. The versions are judged one at a
-    time (:func:`_staged_version`): what outlives a version is the pinned one's verdict
-    and checked page and the highest one's SHA-256, which ``current.html``'s is
-    compared with. So the length of a package's history costs time and never memory.
+    and none is read past :func:`_package_file_cap`. The live content is read first and
+    held; the versions are then judged one at a time (:func:`_staged_version`), and
+    what outlives a version is the pinned one's verdict and checked page. So the length
+    of a package's history costs time and never memory.
     A package that passes has its :data:`STRIPPED_META_FIELDS` removed from the staged
-    ``meta.json`` (``write_failed`` when that rewrite fails).
+    ``meta.json`` (``write_failed`` when that rewrite, or taking a version out, fails).
     """
     meta_path = art_dir / "meta.json"
     try:
@@ -710,35 +777,47 @@ def _check_staged_artifact(
         return "artifact_missing", ""
     binding = f"crewmate:{slug}"
     reason, content = "artifact_rejected", ""
-    highest = b""
+    foreign: list[int] = []
     try:
         versions = _staged_versions(art_dir, meta.version)
         if versions is None or version not in versions:
             return "artifact_rejected", ""
+        live = _read_staged(art_dir / "current.html", _package_file_cap())
+        live_text = _store_text(live)
+        live_raw, live_target = _envelope(live_text)
+        if live_target != binding:
+            return "artifact_rejected", ""
         for number in versions:
+            highest = number == meta.version
             judged = _staged_version(
                 art_dir / "versions" / f"v{number}.html",
                 binding,
                 slug,
                 digest if number == version else None,
+                (live, live_text) if highest else None,
             )
-            if judged is None:
+            if judged is None or (highest and not judged.live):
                 return "artifact_rejected", ""
+            if not judged.own:
+                foreign.append(number)
             if number == version:
-                reason, content = judged[1], judged[2]
-            if number == meta.version:
-                highest = judged[0]
-        current = _read_staged(art_dir / "current.html", _package_file_cap())
+                reason, content = judged.reason, judged.page
     except _FAILURES:
         return "artifact_rejected", ""
-    if hashlib.sha256(current).digest() != highest:
-        return "artifact_rejected", ""
-    if reason or all(raw.get(name) is None for name in STRIPPED_META_FIELDS):
-        return reason, content
+    if reason and version == meta.version:
+        # A write that changes no layout (a rebind) takes no version, and applying
+        # pins the live content under the unchanged number: the pin is the live page.
+        live_reason, live_page = _page_of(live_raw, slug, digest)
+        if not live_reason or version in foreign:
+            reason, content = live_reason, live_page
+    if reason:
+        return reason, ""
     try:
-        _rewrite_staged(meta_path, _stripped_meta(meta))
+        _unpublish_foreign(art_dir, foreign, meta.version, live)
+        if any(raw.get(name) is not None for name in STRIPPED_META_FIELDS):
+            _rewrite_staged(meta_path, _stripped_meta(meta))
     except _DECODE_FAILURES:
-        logger.warning("import: %r's artifact record was not cleaned", package, exc_info=True)
+        logger.warning("import: %r's staged package was not cleaned", package, exc_info=True)
         return "write_failed", ""
     return "", content
 
@@ -953,9 +1032,19 @@ def _owned_package(
     so the pinned version alone does not say whose the package is now. The pinned
     version is read and decoded once, and its envelope is the page checked by
     :func:`_page_of`. A package of this Bot's lacking the pinned version has page
-    ``artifact_missing``. Each of the three reads (the metadata, the live version, the
-    pinned version) answers any of the store's read failures
-    (``artifacts.STORED_READ_FAILURES``) with ``unreadable_record``.
+    ``artifact_missing``.
+
+    One case is this Bot's although the pinned version is not: applying after a
+    rebind pins the LIVE content under the unchanged number, and the snapshot at that
+    number still names the binding the layout was saved under. So when the pinned
+    version names another binding (or none), or is not the pinned page, and the pin is
+    at the live version's number, the live content is checked, and when it passes
+    :func:`_page_of` it is the page. A live content that does not pass, or cannot be
+    read, leaves the pinned version's verdict.
+
+    Each of the first three reads (the metadata, the live version, the pinned version)
+    answers any of the store's read failures (``artifacts.STORED_READ_FAILURES``) with
+    ``unreadable_record``.
     """
     from kiro_crew.artifact_store.model import ArtifactNotFoundError
     from kiro_crew.artifacts import STORED_READ_FAILURES
@@ -989,14 +1078,25 @@ def _owned_package(
         return _Owned(page="artifact_missing")
     except STORED_READ_FAILURES:
         return _Owned("unreadable_record")
+    if _not_a_bound_dashboard(pinned):
+        return _Owned("artifact_rejected")
     raw, target = _envelope(pinned.content or "")
-    owner = (
-        "artifact_rejected" if _not_a_bound_dashboard(pinned) else _binding_owner(target, binding)
-    )
-    if owner:
-        return _Owned(owner)
-    page, content = _page_of(raw, slug, digest)
-    return _Owned(page=page, content=content)
+    owner = _binding_owner(target, binding)
+    page, content = ("", "") if owner else _page_of(raw, slug, digest)
+    if (owner or page) and version == meta.version:
+        # A write that changes no layout (a rebind) takes no version, and applying
+        # pins the live content under the unchanged number. The live content that
+        # passes the pin's check is then the page, whatever the snapshot at that
+        # number still names. A live content that does not leaves the verdict as it is.
+        try:
+            live_raw, _live_target = _envelope(store.get(package).content or "")
+        except STORED_READ_FAILURES:
+            live_raw = None
+        if live_raw is not None:
+            live_page, live_content = _page_of(live_raw, slug, digest)
+            if not live_page:
+                return _Owned(content=live_content)
+    return _Owned(owner, page, content)
 
 
 class BoundIndex:

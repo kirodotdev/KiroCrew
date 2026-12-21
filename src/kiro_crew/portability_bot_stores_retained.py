@@ -8,8 +8,9 @@ import rebuilds each missing one whose pin names the carried package (any other
 missing one is counted for the ``older_pages_not_restored`` notice), through the same
 judge the
 current page gets (``portability_bot_stores._owned_package``, which requires the
-package's LIVE version, and the pinned one, to be bound to this Bot, and checks the
-pinned page against its digest) and the same uniqueness check
+package's LIVE version to be bound to this Bot, takes the page from the pinned
+version when that one is this Bot's, or from the live content for a pin at the live
+version's number, and checks it against its digest) and the same uniqueness check
 (``portability_bot_stores.BoundIndex.refusal``).
 
 The carried package is ``portability_bot_types.carried_pin``'s: the record's own pin,

@@ -1816,7 +1816,9 @@ Bot is imported and each is `config_rejected`. What the code does
 - **One Bot never gets two packages.** The stores publish package, then record, then
   page, and move back what was published when the record's read-back fails. An
   `artifacts/<P>/` here is this Bot's only when both its live and its pinned version
-  are bound to `crewmate:<slug>` (`_owned_package`; a live pointer never counts); one
+  are bound to `crewmate:<slug>`, or its live version is and, for a pin at the live
+  version's number, the live content is the pinned page, as after a rebind
+  (`_owned_package`; a live pointer never counts); one
   that is not is left alone (`held_by_other_bot` when bound to another Bot,
   `artifact_rejected` when it is not a dashboard, is a live pointer by the store's
   own rule `ArtifactStore._is_live_pointer`, or is bound to no Bot). An archive package whose

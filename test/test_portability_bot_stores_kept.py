@@ -118,14 +118,35 @@ def test_a_kept_record_whose_page_cannot_be_written_names_the_page(
 def test_a_kept_record_never_rebuilds_a_page_from_a_package_bound_elsewhere(
     world: tuple[_Source, _Import],
 ) -> None:
+    # The pinned version names another Bot and the live content is not the pin either.
+    src, dst = world
+    snap = dst.snap_from(src)
+    _keep_record_and_package(snap, dst.mc, src.package)
+    here = dst.mc / "artifacts" / src.package
+    pinned = here / "versions" / f"v{src.version}.html"
+    pinned.write_text(dp.dump_package(_package(bound_to="crewmate:other")), encoding="utf-8")
+    (here / "current.html").write_text(
+        dp.dump_package(_package(html="<p>not the pinned page</p>")), encoding="utf-8"
+    )
+    rows = _run(snap, dst.mc, owned_slugs=OWNED)
+    assert rows["dashboard"] == PartOutcome(BOT.name, "dashboard", "page_not_rebuilt", HELD)
+    assert _page_snapshots() == []
+
+
+def test_a_kept_record_rebuilds_its_page_from_the_live_content_a_rebind_left(
+    world: tuple[_Source, _Import],
+) -> None:
+    # A rebind takes no version, and applying pins the live content under the unchanged
+    # number: the version at that number still names the Bot the layout was saved under.
     src, dst = world
     snap = dst.snap_from(src)
     _keep_record_and_package(snap, dst.mc, src.package)
     pinned = dst.mc / "artifacts" / src.package / "versions" / f"v{src.version}.html"
     pinned.write_text(dp.dump_package(_package(bound_to="crewmate:other")), encoding="utf-8")
     rows = _run(snap, dst.mc, owned_slugs=OWNED)
-    assert rows["dashboard"] == PartOutcome(BOT.name, "dashboard", "page_not_rebuilt", HELD)
-    assert _page_snapshots() == []
+    assert rows["dashboard"] == PartOutcome(BOT.name, "dashboard", "restored")
+    assert _page_snapshots() == [f"{SLUG}.dashboard-page.{src.digest}.json"]
+    assert _page_snapshots("other") == []
 
 
 def test_a_kept_record_whose_package_is_refused_by_the_index_is_not_whole(
