@@ -23,9 +23,14 @@ place a server reaches a session. Rules this module holds:
   the record's selection with it (``execution_context.derive_execution``), so a
   narrowed worker's children never get a withheld server.
 
-Narrowing is a memory and start-time measure, not a permission fence. A worker that
-rewrites its own record gets at most what every worker has on main today, so a reader
-that cannot read the record reads no selection. The same selection sets the agent
+Narrowing is a memory and start-time measure, not a permission fence: a worker that
+rewrites its own record gets at most what every worker has on main today. A missing
+record reads as no selection. A record that exists but cannot be read raises
+:class:`SelectionUnreadable` from :func:`session_scope` and :func:`starter_scope`,
+because what the session was given is unknown, and each reader refuses what it would
+judge against a selection: the tool gate refuses the call (:func:`gate_refusal`), a
+start, a grant or a ``worker_capabilities`` read is refused, and a turn shows no
+``[WORKER MCP]`` block. The same selection sets the agent
 budget's price of a claim (:func:`record_price`, read through
 :func:`selection_of`, which the KAS start mounts from by :func:`session_scope`, and
 :func:`engine_shares_now`): an empty one with no grant is charged
@@ -131,6 +136,23 @@ class SelectionRefused(ValueError):
     def __init__(self, message: str, code: str) -> None:
         super().__init__(message)
         self.code = code
+
+
+#: A session record that exists but cannot be read, so its selection is unknown.
+UNREADABLE_CODE = "mcp_selection_unreadable"
+
+
+class SelectionUnreadable(SelectionRefused):
+    """*session_key*'s execution record cannot be read, so the MCP servers it was given
+    are unknown. Raised by :func:`session_scope` and :func:`starter_scope` instead of
+    answering no selection, which is every server."""
+
+    def __init__(self, session_key: str) -> None:
+        super().__init__(
+            f"the MCP servers session {session_key} was given are unknown, because its "
+            "session record cannot be read right now",
+            UNREADABLE_CODE,
+        )
 
 
 #: What every narrowed worker keeps, named or not: what it needs to talk to its
@@ -413,22 +435,15 @@ def bare_of(execution: Any) -> bool:
 
 def session_scope(session_key: str) -> tuple[tuple[str, ...] | None, bool]:
     """``(selection, bare)`` on *session_key*'s execution record; ``(None, False)``
-    for none. Blocking.
+    for none, a missing record included. Blocking.
 
-    shortcut: a record that cannot be read reads as no selection (logged), because
-    the session's own start refuses an unreadable record where it matters; fail
-    closed here if a narrowed worker is ever seen starting on an unreadable one.
-    With the Runtime Fabric off nothing is read: the answer is ``(None, False)``.
+    A record that cannot be read raises :class:`SelectionUnreadable` (logged): its
+    selection is unknown, and no selection would be every server. With the Runtime
+    Fabric off nothing is read: the answer is ``(None, False)``.
     """
     if not session_key or not runtime_fabric_on():
         return None, False
-    from kiro_crew.execution_context import read_session_execution
-
-    try:
-        execution = read_session_execution(session_key)
-    except Exception:  # noqa: BLE001 - see the shortcut above
-        logger.warning("execution record of %s unreadable for its MCP selection", session_key)
-        return None, False
+    execution = _read_record(session_key)
     selection = selection_of(execution)
     from kiro_crew import crewmate_harness_notice, members
     from kiro_crew.messaging.link import canonical_key as ck
@@ -441,6 +456,18 @@ def session_scope(session_key: str) -> tuple[tuple[str, ...] | None, bool]:
     if selection is not None and (mounted or members.conducting_worker_session(session_key)):
         selection = tuple(sorted({*selection, *CONDUCTOR_KEPT_SERVERS}))
     return selection, selection is not None and bare_of(execution)
+
+
+def _read_record(session_key: str) -> Any:
+    """*session_key*'s execution record, ``None`` when it has none. Raises
+    :class:`SelectionUnreadable` (logged) when it cannot be read. Blocking."""
+    from kiro_crew.execution_context import read_session_execution
+
+    try:
+        return read_session_execution(session_key)
+    except Exception as exc:  # noqa: BLE001 - any failed read leaves the selection unknown
+        logger.warning("execution record of %s unreadable for its MCP selection", session_key)
+        raise SelectionUnreadable(session_key) from exc
 
 
 def guard_scope(session_key: str) -> tuple[tuple[str, ...] | None, bool]:
@@ -460,18 +487,13 @@ def guard_scope(session_key: str) -> tuple[tuple[str, ...] | None, bool]:
 def starter_scope(session_key: str) -> tuple[tuple[str, ...] | None, bool]:
     """``(selection, bare)`` a child *session_key* opens inherits: its record's
     selection without its grants, since a grant never reaches a child
-    (``fabric_worker_mcp_servers.mcp_selection_for_child``). ``(None, False)`` for none, or
-    for a record that cannot be read (logged, as :func:`session_scope`), and with the
-    Runtime Fabric off, where nothing is read. Blocking."""
+    (``fabric_worker_mcp_servers.mcp_selection_for_child``). ``(None, False)`` for none,
+    a missing record included, and with the Runtime Fabric off, where nothing is read.
+    A record that cannot be read raises :class:`SelectionUnreadable`, as
+    :func:`session_scope`. Blocking."""
     if not session_key or not runtime_fabric_on():
         return None, False
-    from kiro_crew.execution_context import read_session_execution
-
-    try:
-        execution = read_session_execution(session_key)
-    except Exception:  # noqa: BLE001 - as session_scope's shortcut
-        logger.warning("execution record of %s unreadable for its MCP selection", session_key)
-        return None, False
+    execution = _read_record(session_key)
     value = getattr(execution, "mcp_selection", None)
     if not isinstance(value, tuple) or not runtime_fabric_on():
         return None, False
@@ -486,8 +508,9 @@ WORKFLOW_SESSION_PREFIXES = ("wf:", "wf-pool:", "wf-unpooled:", "wf-worker:", "w
 
 def starter_ceiling(session_key: str) -> tuple[tuple[str, ...] | None, bool] | None:
     """``(selection, bare)`` of the session that can give *session_key* a server, the
-    scope a grant or a re-run is fenced by; ``None`` when no starter is recorded or its
-    record cannot be read, so a caller lists what it would list without one. Blocking.
+    scope a grant or a re-run is fenced by; ``None`` when no starter is recorded, so a
+    caller lists what it would list without one. A starter that is recorded but cannot
+    be read raises :class:`SelectionUnreadable`, so a caller lists nothing. Blocking.
 
     * a sub-agent run (``subagent:<id>``): its recorded parent (``parent_session`` in
       its ``state.json``), the one session ``spawn_continue`` lets add servers;
@@ -529,14 +552,18 @@ def starter_ceiling(session_key: str) -> tuple[tuple[str, ...] | None, bool] | N
         from kiro_crew.history import ConversationLog
 
         meta, readable = ConversationLog().get_metadata_status(session_key)
-        creator = meta.get("created_by") if readable and isinstance(meta, dict) else None
+        if not readable:
+            raise SelectionUnreadable(session_key)
+        creator = meta.get("created_by") if isinstance(meta, dict) else None
         if not isinstance(creator, str) or not creator:
             return None
         key = creator if ":" in creator else f"dashboard:{creator}"
         return starter_scope(key)
-    except Exception:  # noqa: BLE001 - an unknown starter lists as if none were recorded
+    except SelectionUnreadable:
+        raise
+    except Exception as exc:  # noqa: BLE001 - a starter read that fails is unknown, not none
         logger.debug("the starter of %s could not be read", session_key, exc_info=True)
-        return None
+        raise SelectionUnreadable(session_key) from exc
 
 
 #: The claim prices :func:`record_price` reads; ``""`` is one slot.
@@ -852,7 +879,9 @@ def without_selection_withheld(
 
 
 def narrowed_for_session(spec: Any, session_key: str) -> Any:
-    """:func:`narrowed_spec` for the selection on *session_key*'s record. Blocking."""
+    """:func:`narrowed_spec` for the selection on *session_key*'s record. Raises
+    :class:`SelectionUnreadable` when the record cannot be read, so no spec is
+    projected for the session. Blocking."""
     return narrowed_spec(spec, *session_scope(session_key))
 
 
@@ -910,11 +939,15 @@ def gate_refusal(session_key: str, server: str) -> str | None:
     """Why the gate refuses a call to *server* on *session_key*, or ``None``. Blocking.
 
     Only a call naming a server the session's selection withholds is refused; Kiro
-    Crew's own servers never are.
+    Crew's own servers never are. A session whose record cannot be read has an
+    unknown selection, so every call naming a server is refused.
     """
     if not server:
         return None
-    selection, bare = session_scope(session_key)
+    try:
+        selection, bare = session_scope(session_key)
+    except SelectionUnreadable as exc:
+        return f"{exc.code}: {server} was refused: {exc}"
     if selection is None:
         return None
     agent = session_template(session_key)

@@ -625,6 +625,32 @@ def test_a_call_with_no_query_reads_no_skill(caller, monkeypatch):
     assert _call(_request({}, slot=caller)) == (200, {"agent": "kirocrew", "servers": ["notes"]})
 
 
+def test_on_a_caller_whose_record_cannot_be_read_is_named_not_listed_whole(
+    caller, monkeypatch, runtime_fabric_on
+):
+    """The caller's own selection narrows the list; a record that exists but cannot be
+    read leaves it unknown, so the call is refused rather than answered with every
+    server. A caller with no record is listed whole, as before."""
+    from kiro_crew import execution_context
+
+    broken: set[str] = set()
+
+    def read(key, **_kw):
+        if key in broken:
+            raise execution_context._unavailable("session record is unreadable")
+        return None
+
+    monkeypatch.setattr(route_mod, "_own_worker_member", lambda *_a: "")
+    monkeypatch.setattr(f"{_READ}.worker_session_spec", lambda *_a: _spec("notes"))
+    monkeypatch.setattr(execution_context, "read_session_execution", read)
+    assert _call(_request({}, slot=caller)) == (200, {"agent": "kirocrew", "servers": ["notes"]})
+
+    broken.add("dashboard:chat-1")
+    status, body = _call(_request({}, slot=caller))
+    assert (status, body["code"]) == (409, "memory_unavailable")
+    assert "notes" not in json.dumps(body)
+
+
 def test_a_bots_caller_reads_the_bots_own_worker(caller, monkeypatch):
     from kiro_crew.mate_worker import MATE_WORKER_AGENT
 

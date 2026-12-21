@@ -818,7 +818,11 @@ class KasHarness(MembershipHarness):
         if fabric:
             from kiro_crew import worker_mcp_selection  # noqa: PLC0415
 
-            mcp_scope = await asyncio.to_thread(worker_mcp_selection.session_scope, session_key)
+            try:
+                mcp_scope = await asyncio.to_thread(worker_mcp_selection.session_scope, session_key)
+            except worker_mcp_selection.SelectionUnreadable as exc:
+                # The servers it was given are unknown: not started, rather than with all.
+                raise AcpAgentUnavailable(str(exc), agent=agent) from None
         request = kas_projection.ProjectionRequest(
             agent=agent,
             work_dir=work_dir,

@@ -310,6 +310,27 @@ async def test_a_narrowed_conductor_grants_what_it_holds(records, delivered):
     assert status == 200 and body["servers_added"] == ["slack"]
 
 
+async def test_a_conductor_whose_record_cannot_be_read_grants_nothing(
+    records, delivered, monkeypatch
+):
+    """Its selection is the fence; a record that exists but cannot be read leaves it
+    unknown, so the grant is refused for a retry (503) and nothing is written."""
+
+    def read(key: str, **kw: Any) -> ExecutionContext | None:
+        if key == CONDUCTOR:
+            raise execution_context._unavailable("session record is unreadable")
+        return records.read(key, **kw)
+
+    monkeypatch.setattr(execution_context, "read_session_execution", read)
+    item_id = _open_item()
+
+    status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
+
+    assert (status, body["code"]) == (503, sel.UNREADABLE_CODE)
+    assert _granted(records) == () and delivered == [] and records.written == []
+    assert wl.read_work_item(CONDUCTOR, item_id).decision == ""
+
+
 # ── the grant ─────────────────────────────────────────────────────────
 
 
