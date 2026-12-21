@@ -5,7 +5,7 @@ author: garretmoon, with Kiro Crew
 created: 2026-12-21
 last-audited: 2026-12-21
 audited-at: 8e56740fae
-doc-pr: null
+doc-pr: 56454
 implementation-prs: [56249]
 tracking-issues: [23020]
 supersedes: []
