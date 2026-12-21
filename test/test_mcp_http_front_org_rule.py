@@ -268,10 +268,41 @@ def _grant(rule: str = http_rule.PENDING) -> SimpleNamespace:
     return grant
 
 
+def test_kiro_crews_own_servers_are_the_set_mains_rule_path_names() -> None:
+    from kiro_crew import kas_registry_loopback
+    from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
+
+    # Main serves these over its loopback web entries when the engine refuses their
+    # stubs under the rule (``web_entries``); the front must name the same set.
+    for name in (*KIROCREW_BIN_MCP_SERVERS, THIRD):
+        element = {"name": name, "command": "/usr/bin/kirocrew"}
+        assert (name in http_rule._CONTROL_PLANE) is kas_registry_loopback._is_control_plane(
+            element
+        ), name
+
+
 @pytest.mark.asyncio
-async def test_the_control_plane_is_never_held() -> None:
-    for rule in http_rule.VERDICTS:
-        assert await http_rule.held_back(_grant(rule), "kirocrew-core") is None
+@pytest.mark.parametrize("server", ["kirocrew-core", "kirocrew-secrets", "kirocrew-computer"])
+async def test_kiro_crews_own_servers_wait_for_nothing_and_stop_only_with_mains_start(
+    server: str,
+) -> None:
+    for rule in http_rule.VERDICTS - {http_rule.STOPPED}:
+        # PENDING included: never held, so an engine that names no rule waits for none.
+        assert await http_rule.held_back(_grant(rule), server) is None, rule
+    # The engine could not read the rules: main's start fails at Crew's first server.
+    why = await http_rule.held_back(_grant(http_rule.STOPPED), server)
+    assert why is not None and server in why and "could not read" in why
+
+
+def test_a_session_serving_an_opted_in_crew_server_is_not_handed_back(sent: list) -> None:
+    runtime = _runtime()
+    _record(STUB, "dashboard:chat-a", {"kirocrew-core": [], "kirocrew-secrets": []})
+    http_rule.note_frame(runtime, GOV, {"sessionId": "s1", "policyState": "in-force"})
+    http_rule.note_frame(runtime, SBX, {"sessionId": "s1", "status": "running"})
+    http_rule.bind(runtime, "s1", STUB)
+    provider = _Provider(runtime, "s1")
+    http_rule.hand_back_at_turn(provider)
+    assert provider.marked == 0
 
 
 @pytest.mark.asyncio
@@ -444,5 +475,12 @@ async def test_the_front_holds_a_third_party_request_until_the_verdict_and_refus
             )
             async with http.post(base + THIRD, json=init, headers=auth) as resp:
                 assert (await resp.json())["result"] == {"m": "initialize"}
+            # STOPPED: main's start stops at Kiro Crew's first server; so does the front.
+            http_rule.apply_rule(
+                {"stub_session_token": STUB, "rule": "stopped"}, os.getpid(), os.getpid()
+            )
+            for server in ("kirocrew-core", THIRD):
+                async with http.post(base + server, json=init, headers=auth) as resp:
+                    assert "could not read" in (await resp.json())["error"]["message"]
     finally:
         await http_front.stop()

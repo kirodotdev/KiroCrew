@@ -2959,7 +2959,10 @@ A server that is not Kiro Crew's gets main's answer under the organization's san
 rule: each request on the front waits for the session's verdict (at most 20 s), is
 served only when no rule is in force, and is refused where main's engine would refuse
 it. Where the engine would start it inside Kiro's sandbox, the session's entries are
-sent again as main's before its turn. The gateway names the verdict from the two rule
+sent again as main's before its turn. Kiro Crew's own servers (every
+`KIROCREW_BIN_MCP_SERVERS` name, the set main's rule path serves over its loopback web
+entries) never wait and are refused only where the engine could not read the rules,
+where main's start stops. The gateway names the verdict from the two rule
 frames the engine sends before it answers `session/new` (`http_rule`); the full rule is
 in [mcp-gateway-daemon-lifecycle](../system-specs/modules/mcp-gateway-daemon-lifecycle.md#the-organizations-sandbox-rule-on-the-http-front).
 The front's listening socket is the gateway's (`mcp_gateway.http_listener`): bound on

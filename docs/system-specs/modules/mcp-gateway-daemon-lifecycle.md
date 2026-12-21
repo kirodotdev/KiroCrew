@@ -221,15 +221,22 @@ With the Runtime Fabric on, every server the front serves reaches the engine as 
 sandbox rule main's engine refuses each stdio server it would start while Kiro's
 sandbox is not running, and starts it inside that sandbox while it runs. The front
 gives each session the same answer for every server that is not Kiro Crew's own
-(`mcp_gateway/http_rule.py`). Kiro Crew's control plane is never held: main serves it
-under the rule too, over its loopback web entries.
+(`mcp_gateway/http_rule.py`). Kiro Crew's own servers are every name in
+`mcp_cleanup.KIROCREW_BIN_MCP_SERVERS`, the set main's rule path names
+(`kas_registry_loopback._is_control_plane`). They never wait for the verdict and are
+served under every verdict but `stopped`: under `refuse` main serves their stubs over
+its loopback web entries, and under `hand_back` the engine starts their stubs itself.
+Under `stopped` main does not route around the engine's refusal, so the start fails at
+Kiro Crew's first server (`KAS managed MCP initialization failed`); the front refuses
+them too, so the start fails the same way.
 
 The verdict reads the latest `_kiro/governance/state` and `_kiro/sandbox/status` frame
 the engine sent for the session (`http_rule.verdict`). `isEnterprise: false` with no
 `policyState` is `not_in_force`. `policyState: unavailable` is `stopped`. Under
 `policyState: in-force` the sandbox frame decides: `disabled` is `not_in_force`,
 `unavailable` is `refuse`, `running` is `hand_back`. Anything else, or no frame yet,
-is `pending`. `not_in_force` serves the server. `refuse` and `stopped` refuse it.
+is `pending`. For a server that is not Kiro Crew's, `not_in_force` serves it, and
+`refuse` and `stopped` refuse it.
 `hand_back` refuses it on the front, and the session's entries are sent to the engine
 again as main's before its turn (close plus `session/load`,
 `http_rule.hand_back_at_turn`), so the engine starts the server inside its sandbox;
@@ -263,9 +270,16 @@ Known limits: an `http_rule` frame that is lost leaves the grant `pending`, so i
 third-party servers are refused at the bound until a re-grant carries the verdict. A
 session with no turn is never handed back, and its third-party servers stay refused
 on the front. A pooled server whose shared backend is already up is opened ahead at the
-grant (`_open_ahead`); its requests are still held by the gate.
+grant (`_open_ahead`); its requests are still held by the gate. A request to one of
+Kiro Crew's own servers that reaches gatewayd before the session's `stopped` verdict is
+served (they never wait, so an engine that names no rule costs them nothing), and every
+later one is refused; the engine then reports that server ready, so such a start does
+not fail as main's does, but none of its calls is served.
 
-Pinned by `test_mcp_http_front_org_rule.py`.
+Pinned by `test_mcp_http_front_org_rule.py` (the gate and the verdict) and
+`test_mcp_http_front_org_rule_sites.py` (each call site: the reader loop's frame, the
+bind at a start, the hand-back before a turn, the frames dropped at a session's end, a
+same-daemon re-grant's verdict).
 
 ## Where the daemon's code lives
 

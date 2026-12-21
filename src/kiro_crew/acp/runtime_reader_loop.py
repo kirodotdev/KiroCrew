@@ -835,10 +835,12 @@ async def _reader_loop(self: AcpRuntime) -> None:
                     # Kept here: these arrive before the session they name is
                     # registered, and its start reads them if its servers fail.
                     kas_registry_loopback.note_sandbox_frame(msg.method, msg.params)
-                    if msg.method in kas_registry_loopback._RULE_FRAMES and runtime_fabric_on():
+                    if runtime_fabric_on():
                         from kiro_crew.mcp_gateway import http_rule
 
-                        # The session's verdict on the HTTP front reads the same two.
+                        # The session's verdict on the HTTP front reads the same two;
+                        # note_frame keeps only those, and skips a method that is not
+                        # a string (an unhashable one never reaches a lookup here).
                         http_rule.note_frame(self, msg.method, msg.params)
             if msg.id is None and msg.method == METHOD_KAS_CUSTOM_AGENT_CONFIG_ERROR:
                 # An agent file kiro-cli skipped. It arrives before the

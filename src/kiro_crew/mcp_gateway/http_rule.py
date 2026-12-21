@@ -30,8 +30,7 @@ the session (main keeps the same pair, ``kas_registry_loopback._RULE_SEEN``):
 What each one does with a server that is not Kiro Crew's, against main's answer:
 
 * NOT_IN_FORCE: served, as main's engine starts it.
-* REFUSE and STOPPED: refused, as main's engine refuses it (STOPPED stops main's whole
-  start; refusing only these servers is no tighter).
+* REFUSE and STOPPED: refused, as main's engine refuses it.
 * HAND_BACK: refused on the front, and the session's entries are sent again as main's
   (:func:`hand_back_at_turn`, close plus ``session/load`` before the turn), so the
   engine starts the server inside its sandbox. Every later assembly for that chat on
@@ -39,8 +38,14 @@ What each one does with a server that is not Kiro Crew's, against main's answer:
 * PENDING: waits for a verdict, at most :data:`RULE_WAIT_SECS`, then refused. A session
   still PENDING at its first turn is handed back.
 
-Kiro Crew's own control plane is never held: main serves it under the rule too, over its
-loopback web entries (``kas_registry_loopback.web_entries``).
+Kiro Crew's own servers (``mcp_cleanup.KIROCREW_BIN_MCP_SERVERS``, the set main's rule
+path names, ``kas_registry_loopback._is_control_plane``) are served under every verdict
+but STOPPED and never wait: under REFUSE main serves their stubs over its loopback web
+entries (``kas_registry_loopback.web_entries``), and under HAND_BACK the engine starts
+their stubs itself. Under STOPPED main does not route around the engine's refusal, so
+the start fails at Kiro Crew's first server (``KAS managed MCP initialization failed``);
+the front refuses them too. A request to one of them that reaches gatewayd before the
+session's STOPPED verdict is served, and every later one is refused.
 
 **The gateway's half.** :func:`note_frame` keeps the latest frame of each kind per KAS
 session on the runtime (from the reader loop: these frames arrive before the
@@ -69,7 +74,7 @@ import time
 from collections.abc import Mapping
 from typing import Any, Optional
 
-from kiro_crew.config.integration_sections import MANAGED_STUB_FOLLOWERS, MANAGED_STUB_LEADER
+from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 
 logger = logging.getLogger(__name__)
 
@@ -96,7 +101,9 @@ RULE_WAIT_SECS = 20.0
 #: What a daemon names in its pong and a grant's answer when it holds :func:`held_back`.
 FRONT_RULE_VERSION = 1
 
-_CONTROL_PLANE = frozenset({MANAGED_STUB_LEADER, *MANAGED_STUB_FOLLOWERS})
+#: Kiro Crew's own servers: every one main's rule path serves over its loopback web
+#: entries when the engine refuses its stub (``kas_registry_loopback._is_control_plane``).
+_CONTROL_PLANE = frozenset(KIROCREW_BIN_MCP_SERVERS)
 _SEND_TIMEOUT_SECS = 10.0
 
 _REFUSALS: Mapping[str, str] = {
@@ -104,10 +111,7 @@ _REFUSALS: Mapping[str, str] = {
         "your organization requires Kiro's sandbox for MCP servers, and it is not "
         "running, so Kiro does not start this server"
     ),
-    STOPPED: (
-        "Kiro could not read your organization's rules, so it starts no MCP server "
-        "that is not Kiro Crew's"
-    ),
+    STOPPED: "Kiro could not read your organization's rules, so it starts no MCP server",
     HAND_BACK: (
         "your organization requires Kiro's sandbox for MCP servers, so Kiro starts this "
         "server itself; it is sent to Kiro again before the next turn"
@@ -322,12 +326,12 @@ def apply_rule(frame: Mapping[str, Any], peer_pid: Optional[int], owner_pid: int
 async def held_back(grant: Any, server: str) -> Optional[str]:
     """Why *server*'s request on *grant* is not served under the rule, or ``None``.
 
-    Kiro Crew's own control plane is never held. Any other server waits for the
-    session's verdict at most :data:`RULE_WAIT_SECS` and is served only under
-    NOT_IN_FORCE.
+    Kiro Crew's own servers never wait and are refused only under STOPPED, as main's
+    start stops there. Any other server waits for the session's verdict at most
+    :data:`RULE_WAIT_SECS` and is served only under NOT_IN_FORCE.
     """
     if server in _CONTROL_PLANE:
-        return None
+        return _refusal(server, grant.rule) if grant.rule == STOPPED else None
     if grant.rule == PENDING:
         t0 = time.monotonic()
         try:
@@ -343,7 +347,11 @@ async def held_back(grant: Any, server: str) -> Optional[str]:
         )
     if grant.rule == NOT_IN_FORCE:
         return None
-    return f"the MCP server {server!r} is not started: {_REFUSALS[grant.rule]}"
+    return _refusal(server, grant.rule)
+
+
+def _refusal(server: str, rule: str) -> str:
+    return f"the MCP server {server!r} is not started: {_REFUSALS[rule]}"
 
 
 def refused(request: Any, grant: Any, msg: Mapping[str, Any], why: str) -> Any:

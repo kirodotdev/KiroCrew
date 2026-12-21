@@ -50,6 +50,8 @@ Who may call
 * A request to a server that is not Kiro Crew's waits for the session's verdict under
   the organization's sandbox rule and is served only when no sandbox is required
   (:mod:`kiro_crew.mcp_gateway.http_rule`); a per-chat copy starts under the same gate.
+  One to Kiro Crew's own servers never waits, and is refused only when the engine could
+  not read the rules.
 
 After a restart
 ---------------
