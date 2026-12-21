@@ -7181,11 +7181,14 @@ register frame is peer-supplied in full, so an actor who has read another
 session's token out of `/proc/<pid>/environ` (readable at the operator's own uid)
 can equally name that session's runtime in its own chain, and one actor would then
 satisfy both halves. The peer pid comes from the kernel and the walk is gatewayd's
-own, so the registrant cannot author it. The self-reported pids stay in the claim
-INDEX, where they are harmless: a claim only ever narrows to connections carrying
-its own token or none. A connection whose ancestry the kernel did not attest loses
-the register-time shortcut, not its identity — claim-push still reaches it through
-the index.
+own, so the registrant cannot author it. That bounds the register-time answer. The
+self-reported pids still go into the claim INDEX, so that a connection whose
+ancestry the kernel did not attest loses the register-time shortcut, not its
+identity — claim-push still reaches it through the index. A claim therefore matches
+a connection under a pid that connection only listed: it re-targets every
+connection that listed its runtime's pid and that the re-target rules above admit,
+whichever process sent it. This is a residual of the same kind as the unsigned
+mapping file below, by a separate route.
 
 **A tokenless register names itself only through the daemon.** Its
 `session_key`, `principal_id` and `channel_id` are written by whichever process
@@ -7205,7 +7208,10 @@ would not close this alone, because the key that signs mappings,
 `sel_hmac.key`, is `VISIBLE` inside the sandbox too. The remedy is the one
 `AGENTS.md` names: move the in-sandbox readers of that key behind the gateway
 ([#11988](https://github.com/kirodotdev/KiroCrew/issues/11988)) so the leaf can
-become `HIDDEN`, then have the daemon's walk use the signed read.
+become `HIDDEN`, then have the daemon's walk use the signed read. The signed read
+alone leaves the claim-index route above open: the claim index must also match a
+connection only under its kernel-attested chain, which costs a connection the
+kernel did not attest its claim-push.
 
 Two details keep that binding sound (`mcp_gateway/daemon/identity.py`). The register
 path asks for the token's binding exactly once, after its last await and immediately
