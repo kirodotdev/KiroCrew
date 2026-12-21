@@ -1,5 +1,6 @@
 import { forwardRef, type ComponentPropsWithoutRef, type MutableRefObject, type Dispatch, type SetStateAction, type ReactNode } from 'react'
-import { useOfflineGate } from '../../../lib/offlineReading'
+import { offlineProps } from '../../../utils/offline'
+import { usePaneOnline } from '../../../lib/offlineReading'
 import { CrewWorkerBreadcrumb } from '../../../components/crew/CrewWorkerBreadcrumb'
 import { Undo2, ExternalLink, Columns2, Search } from 'lucide-react'
 import type { SidePanelDock } from '../../../hooks/useSidePanelDock'
@@ -118,7 +119,7 @@ export default function ChatTitleOverlay({
   activeIsSplitAnchor, editingTitle, enterSplit, setEditingTitleSlot, setSidebarPinned, sidebarAutoHidden, sidebarPinned, sidePanelDock, splitAnchorForActive, toggleAct, openSidebar, sidebarOnScreen,
   sidebarOpen, sidePanelWantsMount, mobileNewSessionItem, mobileSessionsToggle, onPromote, promoting, onOpenSearch,
 }: ChatTitleOverlayProps) {
-  const offlineGateProps = useOfflineGate()
+  const paneOnline = usePaneOnline()
   const currentCrewRoot = crewRootOf(currentSlot)
   // A crewmate's session, which its Bot's Sessions tab lists: the same
   // breadcrumb, back to the mate.
@@ -288,7 +289,7 @@ export default function ChatTitleOverlay({
             <ExternalLink size={13} /> {i18nT('pages.chatPage.popped_out')}
           </Clickable>
         ) : (
-          <TipClickable className="flex items-center justify-center w-7 h-7 rounded-md hover:bg-bg-hover transition-colors bg-transparent border-none cursor-pointer shrink-0 text-muted hover:text-text pointer-events-auto" onClick={() => openActivePopout(activeSlot, currentSlot?.title)} aria-label={i18nT('pages.chatPage.pop_out_session_to_its_own_window')} {...offlineGateProps}>
+          <TipClickable className="flex items-center justify-center w-7 h-7 rounded-md hover:bg-bg-hover transition-colors bg-transparent border-none cursor-pointer shrink-0 text-muted hover:text-text pointer-events-auto" onClick={() => openActivePopout(activeSlot, currentSlot?.title)} aria-label={i18nT('pages.chatPage.pop_out_session_to_its_own_window')} {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.pop_out_sessions')))}>
             <ExternalLink size={15} />
           </TipClickable>
         ))}

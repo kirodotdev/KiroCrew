@@ -12,10 +12,9 @@
  * top-level dashboard keeps its own offline cover: its gateway is the one on
  * this machine, and the cover names how to start it.
  */
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useAppSelector } from '../store'
 import { isEmbeddedPane } from './embedded'
-import { i18nT } from '../i18n/t'
 
 /** How long the "Back online" state shows after the socket returns. */
 export const BACK_ONLINE_MS = 2600
@@ -81,28 +80,30 @@ function usePaneOfflineQuiet(): boolean {
   const back = useJustBackOnline()
   return offline || back
 }
-export const useOfflineQuiet: () => boolean = READS_OFFLINE ? usePaneOfflineQuiet : () => false
 
-/** Writes are refused while an embedded pane is offline. */
-export const useWritesLocked: () => boolean = READS_OFFLINE ? useOfflineNow : () => false
+/** False while an embedded pane is offline; always true in a top-level page.
+ *  A control that needs the gateway spreads `offlineProps(false, verb)` while
+ *  this is false, which marks it `data-offline` for the dimmed look and the
+ *  capture guard (OfflineWatcher). */
+export const usePaneOnline: () => boolean = READS_OFFLINE ? () => !useOfflineNow() : () => true
 
-/** What a control that needs the gateway spreads (after its own title): while
- *  an embedded pane is offline it keeps its place and label, reads as
- *  unavailable (`data-offline`, styled in focus-and-state-cues.css) and says
- *  when it comes back; the shell's capture guard (OfflineWatcher) refuses its
- *  presses. Online it adds nothing. */
-export interface OfflineGate {
-  'aria-disabled'?: true
-  'data-offline'?: ''
-  title?: string
+/** Quiet a read's error while the pane is offline, for the "Back online"
+ *  moment, and until the read asked again right then has settled: its failure
+ *  was the outage, and a stale "until the connection recovers" line would
+ *  contradict the recovered pane. `refetch` is the read's own. */
+function usePaneQuietFor(refetch?: () => Promise<unknown>): boolean {
+  const quiet = usePaneOfflineQuiet()
+  const back = useJustBackOnline()
+  const [settling, setSettling] = useState(false)
+  const refetchRef = useRef(refetch)
+  refetchRef.current = refetch
+  useEffect(() => {
+    if (!back || !refetchRef.current) return
+    let live = true
+    setSettling(true)
+    void Promise.resolve(refetchRef.current()).catch(() => {}).finally(() => { if (live) setSettling(false) })
+    return () => { live = false }
+  }, [back])
+  return quiet || settling
 }
-const NO_GATE: OfflineGate = Object.freeze({})
-/** The gate from the connection flags a component already holds. */
-export function offlineGate(connected: boolean, connecting: boolean): OfflineGate {
-  return READS_OFFLINE && !connected && !connecting
-    ? { 'aria-disabled': true, 'data-offline': '', title: i18nT('components.offlineReading.available_when_back') }
-    : NO_GATE
-}
-export function useOfflineGate(): OfflineGate {
-  return offlineGate(!useWritesLocked(), false)
-}
+export const useOfflineQuietFor: (refetch?: () => Promise<unknown>) => boolean = READS_OFFLINE ? usePaneQuietFor : () => false

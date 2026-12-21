@@ -1,4 +1,6 @@
 import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { offlineProps } from '../utils/offline'
+import { usePaneOnline } from '../lib/offlineReading'
 import { QueryClientContext } from '@tanstack/react-query'
 import { ArrowLeft, Copy, KeyRound } from 'lucide-react'
 
@@ -141,6 +143,7 @@ export function KiroSignInStrip({
   /** Its own row under the line: a failed turn's Resume once the sign-in works, or the chat prompt's key line. */
   action?: ReactNode
 }) {
+  const paneOnline = usePaneOnline()
   const [open, setOpen] = useState(false)
   // copyCode resolves false when both clipboard paths fail; then the id is shown
   // as selectable text with the failure, so it can still be copied by hand.
@@ -166,7 +169,7 @@ export function KiroSignInStrip({
             </IconButton>
           ) : null}
           {notOwner ? null : (
-            <Btn primary onClick={() => setOpen(true)} data-testid="kiro-sign-in-open">
+            <Btn primary onClick={() => setOpen(true)} data-testid="kiro-sign-in-open" {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.sign_in')))}>
               {i18nT('components.kiroSignInPrompt.sign_in')}
             </Btn>
           )}

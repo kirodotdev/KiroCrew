@@ -1,5 +1,6 @@
 import { ArrowUp, ArrowUpLeft, ArrowUpRight, Keyboard, Loader2, Mic, MicOff, PenLine, X } from 'lucide-react'
-import { useOfflineGate } from '../../lib/offlineReading'
+import { offlineProps } from '../../utils/offline'
+import { usePaneOnline } from '../../lib/offlineReading'
 import { AnimatePresence } from 'framer-motion'
 import VoiceStatusBar from '../VoiceStatusBar'
 import VoiceDictationPanel from '../VoiceDictationPanel'
@@ -244,7 +245,7 @@ export function MicButton({ voiceHoldMode, voiceRecording, micIsModeSwitch, tran
   /** The push-to-talk key as an `aria-keyshortcuts` value; absent when no key applies. */
   micKeyShortcuts?: string
 }) {
-  const offlineGateProps = useOfflineGate()
+  const paneOnline = usePaneOnline()
   if (MIC_REFUSED) return null
   return (
     <button
@@ -291,7 +292,7 @@ export function MicButton({ voiceHoldMode, voiceRecording, micIsModeSwitch, tran
       aria-label={micLabel}
       aria-keyshortcuts={micKeyShortcuts}
       title={micLabel}
-      {...offlineGateProps}
+      {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.use_voice')))}
       {...uiLocation('composer.voice')}
     >
       {!micIsModeSwitch && transcribeInFlight ? <Loader2 size={18} className="animate-spin" /> : !micIsModeSwitch && micHeldElsewhere ? <MicOff size={18} /> : voiceHoldMode ? <><Keyboard size={18} /><span className="leading-none">{i18nT('components.chatInput.type_label')}</span></> : <Mic size={18} />}

@@ -209,7 +209,8 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   const unread = useAppSelector(s => s.instances.unread)
   // Panes whose embedded SPA has announced readiness for their CURRENT src.
   // Tests preload partial slices, so tolerate a missing map.
-  const ready = useAppSelector(s => s.instances.ready) ?? {}
+  const readyMap = useAppSelector(s => s.instances.ready)
+  const ready = readyMap ?? {}
   // Why the active crew's last connect from ANY path was rejected: a tab click's
   // or auto-connect's failure never reaches this viewport's own mutation.
   const activeConnectError = useAppSelector(s => (activeId ? s.instances.connectError?.[activeId] : undefined)) || ''
@@ -379,6 +380,16 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   const scriptErrorHealsRef = useRef<Set<string>>(new Set())
   // Panes whose page said, in its ready announce, that it reads offline.
   const readsOfflineRef = useRef<Record<string, boolean>>({})
+  // A pane's own socket, as the pane reports it (`mc-pane-online`): the hub's
+  // tunnel status lags the pane by a poll, and the pane is the one that knows
+  // it is back.
+  const [paneOnline, setPaneOnline] = useState<Record<string, boolean>>({})
+  // Panes kept on screen while offline. A reconnect re-mints their credential;
+  // the mounted document keeps working on its session, so a credential change
+  // on the same port must not navigate it (srcFor).
+  const keptOfflineRef = useRef<Record<string, string>>({})
+  // Kept panes whose reconnect re-mint srcFor has already absorbed.
+  const keptAbsorbedRef = useRef<Record<string, boolean>>({})
   // Live iframe elements by id, so the parent can postMessage the switcher model
   // into each embedded pane. Set/cleared by the iframe ref cb.
   const iframeRefs = useRef<Map<string, HTMLIFrameElement>>(new Map())
@@ -933,6 +944,11 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
             else reload()
           }
         }
+      } else if (data.type === 'mc-pane-online') {
+        const online = data.online === true
+        setPaneOnline(prev => (prev[id] === online ? prev : { ...prev, [id]: online }))
+        // Back: ask for the tunnel status now instead of at the next poll.
+        if (online) void queryClient.invalidateQueries({ queryKey: ['instances'] })
       } else if (data.type === 'mc-embedded-ready') {
         // The pane just (re)mounted and asked for the current model — send it now
         // rather than waiting for the next input-driven broadcast. Also record
@@ -1004,7 +1020,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [dispatch, refreshToken, canRefreshNow, currentPortToId, isRelayPaneId, replyOrigin, stopPaneCursorWatch, adoptChainedCrew, syncScrollTouch])
+  }, [dispatch, refreshToken, canRefreshNow, currentPortToId, isRelayPaneId, replyOrigin, stopPaneCursorWatch, adoptChainedCrew, syncScrollTouch, queryClient])
 
   // Proactive refresh: when an embedded token passes REFRESH_AT_ELAPSED_FRAC of
   // its TTL, re-mint and reload that iframe ahead of the cap. Skips the active
@@ -1450,6 +1466,15 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
       const load = `${w.relayCapability ? '' : `${w.port}|${w.token}`}|${w.relayCapability || ''}|${reloadSeq[id] || 0}`
       const cached = srcCacheRef.current[id]
       if (cached?.load === load) return cached.src
+      // A pane kept on screen while offline gets a new credential on reconnect.
+      // On the same port and with no Retry asked for, the document it holds
+      // stays: the load key moves on, the src does not.
+      if (cached && keptOfflineRef.current[id] && !w.relayCapability
+        && cached.load.startsWith(`${w.port}|`) && cached.load.endsWith(`||${reloadSeq[id] || 0}`)) {
+        srcCacheRef.current[id] = { load, src: cached.src }
+        keptAbsorbedRef.current[id] = true
+        return cached.src
+      }
       // Loopback path: use the parent dashboard's OWN hostname (not a hardcoded
       // 127.0.0.1) so the iframe is same-site with the parent and SameSite=Lax auth
       // cookies ride its subrequests. The scheme stays http: the gateway binds
@@ -1635,6 +1660,12 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   const keepOfflinePane = activeId !== null && !!warm[activeId] && !activeLive && !activeTimedOut
     && activeReady && !!readsOfflineRef.current[activeId]
   const showPanel = activeId !== null && (!warm[activeId] || !activeLive || activeTimedOut) && !keepOfflinePane
+  // The src the kept page was loaded from: a re-mint that keeps it (srcFor) has
+  // not reloaded anything, and this is how that is told from a new src.
+  if (activeId && keepOfflinePane && srcCacheRef.current[activeId]) keptOfflineRef.current[activeId] = srcCacheRef.current[activeId].src
+  // The card over a kept pane: the tunnel is not connected and the pane does
+  // not yet say it is back.
+  const showKeptCard = keepOfflinePane && activeId !== null && paneOnline[activeId] !== true
   // Loading overlay: the active pane is warm and the backend says connected,
   // but the embedded SPA hasn't announced readiness yet. Without this the
   // window between Retry succeeding (setWarm) and the remote SPA rendering its
@@ -1671,7 +1702,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
       // no-failure path is what clears its de-dup signature, and gating this call
       // on `showPanel` would make that branch unreachable — leaving the signature
       // standing after recovery so a later identical failure is suppressed.
-      status: showPanel ? inst?.status : undefined,
+      status: showPanel || keepOfflinePane ? inst?.status : undefined,
       stage: activeTimedOut ? 'pane_load' : 'connect',
       // The watchdog case has no backend error string at all — the tunnel claims
       // connected while the pane never loaded — so name that state explicitly
@@ -1682,12 +1713,36 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
         ? (panePortUnreachable && port !== undefined
             ? panePortUnreachableMessage(port, forwardPorts)
             : i18nT('components.instancesViewport.pane_failed_to_load'))
-        : (showPanel ? activeConnectError : ''),
+        : (showPanel || keepOfflinePane ? activeConnectError : ''),
       unreachablePanePort: showPanel && panePortUnreachable && port !== undefined
         ? { host: probeHost, port }
         : undefined,
     }))
-  }, [showPanel, activeId, activeTimedOut, instancesQuery.data, portProbePending, panePortUnreachable, warm, probeHost, forwardPorts, activeConnectError])
+  }, [showPanel, keepOfflinePane, activeId, activeTimedOut, instancesQuery.data, portProbePending, panePortUnreachable, warm, probeHost, forwardPorts, activeConnectError])
+  // A kept pane whose page is back and whose tunnel reads connected again is an
+  // ordinary pane: a later credential refresh reloads it as usual.
+  useEffect(() => {
+    for (const id of Object.keys(keptOfflineRef.current)) {
+      // A re-mint drops the pane's readiness (setWarm: a new token reloads), but
+      // srcFor held this one's src, so its document never left: it is still ready.
+      const frame = iframeRefs.current.get(id)
+      const held = keptOfflineRef.current[id]
+      if (!readyMap?.[id] && frame && frame.getAttribute('src') === held && srcCacheRef.current[id]?.src === held) {
+        dispatch(setPaneReady(id))
+        continue
+      }
+      const live = instancesQuery.data?.instances.find(i => i.id === id)?.status?.state === 'connected'
+      // Only once the reconnect's re-mint has landed: the tunnel and the pane's
+      // socket are back before it, and clearing earlier lets it reload the page.
+      // shortcut: a reconnect that re-mints the same token leaves the mark set, so a
+      // later same-port token refresh also keeps the document (it authenticates by
+      // cookie); clear on a mint outcome from connectInstanceInto if that matters.
+      if (live && paneOnline[id] && readyMap?.[id] && keptAbsorbedRef.current[id]) {
+        delete keptOfflineRef.current[id]
+        delete keptAbsorbedRef.current[id]
+      }
+    }
+  }, [paneOnline, instancesQuery.data, readyMap, warm, dispatch])
   if (embedded || (warmIds.length === 0 && !showPanel && !showNonLoopbackCard)) return null
 
   const nameFor = (id: string) =>
@@ -1863,32 +1918,45 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
       {activeHasRelayPane && activeId && warm[activeId]?.relayReconnectNeeded && (
         <Suspense fallback={null}><RelayReconnectBar key={activeId} onReconnect={() => reconnectRelayPane(activeId)} /></Suspense>
       )}
-      {/* A kept offline pane still gets the panel's diagnosis and the tunnel
-          Retry: the page's own Retry only probes its dead forward, and a tunnel
-          that does not heal on its own needs this one. */}
-      {keepOfflinePane && activeId && activeInst?.status?.state === 'error' && (
+      {/* A kept offline pane still gets the panel's diagnosis and its own way to
+          reconnect: the page's Retry only probes its dead forward, and a tunnel
+          that is down (in error, or disconnected) needs the hub. */}
+      {showKeptCard && activeId && (
         <div
           role="status"
           data-testid="instances-viewport-kept-pane-tunnel"
-          className="absolute right-3 bottom-[15rem] sm:bottom-auto sm:top-[3.75rem] z-10 flex max-w-[min(22rem,calc(100%-1.5rem))] items-center gap-2 rounded-lg border border-border bg-bg-elevated px-3 py-2 text-xs shadow-lg"
+          className="absolute right-3 bottom-[15rem] sm:bottom-auto sm:top-[3.75rem] z-10 flex w-[min(22rem,calc(100%-1.5rem))] flex-col gap-2 rounded-lg border border-border bg-bg-elevated p-3 text-xs shadow-lg"
         >
-          <AlertTriangle size={14} className="shrink-0 text-warn" aria-hidden="true" />
-          <span className="min-w-0 text-text" title={panelError || undefined}>
-            <span className="font-medium">{nameFor(activeId)}</span>
-            {' · '}{i18nT('components.instancesViewport.connection_error')}
-            {panelError ? <span className="block truncate text-muted">{panelError}</span> : null}
-          </span>
-          <Btn
-            primary
-            type="button"
-            disabled={panelConnecting}
-            // Reconnect the tunnel only. The panel's Retry also reloads the
-            // pane, which would drop the page this card keeps readable.
-            onClick={() => connectMutation.mutate({ id: activeId, rebuild: false })}
-            className="shrink-0 px-2.5 py-1 text-xs"
-          >
-            <RefreshCw size={12} className={panelConnecting ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" /> {i18nT('components.instancesViewport.retry')}
-          </Btn>
+          <div className="flex items-center gap-2">
+            <AlertTriangle size={14} className="shrink-0 text-warn" aria-hidden="true" />
+            <span className="min-w-0 flex-1 font-medium text-text">
+              {nameFor(activeId)} · {i18nT(panelConnecting ? 'components.instancesViewport.connecting' : 'components.offlineReading.tunnel_down')}
+            </span>
+            <Btn
+              primary
+              type="button"
+              disabled={panelConnecting}
+              // Reconnect the tunnel only: the panel's Retry also reloads the
+              // pane, which would drop the page this card keeps readable.
+              onClick={() => connectMutation.mutate({ id: activeId, rebuild: false })}
+              className="shrink-0 px-2.5 py-1 text-xs"
+            >
+              <RefreshCw size={12} className={panelConnecting ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" /> {i18nT('components.offlineReading.reconnect')}
+            </Btn>
+          </div>
+          {!panelConnecting && panelError && (
+            // Same hand-off as the panel. `onHandoff` shows Local, which hides
+            // the pane without unmounting it, so its page and draft stay.
+            <ErrorNotice
+              variant="inline"
+              className="max-h-24 overflow-auto text-left text-xs"
+              message={panelError}
+              report={panelReport ?? undefined}
+              askAgent={!!panelReport}
+              onHandoff={() => dispatch(setActiveId(null))}
+              testId="instances-viewport-kept-pane-error"
+            />
+          )}
         </div>
       )}
       {showLoading && !showNonLoopbackCard && !activeRelayMintError && activeId && (

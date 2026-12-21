@@ -2,7 +2,7 @@
  *  ordered state resolver, the slot-scoped live state it subscribes to, its
  *  menus and its drag and keyboard gestures. The shell builds the row's `view`
  *  (./rows) and its one `actions` object; the row's memo compares both. */
-import { offlineGate } from '../../lib/offlineReading'
+import { readsOffline } from '../../lib/offlineReading'
 import { useRef, useEffect, memo, useMemo, useContext } from 'react'
 import { motion } from 'framer-motion'
 import { X, Pin, VolumeX, EyeOff, VenetianMask, MoreVertical, CornerDownRight, Split, Loader, Loader2, Bot, ExternalLink, Workflow, TriangleAlert, Goal, MessageCircleQuestionMark, Hourglass, GripVertical, Moon, Clock } from 'lucide-react'
@@ -1275,13 +1275,13 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
       <IconButtonGroup className={`absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 group-focus-visible:opacity-100 group-has-[:focus-visible]:opacity-100 has-[[data-state=open]]:opacity-100 ${guideTarget || isForking ? '!opacity-100' : ''}`}>
         <DropdownMenu guideScope="menu:sessions.row-menu">
           <DropdownMenuTrigger asChild>
-            <IconButton aria-label={i18nT('pages.chatSidebar.more_options')} {...offlineGate(connected, gatewayConnecting)} {...uiLocation('sessions.row-menu')} onMouseDown={e => e.stopPropagation()} onClick={e => e.stopPropagation()}><MoreVertical size={12} /></IconButton>
+            <IconButton aria-label={i18nT('pages.chatSidebar.more_options')} {...(readsOffline() && !connected && !gatewayConnecting ? offlineProps(false, i18nT('utils.offline.use_session_menus')) : {})} {...uiLocation('sessions.row-menu')} onMouseDown={e => e.stopPropagation()} onClick={e => e.stopPropagation()}><MoreVertical size={12} /></IconButton>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="min-w-[160px]" onClick={e => e.stopPropagation()} onCloseAutoFocus={onMenuCloseAutoFocus}>
             <SessionActionsMenu variant="dropdown" {...rowMenuProps} onDuplicate={() => onDuplicate(rowKey)} />
           </DropdownMenuContent>
         </DropdownMenu>
-        <IconButton variant="accent" className={compactSessionCards && guideTarget !== 'sessions.row-duplicate' ? COMPACT_WIDE_ACTION_CLS : undefined} aria-label={i18nT(isForking ? 'pages.chatSidebar.fork_in_progress' : 'pages.chatSidebar.duplicate')} aria-busy={isForking || undefined} {...offlineGate(connected, gatewayConnecting)} {...uiLocation('sessions.row-duplicate')} onMouseDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); onDuplicate(rowKey) }}>{isForking ? <Loader2 size={12} className="animate-spin" /> : <Split size={12} />}</IconButton>
+        <IconButton variant="accent" className={compactSessionCards && guideTarget !== 'sessions.row-duplicate' ? COMPACT_WIDE_ACTION_CLS : undefined} aria-label={i18nT(isForking ? 'pages.chatSidebar.fork_in_progress' : 'pages.chatSidebar.duplicate')} aria-busy={isForking || undefined} {...(readsOffline() && !connected && !gatewayConnecting ? offlineProps(false, i18nT('utils.offline.fork_sessions')) : {})} {...uiLocation('sessions.row-duplicate')} onMouseDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); onDuplicate(rowKey) }}>{isForking ? <Loader2 size={12} className="animate-spin" /> : <Split size={12} />}</IconButton>
         {/* No hover close control on an ADOPTED remote-crew row (#19958, ruling 4):
             a bare icon with no visible label read as a destructive "cut the chat
             off" and the reader would not click it (UX). Removal for an adopted row
@@ -1289,7 +1289,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
             where the plain label and the hint are always visible. Ordinary local
             rows keep their red ✕ close. */}
         {!releaseLocally && (
-          <IconButton variant="danger" className={compactSessionCards && guideTarget !== 'sessions.row-close' ? COMPACT_WIDE_ACTION_CLS : undefined} aria-label={closeReachLabel !== undefined ? i18nT('pages.chatSidebar.close_this_session_only') : i18nT('pages.chatSidebar.close_session')} {...offlineGate(connected, gatewayConnecting)} {...uiLocation('sessions.row-close')} onMouseDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); onCloseSession(rowKey) }}><X size={12} /></IconButton>
+          <IconButton variant="danger" className={compactSessionCards && guideTarget !== 'sessions.row-close' ? COMPACT_WIDE_ACTION_CLS : undefined} aria-label={closeReachLabel !== undefined ? i18nT('pages.chatSidebar.close_this_session_only') : i18nT('pages.chatSidebar.close_session')} {...(readsOffline() && !connected && !gatewayConnecting ? offlineProps(false, i18nT('utils.offline.close_sessions')) : {})} {...uiLocation('sessions.row-close')} onMouseDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); onCloseSession(rowKey) }}><X size={12} /></IconButton>
         )}
       </IconButtonGroup>
     )) : null

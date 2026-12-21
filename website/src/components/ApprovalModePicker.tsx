@@ -1,6 +1,7 @@
 import { useContext, useEffect, useId, useRef, useState, type FocusEvent, type SyntheticEvent } from 'react'
+import { offlineProps } from '../utils/offline'
+import { usePaneOnline } from '../lib/offlineReading'
 import { useNavigate } from 'react-router-dom'
-import { useOfflineGate } from '../lib/offlineReading'
 import { QueryClientContext, useQuery } from '@tanstack/react-query'
 import { ShieldCheck, BookOpen, Handshake, Rocket, Check, BadgeCheck, Info } from 'lucide-react'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from './ui/dropdown-menu'
@@ -284,7 +285,7 @@ export default function ApprovalModePicker(props: ApprovalModePickerProps) {
 
 function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onNudgeDismiss, onNudgeHide, onPicked, remote, approveForMe }: ApprovalModePickerProps) {
   const policyRefusedId = useId()
-  const offlineGateProps = useOfflineGate()
+  const paneOnline = usePaneOnline()
   const dispatch = useAppDispatch()
   const navigate = useNavigate()
   const yoloScope = useAppSelector(s => s.dashboard.status?.yolo_scope)
@@ -507,7 +508,7 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
         {/* Chrome type ("Normal" / "Reads" / "Trust" / "YOLO" are labels), so no
             `font-mono` — that pinned `var(--mono)`, which the Font Family
             setting never writes. */}
-        <button className={`h-7 px-2 rounded-lg text-[12px] text-muted hover:text-text hover:bg-bg-hover flex items-center gap-1 cursor-pointer transition-all bg-transparent border-none shrink-0 whitespace-nowrap outline-hidden focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-accent/50 focus-visible:-outline-offset-2 ${spotlight || (nudge && !open) ? 'ring-2 ring-accent/60 bg-bg-hover text-text' : ''}`} title={scopedTooltip || i18nT('components.approvalModePicker.approval_mode')} aria-label={i18nT('components.approvalModePicker.approval_mode_aria', { mode: displayText.label })} {...offlineGateProps} {...uiLocation('composer.approval-mode', triggerBtnRef)} {...guideTrustRoot}>
+        <button className={`h-7 px-2 rounded-lg text-[12px] text-muted hover:text-text hover:bg-bg-hover flex items-center gap-1 cursor-pointer transition-all bg-transparent border-none shrink-0 whitespace-nowrap outline-hidden focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-accent/50 focus-visible:-outline-offset-2 ${spotlight || (nudge && !open) ? 'ring-2 ring-accent/60 bg-bg-hover text-text' : ''}`} title={scopedTooltip || i18nT('components.approvalModePicker.approval_mode')} aria-label={i18nT('components.approvalModePicker.approval_mode_aria', { mode: displayText.label })} {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.change_approval_modes')))} {...uiLocation('composer.approval-mode', triggerBtnRef)} {...guideTrustRoot}>
           <span className={`shrink-0 ${display.color}`}>{display.icon}</span>
           {!compact && <span className={display.key === 'yolo' ? 'text-danger' : ''}>{displayText.label}</span>}
         </button>

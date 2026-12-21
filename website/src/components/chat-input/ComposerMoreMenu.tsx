@@ -43,6 +43,9 @@ export function ComposerMoreMenu({
           <button
             type="button"
             data-testid="composer-more-trigger"
+            // Opens offline too: its rows are local (collapse, the prompt
+            // stash), and Optimize is disabled without the gateway.
+            data-offline-local=""
             className="w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer transition-all bg-transparent border-none shrink-0 text-muted hover:text-text hover:bg-bg-hover data-[state=open]:text-text data-[state=open]:bg-bg-hover"
             aria-label={i18nT('components.chatInput.more_actions')}
             title={i18nT('components.chatInput.more_actions')}

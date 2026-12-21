@@ -120,7 +120,16 @@ function storesOf(win: Window): Record<DraftArea, Storage> {
 /** Ask the host for this pane's drafts and write them back into the area each
  *  came from. Resolves when they arrive or after a short wait, so a host without
  *  a copy only delays the boot by that wait. */
-export function seedPaneDrafts(win: Window = window, stores: Record<DraftArea, Storage> = storesOf(win)): Promise<void> {
+export interface MirrorOptions {
+  /** The host's origin when it is not the pane's own URL (a loopback pane on
+   *  its own port, whose parent is the hub). */
+  host?: string
+  /** Seed only keys this document's storage does not hold: a loopback pane's
+   *  storage persists, and its own copy is the newer one. */
+  onlyMissing?: boolean
+}
+
+export function seedPaneDrafts(win: Window = window, stores: Record<DraftArea, Storage> = storesOf(win), opts: MirrorOptions = {}): Promise<void> {
   const parent = win.parent
   if (!parent || parent === win) return Promise.resolve()
   return new Promise(resolve => {
@@ -138,6 +147,7 @@ export function seedPaneDrafts(win: Window = window, stores: Record<DraftArea, S
         for (const area of AREAS) {
           for (const [key, value] of Object.entries(set[area])) {
             registered[area].keys.add(key)
+            if (opts.onlyMissing && stores[area].getItem(key) !== null) continue
             stores[area].setItem(key, value)
           }
         }
@@ -146,14 +156,14 @@ export function seedPaneDrafts(win: Window = window, stores: Record<DraftArea, S
     }
     const timer = setTimeout(done, SEED_WAIT_MS)
     win.addEventListener('message', onMessage)
-    parent.postMessage({ type: DRAFTS_REQUEST, v: 1 }, hostOrigin(win))
+    parent.postMessage({ type: DRAFTS_REQUEST, v: 1 }, opts.host ?? hostOrigin(win))
   })
 }
 
 /** Send this pane's drafts to the host after each change to a draft key in
  *  either area. A set past the bound is sent as `null`, so the host drops its
  *  older copy instead of restoring text the person has since replaced. */
-export function mirrorPaneDrafts(win: Window = window, stores: Record<DraftArea, Storage> = storesOf(win)): void {
+export function mirrorPaneDrafts(win: Window = window, stores: Record<DraftArea, Storage> = storesOf(win), opts: MirrorOptions = {}): void {
   const parent = win.parent
   if (!parent || parent === win) return
   let timer: ReturnType<typeof setTimeout> | null = null
@@ -164,7 +174,7 @@ export function mirrorPaneDrafts(win: Window = window, stores: Record<DraftArea,
   const flush = () => {
     if (timer !== null) clearTimeout(timer)
     timer = null
-    parent.postMessage({ type: DRAFTS_MESSAGE, v: 1, drafts: snapshot(stores) }, hostOrigin(win))
+    parent.postMessage({ type: DRAFTS_MESSAGE, v: 1, drafts: snapshot(stores) }, opts.host ?? hostOrigin(win))
   }
   // Capture phase, registered before the app boots: the flag is up before any
   // later unload handler (the composer's final save) writes its drafts. A

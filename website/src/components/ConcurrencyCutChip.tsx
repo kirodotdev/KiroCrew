@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { useOfflineQuietFor } from '../lib/offlineReading'
 import type { ComponentType, ReactNode } from 'react'
 import { ChevronRight, Gauge, Hourglass } from 'lucide-react'
 import { Trans } from 'react-i18next'
@@ -68,14 +69,17 @@ export const THROTTLE_RETRY_MS = 5_000
  *  and a second notice in every chat header would only repeat it. */
 export function useThrottleView(): { view: ThrottleView | undefined; error: unknown } {
   const connected = useAppSelector(s => s.dashboard.connected)
-  const { data, error, isError } = useQuery({
+  const { data, error, isError, refetch } = useQuery({
     queryKey: ['spawnAdaptive'],
     queryFn: () => api.spawnAdaptive(),
     refetchInterval: THROTTLE_REFETCH_MS,
     retry: 1,
     retryDelay: THROTTLE_RETRY_MS,
   })
-  const reported = isError && connected ? error : null
+  // A pane reading offline also holds it through "Back online", until the read
+  // asked again then settles: the failure was the outage.
+  const quiet = useOfflineQuietFor(refetch)
+  const reported = isError && connected && !quiet ? error : null
   return { view: reported != null ? undefined : data?.throttle, error: reported }
 }
 

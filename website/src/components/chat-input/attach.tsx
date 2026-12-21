@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { useOfflineGate } from '../../lib/offlineReading'
+import { offlineProps } from '../../utils/offline'
+import { usePaneOnline } from '../../lib/offlineReading'
 import { OverlayPortal } from '../overlayRoot'
 import { Crop, FileText, PenLine, Plus } from 'lucide-react'
 import { useAnchorRemeasure } from '../../hooks/useAnchorRemeasure'
@@ -200,7 +201,7 @@ export function AttachMenu({ plus, onUploadFiles, uploading = false, openPicker,
   /** The prompt-stash rows the "+" menu hosts (null when the stash is off). */
   stashMenuRows?: ReactNode
 }) {
-  const offlineGateProps = useOfflineGate()
+  const paneOnline = usePaneOnline()
   const { plusOpen, setPlusOpen, setSketchOpen, plusWrapRef, plusBtnRef, plusMenuRef, plusRect, togglePlus, openTrigger } = plus
   // The "+" trigger opens its menu on the mouse press (usePressActivation);
   // keyboard and touch stay on click. The outside-press dismiss skips the
@@ -222,7 +223,7 @@ export function AttachMenu({ plus, onUploadFiles, uploading = false, openPicker,
             aria-expanded={plusOpen}
             aria-label={i18nT('components.chatInput.add_files_options')}
             title={i18nT('components.chatInput.add_files_options')}
-            {...offlineGateProps}
+            {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.add_files')))}
             {...uiLocation('composer.add-menu', plusBtnRef)}
           >
             <Plus size={18} className={`transition-transform ${plusOpen ? 'rotate-45' : ''}`} />

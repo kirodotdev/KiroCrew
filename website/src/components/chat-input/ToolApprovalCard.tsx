@@ -169,6 +169,8 @@ function ApprovalHeading({ title, purpose }: { title: string; purpose: string })
         <Btn
           type="button"
           data-testid="approval-title-toggle"
+          // Local disclosure of loaded text: the offline guard lets it through.
+          data-offline-local=""
           aria-expanded={expanded}
           aria-controls={id}
           onClick={() => setExpanded(v => !v)}

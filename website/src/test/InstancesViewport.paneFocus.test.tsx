@@ -63,6 +63,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   sessionStorage.clear()
   vi.mocked(api.listInstances).mockResolvedValue({ instances: [crew('cd-1', 7778), crew('cd-2', 7779)], warm_set_cap: 5 })
+  vi.mocked(api.connectInstance).mockResolvedValue({ state: 'connected', local_port: 7778, token: 'tok' } as never)
 })
 
 describe('InstancesViewport gives the pane in front the keyboard (#55285)', () => {
@@ -165,8 +166,47 @@ describe('InstancesViewport gives the pane in front the keyboard (#55285)', () =
     expect(screen.queryByTestId('instances-viewport-panel-error')).not.toBeInTheDocument()
     expect(document.activeElement).toBe(frame('cd-2'))
     const card = await screen.findByTestId('instances-viewport-kept-pane-tunnel')
-    expect(card).toHaveTextContent('ssh unreachable')
-    expect(card.querySelector('button')).not.toBeNull()
+    expect(screen.getByTestId('instances-viewport-kept-pane-error')).toHaveTextContent('ssh unreachable')
+    expect(card).toHaveTextContent('Reconnect')
+  })
+
+  it('a kept pane whose tunnel is disconnected, with no error, still gets the card', async () => {
+    const off = { ...crew('cd-2', 7779), status: { instance_id: 'cd-2', state: 'disconnected', local_port: 7779, remote_port: 7777 } }
+    vi.mocked(api.listInstances).mockResolvedValue({ instances: [crew('cd-1', 7778), off], warm_set_cap: 5 })
+    const store = mount({ 'cd-1': true })
+    act(() => { store.dispatch(setActiveId('cd-2')) })
+    await announceReady(7779, { offlineReading: true })
+    expect(await screen.findByTestId('instances-viewport-kept-pane-tunnel')).toHaveTextContent('Reconnect')
+    expect(screen.queryByTestId('instances-viewport-panel-error')).not.toBeInTheDocument()
+  })
+
+  it('the card goes the moment the pane says it is back online', async () => {
+    const down = { ...crew('cd-2', 7779), status: { instance_id: 'cd-2', state: 'error', error: 'ssh unreachable', local_port: 7779, remote_port: 7777 } }
+    vi.mocked(api.listInstances).mockResolvedValue({ instances: [crew('cd-1', 7778), down], warm_set_cap: 5 })
+    const store = mount({ 'cd-1': true })
+    act(() => { store.dispatch(setActiveId('cd-2')) })
+    await announceReady(7779, { offlineReading: true })
+    await screen.findByTestId('instances-viewport-kept-pane-tunnel')
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'mc-pane-online', v: 1, online: true }, origin: 'http://127.0.0.1:7779' }))
+    })
+    expect(screen.queryByTestId('instances-viewport-kept-pane-tunnel')).not.toBeInTheDocument()
+  })
+
+  it('Reconnect on the same port re-mints the tunnel without navigating the kept page', async () => {
+    const down = { ...crew('cd-2', 7779), status: { instance_id: 'cd-2', state: 'error', error: 'ssh unreachable', local_port: 7779, remote_port: 7777 } }
+    vi.mocked(api.listInstances).mockResolvedValue({ instances: [crew('cd-1', 7778), down], warm_set_cap: 5 })
+    vi.mocked(api.connectInstance).mockResolvedValue({ state: 'connected', local_port: 7779, token: 'tok-new' } as never)
+    const store = mount({ 'cd-1': true })
+    act(() => { store.dispatch(setActiveId('cd-2')) })
+    await announceReady(7779, { offlineReading: true })
+    const before = frame('cd-2').getAttribute('src')
+    const card = await screen.findByTestId('instances-viewport-kept-pane-tunnel')
+    await act(async () => { card.querySelector('button')!.click() })
+    expect(api.connectInstance).toHaveBeenCalled()
+    expect(frame('cd-2').getAttribute('src')).toBe(before)
+    // The page never left, so it is still ready: no "Loading pane" over it.
+    expect(store.getState().instances.ready['cd-2']).toBe(true)
   })
 
   it('a pane from an older crew, which does not read offline, still gets the panel', async () => {

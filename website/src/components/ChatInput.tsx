@@ -1,5 +1,4 @@
 import { useRef, useEffect, useLayoutEffect, useMemo, useCallback, useId, useState, memo, Suspense } from 'react'
-import { useOfflineGate } from '../lib/offlineReading'
 import { GUIDE_KEEP_CLEAR } from '../guide/trustRoot'
 import { useGuidePredicate } from '../guide/guidePredicates'
 import { markComposerResize } from '../utils/composerResize'
@@ -126,7 +125,7 @@ const NO_FOLLOW_UP_OPTIONS: readonly string[] = Object.freeze([])
 import ApprovalModePicker from './ApprovalModePicker'
 import { OfflineComposerNotice } from './OfflineReading'
 import { OfflineHold, OfflineInert } from './OfflineInert'
-import { readsOffline, useJustBackOnline } from '../lib/offlineReading'
+import { readsOffline, useJustBackOnline, usePaneOnline } from '../lib/offlineReading'
 // Effort vocabulary lives in lib/effort.ts (mirrors backend effort.py).
 // Re-exported here for back-compat with existing `from './ChatInput'` imports.
 export {
@@ -280,7 +279,7 @@ function ChatInput({
   onOptimizingChange,
   onCloseSidePanel,
 }: ChatInputProps) {
-  const offlineGateProps = useOfflineGate()
+  const paneOnline = usePaneOnline()
   // Under a `<Composer draft>` root the text arrives through the root's store,
   // subscribed HERE, so a keystroke re-renders this composer and not its host.
   const draftText = useComposerDraftText()
@@ -944,7 +943,8 @@ function ChatInput({
   // The send slot's branch and its stop control, read by the cluster below and
   // by the stop key, so the key presses only the Stop on screen.
   const sendSlot = composerSendSlot({ busyMode, isRunning, stopState, compacting, composerHasDraft, uploadsRunning, isQueued, stopDeclinedArmed, killingEscaped, hasStop: !!onStop, canSteer: !!(canSteer && onSteer), terminalActive: terminal.active })
-  const stopKey = useStopTurnShortcut(stopShortcut, sendSlot.stop, stopWithTap)
+  // Offline the shortcut answers nothing, like the held Stop control it names.
+  const stopKey = useStopTurnShortcut(stopShortcut, readingOffline ? 'none' : sendSlot.stop, stopWithTap)
   // The main chat's box answers the move-to-background chord; in split view,
   // where it is not mounted, the grid's focused pane does (ChatPane).
   useMoveToBackgroundShortcut(stopShortcut ? slotId : null)
@@ -1697,7 +1697,7 @@ function ChatInput({
               ) : readingOffline ? (
                 <Btn type="button" disabled aria-disabled="true" data-testid="composer-send-when-back"
                   title={i18nT('components.offlineReading.send_when_back_title')}
-                  className="h-8 px-3 rounded-full border-border bg-bg-elevated text-muted text-[12px] font-medium leading-none disabled:opacity-100">
+                  className="h-8 px-3 rounded-full border-border bg-bg-elevated text-muted text-[12px] font-medium leading-none disabled:opacity-100 animate-in fade-in-0 zoom-in-90 duration-200 motion-reduce:animate-none">
                   <CloudOff size={14} aria-hidden="true" />
                   {i18nT('components.offlineReading.send_when_back')}
                 </Btn>
@@ -1829,7 +1829,7 @@ function ChatInput({
                same signal as the memory-mode chip (#20351). */
             aria-busy={projectSwitching || undefined}
             data-testid="composer-project-chip"
-            {...offlineGateProps}
+            {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.switch_projects')))}
           >
             {projectSwitching
               ? <Loader2 size={13} className="shrink-0 animate-spin" aria-hidden="true" data-testid="composer-project-switching" />

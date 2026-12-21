@@ -11,7 +11,6 @@
  */
 
 import { i18nT } from '../i18n/t'
-import { isEmbeddedPane } from '../lib/embedded'
 
 export interface OfflineProps {
   'aria-disabled': boolean
@@ -58,8 +57,7 @@ export function offlineProps(online: boolean, verb: string, label?: string, conn
   return {
     'aria-disabled': true,
     'data-offline': '',
-    // An embedded pane reading offline says one thing on every refused control.
-    title: isEmbeddedPane() ? i18nT('components.offlineReading.available_when_back') : i18nT('utils.offline.gateway_offline_reconnect', { action: verb }),
+    title: i18nT('utils.offline.gateway_offline_reconnect', { action: verb }),
     ...(label ? { 'aria-label': i18nT('utils.offline.disabled_gateway_offline', { label }) } : {}),
   }
 }

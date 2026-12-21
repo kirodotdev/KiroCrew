@@ -10,7 +10,7 @@ import { i18nT } from '../i18n/t'
 const SPRING = { type: 'spring', damping: 30, stiffness: 340, mass: 0.6 } as const
 
 /** What a press can activate. */
-const CONTROLS = 'button,a[href],input,select,textarea,summary,[role=button],[role=tab],[role=menuitem],[role=checkbox],[role=radio],[role=switch],[role=option],[role=combobox],[contenteditable=true]'
+const CONTROLS = 'button, [href], input, select, textarea, summary, [role="button"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="radio"], [role="switch"], [role="option"], [role="combobox"], [contenteditable="true"]'
 
 function useEnter() {
   const reduce = useReducedMotion()
@@ -45,7 +45,7 @@ export function OfflineWatcher() {
       // stays readable to assistive tech.
       const target = e.target as Element | null
       const ctl = target?.closest?.(CONTROLS)
-      if (!ctl || ctl.getAttribute('role') === 'menuitem') return
+      if (!ctl || ctl.getAttribute('role') === 'menuitem' || ctl.hasAttribute('data-offline-local')) return
       const el = ctl.hasAttribute('data-offline') || ctl.closest('[data-offline-inert]') ? ctl : null
       if (!el) return
       if (e instanceof KeyboardEvent) {
@@ -61,6 +61,10 @@ export function OfflineWatcher() {
   }, [])
   useEffect(() => {
     if (!readsOffline()) return
+    // The host reads this to drop its "connection lost" card the moment the
+    // pane is back, ahead of its own tunnel poll.
+    // nosemgrep: javascript.browser.security.wildcard-postmessage-configuration.wildcard-postmessage-configuration
+    try { window.parent?.postMessage({ type: 'mc-pane-online', v: 1, online: !offline }, '*') } catch { /* no parent */ }
     noteConnection(offline)
     if (offline) { wasOffline.current = true; return }
     if (wasOffline.current) {

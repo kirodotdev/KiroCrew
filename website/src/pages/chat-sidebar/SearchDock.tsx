@@ -6,7 +6,8 @@
  *  status, hides) and the
  *  list-level notices (seed, crew names, read failures, close refusal, folder
  *  writes and order, create, rename, title, peer sessions). */
-import { offlineGate } from '../../lib/offlineReading'
+import { offlineProps } from '../../utils/offline'
+import { readsOffline } from '../../lib/offlineReading'
 import { Fragment, useId, useLayoutEffect, useRef } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { X, ArrowUpDown, TextSearch, EyeOff, ZapOff, ChevronRight, Clock, Check, List, ListTree, Pin, RotateCcw, Rows3, Server, Pause, Play, WifiOff, Loader2 } from 'lucide-react'
@@ -293,8 +294,8 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
         value={slotFilter} id={SIDEBAR_SEARCH_INPUT_ID}
         aria-describedby={shell.searchScope.folder ? SIDEBAR_SEARCH_SCOPE_CHIP_ID : undefined}
         onChange={setSlotFilter}
-        readOnly={!!offlineGate(connected, gatewayConnecting)['data-offline'] || undefined}
-        {...offlineGate(connected, gatewayConnecting)}
+        readOnly={(readsOffline() && !connected && !gatewayConnecting) || undefined}
+        {...(readsOffline() && !connected && !gatewayConnecting ? offlineProps(false, i18nT('utils.offline.search_sessions')) : {})}
         trailingCount={availableLanes.length > 1 ? 2 : 1}
         trailing={(
           <>
@@ -371,7 +372,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
                     ? i18nT('pages.chatSidebar.sort_filter_sessions_hidden', { count: hiddenFolderCount })
                     : i18nT('pages.chatSidebar.sort_filter_sessions')}
                   aria-label={i18nT('pages.chatSidebar.sort_and_filter_sessions')}
-                  {...offlineGate(connected, gatewayConnecting)}
+                  {...(readsOffline() && !connected && !gatewayConnecting ? offlineProps(false, i18nT('utils.offline.filter_sessions')) : {})}
                   badge={filterCounts['unread']}
                   className={hiddenFolderCount > 0 ? 'text-warn' : undefined}
                   data-folder-hide-active={hiddenFolderCount > 0 ? String(hiddenFolderCount) : undefined}

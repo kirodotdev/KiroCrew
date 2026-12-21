@@ -1,5 +1,6 @@
 import { useRef } from 'react'
-import { useOfflineGate } from '../lib/offlineReading'
+import { offlineProps } from '../utils/offline'
+import { usePaneOnline } from '../lib/offlineReading'
 import { Glass } from './Glass'
 import { Zap } from 'lucide-react'
 
@@ -32,7 +33,7 @@ interface CrewModeChipProps {
  *  plain chat that already has messages the same chip, unpressed, sits right of
  *  the permission button and turns the chat on one way. */
 export function CrewModeChip({ onTurnOn, pressed = false, onTurnOff, disabled = false, busy = false, describedBy, testId = 'crew-mode-chip', iconOnly = false }: CrewModeChipProps) {
-  const offlineGateProps = useOfflineGate()
+  const paneOnline = usePaneOnline()
   const ref = useRef<HTMLElement | null>(null)
   const hint = busy
     ? i18nT('components.crewMode.chip_hint_busy')
@@ -67,7 +68,7 @@ export function CrewModeChip({ onTurnOn, pressed = false, onTurnOff, disabled = 
   if (iconOnly) {
     // The permission button's own box (ApprovalModePicker's trigger), so the two read as a pair.
     return (
-      <button {...button} {...offlineGateProps} className={`h-7 px-2 rounded-lg text-muted flex items-center cursor-pointer transition-all bg-transparent border-none shrink-0 outline-hidden focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-accent/50 focus-visible:-outline-offset-2 ${busy ? '' : 'enabled:hover:text-text enabled:hover:bg-bg-hover'} ${state}`}>
+      <button {...button} {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.change_conductor_mode')))} className={`h-7 px-2 rounded-lg text-muted flex items-center cursor-pointer transition-all bg-transparent border-none shrink-0 outline-hidden focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-accent/50 focus-visible:-outline-offset-2 ${busy ? '' : 'enabled:hover:text-text enabled:hover:bg-bg-hover'} ${state}`}>
         {bolt}
       </button>
     )
@@ -78,7 +79,7 @@ export function CrewModeChip({ onTurnOn, pressed = false, onTurnOff, disabled = 
       variant="chip"
       radius={8}
       {...button}
-      {...offlineGateProps}
+      {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.change_conductor_mode')))}
       className={`crew-chip inline-flex items-center gap-1.5 rounded-lg border border-transparent px-3 py-1 text-[12px] font-semibold transition-colors cursor-pointer text-muted hover:text-text ${state}`}
     >
       {bolt}

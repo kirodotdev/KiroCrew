@@ -1,7 +1,7 @@
 /** The Older Sessions pane: the splitter or divider, the footer that opens it
  *  and clears it, and the pane's search, date-segmented or folder-grouped list
  *  and load-more row. */
-import { offlineGate } from '../../lib/offlineReading'
+import { readsOffline } from '../../lib/offlineReading'
 import { Fragment } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { X, Monitor, EyeOff, VenetianMask, MessageSquare, Folder, Clock } from 'lucide-react'
@@ -68,7 +68,7 @@ export function renderHistoryPane(shell: SidebarScope): React.ReactNode {
       <div
         role="button"
         tabIndex={0}
-        {...offlineGate(connected, gatewayConnecting)}
+        {...(readsOffline() && !connected && !gatewayConnecting ? offlineProps(false, i18nT('utils.offline.list_older_sessions')) : {})}
         {...uiLocation('chat.older-sessions')}
         onClick={() => { if (historyOpen) setHistoryOpen(false); else openHistoryPane() }}
         onKeyDown={e => {

@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { CloudOff } from 'lucide-react'
 import { readsOffline, useOfflineNow } from '../lib/offlineReading'
 import { i18nT } from '../i18n/t'
+import { offlineProps } from '../utils/offline'
 
 /**
  * Holds a card that writes to the gateway (an approval, a question, option
@@ -22,7 +23,7 @@ export function OfflineInert({ children }: { children: ReactNode }) {
  */
 export function OfflineHold({ on, children }: { on: boolean; children: ReactNode }) {
   return on ? (
-    <span data-offline-inert="" aria-disabled="true" title={i18nT('components.offlineReading.available_when_back')}
+    <span data-offline-inert="" aria-disabled="true" title={offlineProps(false, i18nT('utils.offline.stop_or_steer_replies')).title}
       className="inline-flex items-center opacity-45 grayscale-[.6] cursor-not-allowed">
       {children}
     </span>

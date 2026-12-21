@@ -3,7 +3,8 @@
  *  Older Sessions hint that ends a lane, and the crew groups below the `Local`
  *  rows. Built once per shell render (`createLaneRows`), so the stamps belong to
  *  that render's pass. */
-import { offlineGate } from '../../lib/offlineReading'
+import { offlineProps } from '../../utils/offline'
+import { readsOffline } from '../../lib/offlineReading'
 import { Fragment, memo, useCallback, type ComponentProps } from 'react'
 import { motion } from 'framer-motion'
 import { FolderBody } from '../../components/FolderBody'
@@ -135,7 +136,7 @@ export function createLaneRows(shell: SidebarScope) {
         type="button"
         data-testid={`older-sessions-hint-${lane}`}
         onClick={openHistoryPane}
-        {...offlineGate(connected, shell.gatewayConnecting)}
+        {...(readsOffline() && !connected && !shell.gatewayConnecting ? offlineProps(false, i18nT('utils.offline.list_older_sessions')) : {})}
         {...uiLocation('sessions.show-all-older')}
         className={`mt-1 mx-1 px-2 py-1.5 ${SIDEBAR_TEXT_CONTROL_CLS}`}
       >

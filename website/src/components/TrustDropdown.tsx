@@ -9,6 +9,8 @@ import { GRANT_DURATIONS, grantEndsAt, type GrantDuration } from '../utils/grant
 import { fmtTime } from '../i18n/format'
 
 import { i18nT } from '../i18n/t'
+import { usePaneOnline } from '../lib/offlineReading'
+import { offlineMenuRow } from '../utils/offline'
 import { guideTrustRoot, GuideTrustRootProvider } from '../guide/trustRoot'
 import { CommandFamily } from './chat-input/commandFamily'
 import { showInvisible } from '../utils/invisibleText'
@@ -211,12 +213,16 @@ function useStackWhenOverflowing(open: boolean) {
 /** One grant row, at the size both shapes of the menu share. The icon sits
  *  on the label's first line (12px icon in an 18px line), not centred on the
  *  whole row, which on the exact-command row is mostly the command's box. */
-function TrustRow(props: ComponentPropsWithoutRef<typeof DropdownMenuItem>) {
+function TrustRow({ onSelect, ...props }: ComponentPropsWithoutRef<typeof DropdownMenuItem>) {
+  // A grant is a gateway write: in a pane reading offline the row stays in its
+  // menu, dimmed, and refuses (the menu stays open on the refusal).
+  const paneOnline = usePaneOnline()
   // PageUp / PageDown page through a row's own bounded box (the exact command)
   // before they move between rows.
   // A held Enter or Space selects once (`isHeldSelectKey`): Radix skips its
   // own select when this handler prevents the key's default.
-  return <DropdownMenuItem className="items-start gap-2 text-[12px] [&>svg]:mt-[3px]" onKeyDown={e => { if (isHeldSelectKey(e)) e.preventDefault(); else pageScrollBox(e) }} {...props} />
+  return <DropdownMenuItem className="items-start gap-2 text-[12px] [&>svg]:mt-[3px]" onKeyDown={e => { if (isHeldSelectKey(e)) e.preventDefault(); else pageScrollBox(e) }} {...props}
+    {...(paneOnline ? { onSelect } : offlineMenuRow(false, i18nT('utils.offline.answer_approvals'), '', () => {}))} />
 }
 
 /** The always-allow row's body, in every shape: the `@server/tool` ref it grants
