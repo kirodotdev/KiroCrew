@@ -353,12 +353,11 @@ def _md_to_telegram_html(text: str) -> str:
             if not inner:
                 return ""
             marker = _keep(f"<code>{html.escape(inner)}</code>")
-            # An inline span around it shows the form of ONE screen reading. Without a
-            # body backtick that is the trimmed text (the plain reading). With one, it is
-            # the canonical reading's: every backtick dropped, the body's spaces kept.
-            span_sources[marker] = (
-                inner if "`" not in inner else (m.group(2) or "").replace("`", "")
-            )
+            # An inline span around it shows the trimmed text, which the plain reading
+            # scans. A body with a backtick has no one form every reading scans, so it
+            # keeps its stash marker, as on main.
+            if "`" not in inner:
+                span_sources[marker] = inner
             return marker
         return _keep(f"<pre>{html.escape(inner.rstrip(chr(10)))}</pre>")
 

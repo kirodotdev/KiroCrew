@@ -105,3 +105,10 @@ def test_a_padded_body_backtick_in_a_nested_span_keeps_a_three_part_key_apart() 
     source = f"` ``` `{secret[:12]} ```{secret[12:14]}`{secret[14:]}"
     assert _default_redactor(source) == source
     assert secret not in _on_screen(source)
+
+
+def test_an_underscore_before_a_nested_span_keeps_a_key_apart() -> None:
+    s = github_classic()
+    source = f"`{s[:12]}```{s[12:16]}`{s[16:20]}```{s[20:24]}`{s[24:]}"
+    assert _default_redactor(source) == source
+    assert s not in _on_screen(source)
