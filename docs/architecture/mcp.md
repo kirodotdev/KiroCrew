@@ -6514,7 +6514,7 @@ the agent's spec mounts on `toolSearch.neverDefer` for a spec that grants
 | Agents | Job tools | Budget (schema tokens per request, as the engine counts them) |
 |---|---|---:|
 | `kirocrew` | `spawn_run`, `spawn_sub_agents`, `spawn_status`, `mcp_server_wait`; and its six most used small tools: `autonudge_stop`, `memory_recall`, `nothing_to_do`, `search_chat_history`, `skill_search`, `wait` | 4,950 |
-| `kirocrew-worker` | `work_brief`, `work_report`, `mcp_server_wait`, and `spawn_run`, the call its prompt sends it to for the independent parts of its item | 3,500 |
+| `kirocrew-worker` | `work_brief`, `work_report`, `mcp_server_wait`, and `spawn_run`, the tool it hands the independent parts of its item to when the engine mounts no sub-agent tool of its own | 3,500 |
 | `kirocrew-mate-worker` | `work_brief`, `work_report`, `mcp_server_wait` | 1,200 |
 | `kirocrew-mate-conductor` (a Bot's own chat) | `nothing_to_do`, the call a heartbeat wake ends on | 300 |
 | `kirocrew-pipeline-conductor`, `kirocrew-security-conductor` | `work_dispatch`, `session_create`, `session_send`, `session_read_message`, `session_status`, `session_close`, `work_ledger_read`, `work_ledger_record`, `accept_eval`, `monitor_start`, `resource_status`, `wait`, `mcp_server_wait` | 9,050 |

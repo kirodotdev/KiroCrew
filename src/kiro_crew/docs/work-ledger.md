@@ -501,7 +501,7 @@ is the failure that avoids.
 
 A conductor names `kirocrew-worker` for a leaf item, and for a line whose
 independent parts all land in one pull request (the worker runs those parts
-side by side with `spawn_run`). Independent read-only parts are lines of their
+on sub-agents side by side). Independent read-only parts are lines of their
 own, one worker each. That spec is a **superset**
 of your default agent, not a narrowed one: everything your default agent grants,
 plus the two reporting tools. A worker writes files, runs builds and drives git,
