@@ -3624,7 +3624,14 @@ run holds no merge; `test/test_runtime_fabric_on_workflow.py` pins that absence.
 `test/runtime_fabric_on_differs.tsv` holds, on any red in a `NEVER_LEDGER` file or a file
 split out of one and named for it (those are fixed, never ledgered), on a ledgered test
 that passed (delete its line) or did not run (renamed, deleted or deselected on main),
-and on a process that read the switch off or a run that did not finish. The verdict is
+on a file of the run's list (`files.txt`, which the job writes from `files`) that ran no
+test, and on a process that read the switch off or a run that did not finish. The plugin
+records a module that fails to import, or skips as a whole, under the file's own id.
+Under xdist a collection error exits 1, the exit of an ordinary red, so that line and the
+per-file count are what fail the run; an exit 1 with no red outcome fails it too. A lane
+file whose every test may skip on the Linux runner has an `ALL_SKIP` row
+(`scripts/ci_runtime_fabric_on_lane.py`) that says why, and a row whose file runs a test
+fails the job until it is dropped. The verdict is
 the job summary, and the report, with the
 JUnit file, is kept 14 days. A red scheduled run reaches a human through
 `scheduled-failure-watch.yml`, which lists the workflow. Advisory answers the cost: a

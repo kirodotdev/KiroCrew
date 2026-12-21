@@ -10,7 +10,8 @@ name: Runtime Fabric On (advisory)
 # with `fabric` in its name, the NEVER_LEDGER pins and every file
 # test/runtime_fabric_on_differs.tsv names) and `compare` fails the job on a red
 # the ledger does not hold, a red in a NEVER_LEDGER pin, a ledgered test that
-# passed or did not run, or a process that read the switch off.
+# passed or did not run, a listed file that ran no test (files.txt; a module that
+# fails to import is a red of its file), or a process that read the switch off.
 #
 # ADVISORY BY CONSTRUCTION. It is its own workflow, absent from both of
 # pr-readiness.yml's lists (`on.workflow_run.workflows` and the lane specs), so a

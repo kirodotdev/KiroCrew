@@ -3600,7 +3600,8 @@ built-ins' masks. The plugin skips the floor's own pins (`FLOOR_PINS`, in
 `test_runtime_fabric_switch.py`), because it overrides that floor on purpose.
 `--rf-on-report-dir DIR` makes every process write `probe-<worker>.json` (how many tests
 read the switch on, and off, at setup) and the controller write `outcomes.tsv` (each node
-id and its outcome). Nothing loads the plugin without `-p`.
+id and its outcome; a module that fails to import, or skips as a whole, under the file's
+own id). Nothing loads the plugin without `-p`.
 `test/test_ci_runtime_fabric_on.py` runs the same tests in a child pytest, with and
 without `-p`, both with `=1` in the environment, and pins both sides: without `-p` the
 floor still clears the switch; with it every other function fixture keeps its setup and

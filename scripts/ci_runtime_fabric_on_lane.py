@@ -14,7 +14,8 @@ behaviour it pins differs on by design, naming the switch-on row
         covers, else ``run=false``; appended to ``$GITHUB_OUTPUT`` when it is set
     python scripts/ci_runtime_fabric_on_lane.py compare REPORT_DIR [--pytest-exit N]
         exit 1 on a red the ledger does not hold, a ledgered test that passed or did
-        not run, or a probe that read the switch off
+        not run, a file of ``REPORT_DIR/files.txt`` that ran no test, a run that did not
+        finish, or a probe that read the switch off
 
 ``NEVER_LEDGER`` are the security, harness-parity and MCP-statelessness pins. A red in
 one of them is a defect to fix, never a row, so no ledger line may name them.
@@ -29,7 +30,7 @@ import json
 import os
 import sys
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
 
@@ -67,6 +68,12 @@ NEVER_LEDGER = (
     "test/test_security_denied_commands.py",
     "test/test_x_feature_captures.py",
 )
+
+
+#: The lane files whose every test may skip on the lane's Linux runner, each with why. A
+#: file that runs no test is red otherwise (:func:`census`), and a row whose file runs a
+#: test is red until it is dropped.
+ALL_SKIP: dict[str, str] = {}
 
 
 def never_ledger(path: str) -> bool:
@@ -212,11 +219,19 @@ class Verdict:
     reds: int
     ledgered: int
     ran: int
+    not_run: list[str] = field(default_factory=list)
+    skip_runs: list[str] = field(default_factory=list)
 
     @property
     def failed(self) -> bool:
         return bool(
-            self.unexplained or self.never_ledger or self.stale or self.absent or self.probe_errors
+            self.unexplained
+            or self.never_ledger
+            or self.stale
+            or self.absent
+            or self.probe_errors
+            or self.not_run
+            or self.skip_runs
         )
 
 
@@ -229,6 +244,41 @@ def read_outcomes(report_dir: Path) -> dict[str, str]:
         nodeid, _, outcome = line.rpartition("\t")
         outcomes[nodeid] = outcome
     return outcomes
+
+
+def read_files(report_dir: Path) -> list[str] | None:
+    """The test files the run was given (``files.txt``, which the workflow writes from
+    ``files`` before it runs pytest); None when the report holds no list."""
+    path = report_dir / "files.txt"
+    if not path.is_file():
+        return None
+    return [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def census(
+    outcomes: dict[str, str], files: Iterable[str], all_skip: dict[str, str]
+) -> tuple[list[str], list[str]]:
+    """The files that ran no test, and the ``all_skip`` rows whose file ran one. A test ran
+    when its outcome is not ``skipped``; a collector's own line (a module that failed to
+    import or skipped as a whole) is no test of its file."""
+    ran: dict[str, int] = {}
+    skipped: dict[str, int] = {}
+    for nodeid, outcome in outcomes.items():
+        path, sep, _ = nodeid.partition("::")
+        if sep:
+            count = skipped if outcome == "skipped" else ran
+            count[path] = count.get(path, 0) + 1
+    not_run: list[str] = []
+    skip_runs: list[str] = []
+    for path in sorted(set(files)):
+        if path in all_skip:
+            if ran.get(path):
+                skip_runs.append(f"{path} ({ran[path]} ran; row: {all_skip[path]})")
+        elif not ran.get(path):
+            whole = {"error": "it failed to collect", "skipped": "it skipped as a whole"}
+            why = whole.get(outcomes.get(path, ""), f"{skipped.get(path, 0)} skipped, none ran")
+            not_run.append(f"{path} ({why})")
+    return not_run, skip_runs
 
 
 def read_probes(report_dir: Path) -> list[str]:
@@ -249,7 +299,12 @@ def read_probes(report_dir: Path) -> list[str]:
     return errors
 
 
-def compare(report_dir: Path, ledger: list[LedgerLine], pytest_exit: int = 0) -> Verdict:
+def compare(
+    report_dir: Path,
+    ledger: list[LedgerLine],
+    pytest_exit: int = 0,
+    all_skip: dict[str, str] | None = None,
+) -> Verdict:
     outcomes = read_outcomes(report_dir)
     probe_errors = read_probes(report_dir)
     if pytest_exit not in (0, 1):
@@ -258,6 +313,14 @@ def compare(report_dir: Path, ledger: list[LedgerLine], pytest_exit: int = 0) ->
         probe_errors.append("the run reported no outcome")
     held = {line.test_id for line in ledger}
     reds = sorted(nodeid for nodeid, outcome in outcomes.items() if outcome in RED)
+    if pytest_exit == 1 and not reds:
+        probe_errors.append("pytest exited 1 but no outcome is a red")
+    files = read_files(report_dir)
+    if files is None:
+        probe_errors.append(
+            "the report holds no files.txt: the files the run was given are unknown"
+        )
+    not_run, skip_runs = census(outcomes, files or [], ALL_SKIP if all_skip is None else all_skip)
     guarded = [n for n in reds if never_ledger(n.split("::", 1)[0])]
     return Verdict(
         unexplained=[n for n in reds if n not in held and n not in guarded],
@@ -268,6 +331,8 @@ def compare(report_dir: Path, ledger: list[LedgerLine], pytest_exit: int = 0) ->
         reds=len(reds),
         ledgered=len(held),
         ran=len(outcomes),
+        not_run=not_run,
+        skip_runs=skip_runs,
     )
 
 
@@ -284,6 +349,8 @@ def render(verdict: Verdict) -> str:
         ("Failed on, and no ledger line holds it", verdict.unexplained),
         ("Ledgered, but passed on (delete the line)", verdict.stale),
         ("Ledgered, but did not run (renamed, deleted or deselected)", verdict.absent),
+        ("A lane file that ran no test (fix it, or an ALL_SKIP row says why)", verdict.not_run),
+        ("An ALL_SKIP file that ran a test (delete the row)", verdict.skip_runs),
         ("The run itself", verdict.probe_errors),
     )
     for title, items in sections:

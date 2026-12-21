@@ -95,6 +95,8 @@ def test_the_job_runs_the_lanes_files_with_the_plugin_and_its_verdict():
     assert "-p scripts.ci_runtime_fabric_on" in tests
     assert "--rf-on-report-dir" in tests
     assert "ci_runtime_fabric_on_lane.py files" in tests
+    # compare reads the file list from the report: each file must run a test.
+    assert 'ci_runtime_fabric_on_lane.py files > "$report/files.txt"' in tests
     assert "ci_runtime_fabric_on_lane.py compare" in tests
     assert "ci_runtime_fabric_on_lane.py scope" in _runs("scope")
 
