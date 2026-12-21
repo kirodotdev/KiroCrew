@@ -152,22 +152,33 @@ def _listed(params: dict) -> list[str]:
 class _KiroAgent:
     """Kiro Agent's side of the chat's sessions, in the order the session manager starts them.
 
-    Each start is a real ``session/load`` of a new session id on a new faked process
-    (``frames`` holds each one's params by session id). Each session keeps the
+    Each start is a real ``session/load`` on a new faked process (``frames`` holds
+    each one's params by session id): of a new session id, or, with *resumes*, of the
+    saved id the session manager asked it to load again. Each session keeps the
     workflows value its load stated; a ``set_config_option`` for ``workflows`` is
     applied when the session's next turn starts, as Kiro Agent applies a set at the
     end of the turn it arrived in, or at once on an idle session. A turn has the
     workflow tools when that value is on and the agent list named them.
     ``turns`` lists ``(session id, prompt, had the tools)``, ``sets`` each
-    ``(session id, config id, value)`` asked, and ``failures`` the errors the next
-    sets raise. ``during_turn`` runs once while a prompt streams.
+    ``(session id, config id, value)`` asked, ``failures`` the errors the next sets
+    raise, ``lost_answers`` the errors the next sets raise after Kiro Agent applied
+    them, and ``cancels`` the sessions a Stop cancelled. ``during_turn`` runs once
+    while a prompt streams.
     """
 
-    def __init__(self, monkeypatch, *, engine_version: str = _AT_FLOOR, tools=None) -> None:
+    def __init__(
+        self,
+        monkeypatch,
+        *,
+        engine_version: str = _AT_FLOOR,
+        tools=None,
+        resumes: bool = False,
+    ) -> None:
         self.monkeypatch = monkeypatch
         self.engine_version = engine_version
         self.tools = tools
         self.session_ids: list[str] = []
+        self.resumed: list[str] = []
         self.providers: dict[str, Any] = {}
         self.frames: dict[str, dict] = {}
         self.enabled: dict[str, bool] = {}
@@ -175,18 +186,48 @@ class _KiroAgent:
         self.turns: list[tuple[str, str, bool]] = []
         self.sets: list[tuple[str, str, str]] = []
         self.failures: list[BaseException] = []
+        self.lost_answers: list[BaseException] = []
+        self.cancels: list[str] = []
         self.observed: list[str] = []
         self.during_turn: Callable[[], Awaitable[None]] | None = None
         self.stop_reason = "end_turn"
         self.on_end: Callable[[str], None] | None = None
+        self._fresh = 0
+        self._made: list[Any] = []
+        if resumes:
+            self._saved_and_loaded_again()
+
+    def _saved_and_loaded_again(self) -> None:
+        """Have the session manager save each session's id and load it on the next process.
+
+        It does that for a Kiro Agent provider; these fakes are not one, so its two
+        checks are told they are, for this agent's providers only.
+        """
+        import kiro_crew.session as session_mod
+        from kiro_crew.acp.provider_labels import PROVIDER_LABEL_BY_BACKEND
+
+        made = self._made
+        is_acp, label = session_mod._is_acp_provider, session_mod._provider_label
+
+        def ours(provider: Any) -> bool:
+            return any(provider is m for m in made)
+
+        self.monkeypatch.setattr(session_mod, "_is_acp_provider", lambda p: ours(p) or is_acp(p))
+        self.monkeypatch.setattr(
+            session_mod,
+            "_provider_label",
+            lambda p: PROVIDER_LABEL_BY_BACKEND[ACP_BACKEND_KAS] if ours(p) else label(p),
+        )
 
     def factory(self, session_key=None, agent=None, channel_id=None, **_kwargs):
-        session_id = f"acp-{len(self.session_ids) + 1}"
-        self.session_ids.append(session_id)
         rt, sent = _kas_runtime(
             self.monkeypatch, engine_version=self.engine_version, tools=self.tools
         )
         provider = AsyncMock()
+        self._made.append(provider)
+        provider.cwd = "/work"
+        provider.kas_memory_mode = "persistent"
+        resume: list[str] = []
         provider.context_usage_pct = MagicMock(return_value=0.0)
         provider.context_usage_unknown = MagicMock(return_value=False)
         provider.context_window_tokens = MagicMock(return_value=0)
@@ -206,21 +247,40 @@ class _KiroAgent:
         provider.set_mcp_report_changed_hook = MagicMock()
         provider.set_mcp_consent_hook = MagicMock()
 
+        def sid() -> str:
+            return provider.client.session_id
+
         async def set_config_option(config_id: str, value: str) -> None:
-            self.sets.append((session_id, config_id, value))
+            self.sets.append((sid(), config_id, value))
             if self.failures:
                 raise self.failures.pop(0)
             if config_id == "workflows":
-                self.pending[session_id] = value == "on"
+                self.pending[sid()] = value == "on"
+            if self.lost_answers:
+                raise self.lost_answers.pop(0)
 
         provider.client = MagicMock(
             pop_pending_oauth_requests=MagicMock(return_value=[]),
             runtime=rt,
-            session_id=session_id,
+            session_id="",
+            _session_id="",
+            backend=ACP_BACKEND_KAS,
+            resumed=False,
             set_config_option=AsyncMock(side_effect=set_config_option),
+            set_resume_session_id=MagicMock(side_effect=resume.append),
         )
 
         async def start() -> None:
+            if resume:
+                session_id = resume[-1]
+                self.resumed.append(session_id)
+                provider.client.resumed = True
+            else:
+                self._fresh += 1
+                session_id = f"acp-{self._fresh}"
+            self.session_ids.append(session_id)
+            self.providers[session_id] = provider
+            provider.client.session_id = provider.client._session_id = session_id
             await rt.load_session(
                 "", session_id, cwd="/work", agent="kirocrew", session_key=session_key
             )
@@ -228,30 +288,51 @@ class _KiroAgent:
             self.frames[session_id] = frame
             self.enabled[session_id] = _stated(frame) is True
 
+        cancelled = asyncio.Event()
+
+        async def cancel(*_args, **_kwargs) -> str:
+            self.cancels.append(sid())
+            cancelled.set()
+            return "acked"
+
         async def reply(prompt: str):
-            self.turns.append((session_id, str(prompt), self._turn_starts(session_id)))
+            cancelled.clear()
+            self.turns.append((sid(), str(prompt), self._turn_starts(sid())))
             hook, self.during_turn = self.during_turn, None
             if hook is not None:
                 await hook()
             yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="Done.")
-            yield _complete(stop_reason=self.stop_reason)
+            yield _complete(stop_reason="cancelled" if cancelled.is_set() else self.stop_reason)
 
         def observe(*_args, **_kwargs):
-            self.observed.append(session_id)
+            self.observed.append(sid())
             return _async_iter(
                 [LLMEvent(kind=EVENT_TEXT_CHUNK, text="The run ended."), _complete()]
             )
 
+        wakes: list[str] = []
+
+        def unsolicited(*_args, **_kwargs):
+            wakes.pop()
+            had = self._turn_starts(sid())
+            self.turns.append((sid(), "<background job reply>", had))
+            return _async_iter(
+                [LLMEvent(kind=EVENT_TEXT_CHUNK, text="The job ended."), _complete()]
+            )
+
         def shutdown() -> None:
             if self.on_end is not None:
-                self.on_end(session_id)
+                self.on_end(sid())
 
         provider.start = AsyncMock(side_effect=start)
         provider.shutdown = AsyncMock(side_effect=shutdown)
+        provider.cancel = AsyncMock(side_effect=cancel)
         provider.stream = MagicMock(side_effect=lambda prompt, *_a, **_kw: reply(prompt))
         provider.stream_command = MagicMock(side_effect=lambda prompt, *_a, **_kw: reply(prompt))
         provider.stream_observe = MagicMock(side_effect=observe)
-        self.providers[session_id] = provider
+        provider.stream_unsolicited = MagicMock(side_effect=unsolicited)
+        provider.agent_turn_pending = MagicMock(side_effect=lambda: bool(wakes))
+        provider.queue_wake = lambda: wakes.append("job")
         return provider
 
     def _turn_starts(self, session_id: str) -> bool:
@@ -261,12 +342,6 @@ class _KiroAgent:
         return self.enabled.get(session_id, False) and "run_workflow" in _listed(
             self.frames[session_id]
         )
-
-    def wake_turn(self, session_id: str) -> bool:
-        """A turn Kiro Agent starts itself (a background job's reply); whether it had the tools."""
-        had = self._turn_starts(session_id)
-        self.turns.append((session_id, "<background job reply>", had))
-        return had
 
     def end_process(self, session_id: str) -> None:
         """The process *session_id* runs on ends."""
@@ -387,41 +462,118 @@ def _off_sets(agent: _KiroAgent) -> list[tuple[str, str]]:
     return [(sid, value) for sid, config_id, value in agent.sets if config_id == "workflows"]
 
 
+def _owner_config(monkeypatch, switch) -> None:
+    """The routes read the switch from config.json and take the owner's request."""
+    cfg = SimpleNamespace(agent=SimpleNamespace(acp_backend="kas", kas_workflows=switch.on))
+    monkeypatch.setattr("kiro_crew.config.KiroCrewConfig.load", staticmethod(lambda: cfg))
+
+    async def _owner_ok(_request, _operation):
+        return None
+
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers._shared.require_owner_dashboard_request", _owner_ok
+    )
+
+
+async def _owner_route(monkeypatch, switch, handler: str, method: str, path: str, match: dict):
+    """What the Kiro Workflows route *handler* answers the owner's request for *path*."""
+    from kiro_crew.dashboard.handlers import kas_workflows as handlers
+
+    # Only for the request: the chat's turns read the real config.
+    with monkeypatch.context() as patch:
+        _owner_config(patch, switch)
+        request = make_mocked_request(method, path, match_info=match)
+        return await getattr(handlers, handler)(request)
+
+
+def _json(response) -> Any:
+    """The JSON body of a route's *response*."""
+    import json
+
+    return json.loads(response.body)
+
+
 # ── Row 1 ──
 
 
 async def test_a_chat_run_or_step_switch_and_back_keeps_each_chats_workflows_state(
-    tmp_path, monkeypatch, switch, router
+    tmp_path, monkeypatch, switch, run_router
 ):
-    # Given: two open chats, each on its own Kiro Agent session with the workflow tools
+    # Given: two open chats, each on its own Kiro Agent session with the workflow
+    # tools, and a run of the first chat whose steps a and b work
+    router = run_router.router
     agent = _KiroAgent(monkeypatch)
     state = _state(tmp_path, agent)
     first, second = _open(state, "chat-a"), _open(state, "chat-b")
+    views: list[tuple[str, Any]] = []
+
+    async def move_around(label: str) -> None:
+        # The person opens the run, a step's chat, and each chat's run list
+        for name, handler, path, match in (
+            ("run", "api_kas_run_get", "/api/workflows/kas/runs/w1", {"workflow_id": "w1"}),
+            (
+                "step",
+                "api_kas_step_transcript",
+                "/api/workflows/kas/runs/w1/steps/a/transcript",
+                {"workflow_id": "w1", "node_id": "a"},
+            ),
+            (
+                "chat-a runs",
+                "api_kas_slot_runs",
+                "/api/workflows/kas/slots/chat-a/runs",
+                {"slot": "chat-a"},
+            ),
+            (
+                "chat-b runs",
+                "api_kas_slot_runs",
+                "/api/workflows/kas/slots/chat-b/runs",
+                {"slot": "chat-b"},
+            ),
+        ):
+            answer = await _owner_route(monkeypatch, switch, handler, "GET", path, match)
+            views.append((f"{label}: {name}", answer))
+
     try:
         await _turn(state, first, "hello a")
         await _turn(state, second, "hello b")
+        name_chat_session(router, "chat-a", "acp-1")
+        driver = driven(router, {**parallel_state(), "parentSessionId": "acp-1"})
 
-        # When: the switch goes off, the person moves between the chats, a run and a
-        # step, sends in the first chat, the switch comes back on, and they send in each
+        # When: the switch goes off, the person moves between the run, a step and
+        # the chats, sends in each chat, the switch comes back on, they move around
+        # again and send in each
         await _flip(state, switch, False)
+        await move_around("off")
         await _turn(state, first, "a, off")
+        await _turn(state, second, "b, off")
         await _flip(state, switch, True)
+        await move_around("on")
         await _turn(state, second, "b, back on")
         await _turn(state, first, "a, back on")
     finally:
         await state.sessions.close_all()
 
-    # Then: each chat stayed on its own session, each set went to that chat's own
-    # session, and each turn had the tools the switch gave it when it started
+    # Then: each view answered for the run's own chat only; each chat stayed on its
+    # own session, each set went to that chat's own session and none to a step's;
+    # and each turn had the tools the switch gave it when it started
+    for label, answer in views:
+        assert answer.status == 200, (label, answer.status, answer.body)
+    bodies = {label: _json(answer) for label, answer in views}
+    for label in ("off", "on"):
+        assert bodies[f"{label}: run"]["slotKey"] == "chat-a"
+        assert bodies[f"{label}: step"]["sessionId"] == "sa"
+        assert [r["workflowId"] for r in bodies[f"{label}: chat-a runs"]["runs"]] == ["w1"]
+        assert bodies[f"{label}: chat-b runs"]["runs"] == []
     assert agent.session_ids == ["acp-1", "acp-2"]
-    assert agent.turn_sessions() == ["acp-1", "acp-2", "acp-1", "acp-2", "acp-1"]
-    assert agent.had_tools() == [True, True, False, True, True]
+    assert agent.turn_sessions() == ["acp-1", "acp-2", "acp-1", "acp-2", "acp-2", "acp-1"]
+    assert agent.had_tools() == [True, True, False, False, True, True]
     assert sorted(_off_sets(agent)) == [
         ("acp-1", "off"),
         ("acp-1", "on"),
         ("acp-2", "off"),
         ("acp-2", "on"),
     ]
+    assert [m for m, _p in driver.calls if "config" in m] == []
 
 
 # ── Row 2 ──
@@ -464,15 +616,25 @@ async def test_a_process_that_ends_during_or_after_the_call_leaves_no_chat_with_
     assert recorded is False
 
 
+
 # ── Row 3 ──
 
 
 async def test_a_step_request_while_another_waits_or_the_switch_flips_is_refused_once(
-    tmp_path, monkeypatch, switch, run_router
+    tmp_path, monkeypatch, switch
 ):
     # Given: a chat's run whose step sa asked to run "ls" while the switch was on, held
-    # for a person
-    router = run_router.router
+    # for a person; the switch flips while the gate of a step's "whoami" runs
+    audits: list[dict] = []
+
+    def screen(command: str) -> None:
+        if command == "whoami":
+            switch.on = False
+
+    router = make_router(
+        audit=lambda **kw: audits.append(kw), workflows_on=lambda: switch.on, screen=screen
+    )
+    monkeypatch.setattr(router_mod, "_ROUTER", router)
     agent = _KiroAgent(monkeypatch)
     state = _state(tmp_path, agent)
     slot = _open(state)
@@ -484,27 +646,46 @@ async def test_a_step_request_while_another_waits_or_the_switch_flips_is_refused
     sink.on_step_request(1, "sa", _PERM, _shell("ls", "sa"))
     await async_wait_until(lambda: router.approvals() and not router._tasks)
 
-    # When: the switch goes off, and steps ask to run "pwd" and ask a question
+    # When: step sb asks to run "whoami" and the switch goes off during its gate;
+    # Settings saves the switch off; and steps ask to run "pwd", ask a question and
+    # ask the person to approve a plan
+    sink.on_step_request(2, "sb", _PERM, _shell("whoami", "sb"))
+    await async_wait_until(lambda: len(rt.responses) == 1 and not router._tasks)
     await _flip(state, switch, False)
-    sink.on_step_request(2, "sb", _PERM, _shell("pwd", "sb"))
+    sink.on_step_request(3, "sb", _PERM, _shell("pwd", "sb"))
     question = {
         "sessionId": "sb",
         "toolCallId": "tc-q",
         "question": "Which database?",
         "options": [{"title": "Postgres"}, {"title": "MySQL"}],
     }
-    sink.on_step_request(3, "sb", _UI, question)
-    await async_wait_until(lambda: len(rt.responses) == 2 and not router._tasks)
+    sink.on_step_request(4, "sb", _UI, question)
+    sink.on_step_request(5, "sb", _PERM, _plan("sb"))
+    await async_wait_until(lambda: len(rt.responses) == 4 and not router._tasks)
 
-    # Then: both are refused unasked, each with its log row, and the held request is
+    # Then: each is refused unasked, each with its log row, and the held request is
     # shown once, as it was
-    assert sorted(rid for rid, _result in rt.responses) == [2, 3]
+    assert sorted(rid for rid, _result in rt.responses) == [2, 3, 4, 5]
     assert [a["command"] for a in router.approvals()] == ["ls"]
     assert router.questions() == []
-    assert [a["metadata"]["reason"] for a in run_router.audits] == [
-        "Kiro Workflows is turned off",
-        "Kiro Workflows is turned off",
-    ]
+    assert [a["metadata"]["reason"] for a in audits] == ["Kiro Workflows is turned off"] * 4
+
+
+def _plan(session_id: str) -> dict:
+    """A step's request asking the person to approve the plan its run goes on with."""
+    return {
+        "sessionId": session_id,
+        "toolCall": {
+            "toolCallId": "tc-plan",
+            "title": "Approve the plan",
+            "content": [{"type": "content", "content": {"type": "text", "text": "1. Build"}}],
+        },
+        "options": [
+            {"optionId": "yes", "kind": "allow_once", "name": "Approve"},
+            {"optionId": "no", "kind": "reject_once", "name": "Reject"},
+        ],
+        "_meta": {"kiro": {"toolId": wire.TOOL_UPDATE_WORKFLOW}},
+    }
 
 
 def _shell(command: str, session_id: str) -> dict:
@@ -644,15 +825,7 @@ async def _owner_request(monkeypatch, switch, router, method: str, path: str, op
     """What :func:`handlers.kas_workflows._refusal` answers the owner for *operation*."""
     from kiro_crew.dashboard.handlers import kas_workflows as handlers
 
-    cfg = SimpleNamespace(agent=SimpleNamespace(acp_backend="kas", kas_workflows=switch.on))
-    monkeypatch.setattr("kiro_crew.config.KiroCrewConfig.load", staticmethod(lambda: cfg))
-
-    async def _owner_ok(_request, _operation):
-        return None
-
-    monkeypatch.setattr(
-        "kiro_crew.dashboard.handlers._shared.require_owner_dashboard_request", _owner_ok
-    )
+    _owner_config(monkeypatch, switch)
     match = {"workflow_id": "w1"}
     if operation == "workflow.kas.control":
         match["action"] = path.rsplit("/", 1)[-1]
@@ -740,14 +913,25 @@ async def test_a_background_jobs_reply_or_wake_turn_after_the_switch_runs_withou
     try:
         await _turn(state, slot, "start")
 
-        # When: the switch goes off, and a background job's reply wakes the session
+        # When: the switch goes off, and Kiro Agent starts a turn for a background
+        # job's reply, which the chat runs as Crew runs a turn the agent started
+        from kiro_crew.dashboard.chat_runner import _on_agent_turn
+
         await _flip(state, switch, False)
-        had = agent.wake_turn("acp-1")
+        provider = state.sessions.get_provider("dashboard:chat-cov-1")
+        provider.queue_wake()
+        _on_agent_turn(state, slot, provider)
+        assert slot.task is not None
+        await asyncio.wait_for(asyncio.shield(slot.task), FALLBACK_TIMEOUT_SECS)
     finally:
         await state.sessions.close_all()
 
-    # Then: the turn Kiro Agent started had no workflow tools
-    assert had is False
+    # Then: the job's reply turn ran on the chat's session without the workflow
+    # tools, and its reply is in the chat
+    assert agent.turns[-1] == ("acp-1", "<background job reply>", False)
+    assert agent.session_ids == ["acp-1"]
+    assert _off_sets(agent) == [("acp-1", "off")]
+    assert any("The job ended." in (row.get("content") or "") for row in slot.messages)
 
 
 # ── Row 10 ──
@@ -762,24 +946,38 @@ async def test_no_sub_agent_or_step_session_is_sent_the_option(
     agent = _KiroAgent(monkeypatch)
     state = _state(tmp_path, agent)
     slot = _open(state)
+
+    async def sub_agent(n: int) -> None:
+        # A sub-agent of the chat, with a tab whose turns run on its own session
+        key = f"subagent:chat-cov-1:{n}"
+        await state.sessions.get_or_create(key, agent="kirocrew")
+        state.sessions.release(key)
+        tab = _slot(f"sub-{n}")
+        tab.linked_session_key = key
+        state._slots[tab.key] = tab
+
     try:
         await _turn(state, slot, "start")
-        await state.sessions.get_or_create("subagent:chat-cov-1:1", agent="kirocrew")
-        state.sessions.release("subagent:chat-cov-1:1")
-        state._slots["subagent:chat-cov-1:1"] = _slot("subagent:chat-cov-1:1")
+        await sub_agent(1)
         name_chat_session(router, slot.key, "acp-1")
         driver = driven(router, {**parallel_state(), "parentSessionId": "acp-1"})
 
-        # When: the switch goes off and comes back on
+        # When: the switch goes off, a second sub-agent and a second run start, and
+        # the switch comes back on
         await _flip(state, switch, False)
+        await sub_agent(2)
+        later = driven(router, {**parallel_state(), "parentSessionId": "acp-1"}, wid="w2")
         await _flip(state, switch, True)
     finally:
         await state.sessions.close_all()
 
-    # Then: no set reached the sub-agent's session or a step's
-    assert agent.session_ids == ["acp-1", "acp-2"]
+    # Then: only the chat's own session got sets; no sub-agent's session and no
+    # step's got one
+    assert agent.session_ids == ["acp-1", "acp-2", "acp-3"]
+    assert _off_sets(agent) == [("acp-1", "off"), ("acp-1", "on")]
     assert [s for s in agent.sets if s[0] != "acp-1"] == []
-    assert [m for m, _p in driver.calls if "config" in m] == []
+    for run in (driver, later):
+        assert [m for m, _p in run.calls if "config" in m] == []
 
 
 # ── Row 11 ──
@@ -853,8 +1051,9 @@ async def test_a_cold_load_states_the_switch_and_the_chat_does_not_restart(monke
 async def test_a_chat_with_no_running_process_gets_no_call_and_its_next_load_states_the_switch(
     tmp_path, monkeypatch, switch, router
 ):
-    # Given: a chat whose session acp-1 got the workflow tools, and whose process ended
-    agent = _KiroAgent(monkeypatch)
+    # Given: a chat whose saved session acp-1 got the workflow tools, and whose
+    # process ended
+    agent = _KiroAgent(monkeypatch, resumes=True)
     state = _state(tmp_path, agent)
     slot = _open(state)
     try:
@@ -868,10 +1067,14 @@ async def test_a_chat_with_no_running_process_gets_no_call_and_its_next_load_sta
     finally:
         await state.sessions.close_all()
 
-    # Then: nothing was sent at the flip, and the next session's load stated it off
+    # Then: nothing was sent at the flip; a second process loaded the saved session
+    # acp-1 again, its load stated the switch off, and the turn ran without the tools
     assert sets_at_flip == []
-    assert agent.session_ids == ["acp-1", "acp-2"]
-    assert _stated(agent.frames["acp-2"]) is False
+    assert agent.sets == []
+    assert len(agent._made) == 2
+    assert agent.session_ids == ["acp-1", "acp-1"] and agent.resumed == ["acp-1"]
+    assert _stated(agent.frames["acp-1"]) is False
+    assert agent.turn_sessions() == ["acp-1", "acp-1"]
     assert agent.had_tools() == [True, False]
 
 
@@ -925,21 +1128,35 @@ async def test_stop_on_the_running_turn_across_the_flip_and_the_next_turn_follow
     state = _state(tmp_path, agent)
     slot = _open(state)
     try:
-        # When: the switch goes off while the first turn runs, the person stops that
-        # turn, and then sends the next message
-        async def turn_off() -> None:
-            await _flip(state, switch, False)
+        # When: the switch goes off while the first turn runs, the person presses
+        # Stop on that turn, and then sends the next message
+        from kiro_crew.dashboard.chat_api.turn_stop import stop_slot_turn_for_person
 
-        agent.during_turn = turn_off
-        agent.stop_reason = "cancelled"
-        await _turn(state, slot, "start")
-        agent.stop_reason = "end_turn"
+        stops: list[asyncio.Future[dict]] = []
+
+        async def turn_off_then_stop() -> None:
+            await _flip(state, switch, False)
+            stops.append(asyncio.ensure_future(stop_slot_turn_for_person(state, slot, person=True)))
+            await async_wait_until(lambda: agent.cancels, describe=lambda: f"{agent.cancels=}")
+
+        agent.during_turn = turn_off_then_stop
+        # As the chat runs a turn, on the slot's task, so Stop finds it running.
+        slot.task = asyncio.ensure_future(_drive(state, slot, "start"))
+        await asyncio.wait_for(asyncio.shield(slot.task), FALLBACK_TIMEOUT_SECS)
+        stopped = await asyncio.wait_for(stops[0], FALLBACK_TIMEOUT_SECS)
+        process = state.sessions.get_provider("dashboard:chat-cov-1")
         await _turn(state, slot, "next")
+        still = state.sessions.get_provider("dashboard:chat-cov-1")
     finally:
         await state.sessions.close_all()
 
-    # Then: the stopped turn had its tools, and the next one ran without them
+    # Then: the Stop cancelled the turn on its session, which had its tools; the
+    # next turn ran without them on the same session and process
+    assert agent.cancels == ["acp-1"]
+    assert stopped.get("ok") is True, stopped
+    assert agent.session_ids == ["acp-1"] and still is process
     assert agent.had_tools() == [True, False]
+    assert _off_sets(agent) == [("acp-1", "off")]
 
 
 # ── Row 16 ──
