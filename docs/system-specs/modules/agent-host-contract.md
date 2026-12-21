@@ -713,7 +713,7 @@ whose turns land billing or token counts in `TurnUsage`: kiro-cli and KAS in
 credits, CC, OpenCode, goose, Codex and Antigravity in token counts on the
 `session/prompt` result (Antigravity 1.4.4:
 `acp_frames/antigravity/turn-live-tools.jsonl`).
-codex-acp 2.13.0 sends `usage {inputTokens, outputTokens, totalTokens, ...}` on every
+codex-acp 2.15.0 sends `usage {inputTokens, outputTokens, totalTokens, ...}` on every
 billed turn (`acp_frames/codex/session-live.jsonl`) and `usage: null` on a turn the
 provider refused (`acp_frames/codex/turn-usage-null-live.jsonl`, an HTTP 503).
 On a member a turn that reports none billed none, which is what lets memory
