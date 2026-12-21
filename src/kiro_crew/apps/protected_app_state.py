@@ -16,7 +16,13 @@ file tools refuse (:mod:`kiro_crew.member_records`):
   owner approves that they approved on the install's trust card or the app's page
   (``apps.builtin_owner_held``); only the owner's install consent or approval on the
   app's page writes it, and a failed uninstall, install or approval puts back the text
-  it read before (:func:`owner_held_snapshot`).
+  it read before (:func:`owner_held_snapshot`). And
+  ``app-grants/<app>.declared-before.json`` names every staged entry an earlier version
+  of the app declared, so an update approves only an entry no earlier version declared
+  (``manager_records._approved_grants_after_update``): an entry the owner left waiting
+  stays waiting when a later version drops it and the next one brings it back. Every
+  update writes it (``manager_install.update_app``), it only grows, and an uninstall
+  removes it.
 * ``app-disabled/<app>`` -- present while the owner's disable of the app stands. Every
   read of an app's ``installed.json`` reports the app disabled while it exists, whatever
   the file says; only the owner-authenticated enable and an uninstall remove it.
@@ -452,7 +458,7 @@ def restore_revoked_tools(app_name: str, text: str | None) -> None:
         logger.warning("Could not restore an app's revoked agent tools", exc_info=True)
 
 
-AppSnapshot = tuple[str | None, bool, str | None, str | None, str | None]
+AppSnapshot = tuple[str | None, bool, str | None, str | None, str | None, str | None]
 
 
 def snapshot_app(app_name: str) -> AppSnapshot:
@@ -463,12 +469,13 @@ def snapshot_app(app_name: str) -> AppSnapshot:
         read_startup_text(app_name),
         _read_revoked_text(app_name),
         owner_held_snapshot(app_name),
+        _read_optional_text(_declared_before_path(app_name)),
     )
 
 
 def restore_app(app_name: str, snapshot: AppSnapshot) -> None:
     """Put back what :func:`snapshot_app` read; the disable first, so a fault keeps it."""
-    grants_text, disabled, startup_text, revoked_text, held_text = snapshot
+    grants_text, disabled, startup_text, revoked_text, held_text, before_text = snapshot
     set_owner_disabled(app_name, disabled)
     # Before the set, as every write of it: a held entry the set stores counts only
     # once this names it again.
@@ -476,6 +483,8 @@ def restore_app(app_name: str, snapshot: AppSnapshot) -> None:
     write_grants_text(app_name, grants_text)
     write_startup_text(app_name, startup_text)
     _write_revoked_text(app_name, revoked_text)
+    # Last: a fault here leaves every approval above put back.
+    _write_declared_before_text(app_name, before_text)
 
 
 def _owner_held_path(app_name: str) -> Path:
@@ -547,6 +556,65 @@ def restore_owner_held(app_name: str, text: str | None) -> None:
         atomic_write(path, text)
 
 
+def _declared_before_path(app_name: str) -> Path:
+    return _record_path(APP_GRANTS_KIND, app_name, ".declared-before.json")
+
+
+def _read_optional_text(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+
+
+def _write_declared_before_text(app_name: str, text: str | None) -> None:
+    path = _declared_before_path(app_name)
+    if text is None:
+        path.unlink(missing_ok=True)
+        return
+    with _exclusive_lock(_record_path(APP_GRANTS_KIND, app_name, ".declared-before.lock")):
+        mkdirs_owner_only(path.parent)
+        atomic_write(path, text)
+
+
+def read_declared_before(app_name: str) -> dict[str, frozenset[str]]:
+    """The staged entries, by family, that an earlier version of *app_name* declared.
+
+    Empty when no update has written the record yet. Raises ``OSError``/``ValueError``
+    when it cannot be read, so an update that approves from it fails closed.
+    """
+    text = _read_optional_text(_declared_before_path(app_name))
+    if text is None:
+        return {}
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError("an app's declared-before record is not a mapping")
+    return {
+        family: frozenset(e for e in entries if isinstance(e, str))
+        for family, entries in data.items()
+        if isinstance(entries, list)
+    }
+
+
+def declared_before_with(app_name: str, entries: dict[str, list[str]]) -> dict[str, frozenset[str]]:
+    """Add *entries* (the replaced manifest's) to *app_name*'s declared-before record,
+    under one lock, and return the whole record.
+
+    The record only grows, and an update adds only what the replaced manifest
+    declared, so a failed update holds nothing new on a retry. Raises
+    ``OSError``/``ValueError`` when the record cannot be read or written.
+    """
+    path = _declared_before_path(app_name)
+    with _exclusive_lock(_record_path(APP_GRANTS_KIND, app_name, ".declared-before.lock")):
+        seen = read_declared_before(app_name)
+        merged = {
+            f: sorted(seen.get(f, frozenset()) | set(entries.get(f, ()))) for f in {*seen, *entries}
+        }
+        mkdirs_owner_only(path.parent)
+        atomic_write(path, json.dumps({f: e for f, e in sorted(merged.items()) if e}) + "\n")
+    return {f: frozenset(e) for f, e in merged.items()}
+
+
 def forget_grants(app_name: str) -> None:
     """Remove the approved set, the startup approval, the revoked tools and the owner-held
     approvals, for an uninstall.
@@ -560,6 +628,7 @@ def forget_grants(app_name: str) -> None:
         _record_path(APP_STARTUP_KIND, app_name, ".json").unlink(missing_ok=True)
         _write_revoked_text(app_name, None)
         _owner_held_path(app_name).unlink(missing_ok=True)
+        _declared_before_path(app_name).unlink(missing_ok=True)
 
 
 def secret_path(app_name: str) -> Path:

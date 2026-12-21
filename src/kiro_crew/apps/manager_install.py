@@ -40,6 +40,7 @@ from kiro_crew.apps.manager_records import (
     _approved_grants_snapshot,
     _card_approved_agent_tools,
     _consented_grant_entries,
+    _declared_grant_entries,
     _effective_approved_grants,
     _held_back_entries,
     _now_iso,
@@ -831,6 +832,19 @@ def update_app(
     # then sees every added entry as a widening.
     from kiro_crew.apps import update_consent
 
+    replaced_grants = baseline.grants if baseline is not None else grant_source(old_manifest)
+    try:
+        # Every path that replaces the manifest records what it declared, an automatic
+        # update and an adoption too: an entry the owner left waiting stays held after
+        # a version that dropped it (``protected_app_state.declared_before_with``).
+        protected_app_state.declared_before_with(name, _declared_grant_entries(replaced_grants))
+    except (OSError, ValueError):
+        return AppResult(
+            ok=False,
+            name=name,
+            error="the record of the app's earlier grants could not be written",
+            error_code="app_update_grants_record",
+        )
     approved_grants = (
         _approved_grants_after_manifest_change(
             existing_approved=(
@@ -838,9 +852,7 @@ def update_app(
                 if baseline is not None
                 else _effective_approved_grants(name, existing)
             ),
-            old_permissions=(
-                baseline.grants if baseline is not None else grant_source(old_manifest)
-            ),
+            old_permissions=replaced_grants,
             new_permissions=grant_source(manifest),
         )
         if _adoption is not None or update_consent.permission_widening_refused()

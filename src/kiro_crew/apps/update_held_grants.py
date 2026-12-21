@@ -12,7 +12,10 @@ includes every added ``permissions.api`` entry: an app token is deny-by-default
 families are code that runs outside
 the agent sandbox, the owner's credentials or sign-ins, approvals, the owner's other
 bots, every ``crewApi`` entry (it reaches the Crew API, which has its own consent)
-and ``harnessRequirements``. :func:`held_on_update` is that one reading.
+and ``harnessRequirements``. An update holds every family an install withholds
+(``manager_records._OWNER_APPROVED_FAMILIES``, among them ``browser`` and
+``browserRecipes``) except ``agentTools``, the app's own tools, which the owner can
+turn off. :func:`held_on_update` is that one reading.
 
 It is fail-closed: a family not named in :data:`ROUTINE_FAMILIES` is held, so a new
 grant family waits for the owner until someone decides otherwise here.
@@ -34,10 +37,6 @@ from typing import Final
 #:   ``linkOpenHosts`` / ``linkOpenFullUrl``, ``messageActions``, ``composerActions``,
 #:   ``selectionActions``: chat text the page is shown or offered.
 #: - ``frameSources``: origins the app's own page may frame.
-#: - ``browser``: view, read and act on the tabs of the app's OWN slots.
-#: - ``browserRecipes``: fixed clicks the app's agent runs, only on sites the owner
-#:   approved (``browserSites`` stays held). ``browserRecipeWatch``, the yes that a
-#:   recipe runs by itself, is an approval and stays held.
 #: - ``members``: bots the app creates and runs for itself.
 #: - ``reachableByUserSessions``: the owner's chats may read and message the app's
 #:   sessions.
@@ -57,8 +56,6 @@ ROUTINE_FAMILIES: Final[frozenset[str]] = frozenset(
         "composerActions",
         "selectionActions",
         "frameSources",
-        "browser",
-        "browserRecipes",
         "members",
         "reachableByUserSessions",
         "workflows",

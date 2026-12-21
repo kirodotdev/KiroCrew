@@ -22,7 +22,11 @@ from kiro_crew.apps.manager import (
     register_external_app,
     update_app,
 )
-from kiro_crew.apps.manager_records import STAGED_GRANT_FAMILIES, _approved_grants_after_update
+from kiro_crew.apps.manager_records import (
+    _OWNER_APPROVED_FAMILIES,
+    STAGED_GRANT_FAMILIES,
+    _approved_grants_after_update,
+)
 from kiro_crew.apps.update_held_grants import ROUTINE_FAMILIES, held_on_update
 from kiro_crew.dashboard import token_auth
 
@@ -47,7 +51,8 @@ def _source(tmp_path, sub, version="1.0.0", api=(), events=()):
     return src
 
 
-@pytest.fixture()
+# Autouse: an update reads and writes the app's declared-before record in the data home.
+@pytest.fixture(autouse=True)
 def app_home(tmp_path, monkeypatch):
     home = tmp_path / "kirocrew-home"
     home.mkdir()
@@ -184,7 +189,7 @@ def test_a_changed_agent_tool_is_approved_with_the_update(monkeypatch):
     assert approved["agentTools"] == ["pod_ls@bbbb"]
 
 
-def test_a_changed_watch_recipe_is_approved_but_its_watch_yes_waits_for_the_owner():
+def test_a_changed_watch_recipe_and_its_watch_yes_wait_for_the_owner():
     # The owner turned the watch of recipe R off; the update changes one step of R.
     approved = _approved_grants_after_update(
         APP,
@@ -192,8 +197,118 @@ def test_a_changed_watch_recipe_is_approved_but_its_watch_yes_waits_for_the_owne
         old_permissions={"browserRecipes": ["R"], "browserRecipeWatch": ["R"]},
         new_permissions={"browserRecipes": ["R2"], "browserRecipeWatch": ["R2"]},
     )
-    assert approved["browserRecipes"] == ["R2"]
+    assert approved["browserRecipes"] == []
     assert approved["browserRecipeWatch"] == []
+
+
+@pytest.mark.parametrize(
+    ("family", "old", "new"),
+    [
+        ("browser", ["read"], ["read", "act"]),
+        ("browserRecipes", ["R"], ["R", "S"]),
+    ],
+)
+def test_an_added_entry_an_install_withholds_is_held_on_update(family, old, new):
+    approved = _approved_grants_after_update(
+        APP,
+        existing_approved={family: old},
+        old_permissions={family: old},
+        new_permissions={family: new},
+    )
+    assert approved[family] == old
+
+
+def test_an_entry_left_waiting_stays_waiting_after_a_version_that_dropped_it():
+    # v1 declares ``notification``; the owner leaves it waiting.
+    v1 = {"events": ["slots:own", "notification"]}
+    v2 = {"events": ["slots:own"]}
+    after_v2 = _approved_grants_after_update(
+        APP, existing_approved={"events": ["slots:own"]}, old_permissions=v1, new_permissions=v2
+    )
+    after_v3 = _approved_grants_after_update(
+        APP, existing_approved=after_v2, old_permissions=v2, new_permissions=v1
+    )
+    assert after_v3["events"] == ["slots:own"]
+
+
+def test_an_entry_left_waiting_stays_waiting_after_an_automatic_update_dropped_it(tmp_path):
+    from kiro_crew.apps import update_consent
+
+    assert install_app(
+        _source(tmp_path, "v1", api=[OLD_API], events=["slots:own", "notification"])
+    ).ok
+    manager_mod._write_approved_grants(APP, {"api": [OLD_API], "events": ["slots:own"]})
+    with update_consent.refusing_permission_widening():
+        assert update_app(_source(tmp_path, "v2", "2.0.0", api=[OLD_API], events=["slots:own"])).ok
+
+    assert update_app(
+        _source(tmp_path, "v3", "3.0.0", api=[OLD_API], events=["slots:own", "notification"])
+    ).ok
+
+    assert get_app(APP)["approvedGrants"]["events"] == ["slots:own"]
+
+
+def test_an_update_refuses_when_the_declared_before_record_cannot_be_written(tmp_path, monkeypatch):
+    _installed_v1(tmp_path)
+
+    def unwritable(_name, _entries):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(protected_app_state, "declared_before_with", unwritable)
+    result = update_app(_source(tmp_path, "v2", "2.0.0", api=[OLD_API], events=["slots:own"]))
+
+    assert not result.ok
+    assert result.error_code == "app_update_grants_record"
+
+
+def test_a_re_registration_refuses_when_the_declared_before_record_cannot_be_written(
+    monkeypatch,
+):
+    def _register(version):
+        manifest = {"name": APP, "version": version, "permissions": {"api": [OLD_API]}}
+        return register_external_app(APP, version, "Test App", manifest_data=manifest)
+
+    assert _register("1.0.0").ok
+
+    def unwritable(_name, _entries):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(protected_app_state, "declared_before_with", unwritable)
+    result = _register("2.0.0")
+
+    assert not result.ok
+    assert result.error_code == "app_update_grants_record"
+    assert get_app(APP)["version"] == "1.0.0"
+
+
+def test_a_failed_uninstall_puts_the_declared_before_record_back():
+    protected_app_state.declared_before_with(APP, {"events": ["notification"]})
+    snapshot = protected_app_state.snapshot_app(APP)
+    protected_app_state.forget_grants(APP)
+
+    protected_app_state.restore_app(APP, snapshot)
+
+    assert protected_app_state.read_declared_before(APP) == {"events": frozenset({"notification"})}
+
+
+def test_an_unreadable_declared_before_record_approves_nothing_new(monkeypatch):
+    def unreadable(_name):
+        raise ValueError("unreadable")
+
+    monkeypatch.setattr(protected_app_state, "declared_before_with", lambda _n, _e: unreadable(_n))
+    approved = _approved_grants_after_update(
+        APP,
+        existing_approved={"events": ["slots:own"]},
+        old_permissions={"events": ["slots:own"]},
+        new_permissions={"events": ["slots:own", "notification"]},
+    )
+    assert approved["events"] == ["slots:own"]
+
+
+def test_an_uninstall_forgets_the_declared_before_record():
+    protected_app_state.declared_before_with(APP, {"events": ["notification"]})
+    protected_app_state.forget_grants(APP)
+    assert protected_app_state.read_declared_before(APP) == {}
 
 
 # -- the reading itself ---------------------------------------------------------------------
@@ -214,12 +329,20 @@ def test_a_changed_watch_recipe_is_approved_but_its_watch_yes_waits_for_the_owne
         "workerAutoApprove",
         "unattended",
         "browserRecipeWatch",
+        "browser",
+        "browserRecipes",
         "bots",
         "harnessRequirements",
     ],
 )
 def test_crews_sensitive_families_are_held(family):
     assert held_on_update(family, "anything")
+
+
+def test_an_update_holds_every_family_an_install_withholds_but_agent_tools():
+    # ``agentTools`` are the app's own tools; the owner can turn each one off.
+    withheld = set(_OWNER_APPROVED_FAMILIES) - {"agentTools"}
+    assert not withheld & ROUTINE_FAMILIES
 
 
 @pytest.mark.parametrize(

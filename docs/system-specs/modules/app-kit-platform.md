@@ -3734,7 +3734,7 @@ the one-time import first, so the import's lock is the only lock needed.
   what the manifest declares (installing is the consent moment), before the
   record. `update_app` and a re-registration store the previous set limited to
   what the new manifest still declares, plus each entry the new manifest adds
-  that the replaced one did not declare and that `update_held_grants.held_on_update`
+  that no earlier version declared and that `update_held_grants.held_on_update`
   does not hold (`_approved_grants_after_update`, see "What an update approves
   itself" below). Any other added entry is not approved, and a dropped one must be
   approved again if a later version brings it back. An adoption
@@ -3766,16 +3766,21 @@ the one-time import first, so the import's lock is the only lock needed.
   it fails closed: a family not in `ROUTINE_FAMILIES` is held. Held: `pods`, `awsCli`,
   `githubCli`, `pullRequests`, `kiroOperations`, `slack`, `hostData`, `browserSites`,
   `desktopCapabilities`, `workerAutoApprove`, `unattended`, `browserRecipeWatch` (the
-  run-by-itself yes of a watch recipe), `bots` and
+  run-by-itself yes of a watch recipe), `browser`, `browserRecipes`, `bots` and
   `harnessRequirements` (a run may move onto another harness and its sign-in); every
   `crewApi` entry (it reaches the Crew API, which has its own consent); an added
   `events` entry other than `slots:own`, `subagent` and `notification` (`OWN_EVENT_SCOPES`); and every added `api` entry, even one under a broader approved entry: the token is deny-by-default,
   and host gates read the narrower entry (`core_route_grants.entry_grants_route` reads
   only an entry at or under a core route's namespace, `app_holds_exact_entry` only
   `=<path>`). A built-in's owner-held entries stay held
-  (`builtin_owner_held`). The update approves an added entry only: one the replaced manifest
-  declared and the owner never approved keeps waiting, a replaced manifest that
-  cannot be read approves nothing new, and an agent tool the owner turned off
+  (`builtin_owner_held`). So an update holds every family an install withholds
+  (`_OWNER_APPROVED_FAMILIES`) except `agentTools`. The update approves an added entry
+  only: one an earlier version declared and the owner did not approve keeps waiting,
+  even after a version that dropped it (`protected_app_state.read_declared_before`,
+  `app-grants/<app>.declared-before.json`: every update adds the replaced manifest's
+  entries to it, an automatic one and an adoption included, and refuses when it cannot;
+  an uninstall removes it; an entry approved before a version dropped it waits again), a replaced manifest or a
+  declared-before record that cannot be read approves nothing new, and an agent tool the owner turned off
   (`revoked_agent_tools_or_none`, or that list unreadable) stays off. An automatic
   update still refuses every widening (`update_consent`), and an install's consent
   is the trust card, unchanged.

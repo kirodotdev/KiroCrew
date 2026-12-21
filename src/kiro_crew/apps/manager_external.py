@@ -31,6 +31,7 @@ from kiro_crew.apps.manager_records import (
     _approved_grants_snapshot,
     _card_approved_agent_tools,
     _consented_grant_entries,
+    _declared_grant_entries,
     _effective_approved_grants,
     _now_iso,
     _pending_session_approval_after_manifest_change,
@@ -351,6 +352,19 @@ def register_external_app(
         # The sealed store, not the agent-writable app.json, says none came before.
         approved_grants = _consented_grant_entries(new_permissions)
     elif existing:
+        try:
+            # Written before any swap, as ``update_app`` does: an entry the owner left
+            # waiting stays held after a version that dropped it.
+            protected_app_state.declared_before_with(
+                name, _declared_grant_entries(grant_source(prior_manifest))
+            )
+        except (OSError, ValueError):
+            return AppResult(
+                ok=False,
+                name=name,
+                error="the record of the app's earlier grants could not be written",
+                error_code="app_update_grants_record",
+            )
         approved_grants = _approved_grants_after_update(
             name,
             existing_approved=prior_grants,
