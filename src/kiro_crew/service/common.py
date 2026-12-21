@@ -12,7 +12,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePath, PurePosixPath
 
-from kiro_crew import env_wsl
 from kiro_crew.config import loader
 from kiro_crew.config.paths import CONFIG_DIR_NAME
 
@@ -539,9 +538,6 @@ def service_path(home: str) -> str:
     right after the nearest higher-ranked one it lists, here the shims, which is
     ahead of the nvm dir, so without that entry a Homebrew ``node`` still wins.
 
-    On WSL the installer's Windows drive folders (``/mnt/<drive>/...``) are
-    dropped (:mod:`kiro_crew.env_wsl`): the unit keeps no Windows ``npx``.
-
     Under ``sudo`` the installer's PATH is sudo's ``secure_path``: it names no
     nvm dir, and it may name root's own dirs. On Linux, entries under root's home
     are dropped when *home* is another account's (:func:`_without_root_home`),
@@ -561,7 +557,7 @@ def service_path(home: str) -> str:
     required = [f"{home}/.local/bin"]
     linux, darwin = sys.platform.startswith("linux"), sys.platform == "darwin"
     if linux:
-        env_path = env_wsl.without_windows_drives(_without_root_home(env_path, home))
+        env_path = _without_root_home(env_path, home)
     if (linux or darwin) and (shims := _mise_shims_dir(home)):
         required.append(shims)
     if linux:

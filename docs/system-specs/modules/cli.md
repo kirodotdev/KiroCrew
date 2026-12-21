@@ -3666,8 +3666,6 @@ pins the contract.
     Linux 2 runs `npx` servers on an nvm Node that does not load.
     `PATH` is the installer's, behind `~/.local/bin`, mise's shims, the nvm
     version bin dirs found on it, and the system dirs (`service_path()`).
-    On WSL the installer's `/mnt/<drive>/...` folders are dropped, so the
-    unit resolves no Windows `npx` (see [mcp](../../architecture/mcp.md)).
     Under `sudo`, whose `secure_path` names no nvm dir, entries under root's
     home are dropped and the `SUDO_USER` account's nvm Node is read from its
     passwd home instead: `~/.nvm`, then `~/.config/nvm`, the version

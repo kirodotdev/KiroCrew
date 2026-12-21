@@ -1009,7 +1009,8 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
     :func:`~kiro_crew.service.common.service_path` ``PATH`` keeps its order.
     Windows lists ``System32`` first, so there every extra is prepended.
     Matching uses ``normcase(normpath(...))`` as :func:`_dedup_dirs` does.
-    On WSL the inherited Windows drive folders are dropped (:mod:`kiro_crew.env_wsl`).
+    Windows drive folders on WSL are kept: an agent shell still runs Windows tools
+    by name. The MCP and Node resolvers drop them (:mod:`kiro_crew.env_wsl`).
     """
     resolved_home = home or os.path.expanduser("~")
     mise_data = mise_data_dirs(resolved_home, home)
@@ -1045,8 +1046,7 @@ def augmented_path(base_path: str = "", *, home: str | None = None) -> str:
     extra += env_node_windows.manager_dirs(resolved_home, home, env_node_windows.INSTALLER_DIRS)
     # No anchors on Windows: System32 comes first there and _SYSTEM_BIN_DIRS never
     # matches, so anchoring would push every extra behind System32.
-    inherited = env_wsl.without_windows_drives(base_path.split(os.pathsep) if base_path else [])
-    entries = env_node_pins.without_dirs(inherited, lead)
+    entries = env_node_pins.without_dirs(base_path.split(os.pathsep) if base_path else [], lead)
     anchors: dict[str, int] = {}
     for i, p in enumerate(entries if not platform_compat.IS_WINDOWS else ()):
         n = os.path.normcase(os.path.normpath(p)) if p else ""
@@ -1179,7 +1179,6 @@ def _spec_path_entries(env_path: str) -> list[str]:
     entries lead the emitted PATH, which is the strongest position to shadow
     from. NUL is rejected for the same reason it is there: it cannot survive
     ``execve``, so keeping it only converts a bad entry into a failed spawn.
-    On WSL a Windows drive folder is dropped too (:mod:`kiro_crew.env_wsl`).
     """
     out: list[str] = []
     for entry in env_path.split(os.pathsep):
@@ -1189,7 +1188,7 @@ def _spec_path_entries(env_path: str) -> list[str]:
             logger.debug("ignoring non-absolute MCP spec PATH entry: %r", entry)
             continue
         out.append(entry)
-    return env_wsl.without_windows_drives(out)
+    return out
 
 
 def spec_env_path(env_path: str) -> str:
@@ -1235,7 +1234,7 @@ def gateway_spec_path() -> str:
     """
     if _PINNED_GATEWAY_SPEC_PATH is not None:
         return _PINNED_GATEWAY_SPEC_PATH
-    return augmented_path(os.environ.get("PATH", ""))
+    return env_wsl.without_windows_drives_path(augmented_path(os.environ.get("PATH", "")))
 
 
 def pin_gateway_spec_path(value: str) -> None:
@@ -1312,7 +1311,7 @@ def mcp_search_path(env_path: str) -> str:
     parts = [
         *_spec_path_entries(env_path),
         *extra,
-        augmented_path(os.environ.get("PATH", "")),
+        env_wsl.without_windows_drives_path(augmented_path(os.environ.get("PATH", ""))),
     ]
     return _appended_dirs(dedup_path(os.pathsep.join(filter(None, parts))), _handed_path_dirs)
 
@@ -1390,13 +1389,14 @@ def mcp_runtime_path(base_path: str = "") -> str:
     LEAD, so an operator overriding a wrong built-in guess gets their own dir;
     a duplicate of a built-in guess appears once, at the front.
     :func:`augmented_path` follows as one block in its own order. With nothing
-    contributed the result is byte-identical to ``augmented_path(base_path)``.
+    contributed the result is byte-identical to ``augmented_path(base_path)`` off WSL;
+    on WSL its Windows drive folders are dropped (:mod:`kiro_crew.env_wsl`).
 
     Read at spawn time: an edited ``mcp.extra_path_dirs`` governs the next
     daemon, not the running one (the section comment above says why an adopted
     daemon never receives a new PATH).
     """
-    path = augmented_path(base_path)
+    path = env_wsl.without_windows_drives_path(augmented_path(base_path))
     extra = _dedup_dirs(_extra_mcp_path_dirs())
     if not extra:
         return path
