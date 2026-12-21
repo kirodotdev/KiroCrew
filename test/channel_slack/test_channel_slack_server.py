@@ -1212,8 +1212,9 @@ def test_a_listing_that_times_out_is_asked_again_from_the_hello_s_window(
     assert feed.backfill(pin=False, seed=False) and len(listed) == 2
 
 
+@pytest.mark.parametrize("during_listing", [False, True])
 def test_a_listing_retry_reads_a_dm_whose_empty_gap_cleared_before_a_later_hello(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, during_listing: bool
 ) -> None:
     from kiro_crew.testing.clock import ManualClock
     from kirocrew_channel_slack import socket_feed
@@ -1229,12 +1230,15 @@ def test_a_listing_retry_reads_a_dm_whose_empty_gap_cleared_before_a_later_hello
     def rest(secs: float) -> None:
         clock.sleep(secs)
         # D3 has no journaled message to pin after its empty gap was cleared.
-        feed._on_raw('{"type": "hello"}')
+        if not during_listing:
+            feed._on_raw('{"type": "hello"}')
 
     def conversations(**kw: Any) -> dict[str, Any]:
         listed.append(clock.time())
         if len(listed) == 1:
             raise TimeoutError("timed out")
+        if during_listing and len(listed) == 2:
+            feed._on_raw('{"type": "hello"}')
         return {"channels": [{"id": "D3", "is_im": True}]}
 
     def history(channel: str, oldest: str, **kw: Any) -> dict[str, Any]:
@@ -1248,8 +1252,16 @@ def test_a_listing_retry_reads_a_dm_whose_empty_gap_cleared_before_a_later_hello
     )
     feed._on_raw('{"type": "hello"}')
     _join_backfills()
-    assert listed == [5000.0, 5300.0] and clock.sleeps == (300.0,)
-    assert asked == [("D3", "50.0", 1), ("D3", "4940.000000", 2)]
+    if during_listing:
+        assert listed == [5000.0, 5300.0, 5600.0] and clock.sleeps == (300.0, 300.0)
+        assert asked == [
+            ("D3", "50.0", 1),
+            ("D3", "4940.000000", 2),
+            ("D3", "5240.000000", 3),
+        ]
+    else:
+        assert listed == [5000.0, 5300.0] and clock.sleeps == (300.0,)
+        assert asked == [("D3", "50.0", 1), ("D3", "4940.000000", 2)]
     assert feed.gaps == {} and not feed._filling
 
 

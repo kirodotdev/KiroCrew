@@ -370,8 +370,8 @@ class SocketFeed:
         self._owed = False
         self._pins = 0
         #: The start window still to list, else None: the oldest hello's time and
-        #: conversations that held a gap at every hello while the request is pending.
-        #: The window leaves those conversations untouched until Slack answers.
+        #: conversations the feed holds a mark for and has pinned. A gap with no
+        #: mark gets the window's start when its own is newer or gone.
         # shortcut: held in memory only, so a restart lists from its own first hello;
         # save it with the marks if a window must not move across a restart.
         self._seed: tuple[float, frozenset[str]] | None = None
@@ -632,7 +632,8 @@ class SocketFeed:
             self.log("backfill_pin_failed", error=type(exc).__name__)
         with self._lock:
             self._owed = True
-            self._ask_seed(hello_at, frozenset(c for c, t in self.gaps if not t))
+            if self._seed is None:
+                self._seed = self._window(hello_at)
             if self._filling:
                 return
             self._filling = True
@@ -671,25 +672,27 @@ class SocketFeed:
                         self._filling = False
                         self.log("backfill_crashed", error=type(exc).__name__)
 
-    def _ask_seed(self, hello_at: float, marked: frozenset[str]) -> None:
-        """Note a start window to list; the caller holds the lock.
+    def _window(self, hello_at: float) -> tuple[float, frozenset[str]]:
+        """A hello's start-window request; the caller holds the lock.
 
-        With one already noted, the older hello's time stands, and only a
-        conversation marked in both stays out of the window: a later hello pins
-        every conversation the feed holds a mark for, so one with no gap then has none.
+        Its time, and the conversations the window leaves alone: those the feed
+        holds a mark for and has pinned. Every later hello pins them again, so no
+        read and no reconnect makes one of them need the window.
         """
-        if self._seed is not None:
-            older, held = self._seed
-            hello_at, marked = min(hello_at, older), marked & held
-        self._seed = (hello_at, marked)
+        return (
+            hello_at,
+            frozenset(c for c, t in self.gaps if not t and (c in self.latest or c in self.kept)),
+        )
 
     def _seed_marks(self, hello_at: float, marked: frozenset[str]) -> bool:
         """Save a start gap for each conversation the bot is in but has no mark for (opt-in).
 
         The window is measured back from *hello_at*, however late the pass runs.
-        *marked* held a gap of their own at every hello while the request is pending
-        and are left as they are, read or not. False, with nothing saved, when Slack
-        did not answer (a timeout, a TLS error): the caller asks again.
+        *marked* are conversations the feed holds a mark for and has pinned;
+        each later hello pins them again, so the window leaves them alone. A gap
+        with no mark gets the window's start when its own is newer or gone.
+        False, with nothing saved, when Slack does not answer (a timeout, a TLS
+        error): the caller asks again.
         """
         start = f"{hello_at - self.seed_since_s:.6f}"
         listed: list[str] = []
@@ -906,7 +909,7 @@ class SocketFeed:
             self._pin(hello_at)
         with self._lock:
             if seed and self._seed is None:
-                self._seed = (time.time(), frozenset(c for c, t in self.gaps if not t))
+                self._seed = self._window(time.time())
             # Taken for this pass: a hello that comes while Slack lists asks again.
             window, self._seed = self._seed, None
         self._pass = Counter()
@@ -926,11 +929,10 @@ class SocketFeed:
                     listed = self._seed_marks(*window)
                 finally:
                     if not listed:
-                        # Merge the failed request with any hello's request made
-                        # during the listing, keeping the oldest time and only
-                        # conversations marked at every hello. Read the saved gaps.
+                        # The older request stands over any hello's request made
+                        # during the listing. The pass still reads its saved gaps.
                         with self._lock:
-                            self._ask_seed(*window)
+                            self._seed = window
             while True:
                 with self._lock:
                     held.update(self.gaps)

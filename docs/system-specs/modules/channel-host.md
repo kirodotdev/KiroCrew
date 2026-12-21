@@ -415,10 +415,11 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   keeps that gap for the next pass.
   The opt-in start window is listed once for a hello and starts at that hello's
   time, however late the pass runs. While a listing request is pending, the window
-  keeps the oldest hello's time and leaves untouched only conversations that hold
-  a gap at every hello. A listing that timed out is asked again in the next pass, from
-  the same time, and the pass reads the gaps it has meanwhile. A listing Slack
-  refused is not asked again until the next hello.
+  keeps the oldest hello's time and leaves alone only the conversations the feed
+  holds a mark for and has pinned. A conversation with a gap and no mark gets the
+  window's start when its own is newer or gone. A listing that timed out is asked
+  again in the next pass, from the same time, and the pass reads the gaps it has
+  meanwhile. A listing Slack refused is not asked again until the next hello.
   Its calls are 1.5 s apart, through a client that does not retry an HTTP 429.
   On a later page of a gap, the feed waits for Slack's `Retry-After` and retries
   that page, keeping the pages read in memory, at most three waits per page.
