@@ -10,7 +10,6 @@ import { api } from '../api/client'
 import type { RootState } from '../store'
 import type { ChatMessage } from '../types'
 import ToolCallLine from '../pages/chat/ToolCallLine'
-import { BACKGROUND_TASKS_PREVIEW_KEY } from '../pages/chat/backgroundTasks/backgroundTasksData'
 import { useMoveToBackgroundShortcut } from '../pages/chat/backgroundTasks/moveAllToBackground'
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts'
 import { moveToBackgroundAnswered } from '../lib/moveToBackgroundShortcut'
@@ -56,7 +55,6 @@ describe('move-to-background chord after a reload', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     localStorage.clear()
-    localStorage.setItem(BACKGROUND_TASKS_PREVIEW_KEY, '1')
     vi.mocked(api.backgroundTasks).mockResolvedValue(list as never)
     vi.mocked(api.backgroundTaskMove).mockResolvedValue({ outcome: 'moved', task_id: 'j' })
   })
