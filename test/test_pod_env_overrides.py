@@ -157,9 +157,13 @@ class TestEngineRootTheGatewayRuns:
         assert applied == {} and "holds no complete engine" in refused[0]
 
 
-def test_the_service_env_drops_the_callers_engine_pins_and_takes_the_planes() -> None:
+def test_the_service_env_drops_the_callers_engine_pins_and_takes_the_planes(
+    tmp_path: Path,
+) -> None:
     env = env_overrides.service_engine_env(
-        {"KIROCREW_KAS_VERSION": "shell", KEY: "/shell", "PATH": "/bin"}, {KEY: "/plane"}
+        {"KIROCREW_KAS_VERSION": "shell", KEY: "/shell", "PATH": "/bin"},
+        tmp_path / "absent-home",
+        {KEY: "/plane"},
     )
     assert env == {KEY: "/plane", "PATH": "/bin"}
 
@@ -382,6 +386,117 @@ def test_pod_exec_sees_the_override(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert env[KEY] == fake
 
 
+def _data_home_pin(c: PodConfig, name: str, pin: str) -> None:
+    """Write *pin* as ``KIROCREW_KAS_VERSION`` in pod *name*'s data-home ``.env``."""
+    home = c.home_dir(name)
+    home.mkdir(parents=True, exist_ok=True)
+    (home / ".env").write_text(f"KIROCREW_KAS_VERSION={pin}\n")
+
+
+@requires_posix_pod_lifecycle
+def test_pod_exec_checks_the_root_with_the_service_pin_not_the_callers_shell(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The booted service never sees a pin the caller's shell exports, so neither
+    # the check nor the command run against the pod takes it.
+    c = _plane(tmp_path, monkeypatch)
+    fake = str(_fake_bin(tmp_path))
+    rt.write_env_file(c, "x", {KEY: fake})
+    monkeypatch.setenv("KIROCREW_KAS_VERSION", "0.0.1-shell-only")
+    _, env = rt.pod_context(c, "x")
+    assert env[KEY] == fake
+    assert "KIROCREW_KAS_VERSION" not in env
+
+
+@requires_posix_pod_lifecycle
+def test_pod_exec_keeps_the_host_engine_share(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.acp import kas_bundle
+
+    c = _plane(tmp_path, monkeypatch)
+    rt.write_env_file(c, "x", {})
+    host_engines = tmp_path / "host-engines"
+    host_engines.mkdir()
+    monkeypatch.setattr(kas_bundle, "kas_engines_root", lambda home=None: host_engines)
+    monkeypatch.setenv("KIROCREW_KAS_VERSION", "0.0.1-shell-only")
+    monkeypatch.setenv(KEY, str(tmp_path / "shell-staged"))
+    _, env = rt.pod_context(c, "x")
+    assert env[KEY] == str(host_engines)
+
+
+@requires_posix_pod_lifecycle
+def test_pod_exec_probes_with_the_data_home_env_pin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = _plane(tmp_path, monkeypatch)
+    rt.write_env_file(c, "x", {KEY: str(_fake_bin(tmp_path))})
+    _data_home_pin(c, "x", "0.0.1-dotenv-only")
+    with pytest.raises(rt.PodError, match="no complete engine 0.0.1-dotenv-only"):
+        rt.pod_context(c, "x")
+
+
+@requires_posix_pod_lifecycle
+def test_boot_probes_with_the_data_home_env_pin_and_leaves_it_to_the_gateway(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    c = _plane(tmp_path, monkeypatch)
+    fake = str(_fake_bin(tmp_path))
+    rt.write_env_file(c, "x", {KEY: fake})
+    _data_home_pin(c, "x", "0.0.1-dotenv-only")
+    monkeypatch.setattr(rt, "derive_port", lambda cfg, n: 7811)
+    monkeypatch.setattr(os, "execve", lambda path, argv, e: pytest.fail("booted"))
+    assert rt.boot(c, "x") == 3
+    assert "no complete engine 0.0.1-dotenv-only" in capsys.readouterr().out
+    # With the matching pin the boot runs, and the .env line is not copied into
+    # the service env, where it would override the gateway's own .env load.
+    from kiro_crew.agent_sdk.kas_bundle import pinned_version
+
+    _data_home_pin(c, "x", pinned_version())
+    env = _boot_exec_env(c, monkeypatch)
+    assert env[KEY] == fake and "KIROCREW_KAS_VERSION" not in env
+
+
+def _boot_exec_env(c: PodConfig, monkeypatch: pytest.MonkeyPatch) -> dict:
+    execs: list[dict] = []
+    monkeypatch.setattr(os, "execve", lambda path, argv, e: execs.append(e))
+    rt.boot(c, "x")
+    assert len(execs) == 1, "boot did not exec exactly once"
+    return execs[0]
+
+
+def test_the_service_env_keeps_the_service_pins_and_adds_the_data_home_env(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / ".env").write_text(
+        f"KIROCREW_KAS_VERSION=dotenv\n{KEY}=/dotenv\nKIRO_API_KEY=secret\n"
+    )
+    env = env_overrides.service_engine_env({KEY: "/service", "PATH": "/bin"}, tmp_path)
+    assert env == {KEY: "/service", "PATH": "/bin", "KIROCREW_KAS_VERSION": "dotenv"}
+    env = env_overrides.service_engine_env({"KIROCREW_KAS_VERSION": "svc"}, tmp_path)
+    assert env == {"KIROCREW_KAS_VERSION": "svc", KEY: "/dotenv"}
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_the_data_home_env_pin_matches_its_name_as_the_gateway_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, windows: bool
+) -> None:
+    """Windows ``os.environ`` is case-insensitive, so boot takes the first non-empty
+    spelling of a name; POSIX names are case-sensitive, so a lower-case line is
+    another name there."""
+    from kiro_crew import platform_compat
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+    (tmp_path / ".env").write_text(
+        "kirocrew_kas_version=\nKirocrew_Kas_Version=first\nKIROCREW_KAS_VERSION=last\n"
+    )
+    env = env_overrides.service_engine_env({}, tmp_path)
+    assert env == {"KIROCREW_KAS_VERSION": "first" if windows else "last"}
+    (tmp_path / ".env").write_text("kirocrew_kas_version=lower\n")
+    env = env_overrides.service_engine_env({}, tmp_path)
+    assert env == ({"KIROCREW_KAS_VERSION": "lower"} if windows else {})
+
+
 @requires_posix_pod_lifecycle
 class TestPodUp:
     def _prep(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> PodConfig:
@@ -456,6 +571,16 @@ class TestPodUp:
         monkeypatch.setenv("KIROCREW_KAS_VERSION", "0.0.1-shell-only")
         self._up(c, [f"{KEY}={root}"])
         assert rt.read_env_file(c, "demo")[KEY] == root
+
+    def test_up_asks_with_the_data_home_env_pin(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+    ) -> None:
+        # A kept pod home's .env pin is what its gateway will load, so up asks with it.
+        c = self._prep(tmp_path, monkeypatch)
+        _data_home_pin(c, "demo", "0.0.1-dotenv-only")
+        with pytest.raises(SystemExit):
+            self._up(c, [f"{KEY}={_fake_bin(tmp_path)}"])
+        assert "no complete engine 0.0.1-dotenv-only" in capsys.readouterr().err
 
     def test_a_refused_key_stops_up_before_anything_changes(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys

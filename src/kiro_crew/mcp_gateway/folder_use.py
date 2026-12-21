@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Collection, Mapping
 
-from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
+from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS, mcp_entry_is_muted
 from kiro_crew.mcp_gateway import hazards
 from kiro_crew.mcp_utils import mcp_server_alias
 
@@ -410,7 +410,7 @@ def read_declarations(source_dir: Path, mate_source_dir: Path | None = None) -> 
                         facts.labelled.add(name)
                 # The rebuild's own withhold of an unrouted ``secret://`` server
                 # is not the owner's off: routing is what lifts it.
-                if entry.get("disabled") is True and not is_withheld_mute(entry):
+                if mcp_entry_is_muted(entry) and not is_withheld_mute(entry):
                     facts.disabled.add(name)
                 continue
             command, args = entry.get("command"), entry.get("args")

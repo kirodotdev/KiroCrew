@@ -179,7 +179,12 @@ def stream_response(
 
 
 def resume_response(t: Transport, response_id: str, *, starting_after: int | None = None) -> Iterator[m.ResponseStreamEvent]:
-    """GET /v1/responses/{id}?stream=true: pick a stream up after event ``starting_after``."""
+    """GET /v1/responses/{id}?stream=true: pick a stream up after event ``starting_after``.
+
+    A stream that starts with ``response.created`` (or at a ``sequence_number`` not
+    past ``starting_after``) is the whole stream again, as the server sends for a cursor
+    taken after a tool call: drop the text gathered so far and rebuild it from this one.
+    """
     return _events(t, _resume(response_id, starting_after), m.ResponseStreamEvent)
 
 

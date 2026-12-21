@@ -206,7 +206,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_cron_stream_with_posttoken_resume",
             "async function",
-            "(client: 'Any', message: 'str', *, job_name: 'str', directive_refusals: 'list[str]', directives_completed: 'set[str] | None' = None, mcp_servers_called: 'set[str] | None' = None, on_resume: 'Callable[[], None] | None' = None, **stream_kwargs: 'Any') -> 'tuple[str, float | None]'",
+            "(client: 'Any', message: 'str', *, job_name: 'str', directive_refusals: 'list[str]', directives_completed: 'set[str] | None' = None, mcp_servers_called: 'set[str] | None' = None, on_resume: 'Callable[[], None] | None' = None, live_tab: 'tuple[Any, str] | None' = None, **stream_kwargs: 'Any') -> 'tuple[str, float | None]'",
         ),
     ),
     "cron_verdict": (
@@ -447,6 +447,11 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(self, loop: 'NudgeLoop', wake_message: 'str | None') -> 'bool'",
         ),
         ("_work_ledger_wake_text", "async method", "(self, loop: 'NudgeLoop') -> 'str'"),
+        (
+            "_work_ledger_needs_you",
+            "async method",
+            "(self, loop: 'NudgeLoop', wake_message: 'str | None' = None) -> 'str'",
+        ),
         (
             "_steer_work_ledger_wake",
             "async method",

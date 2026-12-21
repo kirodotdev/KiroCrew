@@ -505,6 +505,7 @@ from kiro_crew.dashboard.chat_api.turn_stop import (  # noqa: F401
     api_chat_slot_interrupt,
     api_chat_slot_stop,
     stop_slot_turn,
+    stop_slot_turn_for_person,
 )
 from kiro_crew.dashboard.chat_auto_tag import maybe_auto_tag  # noqa: F401
 from kiro_crew.dashboard.chat_delivery import (  # noqa: F401

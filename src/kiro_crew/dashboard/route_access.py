@@ -92,7 +92,7 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # pod_host_sign_in preview is on (handlers/pod_host_sign_in.py).
     ("POST", "/api/pods/host-sign-in/token"): RouteAccess("pods.host_sign_in.token", PREVIEW),
     ("POST", "/api/pods/host-sign-in/refused"): RouteAccess("pods.host_sign_in.refused", PREVIEW),
-    # Owner dashboard only, while the conductor_worker_guidance preview is on
+    # Owner dashboard only, refused in the LTS edition
     # (handlers/worker_guidance_chip.py). Read-only.
     ("GET", "/api/crew-board/guidance"): RouteAccess("crew_board.guidance.read", PREVIEW),
     # Strict internal path: the ``app_store_search`` tool's read leg, called with the
@@ -544,7 +544,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # and every internal-auth caller get 403. Ends YOLO for every session.
     ("POST", "/api/chat/yolo-off"): RouteAccess("chat.yolo.turn_off", UNSTABLE),
     # Machine owner only (dashboard/mode_scope.py); 403 for anyone else.
-    # Sets the All chats mode and applies it to every open chat with no own pick.
+    # Sets the All chats mode and applies it to every open chat, own picks included;
+    # "off" changes only the new-chat default.
     ("POST", "/api/chat/all-chats-mode"): RouteAccess("chat.all_chats_mode.set", UNSTABLE),
     # Machine owner only; moves YOLO to off, the whole gateway or per chat.
     ("POST", "/api/chat/yolo-scope"): RouteAccess("chat.yolo_scope.set", UNSTABLE),

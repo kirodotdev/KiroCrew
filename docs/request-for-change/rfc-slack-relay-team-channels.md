@@ -1,12 +1,12 @@
 ---
 title: Slack channels reach a team Crew through the Kiro relay, on the Crew's own Slack path
-status: draft
+status: in-progress
 author: zejiangg (drafted with an agent session)
 created: 2026-12-12
 last-audited: 2026-12-12
 audited-at: c66e09b0e5
 doc-pr: null
-implementation-prs: [51556, 51573]
+implementation-prs: [51556, 51573, 56335]
 tracking-issues: [39154]
 supersedes: [rfc-slack-unified-app-relay.md]
 superseded-by: []
@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Slack channels reach a team Crew through the Kiro relay
 
-Status: draft. K1, the events half, and K2, answers through the Relay ([Migration plan](#migration-plan)), are on main. `slack.transport` is a setting, `socket` by default or `relay`, read at start-up (`config/sections_slack.py`). In relay mode the relay client offers `svc.slack` (`relay_client/provider.py`), the Slack door (`slack/relay_inbound.py`) takes the events, and every Slack Web API client calls the Relay's answer door on the host token (`slack/web_api.py`). The frame sorting (`relay_client/services.py`), `events.dispatch_envelope` and `events.prepare_slack` are in. It fixes the contract the Kiro relay ("the Relay") and Kiro Crew build against, so both sides can be built and reviewed against one text. It replaces the grant design of [rfc-slack-unified-app-relay.md](rfc-slack-unified-app-relay.md) (see [What this replaces](#what-this-replaces)) and answers [#39154](https://github.com/kirodotdev/KiroCrew/issues/39154). Every Kiro Crew reference below was read at `c66e09b0e5`. The Relay is operated outside this repository; its behaviour below was read from its source on 2026-12-12 and is described, not linked.
+Status: in progress. K1, the events half, and K2, answers through the Relay ([Migration plan](#migration-plan)), are on main. `slack.transport` is a setting, `socket` by default or `relay`, read at start-up (`config/sections_slack.py`). In relay mode the relay client offers `svc.slack` (`relay_client/provider.py`), the Slack door (`slack/relay_inbound.py`) takes the events, and every Slack Web API client calls the Relay's answer door on the host token (`slack/web_api.py`). The frame sorting (`relay_client/services.py`), `events.dispatch_envelope` and `events.prepare_slack` are in. It fixes the contract the Kiro relay ("the Relay") and Kiro Crew build against, so both sides can be built and reviewed against one text. It replaces the grant design of [rfc-slack-unified-app-relay.md](rfc-slack-unified-app-relay.md) (see [What this replaces](#what-this-replaces)) and answers [#39154](https://github.com/kirodotdev/KiroCrew/issues/39154). Every Kiro Crew reference below was read at `c66e09b0e5`. The Relay is operated outside this repository; its behaviour below was read from its source on 2026-12-12 and is described, not linked.
 
 ## Summary
 
@@ -242,6 +242,26 @@ flowchart LR
 **Accepted risk.** In relay mode the Crew's Slack security rests on the Relay. Whoever can make the Relay send a service frame to a Crew (a leak of the Relay's internal signing secret, or a bug in its Slack door) can start a turn with tools on any Crew that agreed `svc.slack`, by naming a known owner or shared-user Slack id in a channel that Crew admits. The Crew cannot check Slack's signature, so nothing on the Crew stands in for the Relay here. Socket Mode does not have this dependency. This risk is accepted for version 1 because the Relay already carries every relayed person's request to the same Crews with the same trust. A maintainer accepting this RFC accepts it too; K1 does not land before that.
 - The Relay, not the Crew, decides which channel reaches which Crew. A wrong mapping sends a channel to the wrong team; the Crew's access rules still decide whether anything runs.
 
+### 8. A Bot's own Slack connection
+
+A Bot connected to Slack from the Bots page (a `channel_servers.servers` entry, `channel_type` `slack`, `CHANNEL_REAL=1`) normally runs its own Slack app over Socket Mode. In relay mode it goes through the Relay too, and never mixes the two:
+
+- **No own app.** The entry's `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_ENV_FILE`, `SLACK_API_BASE` and `SLACK_RUST_SERVER` are dropped before the vault is read. The server opens no Socket Mode. Every Bot speaks as the shared app, under its one name.
+- **Which channel is whose.** A channel is a Bot's when its `bots.<bot>.allow_conversations` lists it. An empty list (every conversation on a Bot's own app) claims none here, since the shared app also sits in the built-in Slack's channels. Direct messages are never claimed. A channel no Bot claims reaches the built-in Slack as before. Two Bots claiming one channel is not supported; the first entry keeps it, and the gateway logs a warning at start-up naming both.
+- **In.** The Slack door ([§1](#1-the-path)) runs its checks as for any event, then journals the envelope of a claimed channel for that Bot's channel server, fsynced before it answers 2xx, and does not route it to the built-in Slack.
+- **Out.** The gateway serves one door on `127.0.0.1` in the Slack Web API's shape. Each relay entry gets a random key of its own in its environment, never a Slack token or the host token. The door serves the journal as `events.poll`, refuses a call on a channel that entry does not claim, and sends the rest through the same Relay client as the built-in Slack, so the [method table](#4-the-method-table) applies unchanged. The Relay sees nothing new.
+- **Off.** Files (the server's upload and download tools are not offered), search, direct messages, slash commands and the Home tab, as for the built-in Slack.
+- **Trust.** An envelope is live (its sender may be named the owner) only when the gateway took it from the Relay in its current run. That is the relay form of the rule Socket Mode follows ([2026-12-20 decision](../decisions/2026-12-20-a-slack-message-a-channel-server-read-from-slack-in-its-current-run-is-proven-live.md)): a message read from Slack in the current run is live, a history backfill or a redelivery included, and a row restored from a journal file is not. The owner is recognised from the Bot's own `owner_id`.
+
+  Why a relayed envelope counts as live: the Relay forwards a Slack event as Slack delivers it, so an envelope the gateway takes in its current run is a message posted in the channel just now, the same thing Socket Mode reads off its socket. The Relay is already trusted for exactly this on the built-in Slack (§7, accepted risk): a relayed event there starts a turn for the owner or a shared user. What stays untrusted is the same as in Socket Mode: anything read back from a file an agent could have written. In code (implementation PR #56335):
+
+  | Step | Socket Mode | Relay |
+  |---|---|---|
+  | Marked live | `kirocrew_channel_slack/socket_feed.py` `SocketFeed.take` (rows read from Slack this run, backfill and redelivery included) | `kiro_crew/channel_host/slack_relay.py` `RelayJournal.take` adds the row to `_live`, which is in memory only and never saved |
+  | Passed on | `SocketFeed.fetch` | `RelayJournal._page` sets `live` per row from `_live`; `kirocrew_channel_slack/relay_feed.py` `RelayFeed.take_updates` journals it with `via="relay"` only when `live` is true, else as a replay |
+  | Not live | rows read back from `socket-journal.jsonl` after a restart | rows read back from the gateway's relay journal after a restart (`RelayJournal.__init__` fills `rows`, not `_live`) |
+- With `slack.transport: socket` nothing here runs: a Bot's entry starts exactly as written.
+
 ## Migration plan
 
 ### Kiro Crew pull requests
@@ -298,6 +318,7 @@ Compatible. `slack.transport` defaults to `socket`, today's behaviour. A frame w
 | S8 | A shared user acts with the owner's credentials | Unchanged from the Crew's own app ([rfc-slack-shared-access.md](rfc-slack-shared-access.md)); relay mode adds no new driver |
 | S9 | The Relay sees message text in transit | True of every relayed request today; the Relay stores no message body |
 | S10 | A Slack token leaks from a Crew | No Crew holds one in relay mode |
+| S11 | A Bot's channel server, or a process that reads its key, posts where the Bot does not listen | The gateway's door knows the server by its key and sends only calls on channels that entry claims; the host token stays in the gateway |
 
 ## What this replaces
 

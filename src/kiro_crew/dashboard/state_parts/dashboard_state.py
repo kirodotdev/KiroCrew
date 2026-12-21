@@ -1185,7 +1185,7 @@ class DashboardState:
     # Agent questions block a live MCP tool call, so the ceiling is bounded by
     # how long the agent transport will hold that call open — far shorter than
     # the 2h approval window. Callers pick a value inside these bounds.
-    _QUESTION_TIMEOUT_DEFAULT = 300  # 5 minutes
+    _QUESTION_TIMEOUT_DEFAULT = 5 * 60
 
     # Hard ceiling set by the ACP tool-stall watchdog, NOT by the `wait` tool.
     # `acp/client_timeouts.py::_TOOL_STALL_TIMEOUT` is 720s and is armed once a tool call
@@ -1202,7 +1202,7 @@ class DashboardState:
     # the window is sized for a person, not for a transport. A tool call that
     # stops polling for _AGENT_ASK_STALE_SECS is presumed dead and its card is
     # withdrawn, so a crashed subprocess cannot leave a card collecting answers.
-    _AGENT_ASK_WINDOW_DEFAULT = 1800  # 30 minutes
+    _AGENT_ASK_WINDOW_DEFAULT = 30 * 60
 
     _AGENT_ASK_STALE_SECS = 120
 

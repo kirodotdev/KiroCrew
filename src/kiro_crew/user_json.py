@@ -46,6 +46,11 @@ _WIDE_BOMS = (
     (codecs.BOM_UTF16_BE, "UTF-16"),
 )
 
+#: The repair reason for a file that is not UTF-8 text and not UTF-16/UTF-32
+#: either (Latin-1, say). Kept here beside :func:`wide_bom_reason` for the same
+#: reason as the mark table: the readers and the kiro-cli path say the same thing.
+NOT_UTF8_REASON = "it is not UTF-8 text; re-save it as UTF-8"
+
 
 def wide_bom_reason(raw: bytes) -> str | None:
     """The fixed repair reason when *raw* is UTF-16 or marked UTF-32 text, else ``None``.

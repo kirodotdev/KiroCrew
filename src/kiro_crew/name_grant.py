@@ -22,6 +22,12 @@ Three shapes are refused, and nothing else:
   same-named program in the trusted system directories
   (:func:`platform_compat.trusted_system_bin`). ``head`` found at
   ``~/.local/bin/head`` while ``/usr/bin/head`` exists is the reported attack.
+  One shadow is judged as a name no approval has identified instead, on any
+  POSIX host: a resolution onto another VERSION of the same program in a
+  trusted directory (the name plus a version suffix) through a chain only root
+  can change (:func:`platform_compat._is_root_owned_path`), such as a root-owned
+  ``/usr/local/bin/python3 -> /usr/bin/python3.12``. A different program
+  (``grep -> rg``) stays a shadow.
 * **A resolution inside a tree the agent writes** -- the project checkout, the
   LLM workspace root (:func:`github_runner.agent_writable_roots`), or a
   project-local tool directory (``.venv/bin``, ``node_modules/.bin``). No
@@ -125,6 +131,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import shlex
 import shutil
 import threading
@@ -1004,10 +1011,30 @@ def _program_refusal(
         # walks. So a store copy is never silently vouched for and never offered for a
         # pin -- the refusal names the resolved store path so the person reading the
         # approval card sees exactly which file is shadowing the system program.
-        return Refusal(
-            SHADOWED,
-            f"{name} resolves to {real}, which shadows the system program at {system}",
-        )
+        #
+        # The one shadow that falls through to the pin below, on any POSIX host, is
+        # another VERSION of the same program in a trusted directory, reached through
+        # a chain only root can change: the gateway image's root-owned
+        # `/usr/local/bin/python3 -> /usr/bin/python3.12` ahead of the distro's
+        # `/usr/bin/python3`. Every directory the link and its hops sit in, and the
+        # target, are root's alone, so the mapping is the administrator's choice
+        # rather than a plant. The target has to be the name plus a version suffix,
+        # because the read-only and argument policies judge the program by the name
+        # as written: a root-owned `grep -> /usr/bin/rg` would have `grep`'s rules
+        # approve `rg --pre`, which runs a program. It is still never vouched for
+        # silently: a person's approval has to identify the file once.
+        target = os.path.basename(real)
+        if (
+            windows
+            or not target.startswith(name)
+            or not re.fullmatch(r"\.?\d+(\.\d+)*", target[len(name) :])
+            or not _is_trusted_system_file(target, real)
+            or not platform_compat._is_root_owned_path(found)
+        ):
+            return Refusal(
+                SHADOWED,
+                f"{name} resolves to {real}, which shadows the system program at {system}",
+            )
     dispatched = _dispatcher_target_refusal(name, real, as_interpreter)
     if dispatched is not None:
         return dispatched

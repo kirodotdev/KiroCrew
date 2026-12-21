@@ -6,8 +6,8 @@ import type { BackgroundTask } from '../api/client/backgroundTasks'
 import RunBackgroundJobs from './RunBackgroundJobs'
 import { ApiError } from '../api/apiError'
 import { isRelayedPane } from '../lib/basePath'
-import { PREVIEW_KAS_BACKGROUND_JOBS } from '../utils/previewFlags'
 import { i18nT } from '../i18n/t'
+import { CALLER_CHANGED_EVENT } from '../api/callerChannel'
 
 const L = (key: string, vars?: Record<string, unknown>) => i18nT(`components.runBackgroundJobs.${key}`, vars)
 
@@ -33,17 +33,9 @@ describe('RunBackgroundJobs', () => {
   beforeEach(() => {
     list.mockReset(); stop.mockReset()
     vi.mocked(isRelayedPane).mockReset().mockReturnValue(false)
-    localStorage.setItem(PREVIEW_KAS_BACKGROUND_JOBS, '1')
   })
   // A test that times out mid-await skips its own `finally`: the clock goes back here too.
-  afterEach(() => { vi.useRealTimers(); localStorage.removeItem(PREVIEW_KAS_BACKGROUND_JOBS) })
-
-  it('reads nothing while this browser reads the preview as off', () => {
-    localStorage.removeItem(PREVIEW_KAS_BACKGROUND_JOBS)
-    const { container } = render(<RunBackgroundJobs source="cron" id="nightly" askAgent={false} />)
-    expect(container.innerHTML).toBe('')
-    expect(list).not.toHaveBeenCalled()
-  })
+  afterEach(() => { vi.useRealTimers() })
 
   it('lists a run\'s jobs and stops only the one pressed', async () => {
     list.mockResolvedValue({ enabled: true, jobs: [job({}), job({ id: 'j0', description: 'lint', status: 'completed', can_cancel: false })] })
@@ -269,4 +261,34 @@ describe('RunBackgroundJobs', () => {
     await vi.advanceTimersByTimeAsync(4100)
     await waitFor(() => expect(container.innerHTML).toBe(''))
   })
+
+  it('asks again after the caller changes, and lists the jobs once the owner is let in', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    list.mockRejectedValueOnce(new ApiError(403, 'owner only', JSON.stringify({ error: 'x', code: 'owner_only' })))
+      .mockResolvedValue({ enabled: true, jobs: [job({})] })
+    render(<RunBackgroundJobs source="spawn" id="ab12" askAgent />)
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(1))
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(list).toHaveBeenCalledTimes(1)
+    // A sign-in, here or in another tab, may make this browser the run's owner.
+    act(() => { window.dispatchEvent(new Event(CALLER_CHANGED_EVENT)) })
+    expect(await screen.findByTestId('run-background-job')).toBeTruthy()
+    expect(list).toHaveBeenCalledTimes(2)
+  })
+
+  it('tells no late unknown Stop outcome beside a job a read already shows ended', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    list.mockResolvedValue({ enabled: true, jobs: [job({})] })
+    let fail: (e: unknown) => void = () => {}
+    stop.mockImplementation(() => new Promise((_res, rej) => { fail = rej }))
+    render(<RunBackgroundJobs source="spawn" id="ab12" askAgent />)
+    fireEvent.click(await screen.findByTestId('background-task-stop'))
+    list.mockResolvedValue({ enabled: true, jobs: [job({ status: 'cancelled', stop_reason: 'user', can_cancel: false })] })
+    await vi.advanceTimersByTimeAsync(4100)
+    await waitFor(() => expect(screen.getByTestId('background-task-status').textContent).not.toMatch(/running/i))
+    // The Stop's receipt times out only after that read.
+    await act(async () => { fail(Object.assign(new Error('deadline exceeded'), { name: 'TimeoutError' })) })
+    expect(screen.queryByTestId('run-background-jobs-stop-error')).toBeNull()
+  })
 })
+

@@ -130,7 +130,12 @@ export interface Crew {
   openaiOptions(): Promise<{ baseURL: string; apiKey: string }>;
   /** POST /v1/responses with `stream: true`; yields each event as it arrives. */
   streamResponse(body: CreateResponseRequest, options?: StreamOptions): AsyncGenerator<ResponseStreamEvent>;
-  /** GET /v1/responses/{id}?stream=true: pick a stream up after event `startingAfter`. */
+  /**
+   * GET /v1/responses/{id}?stream=true: pick a stream up after event `startingAfter`.
+   * A stream that starts with `response.created` (or at a `sequence_number` not past
+   * `startingAfter`) is the whole stream again, as the server sends for a cursor taken
+   * after a tool call: drop the text gathered so far and rebuild it from this one.
+   */
   resumeResponse(responseId: string, options?: StreamOptions & { startingAfter?: number }): AsyncGenerator<ResponseStreamEvent>;
   /** GET /v1/crew/events as an event stream. Pass the last `seq` you handled as `since` to resume. */
   streamEvents(options?: StreamOptions & { conversation?: string; bot?: string[]; since?: number }): AsyncGenerator<CrewEvent>;

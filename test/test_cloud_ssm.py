@@ -488,11 +488,18 @@ class TestSessionManagerPluginProbe:
             f"  {_PKG_TREE_REMEDY}",
         ]
 
-    def test_a_refusal_with_no_known_fix_still_installs(self, monkeypatch):
+    def test_a_refusal_with_no_known_fix_still_installs(self, monkeypatch, tmp_path):
         """A refused copy outside AWS's tree (a second account's Homebrew) can be
         shadowed by a fresh AWS install, so the installer still runs."""
+        # Both paths are the test's own: the rule resolves them and stats AWS's tree,
+        # and a macOS runner's real /opt/homebrew link leads into an AWS tree another
+        # account owns, which is the "no install" case.
+        brew_bin = tmp_path / "opt-homebrew-bin"
+        brew_bin.mkdir()
+        (brew_bin / "session-manager-plugin").write_text("")
+        monkeypatch.setattr(ssm, "_AWS_PKG_PLUGIN_PREFIX", str(tmp_path / "sessionmanagerplugin"))
         refusal = ssm.PluginRefusal(
-            path="/opt/homebrew/bin/session-manager-plugin",
+            path=str(brew_bin / "session-manager-plugin"),
             reason="executable is owned by another user (uid 1501)",
             remedy_command="",
         )

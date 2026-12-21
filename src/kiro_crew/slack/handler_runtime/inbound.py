@@ -1060,7 +1060,7 @@ async def _route_linked_thread(
     if interpret_commands and (
         _first_word in _BANG_TO_SLASH
         or _first_word in _NATIVE_BANG_COMMANDS
-        # ``!jobs`` answers here with the linked chat's pointer (preview on only).
+        # ``!jobs`` answers here with the linked chat's pointer.
         or _is_jobs_command(text)
     ):
         return LinkedRoute.UNROUTED

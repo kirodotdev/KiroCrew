@@ -673,19 +673,24 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             assert "only the plan text moves now" not in text
 
     def test_the_worker_splits_independent_parts_and_reports_a_large_line(self):
-        """A worker runs independent read-only or one-PR parts with a bounded bare
-        ``spawn_run`` batch, and hands a line that needs its own PR back as a
-        ``question`` the conductor decides, never as a person's ask. Parts are
-        independent by the result question; readers run freely, and no two writers
-        share a file."""
-        worker = " ".join(agent._WORKER_SYSTEM_PROMPT.split())
+        """A worker hands independent parts to sub-agents and hands a line that needs
+        its own PR back as a ``question`` the conductor decides, never as a person's
+        ask. Parts are independent by the result question; readers run freely, and no
+        two writers share a file or a checkout (one checkout is one git index, under
+        either sub-agent tool). The rule names no tool: under the ``kas_subagents``
+        preview the worker's ``spawn_run`` is switched off for the engine's own tool,
+        and each tool's own description carries how to call it."""
+        rule = agent._LEDGER_WORKER_RULES["split_line"]
+        flat = " ".join(rule.split())
         assert (
-            "neither needs the other's result; readers run freely, no two writers share a file."
-            in worker
+            "neither needs the other's result; readers run freely,"
+            " no two writers share a file or a checkout." in flat
         )
-        assert "one `spawn_run(tasks=[...])` batch the host's memory can hold" in worker
-        assert "spawned bare (no `agent`) with `model` pinned" in worker
-        assert "report `question` without `needs_human`" in worker
+        assert "Hand such parts to sub-agents at once" in flat
+        assert "report `question` without `needs_human`" in flat
+        for tool in ("spawn_run", "spawn_sub_agents", "invoke_sub_agent"):
+            assert tool not in rule, tool
+        assert rule in agent._WORKER_SYSTEM_PROMPT
 
     def test_prompt_names_its_own_skill_and_not_the_deprecated_alias(self, tmp_path, monkeypatch):
         """The procedure lives in ``goal-conductor``. ``goal-ledger-conductor`` is a

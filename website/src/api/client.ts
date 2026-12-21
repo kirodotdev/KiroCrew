@@ -27,10 +27,10 @@ import {
 import { edgeChallengeMessage, noteEdgeAuthChallenge } from './edgeAuthChallenge'
 import { flattenCrewApiError } from './crewApiError'
 import { AUTH_BANNER_BUTTON_CSS, AUTH_BANNER_CSS } from './authBannerStyles'
-import { announceCallerChange, openCallerChannel } from './callerChannel'
+import { CALLER_CHANGED_EVENT, announceCallerChange, openCallerChannel } from './callerChannel'
 import { isCameraPermissionDenied, qrScanSupported, scanQrCode } from './qrScan'
 import { beginArtifactWrite, endArtifactWrite } from '../lib/artifactWrites'
-import { withDeadline } from '../lib/withDeadline'
+import { withDeadline, type DeadlineOptions } from '../lib/withDeadline'
 import { installApiTransport } from './apiTransport'
 import { isDeadlineError, queryClient, refetchQueriesThatNeverLoaded } from './queryClient'
 import { installDesktopSignInRecovery, rearmDesktopSignIn, signInOrElse, __resetDesktopSignInForTests } from './desktopSignIn'
@@ -1434,8 +1434,9 @@ function withJournaledDeadline<T>(
   outer: AbortSignal | undefined,
   endpoint: string,
   attempt: (signal: AbortSignal) => Promise<T>,
+  options?: DeadlineOptions,
 ): Promise<T> {
-  return withDeadline(ms, outer, attempt).catch((error: unknown) => {
+  return withDeadline(ms, outer, attempt, options).catch((error: unknown) => {
     if (isDeadlineError(error)) {
       // `jfetch` already journals and pins a report when the inner fetch rejects
       // with a TimeoutError, so an attempt that uses `jfetch` arrives here with
@@ -1525,6 +1526,7 @@ function callerMayHaveChanged(): void {
   callerGeneration += 1
   refusedReads.clear()
   resetCrewChatIdCache()
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(CALLER_CHANGED_EVENT))
 }
 
 /**

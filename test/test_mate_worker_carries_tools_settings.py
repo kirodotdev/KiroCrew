@@ -450,16 +450,20 @@ GROUPED_WHOLE_CHAIN_DENIED = [
 def test_a_judged_grouped_deny_holds_a_chain_it_names_whole(
     bot, work, tmp_path, pattern, chain
 ) -> None:
-    """The judge reads each command of a chain on its own, so a grouped entry it
-    judges still holds a command it matches whole or by a leading piece, while a
-    command it cannot match runs under Trust."""
+    """The judge reads the whole line as kiro-cli does, so a grouped entry it judges
+    refuses a chain it matches whole; the worker still holds a command it may name
+    by a leading piece, while a command it cannot match runs under Trust."""
+    from kiro_crew.agent_sdk.kas_tool_view import unjudged_denies_for_command, worker_deny_records
+
     bot({"shell": {"deniedCommands": [pattern]}})
     batch = _worker_batch(tmp_path)
     record = batch[0][CREW_UNJUDGED_DENIES_KEY]
     assert [(item["entry"], item["conditional"]) for item in record] == [(pattern, True)]
+    held = unjudged_denies_for_command(worker_deny_records(record), f"{chain}; mkdir x")
+    assert held == (pattern,)
     trusted = HookManager(HooksConfig(auto_approve_tools=["*"]))
     for command, expected in (
-        (chain, (TOOL_DENY, "spec-unjudged-denies")),
+        (chain, (TOOL_DENY, "spec-denies")),
         ("mkdir folder", (TOOL_AUTO_APPROVE, "operator-grants")),
         ("mkdir folder; mkdir other", (TOOL_AUTO_APPROVE, "operator-grants")),
     ):
@@ -487,15 +491,19 @@ def test_a_judged_deny_holding_a_dollar_or_a_named_group_holds_a_chain_it_names_
 ) -> None:
     """A ``$`` assertion or a named group holds an ungrantable character as regex
     syntax, as a grouped alternation's ``|`` does, so such an entry the gate judges
-    also holds a command it matches whole or by a leading piece, while a command it
-    cannot match runs under Trust."""
+    refuses a chain it matches whole, and the worker still holds it, while a command
+    it cannot match runs under Trust. A ``$`` that ends the entry holds only at the
+    end of the line, so no leading piece before it is named."""
+    from kiro_crew.agent_sdk.kas_tool_view import unjudged_denies_for_command, worker_deny_records
+
     bot({"shell": {"deniedCommands": [pattern]}})
     batch = _worker_batch(tmp_path)
     record = batch[0][CREW_UNJUDGED_DENIES_KEY]
     assert [(item["entry"], item["conditional"]) for item in record] == [(pattern, True)]
+    assert unjudged_denies_for_command(worker_deny_records(record), chain) == (pattern,)
     trusted = HookManager(HooksConfig(auto_approve_tools=["*"]))
     for command, expected in (
-        (chain, (TOOL_DENY, "spec-unjudged-denies")),
+        (chain, (TOOL_DENY, "spec-denies")),
         ("mkdir folder", (TOOL_AUTO_APPROVE, "operator-grants")),
         ("mkdir folder; mkdir other", (TOOL_AUTO_APPROVE, "operator-grants")),
     ):
@@ -705,20 +713,21 @@ def test_worker_holds_commands_the_shared_deny_judge_declines(
     bot, work, tmp_path, pattern, command
 ) -> None:
     """A plain redirect comes off before the judge reads the command, so
-    ``touch file > log`` is refused as ``touch file`` is; a quoted one is unknown.
-    A command a redirect came off is never a definite no-match, so the hold stays
-    for one no entry names, and for ``mkdir folder > touch file``, which the entry
-    names as kiro-cli reads the whole line."""
+    ``touch file > log`` is refused as ``touch file`` is. The judge also reads the
+    whole line as kiro-cli does, so the entry refuses *command*, whose redirect or
+    comment the splitter does not read, and ``mkdir folder > touch file``. A command
+    a redirect came off is never a definite no-match, so the hold stays for one no
+    entry names."""
     settings = {"shell": {"deniedCommands": [pattern]}}
     bot(settings)
     batch = _worker_batch(tmp_path)
     trusted = HookManager(HooksConfig(auto_approve_tools=["*"]))
     for text, expected in (
-        (command, (TOOL_DENY, "spec-unjudged-denies")),
+        (command, (TOOL_DENY, "spec-denies")),
         ("touch file", (TOOL_DENY, "spec-denies")),
         ("touch file > log", (TOOL_DENY, "spec-denies")),
         ("mkdir folder > log", (TOOL_DENY, "spec-unjudged-denies")),
-        ("mkdir folder > touch file", (TOOL_DENY, "spec-unjudged-denies")),
+        ("mkdir folder > touch file", (TOOL_DENY, "spec-denies")),
         ("mkdir folder", (TOOL_AUTO_APPROVE, "operator-grants")),
     ):
         event = _own_request(_shell(text), batch, work)
@@ -726,21 +735,26 @@ def test_worker_holds_commands_the_shared_deny_judge_declines(
         assert (verdict.action, verdict.tier) == expected
     assert mate_spec_policy.unjudged_denies({"toolsSettings": settings}) == []
 
-    # Ordinary sessions still decline these shapes instead of adding a refusal.
+    # An ordinary session refuses what the entry matches whole too, and holds
+    # nothing: a shape the judge declines gets the session's usual answer.
     spec = {"name": "probe", "prompt": "p", "toolsSettings": settings}
     ordinary = [kas_agents.to_client_custom_agent("probe", spec, "p")]
     handle = _handle(ACP_BACKEND_KAS)
     handle._bound_cwd = str(work)
     KasHarness.record_session_projection(object.__new__(KasHarness), handle, ordinary, "probe")
-    event = _shell(command)
     stamped = handle._build_permission_event(_permission("own-sid"))
     assert stamped is not None
-    for field in _STAMPED:
-        setattr(event, field, getattr(stamped, field))
-    assert event.spec_denied_grant is not None
-    assert event.spec_unjudged_denies == ()
-    verdict = trusted.on_tool_call(event.title, **hook_gate_kwargs(event))
-    assert (verdict.action, verdict.tier) == (TOOL_AUTO_APPROVE, "operator-grants")
+    for text, expected in (
+        (command, (TOOL_DENY, "spec-denies")),
+        ("mkdir folder > log", (TOOL_AUTO_APPROVE, "operator-grants")),
+    ):
+        event = _shell(text)
+        for field in _STAMPED:
+            setattr(event, field, getattr(stamped, field))
+        assert event.spec_denied_grant is not None
+        assert event.spec_unjudged_denies == ()
+        verdict = trusted.on_tool_call(event.title, **hook_gate_kwargs(event))
+        assert (verdict.action, verdict.tier) == expected, text
 
 
 def test_an_ordinary_session_with_the_same_spec_is_unchanged(work) -> None:

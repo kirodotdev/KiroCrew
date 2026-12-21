@@ -441,7 +441,8 @@ async def list_items(request: web.Request) -> web.Response:
         await asyncio.to_thread(_attach_file_paths, store, items, source_id, caller_view)
         return web.json_response({"items": items, "total": total, "page": page, "limit": limit})
     else:
-        where, params = ["1=1"], []  # type: list[str], list[object]
+        where: list[str] = ["1=1"]
+        params: list[object] = []
         if item_type:
             where.append("i.item_type = ?")
             params.append(item_type)
@@ -727,7 +728,8 @@ async def list_entities(request: web.Request) -> web.Response:
     except ValueError:
         return web.json_response({"error": "invalid limit"}, status=400)
 
-    where, params = ["1=1"], []  # type: list[str], list[object]
+    where: list[str] = ["1=1"]
+    params: list[object] = []
     if etype:
         where.append("entity_type = ?")
         params.append(etype)
@@ -1047,7 +1049,8 @@ async def source_counts(request: web.Request) -> web.Response:
     item_type = request.query.get("type")
     status = request.query.get("status")
     namespace = request.query.get("namespace")
-    where, params = ["1=1"], []  # type: list[str], list[object]
+    where: list[str] = ["1=1"]
+    params: list[object] = []
     if item_type:
         where.append("item_type = ?")
         params.append(item_type)

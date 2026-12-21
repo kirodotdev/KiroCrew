@@ -1,6 +1,7 @@
 // Render-level coverage of what a card says when the provider refuses a sign-in
-// (the backend's closed `crew_oauth_callback_*` codes) and of the redirect
-// address the status feed reports for an org admin. The api mock, the McpTab
+// (the backend's closed `crew_oauth_callback_*` codes), of the line a sign-in the
+// engine did not save gets, and of the redirect address the status feed reports
+// for an org admin. The api mock, the McpTab
 // stub and the beforeEach are copied from ConnectionsPage.coverage.connect.test.tsx,
 // whose header explains the seams.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
@@ -102,6 +103,34 @@ async function refuse(slug: string, reason: string, extra: object = {}) {
 }
 
 const GENERIC = 'Notion did not complete the sign-in. Try connecting again.'
+
+describe('a sign-in that was not saved', () => {
+  const NOT_SAVED = 'Nothing was connected: MCP sign-ins are not saved. Chats ask you to sign in when they need it.'
+
+  async function grant(extra: object) {
+    mount()
+    fireEvent.click(await waitFor(() => within(card('notion')).getByRole('button', { name: 'Connect' })))
+    await waitFor(() => expect(card('notion')).toHaveAttribute('data-state', 'waiting-for-approval'))
+    mcpProbe.mockClear()
+    connectionsMintState.mockResolvedValue({ slug: 'notion', state: 'granted', token: 'tok1', ...extra })
+    await waitFor(() => expect(mcpProbe).toHaveBeenCalled(), { timeout: 8000 })
+  }
+
+  it('says so on the card once the sign-in is granted', async () => {
+    await grant({ not_saved: true })
+
+    const alert = await waitFor(() => within(card('notion')).getByRole('alert'))
+    await waitFor(() => expect(alert).toHaveTextContent(NOT_SAVED))
+    expect(alert).not.toHaveTextContent('Action failed')
+  }, 15000)
+
+  it('says nothing for a sign-in that was saved', async () => {
+    await grant({})
+
+    expect(within(card('notion')).queryByText(NOT_SAVED)).toBeNull()
+    expect(within(card('notion')).queryByRole('alert')).toBeNull()
+  }, 15000)
+})
 
 describe('a sign-in the provider refused', () => {
   it.each([

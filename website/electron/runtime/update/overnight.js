@@ -39,7 +39,10 @@
  * Time zone: the gateway's `overnight_update_tz` when it names a zone this
  * runtime can load, else the system zone. The loop sleeps at most 15 minutes at
  * a time and re-reads the wall clock, so sleep, a clock jump or a zone change is
- * seen on the next tick.
+ * seen on the next tick. The first tick past a night's 06:00 end writes one log
+ * line when that night never ran while the app was running (the computer asleep
+ * from before its window until after it, say); a wake inside a later night's
+ * window runs that night and names no earlier one.
  */
 
 const { noteRelaunch } = require("../../relaunch-intent");
@@ -256,6 +259,14 @@ function createOvernightUpdate({
   let stopped = true;
   let configuredZone = "";
   let tonight = null;
+  // Whether this run's last tick had the switch on: only then can a tick past a
+  // night's window tell that the night never ran in this run.
+  let watching = false;
+  // The nights whose window end a tick already saw in this run, so each line is written once.
+  const endedNights = new Set();
+  // The nights that ran in this run (a look for a staged build, a restart, or a
+  // skip), kept when a zone or clock change moves `tonight` to another date.
+  const ranNights = new Set();
 
   function nightState(night) {
     if (!tonight || tonight.night !== night) {
@@ -265,8 +276,21 @@ function createOvernightUpdate({
     return tonight;
   }
 
+  /** The first tick past a night's window: one line when that night never ran (asleep through it, say). */
+  function endWindow(night, zone, watched) {
+    if (endedNights.has(night)) return;
+    endedNights.add(night);
+    const rec = store.get(RECORD_KEY, null);
+    const ran = (rec && rec.night === night) || ranNights.has(night);
+    if (!watched || ran) return;
+    const [y, m, d] = night.split("-").map(Number);
+    const next = new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
+    log.info(`[update] overnight update: the night of ${night} ended before the update could run (this computer may have been asleep, or its clock or time zone changed); the next night's window is 00:00 to 06:00 on ${next} (${zone})`);
+  }
+
   function endNight(state, why) {
     state.done = true;
+    ranNights.add(state.night);
     log.info(`[update] overnight update skipped for ${state.night}: ${why}`);
     return CHUNK_MS;
   }
@@ -275,10 +299,19 @@ function createOvernightUpdate({
   async function step() {
     const setting = await refreshPreference({ store, gateway, log });
     if (setting && typeof setting.zone === "string") configuredZone = setting.zone;
-    if (!overnightPreference(store)) return CHUNK_MS;
+    if (!overnightPreference(store)) {
+      watching = false;
+      return CHUNK_MS;
+    }
     const at = now();
-    const { night, minutes } = localClock(at, resolveZone(configuredZone, readSystemZone));
-    if (minutes >= WINDOW_END_MINUTES) return CHUNK_MS;
+    const zone = resolveZone(configuredZone, readSystemZone);
+    const { night, minutes } = localClock(at, zone);
+    const watched = watching;
+    watching = true;
+    if (minutes >= WINDOW_END_MINUTES) {
+      endWindow(night, zone, watched);
+      return CHUNK_MS;
+    }
     const state = nightState(night);
     if (state.done) return CHUNK_MS;
     if (minutes < state.jitter) return Math.min(CHUNK_MS, (state.jitter - minutes) * 60 * 1000);
@@ -293,6 +326,7 @@ function createOvernightUpdate({
       if (state.checkedAt === null || at - state.checkedAt >= RECHECK_MS) {
         const first = state.checkedAt === null;
         state.checkedAt = at;
+        ranNights.add(night);
         try {
           if (first) lane.check();
           else lane.check({ installedOnly: true });
@@ -310,6 +344,7 @@ function createOvernightUpdate({
     if (!overnightPreference(store) || lane.pendingVersion() !== version) return PENDING_POLL_MS;
     store.set(RECORD_KEY, { night, from: running, to: version, at });
     state.done = true;
+    ranNights.add(night);
     log.info(`[update] overnight update: restarting ${running} -> ${version}`);
     try {
       await lane.install();

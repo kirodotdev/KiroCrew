@@ -305,10 +305,11 @@
  *
  * The dashboard is a standalone-display PWA whose viewport declares
  * viewport-fit=cover, so on a notched iPhone the web view spans the whole
- * screen. The shell insets its in-flow chrome once with `p-safe`; every `fixed`
+ * screen. The shell insets its in-flow chrome once with `p-safe-shell`; every `fixed`
  * surface escapes that padding and opts in on its own, which
  * src/test/safeArea.guard.test.ts enforces. Only the utilities this codebase
- * uses are emitted (`p-safe`, `p-safe-or-*`, `px-safe`, `pt-safe`, the four `<edge>-safe`, the four
+ * uses are emitted (`p-safe`, `p-safe-or-*`, `p-safe-shell`, `pl-`/`pr-rail-offset-*`,
+ * `inset-x-safe-shell`, `px-safe`, `pt-safe`, the four `<edge>-safe`, the four
  * `<edge>-safe-offset-*`, and `bottom-`/`left-safe-or-*`); anything else
  * compiles to nothing, and the guard test reads this file's `@utility` names so
  * a leftover like `me-safe` or an unemitted `top-safe-or-3` is caught rather
@@ -350,6 +351,36 @@
   padding-bottom: max(env(safe-area-inset-bottom), --value([*]));
   padding-left: max(env(safe-area-inset-left), --spacing(--value(number)));
   padding-left: max(env(safe-area-inset-left), --value([*]));
+}
+/* The in-flow shell's inset: `p-safe` on top and bottom, and on each side the
+ * shell's part of that side's inset (--safe-area-shell-*, design-tokens.css).
+ * In a portrait-shaped viewport a one-sided side inset is a status rail (the
+ * iPhone Duo outer display), whose controls sit at its top only, so content runs
+ * under it and the bars pinned at the top clear it with `pl-rail-offset-*` /
+ * `pr-rail-offset-*`. Elsewhere this is `p-safe`. */
+@utility p-safe-shell {
+  padding-top: var(--safe-area-top, env(safe-area-inset-top));
+  padding-right: var(--safe-area-shell-right, env(safe-area-inset-right));
+  padding-bottom: env(safe-area-inset-bottom);
+  padding-left: var(--safe-area-shell-left, env(safe-area-inset-left));
+}
+/* A bar pinned at the top of the screen: its own gutter plus the rail on that
+ * side (0 without one), so its controls never sit under the rail's clock. */
+@utility pl-rail-offset-* {
+  padding-left: calc(var(--safe-area-rail-left, 0px) + --spacing(--value(number)));
+  padding-left: calc(var(--safe-area-rail-left, 0px) + --value([*]));
+}
+@utility pr-rail-offset-* {
+  padding-right: calc(var(--safe-area-rail-right, 0px) + --spacing(--value(number)));
+  padding-right: calc(var(--safe-area-rail-right, 0px) + --value([*]));
+}
+/* The phone side-panel overlay covers the shell's content area and reserves the
+ * rail as padding with `pl-rail-offset-0` / `pr-rail-offset-0`. The side panel
+ * sets both rail variables to 0 for its rows. Fill width subtracts the full
+ * side insets (lib/safeAreaSideX.ts). */
+@utility inset-x-safe-shell {
+  left: var(--safe-area-shell-left, env(safe-area-inset-left));
+  right: var(--safe-area-shell-right, env(safe-area-inset-right));
 }
 /* Single-axis halves of `p-safe`, for a surface whose other edge is padded by
  * a child (a sheet whose footer clears the bottom inset itself). */

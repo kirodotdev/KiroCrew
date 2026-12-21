@@ -327,7 +327,7 @@ export const SHORTCUT_LABEL_KEY: Record<string, string> = {
   'list-outdent': 'hooks.useKeyboardShortcuts.outdent_list_line',
   'stash-prompt': 'components.promptStash.shortcut_label',
   'agent-monitor': 'hooks.useKeyboardShortcuts.open_agent_monitor',
-  'move-to-background': 'hooks.useKeyboardShortcuts.move_running_commands_to_background',
+  'move-to-background': 'hooks.useKeyboardShortcuts.move_running_tasks_to_background',
   'stop-speaking': 'hooks.useKeyboardShortcuts.stop_speaking',
   // Reused: the composer's Stop button, which this key presses.
   'notification-prev': 'hooks.useKeyboardShortcuts.previous_notification',

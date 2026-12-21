@@ -718,10 +718,11 @@ def _css_read_block_body(text: str, i: int) -> tuple[str, int]:
 
 
 def _scan_css_blocks(text: str):
-    """Yield ``(prelude, body)`` for each top-level ``{...}`` block in ``text``.
+    """Yield ``(prelude, body, body_start)`` for each top-level ``{...}`` block.
 
     ``prelude`` is the raw text since the previous block/brace; ``body`` is the
-    raw block content. String/url/comment-stripped text is expected; braces
+    raw block content, which starts at offset ``body_start`` of ``text``.
+    String/url/comment-stripped text is expected; braces
     inside strings or ``url()`` are ignored so splitting happens on real
     top-level braces only.
     """
@@ -738,9 +739,10 @@ def _scan_css_blocks(text: str):
             continue
         if c == "{":
             prelude = text[prelude_start:i]
-            body, i = _css_read_block_body(text, i + 1)
+            body_start = i + 1
+            body, i = _css_read_block_body(text, body_start)
             prelude_start = i
-            yield prelude, body
+            yield prelude, body, body_start
             continue
         if c == "}":
             # Stray/unbalanced close brace — reset the prelude and move on.
@@ -809,11 +811,14 @@ def _css_split_top_level(text: str, sep: str) -> list[str]:
 
 
 def _iter_css_rules(text: str):
-    """Yield ``(selectors, decls)`` for each flat CSS rule in ``text``.
+    """Yield ``(selectors, decls, offset, head)`` for each flat CSS rule in ``text``.
 
     Comments are stripped first. ``selectors`` is the comma-split, lowercased
     selector group; ``decls`` is a list of ``(prop, value)`` with prop
     lowercased and value lowered + stripped of a trailing ``!important``.
+    ``head`` is the rule's own selector text, without a ``;``-ended statement
+    (``@charset "x";``) before it, and ``offset`` is where ``head`` starts in
+    the comment-stripped text (``_css_line_of`` turns it into a line of ``text``).
 
     The tokenizer is a string-aware state machine: it splits on real top-level
     braces only, treating ``{``/``}``/``;`` inside quoted strings and ``url()``
@@ -827,12 +832,12 @@ def _iter_css_rules(text: str):
     yield from _iter_css_rules_level(stripped)
 
 
-def _iter_css_rules_level(text: str):
-    for prelude, body in _scan_css_blocks(text):
+def _iter_css_rules_level(text: str, base: int = 0):
+    for prelude, body, body_start in _scan_css_blocks(text):
         if _css_has_top_level_brace(body):
             # At-rule group (e.g. @media): recurse into its nested rules and do
             # not emit the group prelude, so a consumer only sees leaf rules.
-            yield from _iter_css_rules_level(body)
+            yield from _iter_css_rules_level(body, base + body_start)
             continue
         selectors = [s.strip().lower() for s in _css_split_top_level(prelude, ",") if s.strip()]
         if not selectors:
@@ -848,7 +853,23 @@ def _iter_css_rules_level(text: str):
                 val = val[: -len("!important")].strip()
             if prop and val:
                 decls.append((prop, val))
-        yield selectors, decls
+        head = _css_split_top_level(prelude, ";")[-1].lstrip()
+        yield selectors, decls, base + body_start - 1 - len(head), head
+
+
+def _refusal_excerpt(s: str) -> str:
+    """Pack text quoted in a refusal: one line, at most 80 characters."""
+    s = " ".join(s.split())
+    return s if len(s) <= 80 else s[:77] + "..."
+
+
+def _css_line_of(text: str, offset: int) -> int:
+    """1-based line of ``text`` at ``offset`` of ``_CSS_COMMENT_RE.sub(" ", text)``."""
+    for m in _CSS_COMMENT_RE.finditer(text):
+        if m.start() >= offset:
+            break
+        offset += len(m.group(0)) - 1  # the comment was replaced by one space
+    return text.count("\n", 0, offset) + 1
 
 
 def _css_len_ge(val: str, unit: str, threshold: float) -> bool:
@@ -970,25 +991,30 @@ def _validate_overrides_css(text: str, *, enforce_font_pins: bool = False) -> st
     the pin, so the preference is protected either way; refusing the *install* is
     what keeps the manifest the single route for new packs.
     """
-    if _THEME_CSS_DENY_RE.search(text) or _THEME_CSS_DENY_RE.search(
-        _css_denylist_normalize(text)
-    ):
+    m = _THEME_CSS_DENY_RE.search(text)
+    if m:
+        line = text.count("\n", 0, m.start()) + 1
+        found = _refusal_excerpt(m.group(0))
+        return f"overrides.css uses a forbidden pattern on line {line}: {found}"
+    m = _THEME_CSS_DENY_RE.search(_css_denylist_normalize(text))
+    if m:
         return (
-            "overrides.css uses a forbidden pattern (@import / external url() / "
-            "expression() / javascript: / -moz-binding)"
+            "overrides.css uses a forbidden pattern written with CSS comments or "
+            f"escapes: {_refusal_excerpt(m.group(0))}"
         )
     low = text.lower()
     for sel in _THEME_CSS_FORBIDDEN:
-        if sel in low:
-            return f"overrides.css targets a forbidden selector: {sel}"
-    for selectors, decls in _iter_css_rules(text):
+        at = low.find(sel)
+        if at != -1:
+            line = low.count("\n", 0, at) + 1
+            return f"overrides.css targets a forbidden selector on line {line}: {sel}"
+    for selectors, decls, offset, head in _iter_css_rules(text):
         violation = _overrides_layout_violation(selectors, decls)
-        if violation:
-            return violation
-        if enforce_font_pins:
+        if not violation and enforce_font_pins:
             violation = _overrides_font_violation(selectors, decls)
-            if violation:
-                return violation
+        if violation:
+            rule = _refusal_excerpt(head)
+            return f"{violation}, in '{rule}' on line {_css_line_of(text, offset)}"
     return None
 
 
@@ -998,11 +1024,10 @@ def _validate_overlay_html(text: str, name: str) -> str | None:
     Defense-in-depth only — the runtime CSP + sandboxed iframe are the real
     control (see the _THEME_HTML_DENY_RE note). Rejects the obvious mistakes.
     """
-    if _THEME_HTML_DENY_RE.search(text):
-        return (
-            f"'{name}' uses a forbidden pattern (external <script src>, fetch/XHR "
-            "to a URL, or cookie/localStorage/sessionStorage access)"
-        )
+    m = _THEME_HTML_DENY_RE.search(text)
+    if m:
+        line = text.count("\n", 0, m.start()) + 1
+        return f"'{name}' uses a forbidden pattern on line {line}: {_refusal_excerpt(m.group(0))}"
     return None
 
 

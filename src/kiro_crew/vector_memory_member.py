@@ -708,8 +708,12 @@ def apply_consolidation(
                     importance = float(item.get("importance", 0.5))
                 except (TypeError, ValueError):
                     continue
+                # A lone surrogate is JSON-legal but not UTF-8 encodable: the
+                # lookup below binds the text, and a raise there would roll back
+                # the whole span, so the item is skipped instead.
                 if (
                     not _EPISODIC_TEXT_MIN <= len(text) <= _EPISODIC_TEXT_MAX
+                    or not utf8_encodable(text)
                     or _contains_injection(text)
                     or not isinstance(tags, list)
                     or any(not isinstance(tag, str) for tag in tags)
@@ -837,7 +841,9 @@ def apply_consolidation(
                             memory_schema.facet_stamp_params(f"key:{key}", facets),
                         )
             entry = result.get("history_entry")
-            if isinstance(entry, str) and entry.strip():
+            # The history line is stored as text too: one that is not UTF-8
+            # encodable is left out, as a blank one is, and the span applies.
+            if isinstance(entry, str) and entry.strip() and utf8_encodable(entry):
                 self._append_history(entry)
             # Present only when nonzero, so a clean span's receipt keeps its shape.
             if fields_dropped:
