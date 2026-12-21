@@ -6,6 +6,7 @@ name: a channel conversation the model names "《三体》读后感" is stored a
 "《三体》读后感", and a past session summarised as "阅读《三体》" shows
 "阅读《三体》" in the Older-sessions pane, the same marks the dashboard title keeps.
 """
+
 from __future__ import annotations
 
 from types import SimpleNamespace
