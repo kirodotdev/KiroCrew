@@ -16,13 +16,13 @@ from unittest.mock import patch
 
 import pytest
 from chat_runtime_sharing_helpers import _PlacementProvider
+from shared_crew_gate import shared_crew  # noqa: F401
 
 from kiro_crew.acp import chat_runtime_sharing_fabric as sharing_fabric
 from kiro_crew.acp_backends import ACP_BACKEND_KAS
 from kiro_crew.config import loader as L
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.providers import chat_share, chat_share_fabric
-from kiro_crew.shared_crew import preview
 
 #: The head's sharing rules are the runtime fabric's; main's preview answer is
 #: pinned by main's own copy of these tests (Guard 3).
@@ -47,17 +47,6 @@ _KEYS = [
 ]
 
 
-@pytest.fixture(params=[False, True], ids=["one-user", "shared-crew"])
-def shared_crew(request, monkeypatch):
-    """The Shared Crew release gate, off and on: the pool is the same either way."""
-    monkeypatch.delenv(preview.PREVIEW_ENV, raising=False)
-    monkeypatch.setattr(preview, "_boot_stored", False)
-    if request.param:
-        monkeypatch.setenv(preview.PREVIEW_ENV, "1")
-    assert preview.preview_enabled() is request.param
-    return request.param
-
-
 def _reason(session_key: str) -> str:
     return sharing_fabric.chat_sharing_ineligible_reason(
         session_key=session_key,
@@ -72,7 +61,8 @@ def _reason(session_key: str) -> str:
     )
 
 
-def test_every_caller_takes_the_one_pool(shared_crew):
+@pytest.mark.usefixtures("shared_crew")
+def test_every_caller_takes_the_one_pool():
     assert {sharing_fabric.share_principal_of(k) for k in _KEYS} == {sharing_fabric.POOL_PRINCIPAL}
 
 
@@ -80,12 +70,14 @@ def test_no_key_has_no_pool():
     assert sharing_fabric.share_principal_of("") == ""
 
 
+@pytest.mark.usefixtures("shared_crew")
 @pytest.mark.parametrize("session_key", _KEYS)
-def test_every_caller_s_origin_shares(shared_crew, session_key):
+def test_every_caller_s_origin_shares(session_key):
     assert _reason(session_key) == ""
 
 
-def test_a_sub_agent_is_never_placed_here(shared_crew):
+@pytest.mark.usefixtures("shared_crew")
+def test_a_sub_agent_is_never_placed_here():
     """A sub-agent rides its parent's process (session sharing), never this pool."""
     assert _reason("subagent:chat-1-1790000000:abc") == "origin_not_dashboard"
 
@@ -135,7 +127,8 @@ def _resolve(provider):
     return asyncio.run(scenario())
 
 
-def test_the_placement_gives_two_people_s_chats_and_an_app_turn_one_key(shared_crew):
+@pytest.mark.usefixtures("shared_crew")
+def test_the_placement_gives_two_people_s_chats_and_an_app_turn_one_key():
     """Nothing a person or an app is enters the key: their starts join one process."""
     owner = _resolve(_KeyedProvider("dashboard:chat-1-1790000000"))
     teammate = _resolve(_KeyedProvider("dashboard:chat-2-1790000001"))

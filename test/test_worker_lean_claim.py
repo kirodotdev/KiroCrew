@@ -15,6 +15,7 @@ import inspect
 from types import SimpleNamespace
 
 import pytest
+from shared_crew_gate import shared_crew  # noqa: F401
 
 from kiro_crew import execution_context, turn_class
 from kiro_crew import worker_mcp_selection as sel
@@ -774,6 +775,14 @@ def test_a_step_on_a_pooled_gateway_pays_what_it_paid(world):
     assert turn_class.own_scope("wf-pool:run1:0") is False
     turn_class.forget()
     assert _claim_price("wf-pool:run1:0") == ""
+
+
+@pytest.mark.usefixtures("shared_crew")
+@pytest.mark.parametrize("key", [KEY, "wf-pool:run1:0"])
+def test_no_caller_of_the_pool_is_priced_apart_with_shared_crew_on_or_off(world, key):
+    """The owner's chat and a workflow step, teammates admitted or not: both take the one
+    pool, so on an engine that shares neither is kept on an engine of its own."""
+    assert turn_class.own_scope(key) is False
 
 
 @pytest.mark.parametrize("key", ["wf-pool:run1:0", "cron:job-1", "dashboard:chat-9-1"])

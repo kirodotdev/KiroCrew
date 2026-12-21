@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from shared_crew_gate import shared_crew  # noqa: F401
 
 from kiro_crew import runtime_ownership as ro
 from kiro_crew.acp import chat_runtime_sharing_fabric as sharing_fabric
@@ -133,6 +134,18 @@ def test_anything_but_the_owner_s_own_open_kas_process_takes_the_bg_runtime(case
     )
     assert session is None
     runtime.create_session.assert_not_awaited()
+
+
+@pytest.mark.usefixtures("shared_crew")
+def test_an_owner_chat_s_task_joins_its_pool_process_with_shared_crew_on_or_off():
+    """The placement keys the owner's chat in the one pool, teammates admitted or not, and
+    the chat's background task joins the process that chat holds."""
+    scope = sharing_fabric.share_principal_of(OWNER)
+    assert scope == POOL
+    runtime = _Runtime()
+    table, _placed, session = _scenario(runtime, key_scope=scope)
+    assert session is not None and session.runtime is runtime
+    assert table.leases_on_runtime(runtime) == 2
 
 
 def test_a_refused_start_gives_the_lease_back_and_falls_back():
