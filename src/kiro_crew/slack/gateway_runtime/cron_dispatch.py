@@ -587,6 +587,7 @@ async def _cron_stream_with_posttoken_resume(
     directives_completed: set[str] | None = None,
     mcp_servers_called: set[str] | None = None,
     on_resume: Callable[[], None] | None = None,
+    live_tab: tuple[Any, str] | None = None,
     **stream_kwargs: Any,
 ) -> tuple[str, float | None]:
     """Run a cron agent turn, resuming once per model after a post-token transient error.
@@ -648,9 +649,20 @@ async def _cron_stream_with_posttoken_resume(
     server each tool call of the turn names is added to *mcp_servers_called*
     when the caller passes one, for the job's MCP check
     (``cron_service.mcp_check``).
+
+    *live_tab*, the dashboard state and the slot key of the job's tab whose live
+    stream record the caller opened (``crew_api_chat_stream.open_run``), gets the
+    text the run delivers as it streams: through a ``StreamRedactor`` as the
+    dashboard's wire is, cut at each tool call and at each continue, and dropped
+    where a refusal hop cuts it, so the record holds what the delivered text holds.
     """
+    from copy import copy
+
+    from kiro_crew.agent_sdk.drivers.acp_vocab import EVENT_TOOL_CALL
     from kiro_crew.cron_turn_agents import cron_turn_agent
+    from kiro_crew.dashboard import crew_api_chat_stream as _live_stream
     from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
+    from kiro_crew.security import StreamRedactor
     from kiro_crew.session_directive import strip_quoted_markers
 
     _refuse_person_only = person_only_directive_refuser(
@@ -664,18 +676,53 @@ async def _cron_stream_with_posttoken_resume(
     refusal = RefusalHopText()
     delivered = ""
 
+    live_state, live_key = live_tab or (None, "")
+    wsred = StreamRedactor()
+    # wsred as the record's last cut left it, which a refusal hop withdrawing the
+    # text after that cut restores.
+    mark = copy(wsred)
+
+    def _live(text: str) -> None:
+        if live_key and text:
+            _live_stream.note_text(live_state, live_key, text)
+
+    def _live_cut() -> None:
+        # A tool call or a continue ends the record's item, not the text: a run wsred
+        # still holds may start a value the text after the cut ends, so it opens the
+        # item after the cut, redacted with that text.
+        nonlocal mark
+        if live_key:
+            _live(wsred.release_at_boundary())
+            mark = copy(wsred)
+            _live_stream.cut(live_state, live_key)
+
     def _on_chunk(chunk: str) -> None:
         nonlocal delivered
         parts.append(chunk)
         delivered += chunk
+        if live_key:
+            _live(wsred.feed(chunk) + wsred.release_sentence_end())
 
     async def _on_event(event: Any) -> None:
-        nonlocal delivered
+        nonlocal delivered, wsred
+        before = delivered
         delivered = refusal.fold(event, delivered)
         server = getattr(event, "mcp_server_name", "")
         if mcp_servers_called is not None and isinstance(server, str) and server:
             mcp_servers_called.add(server)
         await _refuse_person_only(event)
+        if live_key:
+            if event.kind == EVENT_TOOL_CALL:
+                _live_cut()
+            elif len(delivered) < len(before):
+                # The hop withdraws the text since the last cut, so the redactor goes
+                # back to the cut: the text before it, and a run it still held there,
+                # redact the fallback's text as the delivered text does.
+                wsred = copy(mark)
+                _live_stream.drop(live_state, live_key)
+            elif len(delivered) > len(before):
+                # The refused text put back at the turn's end.
+                _live(wsred.feed(delivered[len(before) :]))
 
     preserved = ""
     unanswered = ""
@@ -721,6 +768,7 @@ async def _cron_stream_with_posttoken_resume(
                         agent_started=agent_started and not _resume_used,
                         **stream_kwargs,
                     )
+                _live(wsred.flush())
                 # A directive tool result the reply quotes is protocol, not the run's result.
                 return strip_quoted_markers(preserved + text), carried_credits
             except Exception as exc:
@@ -755,6 +803,7 @@ async def _cron_stream_with_posttoken_resume(
                     unanswered = "" if delivered[refusal.start :].strip() else refusal.kept
                     parts.clear()
                     refusal, delivered = RefusalHopText(kept=unanswered), ""
+                    _live_cut()
                     # The failed continuation's own spend, before the next
                     # continuation's carry_over() zeroes it (see below).
                     # A wake's snapshot leaves the published total for the caller's read,
@@ -793,6 +842,9 @@ async def _cron_stream_with_posttoken_resume(
                 # stream_and_collect's does from ``refused_text``, so a continue that
                 # throttles before any text still hands it to the next candidate.
                 refusal, delivered = RefusalHopText(kept=unanswered), ""
+                # The continuation's fold starts over, so the record's item does too: a
+                # refusal hop in it withdraws only the continuation's own text.
+                _live_cut()
                 # Snapshot the interrupted prompt's billing NOW: sending the
                 # continuation runs AcpPromptStats.carry_over(), which zeroes the
                 # per-turn credit counter, and the caller's single post-turn read

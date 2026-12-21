@@ -195,6 +195,12 @@ async def _cron_run_single(
     # What the run's turns before its last wake turn used, which that turn's start zeroes.
     _jobs_usage: Any = None
     _jobs_stats: Any = None  # the stats object the last wake turn found, before it began
+    # The live stream record of the job's tab this run opened: its slot key and turn.
+    _live_run: tuple[str, int] | None = None
+    # Imported here: this function runs on the gateway's globals.
+    from kiro_crew.dashboard import crew_api_chat_stream
+    from kiro_crew.dashboard.turn_end_event import ran_result
+
     try:
         assert self.sessions is not None
         assert self.ctx_builder is not None
@@ -573,8 +579,18 @@ async def _cron_run_single(
             ),
             on_deny_hit=_gate.note_deny_hit,
         )
+        # A Crew API reader of the job's tab follows this run: its turns run here, not
+        # in the tab's slot, so no turn opens there. Opened only where delivery writes
+        # the tab (``cron_delivery``), so a job hidden from chat streams into none.
+        # A run that reads its own KAS background jobs (``background_settle``) opens
+        # none either, as the turns their ends start run after the prompt, outside it.
+        if job.persistent_session and not job.hide_in_chat and not _jobs_on:
+            _live_run = crew_api_chat_stream.open_run(self.dashboard_state, session_key)
         result_text, _carried_credits = await _cron_stream_with_posttoken_resume(
-            client, full_message, **_turn_kwargs
+            client,
+            full_message,
+            live_tab=(self.dashboard_state, _live_run[0]) if _live_run is not None else None,
+            **_turn_kwargs,
         )
         _prompt_stop = _turn_stop["reason"]
         # Settled for the prompt now: a cancel during the wait keeps what it delivered.
@@ -925,6 +941,10 @@ async def _cron_run_single(
                 # job a fresh one, and leave this key registered.
                 job._cron_retry_session_key = session_key  # type: ignore[attr-defined]
                 job._cron_rerun_returned = None  # type: ignore[attr-defined]
+                if _live_run is not None:
+                    # The dead attempt's record ends here; the retry opens its own, or none.
+                    crew_api_chat_stream.close_turn(self.dashboard_state, *_live_run, "incomplete")
+                    _live_run = None
                 return await retry(job)
             except Exception as _retry_exc:
                 _returned = getattr(job, "_cron_rerun_returned", None)
@@ -1079,6 +1099,25 @@ async def _cron_run_single(
         running_bot_turns.end(_bot_turn)  # first, so nothing below can skip it; never raises
         if _jobs_admitted:
             _jobs_settle.release(session_key)
+        if _live_run is not None:
+            # After the result's rows are in the tab, and before the release below, where a
+            # turn of the tab's own can start. It ends as a typed turn's does: cancelled for a
+            # run a Cancel took, failed for one the reaper took, otherwise by its stop reason.
+            # The job's own verdict (a refused call, a failed reset) stays on its history row.
+            _teardown = self.cron_svc.run_teardown(job.id) if self.cron_svc is not None else ""
+            crew_api_chat_stream.close_turn(
+                self.dashboard_state,
+                *_live_run,
+                (
+                    "cancelled"
+                    if _teardown == "cancelled"
+                    else (
+                        ran_result(_turn_stop["reason"] or "", terminal=True)
+                        if _result_delivered and _teardown != "reaped"
+                        else "failed"
+                    )
+                ),
+            )
         assert self.sessions is not None
         # Before the reset below: a turn that consumed the post-compaction
         # flag but never landed, or whose backend compacted the session,
