@@ -456,6 +456,51 @@ def test_posix_spellings_are_not_folded(
     assert not security.path_contains_sensitive(path)
 
 
+def _aws_file_named(monkeypatch: pytest.MonkeyPatch, value: str) -> list[str]:
+    """Name *value* as the one AWS file, with a resolver that answers as Win32 opens.
+
+    Only a ``\\\\?\\`` path keeps a trailing dot or space; any other spelling opens the
+    file without it. Returns the paths the gate asks the resolver about.
+    """
+    asked: list[str] = []
+
+    def resolver(paths: list[str]) -> list[str | None]:
+        asked.extend(paths)
+        return [p if p.startswith("\\\\?\\") else p.rstrip(". ") for p in paths]
+
+    environ = security.paths.os.environ
+    for name in security.paths._AWS_FILE_ENVS:
+        monkeypatch.delitem(environ, name, raising=False)
+    monkeypatch.setitem(environ, security.paths._AWS_FILE_ENVS[0], value)
+    monkeypatch.setattr(security.paths, "_realpaths_of_files_in_folders", resolver)
+    return asked
+
+
+@pytest.mark.usefixtures("windows")
+def test_a_verbatim_only_aws_file_leaves_the_file_at_its_plain_name_alone(monkeypatch) -> None:
+    """``\\\\?\\C:\\work\\credentials.`` and ``C:\\work\\credentials`` are two files."""
+    named = "\\\\?\\C:\\work\\credentials."
+    asked = _aws_file_named(monkeypatch, named)
+    for gate in (security.is_sensitive_path, security.is_sensitive_write_path):
+        assert gate(named)
+        assert not gate(r"C:\work\credentials")
+        assert not gate(r"C:\work\credentials.")  # Win32 opens the file above
+    assert named in asked
+    assert r"C:\work\credentials." not in asked
+
+
+@pytest.mark.usefixtures("windows")
+def test_an_aws_file_named_by_an_alias_is_fenced_by_its_plain_name_too(monkeypatch) -> None:
+    """``\\\\?\\C:\\work\\credentials`` and ``C:\\work\\credentials`` are one file."""
+    named = "\\\\?\\C:\\work\\credentials"
+    _aws_file_named(monkeypatch, named)
+    for gate in (security.is_sensitive_path, security.is_sensitive_write_path):
+        assert gate(named)
+        assert gate(r"C:\work\credentials")
+        assert gate(r"c:/WORK/Credentials")
+        assert not gate(r"C:\work\notes.md")
+
+
 @pytest.mark.usefixtures("windows")
 def test_a_percent_variable_is_judged_as_the_literal_the_tool_writes(monkeypatch) -> None:
     # The tool keeps ``%VAR%`` literal, so from HOME this spelling writes CRED; the

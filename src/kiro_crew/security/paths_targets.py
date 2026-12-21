@@ -54,6 +54,7 @@ from .paths_resolver import (
     _absolutized,
     _expanded_env_root,
     _expanded_spellings,
+    _fold_same_file_alias,
     _fold_windows_alias,
     _keeps_short_name,
     _lexical_root,
@@ -1090,7 +1091,8 @@ def _resolve_root_anchors(logical_home: str, *, aws_files: bool = True) -> _Reso
     # An AWS file as written and as botocore expands it, read verbatim like an override root.
     # An expansion that opens with ``~account`` goes to the resolver as it is, which looks the
     # account up off the event loop; a Windows alias of a local path goes by its plain
-    # spelling as well. Every other spelling is made absolute here.
+    # spelling as well, where that names the same file. Every other spelling is made
+    # absolute here.
     moved: dict[str, None] = {}
     for value in filter(None, map(os.environ.get, _AWS_FILE_ENVS if aws_files else ())):
         expanded = os.path.expandvars(value)
@@ -1101,7 +1103,7 @@ def _resolve_root_anchors(logical_home: str, *, aws_files: bool = True) -> _Reso
                 continue
             if as_written or not spelling.startswith("~"):
                 spelling = _absolutized(spelling)
-            moved.update(dict.fromkeys((spelling, _fold_windows_alias(spelling))))
+            moved.update(dict.fromkeys((spelling, _fold_same_file_alias(spelling))))
     named = [path for path in files if path] + list(moved)
     found = dict(zip(named, _realpaths_of_files_in_folders(named)))
 

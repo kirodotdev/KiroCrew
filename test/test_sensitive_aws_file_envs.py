@@ -251,7 +251,7 @@ def test_a_windows_alias_is_fenced_by_its_plain_spelling(
     def fold(path: str) -> str:
         return path.replace(str(tmp_path / "alias-prefix"), "", 1)
 
-    monkeypatch.setattr(security_paths, "_fold_windows_alias", fold)
+    monkeypatch.setattr(security_paths, "_fold_same_file_alias", fold)
     monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", alias)
     assert _refused(str(marker))
 
