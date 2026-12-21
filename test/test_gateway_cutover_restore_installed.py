@@ -37,10 +37,35 @@ def _recording_run_cmd(monkeypatch, *, restart_rc: int = 0) -> list[list[str]]:
         calls.append(list(cmd))
         if cmd[:1] == ["systemd-run"]:
             return (restart_rc, "", "" if restart_rc == 0 else "boom")
+        if cmd[:3] == ["systemctl", "--user", "show"]:
+            # The base unit's program: an installed executable, so a restore may go on.
+            exe = _INSTALLED_BIN
+            return (0, f"ExecStart={{ path={exe} ; argv[]={exe} gateway ; }}\n", "")
         return (0, "", "")
 
     monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
     return calls
+
+
+#: The installed build's program the stubbed base unit runs; set per test below.
+_INSTALLED_BIN = ""
+
+
+@pytest.fixture(autouse=True)
+def _an_installed_build(_floor_monkeypatch, tmp_path):
+    """An executable outside every checkout, as an installed ``kirocrew`` is."""
+    exe = tmp_path / "installed" / "bin" / "kirocrew"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o755)
+    _floor_monkeypatch.setattr(sys.modules[__name__], "_INSTALLED_BIN", str(exe))
+
+
+@pytest.fixture(autouse=True)
+def _this_process_runs_a_checkout(_floor_monkeypatch, tmp_path):
+    """The gateway under test runs a worktree, as after an applied cutover; the tests
+    of a staged cutover that never ran say otherwise themselves."""
+    _floor_monkeypatch.setattr(live_mod.service, "_running_checkout", lambda: tmp_path / "wt")
 
 
 async def _make_live_first(monkeypatch, tmp_path):
@@ -83,6 +108,51 @@ async def test_a_second_request_after_commit_is_restart_pending(monkeypatch, tmp
     assert (await restore_installed._restore_installed())["ok"] is True
     res = await restore_installed._restore_installed()
     assert res["ok"] is False and res["code"] == "restart_pending"
+
+
+@pytest.mark.asyncio
+@_POSIX_ONLY
+async def test_a_held_gateway_restart_refuses_the_restore_before_any_write(monkeypatch, tmp_path):
+    """A restart claimed elsewhere (``POST /api/restart``, an update apply) could land
+    between the restore's writes, so the restore refuses it as the cutover does."""
+    from kiro_crew import restart_pending
+
+    _wt, ptr, dropin = await _make_live_first(monkeypatch, tmp_path)
+    before = ptr.read_text(), dropin.read_text()
+    calls = _recording_run_cmd(monkeypatch)
+    holder = object()
+    restart_pending.hold(holder)
+    try:
+        res = await restore_installed._restore_installed()
+    finally:
+        restart_pending.release(holder)
+    assert res["ok"] is False and res["code"] == "restart_pending"
+    assert (ptr.read_text(), dropin.read_text()) == before
+    assert not [c for c in calls if c[:1] == ["systemd-run"]]
+
+
+@pytest.mark.asyncio
+@_POSIX_ONLY
+async def test_a_restart_held_while_waiting_for_the_lock_refuses_under_it(monkeypatch, tmp_path):
+    """The second read under ``_MAKE_LIVE_LOCK``: a restart held after the early check
+    still refuses, before the snapshot the writes would roll back to."""
+    from kiro_crew import restart_pending
+
+    _wt, ptr, dropin = await _make_live_first(monkeypatch, tmp_path)
+    before = ptr.read_text(), dropin.read_text()
+    _recording_run_cmd(monkeypatch)
+    real_held = restart_pending.held
+    reads = []
+
+    def held_from_the_second_read() -> bool:
+        reads.append(True)
+        return len(reads) > 1 or real_held()
+
+    monkeypatch.setattr(restart_pending, "held", held_from_the_second_read)
+    res = await restore_installed._restore_installed()
+    assert res["ok"] is False and res["code"] == "restart_pending"
+    assert len(reads) == 2
+    assert (ptr.read_text(), dropin.read_text()) == before
 
 
 @pytest.mark.asyncio
@@ -141,6 +211,230 @@ async def test_failed_restart_unwinds_pointer_and_dropin(monkeypatch, tmp_path):
     # The restored override is reloaded so the loaded unit matches the disk again.
     assert calls[-1] == ["systemctl", "--user", "daemon-reload"]
     assert live_mod._MAKE_LIVE_COMMITTED is False
+
+
+@pytest.mark.asyncio
+@_POSIX_ONLY
+async def test_a_refused_compensating_reload_is_not_reported_as_rolled_back(monkeypatch, tmp_path):
+    """The files are back but the manager kept the base unit loaded, so the answer must
+    not claim the previous state was restored."""
+    _wt, ptr, dropin = await _make_live_first(monkeypatch, tmp_path)
+    before = ptr.read_text(), dropin.read_text()
+    _recording_run_cmd(monkeypatch, restart_rc=1)
+    reloads = iter([True, False])
+    monkeypatch.setattr(
+        live_mod.gateway_service.SystemdBackend,
+        "reload",
+        AsyncMock(side_effect=lambda: next(reloads)),
+    )
+
+    res = await restore_installed._restore_installed()
+
+    assert res["ok"] is False and res["code"] == "restart_failed"
+    assert res["rolled_back"] is False
+    assert (ptr.read_text(), dropin.read_text()) == before
+
+
+@pytest.mark.asyncio
+@_POSIX_ONLY
+async def test_a_base_unit_whose_program_is_gone_is_unwound_before_the_restart(
+    monkeypatch, tmp_path
+):
+    """With the drop-in gone the unit runs its base ExecStart; when that program is no
+    longer there the restart would stop the gateway for good, so the restore unwinds."""
+    _wt, ptr, dropin = await _make_live_first(monkeypatch, tmp_path)
+    before = ptr.read_text(), dropin.read_text()
+    calls: list[list[str]] = []
+    gone = tmp_path / "removed" / "bin" / "kirocrew"
+
+    async def fake_run_cmd(cmd, **kw):
+        calls.append(list(cmd))
+        if cmd[:3] == ["systemctl", "--user", "show"]:
+            return (0, f"ExecStart={{ path={gone} ; argv[]={gone} gateway ; }}\n", "")
+        return (0, "", "")
+
+    monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
+
+    res = await restore_installed._restore_installed()
+
+    assert res["ok"] is False and res["code"] == "restore_installed_missing"
+    assert str(gone) in res["error"] and res["rolled_back"] is True
+    assert (ptr.read_text(), dropin.read_text()) == before
+    assert not [c for c in calls if c[:1] == ["systemd-run"]]
+    assert live_mod._MAKE_LIVE_COMMITTED is False
+
+
+@pytest.mark.asyncio
+@_POSIX_ONLY
+async def test_a_base_unit_that_runs_a_checkout_is_unwound_before_the_restart(
+    monkeypatch, tmp_path
+):
+    """A unit a checkout's own ``service install`` wrote runs that checkout, so the
+    restart would not reach an installed build."""
+    _wt, ptr, dropin = await _make_live_first(monkeypatch, tmp_path)
+    before = ptr.read_text(), dropin.read_text()
+    other = tmp_path / "checkout-a"
+    (other / "src" / "kiro_crew").mkdir(parents=True)
+    (other / ".git").mkdir()
+    kc = other / ".venv" / "bin" / "kirocrew"
+    kc.parent.mkdir(parents=True)
+    kc.write_text("#!/bin/sh\n")
+    kc.chmod(0o755)
+    calls: list[list[str]] = []
+
+    async def fake_run_cmd(cmd, **kw):
+        calls.append(list(cmd))
+        if cmd[:3] == ["systemctl", "--user", "show"]:
+            return (0, f"ExecStart={{ path={kc} ; argv[]={kc} gateway ; }}\n", "")
+        return (0, "", "")
+
+    monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
+
+    res = await restore_installed._restore_installed()
+
+    assert res["ok"] is False and res["code"] == "restore_installed_is_a_checkout"
+    assert res["rolled_back"] is True
+    assert (ptr.read_text(), dropin.read_text()) == before
+    assert not [c for c in calls if c[:1] == ["systemd-run"]]
+
+
+@pytest.mark.asyncio
+@_POSIX_ONLY
+async def test_a_drivable_host_still_on_the_installed_build_is_not_restarted(monkeypatch, tmp_path):
+    """A cutover only staged (its probe failed then) left the installed build running;
+    the restore clears the pointer and interrupts nothing, though the manager could."""
+    wt = _mk_make_live_wt(tmp_path, venv=True, dist=True)
+    ptr_dir = tmp_path / "ptr"
+    _stub_make_live(monkeypatch, wt, pointer_dir=ptr_dir)
+    live_target.write_target(wt)
+    monkeypatch.setattr(live_mod.service, "_running_checkout", lambda: None)
+    calls = _recording_run_cmd(monkeypatch)
+
+    plan = await restore_installed._restore_installed(dry_run=True)
+    res = await restore_installed._restore_installed()
+
+    assert plan["plan"]["restart"] == "none"
+    assert res["ok"] is True and res["cleared_only"] is True
+    assert not [c for c in calls if c[:1] == ["systemd-run"]]
+    assert live_mod._MAKE_LIVE_COMMITTED is False
+
+
+@pytest.mark.asyncio
+@_POSIX_ONLY
+async def test_an_unverifiable_base_unit_is_unwound_before_the_restart(monkeypatch, tmp_path):
+    """A probe that answers no program refuses: the restart would stop a working
+    gateway with nothing known to start in its place."""
+    _wt, ptr, dropin = await _make_live_first(monkeypatch, tmp_path)
+    before = ptr.read_text(), dropin.read_text()
+    calls: list[list[str]] = []
+
+    async def fake_run_cmd(cmd, **kw):
+        calls.append(list(cmd))
+        return (1, "", "timed out") if cmd[:3] == ["systemctl", "--user", "show"] else (0, "", "")
+
+    monkeypatch.setattr(host_tools, "run_tool", fake_run_cmd)
+
+    res = await restore_installed._restore_installed()
+
+    assert res["ok"] is False and res["code"] == "restore_installed_unverified"
+    assert res["rolled_back"] is True
+    assert (ptr.read_text(), dropin.read_text()) == before
+    assert not [c for c in calls if c[:1] == ["systemd-run"]]
+
+
+@pytest.mark.asyncio
+@_POSIX_ONLY
+async def test_a_staged_cutover_that_never_ran_is_cleared_with_nothing_to_restart(
+    monkeypatch, tmp_path
+):
+    """This process still runs the installed build, so the restore clears the pointer
+    and neither waits on a restart nor refuses later ones."""
+    wt = _mk_make_live_wt(tmp_path, venv=True, dist=True)
+    ptr_dir = tmp_path / "ptr"
+    _stub_make_live(monkeypatch, wt, pointer_dir=ptr_dir, unit_status="no_user_unit")
+    live_target.write_target(wt)
+    monkeypatch.setattr(live_mod.service, "_running_checkout", lambda: None)
+    _recording_run_cmd(monkeypatch)
+    plan = await restore_installed._restore_installed(dry_run=True)
+    assert plan["plan"]["restart"] == "none"
+
+    res = await restore_installed._restore_installed()
+
+    assert res["ok"] is True and res["cleared_only"] is True
+    assert "staged_only" not in res and "manual_restart" not in res
+    assert (ptr_dir / "live_target.json").read_text() == live_target.NO_TARGET_DOCUMENT
+    assert live_mod._RESTORE_RESTART_PENDING is False
+
+
+@pytest.mark.asyncio
+@_POSIX_ONLY
+async def test_a_failed_cutover_keeps_a_pending_restore(monkeypatch, tmp_path):
+    """A cutover that unwinds leaves the old, cleared pointer, so the restore still
+    waits on its restart."""
+    wt = _mk_make_live_wt(tmp_path, venv=True, dist=True)
+    ptr_dir = tmp_path / "ptr"
+    _stub_make_live(monkeypatch, wt, pointer_dir=ptr_dir, unit_status="no_user_unit")
+    live_target.write_target(wt)
+    _recording_run_cmd(monkeypatch)
+    assert (await restore_installed._restore_installed())["staged_only"] is True
+    _stub_make_live(monkeypatch, wt, pointer_dir=ptr_dir)
+    _recording_run_cmd(monkeypatch, restart_rc=1)
+    res = await live_mod.make_live(str(wt))
+    assert res["ok"] is False and res["code"] == "restart_failed"
+    assert live_mod._RESTORE_RESTART_PENDING is True
+
+
+@pytest.mark.asyncio
+@_POSIX_ONLY
+async def test_a_retried_manual_restore_repeats_the_pending_restart(monkeypatch, tmp_path):
+    """The first answer was lost or a second tab asks again: the pointer is already
+    clear, but this process still runs the worktree, so the retry gets the same
+    instructions instead of hearing the installed build already runs."""
+    wt = _mk_make_live_wt(tmp_path, venv=True, dist=True)
+    ptr_dir = tmp_path / "ptr"
+    _stub_make_live(monkeypatch, wt, pointer_dir=ptr_dir, unit_status="no_user_unit")
+    live_target.write_target(wt)
+    calls = _recording_run_cmd(monkeypatch)
+    first = await restore_installed._restore_installed()
+    assert first["staged_only"] is True
+
+    for dry_run in (True, False):
+        again = await restore_installed._restore_installed(dry_run=dry_run)
+        assert again["ok"] is True and again["staged_only"] is True
+        assert again["manual_restart"] == first["manual_restart"]
+        assert again["notice"] == first["notice"]
+    assert live_mod._RESTORE_RESTART_PENDING is True
+    assert not [c for c in calls if c[:1] == ["systemd-run"]]
+
+
+def test_the_per_test_floor_clears_a_pending_restore(monkeypatch):
+    """The suite-wide cutover reset clears the flag a staged restore sets, so a test
+    that leaves it set cannot refuse the next test's restarts."""
+    import conftest_resets_gateway_cutover as resets
+
+    monkeypatch.setattr(live_mod, "_RESTORE_RESTART_PENDING", True)
+    floor = pytest.MonkeyPatch()
+    try:
+        resets._fresh_cutover_service_reads(floor)
+        assert live_mod._RESTORE_RESTART_PENDING is False
+    finally:
+        floor.undo()
+
+
+@pytest.mark.asyncio
+@_POSIX_ONLY
+async def test_a_later_cutover_lifts_a_pending_restore(monkeypatch, tmp_path):
+    """A restore that waits on a manual restart is over once a cutover pins again."""
+    wt = _mk_make_live_wt(tmp_path, venv=True, dist=True)
+    ptr_dir = tmp_path / "ptr"
+    _stub_make_live(monkeypatch, wt, pointer_dir=ptr_dir, unit_status="no_user_unit")
+    live_target.write_target(wt)
+    _recording_run_cmd(monkeypatch)
+    assert (await restore_installed._restore_installed())["staged_only"] is True
+    assert live_mod._RESTORE_RESTART_PENDING is True
+    res = await live_mod.make_live(str(wt))
+    assert res["ok"] is True
+    assert live_mod._RESTORE_RESTART_PENDING is False
 
 
 @pytest.mark.asyncio

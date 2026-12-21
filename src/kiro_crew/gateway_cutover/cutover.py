@@ -488,7 +488,7 @@ async def _make_live_inner(
     is what keeps a ``kirocrew service install`` host (a SYSTEM unit, needing
     root to bounce) able to cut over at all.
     """
-    global _MAKE_LIVE_COMMITTED, _LIVE_WORKTREE, _LIVE_CHECK_AT
+    global _MAKE_LIVE_COMMITTED, _LIVE_WORKTREE, _LIVE_CHECK_AT, _RESTORE_RESTART_PENDING
     # A cutover already scheduled in THIS process. systemd-run has returned but
     # the restart is still pending, so refuse up-front (before any validation or
     # dry_run plan) — any further mutation would race the pending restart.
@@ -772,6 +772,8 @@ async def _make_live_inner(
                 }
             try:
                 await loop.run_in_executor(subprocess_executor(), live_target.write_target, real)
+                # The pointer is pinned again, so no restore waits on a restart.
+                _RESTORE_RESTART_PENDING = False
             except (live_target.InvalidTarget, OSError) as exc:
                 # InvalidTarget refuses before anything is written. OSError can
                 # arrive AFTER the pointer has been replaced, because
@@ -1127,6 +1129,9 @@ async def _make_live_inner(
                     # path does, so no further cutover mutates the pointer
                     # while the detached `kirocrew restart` is acting on it.
                     _MAKE_LIVE_COMMITTED = True
+                    # Pinned again and succeeded: no restore waits on a restart. A
+                    # cutover that fails unwinds to the old pointer and keeps it.
+                    _RESTORE_RESTART_PENDING = False
                     return {
                         "ok": True,
                         "cutover": True,
@@ -1157,6 +1162,7 @@ async def _make_live_inner(
             notice = await backends._off_loop(
                 lambda: _plan._staged_notice(real.name, unit_status, desktop_app=desktop_app)
             )
+            _RESTORE_RESTART_PENDING = False
             return {
                 "ok": True,
                 "cutover": True,
@@ -1205,6 +1211,7 @@ async def _make_live_inner(
         # can mutate the live target while the restart is pending — the fresh
         # process the restart spawns starts with this clear.
         _MAKE_LIVE_COMMITTED = True
+        _RESTORE_RESTART_PENDING = False
 
         # Invalidate the live-worktree cache so the next fleet poll re-resolves
         # the live checkout.

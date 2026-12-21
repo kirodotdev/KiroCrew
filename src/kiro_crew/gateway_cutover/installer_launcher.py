@@ -23,6 +23,7 @@ import errno
 import json
 import os
 import shlex
+import shutil
 import stat
 from pathlib import Path
 
@@ -68,12 +69,66 @@ def installer_bin(content: str) -> str | None:
     return target if render_live_program(target) == content else None
 
 
+def _inside_a_checkout(binary: str) -> bool:
+    """Whether *binary* lies in a Kiro Crew source checkout (``.git`` beside
+    ``src/kiro_crew``), any one, a worktree's venv included: the path as written or
+    the file it resolves to, so a symlink outside a checkout to a script inside one
+    counts. Blocking: it stats."""
+    try:
+        resolved = os.path.realpath(binary)
+    except OSError:
+        # A path that cannot be resolved leaves the identity unknown: not installed.
+        return True
+    for path in dict.fromkeys((binary, resolved)):
+        for parent in Path(path).parents:
+            try:
+                if (parent / ".git").exists() and (parent / "src" / "kiro_crew").is_dir():
+                    return True
+            except OSError:
+                return True
+    return False
+
+
+def program_runs(program: str) -> bool:
+    """Whether *program* can be exec'd: an executable file and, for a ``#!`` script,
+    an interpreter that is one too (with ``env X``, X found on this PATH).
+
+    shortcut: reads only the first line's first word, and the first argument after
+    ``env`` that is not an option; enough for the console scripts pip and the
+    installer write, not a general shebang parser. Blocking: it reads the file.
+    """
+    if not (os.path.isfile(program) and os.access(program, os.X_OK)):
+        return False
+    try:
+        with open(program, "rb") as fh:
+            first = fh.readline(512)
+    except OSError:
+        return False
+    if not first.startswith(b"#!"):
+        return True
+    words = first[2:].decode("utf-8", "replace").split()
+    if not words:
+        return False
+    interpreter = words[0]
+    if not (os.path.isfile(interpreter) and os.access(interpreter, os.X_OK)):
+        return False
+    if os.path.basename(interpreter) != "env":
+        return True
+    target = next((w for w in words[1:] if not w.startswith("-")), None)
+    if target is None:
+        return False
+    if os.path.isabs(target):
+        return os.path.isfile(target) and os.access(target, os.X_OK)
+    return shutil.which(target) is not None
+
+
 def is_installers(content: str | None) -> bool:
     """Whether *content* is the installer's launcher: its exact rendering of a binary
-    outside the pinned checkout. A worktree's own ``service install`` has the same
-    shape but execs the worktree, so shape alone does not establish identity."""
+    outside every Kiro Crew checkout. A worktree's own ``service install`` has the same
+    shape but execs that worktree, pinned or not, so shape alone does not establish
+    identity. Blocking (it reads the pointer and stats the binary's parents)."""
     binary = installer_bin(content) if content is not None else None
-    if binary is None:
+    if binary is None or _inside_a_checkout(binary):
         return False
     pinned = live_target.pinned_checkout()
     if pinned is None:
@@ -167,8 +222,11 @@ def load_record(live_program: Path) -> str | None:
     target = installer_bin(content)
     if target is None:
         raise InvalidRecord(f"{path} does not hold an installer launcher")
-    if not os.path.isfile(target) or not os.access(target, os.X_OK):
-        raise InvalidRecord(f"the recorded installed build {target} is no longer executable")
+    if not program_runs(target):
+        raise InvalidRecord(f"the recorded installed build {target} cannot be run")
+    if _inside_a_checkout(target):
+        # A program that now resolves into a checkout is not the installed build.
+        raise InvalidRecord(f"the recorded launcher's {target} runs a Kiro Crew checkout")
     return content
 
 

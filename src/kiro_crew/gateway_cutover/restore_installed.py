@@ -22,7 +22,9 @@ owner-only gate and SEL audit.
 from __future__ import annotations
 
 import asyncio
+import re
 
+from kiro_crew import restart_pending
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.gateway_cutover import cutover, host_tools, installer_launcher, leases
 from kiro_crew.gateway_cutover import plan as _plan
@@ -43,7 +45,29 @@ _REMOVAL_BUSY = {
     "error": "a worktree removal is in progress — retry once it has completed",
 }
 
-Snapshot = tuple["str | None", "str | None", bool]
+#: ``(pointer, definition, pinned, definition_is_installers, runs_a_checkout)``, read off
+#: the event loop.
+Snapshot = tuple["str | None", "str | None", bool, bool, bool]
+
+
+def _missing_installed(program: str) -> dict:
+    """The refusal for an installed program a restart would exec that is not there."""
+    return {
+        "ok": False,
+        "code": "restore_installed_missing",
+        "error": (
+            f"refusing restore-installed: the installed build's {program} cannot be "
+            "run (it, or the interpreter its first line names, is missing or not "
+            "executable), so the gateway would not come back. Reinstall Kiro Crew, "
+            "then run `kirocrew service install` from it (not a worktree)"
+        ),
+    }
+
+
+def _is_executable(program: str) -> bool:
+    # A script whose interpreter is gone is executable and still cannot start.
+    return installer_launcher.program_runs(program)
+
 
 #: launchd statuses whose plist runs ``live_program()`` (see ``LaunchdBackend.status``).
 _AGENT_EXECS_LAUNCHER = frozenset({"ok", "live_program_missing", "agent_restart_contract_outdated"})
@@ -88,6 +112,12 @@ async def _restore_installed(dry_run: bool = False) -> dict:
         }
     if cutover._MAKE_LIVE_COMMITTED:
         return dict(_RESTART_PENDING)
+    # A restart of the gateway is claimed or pending (``kiro_crew.restart_pending``): it
+    # could land between the writes below, or after they had to be unwound. Read again
+    # under ``_MAKE_LIVE_LOCK``, as the cutover does.
+    restarting = restart_pending.cutover_refusal()
+    if restarting is not None:
+        return restarting
     _off = asyncio.get_running_loop().run_in_executor
 
     pod = await _off(subprocess_executor(), service._in_pod)
@@ -124,7 +154,64 @@ async def _restore_installed(dry_run: bool = False) -> dict:
     def _snapshot_sync() -> Snapshot:
         pointer = live_target.snapshot()
         definition = definer.snapshot() if definer is not None else None
-        return pointer, definition, live_target.is_pinned()
+        # Classified here, off the event loop: ``is_installers`` reads the pointer.
+        installers = (
+            launchd is not None
+            and definition is not None
+            and installer_launcher.is_installers(definition)
+        )
+        # Whether THIS process executes a checkout: a staged cutover that never
+        # restarted left it on the installed build, so clearing the pointer is all.
+        runs_checkout = service._running_checkout() is not None
+        return pointer, definition, live_target.is_pinned(), installers, runs_checkout
+
+    def _installers_program_missing(definition: str | None) -> str | None:
+        """The installer launcher's program when it is not an executable file, else None."""
+        program = installer_launcher.installer_bin(definition or "")
+        return program if program is not None and not _is_executable(program) else None
+
+    async def _unit_program_refusal() -> dict | None:
+        """A refusal unless the reloaded unit's ExecStart names an executable file.
+
+        Read after the drop-in is gone, so it is the base unit's, the one the restart
+        runs. A probe that fails or answers no path refuses too: the restart would
+        stop a working gateway with nothing known to start in its place.
+        """
+        # The unit's name comes from a stat of the unit files: read it off the loop.
+        unit = await _off(subprocess_executor(), service._live_gateway_unit)
+        rc, out, _err = await host_tools.run_tool(
+            ["systemctl", "--user", "show", unit, "-p", "ExecStart"],
+            timeout=5,
+            keep_session_services=True,
+        )
+        # ``ExecStart={ path=<exe> ; argv[]=... }``: the path runs to the first `` ; ``.
+        m = re.search(r"path=(.+?) ; ", out or "") if rc == 0 else None
+        if m is None:
+            return {
+                "ok": False,
+                "code": "restore_installed_unverified",
+                "error": (
+                    "refusing restore-installed: the service manager did not say which "
+                    "program the installed unit runs, so the restart might not bring "
+                    "the gateway back; the live target was left as it was"
+                ),
+            }
+        program = m.group(1)
+        if not await _off(subprocess_executor(), _is_executable, program):
+            return _missing_installed(program)
+        # A base unit a checkout's own ``service install`` wrote runs that checkout.
+        if await _off(subprocess_executor(), installer_launcher._inside_a_checkout, program):
+            return {
+                "ok": False,
+                "code": "restore_installed_is_a_checkout",
+                "error": (
+                    f"refusing restore-installed: the service's own unit runs {program}, "
+                    "which is inside a Kiro Crew checkout, not an installed build. Run "
+                    "`kirocrew service install` from the installed build (not a worktree); "
+                    "the live target was left as it was"
+                ),
+            }
+        return None
 
     async def _snapshot() -> Snapshot | dict:
         try:
@@ -143,19 +230,34 @@ async def _restore_installed(dry_run: bool = False) -> dict:
             }
 
     def _nothing_to_restore(snap: Snapshot) -> dict | None:
-        _pointer, definition, pinned = snap
+        _pointer, definition, pinned, installers, _runs = snap
         if pinned:
             return None
         if launchd is not None:
             # A launcher that is not the installer's still boots a worktree.
-            if definition is not None and not installer_launcher.is_installers(definition):
+            if definition is not None and not installers:
                 return None
         elif definition is not None:
             return None
+        if cutover._RESTORE_RESTART_PENDING:
+            # An earlier restore cleared it and this process still runs the worktree:
+            # a retry (a lost answer, a second tab) gets that restore's instructions.
+            return _pending_answer()
         return {
             "ok": False,
             "code": "no_live_target",
             "error": "no live target is set; the gateway already runs the installed build",
+        }
+
+    def _pending_answer() -> dict:
+        """The answer of a restore that cleared the pointer and waits on a restart."""
+        return {
+            "ok": True,
+            "restored": True,
+            "staged_only": True,
+            "plan": {"action": "restore_installed", "restart": "manual"},
+            "manual_restart": _plan._manual_restart_command(),
+            "notice": _restart_notice(desktop_app=desktop_app),
         }
 
     async def _installer_record(snap: Snapshot) -> str | None | dict:
@@ -167,7 +269,7 @@ async def _restore_installed(dry_run: bool = False) -> dict:
         launcher that is missing needs the record: clearing the pointer alone would
         leave launchd with nothing to execute.
         """
-        definition = snap[1]
+        definition, installers = snap[1], snap[3]
         if launchd is None:
             return None
         if definition is None:
@@ -176,8 +278,10 @@ async def _restore_installed(dry_run: bool = False) -> dict:
             # an older agent that runs the binary directly, the pointer is all there is.
             if unit_status not in _AGENT_EXECS_LAUNCHER:
                 return None
-        elif installer_launcher.is_installers(definition):
-            return None
+        elif installers:
+            # The launcher stays; only check the program it execs is still there.
+            missing = await _off(subprocess_executor(), _installers_program_missing, definition)
+            return _missing_installed(missing) if missing is not None else None
         try:
             record = await _off(
                 subprocess_executor(), installer_launcher.load_record, launchd.live_program()
@@ -229,7 +333,8 @@ async def _restore_installed(dry_run: bool = False) -> dict:
         "pointer_path": str(await _off(subprocess_executor(), live_target.pointer_path)),
         "clears_dropin": systemd and snap[1] is not None,
         "rewrites_launcher": record is not None,
-        "restart": "service" if can_restart else "manual",
+        # "none": a staged cutover never ran here, so clearing the pointer is all.
+        "restart": ("service" if can_restart else "manual") if snap[4] else "none",
     }
     if dry_run:
         return {"ok": True, "dry_run": True, "plan": plan}
@@ -240,6 +345,9 @@ async def _restore_installed(dry_run: bool = False) -> dict:
     async with cutover._MAKE_LIVE_LOCK:
         if cutover._MAKE_LIVE_COMMITTED:
             return dict(_RESTART_PENDING)
+        restarting = restart_pending.cutover_refusal()
+        if restarting is not None:
+            return restarting
         if leases.removal_in_progress():
             return dict(_REMOVAL_BUSY)
         # Re-snapshot under the lock: the unwind restores the state on disk NOW,
@@ -253,7 +361,7 @@ async def _restore_installed(dry_run: bool = False) -> dict:
         record = await _installer_record(snap)
         if isinstance(record, dict):
             return record
-        prior_pointer, prior_definition, _pinned = snap
+        prior_pointer, prior_definition, _pinned, _installers, runs_checkout = snap
 
         def _unwind_sync() -> bool:
             ok = live_target.restore(prior_pointer)
@@ -262,9 +370,10 @@ async def _restore_installed(dry_run: bool = False) -> dict:
             return ok
 
         async def _unwind() -> bool:
+            """True only when the files AND the manager's loaded definition are back."""
             rolled_back = await _off(subprocess_executor(), _unwind_sync)
             if definer is not None:
-                await definer.reload()
+                rolled_back = await definer.reload() and rolled_back
             return rolled_back
 
         def _clear_sync() -> str | None:
@@ -301,16 +410,29 @@ async def _restore_installed(dry_run: bool = False) -> dict:
             # restart here, a refused reload changes nothing and is not fatal.
             reloaded = await definer.reload()
             if not reloaded and (can_restart or (systemd and prior_definition is not None)):
+                rolled_back = await _unwind()
                 return {
                     "ok": False,
                     "code": "write_failed",
-                    "rolled_back": await _unwind(),
-                    "error": "the service manager did not reload; the live target was left as it was",
+                    "rolled_back": rolled_back,
+                    "error": (
+                        "the service manager did not reload; the live target was left as it was"
+                        if rolled_back
+                        else "the service manager did not reload, and the live target and "
+                        "service definition could not all be put back"
+                    ),
                 }
+        # A restart is needed only when this process runs the checkout; the manager
+        # decides only whether it is the service's restart or the owner's.
+        restart_here = can_restart and runs_checkout
+        if restart_here and systemd:
+            refusal = await _unit_program_refusal()
+            if refusal is not None:
+                return {**refusal, "rolled_back": await _unwind()}
         cutover._LIVE_WORKTREE = None
         cutover._LIVE_CHECK_AT = 0.0
 
-        if can_restart:
+        if restart_here:
             assert svc is not None
             start_id = await service._gateway_start_id()
             restarted, err = await svc.restart_detached()
@@ -328,15 +450,21 @@ async def _restore_installed(dry_run: bool = False) -> dict:
         # the next start of the gateway, however it happens, boots the installed
         # build. Rolling back would turn "finish with one command" into "start over".
         await _forget_record()
+        if not runs_checkout:
+            # A cutover was staged and never applied: this process already runs the
+            # installed build, so no restart is needed and none is waited on.
+            return {
+                "ok": True,
+                "restored": True,
+                "cleared_only": True,
+                "plan": plan,
+                "notice": (
+                    "The live target is cleared. The dashboard already runs the "
+                    "installed build, so nothing needs restarting."
+                ),
+            }
         cutover._RESTORE_RESTART_PENDING = True
-        return {
-            "ok": True,
-            "restored": True,
-            "staged_only": True,
-            "plan": {**plan, "restart": "manual"},
-            "manual_restart": _plan._manual_restart_command(),
-            "notice": _restart_notice(desktop_app=desktop_app),
-        }
+        return {**_pending_answer(), "plan": {**plan, "restart": "manual"}}
 
 
 __all__ = ("_restore_installed",)

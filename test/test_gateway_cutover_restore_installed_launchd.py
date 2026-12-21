@@ -47,6 +47,12 @@ def _kills(calls: list[list[str]]) -> list[list[str]]:
     return [c for c in calls if c[:3] == ["launchctl", "kill", "TERM"]]
 
 
+@pytest.fixture(autouse=True)
+def _this_process_runs_a_checkout(_floor_monkeypatch, tmp_path):
+    """The gateway under test runs a worktree, as after an applied cutover."""
+    _floor_monkeypatch.setattr(live_mod.service, "_running_checkout", lambda: tmp_path / "wt")
+
+
 @pytest.fixture
 def host(monkeypatch, tmp_path):
     """A launchd host whose launcher is the installer's pass-through."""
@@ -168,6 +174,28 @@ async def test_restore_writes_back_the_launcher_restarts_and_forgets(monkeypatch
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pinned", [True, False])
+async def test_the_launcher_is_classified_off_the_event_loop(monkeypatch, host, pinned):
+    """``is_installers`` reads the pointer, so it must not run on the gateway's loop."""
+    import threading
+
+    if pinned:
+        live_target.write_target(host["wt"])
+    _launchctl(monkeypatch)
+    loop_thread = threading.get_ident()
+    threads: list[int] = []
+    real = installer_launcher.is_installers
+
+    def recording(content: str) -> bool:
+        threads.append(threading.get_ident())
+        return real(content)
+
+    monkeypatch.setattr(installer_launcher, "is_installers", recording)
+    await restore_installed._restore_installed(dry_run=True)
+    assert threads and loop_thread not in threads
+
+
+@pytest.mark.asyncio
 async def test_dry_run_on_launchd_mutates_nothing(monkeypatch, host):
     await _cutover(monkeypatch, host)
     before = host["pointer"].read_text(), host["launcher"].read_text()
@@ -243,6 +271,68 @@ async def test_a_pinned_pointer_over_the_installer_launcher_clears_only_the_poin
     assert host["launcher"].read_text() == host["installer"]
     assert host["pointer"].read_text() == live_target.NO_TARGET_DOCUMENT
     assert len(_kills(calls)) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_installer_launcher_whose_program_is_gone_is_refused_before_clearing(
+    monkeypatch, host
+):
+    """The launcher stays, so the restart would exec its program: one that is not there
+    is refused before anything is written."""
+    live_target.write_target(host["wt"])
+    before = host["pointer"].read_text()
+    host["installed"].unlink()
+    calls = _launchctl(monkeypatch)
+
+    res = await restore_installed._restore_installed()
+
+    assert res["ok"] is False and res["code"] == "restore_installed_missing"
+    assert host["pointer"].read_text() == before
+    assert _kills(calls) == []
+
+
+def test_another_worktrees_launcher_is_not_the_installers(host, tmp_path):
+    """A ``service install`` run from another worktree's venv renders the same shape
+    and lies outside the pinned checkout, but it execs a checkout, not an install."""
+    other = tmp_path / "other-wt"
+    (other / "src" / "kiro_crew").mkdir(parents=True)
+    (other / ".git").write_text("gitdir: elsewhere\n")
+    kc = other / ".venv" / "bin" / "kirocrew"
+    kc.parent.mkdir(parents=True)
+    kc.write_text("#!/bin/sh\n")
+    kc.chmod(0o755)
+    live_target.write_target(host["wt"])
+    assert installer_launcher.is_installers(host["installer"]) is True
+    assert installer_launcher.is_installers(render_live_program(str(kc))) is False
+    # A symlink outside every checkout to that worktree's script is not the installer's.
+    link = tmp_path / "bin-outside" / "kirocrew"
+    link.parent.mkdir()
+    link.symlink_to(kc)
+    assert installer_launcher.is_installers(render_live_program(str(link))) is False
+
+
+@pytest.mark.parametrize(
+    ("first_line", "runs"),
+    [
+        ("#!/bin/sh\n", True),
+        ("#!/nonexistent/python3\n", False),
+        ("#!/usr/bin/env sh\n", True),
+        ("#!/usr/bin/env -S no-such-interpreter-here\n", False),
+        ("#!\n", False),
+        ("\x7fELF", True),
+    ],
+)
+def test_a_program_runs_only_when_its_first_line_interpreter_does(tmp_path, first_line, runs):
+    """The shebang's interpreter, and with ``env`` its target, must be runnable too:
+    an executable console script whose Python was removed cannot start the gateway."""
+    if first_line.startswith("#!/usr/bin/env") and not os.access("/usr/bin/env", os.X_OK):
+        pytest.skip("this host has no /usr/bin/env")
+    script = tmp_path / "kirocrew"
+    script.write_text(first_line)
+    script.chmod(0o755)
+    assert installer_launcher.program_runs(str(script)) is runs
+    script.chmod(0o644)
+    assert installer_launcher.program_runs(str(script)) is False
 
 
 @pytest.mark.asyncio
@@ -400,9 +490,27 @@ def _tamper_missing_bin(host):
     host["installed"].unlink()
 
 
+def _tamper_bin_into_a_checkout(host):
+    # The recorded path stays outside every checkout, but it now resolves into one.
+    checkout = host["installed"].parent.parent / "now-a-checkout"
+    (checkout / "src" / "kiro_crew").mkdir(parents=True)
+    (checkout / ".git").mkdir()
+    script = checkout / ".venv" / "bin" / "kirocrew"
+    script.parent.mkdir(parents=True)
+    script.write_text("#!/bin/sh\n")
+    script.chmod(0o755)
+    host["installed"].unlink()
+    host["installed"].symlink_to(script)
+
+
+def _tamper_dead_interpreter(host):
+    # Still an executable file, but the interpreter its first line names is gone.
+    host["installed"].write_text("#!/nonexistent/python3\n")
+
+
 def _tamper_symlink(host):
     real = host["record"].with_name("elsewhere.json")
-    host["record"].rename(real)
+    host["record"].rename(real)  # rename-ok: a test that plants a symlinked record
     host["record"].symlink_to(real)
 
 
@@ -420,6 +528,8 @@ def _tamper_hardlink(host):
         _tamper_program,
         _tamper_shape,
         _tamper_missing_bin,
+        _tamper_bin_into_a_checkout,
+        _tamper_dead_interpreter,
         _tamper_symlink,
         _tamper_hardlink,
     ],
