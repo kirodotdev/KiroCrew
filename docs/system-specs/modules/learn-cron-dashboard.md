@@ -8951,7 +8951,19 @@ delivered cycle of this loop's own that ended in a fault raises
 clears it (`notify_cycle_landed`). At `_CONSECUTIVE_FAILURE_STANDDOWN_AFTER` (5) the
 loop deactivates with `consecutive_failures` and emits `expired`. Like the
 start-failure stop it is system-imposed and re-armable, since the remedy (the backend
-recovering, the tool being fixed) is not something the loop can arrange.
+recovering, the tool being fixed) is not something the loop can arrange. A cycle that
+died on a spent usage limit (the error's `usage_limit` tag) charges the whole streak
+at once (`notify_cycle_failed(spent_limit=True)` raises the count to the threshold):
+every cycle before the limit resets fails the same way, so the loop stands down before
+its next cycle, with the same reason and notice, instead of spending four more turns.
+It does not resume by itself at the reset; the person restarts it, as after any other
+stand-down. Every charge is written from a staged copy under the service lock and set
+on the live loop only once the store took it, so `_timer`, which reads the streak
+without the lock, never sees a refused charge; and the stop re-checks the threshold
+on the live row under the lock that commits it, so a streak a landed turn cleared in
+between lets the cycle fire instead of standing the loop down. `expired` goes out only
+for a stop of this bound that committed: when a maintenance hold refuses the mutation,
+or a pause or another bound stopped the loop first, the tick ends with no notice.
 
 A recovery the cycle's own turn queued for itself (a CONTINUE after a mid-stream
 transient error, a verbatim replay) is still that cycle when it drains alone: its
