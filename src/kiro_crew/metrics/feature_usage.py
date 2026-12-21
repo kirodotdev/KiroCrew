@@ -839,6 +839,7 @@ TIP_ACTION_VALUES: tuple[str, ...] = (
     "dismiss",
     "snooze",
     "helpful",
+    "expanded",
     "optout",
     "optin",
     OTHER,

@@ -6418,12 +6418,21 @@
         "always_on_service_title": "Mantén Crew disponible mientras no estás",
         "always_on_service_body": "¿Necesitas {{productName}} mientras no estás? En Linux con systemd o en macOS con launchd, ejecuta **kirocrew service install**.",
         "interfaces_title": "Continúa desde otra interfaz",
-        "interfaces_body": "¿Quieres usar Crew en una terminal o en Slack? Haz clic en **Más información** para configurarlo.",
+        "interfaces_body": "¿Quieres usar Crew en Slack o en otra aplicación de chat?",
         "approval_modes_title": "Elige un modo de aprobación",
         "approval_modes_body": "Cuando el selector de modo de aprobación esté disponible, ábrelo en el cuadro de mensaje y elige uno de los modos ofrecidos. **Normal**, **Lecturas** y **Confianza** definen la postura de este chat y pueden terminar una anulación activa en toda la aplicación. **YOLO**, cuando se ofrece, se aplica a todos los chats.",
         "shortcuts_help_title": "Consulta todos los atajos de teclado",
         "shortcuts_help_body": "Pulsa **⌘/** (**Ctrl+/**) para ver la lista completa de atajos, con búsqueda por nombre o por combinación. **⌥K** (**Alt+K**) también la abre y sigue funcionando cuando los atajos están desactivados, así que siempre hay una forma de volver con el teclado. Reasigna lo que quieras en **Configuración › Atajos**.",
-        "shortcuts_help_action": "Abrir la configuración de Atajos"
+        "shortcuts_help_action": "Abrir la configuración de Atajos",
+        "steer_or_queue_action": "Abrir la configuración del Redactor",
+        "delegate_independent_work_action": "Elegir cuántas se ejecutan a la vez",
+        "local_telemetry_action": "Abrir el panel de Telemetría",
+        "monitor_change_action": "Abrir la configuración de Sesiones",
+        "remember_preference_action": "Abrir la configuración de Memoria",
+        "reusable_skill_action": "Abrir Habilidades",
+        "interactive_widget_action": "Abrir Artefactos",
+        "interfaces_action": "Abrir la configuración de Plataformas de chat",
+        "approval_modes_action": "Abrir la configuración de Aprobación"
       }
     },
     "toolInputPreview": {

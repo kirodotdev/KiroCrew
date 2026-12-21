@@ -6305,12 +6305,21 @@
         "always_on_service_title": "দূরে থাকলেও Crew চালু রাখো",
         "always_on_service_body": "দূরে থাকলেও {{productName}} দরকার? systemd সহ Linux বা launchd সহ macOS-এ **kirocrew service install** চালাও।",
         "interfaces_title": "অন্য ইন্টারফেস থেকে চালিয়ে যাও",
-        "interfaces_body": "টার্মিনালে বা Slack-এ Crew চাও? সেটআপের জন্য **আরও জানো** ক্লিক করো।",
+        "interfaces_body": "Slack বা অন্য কোনো চ্যাট অ্যাপে Crew চাও?",
         "approval_modes_title": "একটি অনুমোদন মোড বেছে নাও",
         "approval_modes_body": "অনুমোদন-মোড পিকার থাকলে মেসেজ বক্সে সেটি খোলো এবং দেখানো একটি মোড বেছে নাও। **সাধারণ**, **রিডস** ও **ট্রাস্ট** এই চ্যাটের অবস্থান ঠিক করে এবং চলমান অ্যাপ-জুড়ে ওভাররাইড শেষ করতে পারে। **YOLO** দেখানো হলে সব চ্যাটে প্রযোজ্য হয়।",
         "shortcuts_help_title": "সব কিবোর্ড শর্টকাট দেখো",
         "shortcuts_help_body": "পুরো শর্টকাট তালিকার জন্য **⌘/** (**Ctrl+/**) চাপো, নাম বা কর্ড দিয়ে খোঁজা যায়। **⌥K** (**Alt+K**)-ও এটি খোলে, এবং শর্টকাট বন্ধ থাকলেও কাজ করে — তাই কিবোর্ড দিয়ে ফেরার পথ সবসময় থাকে। **সেটিংস › শর্টকাট**-এ যেকোনো কিছু রিবাইন্ড করো।",
-        "shortcuts_help_action": "শর্টকাট সেটিংস খোলো"
+        "shortcuts_help_action": "শর্টকাট সেটিংস খোলো",
+        "steer_or_queue_action": "কম্পোজার সেটিংস খোলো",
+        "delegate_independent_work_action": "একসঙ্গে কতগুলো চলবে তা ঠিক করো",
+        "local_telemetry_action": "টেলিমেট্রি প্যানেল খোলো",
+        "monitor_change_action": "সেশন সেটিংস খোলো",
+        "remember_preference_action": "মেমরি সেটিংস খোলো",
+        "reusable_skill_action": "স্কিল খোলো",
+        "interactive_widget_action": "আর্টিফ্যাক্ট খোলো",
+        "interfaces_action": "চ্যাট প্ল্যাটফর্ম সেটিংস খোলো",
+        "approval_modes_action": "অনুমোদন সেটিংস খোলো"
       }
     },
     "toolInputPreview": {

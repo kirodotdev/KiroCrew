@@ -6305,12 +6305,21 @@
         "always_on_service_title": "दूर रहने पर भी Crew उपलब्ध रखो",
         "always_on_service_body": "तुम्हारे दूर रहने पर भी {{productName}} चाहिए? systemd वाले Linux या launchd वाले macOS पर **kirocrew service install** चलाओ।",
         "interfaces_title": "किसी दूसरे इंटरफ़ेस से जारी रखो",
-        "interfaces_body": "Crew को टर्मिनल या Slack में चाहते हो? सेटअप के लिए **और जानें** पर क्लिक करो।",
+        "interfaces_body": "Crew को Slack या किसी दूसरे चैट ऐप में चाहते हो?",
         "approval_modes_title": "अनुमोदन मोड चुनो",
         "approval_modes_body": "जब अनुमोदन-मोड पिकर उपलब्ध हो, तो उसे संदेश बॉक्स में खोलो और दिया गया कोई मोड चुनो। **सामान्य**, **रीड्स** और **ट्रस्ट** इस चैट का रुख तय करते हैं और पूरे ऐप पर चल रहा कोई सक्रिय ओवरराइड खत्म कर सकते हैं। **YOLO**, जब दिया गया हो, हर चैट पर लागू होता है।",
         "shortcuts_help_title": "हर कीबोर्ड शॉर्टकट देखो",
         "shortcuts_help_body": "शॉर्टकट की पूरी सूची के लिए **⌘/** (**Ctrl+/**) दबाओ, जिसे नाम या कॉर्ड से खोजा जा सकता है। **⌥K** (**Alt+K**) से भी यह खुलती है, और शॉर्टकट बंद होने पर भी काम करता है — ताकि कीबोर्ड से वापस आने का रास्ता हमेशा रहे। **सेटिंग्स › शॉर्टकट** में कुछ भी फिर से बाइंड करो।",
-        "shortcuts_help_action": "शॉर्टकट सेटिंग खोलो"
+        "shortcuts_help_action": "शॉर्टकट सेटिंग खोलो",
+        "steer_or_queue_action": "कंपोज़र सेटिंग खोलो",
+        "delegate_independent_work_action": "एक साथ कितने चलें, तय करो",
+        "local_telemetry_action": "टेलीमेट्री पैनल खोलो",
+        "monitor_change_action": "सेशन सेटिंग खोलो",
+        "remember_preference_action": "मेमोरी सेटिंग खोलो",
+        "reusable_skill_action": "स्किल्स खोलो",
+        "interactive_widget_action": "आर्टिफ़ैक्ट खोलो",
+        "interfaces_action": "चैट प्लेटफ़ॉर्म सेटिंग खोलो",
+        "approval_modes_action": "अनुमोदन सेटिंग खोलो"
       }
     },
     "toolInputPreview": {

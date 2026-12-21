@@ -6192,12 +6192,21 @@
         "always_on_service_title": "不在中も Crew を使えるようにする",
         "always_on_service_body": "不在の間も {{productName}} を使いたいですか？systemd を使う Linux、または launchd を使う macOS で **kirocrew service install** を実行します。",
         "interfaces_title": "別のインターフェースから続ける",
-        "interfaces_body": "ターミナルや Slack で Crew を使いたいですか？セットアップは**詳しく知る**をクリックします。",
+        "interfaces_body": "Slack などのチャットアプリで Crew を使いたいですか？",
         "approval_modes_title": "承認モードを選ぶ",
         "approval_modes_body": "承認モードの選択メニューが利用できる場合は、メッセージ入力欄でそれを開き、表示されたモードを選びます。**標準**、**読み取り**、**信頼**はこのチャットの承認方針を設定し、有効中のアプリ全体のオーバーライドを終了できます。**YOLO** は、表示される場合、すべてのチャットに適用されます。",
         "shortcuts_help_title": "すべてのキーボードショートカットを見る",
         "shortcuts_help_body": "**⌘/**（**Ctrl+/**）を押すとショートカットの一覧が表示され、名前やキーの組み合わせで検索できます。**⌥K**（**Alt+K**）でも開け、ショートカットをオフにしていても機能します — そのため、キーボードで戻る手段が常にあります。**設定 › ショートカット**で何でも割り当て直せます。",
-        "shortcuts_help_action": "ショートカット設定を開く"
+        "shortcuts_help_action": "ショートカット設定を開く",
+        "steer_or_queue_action": "コンポーザー設定を開く",
+        "delegate_independent_work_action": "同時に動かす数を設定",
+        "local_telemetry_action": "テレメトリーパネルを開く",
+        "monitor_change_action": "セッション設定を開く",
+        "remember_preference_action": "メモリ設定を開く",
+        "reusable_skill_action": "スキルを開く",
+        "interactive_widget_action": "アーティファクトを開く",
+        "interfaces_action": "チャットプラットフォーム設定を開く",
+        "approval_modes_action": "承認設定を開く"
       }
     },
     "toolInputPreview": {

@@ -6418,12 +6418,21 @@
         "always_on_service_title": "Garde Crew disponible en ton absence",
         "always_on_service_body": "Besoin de {{productName}} pendant ton absence ? Sous Linux avec systemd ou macOS avec launchd, exécute **kirocrew service install**.",
         "interfaces_title": "Continue depuis une autre interface",
-        "interfaces_body": "Tu veux Crew dans un terminal ou dans Slack ? Clique sur **En savoir plus** pour la configuration.",
+        "interfaces_body": "Tu veux Crew dans Slack ou dans une autre application de chat ?",
         "approval_modes_title": "Choisis un mode d’approbation",
         "approval_modes_body": "Quand le sélecteur de mode d’approbation est disponible, ouvre-le dans la zone de message et choisis l’un des modes proposés. **Normal**, **Lectures** et **Confiance** définissent la posture de ce chat et peuvent mettre fin à une dérogation active pour toute l’app. **YOLO**, s’il est proposé, s’applique à tous les chats.",
         "shortcuts_help_title": "Consulte tous les raccourcis clavier",
         "shortcuts_help_body": "Appuie sur **⌘/** (**Ctrl+/**) pour afficher la liste complète des raccourcis, consultable par nom ou par combinaison. **⌥K** (**Alt+K**) l’ouvre aussi et reste actif quand les raccourcis sont désactivés — tu as donc toujours un chemin de retour au clavier. Réattribue n’importe quel raccourci dans **Paramètres › Raccourcis**.",
-        "shortcuts_help_action": "Ouvrir les paramètres des raccourcis"
+        "shortcuts_help_action": "Ouvrir les paramètres des raccourcis",
+        "steer_or_queue_action": "Ouvrir les paramètres de la zone de rédaction",
+        "delegate_independent_work_action": "Choisir combien tournent en même temps",
+        "local_telemetry_action": "Ouvrir le panneau Télémétrie",
+        "monitor_change_action": "Ouvrir les paramètres des sessions",
+        "remember_preference_action": "Ouvrir les paramètres de la mémoire",
+        "reusable_skill_action": "Ouvrir Compétences",
+        "interactive_widget_action": "Ouvrir Artefacts",
+        "interfaces_action": "Ouvrir les paramètres des plateformes de chat",
+        "approval_modes_action": "Ouvrir les paramètres d’approbation"
       }
     },
     "toolInputPreview": {
