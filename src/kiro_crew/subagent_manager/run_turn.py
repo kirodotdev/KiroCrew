@@ -1929,6 +1929,28 @@ async def _run_inner_impl(
             await self._manager._write_finished_result_off_loop(info, _finished_text)
         except Exception:
             logger.warning("Failed to record result_complete for %s", info.id, exc_info=True)
+        else:
+            # Persist the completed turn into sessions/subagent_<id>.jsonl for
+            # persistent runs so apps can read what the subagent did (#56171).
+            _ctx = getattr(info, "execution_context", None)
+            if _ctx is None or getattr(_ctx, "memory_mode", "persistent") == "persistent":
+                try:
+                    from kiro_crew.history import ConversationLog
+
+                    _session_key = info.conversation_key or f"subagent:{info.id}"
+                    _agent_name = info.agent or None
+                    _task_text = info.task or ""
+
+                    def _persist_subagent_turn() -> None:
+                        _log = ConversationLog()
+                        if _task_text:
+                            _log.append(_session_key, "user", _task_text, agent=_agent_name)
+                        if _finished_text:
+                            _log.append(_session_key, "assistant", _finished_text, agent=_agent_name)
+
+                    await asyncio.to_thread(_persist_subagent_turn)
+                except Exception:
+                    logger.debug("Failed to persist subagent turn transcript for %s", info.id, exc_info=True)
         finally:
             # Read before the flip: the hold belongs to the line that makes
             # the done transition (see the ``was_done`` arm below).
