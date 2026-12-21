@@ -314,7 +314,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                 # At the host's engine ceiling a worker's start waits for a place on
                 # an engine (a start in flight finishing, a lease going): it is never
                 # refused and never piles onto an engine still connecting.
-                await self.wait_for_place_change(clock=clock)
+                await self._park(PLACE_RECHECK_SECS, clock, queued=True)
                 continue
             if founding is None and self._engines(key, person) >= engine_ceiling():
                 # At the host's engine ceiling a launch takes past its start burst.
@@ -346,7 +346,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
                     if held is None:
                         self._log_founding("held", key, person, room)
                         held = AGENT_BUDGET.reading_at
-                    await self.wait_for_place_change(AGENT_BUDGET.reading_due_in(), clock)
+                    await self._park(AGENT_BUDGET.reading_due_in(), clock, queued=True)
                     continue
                 break
             founding.sessions.append(session_key)
@@ -492,17 +492,28 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             return False
         if not any(e.starting(now) for e in open_entries) and not foundings:
             return False
+        return await self._park(PLACE_RECHECK_SECS, clock, queued=True)
+
+    async def _park(self, bound: float, clock: Any, *, queued: bool) -> bool:
+        """Park until the next place event, at most *bound* seconds; True when woken.
+
+        The one wait for a place. Every way out (woken, at the bound, cancelled,
+        raised) drops the waiter and resumes the start's *clock*; with *queued*, set by
+        every wait inside :meth:`acquire`, it first counts the wait once as start queue
+        time (:func:`_note_place_wait`), with a clock or without one.
+        """
         waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self._place_waiters.append(waiter)
         started = self._pause_start_clock(clock)
         try:
-            await asyncio.wait_for(asyncio.shield(waiter), PLACE_RECHECK_SECS)
+            await asyncio.wait_for(asyncio.shield(waiter), bound)
         except asyncio.TimeoutError:
             return False
         finally:
             if waiter in self._place_waiters:
                 self._place_waiters.remove(waiter)
-            _note_place_wait((time.monotonic() - started) * 1000.0)
+            if queued:
+                _note_place_wait((time.monotonic() - started) * 1000.0)
             self._resume_start_clock(clock, started)
         return True
 
@@ -561,25 +572,15 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         )
         return entry.runtime
 
-    async def wait_for_place_change(
-        self, bound: float = PLACE_RECHECK_SECS, clock: Any = None
-    ) -> None:
-        """Return at the next release, start, or launch begun or ended.
+    async def wait_for_place_change(self, bound: float = PLACE_RECHECK_SECS) -> None:
+        """Return at the next release, start, or launch begun or ended, or after *bound*.
 
         Only says to look again; what changed is :meth:`join_place_free`'s to answer.
-        Bounded by :data:`START_BURST_WINDOW_SECS` like every wait here.
+        A pre-warm waits here for a founding permit (``chat_eager_spawn_fabric``), once
+        a round: no start is queued on that wait, so it is not start queue time and
+        writes no ``queue_wait`` line.
         """
-        waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-        self._place_waiters.append(waiter)
-        started = self._pause_start_clock(clock)
-        try:
-            await asyncio.wait_for(asyncio.shield(waiter), bound)
-        except asyncio.TimeoutError:
-            pass
-        finally:
-            if waiter in self._place_waiters:
-                self._place_waiters.remove(waiter)
-            self._resume_start_clock(clock, started)
+        await self._park(bound, None, queued=False)
 
     # -- reads --
 

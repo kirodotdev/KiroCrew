@@ -814,11 +814,29 @@ def _clocked(key, session_key: str, spawn, clock, cap: int = 64):
     return asyncio.get_running_loop().create_task(run(), context=contextvars.copy_context())
 
 
-@pytest.mark.parametrize("way_out", ["founded", "joined", "cancelled", "raised"])
+def _place_waits(monkeypatch) -> list[float]:
+    """Every wait :func:`rof._note_place_wait` counts as start queue time, in ms."""
+    from kiro_crew import turn_timing_fabric
+
+    seen: list[float] = []
+    monkeypatch.setattr(turn_timing_fabric, "place_wait", seen.append)
+    return seen
+
+
+_WAYS_OUT = ["founded", "joined", "cancelled", "raised", "timed_out", "failed"]
+
+
+@pytest.mark.parametrize("way_out", _WAYS_OUT)
 def test_every_pause_of_the_start_clock_is_resumed_on_every_way_out(table, monkeypatch, way_out):
+    """And each pause is counted once as start queue time (``place_wait``): the turn line's
+    ``start_place_wait_ms``, which left out a wait past the room or at the ceiling."""
     budget = _Budget(monkeypatch)
     _room_short(budget)
     clock = _Clock()
+    seen = _place_waits(monkeypatch)
+    # timed_out: the first wait ends at its bound, the next one at a place event.
+    bounds = iter([0.0] if way_out == "timed_out" else [])
+    monkeypatch.setattr(budget.budget, "reading_due_in", lambda: next(bounds, 3600.0))
 
     async def scenario():
         made: list[_Runtime] = []
@@ -832,10 +850,13 @@ def test_every_pause_of_the_start_clock_is_resumed_on_every_way_out(table, monke
         held = _clocked("k", "dashboard:worker-2", spawn, clock.pair())
         await _settle()
         assert not held.done() and clock.events[-1] == "q"  # paused while held
-        if way_out == "joined":
+        if way_out in ("joined", "timed_out"):
             ro.table().mark_started(first.lease)
         elif way_out == "cancelled":
             held.cancel()
+        elif way_out == "failed":  # the wait itself raises
+            for waiter in list(ro.table()._place_waiters):
+                waiter.set_exception(RuntimeError("place wait failed"))
         else:  # founded / raised: the claims end, the charges age out, and it founds
             for i in range(4):
                 budget.budget.release(f"subagent:c{i}")
@@ -843,8 +864,57 @@ def test_every_pause_of_the_start_clock_is_resumed_on_every_way_out(table, monke
             ro.table()._wake_place_waiters()
         await finished(asyncio.gather(held, return_exceptions=True), "the ended starts")
         assert clock.balanced(), clock.events
+        assert ro.table()._place_waiters == []
 
     asyncio.run(scenario())
+    pauses = clock.events.count("q")
+    assert pauses == (2 if way_out == "timed_out" else 1), clock.events
+    assert len(seen) == pauses and all(ms >= 0.0 for ms in seen), seen
+
+
+@pytest.mark.parametrize("way_out", ["joined", "cancelled"])
+def test_a_start_held_with_no_clock_still_counts_its_wait(table, monkeypatch, way_out):
+    """A wait inside ``acquire`` is the start's queue time whether or not it brought a clock."""
+    budget = _Budget(monkeypatch)
+    _room_short(budget)
+    seen = _place_waits(monkeypatch)
+
+    async def scenario():
+        made: list[_Runtime] = []
+        spawn = _spawner(made)
+        first = await finished(_start("k", "dashboard:worker-0", spawn), "engine")
+        await finished(_start("k", "dashboard:worker-1", spawn), "fills its start places")
+        held = _clocked("k", "dashboard:worker-2", spawn, None)
+        await _settle()
+        assert not held.done() and len(ro.table()._place_waiters) == 1
+        if way_out == "joined":
+            ro.table().mark_started(first.lease)
+        else:
+            held.cancel()
+        await finished(asyncio.gather(held, return_exceptions=True), "the ended start")
+
+    asyncio.run(scenario())
+    assert len(seen) == 1
+
+
+def test_a_pre_warm_wait_for_a_place_change_is_no_start_queue_time(table, monkeypatch):
+    """``chat_eager_spawn_fabric`` builds and cancels one of these every round while it waits
+    for a founding permit: counted, each round would add a ``queue_wait`` line."""
+    seen = _place_waits(monkeypatch)
+
+    async def scenario():
+        woken = asyncio.ensure_future(ro.table().wait_for_place_change())
+        cancelled = asyncio.ensure_future(ro.table().wait_for_place_change())
+        await _settle()
+        assert len(ro.table()._place_waiters) == 2
+        cancelled.cancel()
+        await finished(asyncio.gather(cancelled, return_exceptions=True), "the cancelled wait")
+        ro.table()._wake_place_waiters()
+        await finished(woken, "the woken wait")
+        assert ro.table()._place_waiters == []
+
+    asyncio.run(scenario())
+    assert seen == []
 
 
 def _subagent_clock(manager, info) -> tuple:
