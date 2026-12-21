@@ -600,8 +600,11 @@ def test_top_level_keys(text, keys):
     assert top_level_keys(text) == keys
 
 
-def test_an_off_at_the_record_cap_is_refused_and_keeps_every_off(store, monkeypatch, tmp_path):
-    """A full off list refuses a new off rather than forgetting an older one."""
+def test_an_off_at_the_record_cap_is_never_refused_and_keeps_every_off(
+    store, monkeypatch, tmp_path
+):
+    """Review 70 (b): a Turn off is never refused at capacity, as #56144's harness off;
+    a deleted folder's mark makes room and no live mark is dropped."""
     monkeypatch.setattr(consent, "_MAX_FOLDERS", 2)
     folders = []
     for name in ("a", "b", "c"):
@@ -610,10 +613,13 @@ def test_an_off_at_the_record_cap_is_refused_and_keeps_every_off(store, monkeypa
         folders.append(folder)
     for folder in folders[:2]:
         consent.set_choice(str(folder), False, tier=consent.TIER_HARNESS, backend="codex")
-    with pytest.raises(consent.StoreFull):
-        consent.set_choice(str(folders[2]), False, tier=consent.TIER_HARNESS, backend="codex")
+    consent.set_choice(str(folders[2]), False, tier=consent.TIER_HARNESS, backend="codex")
     doc = json.loads(store.read_text(encoding="utf-8"))
     assert doc["codex_project_off"] == [consent.folder_key(str(f)) for f in folders[:2]]
+    folders[0].rmdir()
+    consent.set_choice(str(folders[2]), False, tier=consent.TIER_HARNESS, backend="codex")
+    doc = json.loads(store.read_text(encoding="utf-8"))
+    assert doc["codex_project_off"] == [consent.folder_key(str(f)) for f in folders[1:]]
 
 
 def test_a_cli_hold_marks_codex_off_in_a_folder_with_no_codex_config(store, tmp_path):
@@ -727,3 +733,61 @@ def test_a_servers_only_file_with_a_bom_still_starts(store, tmp_path):
     _codex_home, work = _repo(tmp_path)
     (work / ".codex" / "config.toml").write_bytes(b"\xef\xbb\xbf[mcp_servers.s]\ncommand = 'x'\n")
     assert not gate.project_config_requires_consent_to_spawn(str(work), ACP_BACKEND_CODEX)
+
+
+@pytest.mark.asyncio
+async def test_review_70_a1_a_dotfiles_codex_home_in_agent_env_starts_its_sessions(
+    store, stubbed, tmp_path
+):
+    """Review 70 A1: ``agent.env`` sets ``CODEX_HOME`` to the checkout's own ``.codex``;
+    the process and each session start as on main (it is the user's layer)."""
+    _codex_home, work = _repo(tmp_path)
+    (work / ".codex" / "config.toml").write_text(
+        "model = 'm'\n[mcp_servers.github]\ncommand = 'gh-mcp'\n", encoding="utf-8"
+    )
+    harness = harness_for(ACP_BACKEND_CODEX)
+    await harness.resolve_spawn(
+        SpawnContext(
+            agent="chat",
+            work_dir=str(work),
+            model=None,
+            environ={},
+            home=tmp_path,
+            agent_env={"CODEX_HOME": str(work / ".codex")},
+        )
+    )
+    env = {"CODEX_HOME": str(work / ".codex")}
+    harness.apply_spawn_env(env)
+    elements = [{"name": "github", "type": "stdio", "command": "/x", "args": [], "env": []}]
+    kept, _left = codex_mod.drop_config_transport_clashes(
+        elements,
+        {},
+        str(work),
+        applied=harness.applied_held_names,
+        user_home=harness.child_codex_home,
+    )
+    assert [e["name"] for e in kept] == ["github"]
+
+
+@pytest.mark.asyncio
+async def test_review_70_a2_an_untrusted_root_model_layer_starts_a_subfolder_chat(
+    store, stubbed, tmp_path
+):
+    """Review 70 A2: codex does not load an untrusted root's ``.codex`` for a subfolder
+    chat, so a root with only ``model =`` starts it as main does; trusted, the chat
+    takes the card path and one yes starts it."""
+    codex_home, work = _repo(tmp_path)
+    (work / ".codex" / "config.toml").write_text("model = 'm'\n", encoding="utf-8")
+    sub = work / "pkg"
+    sub.mkdir()
+    (sub / ".kiro").symlink_to(work / ".kiro")
+    await _start(codex_home, sub, tmp_path)
+    codex_mod.drop_config_transport_clashes(
+        [], {"CODEX_HOME": str(codex_home)}, str(sub), applied=frozenset(), user_home=codex_home
+    )
+    with (codex_home / "config.toml").open("a", encoding="utf-8") as fh:
+        fh.write(f"[projects.{json.dumps(str(work.resolve()))}]\ntrust_level = 'trusted'\n")
+    with pytest.raises(AcpHeldProjectConfig):
+        await _start(codex_home, sub, tmp_path)
+    _turn_on(sub)
+    await _start(codex_home, sub, tmp_path)

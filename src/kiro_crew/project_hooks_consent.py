@@ -1115,8 +1115,14 @@ def _mark_codex_off(codex_off: list[str], key: str) -> None:
     if key in codex_off:
         return
     if len(codex_off) >= _MAX_FOLDERS:
-        # Never evict: a dropped off would let another checkout's yes carry back to it.
-        raise StoreFull("the project-hooks record holds the most folders it can")
+        # As _mark_harness_off: never evict a live folder's mark, never refuse an off.
+        codex_off[:] = [k for k in codex_off if os.path.isdir(k)]
+    if len(codex_off) >= _MAX_FOLDERS:
+        # shortcut: with 1000 live folders already off, this one keeps its revoked yes
+        # gone but is not marked, so a later sibling yes could carry in; a per-folder
+        # off record would remove the cap.
+        logger.warning("project-hooks Codex off list is full; %s is not marked off", key)
+        return
     codex_off.append(key)
 
 
