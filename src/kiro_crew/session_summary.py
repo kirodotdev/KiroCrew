@@ -403,6 +403,11 @@ class Intent:
         return derive_state(self.status, self.verified)
 
 
+def _is_turn(value: object) -> bool:
+    """A user turn number: an int of 1 or more, never a bool."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
 def _coerce_ranges(raw: object) -> list[list[int]]:
     """Accept a list of turn ranges; drop anything that is not a real range.
 
@@ -416,9 +421,9 @@ def _coerce_ranges(raw: object) -> list[list[int]]:
     for item in raw:
         if isinstance(item, (list, tuple)) and len(item) == 2:
             start, end = item
-            if isinstance(start, int) and isinstance(end, int) and start >= 1 and end >= start:
+            if _is_turn(start) and _is_turn(end) and end >= start:
                 out.append([start, end])
-        elif isinstance(item, int) and item >= 1:
+        elif _is_turn(item):
             out.append([item, item])
     return out
 
@@ -456,7 +461,7 @@ def _coerce_intent(raw: object) -> Intent | None:
     if not isinstance(verified, bool):
         verified = None
     origin = raw.get("origin_turn")
-    origin_turn = origin if isinstance(origin, int) and origin >= 1 else None
+    origin_turn = origin if _is_turn(origin) else None
     raw_progress = raw.get("progress")
     progress: list[str] = []
     if isinstance(raw_progress, list):

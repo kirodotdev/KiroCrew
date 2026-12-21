@@ -1399,14 +1399,6 @@ class OrphanStallMonitor(ManagerComponent):
                 # the wall-clock check below.
                 await self._manager._maybe_flag_stall(agent_id, info, now)
                 exec_started = info._exec_started_mono
-                if exec_started is not None:
-                    # Imported here: this ``_impl`` resolves globals in ``subagent``.
-                    from kiro_crew.subagent_manager.health_notice import (
-                        active_run_secs,
-                        notify_run_milestone,
-                    )
-
-                    await notify_run_milestone(self._manager, info, active_run_secs(info, mono_now))
                 if exec_started is None:
                     # Not executing: parked at spawn approval, approved and
                     # waiting to be admitted into startup, or between the two
@@ -1733,9 +1725,10 @@ class OrphanStallMonitor(ManagerComponent):
           two-sweep confirmation, i.e. exactly the previous behaviour.
 
         Still deliberately *surface-only*: it emits a ``subagent_stalled`` UI
-        signal, records the slow command and sends the parent a health notice
-        (``subagent_manager/health_notice``), but NEVER terminates the agent, so
-        a slow-but-healthy command can only ever produce a self-clearing badge.
+        signal and records the slow command. It sends a health notice to the parent
+        only if the run has no call stored by ``toolCallId`` and the reading is not
+        ``WORKING`` (``subagent_manager/health_notice.notice_fact_holds``). It never
+        terminates the agent, so a slow-but-healthy command only produces a self-clearing badge.
         Whether a stalled run is stopped is the parent's decision.
         """
         from kiro_crew.subagent_manager.health_notice import (

@@ -40,6 +40,10 @@ from kiro_crew.config.resolution import (
     drop_extra_section_keys,
 )
 from kiro_crew.config.sections import _migrate_workspaces, _sanitize_bot_name
+from kiro_crew.config.sections_dashboard import (
+    dashboard_replacing_non_object,
+    previews_replacing_non_object,
+)
 from kiro_crew.config.sections_tailnet import TAILNET_OPENING_PATHS
 from kiro_crew.config.superseded_defaults import (
     ack_explicit_write_tree,
@@ -406,9 +410,11 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                 sys.exit(1)
 
             local_warnings: list[str] = []
+            file_before: list[dict] = []
 
             def _mutate_from_file(cur: dict) -> dict:
                 local_warnings.clear()
+                file_before[:] = [cur]
                 # Every new or changed workspace dir must exist, as on a base write.
                 # The overlay wins over config.json, so for ``--local`` an entry is
                 # "unchanged" against what is in force now: the base with this
@@ -483,6 +489,19 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     print(f"⚠  {warning}", file=sys.stderr)
             else:
                 print(f"✅ Config loaded from {file_path}")
+            # Per top-level key, as the keyed writes judge theirs: for ``--local``
+            # the value that loads, merged over config.json. A top-level key with a
+            # literal dot names no section the loader reads, so it moves nothing.
+            moves = [
+                (top, file_before[0].get(top, _MISSING), data.get(top, _MISSING))
+                for top in dict.fromkeys([*file_before[0], *data])
+                if "." not in top
+            ]
+            if use_local:
+                moves = [
+                    (top, _loaded_at(top, old), _loaded_at(top, new)) for top, old, new in moves
+                ]
+            _print_restart_hint(moves, base=not use_local)
             gateway_section = data.get("mcp_gateway")
             if isinstance(gateway_section, dict):
                 _warn_unapproved_share_names(_SHARE_LIST_KEY, gateway_section.get("stub_servers"))
@@ -635,7 +654,9 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     resources=f"{key}={json.dumps(parsed)}",
                 )
                 print(f"✅ {key} = {json.dumps(parsed)} (saved to config.local.json)")
-                _print_restart_hint(key, _loaded_at(key, local_before[0]), _loaded_at(key, parsed))
+                _print_restart_hint(
+                    [(key, _loaded_at(key, local_before[0]), _loaded_at(key, parsed))]
+                )
                 if dropped:
                     _print_dropped_overlay_keys(key, dropped)
                 _warn_if_bot_name_altered(key, parsed)
@@ -678,10 +699,10 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     resources=f"{key}={json.dumps(parsed)}",
                 )
                 print(f"✅ {key} = {json.dumps(parsed)}")
-                shadowed = _overlay_shadowing_keys(_written_leaf_paths(key, parsed))
+                shadowed = _written_leaves_overlay_decides(key, parsed)
                 if shadowed:
                     _print_overlay_shadowed_keys(sorted({_addressable_key(s) for s in shadowed}))
-                _print_restart_hint(key, base_before[0], parsed, base=True)
+                _print_restart_hint([(key, base_before[0], parsed)], base=True)
                 bot_name = ("agent", "bot_name")
                 if not any(bot_name[: len(s)] == s for s in shadowed):
                     # A shadowed name never loads, so its sanitized spelling
@@ -693,7 +714,8 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
     elif action == "edit":
 
         p = config_path()
-        if not p.exists():
+        # A dangling link is a config.json that cannot be read, not a fresh install.
+        if not p.exists() and not p.is_symlink():
             cfg = KiroCrewConfig()
             cfg.save()
             print(f"👻 Created default config: {p}")
@@ -1213,6 +1235,22 @@ def _written_leaf_paths(key: str, value: object) -> list[tuple[str, ...]]:
     return out
 
 
+def _written_leaves_overlay_decides(key: str, value: object) -> set[tuple[str, ...]]:
+    """The overlay key paths that decide a leaf a base ``config set <key> <value>`` wrote.
+
+    :func:`_overlay_shadowing_keys` over :func:`_written_leaf_paths`, less an empty
+    object written where the overlay holds an object: the deep merge keeps the
+    overlay's keys over it, so the write still clears every other key there.
+    """
+    overlay = _read_overlay()
+    depth = len(key.split("."))
+    return {
+        path
+        for path in _overlay_shadowing_keys(_written_leaf_paths(key, value))
+        if not (_leaf_at(value, path[depth:]) == {} and isinstance(_leaf_at(overlay, path), dict))
+    }
+
+
 def _addressable_key(path: tuple[str, ...]) -> str:
     """Spell *path* as a dotted key ``config get``/``config set`` can address.
 
@@ -1246,14 +1284,14 @@ def _print_overlay_shadowed_keys(keys: list[str]) -> None:
 
 
 def _print_restart_hint(
-    key: str,
-    before: object,
-    after: object,
+    moves: list[tuple[str, object, object]],
     base: bool = False,
 ) -> None:
     """Say that a running gateway keeps the old value of the ``restart=True`` keys a set moved.
 
-    The config watcher reloads such a key but no applier adopts it, so each leaf the
+    *moves* holds one ``(key, before, after)`` per key the write replaced: one for a
+    keyed ``config set``, one per top-level key for a ``--file`` document. The config
+    watcher reloads such a key but no applier adopts it, so each leaf the
     write set or dropped whose value moved and that the overlay does not shadow (a
     shadowed one never loads) is checked on its own, as ``config defaults --adopt``
     does per key. A leaf dropped from the overlay counts too: the base value it
@@ -1264,20 +1302,22 @@ def _print_restart_hint(
     # the other config actions never need.
     from kiro_crew.config.schema import requires_restart
 
-    depth = len(key.split("."))
     keys: list[str] = []
-    # Both sides: replacing an object can drop a leaf the write never names.
-    leaves = _written_leaf_paths(key, after)
-    if before is not _MISSING:
-        leaves += [leaf for leaf in _written_leaf_paths(key, before) if leaf not in leaves]
-    for leaf in leaves:
-        if base and _overlay_shadowing_keys([leaf]):
-            continue
-        if _leaf_at(before, leaf[depth:]) == _leaf_at(after, leaf[depth:]):
-            continue
-        dotted = _addressable_key(leaf)
-        if requires_restart(dotted) and dotted not in keys:
-            keys.append(dotted)
+    for key, before, after in moves:
+        depth = len(key.split("."))
+        # Both sides: replacing an object can drop a leaf the write never names.
+        leaves: list[tuple[str, ...]] = []
+        for side in (after, before):
+            if side is not _MISSING:
+                leaves += [leaf for leaf in _written_leaf_paths(key, side) if leaf not in leaves]
+        for leaf in leaves:
+            if base and _overlay_shadowing_keys([leaf]):
+                continue
+            if _leaf_at(before, leaf[depth:]) == _leaf_at(after, leaf[depth:]):
+                continue
+            dotted = _addressable_key(leaf)
+            if requires_restart(dotted) and dotted not in keys:
+                keys.append(dotted)
     if keys:
         print(
             "Restart the gateway for a running instance to pick up: "
@@ -1503,12 +1543,35 @@ def _print_dropped_overlay_keys(key: str, dropped: list[str]) -> None:
 def _dict_set_create(d: dict, key: str, value: object) -> None:
     """Set a value in a nested dict, creating intermediate dicts as needed."""
     parts = key.split(".")
+    before = {parts[0]: d[parts[0]]} if parts[0] in d else {}
     cur = d
-    for p in parts[:-1]:
+    for i, p in enumerate(parts[:-1]):
         if p not in cur or not isinstance(cur[p], dict):
-            cur[p] = {}
+            cur[p] = _replacement(parts[: i + 1], cur, {})
         cur = cur[p]
-    cur[parts[-1]] = value
+    cur[parts[-1]] = _replacement(parts, cur, value)
+    if len(parts) > 1:
+        # The whole section as written, over what it replaced: a key under a
+        # replaced ``dashboard`` can be the ``feature_previews`` map itself.
+        d[parts[0]] = _replacement(parts[:1], before, d[parts[0]])
+
+
+def _replacement(path: list[str], parent: dict, value: object) -> object:
+    """*value* as it is stored at *path* in *parent*, over what *parent* holds there.
+
+    A ``dashboard`` or ``dashboard.feature_previews`` stored as a non-object reads as
+    every preview off, so a map that replaces it keeps the default-on previews it does
+    not name off.
+    """
+    if not (
+        path[-1] in parent and not isinstance(parent[path[-1]], dict) and isinstance(value, dict)
+    ):
+        return value
+    if path == ["dashboard"]:
+        return dashboard_replacing_non_object(value)
+    if path == ["dashboard", "feature_previews"]:
+        return previews_replacing_non_object(value)
+    return value
 
 
 def _declared_entry(key: str) -> ConfigEntry | None:

@@ -357,9 +357,9 @@ class MemoryConfig:
             "so 4 cannot be pinned where the process may use 4 or fewer, or 12 or "
             "more CPUs (there a 4 runs 6; set 3 or 5 to stay low). Any other "
             "setting is honoured up to that count, which a CPU-set restriction "
-            "(--cpuset-cpus, taskset) narrows; a CFS quota (--cpus, cpu.max) sets "
-            "no mask and is not seen, while a limit a scheduler turns into an "
-            "exclusive cpuset is. All memory stores share one "
+            "(--cpuset-cpus, taskset) narrows; a CFS quota (--cpus, cpu.max) "
+            "lowers the default the same way but not a value you set. "
+            "All memory stores share one "
             "model and inference worker. "
             "V2 message context does not run an embedding search; V1 retains "
             "its session-start retrieval.",

@@ -1125,6 +1125,7 @@ def _setup_whatsapp() -> None:
     """
     from kiro_crew import extras
     from kiro_crew.config.paths import data_home
+    from kiro_crew.doctor_checks.render import _probe_file
     from kiro_crew.whatsapp.client import (
         default_db_path,
         neonize_available,
@@ -1151,9 +1152,34 @@ def _setup_whatsapp() -> None:
             print("     see Settings → Messaging Channels → WhatsApp")
 
     store = default_db_path(data_home())
+    # Doctor's WhatsApp row probes the store the same way, so the two cannot
+    # disagree about one store. ``_probe_file`` and not ``Path.exists()``, which
+    # raises a refused ``stat`` (the macOS agent sandbox's answer) on Python 3.12
+    # and 3.13. The Linux agent sandbox binds an empty stand-in over
+    # ``whatsapp/`` instead, so there an absent store proves nothing either.
+    present, refused = _probe_file(store)
+    masked = False
+    if not present and refused is None:
+        # Through the cron script facade, the import path its owner module names.
+        from kiro_crew.cron_script import _vault_is_masked
+
+        masked = _vault_is_masked(store.parent)
     # The gateway's own reading (`session_exists`): a store it cannot read counts.
-    if store.exists() and store_has_paired_device(store) is not False:
+    if present and store_has_paired_device(store) is not False:
         print(f"  ✅ A paired session store already exists: {store}")
+    elif refused is not None or masked:
+        reason = (
+            (refused.strerror or type(refused).__name__)
+            if refused is not None
+            else "hidden from this shell"
+        )
+        # Not "Not paired yet": that would send a paired operator to pair again.
+        print(f"  ⚠  Could not check the session store ({reason}): {store}")
+        print("     If this shell runs inside an agent sandbox, the sandbox hides it:")
+        print("     run 'kirocrew setup --whatsapp' from your own terminal to see")
+        print("     whether a device is paired.")
+        if refused is not None:
+            print("     Otherwise check the ownership and permissions of that folder.")
     else:
         print("  ℹ️  Not paired yet. Pairing is a QR scan from the dashboard:")
         print("     Settings → Messaging Channels → WhatsApp, with the gateway running.")

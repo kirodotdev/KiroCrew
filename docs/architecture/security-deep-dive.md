@@ -909,7 +909,7 @@ default install: an adopted former built-in runs from `apps/<name>/`, and 17 of
 the 20 apps pinned in `src/kiro_crew/apps/adoption-pins.json` no longer ship a
 copy in the package, so once adopted that tree is their only code. What holds
 it today is the tool approval prompt, which a new dashboard chat shows by
-default (`dashboard.default_approval_mode` `normal`) and an auto-approving mode
+default (`dashboard.default_approval_mode` `off`, which opens it on Normal) and an auto-approving mode
 does not; the built-in denied-command rules ship off, and none of them covers a
 write into this tree. An operator can make the tree read-only to a
 sandboxed shell with `agent.sandbox_readonly_paths` set to `~/.kiro/crew/apps`

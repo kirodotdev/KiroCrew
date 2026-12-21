@@ -3572,7 +3572,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Embedding Threads",
-      "help": "CPU threads for an explicit memory query or user-started re-embedding. Defaults to 4, capped one core below the CPUs this process may run on -- never below one thread, so a single-core host still embeds -- to leave the event loop a core wherever there is one to spare, and 6 where the process may use 12 or more CPUs; 4 means that default, so 4 cannot be pinned where the process may use 4 or fewer, or 12 or more CPUs (there a 4 runs 6; set 3 or 5 to stay low). Any other setting is honoured up to that count, which a CPU-set restriction (--cpuset-cpus, taskset) narrows; a CFS quota (--cpus, cpu.max) sets no mask and is not seen, while a limit a scheduler turns into an exclusive cpuset is. All memory stores share one model and inference worker. V2 message context does not run an embedding search; V1 retains its session-start retrieval.",
+      "help": "CPU threads for an explicit memory query or user-started re-embedding. Defaults to 4, capped one core below the CPUs this process may run on -- never below one thread, so a single-core host still embeds -- to leave the event loop a core wherever there is one to spare, and 6 where the process may use 12 or more CPUs; 4 means that default, so 4 cannot be pinned where the process may use 4 or fewer, or 12 or more CPUs (there a 4 runs 6; set 3 or 5 to stay low). Any other setting is honoured up to that count, which a CPU-set restriction (--cpuset-cpus, taskset) narrows; a CFS quota (--cpus, cpu.max) lowers the default the same way but not a value you set. All memory stores share one model and inference worker. V2 message context does not run an embedding search; V1 retains its session-start retrieval.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 4
@@ -11989,7 +11989,9 @@
         "turn_cache_estimate": false,
         "crewmate_threads": false,
         "crewmates_in_agent_picker": false,
-        "feature_previews": {},
+        "feature_previews": {
+          "installed_app_crew_api": true
+        },
         "qr_session_until_restart": true,
         "qr_session_persist_across_restart": false,
         "restore_window_minutes": 30,
@@ -12011,7 +12013,7 @@
         "chat_entry_cache_max_bytes": 33554432,
         "cautious_boot": true,
         "default_memory_mode": "persistent",
-        "default_approval_mode": "normal",
+        "default_approval_mode": "off",
         "new_chat_crew_mode": false,
         "widget_density": "more",
         "browser_local_origins": [],
@@ -12089,6 +12091,8 @@
         "tips_model": "auto",
         "tips_explore_ratio": 0.2,
         "tips_contextual": false,
+        "tips_generated": false,
+        "tips_rotation": true,
         "github_hosts": [],
         "gitlab_hosts": [],
         "jira_hosts": [],
@@ -12551,10 +12555,12 @@
       "sensitive": false,
       "tags": [],
       "label": "Feature previews",
-      "help": "Which unreleased dashboard features are turned on under Settings > Developer > Feature previews, by name, each true or false. Kept here so a switch stays as set on every browser, device and dashboard address of this gateway. A name that is absent reads as off. Takes effect on the next dashboard read; no restart.",
+      "help": "Which unreleased dashboard features are turned on under Settings > Developer > Feature previews, by name, each true or false. Kept here so a switch stays as set on every browser, device and dashboard address of this gateway. A name that is absent reads as off, except installed_app_crew_api, which reads as on until it is set false. Takes effect on the next dashboard read; no restart.",
       "hasChildren": true,
       "enumValues": null,
-      "defaultValue": {}
+      "defaultValue": {
+        "installed_app_crew_api": true
+      }
     },
     {
       "path": "dashboard.feature_previews.app_browser_sdk",
@@ -12650,20 +12656,6 @@
       "tags": [],
       "label": "Feature preview: chat_runtime_sharing",
       "help": "Turn on the 'chat_runtime_sharing' feature preview.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": false
-    },
-    {
-      "path": "dashboard.feature_previews.conductor_worker_guidance",
-      "kind": "core",
-      "type": "boolean",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Feature preview: conductor_worker_guidance",
-      "help": "Turn on the 'conductor_worker_guidance' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -12806,7 +12798,7 @@
       "help": "Turn on the 'installed_app_crew_api' feature preview.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": false
+      "defaultValue": true
     },
     {
       "path": "dashboard.feature_previews.kas_background_jobs",
@@ -12986,20 +12978,6 @@
       "tags": [],
       "label": "Feature preview: widgets",
       "help": "Turn on the 'widgets' feature preview.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": false
-    },
-    {
-      "path": "dashboard.feature_previews.worker_grill",
-      "kind": "core",
-      "type": "boolean",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Feature preview: worker_grill",
-      "help": "Turn on the 'worker_grill' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -13317,15 +13295,16 @@
       "sensitive": false,
       "tags": [],
       "label": "All chats mode",
-      "help": "The approval mode the chat picker's All chats pill sets: plain chats you start from the dashboard open on it, and open chats with no pick of their own take it when it is set. 'normal' asks before each tool; 'trust_reads' runs read-only tools and read-only shell commands without asking; 'approve_for_me' lets the engine approve the calls it judges safe, where the chat can hold it, and is 'normal' elsewhere; 'trust' runs tools without asking, as picking Trust in the chat does. Crewmates, channels, schedules and agents keep their own settings, and the approval-modes policy can hold a chat on 'normal'.",
+      "help": "The approval mode the chat picker's All chats pill turned on, or 'off'. Pressing a mode's pill puts every open chat you drive on it, a mode you picked in a chat included, and plain chats you start from the dashboard open on it; pressing the lit pill again turns All chats off, so new chats open on Normal and open chats keep the mode they have. 'normal' asks before each tool; 'trust_reads' runs read-only tools and read-only shell commands without asking; 'approve_for_me' lets the engine approve the calls it judges safe, where the chat can hold it, and is 'normal' elsewhere; 'trust' runs tools without asking, as picking Trust in the chat does. Crewmates, channels, schedules and agents keep their own settings, and the approval-modes policy can hold a chat on 'normal'.",
       "hasChildren": false,
       "enumValues": [
-        "normal",
+        "off",
+        "normal_all_chats",
         "trust_reads",
         "approve_for_me",
         "trust"
       ],
-      "defaultValue": "normal"
+      "defaultValue": "off"
     },
     {
       "path": "dashboard.new_chat_crew_mode",
@@ -14535,7 +14514,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Tips Recency Decay",
-      "help": "Decay factor for weighted-random selection (0-1). Lower = stronger bias to newer tips.",
+      "help": "Decay factor for weighted-random selection (0-1). Lower = stronger bias to newer tips. The rotation (Rotate Tips) does not use it, except to choose among tips a context matched.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0.6
@@ -14563,7 +14542,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Tips Explore Ratio",
-      "help": "Probability of picking a random catalog tip instead of personalized (0-1). Higher = more general discovery.",
+      "help": "Probability of picking a random catalog tip instead of personalized (0-1). Higher = more general discovery. The rotation (Rotate Tips) does not use it; it applies to installs that keep the random pick.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0.2
@@ -14581,6 +14560,34 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "dashboard.tips_generated",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Model-written Tips",
+      "help": "Adds tips the model writes from your recent activity. Each batch of new tips costs one background model call. No effect while tips are off.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "dashboard.tips_rotation",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Rotate Tips",
+      "help": "Show each tip at most twice while another tip is eligible, then move to tips you have not seen. One install in five, chosen by a fixed hash of its install id, keeps the random pick even with this on, so the change can be measured, and so does an install with no install id. Off picks tips at random for everyone. No effect while tips are off.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
     },
     {
       "path": "dashboard.github_hosts",

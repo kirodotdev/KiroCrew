@@ -50,6 +50,7 @@ from kiro_crew.sandbox import (
     wrap_argv,
     wrap_argv_async,
 )
+from kiro_crew.unscoped_agents import remember_unscoped_agent
 
 try:
     from kiro_crew.acp.client import AcpClient
@@ -1211,16 +1212,10 @@ class CCWorker(Worker):
         # ``strip_python_env`` for the same reason every other agent spawn
         # passes it: this is a FOREIGN runtime, and any Python it reaches for
         # must not inherit Kiro Crew's interpreter paths.
-        wrapped = cgroup_scope_argv(
-            (
-                await wrap_argv_async(
-                    cmd,
-                    mode=sandbox_mode,
-                    strip_python_env=True,
-                    _prepare=wrap_argv,
-                )
-            )[0]
-        )  # cgroup DoS ceiling
+        sandboxed = (
+            await wrap_argv_async(cmd, mode=sandbox_mode, strip_python_env=True, _prepare=wrap_argv)
+        )[0]
+        wrapped = cgroup_scope_argv(sandboxed)  # cgroup DoS ceiling
         self._proc = await create_subprocess_limited(
             *wrapped,
             stdin=asyncio.subprocess.PIPE,
@@ -1257,6 +1252,8 @@ class CCWorker(Worker):
             # pipe, so it is the only reader this limit sizes.
             limit=STDOUT_LINE_LIMIT,
         )
+        if wrapped == sandboxed:  # no scope: this agent runs under the gateway's own limits
+            remember_unscoped_agent(getattr(self._proc, "pid", None))  # type: ignore[arg-type]
         self._event_queue = asyncio.Queue()
         self._reader_task = asyncio.create_task(self._stdout_reader())
 

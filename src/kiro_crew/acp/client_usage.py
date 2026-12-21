@@ -29,6 +29,7 @@ from kiro_crew import platform_compat
 from kiro_crew.acp import compaction_summary
 from kiro_crew.acp._dispatch import (
     NATIVE_COMPACTION_CANCELLED,
+    add_credits,
     parse_codex_compaction_update,
     parse_native_compaction_update,
     parse_prompt_token_usage,
@@ -36,6 +37,7 @@ from kiro_crew.acp._dispatch import (
     parse_usage_cost,
     parse_usage_update,
     redact_text,
+    sum_credit_values,
 )
 from kiro_crew.acp.client_timeouts import _POST_COMPACTION_METADATA_GRACE_SECS, _READ_TIMEOUT
 from kiro_crew.acp.stale_compaction import consume_stale_compaction_status
@@ -163,19 +165,15 @@ def _track_metadata(self: AcpClient, msg: JsonRpcMessage, *, between_turns: bool
     # kiro streams per-turn billing as meteringUsage entries (unit="credit").
     # Accumulate across the turn's metadata notifications; reset per turn by
     # the AcpPromptStats re-init in _dispatch_events/send_message_stream.
-    credits = 0.0
     metering = params.get("meteringUsage")
-    if isinstance(metering, list):
-        for entry in metering:
-            if isinstance(entry, dict) and entry.get("unit") == "credit":
-                try:
-                    credits += float(entry.get("value", 0) or 0)
-                except (TypeError, ValueError):
-                    pass
+    credits = sum_credit_values(metering)
     if between_turns:
-        self._between_turn_credits = getattr(self, "_between_turn_credits", 0.0) + credits
+        self._between_turn_credits = add_credits(
+            getattr(self, "_between_turn_credits", 0.0), credits
+        )
     else:
-        self.last_prompt_stats.credits += credits
+        stats = self.last_prompt_stats
+        stats.credits = add_credits(stats.credits, credits)
         # Per-call context readings and the metered call count, shared with the
         # AcpSessionHandle tracker so both transports report the same turn. A
         # between-turns frame belongs to no turn's window, like its credits.

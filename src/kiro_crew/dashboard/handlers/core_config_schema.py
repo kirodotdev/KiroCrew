@@ -201,6 +201,9 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # Remember remote MCP sign-ins across KAS sessions (Settings → Connections).
     # Read when a KAS process starts, so the schema marks it boot-only.
     "agent.kas_persist_mcp_sign_in": {"type": "bool"},
+    # The Auto background switch (Settings → Developer → Feature previews). Read
+    # when a KAS chat starts or resumes, so no restart.
+    "agent.kas_auto_background": {"type": "bool"},
     # The remote-dispatch preview switch (Settings → Developer → Feature previews,
     # rfc-conductor-remote-dispatch.md). Read on every call, so no restart.
     "work_ledger.remote_dispatch": {"type": "bool"},

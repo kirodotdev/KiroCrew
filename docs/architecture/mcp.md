@@ -358,6 +358,18 @@ per-version dirs: it is an unsealed data-home dir, so it never outranks
 this order. `kirocrew service install` bakes the override into the unit
 ([cli](../system-specs/modules/cli.md)).
 
+**No Windows `npx` from the Node resolver on WSL.** WSL appends the Windows PATH
+as `/mnt/<drive>/...` folders, and drvfs marks every extensionless file
+executable, so a Windows `npx` or `npm` wrapper resolves wherever no Linux copy
+comes first. On a WSL host (`sandbox_probe.is_wsl`) `env.find_node_tool` drops
+those folders (`env_wsl.without_windows_drives`) from the inherited PATH it
+searches by default, so it returns a Linux `npx`, `npm` or `node`, or nothing.
+An explicit `base_path` is searched as given, and every other PATH keeps them:
+`node_augmented_path`, the agent child's PATH, the service unit's PATH and the
+MCP server PATHs, so a bare-name MCP `npx` can still reach the Windows wrapper.
+Only WSL's default `/mnt` automount root is matched. Pinned by
+`test/test_env_wsl_windows_drives.py`.
+
 ### `includeMcpJson` is pinned false
 
 ```json
@@ -583,7 +595,8 @@ KAS projection and the pooled broker stubs still withhold marked entries. In
 discovery, `_server_from_spec` flags the same shape as `registry_pointer`;
 `list_servers` and `probe_server` report it as status `registry` — never
 spawned, never cached, no quarantine verdict — and the dashboard renders it as
-the muted "Not verified" badge with a hint naming `kiro-cli mcp list`.
+the muted "Not verified" badge with a hint to use one of the server's tools in a
+Kiro Agent chat (Claude chats do not load registry servers).
 
 `kirocrew-computer` carries **no `autoApprove` key and none may ever be added.**
 A kept verb runs without a prompt (the skill view grants it in `allowedTools`), so

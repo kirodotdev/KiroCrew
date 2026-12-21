@@ -195,6 +195,13 @@ so a harness this machine cannot run still gets a row and a full card. Under the
 old control an unselectable harness had no chip at all, which meant the harnesses
 an operator most needed to read about were the ones the page had least room for.
 
+Check again re-probes one row and puts the answer in place. When a finished
+Check again leaves that row missing (`installed: 'missing'`), one status line
+under the button says so ("Checked: \<name\> is not ready to use on the gateway
+host."), in Settings, in the setup gate's picker and Kiro Agent card, and in
+the first-run harness step, so a check that changed nothing still shows that
+it ran.
+
 The row that is in use and a harness this build never offers carry no Use button.
 Kiro CLI gets no row of its own: the Kiro CLI harness is removed, a saved Kiro CLI
 pick loads as Kiro Agent, and `GET /api/acp-backends` carries no kiro-cli probe

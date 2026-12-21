@@ -455,7 +455,7 @@ class ChatSlotSDK:
         ``permissions.hiddenSessions``. It is asked of a new slot only, and only
         while ``may_hide_sessions`` holds for this app (read off the event loop);
         otherwise :class:`ChatSlotRefused` and nothing is created. An existing slot
-        keeps the mode it has.
+        keeps the mode it has; :meth:`set_hidden` changes it.
 
         *project* and *model* (seam level 21) are stamped on a new slot only, as
         ``POST /api/chat/slots`` stamps a create's: *project* is judged by the same
@@ -659,6 +659,45 @@ class ChatSlotSDK:
         self._require_live_audited(state, slot, "chat_mode", foreign_reason=denied)
         revoke = _host("kiro_crew.apps.chat_slot_controls", "revoke_trust")
         return bool(revoke(state, slot, app=self._app))
+
+    async def set_hidden(self, state: Any, slot: Any, hidden: bool) -> bool:
+        """Take this app's idle *slot* out of the session lists, or put it back; whether it moved.
+
+        Seam level 103. ``True`` switches the slot to this app's own mode, the mode
+        :meth:`open` gives a hidden chat, and ``False`` to a plain chat, through the switch
+        ``PATCH /api/chat/slots/{slot}/mode`` runs (``chat_folders._switch_slot_mode``).
+        Hiding is taken only while ``may_hide_sessions`` holds for this app (read off the
+        event loop) and only from plain or this app's own mode. ``False`` while a turn or
+        subagent work runs on the slot: nothing changes, so ask again later.
+        :class:`ChatSlotRefused`, with one denial row each as the route writes, for a slot
+        that is not this app's live one or whose transcript is not its own and for a member
+        thread, and, when hiding, for a crew-bound slot, a slot in another mode, or an app
+        that may not hide. ``False`` makes any other slot plain, as the route does.
+        """
+        self._require_live_audited(state, slot, "chat.slot_mode")
+        if not isinstance(hidden, bool):
+            raise ValueError("hidden must be a bool")
+        folders = "kiro_crew.dashboard.chat_folders"
+        history_key = _host(folders, "slot_history_key")(slot)
+        if not _host(folders, "app_owns_transcript")(state._slots, self._app, history_key):
+            self._audit_denial(
+                "chat.slot_mode", slot.key, "app does not own this slot's transcript"
+            )
+            raise ChatSlotRefused(f"the transcript of chat slot {slot.key!r} is not this app's")
+        switch = _host(folders, "_switch_slot_mode")
+        status, body = await switch(
+            state,
+            slot.key,
+            slot,
+            self._app if hidden else "",
+            app=self._app,
+            history_key=history_key,
+        )
+        if status == 200:
+            return True
+        if body.get("code") == "session_running":
+            return False
+        raise ChatSlotRefused(f"chat slot {slot.key!r} was not switched: {body.get('error')}")
 
     def set_close_hooks(
         self,

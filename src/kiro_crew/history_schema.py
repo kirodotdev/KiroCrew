@@ -378,9 +378,13 @@ def transcript_sort_key(ts: str) -> tuple[int, float]:
     parsed = _parse_transcript_ts(ts)
     if parsed is None:
         return (1, 0.0)
-    if parsed.tzinfo is None:
-        parsed = parsed.astimezone()
-    return (0, parsed.timestamp())
+    try:
+        if parsed.tzinfo is None:
+            parsed = parsed.astimezone()
+        return (0, parsed.timestamp())
+    except (ValueError, OverflowError, OSError):
+        # A naive stamp at year 1 or 9999 cannot take a local offset.
+        return (1, 0.0)
 
 
 def _parse_transcript_ts(ts: str) -> datetime | None:

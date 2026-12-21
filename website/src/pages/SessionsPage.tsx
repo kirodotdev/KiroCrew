@@ -215,7 +215,7 @@ export default function SessionsPage() {
           />
         </div>
       )}
-      <div className="flex items-center gap-2 px-4 md:px-6 pb-2">
+      <div className="flex items-center gap-2 pl-rail-offset-4 pr-rail-offset-4 md:pl-rail-offset-6 md:pr-rail-offset-6 pb-2">
         <SearchInput
           type="search"
           aria-label={i18nT('pages.sessionsPage.search_placeholder')}

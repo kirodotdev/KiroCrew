@@ -1,7 +1,7 @@
 # Running the agent on an Anthropic-compatible LLM endpoint
 
 Kiro Crew's model requests normally go to your Kiro account (the default
-harness is KAS; `kiro` selects kiro-cli). If you have
+harness is KAS). If you have
 your own endpoint that speaks the Anthropic API — DeepSeek, a self-hosted
 gateway, or another provider's Anthropic-compatible surface — you can point the
 agent at it by selecting the `claude` harness. The harness is

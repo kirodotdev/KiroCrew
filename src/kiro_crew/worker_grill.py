@@ -1,18 +1,19 @@
-"""The ``worker_grill`` feature preview: a conductor may offer a fast worker grill.
+"""Worker grill: a conductor may offer a fast worker grill.
 
-Behind ``dashboard.feature_previews.worker_grill``, default off. On, a conductor's
-dashboard turn carries :data:`GUIDANCE`: when a choice has two plausible paths and a
-wrong pick is costly, offer "let workers grill it first" in ``[OPTIONS:]``, answer a
-pick with one ``[GRILL: {...}]`` line, and on the owner's start dispatch one
-moderator worker that runs the quick-chat protocol in the goal-conductor skill's
-``references/worker-grill.md``. That replaces the skill's unasked debate offer. Off,
-the turn carries none of it and the conductor behaves as on ``main``: the skill's
-own rule for offering a debate (``references/worker-debate.md``) stands.
+A conductor's dashboard turn carries :data:`GUIDANCE`: when a choice has two
+plausible paths and a wrong pick is costly, offer "let workers grill it first" in
+``[OPTIONS:]``, answer a pick with one ``[GRILL: {...}]`` line, and on the owner's
+start dispatch one moderator worker that runs the quick-chat protocol in the
+goal-conductor skill's ``references/worker-grill.md``. That replaces the skill's
+unasked debate offer.
+
+The LTS edition, which does not offer conductor mode, carries none of it: there the
+skill's own rule for offering a debate (``references/worker-debate.md``) stands.
 """
 
 from __future__ import annotations
 
-from typing import Any, Final
+from typing import Final
 
 from kiro_crew.agent_files import (
     CONDUCTOR_AGENT_FILENAME,
@@ -20,9 +21,6 @@ from kiro_crew.agent_files import (
     MATE_CONDUCTOR_AGENT_FILENAME,
     TEAM_LEAD_AGENT_FILENAME,
 )
-
-#: The preview's name under ``dashboard.feature_previews``.
-WORKER_GRILL_PREVIEW: Final[str] = "worker_grill"
 
 #: The agents that read the goal-conductor skill and dispatch workers: the
 #: conductor (and its deprecated ledger alias), the team lead Crew Mode runs on, and
@@ -39,9 +37,9 @@ GRILL_AGENTS: Final[frozenset[str]] = frozenset(
     )
 )
 
-#: The paragraph a conductor's dashboard turn carries while the preview is on.
+#: The paragraph a conductor's dashboard turn carries.
 GUIDANCE: Final[str] = (
-    "\n\n(Worker grill preview is on: it replaces the goal-conductor skill's unasked "
+    "\n\n(Worker grill: it replaces the goal-conductor skill's unasked "
     "debate offer. When a reply already asks the owner one of (a)-(e), the choice "
     "has two or more plausible paths "
     "AND a wrong pick is costly -- it crosses a security, data, approval or trust "
@@ -82,21 +80,18 @@ GUIDANCE: Final[str] = (
 )
 
 
-def worker_grill_enabled(cfg: Any) -> bool:
-    """Whether *cfg* turns the preview on. ``False`` on anything unexpected."""
-    from kiro_crew.edition_locks import feature_previews
+def worker_grill_enabled() -> bool:
+    """Whether this build offers the worker grill: every build but LTS.
 
-    try:
-        previews = feature_previews(
-            getattr(getattr(cfg, "dashboard", None), "feature_previews", None)
-        )
-    except Exception:  # noqa: BLE001 -- an unreadable switch reads as off
-        return False
-    return isinstance(previews, dict) and previews.get(WORKER_GRILL_PREVIEW) is True
+    The same edition lock as conductor mode (``slack.features.conductor_mode_offered``).
+    """
+    from kiro_crew.edition_locks import local_enable_locked
+
+    return not local_enable_locked("feature_previews")
 
 
-def guidance_for(agent: str | None, cfg: Any) -> str:
-    """:data:`GUIDANCE` for a conductor *agent* while *cfg* has the preview on, else ``""``."""
+def guidance_for(agent: str | None) -> str:
+    """:data:`GUIDANCE` for a conductor *agent* in a build that offers it, else ``""``."""
     if not agent or agent not in GRILL_AGENTS:
         return ""
-    return GUIDANCE if worker_grill_enabled(cfg) else ""
+    return GUIDANCE if worker_grill_enabled() else ""

@@ -246,6 +246,8 @@ class _BoundedTarInfo(tarfile.TarInfo):
 
     #: The walk's budget, set on the per-walk subclass ``_tar_entries`` makes.
     budget: _ExtensionBudget
+    #: An old GNU sparse member's extent map as one CRC-32 (``_proc_sparse``).
+    extents_crc: int
 
     def _proc_member(self, archive: Any) -> Any:
         if self.type in _TAR_EXTENSION_TYPES:
@@ -258,18 +260,22 @@ class _BoundedTarInfo(tarfile.TarInfo):
 
     # A sparse member's extent map is read whole by ``tarfile`` (old GNU
     # extension blocks, the GNU 1.0 map at the start of the data) and its length
-    # is the archive's to choose. A listing needs no map, so these read past it
-    # and keep none; each read still goes through ``_TarReader``'s deadline.
+    # is the archive's to choose. A listing keeps no map: these read past it, and
+    # the old GNU map is kept only as one CRC; each read still goes through
+    # ``_TarReader``'s deadline.
 
     def _proc_sparse(self, archive: Any) -> Any:
-        _structs, isextended, origsize = self._sparse_structs  # type: ignore[attr-defined]
+        structs, isextended, origsize = self._sparse_structs  # type: ignore[attr-defined]
         del self._sparse_structs  # type: ignore[attr-defined]
+        extents = zlib.crc32(b"".join(b"%d %d\n" % pair for pair in structs))
         while isextended:
             block = archive.fileobj.read(tarfile.BLOCKSIZE)
             if len(block) != tarfile.BLOCKSIZE:
                 raise tarfile.ReadError("truncated sparse header")
+            extents = zlib.crc32(block[:504], extents)
             isextended = bool(block[504])
         self.sparse = None
+        self.extents_crc = extents
         self.offset_data = archive.fileobj.tell()
         archive.offset = self.offset_data + self._block(self.size)  # type: ignore[attr-defined]
         self.size = origsize
@@ -328,13 +334,13 @@ class _ExtensionBudget:
 
 
 def _is_hashable(member: tarfile.TarInfo) -> bool:
-    """A regular member whose stored bytes are its content.
+    """A regular member, or an old GNU sparse one, whose stored bytes can be hashed.
 
-    A sparse member is not: its size is the expanded size, and the walk drops the
-    map (``_BoundedTarInfo`` sets ``sparse`` to ``None`` for the old GNU type), so
-    ``issparse`` alone misses it. The type says it.
+    A PAX sparse member is not: its size is the expanded size and the walk keeps
+    no map of it (``sparse`` is ``[]``). The old GNU type is: the walk keeps its
+    map as one CRC and sets ``sparse`` to ``None``.
     """
-    return member.isfile() and member.type != tarfile.GNUTYPE_SPARSE and not member.issparse()
+    return member.isfile() and not member.issparse()
 
 
 def _member_crc(archive: tarfile.TarFile, member: tarfile.TarInfo, sink: Sink) -> str:
@@ -344,6 +350,8 @@ def _member_crc(archive: tarfile.TarFile, member: tarfile.TarInfo, sink: Sink) -
     bytes anyway to reach the next header, so this adds no read. Without it two
     versions that replace a member with other bytes of the same size list alike.
     """
+    if member.type == tarfile.GNUTYPE_SPARSE:
+        return _stored_crc(archive, cast(_BoundedTarInfo, member), sink)
     stream = archive.extractfile(member)
     if stream is None:
         return "-"
@@ -354,6 +362,27 @@ def _member_crc(archive: tarfile.TarFile, member: tarfile.TarInfo, sink: Sink) -
             return f"{crc:08x}"
         sink.check()  # a sparse member expands without reading the file
         crc = zlib.crc32(chunk, crc)
+
+
+def _stored_crc(archive: tarfile.TarFile, member: _BoundedTarInfo, sink: Sink) -> str:
+    """An old GNU sparse member's CRC-32: its extent map, then the bytes it stores.
+
+    The map says where each stored extent lands, so moving one is a change too.
+    The holes are never expanded: this reads the member's bytes up to the next
+    header (``archive.offset``, which a PAX ``size`` record may have moved), the
+    bytes the walk reads past anyway.
+    """
+    stream = cast(IO[bytes], archive.fileobj)
+    stream.seek(member.offset_data)
+    crc, left = member.extents_crc, archive.offset - member.offset_data
+    while left > 0:
+        chunk = stream.read(min(left, _STEP_BYTES))
+        if not chunk:
+            raise tarfile.ReadError("truncated sparse member")
+        sink.check()
+        crc = zlib.crc32(chunk, crc)
+        left -= len(chunk)
+    return f"{crc:08x}"
 
 
 def _tar_attrs(member: tarfile.TarInfo) -> str:
@@ -438,9 +467,10 @@ def write_listing(src: Path, sink: Sink) -> None:
 
     The columns after the crc are the type and Unix mode, and a symbolic or hard
     link's target. A tar entry that is not a regular file has crc ``-``, and so
-    has a sparse member: its holes expand to far more bytes than the archive
-    stores, so hashing it would spend the deadline on zeros, and its extents are
-    not compared. A link target is masked and escaped as a name is.
+    has a PAX sparse member: the walk keeps no map of it, so its extents are not
+    compared. An old GNU sparse member's crc covers its extent map and the bytes
+    it stores, never its expanded holes. A link target is masked and escaped as a
+    name is.
 
     A tab, newline or backslash in a name is escaped so one entry stays one line;
     a name that holds one goes through the audience's pass first (:meth:`Sink.masked`).

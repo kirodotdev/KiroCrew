@@ -1270,6 +1270,20 @@ _ALIGNMENT_NOT_CHECKED = (
 )
 
 
+def _machine_line() -> str:
+    """``versions.txt``'s ``machine:`` value: the process architecture, and on Windows
+    the host's beside it when they differ (``AMD64 (emulated on ARM64)``), the same
+    label the System page shows."""
+    machine = platform.machine()
+    if sys.platform != "win32":
+        return machine
+    # Lazy: this module loads in every chat helper server, whose module set is
+    # budgeted (test_mcp_helper_after_first_calls_budget), and only Windows needs it.
+    from kiro_crew.dashboard import system_windows_probes
+
+    return system_windows_probes.windows_machine_label(machine)
+
+
 def _versions_text(
     note: str, identity: release_channel.Provenance, version_alignment: str | None = None
 ) -> str:
@@ -1289,7 +1303,7 @@ def _versions_text(
         f"kas_engine: {_kas_engine_version()}",
         f"python: {platform.python_version()}",
         f"platform: {platform.platform()}",
-        f"machine: {platform.machine()}",
+        f"machine: {_machine_line()}",
         f"collected_at: {datetime.now(timezone.utc).isoformat()}",
         f"data_home: {config_dir()}",
     ]

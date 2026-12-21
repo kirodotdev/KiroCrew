@@ -69,7 +69,7 @@ the loader therefore reaches `config set`, an undo restores it, and a patch of
 | `config/migration.py` | The write-back migration ids, the document transform `apply_document_migrations`, the one-shot `connections_ui` marker name and its pre-launch cohort test, the legacy `skills.lazy_load` cohort test, superseded-default reporting, and the in-memory half of an adoption. |
 | `config/resolution.py` | Raw overlay merging, top-level section classification, and degraded-input tracking. |
 | `config/validation.py`, `config/schema.py` | Schema validation with the validated-data cache, and the JSON schema and restart registry built from the DTOs. |
-| `config/paths.py`, `config/live.py`, `config/superseded_defaults.py` | Pure path primitives, the one live-config watcher and applier registry, and the superseded-default registry with its acknowledgment ledger. |
+| `config/paths.py`, `config/live.py`, `config/unstatable.py`, `config/superseded_defaults.py` | Pure path primitives, the one live-config watcher and applier registry, the watcher's warn-once for a config file that is listed but cannot be stat'ed, and the superseded-default registry with its acknowledgment ledger. |
 | `config/loader.py` and `config/loader_*.py` | The loader facade and its nine owners: `KiroCrewConfig` (load, serialize, save, model and provider resolution) and the load core, one responsibility per owner (see "The loader owners" below). |
 
 Imports run one way: `fields`, then the section owners (the `sections_*`
@@ -1595,7 +1595,9 @@ A base `config set` of a key `config.local.json` also sets still writes `config.
 and exits 0, then prints a stderr warning per overlay key that decides a written leaf
 (`_overlay_shadowing_keys` over `_written_leaf_paths`): a value at the leaf, or a
 non-object value at an ancestor, which the deep merge puts in place of the whole
-subtree. Paths are segment tuples, so a mapping key with a literal dot (a model id)
+subtree. An empty object written where the overlay holds an object is not named: the
+merge keeps the overlay's keys over it, and the write still clears every other key
+there (`_written_leaves_overlay_decides`). Paths are segment tuples, so a mapping key with a literal dot (a model id)
 stays one segment, and the warning names its parent, the deepest dotted key that can
 address it. The overlay is read as the loader reads it (`read_endorsed_config_text`),
 shared with the `config defaults --adopt` report through `_read_overlay`. The
@@ -3449,7 +3451,14 @@ the document fingerprint over `.env`, tracked separately on purpose: the documen
 fingerprint is the parsed-config cache key, so folding `.env` into it would bust
 that cache on every unrelated credential edit. The `stat` calls run in
 `asyncio.to_thread`, never on the loop. Nothing else in the gateway polls either
-file.
+file. The fingerprint folds a failed `stat` into the absent value (or a `"link"`
+entry when only `lstat` works), so a file that stays listed but cannot be stat'ed
+(a WSL data home under `/mnt/c`) hides every later edit. The poll's two
+`asyncio.to_thread` reads go through `config/unstatable.py`'s `polled`, which
+re-stats only the entries whose `stat` failed and logs one warning per process,
+path and errno when `lstat` or the folder listing still finds the entry and a
+second `stat` still fails. The fingerprint value
+is unchanged, and the on-loop read in `replay()` does no extra I/O.
 
 **One kick.** An in-process writer does not wait for the tick: it calls
 `live.notify_config_written()`, which sets a force flag and wakes the poll
@@ -3790,8 +3799,11 @@ callers: a dispatcher can run before the watcher is primed (see boot ordering
 below) or in a process with none at all, and `current` is the one place that
 disk-load-then-fallback chain is written, rather than nine copies of it.
 
-A load that raises keeps the previous snapshot, records `last_error`, dispatches
-nothing, and retries on the next tick. A file that does not PARSE as a JSON
+A load that raises keeps the previous snapshot's values, marks the snapshot with
+`_config_layer_unread=True`, records `last_error`, and dispatches nothing. Default-on
+previews therefore read as off until a successful reload clears the unread flag.
+The watcher retains the old fingerprint and retries on the next tick.
+A file that does not PARSE as a JSON
 object right now (`_document_is_torn`, checked on the file itself because the
 loader's degradation flag is sticky for the process) also keeps the previous
 snapshot's VALUES — only the flag is taken from the new load, so the gates
@@ -3926,6 +3938,7 @@ no config save invalidates),
 `voice_reply` (→ `slack/handler_runtime/voice.py::apply_voice_reply_change`, which reads
 config.json once, strictly, off the loop and applies it with config.local.json merged over it
 through `_adopt_voice_reply`, the step `load_voice_reply_config` also ends in;
+once it is in force the watcher pushes a `voice` refresh frame so open dashboard tabs re-read auto-speak;
 a config.json that does not parse leaves the Slack voice state as it was and the applier
 raises `ConfigDeferred` for its paths, while an unparseable overlay contributes nothing, as
 the loader treats it; the watcher diffs the base view, so an edit to config.local.json alone
@@ -4022,7 +4035,9 @@ Consequences, and they are the point:
   `kirocrew config set` (`cli_config._print_restart_hint`) prints the same hint
   for each marked leaf the write set or dropped whose value moved, leaf by leaf,
   skipping those `config.local.json` shadows; a `--local` write compares the
-  value that loads, merged over `config.json`.
+  value that loads, merged over `config.json`. `config set --file` and
+  `config set --local --file` print it after the install through the same code,
+  per top-level key of the old and new documents; a refused install prints none.
 - Adding a hot-appliable field is a schema change plus an applier, never a
   handler edit. Marking a field `restart=True` is the admission that no applier
   exists for it.
@@ -4357,7 +4372,7 @@ class SttConfig:
     silence_ms: int = 700          # end-of-phrase pause; clamped to stt.limits MIN_SILENCE_MS (200)..MAX_INTERVAL_MS (5000)
     partial_interval_ms: int = 400 # live-transcript refresh cadence; clamped to MIN_PARTIAL_INTERVAL_MS (100)..MAX_INTERVAL_MS
     idle_evict_secs: int = 600     # release the resident local model after this idle; 0 = at end of recording
-    threads: int = 0               # local decode threads; 0/"auto" = half the cores capped at 16; KIROCREW_STT_THREADS wins
+    threads: int = 0               # local decode threads; 0/"auto" = half the cores (cgroup cpu.max quota-capped) capped at 16; KIROCREW_STT_THREADS wins
     endpointing: bool = False      # semantic auto-submit on a complete utterance; needs streaming
     submit_on_release: bool = False  # a deliberate stop sends once the transcript settles; any provider
     slide_to_send: bool = False    # phone hold bar: up-right sends or steers; only while submit_on_release is off
@@ -4424,7 +4439,7 @@ class DashboardConfig:
     url: str = ""                  # public URL for the dashboard (used in Slack links); restart=True
     # ... restore_sessions / bot_name / avatar / widget_density / auto_open_browser / etc.
     default_memory_mode: str = "persistent"  # persistent | incognito | temporary; default for user-created dashboard chats only
-    default_approval_mode: str = "normal"  # normal | trust_reads | approve_for_me | trust (DEFAULT_APPROVAL_MODES); the chat picker's All chats mode: the approval mode the machine owner's plain New chat opens on, and the mode `POST /api/chat/all-chats-mode` applies to every open plain chat with no pick of its own (`dashboard/mode_scope.py`; `approve_for_me` reaches only a chat that can hold it and is Normal elsewhere; decision 2026-12-15-the-chat-picker-has-four-modes-each-with-an-all-chats-pill.md) (set with the picker's **All chats** pill; a mode `approval_modes` denies is left out of the choices with the policy reason, and the row is disabled when only Normal is left; the browser announces a `default_mode_refused` reply once per page load, `website/src/lib/defaultModeNotice.ts`). Any other value, a wrong type or an absent key builds "normal". Read/written via GET/PUT /api/dashboard/config (rejects values outside the enum, `invalid_default_approval_mode`; only the machine owner may write it, `is_host_owner_dashboard_request`, so a Shared Crew teammate's write, and a relayed pane's, is refused 403 `default_approval_mode_owner_only`). `POST /api/chat/slots` seeds it once, before the new slot's first frame, through `slot_approval_seed.seed_slot_approval` under the SEL caller `chat_default_mode` (`dashboard/chat_default_mode.py`): clamped to the `approval_modes` policy (a refused Reads or Trust answers `default_mode_refused: "policy"` and the chat stays on Normal), never ending a YOLO grant. A Trust start writes `_trust_owner_set` (`seed_slot_approval(owner_set=True)`): the owner chose it, so it answers override cards as the owner's own Trust press does; no other seeder passes it, and a create relayed through an instance pane (`instance_pane_marker.relayed_by_pane`) never starts on Trust, since a relayed pane gives no standing grant (docs/decisions/2026-12-12-the-owner-may-start-every-new-chat-in-trust.md). Only a create that asks for it (`start_mode_default: true`, which the browser sends from the person's own New chat entry points: those that pass `crewModeDefault`, plus New Incognito / Temporary, the first message on an empty chat page, a template's Chat button, a milestone's chat, and split view's and a scene's New session, through `createSlot`'s `startModeDefault` or `api.createChatSlot`'s last argument; `website/src/store/chat/newChatStartModeCallsites.test.ts` pins every create site to one kind or the other), unnamed, by the machine owner's own browser session and not a crewmate's chat (`crewmate_approval.crewmate_name_for`), an app's, a cron's, an ephemeral helper's, a work item's or an app page's gets it; a Shared Crew teammate, session_create / session_fork, channels and subagents keep how they start (rfc-default-approval-mode section 3.2). `trust` is the rfc's phase 4, accepted on 2026-12-12
+    default_approval_mode: str = "off"  # off | normal_all_chats | trust_reads | approve_for_me | trust (ALL_CHATS_VALUES; a Normal press stores `normal_all_chats`, `all_chats_stored`, and the dashboard reads it back as `normal`, `all_chats_choice`); the chat picker's All chats mode: the approval mode the machine owner's plain New chat opens on, and the mode `POST /api/chat/all-chats-mode` applies to every open plain chat the owner drives, own picks included (`dashboard/mode_scope.py`; `approve_for_me` reaches only a chat that can hold it and is Normal elsewhere); `off` (the lit pill pressed again) lights no pill, opens new chats on Normal (`chat_default_mode.configured_mode`) and changes no open chat (decision 2026-12-20-the-all-chats-pill-reaches-every-chat-and-turns-off.md) (set with the picker's **All chats** pill; a mode `approval_modes` denies is left out of the choices with the policy reason, and the row is disabled when only Normal is left; the browser announces a `default_mode_refused` reply once per page load, `website/src/lib/defaultModeNotice.ts`). A Reads, Approve for me or Trust written before `off` existed keeps loading as that mode, on; a bare `"normal"` (the old default every full save wrote, `asdict` in `to_dict`) builds "off", so Normal's pill is not lit for a mode nobody pressed. Any other value, a wrong type or an absent key builds "off". `PUT /api/dashboard/config` takes `off` or a mode name (`ALL_CHATS_CHOICES`) and stores it through `all_chats_stored`; `GET` reports the mode name. Read/written via GET/PUT /api/dashboard/config (rejects values outside `ALL_CHATS_VALUES`, `invalid_default_approval_mode`; only the machine owner may write it, `is_host_owner_dashboard_request`, so a Shared Crew teammate's write, and a relayed pane's, is refused 403 `default_approval_mode_owner_only`). `POST /api/chat/slots` seeds it once, before the new slot's first frame, through `slot_approval_seed.seed_slot_approval` under the SEL caller `chat_default_mode` (`dashboard/chat_default_mode.py`): clamped to the `approval_modes` policy (a refused Reads or Trust answers `default_mode_refused: "policy"` and the chat stays on Normal), never ending a YOLO grant. A Trust start writes `_trust_owner_set` (`seed_slot_approval(owner_set=True)`): the owner chose it, so it answers override cards as the owner's own Trust press does; no other seeder passes it, and a create relayed through an instance pane (`instance_pane_marker.relayed_by_pane`) never starts on Trust, since a relayed pane gives no standing grant (docs/decisions/2026-12-12-the-owner-may-start-every-new-chat-in-trust.md). Only a create that asks for it (`start_mode_default: true`, which the browser sends from the person's own New chat entry points: those that pass `crewModeDefault`, plus New Incognito / Temporary, the first message on an empty chat page, a template's Chat button, a milestone's chat, and split view's and a scene's New session, through `createSlot`'s `startModeDefault` or `api.createChatSlot`'s last argument; `website/src/store/chat/newChatStartModeCallsites.test.ts` pins every create site to one kind or the other), unnamed, by the machine owner's own browser session and not a crewmate's chat (`crewmate_approval.crewmate_name_for`), an app's, a cron's, an ephemeral helper's, a work item's or an app page's gets it; a Shared Crew teammate, session_create / session_fork, channels and subagents keep how they start (rfc-default-approval-mode section 3.2). `trust` is the rfc's phase 4, accepted on 2026-12-12
     verbosity: str = "answer_only" # "default" | "concise" | "answer_only" (retired "ultra" is read as "answer_only"); anything but "default" injects a [RESPONSE PREFERENCES] block into SESSION CONTEXT for every agent (see "Response verbosity reaches every agent" below). Read/written via GET/PUT /api/dashboard/config (rejects values outside the enum). A fresh install starts at "answer_only"; an existing config keeps the level it already stores, since every full save writes the key. An unrecognized value injects nothing.
     preferred_language: str = ""  # "" (auto: reply in the user's language) | one of PREFERRED_LANGUAGES' codes, the dashboard's UI languages ("en", "zh-CN", "hi", "es", "fr", "bn", "pt", "ru", "de", "ja", "tr", "ko", "it"). A set code adds a "## Reply language" section to the same [RESPONSE PREFERENCES] block, at every verbosity level including "default". The language name in that section comes from the fixed PREFERRED_LANGUAGES table, never from the stored value, so an unrecognized value injects nothing. A set code also picks the language of the gateway-written return brief (session.md, "The four parts"), English where the brief has no row for it. Read/written via GET/PUT /api/dashboard/config (rejects values outside the enum). Independent of `language`, which sets only the dashboard UI.
     theme_mode: str = ""           # "dark" | "light" | "system" | "schedule"; empty = unset (frontend falls back to localStorage or "system")
@@ -4454,7 +4469,9 @@ class DashboardConfig:
     tips_recency_decay: float = 0.6    # weighted-random newer-bias decay (clamped to [0, 1])
     tips_model: str = "auto"  # model for tips generation ("auto" inherits the account's governed model)
     tips_explore_ratio: float = 0.2    # probability of random catalog pick vs personalized (clamped to [0, 1])
+    tips_rotation: bool = True         # card tips rotate: at most 2 picks per tip, unseen first; 20% of installs (hash of the install id) keep the random pick (tips_rotation.py); live-read
     tips_contextual: bool = False      # contextual tips: a matching trigger picks the tip (tips_context.py); live-read
+    tips_generated: bool = False       # model-written tips join the card pool (tips.py api_tips_next); live-read
 
 @dataclass
 class TelegramConfig:
@@ -5949,7 +5966,11 @@ allows a direct read of the live files only inside `read_config_text`.
 These rules apply to `KiroCrewConfig.load()`; mutation helpers fail closed on a
 corrupt existing document as described above.
 
-- Missing file → defaults
+- Missing file → defaults. Only a path `lstat` does not find is missing: a link at
+  `config.json` or `config.local.json` whose target cannot be read, with no endorsed
+  copy, loads every setting as for an absent file but sets `_config_layer_unread`, so a
+  default-on Feature Preview reads off; the read is not cached, and the next read after
+  the target returns is clean.
 - Invalid JSON, or a document that is not a JSON object → defaults (warning
   logged), with the base file marked unreadable and its sections degraded (see the
   degraded-sections rules above)

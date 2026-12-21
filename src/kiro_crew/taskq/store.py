@@ -788,7 +788,9 @@ class TaskStore:
         cannot flip the file under it, and warns, naming the key. A file already in the
         forced mode, or an empty one with no mode yet, goes the usual way below, without
         the forced ``delete``'s note: a person chose that mode, and doctor lists every
-        warning as an issue to fix.
+        warning as an issue to fix. With ``auto`` it detects, but never moves a file that has
+        a mode into WAL: a gateway may hold that file in DELETE (one that booted with
+        ``delete``, or one on another OS that reads the volume as a network one).
         """
         on_network = self._network_fs_override
         if self._diagnostic and on_network is not None:
@@ -829,6 +831,11 @@ class TaskStore:
         # False, or the detector saying False. None is neither.
         local = on_network is False or detected is False
         wanted = "wal" if local else "delete"
+        if self._diagnostic and detected is False:
+            row = conn.execute("SELECT * FROM pragma_journal_mode, pragma_page_count").fetchone()
+            if row[1] and str(row[0]).lower() != "wal":
+                self._journal_mode = str(row[0]).lower()
+                return
         row = conn.execute(f"PRAGMA journal_mode={wanted}").fetchone()
         got = str(row[0]).lower() if row else wanted
         if got != wanted:

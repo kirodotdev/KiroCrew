@@ -1340,8 +1340,10 @@ def migrate_existing_crewmates(
             verified.append(name)
             continue
         # A hit is kept for the pass; only a miss is looked up again below, as a
-        # spec another process held open may be readable by then.
-        shadowed = _shadowed_by_user_agent(name)
+        # spec another process held open may be readable by then. A crewmate on
+        # its own file is a candidate only because ``_candidates`` found it shadowed.
+        on_own_file = source == name and has_mate_config(name)
+        shadowed = on_own_file or _shadowed_by_user_agent(name)
         shadow = _crew_owned_shadow(cfg, name) if shadowed else None
         if shadow is not None:
             # The shadowing spec is this crewmate's own private copy, which Kiro

@@ -709,6 +709,7 @@ def _doctor(
             print(f"     left out: KIRO_CHAT_LOG_FILE ({refused_chat_log}) is a sensitive path")
         if result.login_residuals:
             print(f"  ⚠️  {diagnostics.diagnostics_login.residual_warning(result.login_residuals)}")
+        print("  ⚠️  Check the zip for chat text and personal details before you share it.")
         issue_url = diagnostics.terminal_issue_url(result)
         if issue_url:
             print("\n  Open a GitHub issue (then drag the zip in):")

@@ -682,6 +682,24 @@ class TestAWideningPickIsSavedBeforeItTakesEffect:
         ctr.drop_proposals(state, "dashboard:chat-1")
         assert held == [True] and writer.gen == 1
 
+    def test_a_press_claim_drops_an_overtaken_trust_and_keeps_its_own(self) -> None:
+        from types import SimpleNamespace
+
+        from kiro_crew.dashboard import chat_trust_restart as ctr
+        from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
+
+        a, b = _ChatSlot(key="chat-a"), _ChatSlot(key="chat-b")
+        writer = ctr._Writer()
+        state = SimpleNamespace(_slots={a.key: a, b.key: b})
+        setattr(state, ctr._WRITER_ATTR, writer)
+        older = ctr.HeldMode(a.key, "trust", ctr._session_of(a), True, owner_set=True)
+        own = ctr.HeldMode(b.key, "trust_reads", ctr._session_of(b), True)
+        writer.proposed.update({a.key: older, b.key: own})
+        # A row pick's saved Trust the press overtook goes; the press's own entry stays.
+        ctr.drop_proposals(state, ctr._session_of(a), keep=(own,))
+        ctr.drop_proposals(state, ctr._session_of(b), keep=(own,))
+        assert writer.proposed == {b.key: own}
+
     @pytest.mark.asyncio
     async def test_all_chats_saves_approve_for_me_only_where_it_can_run(
         self, home: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811

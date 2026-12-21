@@ -573,9 +573,12 @@ placement:
   freeze a thread's marker for good. No marker (a first visit), a marker whose row is
   gone (a reset or truncated thread, with no older history left to hold it: a boundary is
   never guessed), or a marker that IS the newest row (caught up) all answer "no run",
-  and the default bottom placement stands. Otherwise the run is the message after the
-  marker and the count of messages after it, over the rows with a server identity only:
-  the reader's own queued or optimistic send is theirs, not unseen. The run is a fact about the ENTRY: a
+  and the default bottom placement stands. Otherwise the run starts after the marker or
+  the reader's last confirmed own send, whichever is later, and counts only drawn rows
+  with a server identity. If a held sender could change the run, the entry waits for
+  attribution for up to `OWNER_WAIT_MS` (3 seconds) against the same snapshot of rows.
+  At the deadline, held rows do not move the boundary: a teammate's message stays
+  unseen, though the divider may appear above the reader's own held send. The run is a fact about the ENTRY: a
   message that arrives while the reader is present is live, not unseen -- it never
   opens a run, grows the count, moves the divider or lands the reader, whatever they
   were doing at the time.

@@ -345,6 +345,33 @@ def test_a_finished_sub_agent_runs_id_reaches_no_later_runs_jobs(spawn_held, mon
     assert resp.status == 404 and provider.cancels == []
 
 
+@pytest.mark.asyncio
+async def test_a_sub_agent_on_its_parents_shared_runtime_lists_its_jobs():
+    """A shared-runtime sub-agent runs on a bare ``AcpSessionProvider``, not an
+    ``AcpProvider`` (``subagent_manager.run_start``); its run still holds its jobs."""
+    from kiro_crew.acp.session_handle_agent_turns import KasJobsFrameQueue
+    from kiro_crew.acp.session_provider import AcpSessionProvider
+
+    sid, key = "sid-shared-sub", "subagent:shared1"
+    provider = AcpSessionProvider.__new__(AcpSessionProvider)
+    watched: list[Any] = []
+    provider._handle = SimpleNamespace(
+        session_id=sid, _queue=KasJobsFrameQueue(), watch_agent_turns=watched.append
+    )
+    provider._runtime = SimpleNamespace(acp_backend="kas")
+    bt.STORE.upsert(sid, bt.BACKEND_KAS, "j1", status=bt.STATUS_RUNNING, description="sleep")
+    settle.admit(key)
+    try:
+        assert settle.track(key, provider) is True
+        assert [t.id for t in settle.run_jobs(key)[1]] == ["j1"]
+        # The run reads the turn a job's end starts: its wake watch is on the session.
+        assert len(watched) == 1 and callable(watched[0])
+    finally:
+        # Forgotten first, so the run's end has no running job to stop.
+        bt.STORE.forget(sid)
+        settle.release(key)
+
+
 def test_the_cron_tab_reaches_no_finished_runs_kept_alive_session() -> None:
     """A finished stateless run's key stays registered for a straggler; the tab of the run
     that runs now lists and stops only its own jobs."""

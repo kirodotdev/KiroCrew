@@ -114,6 +114,19 @@ describe('KiroPrerequisiteGate: KAS on Crew\'s own engine', () => {
     await waitFor(() => expect(api.repairKiroPrerequisiteSpecs).toHaveBeenCalledTimes(1))
   })
 
+  it('says the check ran when Check again still finds the engine missing', async () => {
+    const missing = kasRow({ installed: 'missing', missing_components: ['kas'] })
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({ ...LTS_BUNDLE }))
+    vi.mocked(api.acpBackends).mockResolvedValue({ backends: [missing] })
+    vi.mocked(api.acpBackendRecheck).mockResolvedValue({ backend: missing })
+    render()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Check again' }, WAIT))
+    expect(await screen.findByTestId('agent-recheck-still-missing', {}, WAIT)).toHaveTextContent(
+      'Checked: Kiro Agent is not ready to use on the gateway host.',
+    )
+  })
+
   it('names rejected agent specs on an established install without the Kiro CLI card', async () => {
     vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({
       installed: false,

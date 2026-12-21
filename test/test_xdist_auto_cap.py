@@ -88,6 +88,11 @@ def _with_raw_config(raw: dict):
     return patch("kiro_crew.config.loader._raw_config", return_value=raw)
 
 
+def _no_container_quota():
+    """No cgroup v2 root to read, so the size does not depend on this machine's quota."""
+    return patch("kiro_crew.session_start_sizing._cgroup_v2_roots", return_value=[])
+
+
 @pytest.mark.parametrize(
     "raw,expected",
     [
@@ -137,6 +142,7 @@ def test_inject_auto_computes_from_probe(monkeypatch: pytest.MonkeyPatch) -> Non
     with (
         _with_raw_config({}),
         patch.object(rs, "_read_available_gb", return_value=8.0),
+        _no_container_quota(),
         patch.object(rs, "affinity_cpu_count", return_value=16),
     ):
         rs.inject_xdist_auto_cap(env)
@@ -148,6 +154,7 @@ def test_inject_auto_sizes_from_cpu_allowance_not_host() -> None:
     with (
         _with_raw_config({}),
         patch.object(rs, "_read_available_gb", return_value=64.0),
+        _no_container_quota(),
         patch.object(rs, "affinity_cpu_count", return_value=2),
         patch("os.cpu_count", return_value=64),
     ):
@@ -170,6 +177,7 @@ def test_inject_auto_low_memory_floors_at_one_worker() -> None:
     with (
         _with_raw_config({}),
         patch.object(rs, "_read_available_gb", return_value=0.2),
+        _no_container_quota(),
         patch("os.cpu_count", return_value=16),
     ):
         rs.inject_xdist_auto_cap(env)
@@ -199,6 +207,7 @@ async def test_spawn_env_carries_xdist_cap(tmp_path, monkeypatch) -> None:
         patch("kiro_crew.session._track_session_pid"),
         _with_raw_config({}),
         patch.object(rs, "_read_available_gb", return_value=8.0),
+        _no_container_quota(),
         patch.object(rs, "affinity_cpu_count", return_value=16),
     ):
         mock_proc = MagicMock()

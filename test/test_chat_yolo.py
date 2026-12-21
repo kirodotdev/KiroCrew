@@ -982,7 +982,7 @@ class TestAllChatsYieldsToANewerPick:
         assert approve_for_me.approve_for_me_keys(state) == {SESSION}
 
     @pytest.mark.asyncio
-    async def test_an_owner_pick_still_writing_when_the_press_reads_its_targets_wins(
+    async def test_an_owner_pick_still_writing_when_the_press_writes_never_lands_over_it(
         self, home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from aiohttp import web
@@ -1003,11 +1003,151 @@ class TestAllChatsYieldsToANewerPick:
         monkeypatch.setattr(deny_override, "slot_is_owners", lambda _s: True)
         monkeypatch.setattr(chat_trust_restart, "note_trust_changed", lambda: None)
         monkeypatch.setattr(chat_yolo, "end", lambda *_a, **_k: False)
-        undo = mode_scope.begin_pick(state, b, own=True)  # B's Normal has not written yet
+        # B already has its own pick; a newer row pick in it has not written yet.
+        b._mode_own_pick = True
+        pick = mode_scope.begin_pick(state, b, own=True)
+        assert await mode_scope.apply_all_chats(state, "normal", pressed=a) == 2
+        assert written == [a.key, b.key]
+        # The press claimed B as it wrote: the older pick is refused, never lands.
+        assert not pick.is_newest()
+        pick()
+        assert b._mode_own_pick is False
+
+    @pytest.mark.asyncio
+    async def test_a_press_never_makes_a_later_press_skip_its_own_chat(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from aiohttp import web
+
+        from kiro_crew.dashboard import chat_handlers, chat_trust_restart, deny_override, mode_scope
+
+        a = _slot(SESSION)
+        state = SimpleNamespace(_slots={a.key: a}, push_slots_update=lambda: None)
+        written: list[str] = []
+
+        async def _apply(state, *, mode, slot, still_live=None, **_kw):
+            if still_live is not None and not still_live():
+                return web.json_response({"ok": False}, status=409)
+            written.append(mode)
+            return web.json_response({"ok": True})
+
+        monkeypatch.setattr(chat_handlers, "apply_approval_mode", _apply)
+        monkeypatch.setattr(deny_override, "slot_is_owners", lambda _s: True)
+        monkeypatch.setattr(chat_trust_restart, "note_trust_changed", lambda: None)
+        monkeypatch.setattr(chat_yolo, "end", lambda *_a, **_k: False)
+        # A Normal press read A's count, then waited while a Trust press ran.
+        seen = mode_scope._pick_gens(state).get(mode_scope._session_of(a), 0)
         assert await mode_scope.apply_all_chats(state, "trust", pressed=a) == 1
-        assert written == [a.key]
-        # A refused pick puts the mark back, so B follows All chats again.
-        undo()
+        assert await mode_scope.apply_all_chats(state, "normal", pressed=a, pressed_seen=seen) == 1
+        assert written == ["trust", "normal"]
+
+    @pytest.mark.asyncio
+    async def test_a_pick_begun_while_the_press_writes_stays_the_newest(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from aiohttp import web
+
+        from kiro_crew.dashboard import chat_handlers, chat_trust_restart, deny_override, mode_scope
+
+        a = _slot(SESSION)
+        state = SimpleNamespace(_slots={a.key: a}, push_slots_update=lambda: None)
+        newer: list[mode_scope.Pick] = []
+
+        async def _apply(state, *, mode, slot, still_live=None, **_kw):
+            # The owner picks Reads in A while the press's write waits.
+            newer.append(mode_scope.begin_pick(state, a, own=True))
+            assert still_live is not None and not still_live()
+            return web.json_response({"ok": False}, status=409)
+
+        monkeypatch.setattr(chat_handlers, "apply_approval_mode", _apply)
+        monkeypatch.setattr(deny_override, "slot_is_owners", lambda _s: True)
+        monkeypatch.setattr(chat_trust_restart, "note_trust_changed", lambda: None)
+        monkeypatch.setattr(chat_yolo, "end", lambda *_a, **_k: False)
+        assert await mode_scope.apply_all_chats(state, "normal", pressed=a) == 0
+        # The press yielded and took nothing back: the owner's newer pick still lands.
+        assert newer and newer[0].is_newest()
+
+    @pytest.mark.asyncio
+    async def test_an_older_pick_finishing_after_a_press_leaves_the_chat_following(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from unittest.mock import AsyncMock
+
+        from kiro_crew.dashboard import chat_trust_restart, mode_scope
+
+        a = _slot(SESSION)
+        state = SimpleNamespace(_slots={a.key: a})
+        monkeypatch.setattr(chat_trust_restart, "note_trust_changed", lambda: None)
+        monkeypatch.setattr(chat_yolo, "end", lambda *_a, **_k: False)
+        monkeypatch.setattr(mode_scope, "record_or_notify", AsyncMock())
+        older = mode_scope.begin_pick(state, a, own=True)
+        # An All chats press claimed and wrote A while the older pick ended its YOLO.
+        claims = mode_scope._press_claims(state)
+        key = mode_scope._session_of(a)
+        claims[key] = claims.get(key, 0) + 1
+        mode_scope.note_own_pick(state, a, False)
+        await mode_scope.after_pick(state, a, owner_set=True, pick=older)
+        assert a._mode_own_pick is False
+
+    @pytest.mark.asyncio
+    async def test_a_refused_press_claims_no_chat(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.dashboard import chat_trust_restart, deny_override, mode_scope
+
+        a, b = _slot(SESSION), _slot(OTHER)
+        state = SimpleNamespace(_slots={a.key: a, b.key: b}, push_slots_update=lambda: None)
+        monkeypatch.setattr(deny_override, "slot_is_owners", lambda _s: True)
+        monkeypatch.setattr(chat_trust_restart, "_profile_modes", lambda _slots: {})
+
+        async def _refused(*_a, **_k):
+            return False
+
+        monkeypatch.setattr(mode_scope, "save_widening", _refused)
+        # B's Normal row pick is still writing when a Trust press the disk refuses runs.
+        pick = mode_scope.begin_pick(state, b, own=True)
+        resp = await mode_scope._press_all_chats(state, "trust", a, None)
+        assert resp.status == 503
+        assert pick.is_newest()
+
+    @pytest.mark.asyncio
+    async def test_the_old_yolo_move_leaves_a_chats_own_pick(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.dashboard import chat_trust_restart, deny_override, mode_scope
+
+        # No press asked for the boot move, so B's own Normal stays.
+        a, b = _slot(SESSION), _slot(OTHER, _mode_own_pick=True)
+        state = SimpleNamespace(_slots={a.key: a, b.key: b})
+        monkeypatch.setattr(deny_override, "slot_is_owners", lambda _s: True)
+        monkeypatch.setattr(chat_trust_restart, "_profile_modes", lambda _slots: {})
+        plan = await mode_scope.all_chats_plan(state, own_picks=False)
+        assert [slot for slot, _ in plan] == [a]
+        assert [slot for slot, _ in await mode_scope.all_chats_plan(state)] == [a, b]
+
+    @pytest.mark.asyncio
+    async def test_a_press_reaches_a_chat_with_its_own_pick(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from aiohttp import web
+
+        from kiro_crew.dashboard import chat_handlers, chat_trust_restart, deny_override, mode_scope
+
+        # B's Normal was picked in B: All chats still puts it on Trust, and B follows it.
+        a, b = _slot(SESSION), _slot(OTHER, _mode_own_pick=True)
+        state = SimpleNamespace(_slots={a.key: a, b.key: b}, push_slots_update=lambda: None)
+        written: list[tuple[str, str]] = []
+
+        async def _apply(state, *, mode, slot, **_kw):
+            written.append((slot.key, mode))
+            return web.json_response({"ok": True})
+
+        monkeypatch.setattr(chat_handlers, "apply_approval_mode", _apply)
+        monkeypatch.setattr(deny_override, "slot_is_owners", lambda _s: True)
+        monkeypatch.setattr(chat_trust_restart, "note_trust_changed", lambda: None)
+        monkeypatch.setattr(chat_yolo, "end", lambda *_a, **_k: False)
+        assert await mode_scope.apply_all_chats(state, "trust", pressed=a) == 2
+        assert written == [(a.key, "trust"), (b.key, "trust")]
         assert b._mode_own_pick is False
 
     @pytest.mark.asyncio

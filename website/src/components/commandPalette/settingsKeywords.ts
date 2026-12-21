@@ -320,7 +320,6 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.mcp-sign-in-by-kiro-crew': ['mcp oauth', 'connect github mcp', 'mcp server login', 'sign in to mcp servers'],
   'developer.model-for-the-small-model-judge': ['judge model', 'small judge model', 'cheap judge'],
   'developer.phone-widgets': ['mobile widgets', 'home screen widgets', 'kiro mobile widgets', 'ios widgets'],
-  'developer.quick-worker-check-before-a-hard-choice': ['second opinion', 'worker check', 'hard choice brief', 'quick check workers'],
   'developer.remote-dispatch': ['run tasks on other machines', 'remote workers', 'dispatch to connected machines'],
   'developer.reply-threads-on-bot-chat-messages': ['threads in bot chat', 'reply in a thread', 'bot message threads'],
   'developer.run-a-local-gateway': ['local gateway', 'start the gateway', 'gateway on this computer', 'app cannot connect'],
@@ -332,7 +331,6 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.webhooks': ['webhook', 'incoming webhook', 'http hook', 'external triggers'],
   'developer.which-judge-answers': ['judge', 'pick a judge', 'judge choice', 'small model or decision model'],
   'developer.worker-status-under-the-reply': ['worker status in chat', 'workers under the reply', 'see what workers are doing', 'conductor worker count'],
-  'developer.worker-guidance-for-conductor-chats': ['worker guidance', 'notes for workers', 'conductor rules', 'conductor.md', 'workers folder'],
 
   // General: the agent import and the Back up & restore configuration card.
   'general.back-up-restore-configuration': ['import', 'import configuration', 'import settings', 'import config', 'restore', 'restore settings', 'backup', 'export', 'export settings', 'snapshot', 'config snapshot', 'settings snapshot'],
@@ -363,7 +361,6 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'general.hide-pets-from-screen-capture': ['pet not showing', 'pet does not appear', 'companion not visible', 'pet in screenshots', 'content protection'],
   // What users call the behaviour, whatever their platform names the tray.
   'general.keep-running-in-the-background-after-closing-the-window': ['close to tray', 'quit on close', 'exit on close', 'run in background', 'system tray', 'close button'],
-  'display.keep-the-roster-open-on-the-bots-page': ['pin bots side menu', 'always show bot list', 'pin the roster', 'roster keeps folding'],
   'general.language': ['ui language', 'dashboard language', 'change language', 'interface language', 'chinese', 'japanese', 'translate the app'],
   'display.latitude': ['sunrise location', 'sunset location', 'coordinates', 'where i am'],
   'display.light-from': ['light mode schedule', 'light in the day', 'auto light mode time'],

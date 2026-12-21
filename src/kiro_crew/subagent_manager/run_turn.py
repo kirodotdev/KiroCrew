@@ -1667,6 +1667,8 @@ async def _run_inner_impl(
         elif event.kind == EVENT_TOOL_CALL_UPDATE:
             self._manager._note_tool_update(info, event)
             await _card.refine(self._manager, info, event)
+        elif event.kind == EVENT_SUBAGENT_LIST:
+            self._manager._note_tool_result(info, event)
         elif event.kind == EVENT_TOOL_RESULT or _child_call_finished(event, client):
             if event.kind != EVENT_TOOL_RESULT:
                 # A native sub-agent's finished call (``acp.kas_child_finished``):
@@ -1683,10 +1685,8 @@ async def _run_inner_impl(
                 if _named is not None:
                     _pending_tool_ids[event.tool_call_id] = _named
             else:
-                # A FINAL result means the tool is done: drop the attribution
-                # snapshot so a later idle stretch is not judged against a
-                # command that has already returned. A non-final progress frame
-                # is not the end of the tool — the gate is in _note_tool_result.
+                # Progress frames keep attribution until the tool returns.
+                # Only a terminal result can hand off the judged slot.
                 self._manager._note_tool_result(info, event)
             # PostToolUse hooks, as on the chat turn loop: once per call, on its terminal
             # result (a progress frame carrying partial output is not the finished call).

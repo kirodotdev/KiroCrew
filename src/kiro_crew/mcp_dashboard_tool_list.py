@@ -1777,8 +1777,8 @@ def _list_tools() -> list[dict[str, Any]]:
     ``crew_list`` tool, advertised only while ``work_ledger.remote_dispatch`` is
     on, and ``backend`` on
     ``session_create`` / ``work_dispatch``, only while the ``session_harness``
-    feature preview is on, and ``guidance`` on ``work_dispatch``, only while the
-    ``conductor_worker_guidance`` preview is on.
+    feature preview is on, and ``guidance`` on ``work_dispatch``, in every build but
+    LTS (``worker_guidance.enabled``).
     """
     from kiro_crew import worker_guidance
     from kiro_crew.remote_dispatch import remote_dispatch_enabled

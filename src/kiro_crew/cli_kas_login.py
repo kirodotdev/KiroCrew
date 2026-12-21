@@ -171,7 +171,7 @@ def add_kas_login_parsers(sub: Any) -> None:
     sub.add_parser("logout", help="Remove every Kiro identity from Kiro Crew's vault")
     sub.add_parser(
         "route",
-        help=f"Print which program owns the Kiro sign-in here: {ROUTE_KAS_BUNDLE} or {ROUTE_KIRO_CLI}",
+        help=f"Print which program owns the Kiro sign-in here ({ROUTE_KAS_BUNDLE}: Kiro Crew's own engine)",
     )
 
 

@@ -18,6 +18,7 @@ import json
 import os
 import platform
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -937,6 +938,29 @@ class TestSttConfigEndpoint:
             resp = await client.put("/api/config/stt", json={"threads": "auto"})
             assert (await resp.json())["threads"] == 0
             assert json.loads(seeded_config.read_text(encoding="utf-8"))["stt"]["threads"] == 0
+
+    @pytest.mark.asyncio
+    async def test_get_reads_the_cpu_quota_off_the_event_loop(
+        self, seeded_config, monkeypatch
+    ) -> None:
+        """Auto follows a cgroup quota, and a cold host reading is probed in the GET's
+        worker thread, never on the event loop."""
+        from kiro_crew import session_start_sizing as sss
+
+        probed_on: list[int] = []
+
+        def _probe() -> sss.HostCapacity:
+            probed_on.append(threading.get_ident())
+            return sss.HostCapacity(affinity_cpus=64, quota_cpus=2.0, cpus=2, available_gb=16.0)
+
+        monkeypatch.setattr(core_mod, "affinity_cpu_count", lambda: 64)
+        monkeypatch.setattr(sss, "_host_cached", None)
+        monkeypatch.setattr(sss, "probe_host_capacity", _probe)
+        monkeypatch.setenv(STT_THREADS_ENV, "auto")
+        async with TestClient(TestServer(_stt_app())) as client:
+            body = await (await client.get("/api/config/stt")).json()
+        assert (body["threads_auto"], body["threads_env"]) == (1, "1")
+        assert probed_on and threading.get_ident() not in probed_on
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("junk", [-1, MAX_THREADS + 1, 1.5, True, "lots", [8]])
