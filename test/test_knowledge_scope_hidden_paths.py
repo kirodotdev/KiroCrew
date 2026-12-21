@@ -114,6 +114,20 @@ def test_search_does_not_follow_a_hidden_relation_to_a_global_document(library):
     assert g2_item in {i for i, _ in retriever._graph_search("Leftnode")}
 
 
+def test_a_scoped_search_walks_readable_relations_when_no_source_was_hidden_yet(
+    library, monkeypatch
+):
+    """The search read no hidden source, then a source became one bot's: still filtered."""
+    store, ids, _ = library
+    _left, _right, g2_item = _hidden_link(store, ids)
+    monkeypatch.setattr(audience.Scope, "source_ids", lambda self, db: frozenset())
+    retriever = HybridRetriever(
+        store, embedder=lambda q: [1.0, 0.0, 0.0], embed_sig=ANY_EMBEDDING_SPACE
+    )
+    found = retriever._graph_search("Leftnode", scope=audience.scope_for(audience.GLOBAL_ONLY))
+    assert g2_item not in {i for i, _ in found}
+
+
 @pytest.mark.asyncio
 async def test_newer_hidden_matches_do_not_crowd_out_a_readable_one(library):
     store, ids, _ = library

@@ -29,7 +29,7 @@ from kiro_crew.security import (  # noqa: F401 - pinned by test_ingestion_facade
 )
 from kiro_crew.sel import sel
 
-from .audience import may_share_holder
+from .audience import document_readers, entity_readable_by_all, may_share_holder
 from .chunker import CHUNK_OVERLAP, CHUNK_TOKEN_SIZE, HeadingAwareChunker
 from .dedup import PERSISTENT_SOURCE_TYPES, dedup_document
 from .embedder import embedder_signature, floats_to_bytes
@@ -1645,6 +1645,13 @@ class IngestionPipeline:
         all aliases; alias-to-canonical reuse teaches the incoming name alone.
         """
         entity_map: dict[str, str] = {}  # name -> entity_id
+        # An alias joins this document's mention to an entity only when every
+        # reader of the document already reads that entity (knowledge/audience.py).
+        readers = document_readers(self.store.db, item_id)
+
+        def readable(entity: dict) -> bool:
+            return entity_readable_by_all(self.store.db, entity['id'], readers)
+
         for ent in extraction.get('entities', []):
             raw_name = ent.get('name', '')
             if not isinstance(raw_name, str):
@@ -1668,6 +1675,7 @@ class IngestionPipeline:
             existing, resolution_tier = resolve_entity(
                 self.store, name, ent.get('type') or 'concept', aliases,
                 aliases_complete=aliases_complete,
+                readable=readable,
             )
             created = None
             if not existing:
@@ -1676,6 +1684,7 @@ class IngestionPipeline:
                     aliases_complete=aliases_complete,
                     description=ent.get('description'),
                     item_id=item_id,
+                    readable=readable,
                 )
 
             if existing:
@@ -1912,10 +1921,5 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from datetime import timedelta, timezone  # noqa: F401
 
-    from kiro_crew.embeddings import (  # noqa: F401
-        PRIORITY_BULK,
-        bulk_pace_delay,
-    )
-    from kiro_crew.knowledge.chunker import (  # noqa: F401
-        MAX_CHUNKS_PER_FILE,
-    )
+    from kiro_crew.embeddings import PRIORITY_BULK, bulk_pace_delay  # noqa: F401
+    from kiro_crew.knowledge.chunker import MAX_CHUNKS_PER_FILE  # noqa: F401

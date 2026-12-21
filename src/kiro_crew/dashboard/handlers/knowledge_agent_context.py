@@ -27,6 +27,7 @@ from kiro_crew.dashboard.handlers.knowledge_access import (
     _pipeline,
     _sel_log,
     _store,
+    destination_reader,
     knowledge_reader,
     knowledge_writer,
     refusal,
@@ -147,9 +148,10 @@ async def ranked_results(
 
 
 async def search_for_context(request: web.Request) -> web.Response:
-    """GET /api/knowledge/search-for-context?q=...&limit=N
+    """GET /api/knowledge/search-for-context?q=...&limit=N&slot=<chat>
 
-    Returns top results formatted for chat injection cards.
+    Returns top results formatted for chat injection cards. ``slot`` names the
+    chat the result goes into; the search then reads only what its agent may.
     Each result includes token count so frontend can show budget.
     """
     owner_denied = await require_owner_for_dashboard_caller(
@@ -176,8 +178,10 @@ async def search_for_context(request: web.Request) -> web.Response:
     except ValueError:
         limit = top_n
 
-    # The owner's page reads every source; an app or a tool reads its own view.
-    results = await ranked_results(request, q, limit, reader=await knowledge_reader(request))
+    # A search for a chat (``slot``) reads what that chat's agent may; the owner's
+    # search with no chat reads every source; an app or a tool reads its own view.
+    reader = await destination_reader(request, request.query.get("slot", ""))
+    results = await ranked_results(request, q, limit, reader=reader)
 
     cards = []
     total_tokens = 0

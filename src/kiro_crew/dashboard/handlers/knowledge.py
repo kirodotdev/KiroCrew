@@ -319,6 +319,8 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.knowledge.store import PENDING_REASON_IMPORT_BUDGET  # noqa: F401
     from kiro_crew.knowledge.store import PENDING_REASON_PROP  # noqa: F401
     from kiro_crew.knowledge.store import KnowledgeBundleError  # noqa: F401
+    from kiro_crew.knowledge.store_parts.bundle_transfer import join_bot_sources  # noqa: F401
+    from kiro_crew.knowledge.store_parts.bundle_transfer import split_bot_sources  # noqa: F401
     from kiro_crew.knowledge.sync import SyncScheduler  # noqa: F401
     from kiro_crew.knowledge.url_fetch import UrlFetchRefused  # noqa: F401
     from kiro_crew.knowledge.url_fetch import fetch_page  # noqa: F401

@@ -5,8 +5,9 @@ from __future__ import annotations
 import logging
 import unicodedata
 from collections import defaultdict
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
+from .audience import entity_readable_by_all, mention_readers
 from .store import MAX_ENTITY_ALIAS_LEN, MAX_ENTITY_ALIASES
 
 if TYPE_CHECKING:
@@ -106,8 +107,14 @@ def resolve_entity(
     aliases: list[str],
     *,
     aliases_complete: bool = True,
+    readable: Callable[[dict], bool] | None = None,
 ) -> tuple[dict | None, int]:
-    """Canonical priority, otherwise exactly one eligible target across both routes."""
+    """Canonical priority, otherwise exactly one eligible target across both routes.
+
+    *readable* is asked of an alias route's target: one the incoming document's
+    readers do not already read is no target, since joining it would show them
+    the name another audience's document gave it.
+    """
     resolved = None
     tier = 0
     for candidate, candidate_tier, bridge in store.entity_identity_candidates(
@@ -118,6 +125,8 @@ def resolve_entity(
         if (candidate.get("entity_type") or "concept") != entity_type:
             continue
         if not alias_merge_allowed(name, candidate["name"], bridge):
+            continue
+        if readable is not None and not readable(candidate):
             continue
         if resolved is not None and candidate["id"] != resolved["id"]:
             return None, 0
@@ -137,6 +146,7 @@ def resolve_or_add_entity(
     aliases_complete: bool = True,
     description: str | None = None,
     item_id: str | None = None,
+    readable: Callable[[dict], bool] | None = None,
 ) -> tuple[dict | None, int, str | None]:
     """Resolve again under the writer lock, then add the entity if still absent.
 
@@ -153,7 +163,7 @@ def resolve_or_add_entity(
     db.execute("BEGIN IMMEDIATE")
     try:
         existing, tier = resolve_entity(
-            store, name, entity_type, aliases, aliases_complete=aliases_complete
+            store, name, entity_type, aliases, aliases_complete=aliases_complete, readable=readable
         )
         if existing:
             db.execute("COMMIT")
@@ -206,6 +216,12 @@ def merge_split_entities(store: KnowledgeStore) -> int:
         if (keeper["entity_type"] or "concept") != (target["entity_type"] or "concept"):
             continue
         if not alias_merge_allowed(keeper["name"], target["name"], bridge):
+            continue
+        # The keeper's name and type survive the merge, so every reader of the
+        # target's documents must already read the keeper (knowledge/audience.py).
+        if not entity_readable_by_all(
+            store.db, keeper["id"], mention_readers(store.db, target["id"])
+        ):
             continue
         # Such an alias finds the keeper by its canonical name in upper or lower
         # case, before and after; LOWER() folds no cased letter beyond ASCII.

@@ -30,6 +30,7 @@ from kiro_crew.dashboard.session_export import content_disposition
 from kiro_crew.knowledge import audience
 from kiro_crew.knowledge.ingestion import _redact
 from kiro_crew.knowledge.store import BUNDLE_STATE_KEY_COL, KnowledgeBundleError
+from kiro_crew.knowledge.store_parts.bundle_transfer import join_bot_sources, split_bot_sources
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.knowledge")
 
@@ -189,7 +190,8 @@ async def export_item(request: web.Request) -> web.Response:
         bundle = await asyncio.to_thread(_visible_bundle, store, bundle, scope)
     _sel_log("export_item", item_id=item_id)
     return web.json_response(
-        bundle, headers={"Content-Disposition": "attachment; filename=item.knowledge"}
+        split_bot_sources(bundle),
+        headers={"Content-Disposition": "attachment; filename=item.knowledge"},
     )
 
 
@@ -207,7 +209,9 @@ async def export_all(request: web.Request) -> web.Response:
         bundle = await asyncio.to_thread(_visible_bundle, store, bundle, scope)
     safe_ns = re.sub(r"[^\w.-]", "_", namespace) if namespace else None
     filename = f"{safe_ns}.knowledge" if safe_ns else "knowledge.knowledge"
-    return web.json_response(bundle, headers={"Content-Disposition": content_disposition(filename)})
+    return web.json_response(
+        split_bot_sources(bundle), headers={"Content-Disposition": content_disposition(filename)}
+    )
 
 
 async def import_bundle(request: web.Request) -> web.Response:
@@ -219,6 +223,7 @@ async def import_bundle(request: web.Request) -> web.Response:
     if body_err is not None:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
+    body = join_bot_sources(body)
     shape_error = _validate_knowledge_bundle(body)
     if shape_error is None and (request.get("internal_auth") is True or request.get("app")):
         # Only the owner says whom a source is for (``requested_audience``).

@@ -439,7 +439,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
   const supportedFormatsDisplay = formatSupportedFormats(supportedFormats.filter(Boolean))
   const acceptsNoExtension = config?.accepts_no_extension ?? true
 
-  const { data: sources = [] } = useQuery({
+  const { data: sources = [], isSuccess: sourcesLoaded } = useQuery({
     queryKey: ['knowledge-sources'],
     queryFn: () => knowledgeApi<Source[]>('/sources'),
     refetchInterval: (query) => {
@@ -810,9 +810,10 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
                 // Keep an open document the new filter still shows, so an
                 // unsaved tag edit in it survives; close one it hides, or one
                 // not loaded yet, or any while the sources are not loaded,
-                // asking first when that would discard a tag draft.
+                // asking first when that would discard a tag draft. An empty
+                // library's loaded list is a list: itemInAudience decides.
                 const open = selectedId ? queryClient.getQueryData<KnowledgeItem>(['knowledge-item', selectedId]) : undefined
-                const closes = !!selectedId && (!open || (!!v && !sources.length) || !itemInAudience(open, sources, v))
+                const closes = !!selectedId && (!open || (!!v && !sourcesLoaded) || !itemInAudience(open, sources, v))
                 const apply = () => {
                   setAudience(v); setPage(1); setSelectedItems(new Set())
                   if (closes) setSelectedId(null)

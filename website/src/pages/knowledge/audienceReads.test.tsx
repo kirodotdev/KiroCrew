@@ -71,4 +71,15 @@ describe('Knowledge audience reads', () => {
     const styled = container.querySelector('[style*="min-width"]') as HTMLElement | null
     expect(styled?.style.minWidth).toBe('min(180px, 100%)')
   })
+
+  it('wraps long bot names in the open list instead of cutting them off', async () => {
+    const a = 'research-assistant-for-quarterly-planning-north'
+    const b = 'research-assistant-for-quarterly-planning-south'
+    render(<AudiencePicker value="" onChange={() => {}}
+      bots={[{ name: a, label: a }, { name: b, label: b }]} />)
+    fireEvent.click(screen.getByRole('combobox'))
+    const listbox = await screen.findByRole('listbox')
+    expect(listbox.className).toContain('[&_[role=option]]:[overflow-wrap:anywhere]')
+    expect(screen.getByRole('option', { name: b })).toBeInTheDocument()
+  })
 })

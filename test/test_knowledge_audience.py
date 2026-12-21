@@ -341,6 +341,43 @@ def test_an_unverified_session_reads_global_only():
         assert asyncio.run(knowledge_access.knowledge_reader(request)) == audience.GLOBAL_ONLY
 
 
+@pytest.mark.parametrize(
+    ("setting", "expected"),
+    [
+        ("none", audience.GLOBAL_ONLY),
+        ("read", audience.for_member("member-a")),
+        ("read_write", audience.for_member("member-a")),
+        (OSError("grants unreadable"), audience.GLOBAL_ONLY),
+    ],
+    ids=["memory none", "memory read", "memory read_write", "grant unreadable"],
+)
+def test_an_app_grants_session_reads_the_bots_own_documents_only_with_its_memory(setting, expected):
+    """A grant's session without the Bot's memory reads Global documents, never the Bot's own."""
+    from kiro_crew.dashboard import local_authorization as la
+    from kiro_crew.dashboard.crew_api_app_turn import LOCAL_GRANT_APP_PREFIX
+    from kiro_crew.dashboard.handlers import knowledge_access
+
+    request, scope = _request(internal=True, member="member-a")
+    planted = {"internal_auth": True, "app": f"{LOCAL_GRANT_APP_PREFIX}g1"}
+    request.get = planted.get
+
+    async def fake_scope(_request):
+        return scope
+
+    def memory_setting(grant_id):
+        assert grant_id == "g1"
+        if isinstance(setting, Exception):
+            raise setting
+        return setting
+
+    authorization = SimpleNamespace(memory_setting=memory_setting)
+    with (
+        patch("kiro_crew.dashboard.handlers._shared.member_request_scope", fake_scope),
+        patch.object(la, "gateway_local_authorization", lambda: authorization),
+    ):
+        assert asyncio.run(knowledge_access.knowledge_reader(request)) == expected
+
+
 def _page_app(store, identity: dict):
     """The page routes an app reads, behind a middleware that plants the caller."""
     from aiohttp import web
@@ -545,6 +582,56 @@ def test_a_bundle_keeps_each_sources_audience(library, tmp_path):
         } == {"Global docs": None, "A docs": "member-a", "B docs": "member-b"}
     finally:
         target._close_all_for_tests()
+
+
+@pytest.mark.parametrize("kind", ["all", "one bot document"])
+def test_an_importer_that_reads_sources_only_refuses_a_bundle_with_bot_documents(
+    library, tmp_path, kind
+):
+    """A release before audiences reads ``sources`` only: it must refuse, never restore as Global."""
+    from kiro_crew.knowledge.store import KnowledgeBundleError
+    from kiro_crew.knowledge.store_parts.bundle_transfer import BOT_SOURCES_KEY, split_bot_sources
+
+    store, ids, _ = library
+    a_item = store.db.execute("SELECT id FROM items WHERE source_id = ?", (ids["a"],)).fetchone()[0]
+    bundle = split_bot_sources(store.export_all() if kind == "all" else store.export_item(a_item))
+    assert all(s.get("audience") is None for s in bundle["sources"])
+    assert {s["audience"] for s in bundle[BOT_SOURCES_KEY]} <= {"member-a", "member-b"}
+    # What a release that reads ``sources`` only sees of this bundle.
+    old_view = {k: v for k, v in bundle.items() if k != BOT_SOURCES_KEY}
+    target = KnowledgeStore(str(tmp_path / "old.db"))
+    try:
+        with pytest.raises(KnowledgeBundleError, match="does not carry"):
+            target.import_bundle(old_view)
+        assert target.db.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 0
+        # This release reads both lists and keeps each audience.
+        target.import_bundle(bundle)
+        assert (
+            dict(target.db.execute("SELECT name, audience FROM sources").fetchall())["A docs"]
+            == "member-a"
+        )
+    finally:
+        target._close_all_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_the_owners_export_carries_bot_sources_apart_from_sources(library):
+    from aiohttp.test_utils import TestClient, TestServer
+
+    store, _ids, _ = library
+
+    async def owner_gate(_request, _operation):
+        return None
+
+    app = _page_app(store, {"app": ""})
+    with patch(
+        "kiro_crew.dashboard.handlers.knowledge_bundles.require_owner_for_dashboard_caller",
+        owner_gate,
+    ):
+        async with TestClient(TestServer(app)) as client:
+            body = await (await client.get("/api/knowledge/export")).json()
+    assert [s["name"] for s in body["sources"]] == ["Global docs"]
+    assert sorted(s["name"] for s in body["bot_sources"]) == ["A docs", "B docs"]
 
 
 def test_dedup_never_pairs_documents_of_different_audiences(library):

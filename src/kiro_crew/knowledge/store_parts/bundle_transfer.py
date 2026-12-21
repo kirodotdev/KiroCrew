@@ -58,6 +58,45 @@ class KnowledgeBundleError(ValueError):
 # ``module.qualname``, so this module's name must not reach it.
 KnowledgeBundleError.__module__ = "kiro_crew.knowledge.store"
 
+#: Where a bundle carries the sources that are for one bot. A release that
+#: predates per-bot audiences reads ``sources`` only, and refuses a bundle whose
+#: document or location names a source that list does not carry. So an export
+#: holding one bot's documents is refused there whole, instead of restored with
+#: no audience, which that release reads as Global.
+BOT_SOURCES_KEY = "bot_sources"
+
+
+def split_bot_sources(bundle: dict) -> dict:
+    """*bundle* (an export) with its sources for one bot moved under :data:`BOT_SOURCES_KEY`."""
+    sources = bundle.get("sources")
+    if not isinstance(sources, list):
+        return bundle
+    bots = [s for s in sources if isinstance(s, dict) and normalize_audience(s.get("audience"))]
+    if not bots:
+        return bundle
+    return {
+        **bundle,
+        "sources": [s for s in sources if not any(s is b for b in bots)],
+        BOT_SOURCES_KEY: bots,
+    }
+
+
+def join_bot_sources(bundle: dict) -> dict:
+    """*bundle* with :data:`BOT_SOURCES_KEY` read back into ``sources``, before any check.
+
+    A value of the wrong shape is left in ``sources``, where the bundle checks
+    refuse it as they refuse a malformed ``sources``.
+    """
+    if BOT_SOURCES_KEY not in bundle:
+        return bundle
+    out = {k: v for k, v in bundle.items() if k != BOT_SOURCES_KEY}
+    bots, sources = bundle[BOT_SOURCES_KEY], bundle.get("sources", [])
+    if isinstance(bots, list) and isinstance(sources, list):
+        out["sources"] = [*sources, *bots]
+    else:
+        out["sources"] = bots if isinstance(sources, list) else sources
+    return out
+
 
 def _validated_json_column(
     value: object, *, field: str, default: str, shape: type, shape_name: str
@@ -458,6 +497,7 @@ def export_all(self: KnowledgeStore, namespace: str | None = None) -> dict:
 
 
 def import_bundle(self: KnowledgeStore, bundle: dict) -> dict:
+    bundle = join_bot_sources(bundle)
     items_imported = 0
     items_refused = 0
     entities_created = 0

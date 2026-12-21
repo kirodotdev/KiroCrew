@@ -84,8 +84,9 @@ export function useKnowledgeFetch(slotKey?: string | null) {
   const [searchQuery, setSearchQuery] = useState<string | null>(null)
 
   const { data: searchData, isFetching: loading, error: searchError, refetch } = useQuery<SearchResponse>({
-    queryKey: ['knowledge-search', searchQuery],
-    queryFn: () => api.knowledgeSearch(searchQuery!) as Promise<SearchResponse>,
+    // Keyed by the chat too: the same query reads another bot's documents in another chat.
+    queryKey: ['knowledge-search', searchQuery, slotKey ?? null],
+    queryFn: () => api.knowledgeSearch(searchQuery!, slotKey) as Promise<SearchResponse>,
     enabled: !!searchQuery,
     // The client default never goes stale and no server event invalidates this
     // key, so sending the same `@kb` query again would show the first answer:

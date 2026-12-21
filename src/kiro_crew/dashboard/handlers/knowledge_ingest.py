@@ -33,6 +33,7 @@ from kiro_crew.dashboard.handlers.knowledge_access import (
     _sel_log,
     _store,
     caller_hides_source,
+    caller_scope,
     hidden_source_refusal,
     requested_audience,
 )
@@ -558,6 +559,9 @@ async def get_job(request: web.Request) -> web.Response:
             "SELECT * FROM ingestion_jobs WHERE id = ?", (request.match_info["id"],)
         ).fetchone()
     )
-    if not row or await caller_hides_source(request, row["source_id"]):
+    # A job for no source (the embedding rebuild) counts the whole library, so
+    # only the owner reads it; an app or a tool reads its own sources' jobs.
+    library_wide = bool(row) and row["source_id"] is None and bool(await caller_scope(request))
+    if not row or library_wide or await caller_hides_source(request, row["source_id"]):
         return web.json_response({"error": "not found", "code": "not_found"}, status=404)
     return web.json_response(dict(row))

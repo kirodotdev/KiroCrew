@@ -28,8 +28,29 @@ const doc = (id: string, title: string, source: string) => ({
 })
 const ITEMS = [doc('g-doc', 'Global guide', 'g1'), doc('a-doc', 'Ada plan', 'a1')]
 
+// An empty library holding one imported document that no source holds.
+const LOOSE = { ...doc('n-doc', 'Loose note', ''), source_id: null, source_locations: [] }
+let emptyLibrary: boolean
+
+function emptyApi(p: string): Promise<unknown> {
+  if (p.includes('/related')) return Promise.resolve([])
+  if (p.startsWith('/items/n-doc')) return Promise.resolve(LOOSE)
+  if (p.startsWith('/items')) return Promise.resolve({ items: [LOOSE], total: 1 })
+  if (p.startsWith('/source-counts')) return Promise.resolve({ counts: { __none__: 1 }, total: 1 })
+  if (p === '/sources') return Promise.resolve([])
+  if (p === '/stats') return Promise.resolve({ items: 1, entities: 0, relations: 0, sources: 0 })
+  if (p === '/config') {
+    return Promise.resolve({
+      enabled: true, supported_formats: ['.md'], accepts_no_extension: false,
+      audience_bots: [{ name: 'ada', label: 'Ada' }],
+    })
+  }
+  return Promise.resolve([])
+}
+
 function api(path: string): Promise<unknown> {
   const p = String(path)
+  if (emptyLibrary) return emptyApi(p)
   if (p.includes('/related')) return Promise.resolve([])
   for (const it of ITEMS) if (p.startsWith(`/items/${it.id}`)) return Promise.resolve(it)
   if (p.startsWith('/items')) {
@@ -54,6 +75,7 @@ let search: string
 
 beforeEach(() => {
   vi.clearAllMocks()
+  emptyLibrary = false
   qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   mockKnowledgeApi.mockImplementation((path: string) => api(path))
   search = window.location.search
@@ -65,13 +87,14 @@ afterEach(() => {
   window.history.replaceState(null, '', `${window.location.pathname}${search}`)
 })
 
-async function openDocument(group: string, title: string) {
+// A null group opens a document from a group that starts open (No source).
+async function openDocument(group: string | null, title: string) {
   render(
     <MemoryRouter>
       <QueryClientProvider client={qc}><KnowledgePage /></QueryClientProvider>
     </MemoryRouter>,
   )
-  await userEvent.click(await screen.findByRole('button', { name: new RegExp(group) }))
+  if (group) await userEvent.click(await screen.findByRole('button', { name: new RegExp(group) }))
   await userEvent.click(await screen.findByText(title))
   await screen.findByText(`${title} body.`)
 }
@@ -98,5 +121,13 @@ describe('KnowledgePage — the Bot picker and the open document', () => {
     await openDocument('Ada notes', 'Ada plan')
     await pickBot('Global only')
     expect(screen.queryByText('Ada plan body.')).not.toBeInTheDocument()
+  })
+
+  it('keeps a source-less document open under Global only when the library has no source', async () => {
+    emptyLibrary = true
+    await openDocument(null, 'Loose note')
+    await waitFor(() => expect(qc.getQueryState(['knowledge-sources'])?.status).toBe('success'))
+    await pickBot('Global only')
+    expect(screen.getByText('Loose note body.')).toBeInTheDocument()
   })
 })

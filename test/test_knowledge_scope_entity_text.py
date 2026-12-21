@@ -425,3 +425,56 @@ def test_a_dedup_collapse_keeps_the_writer_audience_of_the_collapsed_copy(tmp_pa
         assert audience.visible_entities(store.db, BOT_A) == {entity["id"]: True}
     finally:
         store._close_all_for_tests()
+
+
+def _two_audiences(tmp_path) -> tuple[KnowledgeStore, dict, dict]:
+    store = KnowledgeStore(str(tmp_path / "knowledge.db"))
+    ids = {
+        "global": store.add_source("Global docs", "local_folder", "/g"),
+        "a": store.add_source("A docs", "local_folder", "/a", audience="member-a"),
+    }
+    items = {k: store.add_item(f"{k} note", f"the {k} note", "chunk", s) for k, s in ids.items()}
+    store.db.commit()
+    return store, ids, items
+
+
+def test_a_global_mention_never_joins_a_bot_only_entity_by_its_alias(tmp_path):
+    """Joining by alias would show Global readers the name bot A's document gave."""
+    store, _ids, items = _two_audiences(tmp_path)
+    try:
+        _ingest(store, items["a"], {"name": "Asecretname", "type": "place", "aliases": ["Москва"]})
+        _ingest(store, items["global"], {"name": "Москва", "type": "place"})
+        names = {n for n in audience.visible_entities(store.db, APP)}
+        rows = {r[0]: r[1] for r in store.db.execute("SELECT id, name FROM entities")}
+        assert {rows[i] for i in names} == {"Москва"}
+        assert len(rows) == 2
+    finally:
+        store._close_all_for_tests()
+
+
+def test_a_bot_mention_still_joins_a_global_entity_by_its_alias(tmp_path):
+    store, _ids, items = _two_audiences(tmp_path)
+    try:
+        _ingest(store, items["global"], {"name": "Moscow", "type": "place", "aliases": ["Москва"]})
+        _ingest(store, items["a"], {"name": "Москва", "type": "place"})
+        assert store.db.execute("SELECT COUNT(*) FROM entities").fetchone()[0] == 1
+    finally:
+        store._close_all_for_tests()
+
+
+def test_a_split_merge_never_names_a_global_entity_after_a_bot_only_one(tmp_path):
+    from kiro_crew.knowledge.entity_resolution import merge_split_entities
+
+    store, _ids, items = _two_audiences(tmp_path)
+    try:
+        keep = store.add_entity("Moscow", "place", aliases=["Москва"], item_id=items["a"])
+        target = store.add_entity("Москва", "place", item_id=items["global"])
+        store.add_mention(items["a"], keep)
+        store.add_mention(items["global"], target)
+        store.db.commit()
+        assert merge_split_entities(store) == 0
+        visible = audience.visible_entities(store.db, APP)
+        assert list(visible) == [target]
+        assert store.find_entity("Москва", scope=APP)["id"] == target
+    finally:
+        store._close_all_for_tests()

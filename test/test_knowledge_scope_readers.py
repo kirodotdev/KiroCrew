@@ -472,3 +472,80 @@ def test_a_non_string_member_id_is_no_bot(bad_id):
         assert knowledge_access.audience_bot_names() == {"m-bram": "bram"}
         assert knowledge_access.audience_bot_choices() == [{"name": "bram", "label": "bram"}]
     assert audience.for_member(bad_id) is audience.GLOBAL_ONLY
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("slot", "seen"),
+    [
+        ("chat-for-b", {"global", "b"}),
+        ("chat-no-bot", {"global"}),
+        ("chat-unreadable", {"global"}),
+        ("", {"global", "a", "b"}),
+    ],
+    ids=["bot B's chat", "a chat that is no bot's", "a record that cannot be read", "no chat"],
+)
+async def test_the_owners_kb_picker_searches_what_the_destination_chat_may_read(
+    library, slot, seen
+):
+    """``@kb`` in bot B's chat never offers bot A's document; the owner's own search reads all."""
+    from aiohttp.test_utils import TestClient, TestServer
+
+    store, _ids = library
+    members = {"chat-for-b": "member-b", "chat-no-bot": None}
+
+    def read_execution(key):
+        if key == "chat-unreadable":
+            raise ValueError("unreadable record")
+        return SimpleNamespace(member_id=members[key])
+
+    async def owner_gate(_request, _operation):
+        return None
+
+    app = _page_app(store, {"app": ""})
+    with (
+        patch("kiro_crew.execution_context.read_session_execution", read_execution),
+        patch(
+            "kiro_crew.dashboard.handlers.knowledge_agent_context."
+            "require_owner_for_dashboard_caller",
+            owner_gate,
+        ),
+    ):
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.get(f"/api/knowledge/search-for-context?q={WORD}&slot={slot}")
+            assert resp.status == 200
+            body = await resp.json()
+    assert {r["title"].split()[0] for r in body["results"]} == seen
+
+
+@pytest.mark.asyncio
+async def test_an_app_embeds_and_counts_only_the_documents_it_may_read(library):
+    """Generate embeds and counts Global documents for an app; a rebuild and its job are the owner's."""
+    from aiohttp.test_utils import TestClient, TestServer
+    from knowledge_handlers_coverage_helpers import _FakeEmbedder
+
+    from kiro_crew.dashboard.handlers import knowledge as kh
+
+    store, ids = library
+    store.db.execute("UPDATE items SET embedding = NULL")
+    store.db.execute(
+        "INSERT INTO ingestion_jobs (id, source_id, status, created_at, updated_at) "
+        "VALUES ('rebuild-1', NULL, 'processing', '2026-01-01', '2026-01-01')"
+    )
+    store.db.commit()
+    embedder = _FakeEmbedder()
+    app = _page_app(store, {"app": "notes", "user": "notes"})
+    app["knowledge_embedder"] = embedder
+    app.router.add_post("/api/knowledge/embedding/generate", kh.batch_embed_items)
+    app.router.add_get("/api/knowledge/jobs/{id}", kh.get_job)
+    async with TestClient(TestServer(app)) as client:
+        body = await (await client.post("/api/knowledge/embedding/generate", json={})).json()
+        assert body == {"embedded": 1, "total": 1, "remaining": 0}
+        assert embedder.embed_calls == ["global note"]
+        resp = await client.post("/api/knowledge/embedding/generate", json={"rebuild": True})
+        assert resp.status == 403
+        assert (await client.get("/api/knowledge/jobs/rebuild-1")).status == 404
+    unembedded = store.db.execute(
+        "SELECT source_id FROM items WHERE embedding IS NULL ORDER BY source_id"
+    ).fetchall()
+    assert {r[0] for r in unembedded} == {ids["a"], ids["b"]}

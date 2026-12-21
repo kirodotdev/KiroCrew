@@ -720,6 +720,48 @@ def may_share_holder(db: sqlite3.Connection, item_ids: list[str], source_id: str
     return holder_audiences(db, item_ids) <= {own}
 
 
+def document_readers(db: sqlite3.Connection, item_id: str) -> list[Scope]:
+    """The narrowest readers of one document: Global only, or each bot that holds it.
+
+    A document any Global source holds, or none does, is read by every reader,
+    so Global only stands for them all; a bot's own document by that bot.
+    """
+    audiences = holder_audiences(db, [item_id])
+    if not audiences or None in audiences:
+        return [scope_for(GLOBAL_ONLY)]
+    return [scope_for(for_member(a)) for a in sorted(a for a in audiences if a)]
+
+
+def entity_readable_by_all(db: sqlite3.Connection, entity_id: str, scopes: list[Scope]) -> bool:
+    """Whether every one of *scopes* already reads entity *entity_id* through a document.
+
+    A document's mention may join an entity by one of its aliases only then: the
+    join would show every reader of the document that entity's name, which a
+    document for another audience gave it.
+    """
+    if db.execute("SELECT 1 FROM mentions WHERE entity_id = ?", (entity_id,)).fetchone() is None:
+        # No document names it yet: only a writer outside Global keeps it apart.
+        return not _has_text_writers(db) or (
+            db.execute(
+                "SELECT 1 FROM entity_text_writers WHERE entity_id = ? AND audience != ''",
+                (entity_id,),
+            ).fetchone()
+            is None
+        )
+    return all(entity_id in visible_among_entities(db, [entity_id], s) for s in scopes)
+
+
+def mention_readers(db: sqlite3.Connection, entity_id: str) -> list[Scope]:
+    """The narrowest readers of every document that mentions *entity_id*."""
+    audiences: set[str | None] = set()
+    for (item_id,) in db.execute("SELECT item_id FROM mentions WHERE entity_id = ?", (entity_id,)):
+        holders = holder_audiences(db, [item_id])
+        audiences.update({None} if not holders or None in holders else holders)
+    if None in audiences:
+        return [scope_for(GLOBAL_ONLY)]
+    return [scope_for(for_member(a)) for a in sorted(a for a in audiences if a)]
+
+
 def cite_readable_holders(
     db: sqlite3.Connection, rows: list[dict], scope: Scope, key: str = "source_id"
 ) -> None:

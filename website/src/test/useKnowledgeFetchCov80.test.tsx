@@ -93,7 +93,8 @@ describe('useKnowledgeFetch', () => {
     act(() => result.current.searchKnowledge('zzq'))
     expect(result.current.query).toBe('zzq')
     await waitFor(() => expect(result.current.results).toHaveLength(1))
-    expect(mocks.knowledgeSearch).toHaveBeenCalledWith('zzq')
+    // The chat the result goes into, so the gateway searches only what its agent may read.
+    expect(mocks.knowledgeSearch).toHaveBeenCalledWith('zzq', 'slot-a')
   })
 
   it('does not search until a query is set', () => {

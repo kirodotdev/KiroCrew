@@ -14,13 +14,7 @@ from collections.abc import Iterator
 from typing import Any, NamedTuple
 
 from .._sqlite_compat import fts5_cjk_match_groups, is_cjk_char, sqlite3
-from .audience import (
-    EVERYTHING,
-    Scope,
-    cite_readable_holders,
-    hidden_item_sql,
-    readable_walk,
-)
+from .audience import EVERYTHING, Scope, cite_readable_holders, hidden_item_sql, readable_walk
 from .embedder import embedder_signature
 from .store import KnowledgeStore
 
@@ -646,9 +640,11 @@ class HybridRetriever:
             if ent:
                 entity_ids.add(ent["id"])
 
-        if scope and scope.source_ids(self.store.db):
+        if scope:
             # Seeds and the walk come from readable entities and relations only:
             # a hidden relation must not pull Global documents into the results.
+            # Every scoped search walks this way, so a source made for one bot
+            # while the search runs is never walked unfiltered.
             # Indexed, a hop at a time, like get_neighbors: no full-table read.
             all_entity_ids = readable_walk(self.store.db, scope, entity_ids, 2)
             if not all_entity_ids:
