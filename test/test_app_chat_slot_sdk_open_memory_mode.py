@@ -42,9 +42,7 @@ class _State:
 
 
 def _open(state: _State, **kwargs: Any) -> tuple[Any, bool]:
-    return asyncio.run(
-        asyncio.wait_for(ChatSlotSDK(APP).open(state, KEY, **kwargs), 30.0)
-    )
+    return asyncio.run(asyncio.wait_for(ChatSlotSDK(APP).open(state, KEY, **kwargs), 30.0))
 
 
 @pytest.mark.parametrize(
