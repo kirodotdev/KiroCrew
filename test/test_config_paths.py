@@ -609,6 +609,147 @@ class TestLedgerRoot:
         assert any("Refusing crew log root" in record.message for record in caplog.records)
 
 
+class TestCrewLogRootBelowMedium:
+    @staticmethod
+    def _unlistable(
+        monkeypatch: pytest.MonkeyPatch, root: Path, exc: OSError | None = None
+    ) -> None:
+        real = os.scandir
+        refusal = exc or PermissionError(errno.EACCES, "Access is denied", str(root))
+
+        def scandir(path: str | int = ".") -> object:
+            if not isinstance(path, int) and Path(path) == root:
+                raise refusal
+            return real(path)
+
+        monkeypatch.setattr(paths.os, "scandir", scandir)
+
+    def test_a_linked_root_is_still_refused_below_medium(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        home = tmp_path / "home"
+        home.mkdir()
+        target = tmp_path / "outside"
+        target.mkdir()
+        make_dir_link(home / "crew-log", target)
+        self._unlistable(monkeypatch, home / "crew-log")
+        restricted: list[Path] = []
+
+        with caplog.at_level(logging.WARNING, logger=paths.__name__):
+            paths._ensure_crew_log_root(home, restricted.append, below_medium=True)
+
+        assert restricted == []
+        assert any("Refusing crew log root" in record.message for record in caplog.records)
+
+    def test_another_listing_error_still_warns_below_medium(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        home = tmp_path / "home"
+        root = home / "crew-log"
+        root.mkdir(parents=True)
+        self._unlistable(monkeypatch, root, OSError(errno.EIO, "I/O error", str(root)))
+        restricted: list[Path] = []
+
+        with caplog.at_level(logging.WARNING, logger=paths.__name__):
+            paths._ensure_crew_log_root(home, restricted.append, below_medium=True)
+
+        assert restricted == []
+        assert "Cannot restrict" in caplog.text
+
+    @pytest.mark.parametrize("below_medium", [True, False])
+    def test_an_unlistable_root_is_left_alone_only_below_medium(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        below_medium: bool,
+    ) -> None:
+        home = tmp_path / "home"
+        root = home / "crew-log"
+        root.mkdir(parents=True)
+        self._unlistable(monkeypatch, root)
+        restricted: list[Path] = []
+
+        with caplog.at_level(logging.WARNING, logger=paths.__name__):
+            paths._ensure_crew_log_root(home, restricted.append, below_medium=below_medium)
+
+        if below_medium:
+            assert restricted == []
+            assert not (root / "crews").exists()
+        else:
+            assert restricted == [root, root / "crews", root / "sessions"]
+        assert "Cannot restrict" not in caplog.text
+
+    def test_a_failed_tightening_of_a_listable_root_still_warns_below_medium(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        home = tmp_path / "home"
+        (home / "crew-log").mkdir(parents=True)
+
+        def refuse(path: Path) -> None:
+            raise PermissionError(errno.EACCES, "Access is denied", str(path))
+
+        with caplog.at_level(logging.WARNING, logger=paths.__name__):
+            paths._ensure_crew_log_root(home, refuse, below_medium=True)
+
+        assert "Cannot restrict" in caplog.text
+
+    @pytest.mark.parametrize("exists", [True, False])
+    def test_a_listable_or_missing_root_is_still_tightened_below_medium(
+        self, tmp_path: Path, exists: bool
+    ) -> None:
+        home = tmp_path / "home"
+        home.mkdir()
+        if exists:
+            (home / "crew-log").mkdir()
+        restricted: list[Path] = []
+
+        paths._ensure_crew_log_root(home, restricted.append, below_medium=True)
+
+        root = home / "crew-log"
+        assert restricted == [root, root / "crews", root / "sessions"]
+
+    @pytest.mark.parametrize(
+        ("rid", "left_alone"),
+        [(0x0, True), (0x1000, True), (0x2000, False), (0x3000, False), (None, False)],
+    )
+    def test_ensure_data_home_leaves_an_unlistable_crew_log_alone_only_below_medium(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        rid: int | None,
+        left_alone: bool,
+    ) -> None:
+        from kiro_crew import data_home_owner, platform_compat
+
+        home = tmp_path / "home"
+        root = home / "crew-log"
+        root.mkdir(parents=True)
+        home.chmod(0o700)
+        self._unlistable(monkeypatch, root)
+        restricted: list[Path] = []
+        monkeypatch.setattr(paths, "config_dir", lambda: home)
+        monkeypatch.setattr(platform_compat, "restrict_dir_to_owner", restricted.append)
+        monkeypatch.setattr(data_home_owner, "repair_trust_root_acls", lambda _home: None)
+        monkeypatch.setattr(
+            platform_compat,
+            "process_owner_sid_and_integrity",
+            lambda _pid: None if rid is None else ("S-1-5-21-1", rid),
+        )
+
+        with caplog.at_level(logging.DEBUG, logger=paths.__name__):
+            paths.ensure_data_home()
+
+        if left_alone:
+            assert restricted == [home]
+            assert "Leaving" in caplog.text
+        else:
+            assert restricted == [home, root, root / "crews", root / "sessions"]
+            assert "Leaving" not in caplog.text
+        assert "Cannot restrict" not in caplog.text
+
+
 def _eperm(path: Path) -> PermissionError:
     return PermissionError(errno.EPERM, "Operation not permitted", str(path))
 
