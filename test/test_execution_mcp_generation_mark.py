@@ -165,3 +165,30 @@ def test_a_sub_agent_run_keeps_the_mark_through_mains_rewrite(on, monkeypatch, c
 
     sp.update_execution_context("r5mark", _plain())
     assert ecf.MCP_MARK_KEY not in json.loads(state_path.read_text(encoding="utf-8"))
+
+
+def test_a_tightened_sub_agent_run_drops_the_mark_on_its_durable_file(on, caplog):
+    """A persisted run tightened to a non-persistent mode keeps its ``state.json`` as well as
+    its live record. An on write that drops the fields drops the mark from both, or a read
+    from disk after a restart would log a loss no writer without the fabric caused."""
+    from kiro_crew import subagent_persistence as sp
+    from kiro_crew import subagent_persistence_state as sps
+
+    sp.create_agent_folder(
+        "r5tight", task="t", agent="kirocrew-worker", execution_context=_narrowed()
+    )
+    state_path = sp._agent_dir("r5tight") / "state.json"
+    assert json.loads(state_path.read_text(encoding="utf-8"))[ecf.MCP_MARK_KEY] == 1
+
+    sp.update_execution_context("r5tight", _plain().with_mode("temporary"))
+    durable = json.loads(state_path.read_text(encoding="utf-8"))
+    assert durable["memory_mode"] == "temporary"
+    assert "mcp_selection" not in durable[EXECUTION_CONTEXT_KEY]
+    assert ecf.MCP_MARK_KEY not in durable
+    assert ecf.MCP_MARK_KEY not in sp.read_state("r5tight")  # the live record
+
+    sps._LIVE_RUN_STATES.pop(sps._live_run_key("r5tight"))  # a restart: read from disk
+    caplog.set_level(logging.WARNING, logger=ecf.__name__)
+    execution = sp.read_run_execution("r5tight")
+    assert execution.memory_mode == "temporary"
+    assert _lost_lines(caplog) == []
