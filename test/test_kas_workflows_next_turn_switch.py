@@ -1171,7 +1171,7 @@ async def test_an_engine_older_than_the_workflows_minimum_gets_no_workflows(
     slot = _open(state)
     try:
         # When: the chat starts, the switch goes off and on, and the chat runs again
-        with caplog.at_level(logging.WARNING):
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.kas_workflows.chat"):
             await _turn(state, slot, "start")
             await _flip(state, switch, False)
             await _flip(state, switch, True)
@@ -1185,8 +1185,19 @@ async def test_an_engine_older_than_the_workflows_minimum_gets_no_workflows(
     assert "run_workflow" not in _listed(agent.frames["acp-1"])
     assert agent.sets == []
     assert agent.had_tools() == [False, False]
-    floor_lines = [r.getMessage() for r in caplog.records if "0.66.187" in r.getMessage()]
+    floor_lines = _floor_warnings(caplog)
     assert len(floor_lines) == 1 and "0.66.179" in floor_lines[0]
+
+
+def _floor_warnings(caplog) -> list[str]:
+    """The workflows minimum's warning lines the chat module wrote, nothing else."""
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.kas_workflows.chat"
+        and r.levelno == logging.WARNING
+        and r.getMessage().startswith("Kiro Workflows needs Kiro Agent 0.66.187 or later")
+    ]
 
 
 # ── The owner's answers ──
@@ -1230,7 +1241,7 @@ async def test_a_failed_switch_call_is_sent_again_at_the_chats_next_turn_and_a_s
 
         # When: the switch goes off and the call fails once, and the person sends; then
         # the switch comes on and the call fails at the flip and again at the next turn
-        with caplog.at_level(logging.WARNING):
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.kas_workflows.chat_switch"):
             agent.failures.append(RuntimeError("busy"))
             await _flip(state, switch, False)
             await _turn(state, slot, "retried")
@@ -1250,6 +1261,10 @@ async def test_a_failed_switch_call_is_sent_again_at_the_chats_next_turn_and_a_s
     ]
     assert agent.session_ids == ["acp-1"]
     assert agent.had_tools() == [True, False, False]
-    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.kas_workflows.chat_switch" and r.levelno == logging.WARNING
+    ]
     assert any("still off" in line for line in warnings), warnings
     assert all(not row.get("content", "").startswith("Kiro Workflows") for row in slot.messages)

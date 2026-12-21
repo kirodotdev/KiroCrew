@@ -165,7 +165,13 @@ async def test_an_engine_older_than_the_workflows_minimum_starts_the_chat_withou
     assert [_workflows_meta(p) for p in frames] == [{"enabled": False}] * 2
     assert all(p["_meta"]["kiro"]["customAgents"][0]["tools"] == _BROAD for p in frames)
     assert not chat.takes_workflow_switch("chat-abc", ChatProvider(FakeRuntime(), "sid-1"))
-    lines = [r.getMessage() for r in caplog.records if "0.66.187" in r.getMessage()]
+    lines = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.kas_workflows.chat"
+        and r.levelno == logging.WARNING
+        and r.getMessage().startswith("Kiro Workflows needs Kiro Agent 0.66.187 or later")
+    ]
     assert len(lines) == 1 and "0.66.179" in lines[0]
 
 
