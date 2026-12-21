@@ -666,6 +666,15 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
         slot = state.get_slot(slot_key) if state is not None else None
         return slot is not None and slot.running is True
 
+    def _worker_slot_stopped(session_key: str) -> bool:
+        """Whether a person's Stop still holds the worker's slot.
+
+        The logic is ``session_activity.session_stopped_by_person``.
+        """
+        from kiro_crew.dashboard.session_activity import session_stopped_by_person
+
+        return session_stopped_by_person(self.dashboard_state, session_key)
+
     async def _pull_remote_reports(conductor_key: str) -> bool:
         """Bind the patrol tick's remote report pull to this gateway's dashboard.
 
@@ -691,6 +700,7 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
         pull_remote_reports=_pull_remote_reports,
         worker_background=_worker_slot_background,
         slot_running=_slot_turn_running,
+        worker_stopped=_worker_slot_stopped,
     )
 
     def _monitor_owner_session_id(loop: NudgeLoop) -> str:

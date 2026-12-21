@@ -195,6 +195,8 @@ class WorkLedgerProbe(irq.Probe):
         worker_background: ``session_key -> seconds since its harness last launched
             background work, or None``. Read only for the stall wake's text, never to
             decide whether it fires. Defaults to none.
+        worker_stopped: ``session_key -> a person pressed Stop on it and has not
+            sent a turn since``. Read only for the stall wake's text. Defaults to no.
     """
 
     def __init__(
@@ -205,9 +207,11 @@ class WorkLedgerProbe(irq.Probe):
         worker_looping: Callable[[str], bool] | None = None,
         worker_loop_held: Callable[[str], bool] | None = None,
         worker_background: Callable[[str], float | None] | None = None,
+        worker_stopped: Callable[[str], bool] | None = None,
     ) -> None:
         self._worker_running = worker_running or _always_idle
         self._worker_background = worker_background
+        self._worker_stopped = worker_stopped
         self._worker_closed = worker_closed or _always_open
         self._worker_looping = worker_looping or _never_looping
         self._worker_loop_held = worker_loop_held or _never_looping
@@ -620,6 +624,7 @@ class WorkLedgerProbe(irq.Probe):
                             status=item.status,
                             closed=closed,
                             background_launch_secs=self._background_secs(item, closed),
+                            stopped_by_person=self._stopped_by_person(item, closed),
                         ),
                         irq.ResetsOn.NEVER,
                     )
@@ -664,6 +669,19 @@ class WorkLedgerProbe(irq.Probe):
                 irq.ResetsOn.NEVER,
             )
         ]
+
+    def _stopped_by_person(self, item: work_ledger.WorkItem, closed: bool) -> bool:
+        """Whether a person's Stop still holds the item's local, open worker.
+
+        Text only, like :meth:`_background_secs`: a resolver that raises answers False.
+        """
+        key = item.worker_session_key or ""
+        if self._worker_stopped is None or closed or item.worker_instance_id or not key:
+            return False
+        try:
+            return self._worker_stopped(key) is True
+        except Exception:
+            return False
 
     def _background_secs(self, item: work_ledger.WorkItem, closed: bool) -> float | None:
         """The stall text's background-launch age for a local, open worker, or None.

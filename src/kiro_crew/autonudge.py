@@ -461,6 +461,7 @@ class AutoNudgeService:
         pull_remote_reports: Callable[[str], Awaitable[Any]] | None = None,
         worker_background: Callable[[str], float | None] | None = None,
         slot_running: Callable[[str], bool] | None = None,
+        worker_stopped: Callable[[str], bool] | None = None,
     ) -> None:
         self._base_dir = base_dir or config_dir()
         # The durable store's state and file protocol (see autonudge_service.store).
@@ -503,6 +504,9 @@ class AutoNudgeService:
         #: ``None`` reads every slot as idle, so the reconciler rescues as it would
         #: with no turn to wait for.
         self._slot_running_resolver = slot_running
+        #: ``session_key -> a person's Stop still holds that slot``. Injected like the
+        #: resolvers above; read only for a stall wake's text.
+        self._worker_stopped_resolver = worker_stopped
         #: ``conductor key -> pull that board's remote worker reports``, awaited at the
         #: start of each work-ledger tick so the hold and the probe read them on that
         #: tick. Injected because the pull needs ``DashboardState``. ``None`` pulls
@@ -1418,6 +1422,17 @@ class AutoNudgeService:
         except Exception:  # pragma: no cover - a session read must not fail a tick
             logger.debug("AutoNudge: worker background read failed for %s", session_key)
             return None
+
+    def _worker_stopped(self, session_key: str) -> bool:
+        """Whether a person's Stop still holds *session_key*'s slot; False when unknown."""
+        resolver = self._worker_stopped_resolver
+        if resolver is None or not session_key:
+            return False
+        try:
+            return bool(resolver(session_key))
+        except Exception:  # pragma: no cover - a session read must not fail a tick
+            logger.debug("AutoNudge: worker stop read failed for %s", session_key)
+            return False
 
     # ── Owner methods ──
     # Each name below IS its owner's function, bound here by name: one

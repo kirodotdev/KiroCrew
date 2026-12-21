@@ -937,6 +937,7 @@ async def _monitor_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> boo
         worker_looping=self._worker_looping,
         worker_loop_held=self._worker_loop_held,
         worker_background=self._worker_background,
+        worker_stopped=self._worker_stopped,
     )
     if probe is None:
         return False
@@ -1920,6 +1921,7 @@ async def _terminal_still_holds(
         worker_looping=self._worker_looping,
         worker_loop_held=self._worker_loop_held,
         worker_background=self._worker_background,
+        worker_stopped=self._worker_stopped,
     )
     if (
         target is None

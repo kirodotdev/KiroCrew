@@ -1906,3 +1906,49 @@ def test_last_activity_reads_the_newest_event_on_disk(monkeypatch):
     stamp["now"] = "2030-01-02T00:00:00+00:00"
     work_ledger.apply_conductor_action(CONDUCTOR, "close", item_id=first, state="abandoned")
     assert probe.last_activity_ts(CONDUCTOR) == datetime.fromisoformat(stamp["now"]).timestamp()
+
+
+def test_a_stall_after_a_persons_stop_says_so(monkeypatch):
+    """A worker a person stopped stalls like any idle worker, but the wake names the
+    Stop so the conductor asks before it sends the stopped command again."""
+    from kiro_crew.probes.work_ledger import WorkLedgerProbe
+
+    monkeypatch.setattr(work_ledger, "is_stale", lambda _item, **_kw: True)
+    _open_ledger()
+    items = {}
+    for name in ("stopped", "plain", "broken"):
+        items[name] = _create()
+        _bind(items[name], f"chat-{name}")
+        _report(items[name], "progress", summary="running a long command")
+
+    def stopped(key: str) -> bool:
+        if key == "chat-broken":
+            raise RuntimeError("no session")
+        return key == "chat-stopped"
+
+    tick = _observe(WorkLedgerProbe(worker_stopped=stopped), _ctx())
+    briefs = [o.brief for o in tick.observations if "reason=stall" in o.brief]
+    base = "[work-ledger wake] item={} reason=stall last_status=progress worker=idle"
+    assert sorted(briefs) == sorted(
+        [
+            base.format(items["stopped"]) + " stopped_by=person",
+            base.format(items["plain"]),
+            base.format(items["broken"]),
+        ]
+    )
+
+
+def test_session_stopped_by_person_reads_the_stop_hold():
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard.session_activity import session_stopped_by_person
+
+    slots = {
+        "dashboard_held": SimpleNamespace(_reports_held=True),
+        "free": SimpleNamespace(_reports_held=False),
+    }
+    state = SimpleNamespace(get_slot=slots.get)
+    assert session_stopped_by_person(state, "held") is True
+    assert session_stopped_by_person(state, "free") is False
+    assert session_stopped_by_person(state, "gone") is False
+    assert session_stopped_by_person(None, "held") is False

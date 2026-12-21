@@ -2896,7 +2896,10 @@ finished and failed to report. The wake also carries `worker=closed` or `worker=
 an idle worker whose harness launched background work (a backgrounded command)
 `background_launched=<N>m_ago` (`ledger_wake.stall_brief`), so a worker parked on its own
 command reads apart from one that died; that is the newest launch's age, not proof it still
-runs, and it never changes whether the wake fires. It never claims a worker "stopped
+runs, and it never changes whether the wake fires. `stopped_by=person` marks an idle
+worker a person pressed Stop on and has not sent a turn since
+(`session_activity.session_stopped_by_person`); the conductor asks that person before it
+sends the stopped work again. It never claims a worker "stopped
 without telling me why", nor "PR: none yet" unless `gh` found none. The checks use only verbs
 the exemption admits; `read`/`summary` stay refused.
 A worker is one level deep: `code_channel_root` reads the worker record `create_session`

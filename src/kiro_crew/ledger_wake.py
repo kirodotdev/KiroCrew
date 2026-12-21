@@ -956,6 +956,7 @@ def stall_brief(
     status: str | None,
     closed: bool = False,
     background_launch_secs: float | None = None,
+    stopped_by_person: bool = False,
 ) -> str:
     """Text for a SILENCE wake, marked as such.
 
@@ -972,6 +973,10 @@ def stall_brief(
     running: the harness reports no end. Text only; it never decides whether this
     wake fires.
 
+    *stopped_by_person* adds ``stopped_by=person``: a person pressed Stop on the idle
+    worker and has not sent it a turn since, so the silence is their choice. The
+    conductor must ask that person before it sends the stopped work again.
+
     Structural only, for the reason :func:`wake_brief` gives. The launch's own
     description is left out for the same reason: it is the command the worker ran.
     """
@@ -982,6 +987,8 @@ def stall_brief(
     if background_launch_secs is not None and math.isfinite(background_launch_secs):
         minutes = max(0, int(background_launch_secs // 60))
         text = f"{text} background_launched={minutes}m_ago"
+    if stopped_by_person:
+        text = f"{text} stopped_by=person"
     return text
 
 
