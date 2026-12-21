@@ -49,9 +49,12 @@
 You choose how to run Kiro Crew: the desktop app with automatic updates, a
 one-line install on your machine or a remote host, the Docker image for
 always-on servers, or a build from source. The default agent runs on KAS,
-Kiro's agent engine, always on Kiro Crew's own bundled copy of the engine and
-Kiro Crew's own sign-in, never `kiro-cli`. On the first dashboard launch, the
-Set up Kiro page walks through the sign-in (or run `kirocrew kas login`).
+Kiro's agent engine, always on Kiro Crew's own bundled copy of the engine,
+never `kiro-cli`. By default it uses Kiro Crew's own Kiro sign-in: on the first
+dashboard launch, the Set up Kiro page walks through it (or run
+`kirocrew kas login`). A host that cannot finish a browser sign-in can use a
+Kiro API key instead; see
+[Agent backend: KAS](src/kiro_crew/docs/getting-started.md#agent-backend-kas).
 
 ### App downloads
 
