@@ -105,6 +105,10 @@ class TestAppArmorGate:
         assert status_ok is False
         assert "apparmor-utils" in status
         assert "Run `kirocrew sandbox install-profile" not in status
+        # No target (a CLI user): the prerequisite is named before the service advice.
+        monkeypatch.delenv("APPIMAGE", raising=False)
+        _, bare = aa.launcher_status(None)
+        assert bare.index("apparmor-utils") < bare.index("kirocrew service install")
         # A moved app has a stale attachment; the prerequisite is still named.
         monkeypatch.setattr(aa, "installed_attachment", lambda *a, **k: "/old/App.AppImage")
         stale_ok, stale = aa.launcher_status("/opt/kiro/App.AppImage")

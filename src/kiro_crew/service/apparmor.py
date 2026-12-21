@@ -1342,10 +1342,17 @@ def launcher_status(exec_path: str | None = None) -> tuple[bool, str]:
     rerun = _launcher_rerun(exec_path)
     if attached is None:
         if not target:
+            # The service profile needs the same parser, so name it first.
+            first = (
+                f"The AppArmor profile cannot be installed yet: {blocked}. "
+                "Install apparmor-utils (apparmor_parser 4.x or newer) first. "
+                if isinstance(blocked, BlockedReason)
+                else ""
+            )
             return (
                 False,
                 "no launcher profile is installed, and $APPIMAGE is not set so this "
-                "is not an AppImage launch. Use `kirocrew service install` to "
+                f"is not an AppImage launch. {first}Use `kirocrew service install` to "
                 "confine the gateway as a systemd unit.",
             )
         if isinstance(blocked, BlockedReason):
