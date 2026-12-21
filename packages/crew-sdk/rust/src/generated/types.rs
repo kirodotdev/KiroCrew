@@ -8199,6 +8199,112 @@ pub struct OwnerBotGoals {
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
 }
+#[doc = "The POST /api/agents fields a register may set. The path names the Bot, a new Bot gets its own memory, and a picture is staged after the Bot exists."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerBotRegister {
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub approval_mode: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub description: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub display_name: ::std::option::Option<::std::string::String>,
+    #[doc = "The agent the Bot boots from. Required when the Bot is created."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub kiro_agent: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub model: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub reasoning_effort: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub session_color: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub source: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub triggers: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub workspace: ::std::option::Option<::std::string::String>,
+}
+#[doc = "`OwnerBotRegistered`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct OwnerBotRegistered {
+    #[doc = "true when this call made the Bot."]
+    pub created: bool,
+    #[doc = "The new Bot's immutable identity. Only on a create."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub member_id: ::std::option::Option<::std::string::String>,
+    #[doc = "The Bot's config name."]
+    pub name: ::std::string::String,
+    #[doc = "The Bot's slug, the path value of its other Owner routes."]
+    pub slug: ::std::string::String,
+    #[doc = "The create's warnings, as POST /api/agents answers them. Only on a create, when there are any."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub warnings: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
 #[doc = "`OwnerBotRemoved`"]
 #[derive(
     :: serde :: Deserialize,

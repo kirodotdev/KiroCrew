@@ -551,6 +551,35 @@
           "503": {"$ref": "#/components/responses/Error"}
         }
       },
+      "put": {
+        "operationId": "put_v1_crew_owner_bots_slug",
+        "summary": "Register a Bot by name, as POST /api/agents does, once",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "POST /api/agents",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"},
+          {"name": "slug", "in": "path", "required": true, "schema": {"type": "string"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "The Bot was already there; nothing was written",
+            "headers": {"X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"}, "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OwnerBotRegistered"}}}
+          },
+          "201": {
+            "description": "Created",
+            "headers": {"X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"}, "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/OwnerBotRegistered"}}}
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      },
       "patch": {
         "operationId": "patch_v1_crew_owner_bots_slug",
         "summary": "Change a Bot's configuration, as PUT /api/agents/{name} does",
@@ -1324,6 +1353,11 @@
         "type": "object",
         "required": ["name", "slug"],
         "properties": {"name": {"type": "string"}, "slug": {"type": "string"}, "model": {"type": "string"}, "approval_mode": {"type": "string"}}
+      },
+      "OwnerBotRegistered": {
+        "type": "object",
+        "required": ["created", "name", "slug"],
+        "properties": {"created": {"type": "boolean"}, "name": {"type": "string"}, "slug": {"type": "string"}, "member_id": {"type": "string"}, "warnings": {"type": "array", "items": {"type": "string"}}}
       },
       "OwnerBotConfigSaved": {
         "type": "object",

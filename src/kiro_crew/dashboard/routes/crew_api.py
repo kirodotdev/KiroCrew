@@ -136,6 +136,7 @@ from kiro_crew.dashboard.crew_api_owner_bot_config import (
     read_route,
     update_route,
 )
+from kiro_crew.dashboard.crew_api_owner_bot_register import register_route
 from kiro_crew.dashboard.crew_api_owner_cards import (
     DECIDE_OPERATION,
     api_owner_card_decision,
@@ -235,6 +236,9 @@ def register(app: web.Application) -> None:
     # Twins of the Bot profile's routes (/api/members, /api/agents), for the machine owner alone
     # (crew_api_owner_bot_config).
     app.router.add_get("/v1/crew/owner/bots/{slug}", read_route(handlers.api_members))
+    app.router.add_put(
+        "/v1/crew/owner/bots/{slug}", register_route(handlers.api_kirocrew_agents_create)
+    )
     app.router.add_patch(
         "/v1/crew/owner/bots/{slug}", update_route(handlers.api_kirocrew_agent_update)
     )
