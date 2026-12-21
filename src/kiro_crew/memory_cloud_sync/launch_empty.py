@@ -423,6 +423,17 @@ def inspect(home: Path, config: Any, scratch: Path, owner: str) -> dict:
         original.get("memory_stores", {})
     ) - {"default"}:
         _refuse()
+    default_agent = original.get("agents", {}).get("default", {})
+    default_store = original.get("memory_stores", {}).get("default", {})
+    if (
+        default_agent.get("memory_store", "default") != "default"
+        or default_agent.get("member_id", "") not in ("", "default")
+        or default_store.get("owner_member_id")
+        or default_store.get("owner_member")
+        or default_store.get("former_owner")
+        or default_store.get("memory_version", 1) != 1
+    ):
+        _refuse()
     sync = home / "memory_cloud_sync"
     entries = _entries(sync)
     if "instance.json" in entries:

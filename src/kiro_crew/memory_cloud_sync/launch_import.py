@@ -81,15 +81,12 @@ def _write_config(home: Path, base: dict, roster: dict) -> None:
     from kiro_crew.atomic_write import atomic_write_at
     from kiro_crew.config import loosening_provenance as lp
 
-    agents = dict(base.get("agents", {}))
-    for key, value in roster["agents"].items():
-        agents[key] = {**agents.get(key, {}), **value}
-    merged = {
-        **base,
-        **roster,
-        "agents": agents,
-        "memory_stores": {**base.get("memory_stores", {}), **roster["memory_stores"]},
-    }
+    merged = {**base, "default_agent": roster["default_agent"]}
+    for section in ("agents", "memory_stores"):
+        rows = dict(base.get(section, {}))
+        for key, value in roster[section].items():
+            rows[key] = {**rows.get(key, {}), **value}
+        merged[section] = rows
     text = json.dumps(merged, indent=2) + "\n"
     with launch_empty._directory(home) as fd:
         with lp.endorsing_at(fd, lp.LEAF_CONFIG, text):
