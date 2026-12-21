@@ -15066,6 +15066,7 @@
         "lesson_added_refresh_failed": "Lektion hinzugefügt, aber die Liste konnte nicht aktualisiert werden",
         "lesson_already_covered": "Eine vorhandene Lektion deckt dies bereits ab ({{reason}}). Formuliere sie neu, um etwas Neues hinzuzufügen.",
         "lesson_already_stored": "Diese Lektion ist bereits gespeichert.",
+        "lesson_clause_kept": "Lektion nicht gespeichert: Die gespeicherte Lektion „{{winner}}“ überschneidet sich mit ihr und wurde behalten ({{reason}}).",
         "lessons_load_failed": "Die Lektionen konnten nicht geladen werden",
         "search_lessons": "Lektionen durchsuchen",
         "edit": "Bearbeiten",

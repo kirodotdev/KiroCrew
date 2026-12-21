@@ -14686,6 +14686,7 @@
         "lesson_added_refresh_failed": "课程已添加，但无法刷新列表",
         "lesson_already_covered": "已有经验涵盖此内容（{{reason}}）。请重新措辞以添加新内容。",
         "lesson_already_stored": "此经验已存储。",
+        "lesson_clause_kept": "经验未保存：已存储的经验“{{winner}}”与它重叠，已被保留（{{reason}}）。",
         "lessons_load_failed": "无法加载课程",
         "search_lessons": "搜索经验",
         "edit": "编辑",

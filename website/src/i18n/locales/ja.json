@@ -14686,6 +14686,7 @@
         "lesson_added_refresh_failed": "レッスンは追加されましたが、一覧を更新できませんでした",
         "lesson_already_covered": "既存の学習内容ですでにカバーされています（{{reason}}）。新しい内容を追加するには、表現を変えてください。",
         "lesson_already_stored": "この学習内容はすでに保存されています。",
+        "lesson_clause_kept": "学習内容を保存できませんでした。保存済みの学習内容「{{winner}}」と重なるため、そちらを残しました（{{reason}}）。",
         "lessons_load_failed": "レッスンを読み込めませんでした",
         "search_lessons": "レッスンを検索",
         "edit": "編集",
