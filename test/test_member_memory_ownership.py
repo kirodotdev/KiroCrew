@@ -82,8 +82,8 @@ class TestPrivateOwnership:
 
     @pytest.mark.parametrize("held", ["Reviewer", "REVIEWER", "reviewer"])
     def test_creation_refuses_a_key_another_create_holds_in_any_case(self, held):
-        # #56275: a create racing a case-only twin past the snapshot check is
-        # refused under the lock, so the twin's crewmate file is not replaced.
+        # A create racing a case-only twin past the snapshot check is refused
+        # under the lock, so the twin's crewmate file is not replaced.
         cfg, _ = _new_member()
 
         def concurrent_creation(data):

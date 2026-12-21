@@ -1891,10 +1891,11 @@ def persist_member_config(
         if DEFAULT_MEMORY_STORE not in agents and DEFAULT_MEMORY_STORE in config.agents:
             agents[DEFAULT_MEMORY_STORE] = asdict(config.agents[DEFAULT_MEMORY_STORE])
         current = agents.get(member)
+        from kiro_crew.members import _keys_folding_to
+
         # A key that differs only in case is taken too: a case-insensitive
-        # file system gives both one crewmate file (#56275).
-        folded = member.casefold()
-        if create and any(isinstance(key, str) and key.casefold() == folded for key in agents):
+        # file system gives both one crewmate file.
+        if create and _keys_folding_to(member, agents):
             raise MemberAlreadyExists(f"Bot {member!r} was created concurrently; reload the roster")
         if not create and current is None:
             raise UnknownMemoryStore(f"Bot {member!r} was removed concurrently; reload the roster")
