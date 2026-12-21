@@ -109,6 +109,11 @@ class TestAppArmorGate:
         monkeypatch.delenv("APPIMAGE", raising=False)
         _, bare = aa.launcher_status(None)
         assert bare.index("apparmor-utils") < bare.index("kirocrew service install")
+        # An inferred target ($APPIMAGE) is passed on to the install command.
+        monkeypatch.setenv("APPIMAGE", "/opt/kiro/Env.AppImage")
+        _, inferred = aa.launcher_status(None)
+        assert "install-profile --path /opt/kiro/Env.AppImage`" in inferred
+        monkeypatch.delenv("APPIMAGE")
         # A moved app has a stale attachment; the prerequisite is still named.
         monkeypatch.setattr(aa, "installed_attachment", lambda *a, **k: "/old/App.AppImage")
         stale_ok, stale = aa.launcher_status("/opt/kiro/App.AppImage")

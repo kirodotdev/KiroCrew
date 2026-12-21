@@ -1352,7 +1352,7 @@ def launcher_status(exec_path: str | None = None) -> tuple[bool, str]:
         if isinstance(blocked, BlockedReason):
             return (
                 False,
-                f"no launcher profile can be installed: {blocked}. {_status_remedy(exec_path)}",
+                f"no launcher profile can be installed: {blocked}. {_status_remedy(target)}",
             )
         return (
             False,
@@ -1370,7 +1370,7 @@ def launcher_status(exec_path: str | None = None) -> tuple[bool, str]:
                 f"the installed launcher profile attaches to {attached}, but this app is "
                 f"running from {current}, so the profile does not apply"
                 + (f" ({problem})" if problem else "")
-                + f", and a new one cannot be installed: {blocked}. {_status_remedy(exec_path)}",
+                + f", and a new one cannot be installed: {blocked}. {_status_remedy(target)}",
             )
         return (
             False,
