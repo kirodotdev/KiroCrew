@@ -1,8 +1,8 @@
-"""A ``background_turn`` done for one chat, on that chat's person's own KAS process.
+"""A ``background_turn`` done for one chat, on the KAS process that chat is on.
 
 The memory consolidation of one session's transcript (and the skill candidates it
 extracts) is that session's work. :func:`person_background_for_turn` opens a fresh
-background-agent session on the session's own process
+background-agent session on the KAS process the session is on
 (:mod:`kiro_crew.acp.person_background`) and :func:`person_background_turn` drives
 one turn on it, then deletes the session and its record and records the spend as
 ``background_turn`` does. Anything that cannot go there answers None and keeps the

@@ -376,7 +376,7 @@ def _plant_specs(monkeypatch, *, lite_mounts: bool, chat_mounts: bool):
 
 
 def _kas_process():
-    """A person's KAS process: no projection, running the chat agent."""
+    """The KAS process a chat is on: no projection, running the chat agent."""
     return SimpleNamespace(
         _agent="mychat", _work_dir=None, _native_skill_projection=None, acp_backend=ACP_BACKEND_KAS
     )
@@ -398,7 +398,7 @@ def test_the_after_start_read_judges_the_session_s_agent_not_the_process_s(
 
 
 @pytest.mark.parametrize("lite_mounts", [False, True])
-def test_a_consolidation_on_a_person_s_process_runs_the_real_kas_check(monkeypatch, lite_mounts):
+def test_a_consolidation_on_a_chat_s_process_runs_the_real_kas_check(monkeypatch, lite_mounts):
     """The person path's after-start read, unstubbed: a lite spec that mounts a server
     sends the turn to the shared background session; a tool-less one keeps it."""
     from kiro_crew.agent_sdk import agent_specs
@@ -475,9 +475,9 @@ def _pins(monkeypatch) -> list[tuple]:
     return applied
 
 
-def test_a_task_on_a_person_s_process_runs_on_the_background_role_s_model(monkeypatch):
+def test_a_task_on_a_chat_s_process_runs_on_the_background_role_s_model(monkeypatch):
     """The session is put on the background agent's model from the manager's own config,
-    as the ``_bg`` start selects it, never left on what the person's chat process gives it."""
+    as the ``_bg`` start selects it, never left on what the chat's process gives it."""
     applied = _pins(monkeypatch)
     cfg = _ManagerCfg()
     runtime = _Runtime()

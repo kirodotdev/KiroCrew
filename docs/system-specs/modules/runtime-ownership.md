@@ -262,8 +262,8 @@ on main without its preview re-sends one. The `spawn_run` sub-agents of those ch
 on the same process (`limits_off.PARENT_PLACES` lifts main's bound of 8 a parent) and die
 with it. A person's start and a background start take engines of separate classes
 ("People and background on their own engines", above), so a worker engine's death does
-not reach a person's chat. A person's own engine still holds up to 64 chats of the
-gateway's one pool, the owner's and every teammate's alike, so its death
+not reach a person's chat. An engine founded for people's starts still holds up to 64
+chats of the gateway's one pool, the owner's and every teammate's alike, so its death
 interrupts each of them that has a turn in flight, and each recovers as above. Those
 chats also share the engine's one connection to each remote MCP server, and with it the
 OAuth client that connection registered: when the server has forgotten that client, a

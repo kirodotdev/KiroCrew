@@ -48,13 +48,16 @@ def test_runtime_ownership_states_how_far_one_engine_death_reaches() -> None:
     assert f"re-sends up to {fabric} steps at once" in text, hint
 
 
-def test_runtime_ownership_states_what_a_persons_own_engine_death_reaches() -> None:
+def test_runtime_ownership_states_what_a_people_engine_death_reaches() -> None:
     from kiro_crew.config.sections_defaults import FABRIC_CHAT_RUNTIME_SHARING_MAX_SESSIONS
 
     fabric = FABRIC_CHAT_RUNTIME_SHARING_MAX_SESSIONS
     text = _text(_SPECS / "runtime-ownership.md")
     hint = "update runtime-ownership.md, the paragraph after `chat_runtime_cap` reads"
-    assert f"A person's own engine still holds up to {fabric} of that person's chats" in text, hint
+    assert (
+        f"An engine founded for people's starts still holds up to {fabric} chats of the "
+        "gateway's one pool, the owner's and every teammate's alike"
+    ) in text, hint
     assert "interrupts each of them that has a turn in flight" in text, hint
     assert "the OAuth client that connection registered" in text, hint
 

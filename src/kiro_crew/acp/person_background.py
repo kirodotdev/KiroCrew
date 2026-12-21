@@ -85,7 +85,7 @@ async def release_lease(runtime: Any, lease: str | None) -> None:
 async def _apply_background_model(handle: Any, agent: str, config: Any) -> None:
     """Put the session on *agent*'s model as the ``_bg`` runtime's start selects it.
 
-    The process runs the person's chat, so without this the task would run, and be
+    The process runs the owning chat's agent, so without this the task would run, and be
     billed, on whatever that process gives a new session rather than the
     background role's model (``agent.role_models.background``), read from *config*, the
     session manager's own. A pin that cannot be read or sent leaves the session as it
@@ -114,7 +114,7 @@ async def open_person_background(
     config: Any,
     start_priority: StartPriority = StartPriority.BACKGROUND,
 ) -> PersonBackgroundSession | None:
-    """A fresh tool-free session on *owner_session_key*'s own KAS process, or None.
+    """A fresh tool-free session on the KAS process *owner_session_key* is on, or None.
 
     *background_backend* is the one main runs this turn on, read by the caller from
     its session manager (``_background_spawn_backend``); only KAS joins. *config* is

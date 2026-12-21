@@ -1258,7 +1258,7 @@ Wired sites:
   channel, Telegram and Slack transport sites read); a sub-agent reports each prompt
   as it ends, so its live stats are that prompt's own;
   the two background channels pass the usage they accounted, as does the Runtime
-  Fabric's background turn on a person's own process
+  Fabric's background turn on the KAS process its chat is on
   (`fabric_person_background_turns`). A turn with no listed id, and every other
   backend (kiro-cli, Claude), carries neither field, so its payload is unchanged.
   Core never invents an id: a model request the engine names no id for (one that

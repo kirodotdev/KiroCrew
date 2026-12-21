@@ -301,7 +301,7 @@ async def run_bg_oneliner(
     # person's wait here short; the queue waits are bounded by the gate's own
     # budgets.
     if runtime_fabric_on():
-        # Work on one chat's behalf runs on that chat's own person's KAS process, in a
+        # Work on one chat's behalf runs on the KAS process that chat is on, in a
         # fresh session destroyed below; everything else, and any refusal, takes ``_bg``.
         session = await _open_person_background(
             crew_log_session_key,
@@ -548,7 +548,7 @@ async def _open_person_background(
     background_backend: str | None,
     config: Any,
 ) -> Any:
-    """A fresh background-agent session on *owner_session_key*'s own KAS process, or None.
+    """A fresh background-agent session on the KAS process *owner_session_key* is on, or None.
 
     See :mod:`kiro_crew.acp.person_background`. Never raises ``Exception``: a task
     that cannot go there runs on the ``_bg`` runtime as before.
@@ -878,9 +878,9 @@ async def _lite_spec_unconfirmed(
 
 
 async def _person_lite_unconfirmed(person: Any, *, authored_before_spawn: bool) -> bool:
-    """:func:`_lite_spec_unconfirmed` for a background session on a person's KAS process.
+    """:func:`_lite_spec_unconfirmed` for a background session on a chat's KAS process.
 
-    That process runs the person's chat agent, so the spec is judged for the
+    That process runs the chat's agent, so the spec is judged for the
     background agent the session was opened as, in the process's work directory,
     by the same post-start read (``session_spec_declares_zero_tools``). Never raises.
     """
