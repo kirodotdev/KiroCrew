@@ -65,7 +65,7 @@ def _audio_frame(name: str, head: bytes) -> str:
         return "audio/flac"
     frame = head[at : at + 2]
     if len(frame) < 2:
-        if at and head.startswith(b"ID3"):
+        if at:
             _, dot, ending = name.lower().rpartition(".")
             return _TAG_FILLS_WINDOW.get(ending, "audio/mpeg") if dot else "audio/mpeg"
         return OCTET_STREAM
