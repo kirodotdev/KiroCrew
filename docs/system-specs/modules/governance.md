@@ -2924,7 +2924,8 @@ read-your-writes should add it deliberately, with its own tests.
   `mcp_core._vet_memory_writes_governance` (at `learn_add`, `learn_update` and
   `pinned_memory`'s `remember_and_pin`; an agent's own `task` profile at the gateway,
   see "Profile resolution + binding"); script-hook
-  execution in `hooks._script_hooks_capability_denied` (at `run_script_hook`,
+  execution in `hooks._script_hooks_capability_denied` (a workflow step also asks
+  it under its run's `app` and its agent first, `workflows.step_hooks`; at `run_script_hook`,
   asking `events:<event>` so the row's inner `events` list can name the trigger
   events a hook may fire on; an unnamed list permits every event; then
   `hooks:<name>` for its inner `hooks` list, where an agent spec's hook is
