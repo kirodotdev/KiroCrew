@@ -210,10 +210,32 @@ def parser_version(parser: str) -> tuple[int, int] | None:
     return (int(match.group(1)), int(match.group(2)))
 
 
+class BlockedReason(str):
+    """A ``should_install`` reason for a host that needs the profile but cannot get it."""
+
+
+_PARSER_REMEDY = (
+    "Install apparmor-utils (apparmor_parser 4.x or newer), then re-run "
+    "`kirocrew sandbox install-profile`."
+)
+
+
+def skipped_outcome(reason: str) -> ProfileOutcome:
+    """The outcome for ``should_install`` saying no: not needed, or needed but blocked."""
+    if isinstance(reason, BlockedReason):
+        return ProfileOutcome(
+            False, f"AppArmor profile cannot be installed: {reason}. {_PARSER_REMEDY}", ok=False
+        )
+    return ProfileOutcome(False, f"AppArmor profile not needed: {reason}")
+
+
 def should_install() -> tuple[bool, str]:
     """Whether this host needs the profile, plus a reason to print either way.
 
     Ordered cheapest-first so a non-Ubuntu host does no subprocess work at all.
+    A host that restricts user namespaces but has no usable parser returns a
+    :class:`BlockedReason`, so callers can tell "needed but cannot be done" from
+    "not needed".
     """
     if not apparmor_is_active():
         return (False, "AppArmor is not an active LSM on this kernel")
@@ -225,15 +247,17 @@ def should_install() -> tuple[bool, str]:
         )
     parser = parser_path()
     if parser is None:
-        return (False, "apparmor_parser is not installed")
+        return (False, BlockedReason("apparmor_parser is not installed"))
     version = parser_version(parser)
     if version is None:
-        return (False, f"could not read the version of {parser}")
+        return (False, BlockedReason(f"could not read the version of {parser}"))
     if version[0] < _MIN_PARSER_MAJOR:
         return (
             False,
-            f"apparmor_parser {version[0]}.{version[1]} is older than "
-            f"{_MIN_PARSER_MAJOR}.x, which the 'userns' rule requires",
+            BlockedReason(
+                f"apparmor_parser {version[0]}.{version[1]} is older than "
+                f"{_MIN_PARSER_MAJOR}.x, which the 'userns' rule requires"
+            ),
         )
     return (True, f"AppArmor {version[0]}.{version[1]} with userns restricted")
 
@@ -512,7 +536,7 @@ def install(
     """
     needed, reason = should_install()
     if not needed:
-        return ProfileOutcome(False, f"AppArmor profile not needed: {reason}")
+        return skipped_outcome(reason)
     parser = parser_path()
     version = parser_version(parser) if parser else None
     if parser is None or version is None:  # pragma: no cover - should_install covers
@@ -1200,7 +1224,7 @@ def install_launcher(
     """
     needed, reason = should_install()
     if not needed:
-        return ProfileOutcome(False, f"AppArmor profile not needed: {reason}")
+        return skipped_outcome(reason)
 
     target = exec_path or default_exec_path()
     if not target:
@@ -1306,6 +1330,9 @@ def launcher_status(exec_path: str | None = None) -> tuple[bool, str]:
                 "is not an AppImage launch. Use `kirocrew service install` to "
                 "confine the gateway as a systemd unit.",
             )
+        _needed, blocked = should_install()
+        if isinstance(blocked, BlockedReason):
+            return (False, f"no launcher profile can be installed: {blocked}. {_PARSER_REMEDY}")
         return (
             False,
             f"no launcher profile is installed, so {target} runs unconfined and the "

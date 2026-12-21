@@ -77,6 +77,41 @@ class TestAppArmorGate:
         assert needed is False
         assert "older than 4.x" in reason
 
+    @pytest.mark.parametrize(
+        ("kwargs", "text"),
+        [
+            ({"parser": None}, "apparmor_parser is not installed"),
+            ({"version": (3, 1)}, "older than 4.x"),
+            ({"version": None}, "could not read the version"),
+        ],
+    )
+    def test_restricted_host_without_usable_parser_is_a_failure(self, monkeypatch, kwargs, text):
+        """Needed but impossible must not read as "not needed" or exit 0."""
+        aa = self._gate(monkeypatch, **kwargs)
+        needed, reason = aa.should_install()
+        assert needed is False
+        monkeypatch.setattr(aa, "installed_attachment", lambda *a, **k: None)
+        nop = None
+        outcomes = (
+            aa.install_launcher(nop, nop, nop, 1000, 1000, "/opt/kiro/App.AppImage"),
+            aa.install(nop, nop, nop, 1000, 1000, "/opt/kiro/App.AppImage"),
+        )
+        for outcome in outcomes:
+            assert outcome.ok is False
+            assert "not needed" not in outcome.message
+            assert text in outcome.message
+            assert "apparmor-utils" in outcome.message
+        status_ok, status = aa.launcher_status("/opt/kiro/App.AppImage")
+        assert status_ok is False
+        assert "apparmor-utils" in status
+        assert "Run `kirocrew sandbox install-profile`." not in status
+
+    def test_unrestricted_host_stays_not_needed(self, monkeypatch):
+        aa = self._gate(monkeypatch, sysctl="0", parser=None)
+        outcome = aa.install_launcher(None, None, None, 1000, 1000, "/opt/kiro/App.AppImage")
+        assert outcome.ok is True
+        assert "not needed" in outcome.message
+
     def test_proceeds_when_every_condition_holds(self, monkeypatch):
         aa = self._gate(monkeypatch)
         needed, reason = aa.should_install()
