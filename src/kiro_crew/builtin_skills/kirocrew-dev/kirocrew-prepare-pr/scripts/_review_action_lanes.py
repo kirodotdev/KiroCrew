@@ -35,8 +35,9 @@ _DATA_RE = re.compile(r"runner\.temp\s*\}\}/([A-Za-z0-9._-]+)")
 _APPEND_RE = re.compile(r"--append-system-prompt\s+\"((?:[^\"\\]|\\.)*)\"")
 _BLIND_GRANT_RE = re.compile(r"--allowedTools\s+\"Read\(")
 #: What ``gh pr view`` says when the branch has no PR, or the repository no GitHub remote.
-#: Exit 4 (gh not signed in) and 127 (no gh) mean the same: no PR this run can see, and
-#: preflight.py refuses to start without a signed-in gh.
+#: Exit 127 (no gh) means the same: no PR this run can see. Exit 4 (gh not signed in) is
+#: not on this list: preflight.py refuses to start without a signed-in gh, so a sign-in
+#: that lapses later leaves the labels unread, never empty.
 _NO_PR_PHRASES = (
     "no pull requests found",
     "no git remotes",
@@ -158,9 +159,17 @@ def scope_of(host: Any, workflow_text: str, scalars: list[Any], contract: str) -
 
 
 def in_scope(
-    scope: Optional[Scope], paths: list[str], labels: Callable[[], Optional[list[str]]]
+    scope: Optional[Scope],
+    paths: list[str],
+    labels: Callable[[], Optional[list[str]]],
+    unpaired: Optional[list[str]] = None,
 ) -> bool:
-    """Whether CI's scope step would run the lane on ``paths``, or on the PR's ``labels()``."""
+    """Whether CI's scope step would run the lane on ``paths``, or on the PR's ``labels()``.
+
+    ``unpaired`` is the diff listed with no rename pairing, both sides of a move, which
+    the SCOPE-SURFACE entries are matched against: CI lists the surface with them as
+    pathspecs, so a file moved out of the surface is a deletion there.
+    """
     if scope is None:
         return True
     if scope.label is not None:
@@ -169,9 +178,10 @@ def in_scope(
         # Actions' contains() on a label list compares without case.
         if seen is None or scope.label.lower() in (name.lower() for name in seen):
             return True
-    for path in paths:
+    for path in unpaired if unpaired is not None else paths:
         if any(path == s or (s.endswith("/") and path.startswith(s)) for s in scope.surface):
             return True
+    for path in paths:
         if any(re.search(p, path) for p in scope.include) and not any(
             re.search(p, path) for p in scope.exclude
         ):
@@ -190,7 +200,7 @@ def pr_labels(host: Any, worktree: str, pr_number: Optional[str]) -> Optional[li
     if (
         rc != 0
         and pr_number is None
-        and (rc in (4, 127) or any(phrase in errtext.lower() for phrase in _NO_PR_PHRASES))
+        and (rc == 127 or any(phrase in errtext.lower() for phrase in _NO_PR_PHRASES))
     ):
         return []
     try:
@@ -223,9 +233,13 @@ def skip_reason(scope: Scope, labels: Callable[[], Optional[list[str]]]) -> str:
     return why
 
 
-def changed_paths(host: Any, worktree: str, base_sha: str, head_sha: str) -> list[str]:
+def changed_paths(
+    host: Any, worktree: str, base_sha: str, head_sha: str, renames: bool = True
+) -> list[str]:
+    pairing = [] if renames else ["--no-renames"]
+    span = "{}...{}".format(base_sha, head_sha)
     rc, out, errtext = host.run(
-        ["git", "diff", "--name-only", "-z", "{}...{}".format(base_sha, head_sha)], cwd=worktree
+        ["git", "diff", "--name-only", "-z"] + pairing + [span], cwd=worktree
     )
     if rc != 0:
         raise host.ParityError("git diff --name-only failed: {}".format(errtext.strip()))
@@ -376,17 +390,48 @@ def _builder(name: str) -> Optional[str]:
     return None
 
 
+#: CI's ceiling for one committed evidence blob (``pr-committed-evidence.sh``).
+_MAX_EVIDENCE_BYTES = 10 * 1024 * 1024
+
+
 def _head_blob(host: Any, worktree: str, head_sha: str, rel: str) -> Optional[bytes]:
-    """The bytes of ``rel`` at the reviewed head, or None unless it is a regular file there."""
-    rc, out, _ = host.run(["git", "ls-tree", "-z", head_sha, "--", rel], cwd=worktree)
+    """The bytes of ``rel`` at the reviewed head, or None unless it is a regular file there.
+
+    A blob over CI's 10 MB ceiling is None too, as CI refuses it before reading it.
+    """
+    rc, out, _ = host.run(
+        ["git", "ls-tree", "-l", "-z", head_sha, "--", ":(literal)" + rel], cwd=worktree
+    )
     fields = out.split("\t", 1)[0].split() if rc == 0 else []
-    if len(fields) != 3 or fields[0] not in ("100644", "100755") or fields[1] != "blob":
+    if len(fields) != 4 or fields[0] not in ("100644", "100755") or fields[1] != "blob":
+        return None
+    if not fields[3].isdigit() or int(fields[3]) > _MAX_EVIDENCE_BYTES:
         return None
     argv, refused = host._tool_argv.resolve(["git", "cat-file", "blob", fields[2]])
     if refused:
         return None
     done = subprocess.run(argv, cwd=worktree, capture_output=True, check=False)
     return done.stdout if done.returncode == 0 else None
+
+
+def _moved_unchanged(host: Any, worktree: str, base_sha: str, head_sha: str) -> set[str]:
+    """Evidence paths the head holds only as a byte-identical move or copy (R100, C100).
+
+    CI refuses them: their bytes were on the base, so they show no change of this PR.
+    """
+    argv = ["git", "diff", "-z", "-M", "--name-status", "--diff-filter=d"]
+    argv += ["{}...{}".format(base_sha, head_sha), "--"] + list(SHOT_DIRS)
+    rc, out, _ = host.run(argv, cwd=worktree)
+    fields = out.split("\0") if rc == 0 else []
+    moved: set[str] = set()
+    index = 0
+    while index < len(fields) and fields[index]:
+        status = fields[index]
+        width = 2 if status[:1] in ("R", "C") else 1
+        if status in ("R100", "C100") and index + width < len(fields):
+            moved.add(fields[index + width])
+        index += 1 + width
+    return moved
 
 
 def collect_media(
@@ -396,12 +441,15 @@ def collect_media(
     evidence: Optional[Evidence],
     paths: list[str],
     stage_dir: str,
+    base_sha: str,
 ) -> Media:
     """Stage each image under an opaque name, as CI does, so its filename says nothing.
 
     A given file is read where the operator points; a committed one is read from
     the reviewed head's blob, never the working tree, which may hold an unpushed retake.
+    A committed file moved or copied with its bytes unchanged is left out, as CI does.
     """
+    moved = _moved_unchanged(host, worktree, base_sha, head_sha)
     shots: list[tuple[str, str]] = []
     clips: list[str] = []
 
@@ -422,7 +470,7 @@ def collect_media(
             with open(given, "rb") as handle:
                 keep(handle.read(), os.path.splitext(given)[1], given)
     for rel in paths:
-        if not rel.startswith(SHOT_DIRS):
+        if not rel.startswith(SHOT_DIRS) or rel in moved:
             continue
         if _VIDEO_EXT_RE.search(rel) and _head_blob(host, worktree, head_sha, rel) is not None:
             clips.append(rel)
@@ -441,7 +489,9 @@ def intent(host: Any, worktree: str, evidence: Optional[Evidence]) -> str:
     body_file = evidence.body_file if evidence else None
     if body_file and os.path.isfile(body_file):
         with open(body_file, encoding="utf-8", errors="replace") as handle:
-            body = handle.read().strip() or "(no description provided)"
+            # As CI's capture keeps it: leading bytes kept, trailing newlines dropped.
+            body = handle.read().rstrip("\n")
+        body = body if body.strip() else "(no description provided)"
         # An update publishes the body only, so an open PR keeps the title it has.
         rc, title, _ = host.run(
             ["gh", "pr", "view", "--json", "title", "-q", ".title"], cwd=worktree
@@ -450,8 +500,34 @@ def intent(host: Any, worktree: str, evidence: Optional[Evidence]) -> str:
             rc, title, _ = host.run(
                 ["git", "log", "-1", "--no-show-signature", "--pretty=%s"], cwd=worktree
             )
-        return "Title: {}\n\nDescription:\n{}\n".format(title.strip(), body)
-    return host.collect_intent(worktree, "(no description provided)")[0] + "\n"
+        return _captured("Title: {}\n\nDescription:\n{}".format(title.strip(), body))
+    return _captured(host.collect_intent(worktree, "(no description provided)")[0])
+
+
+#: ``.github/scripts/pr-description-capture.sh``'s media strip, in its order.
+_CAPTURE_STRIP = (
+    (re.compile(r"!\[[^\]]*\]\([^)]*\)"), "[image removed]"),
+    (re.compile(r"<img\b[^>]*>", re.IGNORECASE), "[image removed]"),
+    (re.compile(r"<video\b.*?</video>", re.IGNORECASE | re.DOTALL), "[video removed]"),
+    (re.compile(r"<source\b[^>]*>", re.IGNORECASE), "[media removed]"),
+    (re.compile(r"https?://\S*user-attachments\S*"), "[media removed]"),
+)
+_CAPTURE_CAP = 8000
+#: A lead byte with fewer continuation bytes than it declares: the tail the cap split.
+_SPLIT_TAIL_RE = re.compile(
+    rb"(?:[\xC2-\xDF]|[\xE0-\xEF][\x80-\xBF]?|[\xF0-\xF4][\x80-\xBF]{0,2})\Z"
+)
+
+
+def _captured(text: str) -> str:
+    """``text`` as CI's description capture writes ``pr-intent.txt``: stripped, then capped."""
+    for pattern, replacement in _CAPTURE_STRIP:
+        text = pattern.sub(replacement, text)
+    raw = text.encode("utf-8")
+    kept = _SPLIT_TAIL_RE.sub(b"", raw[:_CAPTURE_CAP]).decode("utf-8", errors="replace") + "\n"
+    if len(raw) > _CAPTURE_CAP:
+        kept += "\n[description TRUNCATED at {} bytes]\n".format(_CAPTURE_CAP)
+    return kept
 
 
 def stage_data(
@@ -546,7 +622,7 @@ def stage_lanes(
     blind_jobs: dict[str, tuple[str, str, str]] = {}
     if not actions:
         return refused, blind_jobs
-    media = collect_media(host, worktree, head_sha, evidence, touched, stage_dir)
+    media = collect_media(host, worktree, head_sha, evidence, touched, stage_dir, base_sha)
     intent_text = intent(host, worktree, evidence)
     for index, lane in enumerate(lanes):
         built = actions.get(lane.name)
