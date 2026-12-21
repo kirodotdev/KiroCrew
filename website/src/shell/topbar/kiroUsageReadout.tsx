@@ -131,9 +131,14 @@ export function kiroUsageSegment({ kiroUsageState, usageSegmentHidden, setKiroUs
       // frozen counter while promotional credits are active.
       const bonusUsed = kiroUsageState.bonusCredits.reduce((sum, grant) => sum + grant.used, 0)
       const bonusLimit = kiroUsageState.bonusCredits.reduce((sum, grant) => sum + grant.total, 0)
-      const totalUsed = kiroUsageState.used + bonusUsed
+      // A shared pool's user with no personal limit sees the credits used, as the modal shows them.
+      const totalUsed = kiroUsageState.noLimit ? kiroUsageState.used : kiroUsageState.used + bonusUsed
       const totalLimit = kiroUsageState.limit + bonusLimit
-      const usedStr = fmtCompact(totalUsed)
+      // A used-only reading under one credit keeps two significant digits, so a
+      // spend of 0.03 never reads as 0; a capped plan keeps its formatting.
+      const usedStr = kiroUsageState.noLimit && totalUsed > 0 && totalUsed < 1
+        ? fmtCompact(totalUsed, { maximumSignificantDigits: 2 })
+        : fmtCompact(totalUsed)
       const limitStr = fmtCompact(totalLimit)
       // Names the account and subscription, not just the balance: this pill
       // is the desktop's way to the plan page behind the modal (#23812).
@@ -143,8 +148,8 @@ export function kiroUsageSegment({ kiroUsageState, usageSegmentHidden, setKiroUs
       const windows = kiroUsageState.windows
       node = (<HoverTip key="usage" label={title}><button className={kiroUsageState.stale ? `${seg} opacity-60` : seg} onClick={() => setKiroUsageOpen(true)} aria-label={title}>
         <Coins size={12} /> {!isMobile && (windows
-          ? <span className="tb-drop-usage font-mono text-[11px] whitespace-nowrap tabular-nums" data-testid="kiro-usage-windows-pill">{usageWindowsPillText(windows)}</span>
-          : <span className="tb-drop-usage font-mono text-[11px] whitespace-nowrap tabular-nums">{usedStr}<span className="text-muted">/{limitStr}</span></span>)}
+          ? <span className="tb-drop-usage font-mono text-[11px] whitespace-nowrap tabular-nums" data-testid="kiro-usage-windows-pill">{kiroUsageState.noLimit ? `${usedStr} · ` : ''}{usageWindowsPillText(windows)}</span>
+          : <span className="tb-drop-usage font-mono text-[11px] whitespace-nowrap tabular-nums">{usedStr}{!kiroUsageState.noLimit && <span className="text-muted">/{limitStr}</span>}</span>)}
       </button></HoverTip>)
     }
   }
