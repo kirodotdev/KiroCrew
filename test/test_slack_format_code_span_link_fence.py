@@ -92,3 +92,8 @@ def test_a_link_destination_holding_a_code_span_with_a_pipe_stays_as_typed():
     text = "[reference](https://example.com/`one|two`)"
     assert to_slack_mrkdwn(text) == text
     assert to_slack_mrkdwn("[ok](https://example.com/`one`)") == "<https://example.com/`one`|ok>"
+
+
+def test_an_indented_tilde_line_inside_a_top_level_tilde_fence_does_not_close_it():
+    text = "~~~markdown\n    ~~~\n**literal**\n~~~\n**outside**"
+    assert to_slack_mrkdwn(text) == "~~~markdown\n    ~~~\n**literal**\n~~~\n*outside*"

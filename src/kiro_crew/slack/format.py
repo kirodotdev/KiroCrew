@@ -985,20 +985,68 @@ def _fence_flags(text: str, in_code: bool | str) -> tuple[list[bool], str]:
     """
     carried = "```" if in_code is True else (in_code or "")
     source = f"{carried}\n{text}" if carried else text
-    # The reader allows three spaces of indent; a fence under a list item sits deeper.
-    # Slack still draws it as code, so every line is read from its first character.
-    source = "\n".join(line.lstrip() for line in source.split("\n"))
-    pairs = list(iter_fence_lines(source))
+    originals = source.split("\n")
+    pairs = list(iter_fence_lines(_dedent_nested_fences(source)))
     if carried:
-        pairs = pairs[1:]
+        pairs, originals = pairs[1:], originals[1:]
     lines = text.count("\n") + 1
     flags = [role != FENCE_OUTSIDE for _line, role in pairs[:lines]]
     ends_inside = bool(carried) if not pairs else pairs[-1][1] not in (FENCE_OUTSIDE, "close")
     opener = ""
     if ends_inside:
-        opener = next((ln for ln, role in reversed(pairs) if role == FENCE_OPEN), carried)
+        at = next((i for i in range(len(pairs) - 1, -1, -1) if pairs[i][1] == FENCE_OPEN), None)
+        opener = carried if at is None else originals[at]
     flags += [ends_inside] * (lines - len(flags))
     return flags, opener
+
+
+def _dedent_nested_fences(source: str) -> str:
+    """*source* with each fence indented four or more spaces (or a tab) read from column 0.
+
+    The shared reader allows three spaces of indent. A fence under a list item sits
+    deeper and Slack still draws it as code, so its opener and its closer are dedented.
+    A fence opened at column 0 to three spaces keeps its indented lines as body.
+    """
+    lines = source.split("\n")
+    skipped: set[int] = set()
+
+    def _roles(rows: list[str]) -> list[str]:
+        # The reader yields no row for a trailing empty line, so pad to one per row.
+        found = [role for _line, role in iter_fence_lines("\n".join(rows))]
+        return found + [FENCE_OUTSIDE] * (len(rows) - len(found))
+
+    for _ in range(len(lines)):
+        roles = _roles(lines)
+        at = next(
+            (
+                i
+                for i, line in enumerate(lines)
+                if roles[i] == FENCE_OUTSIDE
+                and i not in skipped
+                and (line.startswith("\t") or len(line) - len(line.lstrip()) >= 4)
+                and line.lstrip().startswith(("```", "~~~"))
+            ),
+            None,
+        )
+        if at is None:
+            break
+        trial = [*lines]
+        trial[at] = lines[at].lstrip()
+        if _roles(trial)[at] != FENCE_OPEN:
+            skipped.add(at)
+            continue
+        run = re.match(r"`{3,}|~{3,}", trial[at])
+        closer = (
+            re.compile(rf"\s*{re.escape(run.group(0)[0])}{{{len(run.group(0))},}}\s*")
+            if run
+            else None
+        )
+        for j in range(at + 1, len(trial)):
+            if closer and closer.fullmatch(lines[j]):
+                trial[j] = lines[j].lstrip()
+                break
+        lines = trial
+    return "\n".join(lines)
 
 
 def to_slack_mrkdwn(
