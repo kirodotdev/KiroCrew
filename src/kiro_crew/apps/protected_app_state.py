@@ -64,7 +64,7 @@ import json
 import logging
 import math
 import os
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from pathlib import Path
 
 from kiro_crew import member_records
@@ -494,15 +494,22 @@ def read_connection_grants(app_name: str) -> dict[str, str]:
     return {k: v for k, v in data.items() if isinstance(k, str) and isinstance(v, str) and v}
 
 
-def update_connection_grants(app_name: str, bindings: dict[str, str]) -> None:
-    """Set each entry of *bindings*, keeping the others, in one locked rewrite.
+def update_connection_grants(
+    app_name: str, bindings: dict[str, str], *, keep: Collection[str]
+) -> None:
+    """Set each entry of *bindings*, keeping the others *keep* names, in one locked rewrite.
+
+    *keep* is the app's approved Connection set after this write. An entry outside it
+    is dropped, so the record never holds more rows than the manifest can declare.
 
     Raises ``OSError``/``ValueError`` when the record cannot be read or written, so a
     caller reports the approval as not saved.
     """
     path = _connection_grants_path(app_name)
+    kept = set(keep)
     with connection_grants_lock(app_name):
-        merged = {**read_connection_grants(app_name), **bindings}
+        current = read_connection_grants(app_name)
+        merged = {k: v for k, v in {**current, **bindings}.items() if k in kept}
         mkdirs_owner_only(path.parent)
         atomic_write(path, json.dumps(merged, sort_keys=True) + "\n")
 

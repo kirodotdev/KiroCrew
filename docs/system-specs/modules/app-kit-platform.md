@@ -18964,7 +18964,9 @@ written: 409 `connection_not_connected`, 409 `connection_grant_changed` for a st
 no id, 503 `connection_grant_unreadable`, nothing stored). The ids checked are stored as
 `app-grants/<app>.connection-grants.json` (`protected_app_state.update_connection_grants`)
 with the approved set: a failed write (`connection_calls_not_saved`) puts the whole set
-back, so nothing that approval named is in force; uninstall snapshots, restores and forgets the record with
+back, so nothing that approval named is in force. The write keeps only rows the
+approved set names, so a tool an update removed loses its row and the record stays
+within the manifest's cap; uninstall snapshots, restores and forgets the record with
 the set. A new sign-in or a Disconnect therefore needs no withdrawal: no approval names the
 new grant, and one that names a dead grant is inert. A call whose grant the vendor or
 its token endpoint refused marks that revision dead, as the Connection proxy does

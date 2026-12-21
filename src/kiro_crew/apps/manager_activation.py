@@ -331,7 +331,9 @@ def enable_app(
                     # With the set: a binding that fails to land takes the set back, so
                     # nothing this approval named is in force when it reports not saved.
                     failed_code = "connection_calls_not_saved"
-                    protected_app_state.update_connection_grants(name, call_bindings)
+                    protected_app_state.update_connection_grants(
+                        name, call_bindings, keep=approved.get(CONNECTION_CALLS, ())
+                    )
             except (OSError, ValueError):
                 with contextlib.suppress(OSError, ValueError):
                     protected_app_state.write_grants_text(name, grants_snapshot)

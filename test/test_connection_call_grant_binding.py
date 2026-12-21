@@ -158,7 +158,7 @@ def test_a_binding_that_fails_to_land_saves_nothing(
     _installed(tmp_path)
     before = protected_app_state.read_grants_text(APP)
 
-    def fail(_name: str, _bindings: dict[str, str]) -> None:
+    def fail(_name: str, _bindings: dict[str, str], **_kw: Any) -> None:
         raise OSError("disk full")
 
     monkeypatch.setattr(protected_app_state, "update_connection_grants", fail)
@@ -170,6 +170,16 @@ def test_a_binding_that_fails_to_land_saves_nothing(
     assert _row()["approved"] == [] and _row()["staged"] == [READ, NOTION]
 
 
+@pytest.mark.usefixtures("home", "held")
+def test_an_approval_drops_bindings_for_tools_no_longer_approved(tmp_path: Path) -> None:
+    # A tool an update replaced left its row behind; the next approval writes only
+    # rows for the approved set, so the record stays within the manifest's cap.
+    _installed(tmp_path)
+    protected_app_state.write_connection_grants_text(APP, json.dumps({"atlassian/gone": GRANT_A}))
+    assert _approve([READ], {SLUG: GRANT_A}).ok
+    assert _stored() == ({READ}, {READ: GRANT_A})
+
+
 @pytest.mark.usefixtures("home")
 def test_the_ids_stored_are_the_ids_checked(
     tmp_path: Path, held: dict[str, Any], monkeypatch: pytest.MonkeyPatch
@@ -179,9 +189,9 @@ def test_the_ids_stored_are_the_ids_checked(
     _installed(tmp_path)
     real = protected_app_state.update_connection_grants
 
-    def replaced_meanwhile(name: str, bindings: dict[str, str]) -> None:
+    def replaced_meanwhile(name: str, bindings: dict[str, str], **kw: Any) -> None:
         held[SLUG] = GRANT_B
-        real(name, bindings)
+        real(name, bindings, **kw)
 
     monkeypatch.setattr(protected_app_state, "update_connection_grants", replaced_meanwhile)
     assert _approve([READ], {SLUG: GRANT_A}).ok
@@ -210,12 +220,12 @@ def test_an_unreadable_binding_record_approves_nothing(tmp_path: Path) -> None:
     protected_app_state.write_connection_grants_text(APP, "[not an object]")
     assert grants.connection_call_bindings(APP) == {}
     with pytest.raises(ValueError):
-        protected_app_state.update_connection_grants(APP, {READ: GRANT_A})
+        protected_app_state.update_connection_grants(APP, {READ: GRANT_A}, keep=[READ])
 
 
 @pytest.mark.usefixtures("home")
 def test_an_uninstall_snapshot_carries_the_bindings() -> None:
-    protected_app_state.update_connection_grants(APP, {READ: GRANT_A})
+    protected_app_state.update_connection_grants(APP, {READ: GRANT_A}, keep=[READ])
     snapshot = protected_app_state.snapshot_app(APP)
     protected_app_state.forget_grants(APP)
     assert grants.connection_call_bindings(APP) == {}
