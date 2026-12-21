@@ -283,12 +283,15 @@ export default function CrewmateSwitcher({
           // Tabbing onto the chip shows the list as hover does, without moving
           // focus. A Tab's keyup lands on the element it focused; a click or a
           // programmatic focus (Radix handing focus back on close) has none.
-          onKeyUp={(e: KeyboardEvent<HTMLButtonElement>) => { if (e.key === 'Tab') hover.openNow() }}
+          onKeyUp={(e: KeyboardEvent<HTMLButtonElement>) => { if (landedByTab(e)) hover.openNow() }}
           // A click opens the roster column; preventDefault stops the Radix
           // trigger toggling the list as well.
           onClick={(e: MouseEvent<HTMLButtonElement>) => {
-            if (!onShowRoster || guideRevealsList) return
+            if (!onShowRoster) return
             e.preventDefault()
+            // The guide's step is finished by the list opening, so hold it up
+            // (a hover may already show it; the Radix toggle would close it).
+            if (guideRevealsList) { setHeld(true); return }
             // Only a list that is up hands focus back on close; flag only then.
             if (open) toRosterRef.current = true
             setOpen(false)
@@ -630,4 +633,11 @@ export function CrewmateUnreadColumn({
       </AnimatePresence>
     </div>
   )
+}
+
+/** Whether this keyup is the Tab that just moved focus onto the element. It
+ *  reads the key only: the Tab already moved focus, and nothing here moves it
+ *  again or consumes the key. */
+function landedByTab(e: KeyboardEvent<HTMLElement>): boolean {
+  return e.key === 'Tab'
 }

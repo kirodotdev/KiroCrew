@@ -205,6 +205,19 @@ describe('CrewmateSwitcher roster action', () => {
     expect(onShowRoster).not.toHaveBeenCalled()
   })
 
+  it('during that guide step, a click on a hover-opened list keeps it open', async () => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers(); guideState.view = null })
+    guideState.view = { ownedHere: true, step: { complete: { kind: 'reach', targets: [], scope: 'menu:members.switcher' } } }
+    render(<CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} onShowRoster={vi.fn()} />)
+    fireEvent.mouseEnter(chip())
+    await act(async () => { vi.advanceTimersByTime(HOVER_OPEN_MS) })
+    expect(screen.getByTestId('crewmate-switcher-list')).toBeInTheDocument()
+    fireEvent.click(chip())
+    await act(async () => { vi.advanceTimersByTime(HOVER_CLOSE_MS) })
+    expect(screen.getByTestId('crewmate-switcher-list')).toBeInTheDocument()
+  })
+
   it('ArrowDown opens the list with focus in its search', async () => {
     render(<CrewmateSwitcher members={MEMBERS} activeName="scribe" onPick={vi.fn()} onShowRoster={vi.fn()} />)
     await openByKey()

@@ -72,12 +72,18 @@ export const ROSTER_PINNED_KEY = 'mc-members-roster-pinned'
 const LEGACY_ROSTER_KEEP_OPEN_KEY = 'mc-members-roster-keep-open'
 
 function readRosterPinned(): boolean {
+  const saved = safeGetItem(ROSTER_PINNED_KEY)
   const keepOpen = safeGetItem(LEGACY_ROSTER_KEEP_OPEN_KEY)
   const tabPin = safeGetSessionItem(ROSTER_PINNED_KEY)
-  if (keepOpen !== null) safeRemoveItem(LEGACY_ROSTER_KEEP_OPEN_KEY)
-  if (tabPin !== null) safeRemoveSessionItem(ROSTER_PINNED_KEY)
-  if (safeGetItem(ROSTER_PINNED_KEY) === null && (keepOpen === '1' || tabPin === '1')) safeSetItem(ROSTER_PINNED_KEY, '1')
-  return safeGetItem(ROSTER_PINNED_KEY) === '1'
+  if (keepOpen === null && tabPin === null) return saved === '1'
+  const pinned = saved !== null ? saved === '1' : keepOpen === '1' || tabPin === '1'
+  // The old keys go only once the new one holds the answer, so a full
+  // localStorage keeps them for a later mount instead of losing the pin.
+  if (saved !== null || safeSetItem(ROSTER_PINNED_KEY, pinned ? '1' : '0')) {
+    if (keepOpen !== null) safeRemoveItem(LEGACY_ROSTER_KEEP_OPEN_KEY)
+    if (tabPin !== null) safeRemoveSessionItem(ROSTER_PINNED_KEY)
+  }
+  return pinned
 }
 
 interface MembersPageLayoutOptions {
