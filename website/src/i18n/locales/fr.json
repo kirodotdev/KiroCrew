@@ -13481,7 +13481,7 @@
         "title": "Clé du fournisseur",
         "intro": "Colle la clé d'API des modèles hébergés de DeepSeek. Elle est stockée dans Paramètres > Secrets. Un modèle sur cette machine n'en a pas besoin.",
         "desc_api_key": "Ta clé d’API DeepSeek, obtenue sur la plateforme DeepSeek.",
-        "value_missing": "La clé indiquée n’est plus dans Secrets, et les nouvelles sessions DeepSeek Harness sont refusées. Enregistre une nouvelle clé, ou appuie sur Supprimer.",
+        "value_missing": "La clé indiquée n’est plus dans Secrets, et les nouvelles sessions DeepSeek Harness sont refusées. Enregistre une nouvelle clé, ou appuie sur Retirer.",
         "read_failed": "Impossible de lire tes paramètres DeepSeek Harness. Recharge la page pour réessayer."
       },
       "featurePreviewsTab": {
@@ -13894,7 +13894,7 @@
         "save": "Enregistrer",
         "save_failed": "Impossible d'enregistrer cette valeur. Réessaie.",
         "title": "Fournisseur par défaut",
-        "value_missing": "La valeur indiquée n’est plus dans Secrets, et les nouvelles sessions Strands sont refusées. Enregistre une nouvelle valeur, ou appuie sur Supprimer."
+        "value_missing": "La valeur indiquée n’est plus dans Secrets, et les nouvelles sessions Strands sont refusées. Enregistre une nouvelle valeur, ou appuie sur Retirer."
       },
       "strandsProviders": {
         "add": "Ajouter un fournisseur",

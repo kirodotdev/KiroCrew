@@ -6,5 +6,13 @@
   {
     "message": "pages.developer.kasBundleCard.route_auto_no_kiro_cli",
     "label": "pages.developer.kasBundleCard.engine_kiro_cli"
+  },
+  {
+    "message": "pages.developer.strandsSetup.value_missing",
+    "label": "pages.developer.strandsSetup.remove"
+  },
+  {
+    "message": "pages.developer.deepseekKey.value_missing",
+    "label": "pages.developer.strandsSetup.remove"
   }
 ]
