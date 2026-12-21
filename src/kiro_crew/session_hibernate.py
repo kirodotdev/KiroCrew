@@ -25,18 +25,38 @@ if TYPE_CHECKING:  # pragma: no cover
     from kiro_crew.session_cleanup import SessionCleanup
 
 
+def workspace_hold(session_key: str) -> bool:
+    """Whether the session under *session_key* is bound to a remote workspace.
+
+    A remote session's runtime holds its guest worker, relay and Git proxy, and
+    ending the runtime stops them and every command the worker still runs
+    (``AcpRuntime._close_remote_workspace``), so such a session keeps the ordinary
+    idle timeout, as every chat does with the runtime fabric off. Bound means its
+    runtime works in a remote workspace now
+    (``session_environment.remote_workspace_for``) or its durable choice names a
+    profile (``session_environment.session_runs_remotely``, which answers no while
+    Session Environments are off and yes when the choices store cannot be read).
+    """
+    from kiro_crew.session_environment import remote_workspace_for, session_runs_remotely
+
+    return remote_workspace_for(session_key) is not None or session_runs_remotely(session_key)
+
+
 def keeps_resident(cleanup: SessionCleanup, key: str, session: Any) -> bool:
     """Whether *session* holds live work that an early hibernation would end.
 
-    Two holds, both read synchronously: background work its harness launched (a
+    Three holds, all read synchronously: background work its harness launched (a
     backgrounded command or Workflow, at any age: the hold window only bounds the
-    ordinary expiry), and an armed monitor loop bound to its slot. Such a session
-    keeps the ordinary idle timeout and the hold, exactly as without hibernation.
-    A turn, and so an open approval, holds the semaphore and is skipped before
-    this is asked. An unreadable answer keeps the session resident.
+    ordinary expiry), a remote workspace it is bound to (:func:`workspace_hold`),
+    and an armed monitor loop bound to its slot. Such a session keeps the ordinary
+    idle timeout and the hold, exactly as without hibernation. A turn, and so an
+    open approval, holds the semaphore and is skipped before this is asked. An
+    unreadable answer keeps the session resident.
     """
     try:
         if cleanup._harness_background_launch(session) is not None:
+            return True
+        if workspace_hold(key):
             return True
         from kiro_crew import autonudge
 

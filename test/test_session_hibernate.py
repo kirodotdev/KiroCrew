@@ -192,3 +192,75 @@ async def test_a_session_with_an_armed_monitor_is_never_hibernated(monkeypatch):
     assert KEY in manager._sessions, "hibernation ended a session with an armed monitor"
     assert expired == []
     await manager.close_all()
+
+
+@pytest.fixture
+def _choices(tmp_path, monkeypatch):
+    """Session Environments reachable, with a choices store of this test's own."""
+    from kiro_crew import session_environment as se
+    from kiro_crew.coder.session_launch import SessionEnvironmentChoices
+
+    monkeypatch.setattr("kiro_crew.config.paths.data_home", lambda: tmp_path)
+    monkeypatch.setenv(se.DEVELOPER_FLAG, "1")
+    return SessionEnvironmentChoices(se.choices_path())
+
+
+async def _idle_past_hibernation(manager: SessionManager) -> None:
+    await _idle_for(manager, SHARED_HIBERNATE_AFTER_SECS + 60)
+    await manager._expire_idle(TIMEOUT)
+
+
+@pytest.mark.asyncio
+async def test_a_session_working_in_a_remote_workspace_is_never_hibernated(monkeypatch):
+    """Its runtime holds the guest worker and every command the worker runs, and
+    ending the runtime stops them. It keeps the ordinary idle timeout, as with the
+    fabric off."""
+    from kiro_crew import session_environment as se
+
+    monkeypatch.setitem(se._remote_workspaces, KEY, ("rfbox", "/home/user/work"))
+    manager, expired = _manager()
+    await _turn(manager)
+    await _idle_past_hibernation(manager)
+    assert KEY in manager._sessions, "hibernation ended a session working in a remote workspace"
+    assert KEY not in manager._cleanup.state.hibernated
+    await _idle_for(manager, TIMEOUT + 60)
+    await manager._expire_idle(TIMEOUT)
+    assert KEY not in manager._sessions and expired == [KEY], "its idle timeout still ends it"
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_session_whose_choice_binds_a_remote_profile_is_never_hibernated(_choices):
+    _choices.set(KEY, "rfbox")
+    manager, expired = _manager()
+    await _turn(manager)
+    await _idle_past_hibernation(manager)
+    assert KEY in manager._sessions, "hibernation ended a session bound to a remote profile"
+    assert expired == [] and KEY not in manager._cleanup.state.hibernated
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_choice_of_a_bound_session_keeps_it_resident(_choices):
+    _choices.set(KEY, "rfbox")
+    _choices.path.write_text("{not json", encoding="utf-8")
+    manager, _expired = _manager()
+    await _turn(manager)
+    await _idle_past_hibernation(manager)
+    assert KEY in manager._sessions, "an unreadable binding counted as local"
+    await manager.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_local_session_beside_a_remote_one_still_hibernates(_choices):
+    """Only the bound chat is held: a local chat on the same gateway, with Session
+    Environments on and another chat bound, leaves its process after five minutes."""
+    _choices.set("dashboard:chat-remote", "rfbox")
+    _choices.set(KEY, None)
+    manager, expired = _manager()
+    await _turn(manager)
+    await _idle_for(manager, HIBERNATE_AFTER_SECS + 60)
+    await manager._expire_idle(TIMEOUT)
+    assert KEY not in manager._sessions and expired == []
+    assert KEY in manager._cleanup.state.hibernated
+    await manager.close_all()

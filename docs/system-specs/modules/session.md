@@ -2752,7 +2752,14 @@ against sweep completeness, and are torn down at `close_all`.
   `keeps_resident`): one whose harness launched background work (any age; the
   hold bounds only the ordinary expiry) or whose slot has an armed monitor loop
   keeps the ordinary timeout and hold, and a probe that cannot answer keeps it
-  too. A turn, an open approval included, holds the semaphore, which the sweep
+  too. So does a session bound to a remote workspace
+  (`session_hibernate.workspace_hold`): its runtime holds the guest worker, relay
+  and Git proxy, and ending the runtime stops them and every command the worker
+  still runs. Bound means its runtime works in a remote workspace now
+  (`session_environment.remote_workspace_for`) or its durable choice names a
+  profile (`session_runs_remotely`, which counts an unreadable choices store as
+  bound); it keeps the ordinary timeout, as every chat does with the fabric off.
+  A turn, an open approval included, holds the semaphore, which the sweep
   skips before it asks. The act is the ordinary `reset`: on a shared process the session is
   evicted with `session/close` and its lease returned (the process dies with its
   last holder; an unconfirmed close closes the process to joins instead of
