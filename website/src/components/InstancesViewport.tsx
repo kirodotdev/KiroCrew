@@ -441,7 +441,13 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
     [dispatch, canRefreshNow],
   )
   // The ready ack and the lease that keeps `ready` true only while the pane answers.
-  const paneLease = usePaneLease({ iframeRefs, activeId, paneTargetOrigin, setTimedOut, remint: refreshToken })
+  // Its one automatic recovery reloads the pane: a fresh sign-in link for a
+  // direct pane; a relayed pane's URL ignores the token, so it is remounted.
+  const recoverLostLease = useCallback(async (id: string) => {
+    if (isRelayPaneId(id)) setReloadSeq(prev => ({ ...prev, [id]: (prev[id] || 0) + 1 }))
+    else await refreshToken(id)
+  }, [isRelayPaneId, refreshToken])
+  const paneLease = usePaneLease({ iframeRefs, activeId, paneTargetOrigin, setTimedOut, remint: recoverLostLease })
 
   // Adopt a crew a pane just connected, as a top-level tab of ours.
   //

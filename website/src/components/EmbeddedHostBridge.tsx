@@ -186,8 +186,8 @@ export default function EmbeddedHostBridge() {
 
     const announceReady = () => {
       try {
-        // nosemgrep: javascript.browser.security.wildcard-postmessage-configuration.wildcard-postmessage-configuration
         // `lease: 1`: this document answers `mc-embedded-ping` (lib/paneLeaseAnswer.ts).
+        // nosemgrep: javascript.browser.security.wildcard-postmessage-configuration.wildcard-postmessage-configuration
         window.parent?.postMessage({ type: 'mc-embedded-ready', v: 1, lease: 1 }, '*')
       } catch {
         /* no parent / cross-origin restriction — a later retry covers it */

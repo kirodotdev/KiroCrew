@@ -54,6 +54,14 @@ describe('usePaneRelayCapability handles', () => {
     Object.defineProperty(window, 'location', { configurable: true, value: origLocation })
   })
 
+  it('targets a direct pane under an https loopback hub at the http origin it is served from', () => {
+    setHostname('127.0.0.1', 'https:')
+    const warm = { 'cd-1': { port: 7778, token: 't' } as WarmConn }
+    const { result } = renderHook(() => useHandles(warm, false))
+    expect(result.current.paneTargetOrigin('cd-1', 7778)).toBe('http://127.0.0.1:7778')
+    Object.defineProperty(window, 'location', { configurable: true, value: origLocation })
+  })
+
   it('targets a RELAY pane with the wildcard (opaque sandbox has no tuple origin)', () => {
     setHostname('dash.example', 'https:')
     // Relay available + a minted capability -> this pane is relayed (opaque).
@@ -73,9 +81,10 @@ describe('usePaneRelayCapability handles', () => {
     setHostname('dash.example', 'https:')
     const warm = { 'cd-1': { port: 7778, token: 't' } as WarmConn }
     const { result } = renderHook(() => useHandles(warm, true))
-    // No capability yet -> not relayed -> targeted at its loopback origin.
+    // No capability yet -> not relayed -> targeted at its loopback origin, which
+    // is plain http whatever the hub's scheme (loopbackPaneUrl).
     expect(result.current.isRelayPaneId('cd-1')).toBe(false)
-    expect(result.current.paneTargetOrigin('cd-1', 7778)).toBe('https://dash.example:7778')
+    expect(result.current.paneTargetOrigin('cd-1', 7778)).toBe('http://dash.example:7778')
     Object.defineProperty(window, 'location', { configurable: true, value: origLocation })
   })
 })

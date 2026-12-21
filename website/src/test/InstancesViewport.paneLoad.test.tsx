@@ -878,7 +878,7 @@ describe('InstancesViewport pane ready lease', () => {
     expect(api.refreshInstanceToken).toHaveBeenCalledTimes(1)
     // The pane announces ready again but never answers a ping, and loses it again.
     await act(async () => {
-      window.dispatchEvent(new MessageEvent('message', { data: { type: 'mc-embedded-ready', v: 1 }, origin: PANE }))
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'mc-embedded-ready', v: 1, lease: 1 }, origin: PANE }))
     })
     expect(p.isReady()).toBe(true)
     await p.load()
@@ -895,19 +895,43 @@ describe('InstancesViewport pane ready lease', () => {
     await p.load()
     await p.alive(p.lastNonce())
     for (let i = 0; i < 3; i++) {
-      await post({ type: 'mc-embedded-ready', v: 1 })
+      await post({ type: 'mc-embedded-ready', v: 1, lease: 1 })
       await post({ type: 'mc-auth-expired' })
       await p.alive(p.lastNonce())
       await p.advance(11_000)
     }
     // The fourth ask finds the budget spent while a lease ping is still pending.
-    await post({ type: 'mc-embedded-ready', v: 1 })
+    await post({ type: 'mc-embedded-ready', v: 1, lease: 1 })
     const pending = p.lastNonce()
     await post({ type: 'mc-auth-expired' })
     expect(p.isReady()).toBe(false)
     await p.alive(pending)
     expect(p.isReady()).toBe(false)
     expect(screen.getByRole('button', { name: /Retry/i })).toBeInTheDocument()
+    // The last re-mint's iframe `load` lands after that: it is not pinged, and
+    // an answer still cannot revive the pane and hide Retry.
+    const sent = p.pings().length
+    await p.load()
+    expect(p.pings()).toHaveLength(sent)
+    await p.alive(p.lastNonce())
+    await p.advance(30_000)
+    expect(p.isReady()).toBe(false)
+    expect(screen.getByRole('button', { name: /Retry/i })).toBeInTheDocument()
+  })
+
+  it('a warm pane rolled back to a version without the lease stops being held to it', async () => {
+    const p = await mountReadyPane()
+    // The crew is rolled back: its next document announces ready without `lease`.
+    await p.load()
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', { data: { type: 'mc-embedded-ready', v: 1 }, origin: PANE }))
+    })
+    const sent = p.pings().length
+    await p.load()
+    await p.advance(60_000)
+    expect(p.isReady()).toBe(true)
+    expect(p.pings()).toHaveLength(sent)
+    expect(api.refreshInstanceToken).not.toHaveBeenCalled()
   })
 
   it('a pane on an older version that never announced the lease keeps its one-shot ready', async () => {

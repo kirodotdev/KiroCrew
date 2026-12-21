@@ -143,6 +143,12 @@ describe('InstancesViewport pane relay consumer', () => {
       await act(async () => { fireEvent.load(frame) })
       await act(async () => { vi.advanceTimersByTime(15_000) })
       expect(store.getState().instances.ready['cd-1']).toBeUndefined()
+      // Its one automatic recovery remounts the frame on the same relay URL: a
+      // token re-mint would not change a relayed pane's URL, so it would not reload.
+      const remounted = document.querySelector('iframe[src^="/instance-pane/"]') as HTMLIFrameElement
+      expect(remounted).not.toBe(frame)
+      expect(remounted.getAttribute('src')).toBe(frame.getAttribute('src'))
+      expect(api.refreshInstanceToken).not.toHaveBeenCalled()
       await act(async () => { vi.advanceTimersByTime(15_000) })
       expect(screen.getByText(/Pane failed to load/i)).toBeInTheDocument()
     } finally {

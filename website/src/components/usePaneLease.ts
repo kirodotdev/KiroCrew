@@ -35,9 +35,12 @@
  *    readiness but not the budget, so a false miss cannot become a remount loop.
  *  - Only a pane that announced `lease: 1` in `mc-embedded-ready` is pinged or
  *    held to a deadline. A Remote Crew on an older version never answers, so it
- *    keeps the one-shot readiness it always had. The proof is kept for later
- *    loads of the same warm pane, so a dead replacement document, which
- *    announces nothing, is still caught.
+ *    keeps the one-shot readiness it always had. Each announcement sets this
+ *    afresh (a crew rolled back to an older version stops being pinged), and
+ *    between announcements it carries over to later loads, so a dead
+ *    replacement document, which announces nothing, is still caught.
+ *  - A pane the viewport gave up on (its auth re-mint budget ran out) is not
+ *    pinged and no reply revives it until the user presses Retry.
  */
 import { useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 import { useAppDispatch, useAppSelector, useAppStore } from '../store'
@@ -57,6 +60,8 @@ interface Lease {
   capable: boolean
   /** Revoked since the current load: its replies must not reopen the re-mint budget. */
   replacing: boolean
+  /** Given up on (see `invalidate`): no ping, no renewal until Retry. */
+  givenUp: boolean
 }
 
 export interface PaneLease {
@@ -69,9 +74,10 @@ export interface PaneLease {
   check(id: string): void
   /** Consume an `mc-embedded-alive` message. True when `data` is one, valid or not. */
   accept(id: string, data: { type?: unknown; nonce?: unknown }, source: MessageEventSource | null): boolean
-  /** Forget pending nonces, so no reply can revive a pane given up on elsewhere. */
+  /** The viewport gave up on this pane: forget pending nonces and renew
+   *  nothing until `retried`, so no reply can revive it and hide Retry. */
   invalidate(id: string): void
-  /** A user Retry: the pane may re-mint automatically again. */
+  /** A user Retry: the pane is leased again and may re-mint automatically again. */
   retried(id: string): void
 }
 
@@ -106,7 +112,7 @@ export function usePaneLease(opts: {
     const leaseOf = (id: string): Lease => {
       let l = leasesRef.current.get(id)
       if (!l) {
-        l = { nonces: new Set(), timer: undefined, misses: 0, capable: false, replacing: false }
+        l = { nonces: new Set(), timer: undefined, misses: 0, capable: false, replacing: false, givenUp: false }
         leasesRef.current.set(id, l)
       }
       return l
@@ -133,7 +139,7 @@ export function usePaneLease(opts: {
     }
     const check = (id: string) => {
       const l = leaseOf(id)
-      if (!l.capable) return
+      if (!l.capable || l.givenUp) return
       // A pending deadline (the load's, or a check's) already covers this ping.
       if (!ping(id, l) || l.timer !== undefined) return
       l.timer = window.setTimeout(() => {
@@ -147,7 +153,13 @@ export function usePaneLease(opts: {
     return {
       ready: (id, capable) => {
         post(id, { type: 'mc-embedded-ack', v: 1 })
-        if (capable) leaseOf(id).capable = true
+        const l = leaseOf(id)
+        l.capable = capable
+        if (!capable) {
+          stopTimer(l)
+          l.nonces.clear()
+          l.misses = 0
+        }
         check(id)
       },
       loaded: (id, el) => {
@@ -157,7 +169,7 @@ export function usePaneLease(opts: {
         l.nonces = new Set()
         l.misses = 0
         l.replacing = false
-        if (!l.capable || !ping(id, l)) return
+        if (!l.capable || l.givenUp || !ping(id, l)) return
         l.timer = window.setTimeout(() => {
           l.timer = undefined
           revoke(id, l, 'load')
@@ -168,7 +180,7 @@ export function usePaneLease(opts: {
         if (data.type !== 'mc-embedded-alive') return false
         const l = leasesRef.current.get(id)
         const win = optsRef.current.iframeRefs.current.get(id)?.contentWindow
-        if (!l || !win || source !== win || typeof data.nonce !== 'string' || !l.nonces.has(data.nonce)) return true
+        if (!l || l.givenUp || !win || source !== win || typeof data.nonce !== 'string' || !l.nonces.has(data.nonce)) return true
         stopTimer(l)
         l.nonces.clear()
         l.misses = 0
@@ -181,13 +193,17 @@ export function usePaneLease(opts: {
         return true
       },
       invalidate: id => {
-        const l = leasesRef.current.get(id)
-        if (!l) return
+        const l = leaseOf(id)
         stopTimer(l)
         l.nonces.clear()
         l.misses = 0
+        l.givenUp = true
       },
-      retried: id => { remintedRef.current.delete(id) },
+      retried: id => {
+        remintedRef.current.delete(id)
+        const l = leasesRef.current.get(id)
+        if (l) l.givenUp = false
+      },
     }
   })
 
