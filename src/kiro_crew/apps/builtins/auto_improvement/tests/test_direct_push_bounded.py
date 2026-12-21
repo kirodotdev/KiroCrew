@@ -8,9 +8,7 @@ sibling pushes, and a timeout comes back as a failed push rather than an excepti
 
 from __future__ import annotations
 
-import contextlib
 import os
-import signal
 import subprocess
 import sys
 import types
@@ -155,12 +153,8 @@ def test_a_real_push_that_never_ends_returns_within_the_bound(tmp_path, monkeypa
     """A real child that blocks, as a helper waiting for a person does. Unbounded, the
     stand-in exits 0 after 30 s and the push succeeds, so a failed push that says it
     timed out is the proof the bound fired."""
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    fake = bin_dir / "git"
-    fake.write_text('#!/bin/sh\ncase " $* " in *" push "*) exec sleep 30;; esac\nexit 0\n')
-    fake.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
+    sleep = f'exec "{sys.executable}" -c "import time; time.sleep(30)"'
+    _stand_in_git(tmp_path, monkeypatch, sleep)
     monkeypatch.setattr(drv, "require_pinned", lambda cwd: None)
     monkeypatch.setattr(drv, "hook_off_args", lambda cwd, **_kw: [])
     monkeypatch.setattr(driver_publish, "_PUSH_TIMEOUT_S", 1.0)  # flake-ok: stand-in sleeps 30 s
@@ -182,43 +176,80 @@ def test_the_real_spawn_ends_the_whole_tree_on_a_timeout(monkeypatch):
 
     monkeypatch.setattr(platform_compat, "run_killing_tree_on_timeout", _tree_run)
     with pytest.raises(subprocess.TimeoutExpired):
-        driver_git._run_bounded(
-            ["git", "push"], timeout=1.0, env={}
-        )  # flake-ok: the run is stubbed
+        driver_git._run_bounded(["git", "push"], timeout=0, env={})
     assert calls and calls[0]["start_new_session"] is True and calls[0]["capture_output"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the stand-in git is a POSIX shell script")
-@pytest.mark.timeout(60)
+@pytest.mark.timeout(120)
 def test_a_timed_out_push_leaves_no_process_of_its_tree(tmp_path, monkeypatch):
-    """What git started (a transport, a credential helper) is ended with it."""
+    """What git started (a transport, a credential helper) is ended with it.
+
+    The stand-in git starts a child that sleeps far past the wait below, so only the tree
+    kill ends it in time; the test never signals it, and a child that outlives a failed kill
+    exits on its own. The deadline fires once that child is up and its identity is read,
+    not on a clock, so a slow runner cannot fire it first.
+    """
+    from kiro_crew.platform_compat import get_process_start_id
+
     pid_file = tmp_path / "helper.pid"
+    payload = tmp_path / "stand_in_git.py"
+    payload.write_text(
+        "import os, subprocess, sys\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'])\n"
+        f"tmp = {str(pid_file) + '.tmp'!r}\n"
+        "with open(tmp, 'w') as f:\n"
+        "    f.write(str(child.pid))\n"
+        f"os.replace(tmp, {str(pid_file)!r})\n"
+        "child.wait()\n"
+    )
+    _stand_in_git(tmp_path, monkeypatch, f'exec "{sys.executable}" "{payload}"')
+    helper: dict = {}
+    real_communicate = subprocess.Popen.communicate
+
+    def _deadline_once_the_child_is_up(self, input=None, timeout=None):
+        if helper:
+            return real_communicate(self, input, timeout)
+        # Written whole by `os.replace`, so the first read that finds it reads it all.
+        pid = int(wait_until(pid_file.read_text, ignoring=(FileNotFoundError,)))
+        helper.update(pid=pid, start=get_process_start_id(pid))
+        raise subprocess.TimeoutExpired(self.args, timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", _deadline_once_the_child_is_up)
+    with pytest.raises(subprocess.TimeoutExpired):
+        driver_git._run_bounded(["git", "push"], timeout=0, env=None)
+    assert helper["start"], "the child's identity could not be read while it ran"
+    wait_until(lambda: not _alive(helper["pid"], helper["start"]))
+
+
+def _stand_in_git(tmp_path, monkeypatch, push_line: str) -> None:
+    """Put a ``git`` first on PATH whose ``push`` runs *push_line* and anything else exits 0.
+
+    *push_line* names its programs by absolute path, so a PATH that holds only this
+    directory still finds them.
+    """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     fake = bin_dir / "git"
-    fake.write_text(f'#!/bin/sh\nsleep 300 &\necho $! > "{pid_file}"\nwait\n')
+    fake.write_text(f'#!/bin/sh\ncase " $* " in *" push "*) {push_line};; esac\nexit 0\n')
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
-    with pytest.raises(subprocess.TimeoutExpired):
-        driver_git._run_bounded(["git", "push"], timeout=1.0, env=None)  # flake-ok: real child
-    helper = int(pid_file.read_text())
-    try:
-        # The stand-in's child sleeps far past the wait below, so only the tree kill
-        # ends it in time.
-        wait_until(lambda: not _alive(helper))
-    finally:
-        with contextlib.suppress(OSError):
-            os.kill(helper, signal.SIGKILL)
 
 
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
+def _alive(pid: int, start: str) -> bool:
+    """Whether the process that had *start* as its start identity still runs.
+
+    A different start identity means the pid is gone or now names another process. On
+    Linux a killed orphan keeps its start identity as a zombie until init reaps it, and a
+    container's init may never do so, so the state field counts a zombie as gone.
+    """
+    from kiro_crew.platform_compat import get_process_start_id
+
+    if get_process_start_id(pid) != start:
         return False
-    # A killed orphan stays a zombie until init reaps it, and a container's init may never
-    # do so. On Linux the state field tells a zombie apart; macOS's launchd reaps at once.
-    stat = Path(f"/proc/{pid}/stat")
-    if stat.exists():
-        return stat.read_text().rsplit(")", 1)[1].split()[0] != "Z"
-    return True
+    if sys.platform != "linux":
+        return True
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
