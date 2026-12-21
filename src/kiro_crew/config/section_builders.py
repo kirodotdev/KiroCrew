@@ -146,6 +146,7 @@ from kiro_crew.config.service_sections import (
     TaskRunnerConfig,
     WatchdogConfig,
     WorkLedgerConfig,
+    normalize_low_battery_pct,
     normalize_on_battery,
 )
 from kiro_crew.effort import is_valid_effort
@@ -256,7 +257,10 @@ def _build_monitoring_config(data: dict, prefer_structured_arming: bool) -> Moni
 
 def _build_power_config(power_data: dict) -> PowerConfig:
     section = SectionReader(PowerConfig, power_data)
-    return PowerConfig(on_battery=normalize_on_battery(section.get("on_battery")))
+    return PowerConfig(
+        on_battery=normalize_on_battery(section.get("on_battery")),
+        low_battery_pct=normalize_low_battery_pct(section.get("low_battery_pct")),
+    )
 
 
 def _build_watchdog_config(watchdog_data: dict) -> WatchdogConfig:
