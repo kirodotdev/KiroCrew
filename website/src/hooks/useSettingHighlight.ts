@@ -110,11 +110,6 @@ const LEGACY_ID_EXACT: Record<string, string> = {
   'developer.kiro-agent-background-jobs': 'chat.move-long-commands-to-the-background-automatically',
   'developer.move-long-commands-to-the-background-automatically': 'chat.move-long-commands-to-the-background-automatically',
   'developer.kas-sub-agents': 'developer.kiro-agent-sub-agents',
-  // One Dashboard preview both marks out-of-date fields and wakes the Bot.
-  'developer.mark-out-of-date-dashboard-fields':
-    'developer.mark-out-of-date-dashboard-fields-and-wake-bots-to-update-them',
-  'developer.wake-bots-to-update-out-of-date-fields':
-    'developer.mark-out-of-date-dashboard-fields-and-wake-bots-to-update-them',
 }
 
 /** The ids `LEGACY_ID_EXACT` rewrites, for the test that none is live. */

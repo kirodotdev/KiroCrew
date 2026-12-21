@@ -120,7 +120,7 @@ _SCHEMA_DIGESTS: dict[str, str] = {
     "dashboard/waiting_changed": "c66ee05089867149eb2c7cdfa2e2d8a5",
     "dashboard/custom_value": "081599d743b2ec9d384eb75653350287",
     "dashboard/custom_failed": "144633a23583fc8f2eca57e14a8120b6",
-    "dashboard/stale_wake": "8398472dab91aa29bee1a08da9c458c0",
+    "dashboard/stale_wake": "44f936ef8b62ccc3a44119b10057d165",
 }
 
 
