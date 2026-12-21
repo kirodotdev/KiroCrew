@@ -606,15 +606,20 @@ class ChannelHost:
         stop: Callable[[str, str, str, str], Awaitable[None]] | None = None,
         routed: dict[str, Routes] | None = None,
         pre_route: Callable[[str, dict[str, Any]], Awaitable[bool | str]] | None = None,
+        turn: Callable[[str], asyncio.Future[Any] | None] | None = None,
     ):
         """*routed* names the servers whose events are routed per session, each with its routes.
 
         *pre_route(bot, event)* asks before a routed event is given a session (the
         policy, and whether *bot* may have it now): True routes it, ``DROPPED``
         takes it with no session, anything else holds it.
+
+        *turn(session_key)* answers the turn that session runs now, or None: a bot's
+        shim holding a message for the session tries again when that turn ends.
         """
         self.state_root = state_root
         self.deliver = deliver
+        self.turn = turn
         self._cursor_stores: dict[str, CursorStore] = {}
         #: Cancels the turn running in a session, for a chat app's Stop press.
         self.stop = stop
@@ -720,6 +725,7 @@ class ChannelHost:
             self._cursor_store(server.spec.name),
             take,
             proof=lambda: (server.start, server.secret),
+            turn=lambda: self.turn(session_key) if self.turn is not None else None,
         )
 
     def _cursor_store(self, server: str) -> CursorStore:

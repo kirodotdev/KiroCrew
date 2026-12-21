@@ -9423,7 +9423,10 @@
     "updated_on": "{{date}} tarihinde güncellendi",
     "weaker_hidden": "Gizlenen zayıf eşleşmeler: {{count}}",
     "knowledge_docs_failed": "Bu Bot'un Knowledge kaynakları okunamadı.",
-    "knowledge_docs": "Bu botun bilgisi: {{formatted}}"
+    "knowledge_docs": "Bu botun bilgisi: {{formatted}}",
+    "undecodable_files_title": "Belleğe alınmadı: geçerli UTF-8 değil",
+    "undecodable_files_fix": "Bellek klasöründeki her dosyayı UTF-8 metin olarak kaydedin: {{files}}",
+    "undecodable_files_more": "+{{more}} tane daha"
   },
   "memoryRecall": {
     "at_start": "Oturum başlangıcında",
@@ -18917,6 +18920,8 @@
         "side_panel_pin_summary_needs_session_summaries": "Oturum özetleri kapalı. Özeti sabitlemek için Ayarlar → Sohbet → Oturumlar bölümünden açın.",
         "side_panel_swipe": "Yan paneli kaydırarak aç ve kapat",
         "side_panel_swipe_hint": "Masaüstünde, bir sohbetin veya Botlar sayfasının üzerinde izleme dörtgeninde iki parmakla yana kaydırmak yan paneli açar ve kapatır. Bunu durdurmak için kapatın; panel düğmesi ve klavye kısayolu çalışmaya devam eder. Bu ayar telefonda geçerli değildir.",
+        "side_panel_reclick": "Etkin oturuma tıklayarak yan paneli aç ve kapat",
+        "side_panel_reclick_hint": "Masaüstünde, oturum listesinde zaten açık olan oturuma tıklamak yan paneli açar ve kapatır. Bunu durdurmak için kapatın; panel düğmesi ve klavye kısayolu çalışmaya devam eder.",
         "sidebar_click_opens_tab": "Oturumları kendi sekmelerinde aç",
         "sidebar_click_opens_tab_desc": "Kenar çubuğundan açtığınız bir oturum veya yeni bir sohbet, etkin sekmenin oturumunun yerini almak yerine kendi sekmesinde açılır.",
         "simplified_tool_call_names": "Basitleştirilmiş araç çağrısı adları",

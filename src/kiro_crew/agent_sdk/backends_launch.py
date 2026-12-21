@@ -155,6 +155,8 @@ class SelfServedLaunch:
     ``install_dirs`` are the folders the harness's own installer puts the binary in
     and adds to PATH only for new shells, so a gateway started before the install
     never sees them on PATH. ``{home}`` is the user's home. Searched after PATH.
+    A row whose ``install_command`` is ``npm i -g`` needs no entry for npm's own
+    folder: :attr:`installs_with_npm_global` covers every such row.
 
     Frozen because the table is module state every spawn reads: a mutation from one
     session would follow every session after it.
@@ -173,6 +175,12 @@ class SelfServedLaunch:
     def spawn_label(self) -> str:
         """What the spawn is logged under: the binary name and its own args."""
         return " ".join((self.binary, *self.acp_args)).strip()
+
+    @property
+    def installs_with_npm_global(self) -> bool:
+        """Whether the install command is ``npm i -g``, so the binary lands in npm's
+        global folder. Read from the command, so a later npm row is covered too."""
+        return self.install_command.startswith("npm i -g ")
 
 
 #: The one Copilot CLI release Crew's Copilot defences were measured against. The

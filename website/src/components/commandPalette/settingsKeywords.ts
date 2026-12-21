@@ -157,6 +157,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.auto-title-refresh-interval-turns': ['session title refresh', 'rename chats automatically', 'auto title', 'chat titles'],
   'chat.background-effort': ['background reasoning effort', 'effort for background tasks', 'helper model effort'],
   'chat.background-model': ['model for titles and summaries', 'helper model', 'cheap model for background work', 'background tasks model'],
+  'chat.click-active-session-to-open-and-close-side-panel': ['reclick current session', 'clicking the open chat toggles the panel', 'stop the panel opening on click'],
   'chat.compact-empty-folders': ['collapse empty folders', 'shrink empty folders', 'empty folder rows'],
   // The idle compaction labels name the mechanism; these find them by what it does for the user.
   'chat.compact-idle-chats-before-cache-expiry': ['idle compaction', 'summarize', 'save credits'],

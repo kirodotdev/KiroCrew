@@ -75,6 +75,19 @@ rules:
 A rule in this file lets a tool run without asking you, so it is your decision
 to make. Ask the agent for the exact lines, then add them to the file yourself.
 
+**Shell rules.** The file can also hold `shell` rules. When the command line
+the agent sends matches a shell `allow` rule, KAS can run it without asking
+Kiro Crew, so the call skips Kiro Crew's tool gate: no approval card, and none
+of the gate's checks on the command. The exception is an explicit `ask` that
+Kiro Crew adds for the agent's shell, because it outranks an `allow` in your
+file. Kiro Crew adds one, for example, while a
+`preToolUse` hook covers the shell, or when the agent's spec limits the shell
+in a way that only Kiro Crew's gate checks. A shell rule pins only the command
+line it matches, not what that line runs: an exact rule for
+`python3 /opt/tools/report.py` does not pin what the script holds, the
+interpreter, its libraries or the tools the script starts. Like an `mcp` rule,
+a shell rule is your decision to make.
+
 ## What does not stop the approval prompts
 
 - **`allowedTools` in `~/.kiro/agents/kirocrew.json`.** Kiro Crew writes that file

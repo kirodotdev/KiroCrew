@@ -296,6 +296,16 @@ async def start_channel_host(
         # Asked again by each server's loop, so a policy change since the start counts.
         return await asyncio.to_thread(permitted, server)
 
+    def running_turn(session_key: str) -> asyncio.Future[Any] | None:
+        """The turn *session_key*'s chat runs now, or None: no dashboard, no open
+        chat, or one that runs none. Its end is when a held message is tried again;
+        whether the message is taken then is still ``deliver_to_session``'s answer."""
+        from kiro_crew.dashboard.resource_wakes import slot_key_for
+
+        state = orch.dashboard_state
+        slot = state.get_slot(slot_key_for(session_key)) if state is not None else None
+        return slot.task if slot is not None and slot.turn_running else None
+
     host = ChannelHost(
         allowed,
         home / STATE_DIRNAME,
@@ -304,6 +314,7 @@ async def start_channel_host(
         permitted_now,
         bot_permitted,
         stop,
+        turn=running_turn,
     )
 
     async def _run() -> None:

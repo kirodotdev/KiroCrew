@@ -12779,7 +12779,10 @@
     "copy_reason_restored": "Stopped: {{store}}'s memory was restored from a backup. Copy again to continue.",
     "copy_reason_repeated_error": "Stopped: it failed 3 times in a row. Copy again to continue.",
     "knowledge_docs_failed": "Couldn't read this bot's Knowledge sources.",
-    "knowledge_docs": "Knowledge for this bot: {{formatted}}"
+    "knowledge_docs": "Knowledge for this bot: {{formatted}}",
+    "undecodable_files_title": "Left out of memory: not valid UTF-8",
+    "undecodable_files_fix": "Save each file in the memory folder as UTF-8 text: {{files}}",
+    "undecodable_files_more": "+{{more}} more"
   },
   "sessionEnvironments": {
     "title": "Session Environments",

@@ -193,6 +193,11 @@ class SecretVault:
         _note_reads((name,))
         return value, entry_revision(entry)
 
+    def revision_of(self, name: str) -> Optional[str]:
+        """The :func:`entry_revision` of *name*, or None; nothing is decrypted."""
+        entry = self._load_entries().get(name)
+        return entry_revision(entry) if entry is not None else None
+
     def _default_field(self, name: str, entry: Any, key: bytes) -> SecretValue:
         item_type = entry_item_type(entry)
         plaintext = self._decrypt_entry(name, entry, key).decode("utf-8")

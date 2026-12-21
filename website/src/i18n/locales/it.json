@@ -17419,6 +17419,8 @@
         "side_panel_always_open_hint": "Apre il pannello laterale in ogni chat, anche nelle chat nuove e dopo un ricaricamento. Se lo chiudi, resta chiuso finché non cambi chat. Sul telefono questa impostazione non si applica.",
         "side_panel_swipe": "Scorri per aprire e chiudere il pannello laterale",
         "side_panel_swipe_hint": "Sul desktop, uno scorrimento laterale a due dita sul trackpad sopra una chat o la pagina Bot apre e chiude il pannello laterale. Disattivalo per impedirlo; il pulsante del pannello e la scorciatoia da tastiera continuano a funzionare. Sul telefono questa impostazione non si applica.",
+        "side_panel_reclick": "Fai clic sulla sessione attiva per aprire e chiudere il pannello laterale",
+        "side_panel_reclick_hint": "Sul desktop, un clic sulla sessione già aperta nell'elenco delle sessioni apre e chiude il pannello laterale. Disattivalo per impedirlo; il pulsante del pannello e la scorciatoia da tastiera continuano a funzionare.",
         "side_panel_pin_summary": "Fissa il riepilogo nel pannello laterale",
         "side_panel_pin_summary_hint": "Mostra il riepilogo come prima scheda del pannello laterale. Quando il pannello si apre, mostra il riepilogo. Se apri un file o un altro elemento, viene mostrato quello. Richiede i riepiloghi delle sessioni attivi.",
         "side_panel_pin_summary_needs_session_summaries": "I riepiloghi delle sessioni sono disattivati. Attivali in Impostazioni → Chat → Sessioni per fissare il riepilogo.",
@@ -22940,7 +22942,10 @@
     "copy_reason_restored": "Interrotta: la memoria di {{store}} è stata ripristinata da un backup. Copia di nuovo per continuare.",
     "copy_reason_repeated_error": "Interrotta: non è riuscita 3 volte di fila. Copia di nuovo per continuare.",
     "knowledge_docs_failed": "Impossibile leggere le fonti Knowledge di questo Bot.",
-    "knowledge_docs": "Conoscenza di questo Bot: {{formatted}}"
+    "knowledge_docs": "Conoscenza di questo Bot: {{formatted}}",
+    "undecodable_files_title": "Fuori dalla memoria: UTF-8 non valido",
+    "undecodable_files_fix": "Salva ogni file della cartella della memoria come testo UTF-8: {{files}}",
+    "undecodable_files_more": "+{{more}} altri"
   },
   "uiLocations": {
     "description": {
