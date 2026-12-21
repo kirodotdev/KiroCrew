@@ -226,6 +226,23 @@ def test_a_refresh_that_loses_to_a_new_sign_in_returns_that_sign_in_whole(
     assert store.read(SLUG)[0] == signed_in  # type: ignore[index]
 
 
+def test_a_refresh_that_loses_to_a_pair_without_an_id_returns_it_with_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # An older build on the same data home stores a pair with no id before the commit:
+    # the pair and revision handed back carry the id, so a 401 on them can be renewed.
+    vault = FakeVault()
+    store = _store(vault, grant="gA")
+    _rotating(monkeypatch, refresh="r")
+    vault.before_commit = lambda: store.replace(
+        SLUG, Tokens("old-build", "r", time.time() + 3600, "")
+    )
+    access, revision = asyncio.run(crew_oauth.access_grant(SLUG, force=True, store=store))
+    stored = store.read(SLUG)
+    assert stored is not None and stored[0].grant
+    assert (access, revision) == ("old-build", stored[1])
+
+
 def test_a_new_sign_in_gets_a_fresh_id() -> None:
     source = (_SRC / "connections" / "crew_oauth.py").read_text(encoding="utf-8")
     tree = ast.parse(source)

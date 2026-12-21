@@ -1186,6 +1186,14 @@ class SignIn:
             await asyncio.wait({write})
 
 
+def _reread(slug: str, store: TokenStore) -> tuple[Tokens, str] | None:
+    """The pair another writer stored, with its grant id; ``None`` when none is usable. Blocking."""
+    try:
+        return ensure_grant_id(slug, store)
+    except CrewOAuthError:
+        return None
+
+
 async def _refresh(slug: str, store: TokenStore, held: tuple[Tokens, str]) -> tuple[Tokens, str]:
     """Rotate the pair once; commit before returning the new pair and its revision."""
     tokens, revision = held
@@ -1217,7 +1225,7 @@ async def _refresh(slug: str, store: TokenStore, held: tuple[Tokens, str]) -> tu
     except CrewOAuthError as exc:
         # Another writer (a second gateway on this data home) may have rotated the
         # single-use token first: re-read once before calling the grant dead.
-        again = await asyncio.to_thread(store.read, slug)
+        again = await asyncio.to_thread(_reread, slug, store)
         if again is not None and again[1] != revision:
             return again
         if client is None and exc.code == "invalid_client":
@@ -1243,7 +1251,7 @@ async def _refresh(slug: str, store: TokenStore, held: tuple[Tokens, str]) -> tu
     # Persist BEFORE use: the old refresh token is already spent server-side.
     committed = await asyncio.to_thread(store.commit, slug, fresh, revision)
     if committed is None:
-        again = await asyncio.to_thread(store.read, slug)
+        again = await asyncio.to_thread(_reread, slug, store)
         if again is None:
             raise CrewOAuthError("needs_auth")
         return again
