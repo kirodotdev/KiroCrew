@@ -1117,11 +1117,13 @@ def remove_run_worktree(
     *path* and *base* come from the gateway's own record. The folder is first
     re-derived from *run_id* and the repository git says *path* belongs to, and
     that repository must register a worktree at exactly that place; anything else
-    is left alone. Clean means its HEAD is still *base*, ``git status`` shows
-    nothing (untracked files included, whatever the config), it holds no
-    ignored files and no file flagged assume-unchanged or skip-worktree (which
-    both git checks skip) is still in the folder; only then ``git worktree
-    remove`` runs, never with ``--force``. An empty *base* (recorded before an add that
+    is left alone. Clean means its HEAD is still *base*, no submodule folder holds
+    anything (:func:`~kiro_crew.crewmate_worktree_disposable.submodule_keep_reason`
+    also keeps a staged gitlink change), ``git status`` shows nothing (untracked
+    files included, whatever the config), it holds no ignored files and no file
+    flagged assume-unchanged or skip-worktree (which both git checks skip) is
+    still in the folder; only then ``git worktree remove`` runs, never with
+    ``--force``. An empty *base* (recorded before an add that
     never returned) is removed forced, only while git locks it with its own add reason.
     What a removal leaves unregistered is cleared or kept as
     :func:`~kiro_crew.crewmate_worktree_leftover.clear_half_removed` says.
@@ -1129,6 +1131,7 @@ def remove_run_worktree(
     Never raises; blocks, so callers run it off the loop.
     """
     from kiro_crew import crewmate_worktree_leftover as leftover
+    from kiro_crew.crewmate_worktree_disposable import submodule_keep_reason
 
     wt = _wt()
 
@@ -1164,6 +1167,8 @@ def remove_run_worktree(
                 why = "it has commits" if count > 0 else "its HEAD moved"
             elif wt._checkout_filter(expected):
                 why = "the repository configures a checkout filter"
+            elif held := submodule_keep_reason(wt, expected):
+                why = held
             else:
                 # --untracked-files=all: a status.showUntrackedFiles=no config must never
                 # hide new files that ``git worktree remove`` would delete with the folder.

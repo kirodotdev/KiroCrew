@@ -77,7 +77,7 @@ def is_provably_disposable(
     its own git folder holds only entries known to be safe, ``AUTO_MERGE`` only
     while it names ``HEAD``'s tree (:func:`_git_folder_keep_reason`); no submodule
     folder holds anything and no gitlink is staged at another commit
-    (:func:`_submodule_keep_reason`, read before ``status`` so no submodule's
+    (:func:`submodule_keep_reason`, read before ``status`` so no submodule's
     own commands run); no commit or tag is reached only by what this
     worktree's own git folder records, its ``HEAD`` reflog, per-worktree refs and
     their reflogs, ``ORIG_HEAD``, ``REBASE_HEAD`` and ``FETCH_HEAD``, and every tree
@@ -339,7 +339,7 @@ def _keep_reason(
         return why
     if why := _worktree_settings_keep_reason(wt, repo, dest, folder):
         return why
-    if why := _submodule_keep_reason(wt, dest):
+    if why := submodule_keep_reason(wt, dest):
         return why
     if why := _commit_keep_reason(wt, repo, dest):
         return why
@@ -545,7 +545,7 @@ def _offline_env() -> dict[str, str]:
     return {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
 
 
-def _submodule_keep_reason(wt, dest: str) -> str:
+def submodule_keep_reason(wt, dest: str) -> str:
     """Why a submodule of the worktree *dest* keeps it, ``""`` when none does.
 
     Read before any ``status``, which would otherwise enter a submodule and run
@@ -555,7 +555,8 @@ def _submodule_keep_reason(wt, dest: str) -> str:
     remove`` deletes. So does a gitlink whose staged commit differs from
     ``HEAD``'s, which ``status --ignore-submodules=all`` does not show. An empty
     or missing folder, as ``git worktree add`` leaves every submodule, holds
-    nothing.
+    nothing. :func:`~kiro_crew.crewmate_worktree.remove_run_worktree` asks it of
+    an isolated run's worktree too.
     """
     index = wt._run_git(["ls-files", "-z", "-s"], dest, stdout_decoder=utf8_path_stdout)
     if index.returncode != 0:

@@ -293,6 +293,103 @@ def test_a_flagged_file_past_the_windows_path_limit_keeps_the_worktree(tmp_path,
         assert fh.read() == "unsaved work\n"
 
 
+def _add_submodules(repo: str, tmp_path, *paths: str) -> None:
+    """Commit a real submodule, cloned from a local repository, at each of *paths*."""
+    source = _init(tmp_path / "sub-source")
+    for path in paths:
+        _git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", source, path)
+    _git(repo, "commit", "-q", "-m", "submodules")
+
+
+@pytest.mark.parametrize(
+    "written", ["worker-notes.txt", os.path.join("deep", "er", "notes.txt"), "empty-folder"]
+)
+def test_a_file_in_an_uninitialised_submodule_folder_keeps_the_worktree(
+    projects, tmp_path, written
+):
+    """``git worktree add`` leaves a submodule's folder empty and uninitialised: a file
+    a worker writes there is in no repository, so ``status`` never lists it."""
+    root, repo = projects
+    _add_submodules(repo, tmp_path, "vendor/sub")
+    made = cw.make_run_worktree(repo, RUN_A, [root])
+    sub = os.path.join(made.path, "vendor", "sub")
+    assert os.listdir(sub) == []
+    target = os.path.join(sub, written)
+    if written == "empty-folder":
+        os.mkdir(target)
+    else:
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write("unsaved work\n")
+    for ignore in ("all", "none"):
+        listed = _git(
+            made.path,
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            f"--ignore-submodules={ignore}",
+        )
+        assert listed == ""
+    report = cw.remove_run_worktree(made.path, made.base, RUN_A)
+    assert not report.removed
+    assert report.kept_because == "it holds files in a submodule folder (vendor/sub)"
+    assert os.path.isdir(target) if written == "empty-folder" else os.path.isfile(target)
+    assert lists_worktree(_registered(repo), made.path)
+
+
+def test_only_the_submodule_folder_holding_a_file_is_named(projects, tmp_path):
+    root, repo = projects
+    _add_submodules(repo, tmp_path, "vendor/one", "vendor/two")
+    made = cw.make_run_worktree(repo, RUN_A, [root])
+    with open(os.path.join(made.path, "vendor", "two", "n.txt"), "w", encoding="utf-8") as fh:
+        fh.write("x\n")
+    report = cw.remove_run_worktree(made.path, made.base, RUN_A)
+    assert not report.removed
+    assert report.kept_because == "it holds files in a submodule folder (vendor/two)"
+
+
+def test_a_clean_worktree_with_an_empty_submodule_folder_is_removed(projects, tmp_path):
+    root, repo = projects
+    _add_submodules(repo, tmp_path, "vendor/sub")
+    made = cw.make_run_worktree(repo, RUN_A, [root])
+    report = cw.remove_run_worktree(made.path, made.base, RUN_A)
+    assert report.removed and report.kept_because == ""
+    assert not os.path.exists(made.path)
+
+
+def test_a_missing_submodule_folder_is_left_to_gits_own_refusal(projects, tmp_path):
+    """``git worktree remove`` itself refuses a tree whose submodule folder is gone."""
+    root, repo = projects
+    _add_submodules(repo, tmp_path, "vendor/sub")
+    made = cw.make_run_worktree(repo, RUN_A, [root])
+    os.rmdir(os.path.join(made.path, "vendor", "sub"))
+    report = cw.remove_run_worktree(made.path, made.base, RUN_A)
+    assert not report.removed and report.kept_because
+    assert lists_worktree(_registered(repo), made.path)
+
+
+def test_a_checked_out_submodule_keeps_the_worktree(projects, tmp_path):
+    root, repo = projects
+    _add_submodules(repo, tmp_path, "vendor/sub")
+    made = cw.make_run_worktree(repo, RUN_A, [root])
+    _git(made.path, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init")
+    report = cw.remove_run_worktree(made.path, made.base, RUN_A)
+    assert not report.removed
+    assert report.kept_because == "it holds files in a submodule folder (vendor/sub)"
+    assert os.path.isfile(os.path.join(made.path, "vendor", "sub", "README.md"))
+
+
+def test_a_gitlink_staged_at_another_commit_keeps_the_worktree(projects, tmp_path):
+    """``status --ignore-submodules=all`` does not show it."""
+    root, repo = projects
+    _add_submodules(repo, tmp_path, "vendor/sub")
+    made = cw.make_run_worktree(repo, RUN_A, [root])
+    _git(made.path, "update-index", "--cacheinfo", f"160000,{made.base},vendor/sub")
+    report = cw.remove_run_worktree(made.path, made.base, RUN_A)
+    assert not report.removed
+    assert report.kept_because == "it holds a staged submodule change (vendor/sub)"
+
+
 @pytest.mark.parametrize("reason", ["initializing", "kept by hand", None])
 def test_a_tree_recorded_not_made_is_removed_forced_only_under_gits_add_lock(projects, reason):
     """An empty base is a record written before an add that never returned.
