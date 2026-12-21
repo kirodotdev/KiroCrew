@@ -1,14 +1,11 @@
 """The channel conversation name and the session summary keep a CJK mark pair inside them.
 
 Both trim ``label_guard.TITLE_WRAP_CHARS`` from the ends of a model's reply, as
-the dashboard chat title does. Trimming each end on its own took one half of a
-pair the reply holds as part of its name: a channel conversation the model named
-"《三体》读后感" was stored as "三体》读后感", and a past session summarised as
-"阅读《三体》" showed "阅读《三体" in the Older-sessions pane (#56157). The
-dashboard title keeps the pair since #56136; these are its two siblings, and they
-now keep the same marks it keeps.
+the dashboard chat title does, and keep a pair the reply holds as part of its
+name: a channel conversation the model names "《三体》读后感" is stored as
+"《三体》读后感", and a past session summarised as "阅读《三体》" shows
+"阅读《三体》" in the Older-sessions pane, the same marks the dashboard title keeps.
 """
-
 from __future__ import annotations
 
 from types import SimpleNamespace
