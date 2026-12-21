@@ -16,7 +16,7 @@ import logging
 import os
 import re
 import stat
-from collections.abc import Container, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -189,20 +189,30 @@ def is_crew_id(value: object) -> bool:
     return isinstance(value, str) and bool(_AGENT_NAME_RE.match(value))
 
 
-def crew_id_for_display_name(name: str, taken: Container[str]) -> str:
+def _keys_folding_to(name: str, keys: Iterable[object]) -> list[str]:
+    """The keys in *keys* equal to *name* once both are case-folded.
+
+    A case-insensitive file system (NTFS, APFS by default) gives such keys one
+    crewmate file, and :func:`canonical_member_key` reads them as one member.
+    """
+    folded = name.casefold()
+    return [key for key in keys if isinstance(key, str) and key.casefold() == folded]
+
+
+def crew_id_for_display_name(name: str, taken: Iterable[str]) -> str:
     """Derive an unused crew id for a crew the user named *name*.
 
     The id is a slug of the name, suffixed ``-2``, ``-3``... past any id in
-    *taken*. A name with no slug-safe characters (CJK, emoji) derives from its
-    hash, so two such names never share an id. Deterministic for a given
-    *name* and *taken*.
+    *taken*, ignoring case. A name with no slug-safe characters (CJK, emoji)
+    derives from its hash, so two such names never share an id. Deterministic
+    for a given *name* and *taken*.
     """
     base = slugify(name)[:_CREW_ID_BASE_MAX_CHARS].strip("-")
     if not base or base == slug_hash_fallback(name, "artifact"):
         base = slug_hash_fallback(name, "crew")
     for n in range(1, _CREW_ID_SUFFIX_ATTEMPTS + 1):
         candidate = base if n == 1 else f"{base}-{n}"
-        if candidate not in taken and is_crew_id(candidate):
+        if not _keys_folding_to(candidate, taken) and is_crew_id(candidate):
             return candidate
     return slug_hash_fallback(name, "crew")
 
@@ -226,14 +236,16 @@ def key_new_crew(name: str, display_name: str, agents: Mapping[str, object]) -> 
     An id-shaped *name* is the key as sent. A free-form one is kept as the
     label of an id :func:`crew_id_for_display_name` derives. An explicit
     *display_name* is the label either way. The create is refused when the
-    key is taken, or when the name the crew would show (its label, else its
-    key) is exactly what another crew already shows. The one decision both
-    create surfaces (``POST /api/agents``, ``kirocrew agent create``) share.
+    key is taken in any case (the answer's key is then the crew holding it),
+    or when the name the crew would show (its label, else its key) is exactly
+    what another crew already shows. The one decision both create surfaces
+    (``POST /api/agents``, ``kirocrew agent create``) share.
     """
     if is_crew_id(name):
         key, label = name, display_name
-        if key in agents:
-            return NewCrewKey(key, label, name)
+        holders = [name] if name in agents else _keys_folding_to(name, agents)
+        if holders:
+            return NewCrewKey(holders[0], label, name)
     else:
         key, label = crew_id_for_display_name(name, agents), display_name or name
     shown = label or key
@@ -487,8 +499,7 @@ def canonical_member_key(name: str, config=None) -> str:
     agents = getattr(config, "agents", None) or {}
     if name in agents:
         return name
-    folded = name.casefold()
-    hits = [key for key in agents if isinstance(key, str) and key.casefold() == folded]
+    hits = _keys_folding_to(name, agents)
     if hits:
         return hits[0] if len(hits) == 1 else name
     if not agents:

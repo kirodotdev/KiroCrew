@@ -328,6 +328,53 @@ class TestCrewIdDerivation:
 
         assert is_crew_id(value) is ok
 
+    def test_suffixes_past_an_id_taken_in_another_case(self):
+        from kiro_crew.members import crew_id_for_display_name
+
+        assert crew_id_for_display_name("Release Writer", {"Release-Writer"}) == "release-writer-2"
+
+
+class TestNewCrewKeyCase:
+    """A key that differs from a roster key only in case names the same agent file
+    on a case-insensitive file system, so ``key_new_crew`` refuses it as taken."""
+
+    @staticmethod
+    def _agents(**labels):
+        return {
+            key: KiroCrewAgentConfig(kiro_agent="kirocrew", display_name=label)
+            for key, label in labels.items()
+        }
+
+    @pytest.mark.parametrize("typed", ["default", "Default", "DeFAULT", "DEFAULT"])
+    def test_a_case_only_twin_is_taken_like_the_exact_key(self, typed):
+        from kiro_crew.members import key_new_crew
+
+        keyed = key_new_crew(typed, "", self._agents(default=""))
+        assert (keyed.key, keyed.taken) == ("default", typed)
+
+    def test_a_labelled_crew_still_holds_its_key_in_every_case(self):
+        from kiro_crew.members import key_new_crew
+
+        keyed = key_new_crew("Default", "New label", self._agents(default="Ops"))
+        assert (keyed.key, keyed.taken) == ("default", "Default")
+
+    def test_unicode_case_folding_counts_as_the_same_key(self):
+        from kiro_crew.members import key_new_crew
+
+        # A crew stored under a free-form key before crews were keyed by id.
+        keyed = key_new_crew("STRASSE", "", self._agents(**{"straße": ""}))
+        assert (keyed.key, keyed.taken) == ("straße", "STRASSE")
+
+    @pytest.mark.parametrize(
+        "typed, existing",
+        [("Default", {}), ("default2", {"default": ""}), ("Default_2", {"default": ""})],
+    )
+    def test_a_key_that_differs_in_more_than_case_is_free(self, typed, existing):
+        from kiro_crew.members import key_new_crew
+
+        keyed = key_new_crew(typed, "", self._agents(**existing))
+        assert (keyed.key, keyed.taken) == (typed, "")
+
 
 class TestCheckCrewLabel:
     """``members.check_crew_label``: the rule every relabel outside the editor obeys."""
