@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew.atomic_write import atomic_write
+from kiro_crew.channel_host.deliver import _token
 from kiro_crew.channel_host.deliver import event_text as _event_text
 from kiro_crew.channel_host.routing import PENDING_PREFIX, Routes
 from kiro_crew.channel_host.settings import BotSpec, ServerSpec, valid_bot_id
@@ -130,6 +131,15 @@ def event_text(server: str, event: dict[str, Any]) -> str:
         )
     ):
         text = text.replace("[Channel message, untrusted]", OWNER_LEAD, 1)
+    elif data.get("sender_kind") == "external":
+        # An installed app relayed it from outside this crew: the header says so, with
+        # where it came from. Sanitized as the ids are, and cut, since the app chose it.
+        origin = _LINE_BREAK.sub(" ", _token(str(data.get("origin") or "")))[:ORIGIN_SHOWN]
+        text = text.replace(
+            "[Channel message, untrusted]",
+            f"[Channel message, untrusted, relayed from outside this crew, origin {origin}]",
+            1,
+        )
     if len(scrubbed) > EVENT_TEXT_MAX:
         # The host's words, after the sender's: the Bot reads only the start of a
         # long message, and this one's rest may hold the question.
@@ -183,6 +193,8 @@ def _unheadered(text: str) -> str:
 
 #: How much of a message a Bot's turn carries; read_history has the rest.
 EVENT_TEXT_MAX = 500
+#: How much of a relayed message's origin its header shows.
+ORIGIN_SHOWN = 120
 #: Owner posts remembered, for every Bot that hears one.
 OWNER_POSTS_MAX = 2_000
 

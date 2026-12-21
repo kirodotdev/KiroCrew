@@ -95,8 +95,12 @@ def _resolve_now(credential: Any) -> App:
         memory = local_authorization.gateway_local_authorization().memory_setting(
             credential.grant_id
         )
-        names = crew_api_grant_turn.bots_of(credential)
-        by_name = {n: slug for slug, n in bot_messaging.bots_of(KiroCrewConfig.load()).items()}
+        # One config read for both: the grant checks each Bot's member id in it, and
+        # the slugs come from it, so a Bot replaced under the same name in between
+        # is never the one the scope names.
+        cfg = KiroCrewConfig.load()
+        names = crew_api_grant_turn.bots_of(credential, cfg)
+        by_name = {n: slug for slug, n in bot_messaging.bots_of(cfg).items()}
     except Exception:  # noqa: BLE001 - neither the roster's nor the record's text is kept
         raise AppRefused(503, "instance_unavailable", "the Bot roster is unavailable") from None
     if memory != MEMORY_READ_WRITE:

@@ -46,24 +46,30 @@ class TurnRefused(Exception):
         self.message = message
 
 
-def _may_run(credential: LocalCredential) -> dict[str, str | None]:
+def _may_run(
+    credential: LocalCredential, cfg: KiroCrewConfig | None = None
+) -> dict[str, str | None]:
     """The Bots *credential*'s grant may run a turn with now, each with its member id.
 
-    Empty without ``bots:chat``. Raises when the roster or the grant record cannot be
-    read: the caller answers that, and gives no Bot.
+    *cfg* is the config the roster is read from, else a fresh load. Empty without
+    ``bots:chat``. Raises when the roster or the grant record cannot be read: the
+    caller answers that, and gives no Bot.
     """
     if not credential.allows(BOTS_CHAT):
         return {}
-    now_is = _bot_identities(KiroCrewConfig.load())
+    now_is = _bot_identities(cfg if cfg is not None else KiroCrewConfig.load())
     names = local_authorization.gateway_local_authorization().bots_a_turn_may_run(
         credential.grant_id, now_is
     )
     return {name: now_is.get(name) for name in names}
 
 
-def bots_of(credential: LocalCredential) -> list[str]:
-    """The names ``GET /v1/models`` lists for *credential*, in the grant's order."""
-    return list(_may_run(credential))
+def bots_of(credential: LocalCredential, cfg: KiroCrewConfig | None = None) -> list[str]:
+    """The names ``GET /v1/models`` lists for *credential*, in the grant's order.
+
+    *cfg*: read the roster from this config, so a caller that resolves those names
+    again in it gets the same Bots the grant's member-id check named."""
+    return list(_may_run(credential, cfg))
 
 
 def admit(credential: LocalCredential, model: str) -> GrantTurn:
