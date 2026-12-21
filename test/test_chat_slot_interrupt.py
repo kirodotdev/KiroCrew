@@ -575,6 +575,34 @@ class TestChatSlotInterrupt:
         assert entry["meta"][SOUND_AUTOMATION_META_KEY] is True
 
     @pytest.mark.asyncio
+    async def test_interrupt_tells_every_tab_the_promoted_order(self, _patch_sel):
+        """The promotion goes out as ``queue_reorder`` before the stop waits on the turn."""
+        slot = _ChatSlot("test")
+        task = MagicMock()
+        task.done.return_value = False
+        slot.task = task
+        q1, q2, q3 = (slot.queue_append(text) for text in ("first", "second", "third"))
+        slot.messages.extend(
+            {"role": "queued", "content": "", "cls": json.dumps({"queue_id": q})}
+            for q in (q1, q2, q3)
+        )
+        state = _mock_state(slot)
+
+        async def _stop(*_args, **_kwargs):
+            state.broadcast_ws.assert_any_call(
+                "queue_reorder", {"slot": "test", "order": [q3, q1, q2]}
+            )
+            return "soft"
+
+        state.sessions.stop_turn = AsyncMock(side_effect=_stop)
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post("/api/chat/slots/test/interrupt", json={"queue_id": q3})
+            assert resp.status == 200
+        assert state.sessions.stop_turn.await_count == 1
+        rows = [json.loads(m["cls"])["queue_id"] for m in slot.messages if m["role"] == "queued"]
+        assert rows == [q3, q1, q2]
+
+    @pytest.mark.asyncio
     async def test_interrupt_with_unknown_queue_id_preserves_order(self, _patch_sel):
         """An unknown queue_id must not reorder anything (and must not 500)."""
         slot = _ChatSlot("test")

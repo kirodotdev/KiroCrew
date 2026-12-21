@@ -587,7 +587,7 @@ def test_every_binder_declares_whether_it_vouches():
         ("dashboard/session_control_parts/session_create.py", "_persist_birth"): "True",
         ("member_memory_auth.py", "bind_private_session_store"): "True",
         ("session_agent_selection.py", "record_agent_selection"): "vouch",
-        ("subagent_manager/run_turn.py", "publish_execution"): "ABSENT",
+        ("subagent_manager/turn_support.py", "publish_execution"): "ABSENT",
         ("subagent_persistence_state.py", "bind_session_memory_mode"): "ABSENT",
         # A test of the auto-improvement app publishing each role's execution on a
         # test-owned key, which never reaches the vouch.
@@ -1525,3 +1525,43 @@ def test_only_the_stable_single_agent_key_is_reconciled(members, tmp_path):
         assert (meta["memory_store"], meta["agent"]) == ("member-alice", "alice")
     assert log.get_metadata_status("cron:never-fired") == ({}, True)
     assert not log._path("cron:never-fired").exists()
+
+
+def test_a_run_or_step_key_reaches_only_its_own_jobs_store(members):
+    """Every key a job's runs use resolves to that job's captured store, never another's.
+
+    The recognition gate admits a stateless run (``cron:<job>:<run>``) and a
+    sequence step (``cron:<job>:<agent>``) by their transcripts; which store the
+    call then reads is decided here, from the job named after ``cron:``.
+    """
+    from kiro_crew.cron import CronJob, build_cron_session_context
+    from kiro_crew.cron_service.identity import cron_sequence_step_keys
+    from kiro_crew.dashboard.handlers._shared import _cron_execution_from_registry
+
+    alice = execution.resolve_member_execution(members, "alice")
+    bob = execution.resolve_member_execution(members, "bob")
+    jobs = []
+    for job_id, owner in (("aaaa1111", alice), ("bbbb2222", bob)):
+        for persistent in (True, False):
+            jobs.append(
+                CronJob(
+                    id=job_id,
+                    name=job_id,
+                    message="m",
+                    persistent_session=persistent,
+                    execution_context=owner.to_record(),
+                )
+            )
+    state = SimpleNamespace(crons=SimpleNamespace(_jobs=jobs[::2]))
+    for job, owner in ((jobs[0], alice), (jobs[2], bob)):
+        stateless = replace(job, persistent_session=False)
+        keys = [
+            f"cron:{job.id}",
+            build_cron_session_context(stateless)[0],
+            *cron_sequence_step_keys(job, ["one", "two"]),
+            *cron_sequence_step_keys(stateless, ["one", "two"]),
+        ]
+        for key in keys:
+            assert _cron_execution_from_registry(state, key) == (True, owner), key
+    # A run key of a job this gateway does not hold is refused, not routed.
+    assert _cron_execution_from_registry(state, "cron:cccc3333:0a1b2c3d4e5f") == (False, None)

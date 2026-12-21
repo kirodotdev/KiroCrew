@@ -87,6 +87,8 @@
             "trust": false,
             "trust_scope": "",
             "trust_reads": false,
+            "chat_yolo_remaining_secs": 0,
+            "mode_own_pick": false,
             "trusted_patterns_count": 0,
             "slack_linked": false,
             "slack_channel": "",
@@ -114,6 +116,7 @@
             "origin": "",
             "created_by": "",
             "lineage_minted": false,
+            "nest_parent": "",
             "attribution": {
               "schema_version": 1,
               "availability": "legacy_missing",
@@ -368,6 +371,8 @@
             "trust": false,
             "trust_scope": "",
             "trust_reads": false,
+            "chat_yolo_remaining_secs": 0,
+            "mode_own_pick": false,
             "trusted_patterns_count": 0,
             "slack_linked": false,
             "slack_channel": "",
@@ -395,6 +400,7 @@
             "origin": "",
             "created_by": "",
             "lineage_minted": false,
+            "nest_parent": "",
             "attribution": {
               "schema_version": 1,
               "availability": "legacy_missing",

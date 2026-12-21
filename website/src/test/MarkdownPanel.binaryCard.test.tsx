@@ -18,6 +18,10 @@ import { createTestStore } from './helpers'
 import MarkdownPanel from '../components/MarkdownPanel'
 import type { PartialCause } from '../utils/fileReadQuery'
 
+// The panel's diff waits on chained queries (the file read, then the diff it
+// enables) and a lazily loaded view: each such wait names this bound.
+const CHAIN = { timeout: 5_000 }
+
 // Pierre owns a virtualizer and a worker pool — neither is the subject here, and
 // a stub makes "did the editor render at all" a direct assertion.
 vi.mock('../pierre', () => ({
@@ -28,6 +32,9 @@ vi.mock('../pierre', () => ({
 vi.mock('../components/CodeEditor', () => ({
   CodeEditor: () => <div data-testid="pierre-editor" />,
 }))
+vi.mock('../components/largeDiff/PagedFileDiff', () => ({
+  default: ({ path }: { path: string }) => <div data-testid="paged-file-diff" data-path={path} />,
+}))
 
 let lastQueryClient: QueryClient | undefined
 
@@ -36,6 +43,7 @@ function renderPanel(props: {
   content: string
   binary?: boolean
   partial?: PartialCause | false
+  readOnly?: boolean
   onDiskContent?: (c: string, binary?: boolean) => void
 }) {
   const store = createTestStore()
@@ -51,6 +59,7 @@ function renderPanel(props: {
             content={panelProps.content}
             binary={panelProps.binary}
             partial={panelProps.partial}
+            readOnly={panelProps.readOnly}
             onDiskContent={panelProps.onDiskContent}
             onContentChange={vi.fn()}
             onSave={vi.fn()}
@@ -90,6 +99,15 @@ describe('MarkdownPanel binary gate', () => {
     // source diff of an undecoded file compares nothing to nothing.
     expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
     expect(screen.queryByRole('button', { name: /toggle diff view/i })).toBeNull()
+  })
+
+  it('opens the paged diff, not the card, in a working-tree diff tab of an undecodable file', async () => {
+    // An archive or a raw binary has no text pair: the gateway's listing or hex
+    // dump is its diff. The bytes are still never edited.
+    renderPanel({ filePath: '/home/user/build/out.bin', content: '', binary: true, readOnly: true })
+    expect(await screen.findByTestId('paged-file-diff', {}, CHAIN)).toHaveAttribute('data-path', '/home/user/build/out.bin')
+    expect(screen.queryByTestId('binary-file-card')).toBeNull()
+    expect(screen.queryByTestId('pierre-editor')).toBeNull()
   })
 
   it('shows the card for a binary .json, whose viewer reads the buffer', () => {

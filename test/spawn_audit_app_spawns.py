@@ -130,7 +130,8 @@ BENIGN_APP_SPAWNS: frozenset[str] = frozenset(
         "apps/builtins/auto_improvement/spine/agent_discovery.py::_git",
         "apps/builtins/auto_improvement/spine/driver_commit.py::_git_apply",
         "apps/builtins/auto_improvement/spine/driver_git.py::_git",
-        "apps/builtins/auto_improvement/spine/driver_publish.py::_push_with_rebase",
+        # The bounded runner `_git` and the direct push (`driver_publish._push_object`) share.
+        "apps/builtins/auto_improvement/spine/driver_git.py::_run_bounded",
         "apps/builtins/auto_improvement/spine/gate.py::_changed_paths",
         "apps/builtins/auto_improvement/spine/gate.py::_changed_status_paths",
         "apps/builtins/auto_improvement/spine/gate.py::_head_sha",

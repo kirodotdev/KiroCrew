@@ -16,6 +16,7 @@ from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.dashboard.handlers import memory_member
 from kiro_crew.dashboard.handlers.memory_recall_open_route import redacted_and_bounded
 from kiro_crew.history_derivation import TranscriptWithheld
+from kiro_crew.memory_recall import version_suffix
 from kiro_crew.memory_recall_open import (
     NOTICE_CHANGED_SINCE,
     NOTICE_MEMBER_ONLY,
@@ -159,7 +160,7 @@ def test_a_rewritten_span_says_so_and_still_shows_the_memory(store, gone) -> Non
     assert "quote" not in answer["memory"]
     assert render_open(answer).splitlines() == [
         MEMORY_OPEN,
-        MEMORY_REF.format(_ID) + 'project.choice: "use sqlite"',
+        MEMORY_REF.format(_ID + version_suffix(answer["memory"])) + 'project.choice: "use sqlite"',
         MEMORY_CLOSE,
         NOTICE_SPAN_REWRITTEN,
     ]
@@ -225,7 +226,7 @@ def test_text_holding_a_closing_line_cannot_close_its_frame(store) -> None:
     margin = [line for line in lines if not line.startswith(INDENT)]
     assert all(
         line in (MEMORY_OPEN, MEMORY_CLOSE, EXCERPT_OPEN, EXCERPT_CLOSE)
-        or line.startswith((MEMORY_REF.format(_ID), QUOTE_LABEL, RECORDED_IN.split("{}")[0]))
+        or line.startswith((MEMORY_REF.format(_ID)[:-2], QUOTE_LABEL, RECORDED_IN.split("{}")[0]))
         or line.startswith(tuple(turn_label(r, s) for r in ("user", "assistant") for s in (1, 0)))
         for line in margin
     )
@@ -412,10 +413,16 @@ async def test_a_global_memory_shows_only_its_text(env, _floor_monkeypatch, sour
     assert "quote" not in answer["memory"]
     assert render_open(answer).splitlines() == [
         MEMORY_OPEN,
-        MEMORY_REF.format("key:pref.weekend") + 'pref.weekend: "plan on Thursdays"',
+        MEMORY_REF.format("key:pref.weekend" + version_suffix(answer["memory"]))
+        + 'pref.weekend: "plan on Thursdays"',
         MEMORY_CLOSE,
         NOTICE_MEMBER_ONLY,
     ]
+    # The reference a recall line prints opens the same memory, version and all.
+    for copied in ("key:pref.weekend@ab12", "[memory:key:pref.weekend@AB12]"):
+        reopened = await opened(copied)
+        assert reopened.status == 200
+        assert json.loads(reopened.text)["memory"] == answer["memory"]
     assert (await opened("key:missing")).status == 404
 
 
@@ -452,6 +459,12 @@ async def test_the_route_opens_a_bots_memory_from_its_real_transcript(env) -> No
     assert text.split("\n")[0] == MEMORY_OPEN and text.split("\n")[-1] == EXCERPT_CLOSE
     assert turn_label("user", True) + "turn 4" in text.split("\n")
     assert turn_label("user", False) + "turn 2" in text.split("\n")
+    # On a bot's own store too, the reference a recall line prints opens the same memory.
+    for copied in (f"{_ID}@ab12", f"[memory:{_ID}@ab12]"):
+        query = {"mode": "open", "id": copied, "store": "member-alice"}
+        reopened = await memory_member.api_memory_recall(request(env, query=query, owner=True))
+        assert reopened.status == 200
+        assert json.loads(reopened.text) == answer
 
 
 @pytest.mark.asyncio
@@ -1111,6 +1124,8 @@ def test_an_opened_memory_says_how_long_the_call_took(monkeypatch) -> None:
     monkeypatch.setattr(learn, "_monotonic", lambda: next(readings))
     monkeypatch.setattr(mcp_core, "require_strict_session_key", lambda _r: ("s1", ""))
     monkeypatch.setattr(mcp_core, "_get", lambda path, **_k: answer)
+    # This session is in the half without the memory_rate hint, so Took ends the reply.
+    monkeypatch.setattr(learn, "_hint_shown", lambda _session: False)
     opened = learn.memory_recall("memory_recall", {"mode": "open", "id": _ID})
     assert opened.split("\n") == [*render_open(answer).split("\n"), learn.TOOK.format(2.5)]
 

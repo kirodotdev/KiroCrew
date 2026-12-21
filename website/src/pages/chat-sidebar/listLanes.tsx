@@ -13,7 +13,7 @@ import { LIST_BODY_CLS } from '../../components/listShell'
 import { DndActiveProbe, DndDroppable } from '../../components/dnd'
 import { collectFolderSubtreeIds } from '../../utils/folderTree'
 import { SessionRowWindowContext } from '../chat/sessionRowWindow'
-import { slotActivityTs } from '../chat/sessionOrder'
+import { liftsRows, slotActivityTs } from '../chat/sessionOrder'
 import { i18nT } from '../../i18n/t'
 import { sidebarCollision } from './dnd/collision'
 import { ChatDropZones, RootDropHint, SortableFolderBlock, FolderDragGhost, SessionDragGhost } from './dnd/targets'
@@ -21,6 +21,7 @@ import { dropPinsSession, type SessionDragData } from './dnd/pinDrop'
 import type { Slot } from './types'
 import { isPeerRow, sessionRowIdentity } from './rowIdentity'
 import { citedCreatorOf } from './conductor'
+import { creatorParent } from '../../lib/creatorParent'
 import { crewSignalsFrom, foldCodeChannelCrews } from './codeChannelCrew'
 import { CodeChannelCrewWorkers } from './CodeChannelCrewWorkers'
 import { COLLAPSE_FLOOR_ATTR } from './collapseFloor'
@@ -282,8 +283,9 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
                 // said so outright -- which is why `ancestor` settles the reading here
                 // rather than the population being consulted for it.
                 const placedUnder = tree.parentOf.get(key) ?? null
-                const cited = orphanCitation(slot, placedUnder)
-                  ?? closedCreatorCitation(slot, placedUnder)
+                const cited = creatorParent(slot.parent)
+                  ? orphanCitation(slot, placedUnder) ?? closedCreatorCitation(slot, placedUnder)
+                  : null
                 const creator = citedCreatorOf(slot)
                 const creatorStillOpen = cited != null && slot.parent?.ancestor !== true
                   && creator !== null
@@ -317,7 +319,7 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
                 for (const s of flatSlots) {
                   // The cited creator rides along even though the lane is not nesting:
                   // flattened, a child is otherwise indistinguishable from a root.
-                  rows.push({ id: sessionRowIdentity(s), slot: s, depth: 0, childCount: 0, expanded: false, orphanOf: null, citesParent: s.parent?.slot ?? null, anchorOnly: false, aggregate: null })
+                  rows.push({ id: sessionRowIdentity(s), slot: s, depth: 0, childCount: 0, expanded: false, orphanOf: null, citesParent: creatorParent(s.parent)?.slot ?? null, anchorOnly: false, aggregate: null })
                 }
               } else {
                 const roots = tree.roots.filter(key => kept.has(key))
@@ -436,10 +438,11 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
                 // date sorts (segments mislead on name/created order, same
                 // guard as the history pane), and pinned rows render first
                 // without segments since pinning overrides date order, as do
-                // the running rows "In progress, then newest" lifts above the rest.
+                // the running or unread rows "In progress, then newest" and "Unread,
+                // then newest" lift above the rest.
                 // A search orders by relevance, so date segments would mislabel it.
-                const isDateSort = !searchLaneActive && (sortKey === 'date-desc' || sortKey === 'date-asc' || sortKey === 'active-then-date')
-                const undated = (s: Slot) => sidebarRows.isPinned(s) || (sortKey === 'active-then-date' && sidebarRows.isRunning(s))
+                const isDateSort = !searchLaneActive && (sortKey === 'date-desc' || sortKey === 'date-asc' || liftsRows(sortKey))
+                const undated = (s: Slot) => sidebarRows.isPinned(s) || sidebarRows.isLifted(s)
                 // Hoisted above the hold so the pixel anchor can count header heights.
                 const baseSeg = (s: Slot) => (isDateSort && !undated(s) ? dateSegment(slotActivityTs(s)) : '')
                 // "Group by kind": the unpinned rows by section, each in lane order.
@@ -586,12 +589,18 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
                      *  this is the ungrouped bucket itself: a headerless droppable
                      *  that holds the rows and the lane's tail. With them above, the
                      *  bucket sits at the top and this is the lane tail: a droppable
-                     *  of its own that holds the tail alone. */}
+                     *  of its own that holds the tail alone.
+                     *  Neither may shrink below its content, so neither takes
+                     *  `min-h-0`. The root lane is only as tall as the sidebar, and
+                     *  once the folders fill it a shrinkable bucket collapses to zero
+                     *  height. Its rows then paint outside its box, dnd-kit measures
+                     *  no target under them, and a session dropped on the unfiled
+                     *  rows stays in its folder. */}
                     {(rootFolders.length > 0 || ungroupedSlots.length > 0 || shownCrewGroups.length > 0) && (unfiledAboveFolders
                       ? (
                         <DndDroppable id="root-lane-tail" data={{ type: 'folder-drop', folderId: null }}>
                           {({ setNodeRef: setLaneTailRef, isOver }) => (
-                            <div ref={setLaneTailRef} data-testid="root-lane-tail" className={`flex flex-col flex-1 min-h-0 rounded-md transition-all ${rootDropRing(isOver)}`}>
+                            <div ref={setLaneTailRef} data-testid="root-lane-tail" className={`flex flex-col flex-1 rounded-md transition-all ${rootDropRing(isOver)}`}>
                               {draggingNestedFolder && <RootDropHint />}
                               {renderOlderSessionsHint('root')}
                               {renderCrewGroups()}
@@ -603,7 +612,7 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
                       : (
                         <DndDroppable id="root-group" data={{ type: 'folder-drop', folderId: null }}>
                           {({ setNodeRef: setRootGroupRef, isOver }) => (
-                            <div ref={setRootGroupRef} className={`flex flex-col flex-1 min-h-0 rounded-md transition-all ${rootDropRing(isOver)}`}>
+                            <div ref={setRootGroupRef} className={`flex flex-col flex-1 rounded-md transition-all ${rootDropRing(isOver)}`}>
                               {/* Explicit un-nest target while dragging a subfolder —
                                *  same escape hatch (and wording) as the session zone
                                *  below, always reachable even when the root lane has

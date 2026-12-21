@@ -1476,6 +1476,39 @@ async def test_a_missing_kiro_cli_records_its_own_reason(monkeypatch: pytest.Mon
 
 
 @pytest.mark.asyncio
+async def test_a_connect_kas_does_not_sign_in_runs_on_kiro_cli_and_names_it_missing(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Pins today's limit, tracked as a deferred finding: a Connect the KAS sign-in does
+    not take (a pre-registered provider, an entry with ``oauth`` or headers, chats off
+    KAS) mints on the real client, which needs kiro-cli. With no kiro-cli the card gets
+    ``mint_kiro_cli_missing``, whose copy names no kiro-cli step
+    (``ConnectionsPage.coverage.connect.test.tsx``). When "Remember MCP sign-ins" is
+    all that keeps it off KAS the reason is ``mint_saved_sign_in_off`` instead."""
+    from kiro_crew.acp.client import AcpClient
+    from kiro_crew.connections import mint_kas
+
+    looked: list[bool] = []
+
+    async def _no_kiro_cli(**_kw):
+        looked.append(True)
+        return None
+
+    monkeypatch.setattr(mint_kas, "kas_sign_in_entry", lambda *_a, **_k: None)
+    monkeypatch.setattr(mint_kas, "only_saving_keeps_off_kas", lambda *_a, **_k: False)
+    monkeypatch.setattr(mint, "_acp_client_factory", lambda: AcpClient)
+    monkeypatch.setattr("kiro_crew.acp.client._resolve_kiro_bin_for_spawn", _no_kiro_cli)
+
+    await mint.start_oauth_mint("notion", _URL)
+
+    assert looked, "the mint never looked kiro-cli up"
+    assert _state_only(mint.pending_mint_for("notion")) == {
+        "state": "failed",
+        "reason": "mint_kiro_cli_missing",
+    }
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("whoami_signed_out", "expected"),
     [

@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import kiro_crew.config.resolution as _resolution
+from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, retry_read_sharing_window
 from kiro_crew.aws_project_profiles import coerce_project_profiles
 from kiro_crew.config import loosening_provenance
@@ -139,6 +140,7 @@ from kiro_crew.config.sections import (
     BrowserConfig,
     ChannelConfig,
     DecisionsConfig,
+    FilesConfig,
     InstancesConfig,
     KiroCrewAgentConfig,
     MemoryStoreConfig,
@@ -158,6 +160,7 @@ from kiro_crew.config.sections import (
 )
 from kiro_crew.config.superseded_defaults import (
     SupersededDefault,
+    acked_superseded,
     adoption_held,
     auto_adoptable,
 )
@@ -201,8 +204,10 @@ def _recording_config_reader(
     exactly as ``config_content_stamp`` reads it. A name that does not exist reads as
     missing without opening it, as the plain loader did. For the *overlay*, a name that
     is not a regular file reads as missing (no overlay), and a world-writable one is
-    reported. The read retries the Windows sharing-violation window, so only a read
-    still refused after it reaches the caller's ``_mark_file_degraded``.
+    reported on POSIX. Windows keeps no mode bits, so ``st_mode`` reads ``0o666`` for
+    every file that is not read-only and the check would always fire. The read retries
+    the Windows sharing-violation window, so only a read still refused after it
+    reaches the caller's ``_mark_file_degraded``.
     """
 
     def _read(p: Path) -> bytes:
@@ -212,7 +217,7 @@ def _recording_config_reader(
             if not p.is_file():
                 raise FileNotFoundError(p)
             st_mode = p.stat().st_mode
-            if st_mode & 0o002:
+            if platform_compat.IS_POSIX and st_mode & 0o002:
                 logger.warning(
                     "SECURITY: config.local.json is world-writable (%o); "
                     "consider running: chmod 600 %s",
@@ -614,6 +619,17 @@ def read_config_document() -> ConfigDocument:
             logger.warning("Failed to load config.local.json: %s", e)
             _mark_file_degraded(local_path)
 
+    # A non-bool ``taskrunner.enabled`` in the overlay is unset, so config.json's value
+    # shows through: earlier builds read such a value as on, the default is now off,
+    # and only a literal ``true`` turns it on. The overlay file itself is not touched.
+    overlay_runner = local_data.get("taskrunner")
+    if isinstance(overlay_runner, dict) and not isinstance(
+        overlay_runner.get("enabled", False), bool
+    ):
+        local_data = {
+            **local_data,
+            "taskrunner": {k: v for k, v in overlay_runner.items() if k != "enabled"},
+        }
     if local_data:
         # Remember the base copy of what the overlay is about to shadow —
         # the last moment both documents exist. See _shadowed_base_sections.
@@ -1087,6 +1103,7 @@ def build_config(
     power_data = _coerced_section(data, "power", _degraded)
     decisions_data = _coerced_section(data, "decisions", _degraded)
     browser_data = _coerced_section(data, "browser", _degraded)
+    files_data = _coerced_section(data, "files", _degraded)
     resource_limits_data = _coerced_section(data, "resource_limits", _degraded)
 
     # Parse agents section into dict[str, KiroCrewAgentConfig]
@@ -1153,6 +1170,17 @@ def build_config(
                         raw_approval_mode,
                         ", ".join(_sections.MEMBER_APPROVAL_MODES),
                     )
+                from kiro_crew.config.sections_agent_fields import clean_self_apply
+
+                self_apply, self_apply_dropped = clean_self_apply(crew.get("self_apply"))
+                if doc.disk_read and self_apply_dropped:
+                    # Never applied: only goal and key_results can skip the card.
+                    logger.warning(
+                        "config: agents[%r].self_apply: %s left out; only goal and "
+                        "key_results can be applied without a card",
+                        name,
+                        ", ".join(self_apply_dropped),
+                    )
                 agents[name] = KiroCrewAgentConfig(
                     member_id=crew.get("member_id"),
                     kiro_agent=crew.read("kiro_agent", _safe_str),
@@ -1181,6 +1209,7 @@ def build_config(
                     # coerced one would run the crewmate on another harness.
                     acp_backend=crew.read("acp_backend", _safe_str).strip(),
                     approval_mode=approval_mode,
+                    self_apply=self_apply,
                     display_name=(
                         raw_display_name
                         if isinstance(raw_display_name, str)
@@ -1438,6 +1467,7 @@ def build_config(
         monitoring=_build_monitoring_config(monitoring_data, monitoring_prefer_structured_arming),
         decisions=DecisionsConfig.from_raw(decisions_data),
         browser=BrowserConfig.from_raw(browser_data),
+        files=FilesConfig.from_raw(files_data),
         skills=_build_skills_config(skills_data),
         session_summary=_build_session_summary_config(session_summary_data),
         session_environments=_sections.SessionEnvironmentsConfig.from_raw(
@@ -1480,7 +1510,7 @@ def build_config(
         # The MERGED view, unlike the capture: a misspelling in either file has
         # no effect, so either one is worth naming.
         _resolution.warn_misspelled_section_keys(data, cfg)
-        _resolution.warn_retired_section_keys(data)
+        _resolution.warn_retired_section_keys(data, read_acks=acked_superseded)
 
     cfg._base_unreadable = doc.base_unreadable
     cfg._overlay_unreadable = doc.overlay_unreadable
@@ -1575,12 +1605,16 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
         # load would carry it anyway. Decided on the MERGED view and applied in
         # memory at once, so this very load's plain sessions keep running it;
         # skipped where the overlay supplies the field, since that value is the
-        # operator's own and already wins.
+        # operator's own and already wins. The writer stamp is config.json's own.
         if not _overlay_supplies(local_data, "agent.default_agent"):
+            base_meta = (doc.base_shadow if "meta" in doc.overlay_keys else data).get("meta")
             carried = _migration.star_default_template_due(
                 cfg.agent.default_agent,
                 cfg.default_agent,
                 {name: asdict(row) for name, row in cfg.agents.items()},
+                writer_stamp=(
+                    base_meta.get("lastTouchedVersion") if isinstance(base_meta, dict) else None
+                ),
             )
             if carried is not None:
                 cfg.agent.default_agent = dispatch_kiro_agent(carried)
@@ -1735,6 +1769,7 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
                     {
                         "migrated_at": datetime.now(timezone.utc).isoformat(),
                         "stripped_stale_false": MIGRATE_CONNECTIONS_UI in pending,
+                        _migration.NEW_HOME_MARKER_FIELD: True,
                     },
                     indent=2,
                 )

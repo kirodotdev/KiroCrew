@@ -672,7 +672,7 @@ def update(
                     art.source_missing = True
                     art.content = self._read_text(self._artifact_dir(slug) / "current.html")
             elif mirror_pending:
-                art.content = _source_link.pending_save_text(self, slug)
+                art.content = _source_link.pending_save_text(self, art)
             else:
                 art.content = self._read_text(self._artifact_dir(slug) / "current.html")
             changed_content = True  # treat as a change for the snapshot path
@@ -681,6 +681,7 @@ def update(
             # and writing that back would truncate the user's file.
             snapshot_derived = not mirror_pending
 
+        old_form = False  # the save is stored in an earlier store's form (write_save_text)
         if changed_content:
             # Update the live state: current.html, plus source_path for file-backed
             # artifacts (so MarkdownPanel and the artifact viewer stay in sync).
@@ -705,10 +706,8 @@ def update(
             prev = self._artifact_dir(slug) / "current.html"
             if content is not None:
                 art.content_token = self._rotate_content_token_locked(slug)
-            prior = (
-                _source_link.pending_save_text(self, slug) if art.source_mirror_pending else None
-            )
-            self._write_text(prev, live_content)
+            prior = _source_link.pending_save_text(self, art) if art.source_mirror_pending else None
+            old_form = _source_link.write_save_text(self, art, live_content)
             # Never mirror back for a copy — editing it must not rewrite
             # the user's original file — and never for content this call
             # just READ off that same file (see snapshot_derived above).
@@ -724,7 +723,16 @@ def update(
             if snapshot:
                 # ``event_type`` was validated before this write's first side effect.
                 art.version += 1
-                self._snapshot_version(slug, art.version, prev)
+                if old_form:
+                    # current.html in the earlier store's form reads back with each CRLF
+                    # break twice, so this version is written from the text as given:
+                    # the bytes a copy of current.html holds when it is not in that form.
+                    self._write_text(
+                        self._artifact_dir(slug) / "versions" / f"v{art.version}.html",
+                        live_content,
+                    )
+                else:
+                    self._snapshot_version(slug, art.version, prev)
                 # The per-version render kind lets a revert restore widget vs html.
                 # A ``reverted`` save carries no ``kind``, so restore the one
                 # recorded for ``from_version``. A dashboard or webapp kind is
@@ -762,9 +770,14 @@ def update(
         if len(art.version_kinds) > MAX_VERSIONS:
             cutoff = art.version - MAX_VERSIONS
             art.version_kinds = {
-                k: v for k, v in art.version_kinds.items() if k.isdigit() and int(k) > cutoff
+                k: v
+                for k, v in art.version_kinds.items()
+                if k.isascii() and k.isdigit() and len(k) <= 12 and int(k) > cutoff
             }
         self._write_meta(art)
+        if old_form:
+            # Once the record above has no stamp, the copy can hold the save as given.
+            _source_link.rewrite_ended_hold(self, art, art.content or "")
         if self._is_live_pointer(art):
             art.content_token = None
         self._prune_versions(slug)
@@ -881,7 +894,7 @@ def _write_settled_draft(self: ArtifactStore, art: Artifact, draft: str) -> None
     document before typing, and this is a content write, not a reset.
     """
     art.content_token = self._rotate_content_token_locked(art.slug)
-    self._write_text(self._artifact_dir(art.slug) / "current.html", draft)
+    _source_link.write_save_text(self, art, draft)
     art.content = draft
     # A settled draft is the first content, so it gets an ordinary save's kind
     # detection (JSON typed into a blank must not render as markdown). Gated on

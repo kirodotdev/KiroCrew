@@ -25,7 +25,6 @@ from dashboard_handlers_core_coverage_helpers import _req
 from kiro_crew.config.loader import (
     MAX_SUBAGENTS_FIXED_FLOOR,
     SUBAGENT_AUTO_MAX_CEILING,
-    SUBAGENT_MAX_TURNS_CEILING,
 )
 from kiro_crew.dashboard.handlers import core as core_mod
 
@@ -75,7 +74,7 @@ class TestAgentSettingsPut:
     async def test_corrupt_config_is_500_not_a_silent_reset(self, seeded_config, fake_sel) -> None:
         seeded_config.write_text("<<not json>>", encoding="utf-8", newline="\n")
         async with TestClient(TestServer(_agent_cfg_app())) as client:
-            resp = await _put_agent(client, {"subagent_max_turns": 5})
+            resp = await _put_agent(client, {"max_subagents": 8})
             assert resp.status == 500
             answer = await resp.json()
             assert answer["error"] == "failed to read config file"
@@ -97,10 +96,10 @@ class TestAgentSettingsPut:
             newline="\n",
         )
         async with TestClient(TestServer(_agent_cfg_app())) as client:
-            resp = await _put_agent(client, {"subagent_max_turns": 5})
+            resp = await _put_agent(client, {"max_subagents": 8})
             assert resp.status == 200
         written = json.loads(seeded_config.read_text(encoding="utf-8"))
-        assert written["agent"]["subagent_max_turns"] == 5
+        assert written["agent"]["max_subagents"] == 8
         assert written["agent"]["deepseek_env"] == stale, "the write left the mapping as it was"
 
     @pytest.mark.asyncio
@@ -126,7 +125,7 @@ class TestAgentSettingsPut:
 
         monkeypatch.setattr(loader_mod, "update_config_locked", refuse)
         async with TestClient(TestServer(_agent_cfg_app())) as client:
-            resp = await _put_agent(client, {"subagent_max_turns": 5})
+            resp = await _put_agent(client, {"max_subagents": 8})
             assert resp.status == 400
             body = await resp.json()
             assert body["code"] == "config_write_refused"
@@ -134,18 +133,42 @@ class TestAgentSettingsPut:
         assert fake_sel.log_api_access.call_args.kwargs["outcome"] == "denied"
 
     @pytest.mark.asyncio
-    async def test_out_of_range_turns_is_denied(self, seeded_config, fake_sel) -> None:
+    async def test_the_retired_turn_limit_is_denied_as_unknown(
+        self, seeded_config, fake_sel
+    ) -> None:
+        """``agent.subagent_max_turns`` is not a setting: alone it gets the answer any
+        unknown key gets, and nothing is written."""
+        before = seeded_config.read_text(encoding="utf-8")
         async with TestClient(TestServer(_agent_cfg_app())) as client:
-            resp = await _put_agent(client, {"subagent_max_turns": SUBAGENT_MAX_TURNS_CEILING + 1})
+            resp = await _put_agent(client, {"subagent_max_turns": 5})
             assert resp.status == 400
-            assert "between 1 and" in (await resp.json())["error"]
+            assert (await resp.json())["error"] == "no recognized settings provided"
+        assert seeded_config.read_text(encoding="utf-8") == before
+        assert fake_sel.log_api_access.call_args.kwargs["outcome"] == "denied"
+
+    @pytest.mark.asyncio
+    async def test_a_save_drops_a_stored_retired_turn_limit(self, seeded_config, fake_sel) -> None:
+        """A stale dashboard build may still send the retired key onto a config that
+        still stores one: the live cap is applied, and the turn limit is neither
+        written from the request nor kept from the file."""
+        seeded_config.write_text(
+            json.dumps({"agent": {"subagent_max_turns": 200}}) + "\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        async with TestClient(TestServer(_agent_cfg_app())) as client:
+            resp = await _put_agent(client, {"subagent_max_turns": 40, "max_subagents": 8})
+            assert resp.status == 200
+        written = json.loads(seeded_config.read_text(encoding="utf-8"))["agent"]
+        assert written.get("max_subagents") == 8
+        assert "subagent_max_turns" not in written
 
     @pytest.mark.asyncio
     async def test_boolean_is_not_an_integer(self, seeded_config, fake_sel) -> None:
         """``True`` is an ``int`` subclass in Python — the validator must still
         refuse it, or a JSON ``true`` would silently persist as 1."""
         async with TestClient(TestServer(_agent_cfg_app())) as client:
-            resp = await _put_agent(client, {"subagent_max_turns": True})
+            resp = await _put_agent(client, {"max_subagents": True})
             assert resp.status == 400
 
     @pytest.mark.asyncio
@@ -216,12 +239,12 @@ class TestAgentSettingsPut:
         """The dashboard sends all settings on every save, so "was applied" is
         not "was changed" — the restart hint has to stay trustworthy."""
         seeded_config.write_text(
-            json.dumps({"agent": {"subagent_max_turns": 9}}),
+            json.dumps({"agent": {"max_subagents": 8}}),
             encoding="utf-8",
             newline="\n",
         )
         async with TestClient(TestServer(_agent_cfg_app())) as client:
-            resp = await _put_agent(client, {"subagent_max_turns": 9})
+            resp = await _put_agent(client, {"max_subagents": 8})
             assert resp.status == 200
             assert (await resp.json()) == {"ok": True, "restart_required": False}
 
@@ -251,21 +274,21 @@ class TestAgentSettingsPutLockOffload:
     async def test_concurrent_puts_serialize_not_clobber(self, seeded_config, fake_sel) -> None:
         """Two concurrent PUTs must both land — neither write clobbers the other.
 
-        We fire two coroutines simultaneously: one sets ``subagent_max_turns=3``
-        and one sets ``max_subagents=4``.  Because the RMW is now serialized
+        We fire two coroutines simultaneously: one sets ``subagent_auto_max=40``
+        and one sets ``max_subagents=0``.  Because the RMW is now serialized
         under the config lock, the config file must end up with BOTH values
         after both coroutines complete, not just the last one written.
         """
         async with TestClient(TestServer(_agent_cfg_app())) as client:
             r1, r2 = await asyncio.gather(
-                _put_agent(client, {"subagent_max_turns": 3}),
+                _put_agent(client, {"subagent_auto_max": 40}),
                 _put_agent(client, {"max_subagents": 0}),
             )
         assert r1.status == 200
         assert r2.status == 200
         persisted = json.loads(seeded_config.read_text(encoding="utf-8"))["agent"]
         # Both writes must have survived — a lost-write would drop one of them.
-        assert persisted.get("subagent_max_turns") == 3
+        assert persisted.get("subagent_auto_max") == 40
         assert persisted.get("max_subagents") == 0
 
     @pytest.mark.asyncio
@@ -286,15 +309,12 @@ class TestAgentSettingsPutLockOffload:
 
         monkeypatch.setattr(_loader, "update_config_locked", _spy)
         async with TestClient(TestServer(_agent_cfg_app())) as client:
-            resp = await _put_agent(client, {"subagent_max_turns": 5})
+            resp = await _put_agent(client, {"max_subagents": 8})
         assert resp.status == 200
         assert calls == [
             "update_config_locked"
         ], "PUT did not route through update_config_locked — lost-write race still present"
-        assert (
-            json.loads(seeded_config.read_text(encoding="utf-8"))["agent"]["subagent_max_turns"]
-            == 5
-        )
+        assert json.loads(seeded_config.read_text(encoding="utf-8"))["agent"]["max_subagents"] == 8
 
 
 # ── PATCH validators not reachable through the editable-field table ─────

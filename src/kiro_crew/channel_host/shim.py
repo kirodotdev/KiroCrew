@@ -19,12 +19,15 @@ batch: the cursor stays before that event and the next poll returns it again.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import re
+import secrets
 import threading
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +49,27 @@ STOP_QUERY = "message.stop"
 STOP_PAGES_MAX = 20
 _CURSOR = re.compile(r"^[0-9]{1,20}$")
 
-Deliver = Callable[[dict[str, Any]], Awaitable[bool]]
+#: What a ``Deliver`` returns for an event it took off the queue without delivering.
+DROPPED = "dropped"
+#: True when delivered, False to retry later, or :data:`DROPPED`.
+Deliver = Callable[[dict[str, Any]], Awaitable[bool | str]]
+
+#: How long the secret is that a server makes and hands the host, once per start.
+SECRET_BYTES = 32
+
+
+def answer_mac(secret: bytes, nonce: str, answer: Mapping[str, Any]) -> str:
+    """The MAC a server puts beside a poll answer (``mac``), which the shim checks.
+
+    Over the poll's nonce and the whole answer but ``mac`` itself: every event
+    record, the ``live`` list, the workspace and the cursor. Both sides build the
+    same text from it: once through JSON, then keys sorted, no spaces, ASCII only.
+    ``ValueError`` or ``TypeError`` for an answer JSON cannot carry.
+    """
+    body = {k: v for k, v in answer.items() if k != "mac"}
+    plain = json.loads(json.dumps(body, allow_nan=False))
+    text = json.dumps([nonce, plain], sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hmac.new(secret, text.encode("ascii"), hashlib.sha256).hexdigest()
 
 
 class CursorStore:
@@ -57,16 +80,24 @@ class CursorStore:
     read-modify-write.
     """
 
-    def __init__(self, path: Path):
+    def __init__(
+        self,
+        path: Path,
+        *,
+        pattern: re.Pattern[str] | _PrintableCursor = _CURSOR,
+        default: str = "0",
+    ):
         self.path = path
+        self.pattern, self.default = pattern, default
         self._lock = threading.Lock()
 
     def load(self, bot: str) -> str:
         try:
-            value = json.loads(self.path.read_text(encoding="utf-8")).get(bot, "0")
+            value = json.loads(self.path.read_text(encoding="utf-8")).get(bot, self.default)
         except (OSError, ValueError, AttributeError):
-            return "0"
-        return value if isinstance(value, str) and _CURSOR.fullmatch(value) else "0"
+            return self.default
+        ok = isinstance(value, str) and self.pattern.fullmatch(value)
+        return value if ok else self.default
 
     def save(self, bot: str, cursor: str) -> None:
         with self._lock:
@@ -110,9 +141,18 @@ class EventsShim:
         deliver: Deliver,
         *,
         timeout_ms: int = POLL_TIMEOUT_MS,
+        proof: Callable[[], tuple[int, bytes]] = lambda: (0, b""),
+        turn: Callable[[], asyncio.Future[Any] | None] = lambda: None,
     ):
         self.server, self.bot, self.url, self.key = server, bot, url, events_key
         self.cursors, self.deliver, self.timeout_ms = cursors, deliver, timeout_ms
+        #: The running server's start number, and the secret that start handed the
+        #: host (empty for none): see ``_vouched``.
+        self.proof = proof
+        #: The turn the bot's session runs now, or None: see ``_wait_held``.
+        self.turn = turn
+        #: The event ``run`` polls for.
+        self.event_name = _EVENT_NAME
         # Read from the store when ``run`` starts, off the event loop.
         self.cursor = "0"
         self._seen: OrderedDict[str, None] = OrderedDict()
@@ -134,15 +174,14 @@ class EventsShim:
         # stays put, so nothing before the held message is acked.
         after = self.cursor
         for _ in range(STOP_PAGES_MAX):
-            out = await client.call_tool(
-                "events_poll",
-                {"name": STOP_QUERY, "cursor": after, "timeoutMs": 0},
-                timeout=30,
-            )
+            out = await self._poll(client, STOP_QUERY, after, 0)
             for event in out.get("events") or []:
+                if not valid_event(event):
+                    continue
+                # A Stop is never the owner's message.
+                event["data"]["live"], event["vouched"] = "false", None
                 if (
-                    valid_event(event)
-                    and event["data"].get("kind") == "stop"
+                    event["data"].get("kind") == "stop"
                     and event["eventId"] not in self._seen
                     and await self.deliver(event)
                 ):
@@ -155,15 +194,63 @@ class EventsShim:
                 return
             after = nxt
 
+    def _vouched(
+        self, out: dict[str, Any], start: int, secret: bytes, nonce: str
+    ) -> Callable[[], bool] | None:
+        """A call that asks whether the server that vouched for *out* still runs, or None.
+
+        The server of start *start* vouches for an answer with a MAC under the secret
+        it handed the host, over this poll's own nonce and the whole answer
+        (:func:`answer_mac`). Whatever else answers on that port holds no such
+        secret, a MAC for another poll names another nonce, and a changed record is
+        another answer. None without a secret, a nonce or that MAC.
+
+        The call answers whether *start* is still the server's running start: what a
+        server said counts only for a message taken before the host has seen it exit
+        or be replaced.
+        """
+        given = out.get("mac")
+        if not secret or not nonce or not isinstance(given, str):
+            return None
+        try:
+            expected = answer_mac(secret, nonce, out).encode("ascii")
+            if not hmac.compare_digest(given.encode("utf-8"), expected):
+                return None
+        except (TypeError, ValueError):
+            return None
+        return lambda: self.proof()[0] == start
+
     async def _take(self, out: dict[str, Any]) -> bool:
-        """Deliver one page; True when every event in it was taken."""
+        """Deliver one page; True when every event in it was taken.
+
+        ``out["vouched"]`` is :meth:`_vouched`'s call for this page, set by
+        :meth:`_poll_vouched` only; a page without one (JSON carries no call) is
+        believed in nothing it says of itself.
+        """
         delivered_message = False
-        for event in out.get("events") or []:
+        events = out.get("events") or []
+        vouched = out.get("vouched") if callable(out.get("vouched")) else None
+        # Which events the server took off its own connection in this process: a
+        # list beside the events, in their order, that the server answers from its
+        # memory. The mark is written from it over whatever an event's own data
+        # holds, which a server may have read back from a file; no list, or one of
+        # another length, marks none.
+        live = out.get("live")
+        marks = live if vouched and isinstance(live, list) and len(live) == len(events) else []
+        # The workspace (or organization) the server signed in to, written the same way.
+        workspace = out.get("workspace")
+        workspace = workspace if vouched and isinstance(workspace, str) else ""
+        for n, event in enumerate(events):
             if not valid_event(event):
                 logger.warning(
                     "channel host: %s/%s dropped a malformed event", self.server, self.bot
                 )
                 continue
+            is_live = bool(marks) and marks[n] is True
+            event["data"]["live"] = "true" if is_live else "false"
+            event["data"]["workspace"] = workspace
+            # Asked when the message is taken (``boot.proven_listed``).
+            event["vouched"] = vouched if is_live else None
             if event["eventId"] in self._seen:
                 self.cursor = event["cursor"]
                 continue
@@ -176,9 +263,11 @@ class EventsShim:
                 self.cursor = event["cursor"]
                 await self._save_cursor()
                 continue
-            if not await self.deliver(event):
+            taken = await self.deliver(event)
+            if not taken:
                 return False
-            delivered_message = delivered_message or not is_stop
+            # A dropped message started no turn, so a Stop after it may still mean one.
+            delivered_message = delivered_message or (not is_stop and taken is not DROPPED)
             self._remember(event["eventId"])
             self.cursor = event["cursor"]
             await self._save_cursor()
@@ -192,15 +281,59 @@ class EventsShim:
     async def _wait_held(self, client: Any, held_for: float) -> None:
         """Wait *held_for* seconds before the held message is tried again, answering
         this bot's Stop presses on the short timer meanwhile: the turn a Stop ends
-        may be what holds the message."""
+        may be what holds the message.
+
+        The wait ends early when the turn the session ran as it refused the message
+        ends: the session may be free then, whatever is left of *held_for*. Any other
+        hold (a closed or paused session, a live grant) has no such turn and waits
+        *held_for* out.
+        """
         loop = asyncio.get_running_loop()
         end = loop.time() + held_for
+        # Read before anything is awaited, so it is the turn that refused the message.
+        turn = self.turn()
         while True:
             await self._answer_held_stops(client)
             left = end - loop.time()
-            if left <= 0:
+            if left <= 0 or (turn is not None and turn.done()):
                 return
-            await asyncio.sleep(min(RETRY_FIRST_SECS, left))
+            if turn is None:
+                await asyncio.sleep(min(RETRY_FIRST_SECS, left))
+            else:
+                # Never cancels the turn: ``asyncio.wait`` only stops waiting.
+                await asyncio.wait({turn}, timeout=min(RETRY_FIRST_SECS, left))
+
+    def _connect(self) -> Any:
+        """The connection ``run`` polls on, as an async context manager."""
+        return McpHttpClient(self.url(), self.key)
+
+    async def _poll(self, client: Any, name: str, cursor: str, timeout_ms: int) -> dict[str, Any]:
+        """One ``events_poll`` page (the SEP-3415 ``events/poll`` shape, as a tool)."""
+        return await client.call_tool(
+            "events_poll",
+            {"name": name, "cursor": cursor, "timeoutMs": timeout_ms},
+            timeout=timeout_ms / 1000 + 30,
+        )
+
+    async def _poll_vouched(self, client: Any, start: int, secret: bytes) -> dict[str, Any]:
+        """One page of messages from a server that handed the host *secret*.
+
+        The poll carries a nonce of its own, so no other poll's answer passes for
+        this one, and the page comes back with ``vouched`` set (:meth:`_vouched`).
+        """
+        nonce = secrets.token_hex(16)
+        out = await client.call_tool(
+            "events_poll",
+            {
+                "name": self.event_name,
+                "cursor": self.cursor,
+                "timeoutMs": self.timeout_ms,
+                "nonce": nonce,
+            },
+            timeout=self.timeout_ms / 1000 + 30,
+        )
+        out["vouched"] = self._vouched(out, start, secret, nonce)
+        return out
 
     async def _save_cursor(self) -> None:
         await asyncio.to_thread(self.cursors.save, self.bot, self.cursor)
@@ -211,22 +344,28 @@ class EventsShim:
         held_for = 0.0
         while True:
             try:
-                async with McpHttpClient(self.url(), self.key) as client:
+                async with self._connect() as client:
                     while True:
-                        out = await client.call_tool(
-                            "events_poll",
-                            {
-                                "name": _EVENT_NAME,
-                                "cursor": self.cursor,
-                                "timeoutMs": self.timeout_ms,
-                            },
-                            timeout=self.timeout_ms / 1000 + 30,
-                        )
+                        # Read before the poll: the answer is checked against the
+                        # start that was running when it was asked for.
+                        start, secret = self.proof()
+                        if secret:
+                            out = await self._poll_vouched(client, start, secret)
+                        else:
+                            out = await self._poll(
+                                client, self.event_name, self.cursor, self.timeout_ms
+                            )
+                        newest = next(reversed(self._seen), None)
                         if not await self._take(out):
                             # A held message is tried again on a growing wait, so a
                             # long hold (a closed session, a live YOLO grant) costs
                             # little; a Stop press past it is answered
                             # on the short timer meanwhile.
+                            if next(reversed(self._seen), None) != newest:
+                                # An event of this page was taken off the queue
+                                # before the held one, so this is a new hold: its
+                                # wait starts from the short value.
+                                held_for = 0.0
                             if not held_for:
                                 logger.info(
                                     "channel host: %s/%s holds a message the session "
@@ -247,3 +386,150 @@ class EventsShim:
                 logger.exception("channel host: %s/%s poll failed; retrying", self.server, self.bot)
             await asyncio.sleep(delay)
             delay = min(delay * 2, RETRY_CAP_SECS)
+
+
+class _PrintableCursor:
+    """The ``fullmatch`` of a pattern, for a rule ``str.isprintable`` states better."""
+
+    def fullmatch(self, value: object) -> bool:
+        return isinstance(value, str) and 0 < len(value) <= 4096 and value.isprintable()
+
+
+#: A SEP-3415 cursor is opaque to the client: any printable string of 1 to 4,096
+#: characters, spaces and non-ASCII letters included (``{"offset": 2}``, ``café``);
+#: a control or format character is never one.
+SPEC_CURSOR = _PrintableCursor()
+#: Bounds on the server's ``nextPollMs`` between two quiet polls.
+SPEC_POLL_MIN_SECS = 10.0
+SPEC_POLL_MAX_SECS = 300.0
+_EVENT_ID_MAX = 200
+
+
+class SpecPage:
+    """A stream's page in progress: the held rest of a page and the ``eventId``s
+    taken. One per checkpoint, so a shim replaced on the same stream (a chat
+    rebound with the entry and dir unchanged) resumes where the last one stopped
+    instead of polling the page again from the saved cursor."""
+
+    def __init__(self) -> None:
+        self.held: dict[str, Any] | None = None
+        self.seen: OrderedDict[str, None] = OrderedDict()
+
+
+class SpecEventsShim(EventsShim):
+    """The shim for any MCP server with the Events extension, on ``events/poll`` itself.
+
+    The auto events shim runs one per (Bot session, server, subscription): it plays
+    the part a harness with MCP events plays, and everything about holding and
+    retrying a delivery is :class:`EventsShim`'s. What differs: the poll is the
+    ``events/poll`` method with the subscription's ``name`` and ``arguments``; the
+    cursor is the page's, opaque, and ``null`` the first time (start from now);
+    a quiet poll waits the server's ``nextPollMs``; and the events carry any
+    data, so they are only shape-checked. There is no Stop side query.
+
+    The page cursor moves only once every event on the page was taken. A delivery
+    refused midway keeps it and keeps the rest of the page, so the next try resumes
+    at the held event rather than polling the page again; after a restart the page
+    comes again from the saved cursor, and the events already taken come once more.
+    """
+
+    def __init__(
+        self,
+        server: str,
+        bot: str,
+        connect: Callable[[], Any],
+        name: str,
+        arguments: dict[str, Any],
+        cursors: CursorStore,
+        deliver: Deliver,
+        page: SpecPage | None = None,
+    ):
+        super().__init__(server, bot, lambda: "", "", cursors, deliver)
+        self._open = connect
+        self.event_name = name
+        self.arguments = arguments
+        self.cursor = ""
+        self._wait = 0.0
+        self.page = page if page is not None else SpecPage()
+        self._seen = self.page.seen
+
+    @property
+    def _held(self) -> dict[str, Any] | None:
+        """A page whose delivery was held: the events not yet taken and its cursor.
+        The next try resumes there instead of polling the page again, so a page
+        longer than the ``eventId`` memory is never replayed from its start."""
+        return self.page.held
+
+    @_held.setter
+    def _held(self, value: dict[str, Any] | None) -> None:
+        self.page.held = value
+
+    def _connect(self) -> Any:
+        return self._open()
+
+    async def _answer_held_stops(self, client: Any) -> None:
+        return None
+
+    async def _poll(self, client: Any, name: str, cursor: str, timeout_ms: int) -> dict[str, Any]:
+        if self._held is not None:
+            return self._held
+        if self._wait:
+            await asyncio.sleep(self._wait)
+        out = await client.request(
+            "events/poll",
+            {"name": name, "arguments": self.arguments, "cursor": cursor or None},
+            timeout=60,
+        )
+        wait_ms = out.get("nextPollMs")
+        wait = wait_ms / 1000 if isinstance(wait_ms, int) and wait_ms > 0 else SPEC_POLL_MIN_SECS
+        # ``hasMore`` asks for the next page now, but only while the cursor moves: a
+        # server that repeats its cursor is waited on like a quiet one.
+        nxt = out.get("cursor")
+        moving = isinstance(nxt, str) and bool(SPEC_CURSOR.fullmatch(nxt)) and nxt != cursor
+        self._wait = (
+            0.0
+            if out.get("hasMore") and moving
+            else min(max(wait, SPEC_POLL_MIN_SECS), SPEC_POLL_MAX_SECS)
+        )
+        return out
+
+    def _valid(self, event: object) -> bool:
+        return (
+            isinstance(event, dict)
+            and event.get("name") == self.event_name
+            and isinstance(event.get("eventId"), str)
+            and 0 < len(event["eventId"]) <= _EVENT_ID_MAX
+        )
+
+    async def _take(self, out: dict[str, Any]) -> bool:
+        events = list(out.get("events") or [])
+        for index, event in enumerate(events):
+            if not self._valid(event):
+                logger.warning(
+                    "auto events: %s/%s dropped a malformed event", self.server, self.bot
+                )
+                continue
+            if event["eventId"] in self._seen:
+                continue
+            if not await self.deliver(event):
+                # Held: the rest of this page, from this event on, is tried next.
+                self._held = {**out, "events": events[index:]}
+                return False
+            self._remember(event["eventId"])
+        cursor = out.get("cursor")
+        if isinstance(cursor, str) and SPEC_CURSOR.fullmatch(cursor) and cursor != self.cursor:
+            # Saved before it is used. Until the write succeeds the page is held with
+            # nothing left to deliver, so the next try saves again instead of polling
+            # the old cursor and replaying events the ``eventId`` memory has dropped.
+            self._held = {**out, "events": []}
+            await asyncio.to_thread(self.cursors.save, self.bot, cursor)
+            self.cursor = cursor
+        elif cursor not in (None, self.cursor):
+            # Kept, not saved: the next poll resumes from the last good cursor.
+            logger.warning(
+                "auto events: %s/%s sent a cursor that is not a SEP-3415 cursor; kept the last one",
+                self.server,
+                self.bot,
+            )
+        self._held = None
+        return True

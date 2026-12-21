@@ -44,6 +44,7 @@ if TYPE_CHECKING:
         _every_operation_names_a_path,
         _tool_regex_cache,
         _tool_regex_cache_lock,
+        _unevaluated_tool_regexes,
         as_parent_limits,
         as_spec_denied_grant,
         computer_use_action_classes,
@@ -223,6 +224,10 @@ class ToolCall:
     #: ``AcpEvent.session_cwd``: the folder the host started or bound the session
     #: in. The read-only tier auto-approves a Windows read of a share at or under it.
     session_cwd: str = ""
+    #: ``AcpEvent.scratch_binding``: the ``KIROCREW_SCRATCH`` value the host gave the
+    #: session's process, which the self-kill floor writes into a ``$KIROCREW_SCRATCH/...``
+    #: read (``security.self_kill_scratch_var``). ``""`` leaves the read refused, as on main.
+    scratch_binding: str = ""
     #: ``AcpEvent.spec_denied_grant``: grants that hold only after the
     #: ``spec-denies`` row finds no deny naming the call. ``None`` grants nothing.
     spec_denied_grant: SpecDeniedGrant | None = None
@@ -356,6 +361,7 @@ class ToolCall:
             ),
             "spec_write_cwd": _plain_str(getattr(event, "spec_write_cwd", "")),
             "session_cwd": _plain_str(getattr(event, "session_cwd", "")),
+            "scratch_binding": _plain_str(getattr(event, "scratch_binding", "")),
             "spec_denied_grant": as_spec_denied_grant(getattr(event, "spec_denied_grant", None)),
             "spec_unjudged_denies": worker_deny_records(getattr(event, "spec_unjudged_denies", ())),
             "spec_shell_readonly": getattr(event, "spec_shell_readonly", False) is True,
@@ -403,6 +409,7 @@ class ToolCall:
             "spec_write_allowlist": self.spec_write_allowlist,
             "spec_write_cwd": self.spec_write_cwd,
             "session_cwd": self.session_cwd,
+            "scratch_binding": self.scratch_binding,
             "spec_denied_grant": self.spec_denied_grant,
             "spec_unjudged_denies": self.spec_unjudged_denies,
             "spec_shell_readonly": self.spec_shell_readonly,
@@ -1339,7 +1346,8 @@ def _hook_tool_regex_matches(pattern: str, tool_id: str) -> bool:
     matcher. Run by :func:`_bounded_pattern_search`, the bounded child
     :func:`_context_matches` also uses, so a pattern past its length cap, an invalid
     one or one that does not finish in time counts as no match and the hook does not
-    run; that is logged. Completed answers are kept in ``_tool_regex_cache`` per
+    run; that is logged, and handed to a dashboard chat's ``_unevaluated_tool_regexes``
+    so the chat says so. Completed answers are kept in ``_tool_regex_cache`` per
     ``(pattern, tool_id)``, so a repeated pair starts no child.
     """
     key = (pattern, tool_id)
@@ -1351,6 +1359,9 @@ def _hook_tool_regex_matches(pattern: str, tool_id: str) -> bool:
     found = _bounded_pattern_search(pattern, tool_id)
     if found is None:
         logger.warning("Hook regex tool matcher could not be evaluated: %s", pattern[:80])
+        unevaluated = _unevaluated_tool_regexes.get()
+        if unevaluated is not None:
+            unevaluated.append(pattern)
         return False
     with _tool_regex_cache_lock:
         _tool_regex_cache[key] = found

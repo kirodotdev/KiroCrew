@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import string
 import time
 from collections.abc import Iterable
@@ -33,7 +34,6 @@ import aiohttp
 from kiro_crew.auth.login.control_plane import cps_headers
 from kiro_crew.executor_resolver import executor_connector
 from kiro_crew.executors import relay_viewer_executor
-from kiro_crew.relay_client.connection import env_proxy_for
 from kiro_crew.relay_client.lease import (
     ANSWER_MAX_BYTES,
     CALL_TIMEOUT_SECONDS,
@@ -43,6 +43,7 @@ from kiro_crew.relay_client.lease import (
     refusal_of,
 )
 from kiro_crew.relay_client.protocol import ENDPOINT_ID_RE, crew_url_problem, is_display_name
+from kiro_crew.relay_client.proxy_env import env_proxy_for
 
 logger = logging.getLogger(__name__)
 
@@ -366,7 +367,7 @@ def _refusal_code(answer: _Answer) -> tuple[str, Optional[float]]:
         wait = float(answer.retry_after or "")
     except ValueError:
         return code, None
-    if wait != wait:  # NaN
+    if math.isnan(wait):
         return code, None
     return code, min(max(wait, RETRY_AFTER_MIN_SECONDS), RETRY_AFTER_MAX_SECONDS)
 

@@ -613,7 +613,10 @@ def _resolve_self_served_bin(backend: str) -> tuple[str | None, str]:
 
     Three rungs, the plain-binary ladder: explicit override, then mise, then the
     augmented PATH with the record's ``install_dirs`` behind it, so an install made
-    while the gateway runs resolves on the next probe. No ``node_modules`` rung and no
+    while the gateway runs resolves on the next probe. On Windows a record that
+    installs with ``npm i -g`` also has npm's default global folder (``%APPDATA%\\npm``)
+    behind those, for the same reason: npm puts it on PATH for new shells only, and
+    the gateway's PATH is the one it started with. No ``node_modules`` rung and no
     node resolution, because every harness this serves is a binary that speaks ACP
     itself rather than a Node entry script -- which is exactly what membership in
     ``ACP_BACKEND_LAUNCH`` asserts.
@@ -628,6 +631,7 @@ def _resolve_self_served_bin(backend: str) -> tuple[str | None, str]:
     # ``kiro_crew.acp.client.subprocess_mod`` under ``_mise_which``, and that rebind has
     # to reach every ladder that asks mise; a rebind of the client's ``augmented_path``
     # has to reach the directory list this ladder searches and reports.
+    from kiro_crew import env_node_windows
     from kiro_crew.acp.client import _mise_which, augmented_path
 
     launch = launch_for(backend)
@@ -636,8 +640,11 @@ def _resolve_self_served_bin(backend: str) -> tuple[str | None, str]:
     install_dirs = [
         _validated_bin_dir(os.path.normpath(d.format(home=home))) for d in launch.install_dirs
     ]
+    # Empty off Windows; each entry passes the same absolute, no-separator, no-NUL
+    # test as ``_validated_bin_dir``.
+    npm_dirs = env_node_windows.npm_global_dirs(home) if launch.installs_with_npm_global else []
     search_path = os.pathsep.join(
-        p for p in (augmented_path(os.environ.get("PATH", "")), *install_dirs) if p
+        p for p in (augmented_path(os.environ.get("PATH", "")), *install_dirs, *npm_dirs) if p
     )
 
     override = os.environ.get(launch.bin_env_var)
@@ -1101,6 +1108,13 @@ class LaunchHost(Protocol):
     ) -> Any: ...
 
 
+def _hard_limits_on() -> bool:
+    """``shared_crew.containment.hard_limits_on``, imported at call time (heavy)."""
+    from kiro_crew.shared_crew.containment import hard_limits_on
+
+    return hard_limits_on()
+
+
 @dataclass(frozen=True)
 class LaunchTools:
     """The OS-facing collaborators the tail calls, as one driver's module binds them.
@@ -1191,6 +1205,9 @@ class LaunchRequest:
     extra_private_dirs: tuple[str, ...] = ()
     internal_sandbox: bool = False
     pod_home_remap: bool = False
+    #: The session whose conversation working directory, if it has one, is checked
+    #: again at the process handoff (``refuse_moved_workspace``).
+    workspace_session: str | None = None
     #: The runtime allocates scratch through its guarded hop; the client never has.
     guard_scratch_hops: bool = False
     #: A frozen SSH_AUTH_SOCK-forward request the caller resolved earlier (the
@@ -1299,6 +1316,52 @@ def resolve_session_masks(
             "gateway already runs inside a Kiro Crew sandbox), so it was not started"
         )
     return hidden, tuple(dict.fromkeys(readonly))
+
+
+def refuse_moved_workspace(
+    session_key: str | None, work_dir: str | os.PathLike[str] | None = None
+) -> None:
+    """Refuse a bound session's spawn when its working directory is missing or is
+    another folder than the one its turn admitted (``session_mounts.refuse_moved``),
+    or when *work_dir*, the directory its process is about to run in, is not that
+    working directory. Blocking. Each driver runs it first, before it makes the
+    working directory or writes a setting there.
+    """
+    from kiro_crew import session_mounts
+
+    try:
+        session_mounts.refuse_moved(session_key, work_dir)
+    except session_mounts.WorkspaceRefused as exc:
+        raise SessionMaskRefused(
+            f"this conversation's working directory cannot be used ({exc.message}), so it "
+            "was not started"
+        ) from exc
+
+
+async def refuse_moved_workspace_on_open(method: str, session_key: str | None) -> None:
+    """Run :func:`refuse_moved_workspace` off the event loop when *method* opens a
+    session (new, load, resume, fork) for a conversation bound to a working
+    directory. Both front ends call it as each request frame goes out, so every
+    send of a cwd, a retry or a send after a start-permit wait included, checks the
+    folder last.
+    """
+    from kiro_crew import session_mounts
+    from kiro_crew.acp.types import (
+        METHOD_SESSION_FORK,
+        METHOD_SESSION_LOAD,
+        METHOD_SESSION_NEW,
+        METHOD_SESSION_RESUME,
+    )
+
+    if method not in (
+        METHOD_SESSION_NEW,
+        METHOD_SESSION_LOAD,
+        METHOD_SESSION_RESUME,
+        METHOD_SESSION_FORK,
+    ):
+        return
+    if session_mounts.confined(session_key):
+        await asyncio.to_thread(refuse_moved_workspace, session_key)
 
 
 @dataclass(frozen=True)
@@ -1588,6 +1651,14 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # cancellation here must not orphan it.
     unscoped_argv = argv
     argv = await host._to_thread_guarding_sandbox(tools.cgroup_scope_argv, argv)
+    if argv == unscoped_argv and await host._to_thread_guarding_sandbox(_hard_limits_on):
+        # Shared Crew hard mode: no agent starts without its cgroup ceilings, checked
+        # on the argv itself, so a manager that went away after any earlier check
+        # cannot turn this start into an unscoped one.
+        from kiro_crew.shared_crew.containment import ContainmentUnavailable
+
+        host._discard_sandbox_cleanup()
+        raise ContainmentUnavailable("hard_limits: this start would run without a cgroup scope")
     # No scope means no memory.max over this tree, so the host OOM killer is its
     # only ceiling: bias the tree so that killer takes an agent, not the gateway.
     # A scope without CPUWeight (cpu controller not delegated) sets no CPU share,
@@ -1702,6 +1773,17 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # resolve to (``mcp_ref_guard.warn_unset_env_placeholders``).
     host._child_env_names = frozenset(env)
 
+    # Checked again just before the process starts: the driver's own check ran before
+    # the preparation above, which awaits, and a folder put at the name since must not
+    # become the child's working directory. The engine's working directory
+    # (``host._work_dir``) is checked too: a bound session runs in its own working
+    # directory or not at all. Guarded: the sandbox temp file is live.
+    # shortcut: the name is still entered by path, so a swap in the microseconds
+    # between this check and the spawn is not caught; entering the admitted folder by
+    # its descriptor (``chdir_fd``) would close it.
+    await host._to_thread_guarding_sandbox(
+        functools.partial(refuse_moved_workspace, request.workspace_session, host._work_dir)
+    )
     await host._discard_bound_workspace()
     if request.internal_sandbox:
         host._spawn_work_dir, host._bound_workspace_fd = (
@@ -1738,6 +1820,20 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         chdir_fd=process_directory(host)[1],
         profile=session_host_profile,
     )
+    spawn = factory
+
+    # Keeps ``args``: a refused spawn is named by its argv[0] (``_spawn_binary``).
+    @functools.wraps(spawn, assigned=("args",))
+    async def spawn_in_admitted_workspace(**kwargs: Any) -> asyncio.subprocess.Process:
+        # Every creation attempt checks the working directory first: a retry after a
+        # failed creation waits, and a folder put at the name in that wait must not
+        # become the child's working directory either.
+        await host._to_thread_guarding_sandbox(
+            functools.partial(refuse_moved_workspace, request.workspace_session, host._work_dir)
+        )
+        return await spawn(**kwargs)
+
+    factory = spawn_in_admitted_workspace
     if tools.retrying_spawn_factory is not None:
         factory = functools.partial(tools.retrying_spawn_factory, factory)
     try:

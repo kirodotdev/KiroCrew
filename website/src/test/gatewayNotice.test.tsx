@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import type { ReactElement } from 'react'
 
 import type { ChatMessage } from '../types'
-import { resolveGatewayNotice } from '../pages/chat/gatewayNotice'
+import { resolveGatewayNotice, toolLimitsHarnessIds, toolLimitsNamedText } from '../pages/chat/gatewayNotice'
 import { defaultMessageRenderers, mergeRenderers, resolveRenderer, type MessageRenderContext } from '../app-sdk/messageRenderers'
 import { createTranscriptRenderers } from '../pages/chat/transcriptRenderers'
 import en from '../i18n/locales/en.json'
@@ -588,12 +588,58 @@ describe('the status rows composed outside the dashboard', () => {
     expect(resolveGatewayNotice(row('error', 'eager_spawn_stopped', { failures: 3, detail: 'BootError' }), [], 0)?.text).toBe(
       GN.eager_spawn_stopped_other.replace('{{count}}', '3').replace('{{detail}}', 'BootError'),
     )
+    // A message another session sent: its sender is told elsewhere, so this
+    // chat's line has no resend step; a message typed here keeps it.
+    expect(resolveGatewayNotice(row('notice', 'queued_message_dropped', { change: 'the mirror changed', from_session: 1 }), [], 0)?.text).toBe(
+      GN.queued_message_dropped_other_session.replace('{{change}}', 'the mirror changed'),
+    )
+    expect(resolveGatewayNotice(row('notice', 'queued_message_dropped', { change: 'the mirror changed' }), [], 0)?.text).toBe(
+      GN.queued_message_dropped.replace('{{change}}', 'the mirror changed'),
+    )
+    // The earlier-call count picks the plural form, so one call reads as one.
+    expect(resolveGatewayNotice(row('notice', 'tool_call_as_text_partial', { tool_calls: 1 }), [], 0)?.text).toBe(
+      GN.tool_call_as_text_partial_one.replace('{{count}}', '1'),
+    )
+    expect(resolveGatewayNotice(row('notice', 'tool_call_as_text_partial', { tool_calls: 3 }), [], 0)?.text).toBe(
+      GN.tool_call_as_text_partial_other.replace('{{count}}', '3'),
+    )
+    // A chat that picked its own harness is told to start on one that can.
+    expect(resolveGatewayNotice(row('error', 'capability_tool_limits_unsupported', { setting: 'Codex', picked: 1 }), [], 0)?.text).toBe(
+      GN.capability_tool_limits_unsupported_picked.replace('{{setting}}', 'Codex'),
+    )
     expect(resolveGatewayNotice(row('error', 'turn_timeout', { limit: '10-minute', hint: ' Raise it in Settings.' }), [], 0)?.text).toBe(
       GN.turn_timeout.replace('{{limit}}', '10-minute').replace('{{hint}}', ' Raise it in Settings.'),
     )
     expect(resolveGatewayNotice(row('error', 'local_command_failed_before_start', { command: '/status' }), [], 0)?.text).toBe(
       GN.local_command_failed_before_start.replace('{{command}}', '/status'),
     )
+  })
+
+  it('names no harness in the row\'s own copy; the card names the ones it lists', () => {
+    const harnesses = JSON.stringify(['claude', 'kas'])
+    // The transcript copy names none, whatever ids the row carries.
+    const bot = msg('error', { content: 'x', meta: { notice: 'capability_tool_limits_unsupported', notice_args: { setting: 'Codex', harnesses }, member: 'reviewer' } })
+    expect(resolveGatewayNotice(bot, [], 0)?.text).toBe(GN.capability_tool_limits_unsupported.replace('{{setting}}', 'Codex'))
+    // A row that names no bot, a main-era one included (no `picked`, no `member`), gets the Agent Harness step.
+    expect(resolveGatewayNotice(row('error', 'capability_tool_limits_unsupported', { setting: 'Codex' }), [], 0)?.text).toBe(
+      GN.capability_tool_limits_unsupported_picked.replace('{{setting}}', 'Codex'),
+    )
+    const meta = (args: Record<string, unknown>, member?: string) => ({ notice: 'capability_tool_limits_unsupported', notice_args: { setting: 'Codex', ...args }, ...(member ? { member } : {}) }) as ChatMessage['meta']
+    expect(toolLimitsHarnessIds(meta({ harnesses }))).toEqual(['claude', 'kas'])
+    const three = ['Claude Code', 'Kiro Agent', 'Kiro CLI']
+    expect(toolLimitsNamedText(meta({ picked: 1, harnesses }), three)).toBe(
+      'Codex can\u2019t apply this bot\u2019s tool limits. Pick Claude Code, Kiro Agent, or Kiro CLI as the Agent Harness, then start a new chat.',
+    )
+    expect(toolLimitsNamedText(meta({ harnesses }, 'reviewer'), ['Claude Code', 'Kiro Agent'])).toBe(
+      GN.capability_tool_limits_unsupported_named.replace('{{setting}}', 'Codex').replace('{{harnesses}}', 'Claude Code or Kiro Agent'),
+    )
+    // No names left: the card keeps the row's copy.
+    expect(toolLimitsNamedText(meta({ harnesses }), [])).toBeUndefined()
+    // A row saved before the list, or with an empty or unreadable one, carries no ids.
+    for (const extra of [{}, { harnesses: '[]' }, { harnesses: 'not json' }]) {
+      expect(toolLimitsHarnessIds(meta(extra))).toEqual([])
+    }
+    expect(toolLimitsHarnessIds({ notice: 'turn_timeout', notice_args: { harnesses } } as ChatMessage['meta'])).toEqual([])
   })
 
   it('classifies pre-token history rows of these families by their wording', () => {
@@ -618,7 +664,7 @@ describe('the status rows composed outside the dashboard', () => {
       "capability_tool_limits_unsupported: This crew member's saved capabilities turn off single tools on an MCP server. The backend its chats run on (agent.member_acp_backend) cannot turn off single tools, so they would be on. On the member's Capabilities page, turn the whole server off or turn those tools back on, then start a new chat."
     const resolved = resolveGatewayNotice(msg('error', { content: legacyCapability }), [], 0)
     expect(resolved?.text).toBe(
-      GN.capability_tool_limits_unsupported.replace('{{setting}}', 'agent.member_acp_backend'),
+      GN.capability_tool_limits_unsupported_picked.replace('{{setting}}', 'agent.member_acp_backend'),
     )
     expect(resolved?.text).not.toContain('{{setting}}')
     expect(resolved?.text).toContain('agent.member_acp_backend')
@@ -629,7 +675,7 @@ describe('the status rows composed outside the dashboard', () => {
       "capability_tool_limits_unsupported: This Bot's saved capabilities turn off single tools on an MCP server. The backend its chats run on (agent.member_acp_backend) cannot turn off single tools, so they would be on. On the member's Capabilities page, turn the whole server off or turn those tools back on, then start a new chat."
     const resolved = resolveGatewayNotice(msg('error', { content: legacyCapability }), [], 0)
     expect(resolved?.text).toBe(
-      GN.capability_tool_limits_unsupported.replace('{{setting}}', 'agent.member_acp_backend'),
+      GN.capability_tool_limits_unsupported_picked.replace('{{setting}}', 'agent.member_acp_backend'),
     )
     expect(resolved?.text).not.toContain('{{setting}}')
     expect(resolved?.text).toContain('agent.member_acp_backend')

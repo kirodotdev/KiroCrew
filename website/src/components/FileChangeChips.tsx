@@ -549,6 +549,9 @@ function ExpandedRow({ fc, added, removed, isArtifact, onFileOpen, disclosureKey
           renderHeaderFilenameSuffix={filenameSuffix}
           renderHeaderMetadata={metadata}
           titleClickable={clickableTitle}
+          // An opened card computes its over-budget pair at once; a closing
+          // one (still mounted for its exit) starts nothing.
+          autoLineByLine={open}
         />
       ) : (
         <CollapsedRowHeader

@@ -178,8 +178,8 @@ def test_a_known_placement_answers_for_its_own_session_only(home, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_directive_replay_reads_placement_off_the_gateway_loop(home, monkeypatch):
-    # The gateway replays set_project on its event loop, so a remote-workspace guard
-    # that reads the choices store there blocks every task.
+    # A remote-workspace guard that reads the choices store on the gateway's event
+    # loop blocks every task.
     import threading
     from unittest.mock import AsyncMock, MagicMock
 
@@ -485,7 +485,7 @@ code_channel_read_plan_canvas code_channel_rename code_channel_set_context_bar c
 code_channel_wrap_up delete_message deploy_artifact
 dismiss_notification get_chat_session kiro_cli_logs knowledge_add_document knowledge_dedup
 knowledge_list_sources learn_add learn_list learn_remove learn_update list_sessions
-local_knowledge_search mcp_server_wait memory_recall monitor_inspect monitor_start monitor_stop
+local_knowledge_search mcp_server_wait memory_rate memory_recall monitor_inspect monitor_start monitor_stop
 monitor_update monitor_watch nothing_to_do ops_mission_control_api permissions pinned_memory pod_ls pod_provision_status pod_status
 read_slack_history read_slack_profile register_hook reset_conversation resource_status
 resource_subscribe resource_subscriptions resource_unsubscribe route_crew

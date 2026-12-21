@@ -82,11 +82,21 @@ async def _slack_identity() -> tuple[str, str]:
     return creds.get(CRED_SLACK_BOT_TOKEN, ""), creds.get(CRED_OWNER_ID, "")
 
 
-def _web_client(token: str) -> Any:
+def _web_client(token: str, proxy: str | None = None) -> Any:
     from kiro_crew.slack.web_api import async_web_client, relay_mode
 
     # Relay mode needs no bot token: the client calls the relay on the host token.
-    return async_web_client(token, timeout=10) if token or relay_mode() else None
+    # *proxy* is ``system_proxy_off_loop``'s answer; ``None`` reads the settings here.
+    if not (token or relay_mode()):
+        return None
+    return async_web_client(token, timeout=10, proxy=proxy)
+
+
+async def _proxy() -> str:
+    """The Web API client's proxy, with the system settings read off the event loop."""
+    from kiro_crew.slack.web_api import system_proxy_off_loop
+
+    return await system_proxy_off_loop()
 
 
 def _user_view(verdict: shared_access.Verdict) -> dict[str, Any]:
@@ -166,7 +176,7 @@ async def api_shared_access_get(request: web.Request) -> web.Response:
     shared = _live_shared()
     verify = shared.verify_with_slack
     token, owner_id = await _slack_identity()
-    client = _web_client(token)
+    client = _web_client(token, await _proxy())
     gate = asyncio.Semaphore(_LOOKUP_CONCURRENCY)
 
     async def _one(user_id: str) -> dict[str, Any]:
@@ -371,7 +381,7 @@ async def api_shared_access_add(request: web.Request) -> web.Response:
             "save the owner Slack member ID first",
             code=shared_access.REASON_OWNER_UNSET,
         )
-    client = _web_client(token)
+    client = _web_client(token, await _proxy())
     if email:
         # The audit names the member id Slack returns, never the email.
         user_id, reason = await shared_access.find_by_email(client, email)

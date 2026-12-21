@@ -63,12 +63,14 @@ from kiro_crew.dashboard.crew_api_errors import (
 from kiro_crew.dashboard.crew_api_idempotency import ResultUnreadable
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_response_records import (
+    SCHEDULE_FIELD,
     STORE_KEY,
     ResponseStore,
     belongs_to,
     is_response_id,
 )
 from kiro_crew.dashboard.crew_api_response_stream import encode, opening, rebuilt
+from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
 from kiro_crew.dashboard.openai_compat import _redact
 from kiro_crew.sel import sel
 
@@ -90,6 +92,17 @@ class _Invalid(Exception):
 
 class _Unreadable(Exception):
     """The record store could not be read."""
+
+
+class _NotScheduled(Exception):
+    """A turn of the caller's grant that no schedule's run started."""
+
+
+#: The scopes that read any turn of the caller's grant; ``schedules:manage`` reads only
+#: the turns of its grant's schedule runs, while the grant holds ``schedules.manage``.
+_READS_ANY: Final = ("conversations:read", "responses:write")
+_SCHEDULES_SCOPE: Final = "schedules:manage"
+_SCHEDULES_ENTITLEMENT: Final = "schedules.manage"
 
 
 def _unreadable(request: web.Request) -> web.Response:
@@ -133,7 +146,11 @@ def _flag(request: web.Request, name: str) -> bool:
     return True
 
 
-async def _audit(request: web.Request, operation: str, response_id: str, found: bool) -> None:
+async def _audit(
+    request: web.Request, operation: str, response_id: str, found: bool | None, denied: str = ""
+) -> None:
+    """One access row; *denied* is the error code of a refusal the handler answered, and
+    *found* is ``None`` when the refusal came before any record was looked up."""
     caller = str(request.get("user") or "unknown")
     # The id is the caller's text until it has this gateway's shape.
     named = response_id if is_response_id(response_id) else "invalid"
@@ -142,9 +159,11 @@ async def _audit(request: web.Request, operation: str, response_id: str, found: 
         sel().log_api_access(
             caller=caller,
             operation=operation,
-            outcome="allowed",
+            outcome="denied" if denied else "allowed",
             source="crew_api",
-            resources=f"response={named} found={'yes' if found else 'no'}",
+            resources=f"response={named}"
+            + ("" if found is None else f" found={'yes' if found else 'no'}")
+            + (f" code={denied}" if denied else ""),
         )
 
     try:
@@ -159,6 +178,7 @@ async def _find(
     build: Callable[[dict[str, Any]], _Built],
     named: str | None = None,
     caller: Caller = OWNER,
+    scheduled_only: bool = False,
 ) -> _Built | None:
     """What *build* makes of the turn the path names, or ``None`` when it names none.
 
@@ -176,6 +196,8 @@ async def _find(
 
     *named* is the turn to read when the path names none (:func:`replay_turn`), and
     *caller* is whose turn it must be: a turn of another caller reads as absent.
+    With *scheduled_only*, a turn of *caller* that no schedule's run started raises
+    :class:`_NotScheduled`.
     """
     store: ResponseStore = request.app[STORE_KEY]
     response_id = request.match_info["response_id"] if named is None else named
@@ -191,6 +213,8 @@ async def _find(
             found = {**running, "stream": None, "running": True}
         if found is None:
             return None
+        if scheduled_only and found.get(SCHEDULE_FIELD) is not True:
+            raise _NotScheduled
         try:
             return build(_redacted(found))
         except _Invalid:
@@ -207,6 +231,9 @@ async def _find(
         # Off the loop: the disk read, the redaction and the building of an answer of
         # any size.
         built = await asyncio.to_thread(served)
+    except _NotScheduled:
+        await _audit(request, operation, response_id, True, "insufficient_scope")
+        raise
     except _Invalid:
         # The turn was found and read; only the request's own value was wrong.
         await _audit(request, operation, response_id, True)
@@ -317,10 +344,37 @@ async def _read(request: web.Request) -> web.StreamResponse:
             encode(event) for event in events if after is None or event["sequence_number"] > after
         ]
 
+    credential = request.get(CREDENTIAL_KEY)
+    scheduled_only = credential is not None and not any(map(credential.allows, _READS_ANY))
+    if (
+        scheduled_only
+        and credential is not None
+        and _SCHEDULES_ENTITLEMENT not in credential.entitlements
+    ):
+        await _audit(
+            request, operation, request.match_info["response_id"], None, "entitlement_required"
+        )
+        return contract_error(
+            403,
+            "entitlement_required",
+            f"needs the entitlement {_SCHEDULES_ENTITLEMENT}",
+            request_id_for(request),
+            extra={"entitlement": _SCHEDULES_ENTITLEMENT},
+        )
     try:
-        built = await _find(request, operation, answer, caller=caller_of(request))
+        built = await _find(
+            request, operation, answer, caller=caller_of(request), scheduled_only=scheduled_only
+        )
     except _Unreadable:
         return _unreadable(request)
+    except _NotScheduled:
+        # Its own grant's turn, which only a schedule's run lets this scope read.
+        return contract_error(
+            403,
+            "insufficient_scope",
+            f"needs {' or '.join(_READS_ANY)}; {_SCHEDULES_SCOPE} reads only schedule runs",
+            request_id_for(request),
+        )
     if built is None:
         return _missing(request)
     if isinstance(built, list):

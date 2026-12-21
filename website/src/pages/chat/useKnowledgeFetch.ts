@@ -127,6 +127,8 @@ export function useKnowledgeFetch(slotKey?: string | null) {
 
   const clearPending = useCallback(() => setPendingKnowledge(null), [])
   const clearResults = useCallback(() => { setSearchQuery(null); setQuery('') }, [])
+  // What `slot` has staged: the live selection while it is shown, else the one kept for it.
+  const pendingFor = useCallback((slot: string) => (slot === prevSlotRef.current ? pendingKnowledge : slotMapRef.current.get(slot) ?? null), [pendingKnowledge])
 
-  return { results, query, loading, error, retrySearch, pendingKnowledge, searchKnowledge, inject, clearPending, clearResults }
+  return { results, query, loading, error, retrySearch, pendingKnowledge, pendingFor, searchKnowledge, inject, clearPending, clearResults }
 }

@@ -21,8 +21,10 @@ import asyncio
 import base64
 import json
 import os
+import re
 import threading
 import zipfile
+from contextlib import nullcontext
 from typing import Any
 from unittest.mock import MagicMock, patch
 from urllib.parse import urlencode
@@ -31,6 +33,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from dashboard_owner_helpers import as_owner
+from named_cases_helpers import named_cases
 from ooxml_fixtures import docx_para, docx_table, write_docx
 from redaction_structured_cases import github_classic
 
@@ -940,9 +943,8 @@ _ITEM = '<w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr>{}</w:p>'
 _HEADING = '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>{}</w:p>'
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("fmt", ["text", "blocks"])
-@pytest.mark.parametrize(
+_NEARBY_INPUTS = named_cases(
+    "test_docx_nearby_inputs_preview_as_word_shows_them",
     ("body", "expected"),
     [
         (_p(_r("A", "<w:cr/>", "B")), "A\nB"),
@@ -959,10 +961,6 @@ _HEADING = '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>{}</w:p>'
         (_HEADING.format(_r("Part", "<w:br/>", "One")), "Part\nOne"),
     ],
 )
-async def test_docx_nearby_inputs_preview_as_word_shows_them(
-    tmp_path, mock_sel, fmt, body, expected
-):
-    assert await _shown(tmp_path, body, fmt) == expected
 
 
 @pytest.mark.asyncio
@@ -1010,12 +1008,18 @@ async def test_docx_layout_changes_no_character_but_newlines_and_tabs(tmp_path, 
     assert shown != glued and _separators_put_in(shown, glued)
 
 
-def test_docx_layout_redacts_a_few_times_the_text_however_breaks_cut_it(tmp_path):
-    """Tokens cut so each is found only at the last try, one a paragraph, cost about 3
-    redactions of the text, and of the blocks' text, which share one budget."""
+@pytest.mark.parametrize("by", ["tabs", "a move"])
+def test_docx_layout_redacts_a_few_times_the_text_however_breaks_cut_it(tmp_path, by):
+    """Tokens cut so each is found only at the last try, one a paragraph, by tabs or by a
+    move's old place too, cost about 3 redactions of the text, and of the blocks' text,
+    which share one budget."""
     words = " plain words that stay as they are "
     tokens = [github_classic(seed=seed) for seed in range(200)]
-    cut = [_p(_r(words), *[_r("<w:tab/>", p) for p in [*t[:32], t[32:], words]]) for t in tokens]
+
+    def piece(n: int, text: str) -> str:  # with a move, every other piece in its old place
+        return _moved(_r("<w:tab/>", text)) if by == "a move" and n % 2 else _r("<w:tab/>", text)
+
+    cut = [_p(_r(words), *map(piece, range(1, 35), [*t[:32], t[32:], words])) for t in tokens]
     write_docx(str(tmp_path / "cut.docx"), "".join(cut))
     raw = files_mod.extract_text(str(tmp_path / "cut.docx"), layout=True)
     blocks, _ = files_mod.extract_blocks(str(tmp_path / "cut.docx"), layout=True)
@@ -1057,3 +1061,226 @@ def test_docx_readers_that_do_not_ask_for_the_layout_get_the_glued_text(tmp_path
     assert type(text) is str and text == "\n".join(lines)
     assert ["".join(r["text"] for r in b["runs"]) for b in blocks] == lines
     assert {type(r["text"]) for b in blocks for r in b["runs"]} == {str}
+
+
+# A tracked move's old place (w:moveFrom) is read and redacted as the glued text always
+# was, then left out of the preview at cuts outside every mask.
+_MOVED = "2. Payment. Fees are due within 30 days."
+_TERM = "1. Term. This agreement runs for two years."
+_NOTICES = "3. Notices. Notices go to the addresses above."
+_MASK = re.compile(r"\[REDACTED[^\]]*\]")
+_S1, _S2 = _SECRET[:_HALF], _SECRET[_HALF:]
+_BOLD_NOW = f"<w:rPr><w:b/><w:rPrChange {_REV}><w:rPr/></w:rPrChange></w:rPr>"
+_END = '<w:move{}RangeEnd w:id="1"/>'
+_BOX = "<w:r><w:pict><w:txbxContent>{}</w:txbxContent></w:pict></w:r>"
+_CUTS = [(a, _SECRET[4:]) for a in ("ghp_", "sk-", "AKIA", "xoxb-", "token=", "ab+/", "ab")]
+_CUTS += [("token", "=" + _LITERAL), ("ab", "/cd=="), (_S1, _S2)]
+
+
+def _moved(*runs: str) -> str:
+    return f"<w:moveFrom {_REV}>{''.join(runs)}</w:moveFrom>"
+
+
+def _to(*runs: str) -> str:
+    return f"<w:moveTo {_REV}>{''.join(runs)}</w:moveTo>"
+
+
+#: Clause 2 moved below clause 3 as Word writes it, then a tracked deletion and insertion.
+_CONTRACT = (
+    _p(_r(_TERM))
+    + _p(f'<w:moveFromRangeStart {_REV} w:name="m"/>', _moved(_r(_MOVED)), _END.format("From"))
+    + _p(_r(_NOTICES))
+    + _p(f'<w:moveToRangeStart {_REV} w:name="m"/>', _to(_r(_MOVED)), _END.format("To"))
+    + _p(
+        _r("Fees are "),
+        f"<w:del {_REV}>{_r('<w:delText>not </w:delText>')}</w:del>",
+        f"<w:ins {_REV}>{_r('only ')}</w:ins>",
+        _r("refundable once."),
+    )
+)
+_SEE = _p(_r("Before"), _moved(_r("see", "<w:br/>", "below")), _r("After"))
+
+
+def _layout_off():
+    """The preview read without the walk's layout: main's glued text, both places."""
+
+    def off(read):
+        return lambda *args, **kwargs: read(*args, **{**kwargs, "layout": False})
+
+    texts, blocks = off(files_mod.extract_text), off(files_mod.extract_blocks)
+    return patch.multiple(files_mod, extract_text=texts, extract_blocks=blocks)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fmt", ["text", "blocks"])
+async def test_docx_tracked_move_is_previewed_once_at_its_new_place(tmp_path, mock_sel, fmt):
+    shown = await _shown(tmp_path, _CONTRACT, fmt)
+    assert shown.split("\n") == [_TERM, _NOTICES, _MOVED, "Fees are only refundable once."]
+    blocks, _ = files_mod.extract_blocks(str(tmp_path / "laid.docx"), layout=True)
+    assert len(files_mod._redact_blocks(blocks)) == len(blocks) - 1 == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fmt", ["text", "blocks"])
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        *_NEARBY_INPUTS,
+        (_p(_r("Keep "), _moved(_r("moved ")), _r("end")), "Keep end"),
+        (_CELL.format(_p(_moved(_r("Old cell")))), "B"),  # a move inside a table cell
+        (_CELL.format(_p(_r("Stays")) + _p(_moved(_r("Went")))), "Stays\nB"),
+        # Across paragraphs, their marks moved too; with formatting changed; with an
+        # insertion nested in each place, which goes with its place.
+        (
+            _p(f"<w:pPr><w:rPr><w:moveFrom {_REV}/></w:rPr></w:pPr>", _moved(_r("First")))
+            + _p(_moved(_r("Second")))
+            + _p(_r("X"))
+            + _p(_to(_r("First")))
+            + _p(_to(_r("Second"))),
+            "X\nFirst\nSecond",
+        ),
+        (_p(_moved(_r(_BOLD_NOW, "Bold"))) + _p(_to(_r(_BOLD_NOW, "Bold"))), "Bold"),
+        (
+            _p(_moved(_r("Old "), f"<w:ins {_REV}>{_r('added')}</w:ins>"), _r("X"))
+            + _p(_to(_r("New "), f"<w:ins {_REV}>{_r('added')}</w:ins>")),
+            "X\nNew added",
+        ),
+        (_p(_moved(f"<w:hyperlink>{_r('link')}</w:hyperlink>"), _r("X")), "X"),
+        (_ITEM.format(_moved(_r("Item moved"))) + _ITEM.format(_r("Item kept")), "Item kept"),
+        (_HEADING.format(_moved(_r("Old title"))) + _p(_r("X")), "X"),
+        # A break before the old place goes before the next text kept, one in it goes
+        # with it, one in the new place stays, and a deleted one stays out.
+        (_p(_r("A", "<w:br/>"), _moved(_r("B")), _r("C")), "A\nC"),
+        (_p(_r("A "), _moved(_r("B", "<w:br/>", "C", "<w:tab/>")), _r("D")), "A D"),
+        (_p(_moved(_r("A")), _r("<w:br/>", "B")), "B"),
+        (_p(_to(_r("A", "<w:br/>", "B"))), "A\nB"),
+        (_p(_to(_r("A"), f"<w:del {_REV}>{_r('<w:br/>')}</w:del>", _r("B"))), "AB"),
+        # A text box after an old place, and one holding it: no newline before the text kept.
+        (_p(_moved(_r("Old")), _BOX.format(_p(_r("Box")))), "Box"),
+        (_p(_BOX.format(_p(_moved(_r("Old")))), _r("After")), "After"),
+        # An old place stays where neither character beside a cut is blank, whatever they are
+        # (a key's prefix, a token's halves, a label and value, base64), breaks too; else it goes.
+        *[(_p(_r(a), _moved(_r(" (see) ")), _r(b)), f"{a} (see) {b}") for a, b in _CUTS],
+        (_p(_r("a"), _moved(_r("X")), _r(_BOLD_NOW, "b"), _moved(_r("Y")), _r("c")), "aXbYc"),
+        (_CELL.format(_p(_r("ab"), _moved(_r("X")), _r("cd"))), "abXcd\nB"),
+        (_p(_moved(_r("ab")), _r("cd"), _moved(_r("ef"))), "cd"),
+        (_p(_r("x "), _moved(_r("a")), _r("bc"), _moved(_r(" d ")), _r("ef")), "x bc d ef"),
+        (_SEE, "Beforesee\nbelowAfter"),
+        (_p(_r("a"), _moved(_r("b", "<w:tab/>")), _r("c")), "ab\tc"),
+        (_p(_r("a"), _moved(_r("<w:br/>")), _r("b")), "a\nb"),
+    ],
+)
+async def test_docx_breaks_tabs_and_a_tracked_move_preview_as_word_shows_them(
+    tmp_path, mock_sel, fmt, body, expected
+):
+    assert await _shown(tmp_path, body, fmt) == expected
+
+
+#: A heading, a list item and a whole list read all in a move's old place.
+_KINDS = (
+    _HEADING.format(_moved(_r("Old title")))
+    + _ITEM.format(_moved(_r("Item moved")))
+    + _ITEM.format(_r("Item kept"))
+    + _p(_r("X"))
+    + _ITEM.format(_moved(_r("Only item")))
+)
+
+
+@pytest.mark.parametrize("redact", [None, lambda text: ""], ids=["redactor", "no text back"])
+def test_docx_only_a_block_read_all_in_an_old_place_is_left_out(tmp_path, mock_sel, redact):
+    """By the walk's mark, whatever the block's redaction returns."""
+    write_docx(str(tmp_path / "moved.docx"), _KINDS)
+    blocks, _ = files_mod.extract_blocks(str(tmp_path / "moved.docx"), layout=True)
+    with patch.object(files_mod, "redact", redact or files_mod.redact):
+        out, item = files_mod._redact_blocks(blocks), files_mod.redact("Item kept")
+    assert [b["type"] for b in blocks] == ["heading", "list", "paragraph", "list"]
+    assert [b["type"] for b in out] == ["list", "paragraph"] and out[0]["items"] == [item]
+
+
+#: (body, the glued text the preview keeps, a moved text, how often it shows): a mask
+#: reaching into the old place keeps the moved words there, as main shows them.
+_EDGES = [
+    (
+        _p(_r(f"Token: {_S1}"), _moved(_r(_S2))) + _p(_to(_r(_S2))),
+        f"Token: {_SECRET}\n{_S2}",
+        _S2,
+        1,
+    ),
+    (_p(_r(f"see {_S1}"), _moved(_r(_S2))) + _p(_to(_r(_S2))), f"see {_SECRET}\n{_S2}", _S2, 1),
+    (
+        _p(_moved(_r("Password: ")), _r(_LITERAL)) + _p(_to(_r("Password: "))),
+        f"Password: {_LITERAL}\nPassword: ",
+        "Password: ",
+        2,
+    ),
+    (
+        _p(_r("Password: "), _moved(_r(_LITERAL))) + _p(_to(_r(_LITERAL))),
+        f"Password: {_LITERAL}\n{_LITERAL}",
+        _LITERAL,
+        1,
+    ),
+    (
+        _p(_r("Password:")) + _p(_moved(_r("Notes"))) + _p(_r(_LITERAL)) + _p(_to(_r("Notes"))),
+        f"Password:\n{_LITERAL}\nNotes",
+        "Notes",
+        1,
+    ),
+    (_p(_r("Token:"), _moved(_r(_S1, "<w:br/>", _S2)), _r(".")), f"Token:{_SECRET}.", _S2, 0),
+    (_p(_r("x "), _moved(_r("ab", "<w:br/>", _S1)), _r(f"{_S2} y")), f"x ab{_SECRET} y", "ab", 1),
+    # The old place masked whole goes whole, its mask with it.
+    (
+        _p(_moved(_r(f"Token: {_SECRET}"))) + _p(_to(_r(f"Token: {_SECRET}"))),
+        f"Token: {_SECRET}",
+        _SECRET,
+        0,
+    ),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fmt", ["text", "blocks"])
+@pytest.mark.parametrize(("body", "kept", "moved", "copies"), _EDGES)
+async def test_docx_a_move_comes_out_only_outside_every_mask(
+    tmp_path, mock_sel, fmt, body, kept, moved, copies
+):
+    """Main's masks, none cut or added, and no text main masks shown."""
+    shown = await _shown(tmp_path, body, fmt)
+    with _layout_off():
+        glued = await _shown(tmp_path, body, fmt)  # main's preview: both places
+    assert shown == files_mod.redact(kept) and shown.count(moved) == copies
+    masks = iter(_MASK.findall(glued))
+    assert all(mask in masks for mask in _MASK.findall(shown))
+    assert all(part not in shown for part in (_S1, _S2, _LITERAL) if part not in glued)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fmt", ["text", "blocks"])
+async def test_docx_a_move_reaches_the_redactor_as_main_reads_it(tmp_path, mock_sel, fmt):
+    """Each text the preview redacts, and what redaction returns, is the walk's without
+    the layout, a move's old place in it: main's glued text (pinned in the next test)."""
+    cell = _CELL.format(_p(_r("Stays")) + _p(_moved(_r("Went"))))
+    body = _CONTRACT + "".join(edge[0] for edge in _EDGES) + _KINDS + cell
+    body += _p(_moved(_r("Old")), _BOX.format(_p(_r("Box"))))
+    seen: dict[bool, list[tuple[str, str]]] = {True: [], False: []}
+    lay_out = files_mod._lay_out
+    for layout, calls in seen.items():
+
+        def spy(raw, shown, *budget, calls=calls):
+            calls.append((str(raw), shown))
+            return lay_out(raw, shown, *budget)
+
+        with patch.object(files_mod, "_lay_out", spy), nullcontext() if layout else _layout_off():
+            await _shown(tmp_path, body, fmt)
+    assert seen[True] == seen[False]
+    assert sum(raw.count(_MOVED) for raw, _ in seen[True]) == 2
+    assert sum(len(_MASK.findall(shown)) for _, shown in seen[True]) == 8
+
+
+def test_docx_readers_that_do_not_ask_for_the_layout_get_both_places_of_a_move(tmp_path):
+    write_docx(str(tmp_path / "moved.docx"), _CONTRACT)
+    text = files_mod.extract_text(str(tmp_path / "moved.docx"))
+    blocks, _ = files_mod.extract_blocks(str(tmp_path / "moved.docx"))
+    lines = [_TERM, _MOVED, _NOTICES, _MOVED, "Fees are only refundable once."]
+    assert type(text) is str and text == "\n".join(lines)
+    assert ["".join(r["text"] for r in b["runs"]) for b in blocks] == lines
+    assert _clean_text(text, 100_000)[0].count(_MOVED) == 2  # the chat attachment

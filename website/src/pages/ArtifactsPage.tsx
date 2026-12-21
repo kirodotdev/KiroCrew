@@ -8,7 +8,7 @@ import { DndContext, DragOverlay, MeasuringStrategy, type DragEndEvent, type Dra
 import SegmentedControl from '../components/SegmentedControl'
 import { api } from '../api/client'
 import { PageHeader, Btn, SearchInput, EmptyState, Input } from '../components/ui'
-import ErrorNotice from '../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../components/ErrorNotice'
 import SimpleSelect from '../components/SimpleSelect'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '../components/ui/dropdown-menu'
@@ -1034,7 +1034,7 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
         ] as const).map(([q, id]) => q.isError && !(id === 'all-tags' && errMessage) && (
           <div key={id} className="mb-4 flex items-start gap-2">
             <ErrorNotice message={asMessage(q.error)} askAgent={handoffSafe} className="flex-1" />
-            <Btn onClick={() => q.refetch()} className="shrink-0">{i18nT('pages.artifactsPage.retry')}</Btn>
+            <HiddenWhileWaiting message={asMessage(q.error)}><Btn onClick={() => q.refetch()} className="shrink-0">{i18nT('pages.artifactsPage.retry')}</Btn></HiddenWhileWaiting>
           </div>
         ))}
         {/* The public-web links on the entries come from one site listing. */}

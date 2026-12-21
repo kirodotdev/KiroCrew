@@ -7,7 +7,8 @@ Each function here whose first parameter is ``self`` is a ``ClaudeAcpClient`` me
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_claude_inline_settings``, ``_claude_local_settings_excluded``,
+Instance fields written: ``_claude_inline_project_asks``, ``_claude_inline_settings``,
+``_claude_local_settings_excluded``,
 ``_claude_project_tier_by_hold``, ``_claude_rules_past_budget``, ``_claude_settings_authored``,
 ``_claude_settings_claim_unrevoked``, ``_claude_settings_dir_identity``, ``_claude_settings_shared``,
 ``_claude_settings_written``, ``_claude_tools_withheld_reason``, ``_permission_surface_share_validated``,
@@ -33,14 +34,17 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew import model_registry, pinned_fs
 from kiro_crew.acp import seed_provenance
 from kiro_crew.acp.claude_settings_sources import (
+    a_source_chooses_default_mode,
     other_sources_define_available_models,
     user_models_a_family_entry_covers,
 )
 from kiro_crew.acp.client_claude_file_asks import _prepare_claude_write_asks
 from kiro_crew.acp.client_claude_session import (
     _CLAUDE_GATE_ASK_RULES,
+    _CLAUDE_PINNED_MODE,
     _CLAUDE_SCHEDULER_ASK_RULES,
     _claude_carries_gate_asks,
+    _claude_seed_text,
     _prepare_claude_credential_asks,
 )
 from kiro_crew.acp.runtime_models import DEFAULT_MODEL
@@ -395,6 +399,12 @@ def _render_claude_settings_payload(self: ClaudeAcpClient) -> str:
     perms: dict[str, Any] = {}
     if self._permission_mode:
         perms["defaultMode"] = self._permission_mode
+    elif not a_source_chooses_default_mode(Path(self._work_dir)):
+        # With no file naming a mode, claude-agent-acp 0.101.0 and later start the
+        # session in ``auto``, where Claude's classifier decides every call no ask rule
+        # below names (an MCP call, for one) without asking Crew's gate. The asking mode
+        # keeps the start the adapter had before.
+        perms["defaultMode"] = _CLAUDE_PINNED_MODE
     # Same resolution as the wire array: a project-only agent's disabledTools
     # are a restriction, and resolving only the user level would drop them. A
     # crewmate's worker reads its own per-session spec, keyed by the session.
@@ -515,7 +525,7 @@ def _render_claude_settings_payload(self: ClaudeAcpClient) -> str:
     adopted = getattr(self, "_adopted_substitute_model", None)
     if adopted and self._model == adopted:
         data["model"] = adopted
-    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    return _claude_seed_text(data)
 
 
 def _substitution_retry_model(self: ClaudeAcpClient, substitute: str) -> str:
@@ -644,6 +654,7 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
     self._claude_local_settings_excluded = False
     self._claude_project_tier_by_hold = False
     self._claude_inline_settings = None
+    self._claude_inline_project_asks = frozenset()
     self.claude_mode_pinned_notice = ""
     self._claude_tools_withheld_reason = None
     self._claude_rules_past_budget = False

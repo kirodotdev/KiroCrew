@@ -116,12 +116,12 @@ DASHBOARD_VALUE_BYTES = 8 * 1024
 
 #: Distinct field names one slot's agentic fold retains a value for.
 #:
-#: The manifest's own cap is 24 fields (``manifest.MAX_FIELDS``) and this is wider
+#: The manifest's own cap is 64 fields (``manifest.MAX_FIELDS``) and this is wider
 #: on purpose: a crewmate that edits its copy keeps values written under the
 #: PREVIOUS field set, and evicting those the moment a field is renamed would
 #: throw away a value the next edit may restore. Eviction is least-recently
 #: written, so what survives is what the crewmate is still writing.
-DASHBOARD_VALUE_LIMIT = 64
+DASHBOARD_VALUE_LIMIT = 128
 
 DASHBOARD_FOLD_NAME = "agentic"
 
@@ -130,10 +130,9 @@ DASHBOARD_FOLD_NAME = "agentic"
 #: A BOUND on a fold that grows with agent error, which is the one input nobody
 #: controls: a wedged agent writing a generated field name per cycle would
 #: otherwise put an unbounded set of groups into retained state. Fifty is far more
-#: than a real crewmate produces -- a manifest declares at most 24 fields, so a
-#: crewmate cannot be wrong in many more ways than that plus a few typos -- and
-#: eviction is least-recently-seen, so the groups kept are the mistakes still
-#: being made.
+#: than a real crewmate produces at once -- a write is refused on the few fields it
+#: is currently getting wrong, not on every field it declares -- and eviction is
+#: least-recently-seen, so the groups kept are the mistakes still being made.
 MISTAKE_GROUP_LIMIT = 50
 
 #: Corrections one mistake group remembers.

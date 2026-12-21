@@ -455,11 +455,14 @@ async def api_session_directive(request: web.Request) -> web.Response:
             status=400,
         )
     if tool in session_environment.LOCAL_ONLY_CORE_TOOLS:
-        # The replay's remote-workspace guard would read the choices store on this
-        # loop; look it up in a thread and hand the replay the answer.
+        # Both reads run off this loop: placement first, then the replay, which reads
+        # that answer (its thread starts in a copy of this context) and, for
+        # set_project, the mapped-drive table.
         remote = await asyncio.to_thread(session_environment.session_runs_remotely, session_key)
         with session_environment.known_placement(session_key, remote):
-            derived = mcp_core.derive_directive(tool, raw_args, session_key)
+            derived = await asyncio.to_thread(
+                mcp_core.derive_directive, tool, raw_args, session_key
+            )
     else:
         derived = mcp_core.derive_directive(tool, raw_args, session_key)
     if derived is None:
@@ -488,14 +491,13 @@ async def api_session_directive(request: web.Request) -> web.Response:
         )
         return web.json_response({"error": str(exc), "code": "invalid_directive"}, status=400)
     # Whether the caller's running turn has already streamed reply text, so the
-    # tool can tell the model that text was shown. Read from the session's own
-    # dashboard tab; a session with none (a channel or cron session) reports False.
+    # tool can tell the model that text was shown. Read from the dashboard tab
+    # showing the session (``_displaying_slot``, so a Task Runner result chat and
+    # a workflow result tab are found); a session with none (a channel or cron
+    # session) reports False.
     # shortcut: the text chunks normally reach the runner before the tool runs, but
     # nothing orders the two; a chunk still in the pipe reads as no text.
-    from kiro_crew.dashboard.chat_utils import dashboard_slot_key
-
-    slot_name = dashboard_slot_key(session_key)
-    slot = request.app["state"].get_slot(slot_name) if slot_name else None
+    slot = _displaying_slot(request.app["state"], session_key)
     wrote_text = getattr(slot, "_turn_wrote_text", False) is True
     return web.json_response({"ok": True, "id": record_id, "turn_wrote_text": wrote_text})
 

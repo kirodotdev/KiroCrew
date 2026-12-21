@@ -81,6 +81,7 @@ from kiro_crew.dashboard.handlers.terminal_session import (
     _TerminalSession,
 )
 from kiro_crew.dashboard.handlers.terminal_shell import (
+    _cmd_cwd,
     _is_bash_shell,
     _is_windows_powershell,
     _pty_child_env,
@@ -488,6 +489,9 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
         - Client→Server: {"type":"resize","cols":N,"rows":N}
         - Client→Server: {"type":"ping"}
         - Server→Client: {"type":"pong"}
+        - Server→Client: {"type":"size","cols":N,"rows":N} -- before a
+          reconnect's replay: the PTY's size, which the replayed output was
+          drawn for.
         - Server→Client: {"type":"exit","status":N|null} -- the shell exited on
           its own; the socket closes with 4001 and the session is reaped, so
           the client closes the tab instead of redialing. ``status`` is null
@@ -791,6 +795,7 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
             env = _pty_child_env({"KIROCREW_TERMINAL": "1"})
             if _is_windows_powershell(shell):
                 env = platform_compat.windows_powershell_env(env)
+            cwd = await _cmd_cwd(shell, cwd)
             argv = _windows_shell_argv(shell, cwd)
             if remote_argv is not None:
                 argv, cwd = remote_argv, os.path.expanduser("~")
@@ -1626,6 +1631,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.dashboard.handlers.terminal_shell import (  # noqa: F401
         _CMD_UNC_NOTICE,
+        _is_cmd_shell,
         _is_unc,
     )
     from kiro_crew.dashboard.handlers.terminal_transport import (  # noqa: F401

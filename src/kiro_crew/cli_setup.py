@@ -17,7 +17,6 @@ from slack_sdk.errors import SlackApiError
 from slack_sdk.web import WebClient
 
 from kiro_crew import platform_compat, slack_manifest
-from kiro_crew.acp.client import KIRO_CLI_BIN
 from kiro_crew.agent_sdk import kas_bundle
 from kiro_crew.cli_chat import _ensure_default_agent_in_config
 from kiro_crew.cli_setup_chat_folder import dashboard_chat_folder_lines
@@ -210,7 +209,7 @@ def _ensure_prerequisites() -> bool:
     # calls a missing one not needed, and setup says the same.
     if not shutil.which("node"):
         _header()
-        if kas_bundle.kas_bundle_route():
+        if kas_bundle.kas_selected_for_every_role():
             engine = kas_bundle.installed_bundle()
             own = f"Node {engine.node_version}" if engine and engine.node_version else "Node"
             print(f"  ⏭  node not on PATH; not needed (KAS runs its engine bundle's own {own})\n")
@@ -219,15 +218,27 @@ def _ensure_prerequisites() -> bool:
                 f"  ⚠️  node not found on PATH — install Node.js >= v{format_node_version(MIN_NODE_VERSION)} from https://nodejs.org\n"
             )
 
-    # kiro-cli is the agent backend. Note its absence so the user can install it.
-    if not shutil.which(KIRO_CLI_BIN):
+    # Every KAS chat runs Crew's own engine on Crew's own sign-in, so setup names
+    # that sign-in, never kiro-cli, in every edition.
+    if not _crew_signed_in():
         _header()
         print(
-            "  ℹ️  kiro-cli not found on PATH — install it (the agent backend) "
-            "and run 'kiro-cli login'.\n"
+            "  ℹ️  Kiro is not signed in. Sign in on the dashboard's Kiro account page, "
+            "or run 'kirocrew kas login'.\n"
         )
 
     return True
+
+
+def _crew_signed_in() -> bool:
+    """Whether Kiro Crew's own sign-in serves the engine. True when unknown: a hint
+    that cannot be checked is not printed."""
+    try:
+        from kiro_crew.agent_sdk.engine_sign_in import NONE, engine_sign_in
+
+        return engine_sign_in(warn=False).kind != NONE
+    except Exception:  # noqa: BLE001 - an unreadable vault prints no hint
+        return True
 
 
 def _find_electron_dir() -> Path | None:
@@ -640,7 +651,12 @@ def _setup_workspace_dir() -> None:
     the reason :func:`_prompt_verified_slack_value` gives: a re-ask would read the
     next line of a piped answer file.
     """
-    platform_default = _default_workspace_base() / _WORKSPACE_DIR_NAME
+    try:
+        platform_default = _default_workspace_base() / _WORKSPACE_DIR_NAME
+    except OSError:
+        # The macOS probe of /Volumes/workplace raises when /Volumes cannot be
+        # searched; setup is the step the start-up fallback warning names.
+        platform_default = Path.home() / "workplace" / _WORKSPACE_DIR_NAME
     default = platform_default
     label = "Default"
     configured = _read_saved_workspace_dir(_workspace_dir_file())
@@ -744,10 +760,12 @@ def _verify_slack_secret(key: str, token: str) -> tuple[bool | None, str]:
     vault secret it names; one that cannot be resolved is rejected without a
     call to Slack.
     """
+    from kiro_crew.slack.web_api import proxy_kwargs
+
     token = resolve_env_credential(key, token)
     if not token:
         return False, "the secret:// reference cannot be resolved from the vault"
-    client = WebClient(token=token, timeout=_SLACK_VERIFY_TIMEOUT)
+    client = WebClient(token=token, **proxy_kwargs(timeout=_SLACK_VERIFY_TIMEOUT))
     try:
         if key == CRED_SLACK_APP_TOKEN:
             client.apps_connections_open(app_token=token)
@@ -781,9 +799,11 @@ def _verify_slack_owner_id(bot_token: str, owner_id: str) -> tuple[bool | None, 
             "not a member ID — 'C…' is a channel and 'B…' is a bot; yours starts "
             "with U (or W on Enterprise Grid), from your profile → ⋯ More → Copy member ID"
         )
+    from kiro_crew.slack.web_api import proxy_kwargs
+
     client = WebClient(
         token=resolve_env_credential(CRED_SLACK_BOT_TOKEN, bot_token),
-        timeout=_SLACK_VERIFY_TIMEOUT,
+        **proxy_kwargs(timeout=_SLACK_VERIFY_TIMEOUT),
     )
     try:
         resp = client.users_info(user=owner_id)

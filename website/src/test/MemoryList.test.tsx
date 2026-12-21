@@ -1,8 +1,10 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { memoryRecordParams } from '../api/client/memory'
-import { ApiError } from '../api/apiError'
+import { ApiError, friendlyErrText } from '../api/apiError'
+import { noteTransportResponse } from '../api/transportHealth'
+import ConnectionBanner from '../components/ConnectionBanner'
 
 /**
  * The memory page's record list: it asks the records route for a sorted page
@@ -66,6 +68,33 @@ describe('the memory list selection', () => {
     await waitFor(() => expect(lastView()[1]).toEqual({ q: '', kind: 'episode' }))
     await waitFor(() => expect(screen.getByText('Selected: 0')).toBeVisible())
     expect(within(screen.getByRole('toolbar')).getByRole('button', { name: /^Edit/ })).toBeDisabled()
+  })
+
+  it('keeps hand-picked rows when the local day turns over with no date range set', async ({ onTestFinished }) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    vi.setSystemTime(new Date(2026, 11, 18, 23, 59, 50))
+    renderWithProviders(<List selecting />)
+    fireEvent.click(await screen.findByRole('checkbox', { name: /^Select memory: Work in a worktree/ }))
+    expect(screen.getByText('Selected: 1')).toBeVisible()
+    vi.setSystemTime(new Date(2026, 11, 19, 0, 0, 5))
+    // The same day check the midnight timer runs.
+    fireEvent(document, new Event('visibilitychange'))
+    expect(screen.getByText('Selected: 1')).toBeVisible()
+  })
+
+  it('keeps a custom date range on the days it names when the browser changes time zone', async ({ onTestFinished }) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers(); vi.unstubAllEnvs() })
+    vi.stubEnv('TZ', 'America/New_York')
+    vi.setSystemTime(new Date('2026-12-19T06:30:00Z'))
+    sessionStorage.setItem(`kirocrew:memory-page-view:${STORE}`, JSON.stringify({ q: '', kind: 'all', sort: 'updated', order: 'desc', filters: {}, mode: 'words', range: { preset: 'custom', from: '2026-12-18', to: '2026-12-18' } }))
+    renderWithProviders(<List selecting />)
+    await waitFor(() => expect(lastView()[1].filters.since).toBe('2026-12-18T05:00:00.000Z'))
+    // Los Angeles is still on Dec 18, so the same day check sees the day change.
+    vi.stubEnv('TZ', 'America/Los_Angeles')
+    fireEvent(document, new Event('visibilitychange'))
+    await waitFor(() => expect(lastView()[1].filters).toEqual({ since: '2026-12-18T08:00:00.000Z', until: '2026-12-19T08:00:00.000Z' }))
   })
 })
 
@@ -287,4 +316,34 @@ describe('a confidence change while its answer loads', () => {
     await waitFor(() => expect(screen.getByRole('list', { name: 'Memories' })).toHaveAttribute('aria-busy', 'true'))
     expect(screen.getByText('Work in a worktree')).toBeInTheDocument()
   })
+})
+
+describe('a failed read while the gateway cannot be reached', () => {
+  const RELAY_429 = '{"reason":"rate_limited","message":"Too many requests. Slow down."}'
+  const NOW = new Date('2026-01-01T00:00:00Z').getTime()
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("hides the list's Retry beside the wait line, and brings it back with the card", async () => {
+    api.memoryRecords.mockRejectedValue(new Error(`${friendlyErrText(429, RELAY_429)} Waiting for your Crew to answer.`))
+    renderWithProviders(<><ConnectionBanner covered={false} /><List /></>)
+    // The records read is retried once (memoryQueryRetry) before its notice and Retry show.
+    expect(await screen.findByRole('button', { name: 'Retry memory access' }, { timeout: 15000 })).toBeVisible()
+    await act(async () => {
+      await noteTransportResponse('/api/memory/records', new Response(RELAY_429, { status: 429, headers: { 'Retry-After': '30' } }), NOW)
+    })
+    expect(screen.getByTestId('transport-wait')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Retry memory access' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Retry now' })).toBeVisible()
+    await act(async () => {
+      await noteTransportResponse('/api/memory/records', new Response('{}', { status: 200 }), NOW + 1_000)
+    })
+    expect(screen.queryByTestId('transport-wait')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Retry memory access' })).toBeVisible()
+  }, 30000)
 })

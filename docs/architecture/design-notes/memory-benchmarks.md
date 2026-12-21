@@ -86,10 +86,12 @@ outrank a marginally-relevant recent memory, however relevant it is.**
 > not.** The harness excludes all **446 LoCoMo adversarial items**
 > (`BenchQuery.scorable_retrieval`): every one is `unanswerable` and carries gold
 > evidence, and the correct behaviour for them is *refusal*, so scoring retrieval there
-> would count 22.6% of the population with the sign flipped. That leaves **1 531**
-> scorable queries. The `now` arm is measured on them (55.2 min,
-> `null_embeddings = 0`); the `anchored` figures below come from the pre-correction
-> population of 1 977 queries and are marked as such.
+> would count 22.6% of the population with the sign flipped. That leaves **1 535**
+> scorable queries. The `now` arm below was measured on 1 531 of them (55.2 min,
+> `null_embeddings = 0`), before the adapter split evidence entries that join several
+> `dia_id`s (which adds 4 queries to the scored set) and before ingest keyed padded turns
+> on the text the store keeps (which attributes them again); the `anchored` figures come
+> from the pre-correction population of 1 977 queries and are marked as such.
 
 Measured with the **real Qwen3-Embedding-0.6B model** (`qwen3-embedding:0.6b@1024`,
 `sqlite_cosine` backend, `null_embeddings = 0`), same corpus / ranker / embedder, the
@@ -292,14 +294,16 @@ recall metric that includes them rewards exactly the wrong outcome — and since
 `not unanswerable`. The rule lives on the property rather than at the two filter sites
 so the retrieval loop and the `skipped_unscorable` count cannot disagree, and so a third
 caller cannot forget half of it. `test_bench_round12.py` pins the resulting population
-(1 531 of 1 986) against the cached corpus, so a corpus revision that moves it fails a
+(1 535 of 1 986) against the cached corpus, so a corpus revision that moves it fails a
 test instead of silently changing what the published figures mean.
 
-The 455 excluded queries are reported **by reason**, because the two reasons mean
+The 451 excluded queries are reported **by reason**, because the two reasons mean
 opposite things: **446 are unanswerable by design** (the dataset working as intended) and
-**9 have no resolvable gold** (the dataset's own bookkeeping failing — a `dia_id` present
-in no conversation). Counting `unanswerable` over the already-filtered results would
-always give zero and print the whole 455 as "with no resolvable gold" — inviting the
+**5 have no resolvable gold** (the dataset's own bookkeeping failing — an empty evidence
+list, or a `dia_id` present in no conversation). An evidence entry that joins several
+`dia_id`s in one string (`"D8:6; D9:17"`, `"D9:1 D4:4 D4:6"`) is split into its parts, so it
+is not counted here. Counting `unanswerable` over the already-filtered results would
+always give zero and print the whole 451 as "with no resolvable gold" — inviting the
 reader to distrust the corpus rather than read the denominator. `test_bench_round17.py` pins both counts.
 
 Judging refusal behaviour on those 446 items is a different measurement — it needs an
@@ -373,7 +377,9 @@ index in the same function, so **on a host without faiss, near-duplicate dedup n
 runs at all and `dedup_threshold` is dead config in both directions**. Semantic
 near-duplicates accumulate unbounded there; byte-identical text is always dropped
 everywhere. `--no-dedup` therefore relaxes near-duplicate rejection only, and only
-where FAISS is present. Refused fragments are counted either way, and gold ones
+where FAISS is present. Refused fragments are counted either way, and so is a
+written one a later write removed (a longer near-duplicate merges over the row it
+matches; the capacity cap evicts the oldest). Gold ones of scored queries are
 reported separately, so an unreachable recall ceiling is visible rather than
 silent.
 

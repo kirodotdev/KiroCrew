@@ -358,7 +358,7 @@ describe('Settings > Developer > Feature Previews', () => {
     vi.spyOn(api, 'kirocrewConfig').mockResolvedValue({ managed_env_available: true } as never)
     // The Shared Crew card draws only for the owner; a 404 leaves it out of the census.
     vi.spyOn(api, 'sharedCrewPreview').mockResolvedValue(null)
-    // The channel-servers row reads the gateway status the same way (its restart baseline).
+    // The Slack v2 row reads the gateway status the same way (its restart baseline).
     vi.spyOn(api, 'status').mockResolvedValue({} as never)
     vi.spyOn(api, 'getDecisionsConsent').mockResolvedValue({
       enabled: false, endpoint: '', configured_endpoint: 'https://api.typesafe.ai/v1/systemone', permits: false,
@@ -424,7 +424,8 @@ describe('Settings > Developer > Feature Previews', () => {
     })
 
   /** Declared rows the stubbed state does not draw, because their gate is closed. */
-  const ROWS_GATED_OFF_IN_STUB = new Set(['Remote dispatch', 'Shared Crew', 'Wake bots to update out-of-date fields'])
+  // The long-commands row draws only while the KAS background jobs preview is on.
+  const ROWS_GATED_OFF_IN_STUB = new Set(['Move long commands to the background automatically', 'Remote dispatch', 'Shared Crew', 'Wake bots to update out-of-date fields'])
 
   it('gives every drawn row the InfoTip its declaration asks for', async () => {
     // A `hint` the row was given but does not show leaves an unfinished feature
@@ -734,10 +735,10 @@ describe('Settings > Developer > Feature Previews', () => {
     expect(written).toEqual([PREVIEW_CREW_REPLY_STATUS])
   })
 
-  it('has a Pages read through the Crew API switch that starts off and writes only its own key', async () => {
+  it('has an Artifacts via Crew API switch that starts off and writes only its own key', async () => {
     expect(readPreviewFlag(PREVIEW_CREW_API_DATA)).toBe(false)
     renderTab()
-    const toggle = () => screen.getByRole('switch', { name: /^pages read through the crew api$/i })
+    const toggle = () => screen.getByRole('switch', { name: /^artifacts via crew api$/i })
     expect(toggle().getAttribute('aria-checked')).toBe('false')
     await act(async () => { toggle().click() })
     expect(toggle().getAttribute('aria-checked')).toBe('true')

@@ -11,7 +11,7 @@ of the method on the class or on an instance reaches every caller.
 Instance fields written: ``_last_activity``, ``_next_id``, ``_pending_requests``,
 ``_prompt_request_ids``, ``_routed_requests``, ``_stdin_lock``, ``_workflow_sink``.
 
-Instance fields read: ``_acp_backend``, ``_agent``, ``_dead``, ``_harness_pin``,
+Instance fields read: ``_acp_backend``, ``_agent``, ``_dead``, ``_governance_scope``, ``_harness_pin``,
 ``_launch_agent``, ``_native_skill_projection``,
 ``_one_at_a_time_sent``, ``_process``, ``_session_queues``, ``_stderr_lines``,
 ``recording_allowed``.
@@ -402,6 +402,13 @@ async def _write_request_bounded(
     the lock after the dead-runtime check.
     """
     assert self._process is not None and self._process.stdin is not None
+    from kiro_crew.acp.launch import refuse_moved_workspace_on_open
+
+    # Every send path's request frame passes here, so a session-open frame
+    # checks its bound working directory last, with nothing written yet.
+    await refuse_moved_workspace_on_open(
+        method, (getattr(self, "_governance_scope", None) or ("",))[0]
+    )
 
     def checks() -> None:
         self._refuse_write_if_dead()

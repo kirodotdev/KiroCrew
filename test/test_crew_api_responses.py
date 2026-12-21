@@ -157,7 +157,6 @@ def test_a_field_the_contract_refuses_is_a_400(change, code) -> None:
         {"tools": [{"type": "function", "name": "lookup"}]},
         {"tools": [{"type": "mcp", "server_label": "docs", "server_url": "https://example.com"}]},
         {"tool_choice": "none"},
-        {"text": {"format": {"type": "json_schema", "name": "n", "schema": {}}}},
         {"reasoning": {"summary": "auto"}},
         {"input": [{"type": "function_call_output", "call_id": "c", "output": "o"}]},
         {
@@ -166,7 +165,6 @@ def test_a_field_the_contract_refuses_is_a_400(change, code) -> None:
             ]
         },
         {"input": [{"role": "user", "content": [{"type": "input_image", "file_id": "f"}]}]},
-        {"input": [{"role": "user", "content": [{"type": "input_file", "file_id": "f"}]}]},
     ],
 )
 def test_a_field_this_route_cannot_serve_yet_is_a_422(change) -> None:

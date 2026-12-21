@@ -96,3 +96,15 @@ describe('SessionEnvironmentsCard leave guard', () => {
     expect(lastGuard()[1]).toBe(true)
   })
 })
+
+describe('SessionEnvironmentsCard save over an unreadable config.json', () => {
+  it('names the file, not the gateway line, in the save notice', async () => {
+    server.use(http.patch('*/api/config/kirocrew', () => HttpResponse.json(
+      { error: 'failed to read config file', code: 'config_unreadable' }, { status: 500 },
+    )))
+    fireEvent.change(await screen.findByLabelText('Coder URL'), { target: { value: 'https://new.example.test' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }))
+    expect(await screen.findByText("Failed to save. config.json can't be read.")).toBeInTheDocument()
+    expect(screen.queryByText(/failed to read config file/)).toBeNull()
+  })
+})

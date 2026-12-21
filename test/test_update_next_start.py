@@ -8,12 +8,13 @@ the contract the dashboard and the edition read.
 from __future__ import annotations
 
 import json
+import logging
 from importlib import metadata
 
 import pytest
 from windows_sim import read_sharing_violation, read_text_sharing_violation
 
-from kiro_crew import atomic_write, platform_compat, update_next_start
+from kiro_crew import atomic_write, cli_logging, platform_compat, update_next_start
 from kiro_crew.platform import wheel_engine
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.links import make_dir_link
@@ -236,6 +237,30 @@ def test_a_failed_apply_remembers_the_version_it_ran_on(monkeypatch) -> None:
     assert update_next_start.read().error_version == "1.2.3"
     update_next_start.finish()
     assert update_next_start.read().error_version == ""
+
+
+def test_the_unattended_arm_line_names_who_asked_and_the_version_it_leaves(
+    monkeypatch, caplog
+) -> None:
+    monkeypatch.setattr("kiro_crew.__version__", "1.2.3")
+
+    # The gateway log's default gate: ``kiro_crew`` at WARNING drops a plain INFO line.
+    caplog.set_level(logging.WARNING, logger="kiro_crew")
+    caplog.set_level(logging.INFO)
+    update_next_start.arm_if_unarmed("1.3.0", by="overnight")
+
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Update armed")]
+    assert lines == ["Update armed for the next start: version=1.3.0 from=1.2.3 by=overnight"]
+
+
+def test_the_arm_line_stays_off_a_short_lived_command_s_terminal(caplog) -> None:
+    """``kirocrew update`` arms in its own process; its console filter drops the line."""
+    caplog.set_level(logging.WARNING, logger="kiro_crew")
+    caplog.set_level(logging.INFO)
+    update_next_start.arm("1.3.0")
+
+    records = [r for r in caplog.records if r.getMessage().startswith("Update armed")]
+    assert [cli_logging._not_a_terminal_notice(r) for r in records] == [False]
 
 
 def test_a_managed_venv_answers_the_version_its_stable_link_resolves_to(

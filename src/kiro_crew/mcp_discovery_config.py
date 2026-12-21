@@ -45,7 +45,7 @@ from kiro_crew.mcp_oauth_projection import (
 )
 from kiro_crew.mcp_provenance import WITHHELD_KEY, is_withheld_mute
 from kiro_crew.mcp_utils import kiro_entry_client_id, kiro_entry_scopes, mcp_server_alias
-from kiro_crew.user_json import loads_user_jsonc, wide_bom_reason
+from kiro_crew.user_json import NOT_UTF8_REASON, loads_user_jsonc, wide_bom_reason
 
 logger = logging.getLogger("kiro_crew.mcp_discovery")
 
@@ -189,8 +189,9 @@ def _load_mcp_json_by_source(
     unknown path falls back to :data:`SCOPE_KIROCREW`.
 
     *skipped* gets ``(path, reason)`` for each file skipped because it is saved
-    as UTF-16 or UTF-32 (:func:`~kiro_crew.user_json.wide_bom_reason`), so the
-    dashboard can name it.
+    as UTF-16 or UTF-32 (:func:`~kiro_crew.user_json.wide_bom_reason`) or is
+    otherwise not UTF-8 text (:data:`~kiro_crew.user_json.NOT_UTF8_REASON`), so
+    the dashboard can name it.
     """
     result: dict[str, dict[str, Any]] = {
         SCOPE_KIROCREW: {},
@@ -222,6 +223,10 @@ def _load_mcp_json_by_source(
             logger.warning(
                 "Failed to load MCP config from %s: %s", p, reason if reason is not None else exc
             )
+            if reason is None and isinstance(exc, UnicodeDecodeError):
+                # Not UTF-8 and not UTF-16/UTF-32 either (Latin-1, say). The log
+                # above keeps the codec's byte position; the dashboard gets the repair.
+                reason = NOT_UTF8_REASON
             if reason is not None and skipped is not None:
                 skipped.append((p, reason))
             continue

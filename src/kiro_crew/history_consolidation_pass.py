@@ -356,21 +356,16 @@ async def _consolidate(
         # Retry-eligibility choke point: every entry point funnels through
         # this function, so a span inside its durable backoff is refused
         # here — before anything that can bill a provider turn — even if a
-        # caller carries no pre-check of its own (a future entry point, or
-        # a pre-check that raced the backoff being recorded). Callers keep
-        # their cheaper pre-checks as scheduling short-circuits and UX (the
-        # idle sweep's per-tick skip, maybe_consolidate's per-turn skip,
-        # the dashboard trigger's 429); this gate is the enforcement that
-        # holds when a new entry point forgets one. The count comes
-        # from the atomic snapshot above — the same consistent read the
-        # rest of this function uses — and retry_eligible costs one
-        # metadata-line read, so no second transcript read lands on the
-        # event loop. The refusal returns a sentinel rather than raising:
-        # the finally block still releases self._running and the callers'
-        # done-callbacks run normally (so the key is never stranded), while
-        # the sentinel lets those callbacks tell a refusal from a completed
-        # pass and leave their bookkeeping untouched.
-        if not self.retry_eligible(key, message_count=total):
+        # caller has no pre-check of its own (a future entry point, or one that
+        # raced the backoff being recorded). The callers' pre-checks are
+        # scheduling short-circuits and UX (the dashboard trigger's 429). The
+        # count comes from the atomic snapshot above, and retry_eligible costs
+        # one metadata-line read, in a worker thread. The refusal returns a
+        # sentinel rather than raising: the finally block still releases
+        # self._running and the callers' done-callbacks run normally (so the key
+        # is never stranded), while the sentinel lets those callbacks tell a
+        # refusal from a completed pass and leave their bookkeeping untouched.
+        if not await asyncio.to_thread(self.retry_eligible, key, message_count=total):
             self._logger.info("_consolidate refused for %s: consolidation retry backoff", key)
             return _CONSOLIDATION_REFUSED
         # Freeze the whole span identity from that one snapshot. The offset is
@@ -1145,7 +1140,11 @@ async def _consolidate(
                     result = pref_routing.result
             except _kinds.KindLabelUnavailable as exc:
                 # Writing unlabelled items would store every status as a fact.
-                if include_history and not unsent and self._next_charge_abandons(key, attempted):
+                if (
+                    include_history
+                    and not unsent
+                    and await self._next_charge_abandons(key, attempted)
+                ):
                     # That charge would abandon the span and every other item with it.
                     self._logger.warning(
                         "Consolidation for %s writes the span without its routed items: %s",
@@ -1319,9 +1318,13 @@ async def _consolidate(
 
         # An empty or blank entry is the model's answer that nothing in the span
         # is worth a dated history line: write nothing, as the member store's
-        # ``apply_consolidation`` does. The marker still advances.
+        # ``apply_consolidation`` does. The marker still advances. An entry that
+        # is not UTF-8 encodable (a lone surrogate) is left out the same way:
+        # the history file is written as UTF-8, and the raise would fail the pass.
+        from kiro_crew.lesson_validation import utf8_encodable
+
         entry = result.get("history_entry")
-        if not member_memory and isinstance(entry, str) and entry.strip():
+        if not member_memory and isinstance(entry, str) and entry.strip() and utf8_encodable(entry):
             stage = "history entry"
 
             # Offloaded to a worker thread: append_history takes a blocking
@@ -1400,8 +1403,8 @@ async def _consolidate(
                 if not _is_plausible_memory_file(prefs, "# User Preferences"):
                     self._logger.warning(
                         "Discarding implausible preferences_update from "
-                        "consolidation (missing '# User Preferences' header "
-                        "or placeholder body; %d chars)",
+                        "consolidation (missing '# User Preferences' header, "
+                        "placeholder body or text that is not UTF-8; %d chars)",
                         len(prefs),
                     )
                 elif prefs.strip() != current_prefs.strip():
@@ -1432,8 +1435,8 @@ async def _consolidate(
                 if not _is_plausible_memory_file(projects, "# Active Projects"):
                     self._logger.warning(
                         "Discarding implausible projects_update from "
-                        "consolidation (missing '# Active Projects' header "
-                        "or placeholder body; %d chars)",
+                        "consolidation (missing '# Active Projects' header, "
+                        "placeholder body or text that is not UTF-8; %d chars)",
                         len(projects),
                     )
                 elif projects.strip() != current_projects.strip():

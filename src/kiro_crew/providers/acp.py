@@ -333,6 +333,9 @@ class AcpProvider(LLMProvider):
         # carried only for a harness that clears effort live (the factory's
         # ``inherited_effort``): such a clear must land where a cold start does.
         self._inherited_effort: str = inherited_effort or ""
+        # The process ``apply_turn_effort`` last pushed a turn-kind level to.
+        self._turn_effort_client: Any = None
+        self._turn_effort_restore: str = ""
         self._effort_defaults = effort_defaults
         # The spelling the factory keyed ``effort_per_model`` under.
         self._configured_model: str = model or ""
@@ -609,13 +612,6 @@ class AcpProvider(LLMProvider):
         ``auto`` it asked for, because its folder's settings file is not Crew's,
         else ``""``. Recorded when the settings seed ran."""
         notice = getattr(self._client, "claude_mode_pinned_notice", "")
-        return notice if isinstance(notice, str) else ""
-
-    @property
-    def engine_fallback_notice(self) -> str:
-        """The notice that this chat runs on kiro-cli because the build default's
-        first move to Kiro Crew's engine failed, else ``""``. Recorded at the start."""
-        notice = getattr(self._client, "kas_engine_fallback_notice", "")
         return notice if isinstance(notice, str) else ""
 
     @property
@@ -1157,7 +1153,13 @@ class AcpProvider(LLMProvider):
     def native_context_documents(self) -> dict[str, str]:
         if isinstance(self._client, AcpSessionProvider):
             return self._client.native_context_documents
-        return {}
+        # A direct client's own record: the agent prompt its envelope carried, for
+        # the agent the client runs now, so a switched agent keeps its own block.
+        from kiro_crew.acp.claude_spec_prompt import native_prompt_key
+
+        recorded = getattr(self._client, "_harness_native_documents", None) or {}
+        key = native_prompt_key(str(getattr(self._client, "_agent", "") or ""))
+        return {key: recorded[key]} if key in recorded else {}
 
     @property
     def session_head_held(self) -> bool:
@@ -1365,6 +1367,18 @@ class AcpProvider(LLMProvider):
         if call is None:
             return None
         return await call(command, params)
+
+    async def kas_job_call(
+        self, method: str, params: dict[str, Any], timeout: float
+    ) -> dict[str, Any] | None:
+        """The inner client's KAS job client method (``_kiro/job/*``), or None.
+
+        Only the session provider (KAS through the shared runtime) carries one.
+        """
+        call = getattr(self._client, "kas_job_call", None)
+        if call is None:
+            return None
+        return await call(method, params, timeout)
 
     async def new_conversation(self) -> None:
         """Clean-slate reset on the SAME warm process (no cold start).
@@ -1624,6 +1638,7 @@ class AcpProvider(LLMProvider):
     _set_effort_config_option = _acp_model_effort._set_effort_config_option
     change_effort = _acp_model_effort.change_effort
     reapply_live_effort = _acp_model_effort.reapply_live_effort
+    apply_turn_effort = _acp_model_effort.apply_turn_effort
     set_model = _acp_model_effort.set_model
     clear_effort = _acp_model_effort.clear_effort
     forget_effort = _acp_model_effort.forget_effort

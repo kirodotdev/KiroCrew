@@ -1,6 +1,6 @@
 /** Crew Mode workers grouped the way the person reads them: a tool approval only
- *  they can give, what is moving, what waits on its conductor, what is idle, what
- *  is finished.
+ *  they can give, what is moving, what waits on its conductor, what stopped on a
+ *  turn that got no reply, what is idle, what is finished.
  *
  *  A worker never asks the person itself: its questions and blockers go to its
  *  conductor (`with_conductor`), which answers or asks in its own chat. The one
@@ -14,7 +14,7 @@
 import type { CrewWorker } from '../types'
 import { isNotFoundError } from '../api/apiError'
 
-export type CrewWorkerGroup = 'approval' | 'working' | 'with_conductor' | 'waiting' | 'done'
+export type CrewWorkerGroup = 'approval' | 'working' | 'with_conductor' | 'interrupted' | 'waiting' | 'done'
 
 /** The gateway does not serve a crew route (404): the route lands in a later
  *  part, or this is an older gateway. That is NO DATA, not a failure: nothing is
@@ -25,12 +25,14 @@ export function crewRouteNotServed(error: unknown): boolean {
 }
 
 /** Display order: the approval only the person can give first. */
-export const CREW_GROUP_ORDER: readonly CrewWorkerGroup[] = ['approval', 'working', 'with_conductor', 'waiting', 'done']
+export const CREW_GROUP_ORDER: readonly CrewWorkerGroup[] = ['approval', 'working', 'with_conductor', 'interrupted', 'waiting', 'done']
 
 export const CREW_GROUP_LABEL_KEY: Record<CrewWorkerGroup, string> = {
   approval: 'commandCenter.worker_group_approval',
   working: 'commandCenter.worker_group_working',
   with_conductor: 'commandCenter.worker_group_with_conductor',
+  // The words the sidebar's session row and the chat's recovery card use for the same turn.
+  interrupted: 'pages.chat.recoveryCard.turn_interrupted',
   waiting: 'commandCenter.worker_group_waiting',
   done: 'commandCenter.worker_group_done',
 }
@@ -40,6 +42,8 @@ export const CREW_GROUP_TONE: Record<CrewWorkerGroup, string> = {
   approval: 'crew-tone-warn',
   working: 'crew-tone-aim',
   with_conductor: 'crew-tone-muted',
+  // Muted, as waiting is: the amber of approval would send the person looking for a card.
+  interrupted: 'crew-tone-muted',
   waiting: 'crew-tone-muted',
   done: 'crew-tone-ok',
 }
@@ -51,17 +55,23 @@ export interface CrewWorkerRowLike {
   subagents_running?: boolean
   pending_approval?: boolean
   needs_input?: boolean
+  /** The last turn ended with no reply, by the server's `is_turn_interrupted`: no reply
+   *  after its opener, or an error row after its reply (a Stop, a quiet end or a
+   *  refused-model card settles it). */
+  interrupted?: boolean
   messages?: number
 }
 
 /** One live worker row's group, before the worker list has answered: a slot row
- *  carries no finished signal, so an idle row is waiting, never done. An open
- *  question outranks a running turn, as on the server (`crew_workers._status`):
- *  the turn is blocked on the answer, not moving. */
+ *  carries no finished signal, so an idle row is waiting, never done, or
+ *  interrupted when its last turn got no reply. An open question outranks a
+ *  running turn, as on the server (`crew_workers._status`): the turn is blocked
+ *  on the answer, not moving. */
 export function crewWorkerGroupOfRow(row: CrewWorkerRowLike): CrewWorkerGroup {
   if (row.pending_approval) return 'approval'
   if (row.needs_input) return 'with_conductor'
   if (row.running || row.subagents_running) return 'working'
+  if (row.interrupted) return 'interrupted'
   return 'waiting'
 }
 
@@ -122,7 +132,51 @@ function liveWorkerRow(s: LiveCrewWorkerRow, root: string): CrewWorker {
  *  tab does. */
 export function liveMateWorkers(slots: readonly (LiveCrewWorkerRow & { mate_root?: string })[], root: string): CrewWorker[] {
   if (!root) return []
-  return slots.filter(s => s.mate_root === root && !s.peer_id && s.key !== root).map(s => liveWorkerRow(s, root))
+  return slots
+    .filter(s => s.mate_root === root && !s.peer_id && s.key !== root)
+    .map(s => liveWorkerRow(s, root))
+}
+
+/** The running wake turns among a Bot's own rows (the Members page's
+ *  `drivingSessions`, which takes them by `isWakeOf`), shaped as worker-list rows
+ *  of its thread `root`. The app's name is the owner-only list's alone, which
+ *  names the same key and wins the merge; until it answers the row reads "app". */
+export function liveWakeWorkers(slots: readonly LiveCrewWorkerRow[], root: string): CrewWorker[] {
+  if (!root) return []
+  return slots
+    .filter(s => isWakeKey(s.key) && !s.peer_id && s.key !== root)
+    .map(s => ({ ...liveWorkerRow(s, root), title: WAKE_APP_UNKNOWN, woken_by: WAKE_APP_UNKNOWN }))
+}
+
+/** The app name a wake row carries before the list names its app: the gateway's own
+ *  fallback label (`crew_api_bot_wake.FALLBACK_LABEL`). */
+export const WAKE_APP_UNKNOWN = 'app'
+
+/** The dot an ended wake wears when it did not complete, or '' for its group's. */
+export function wakeResultTone(result: string | undefined): string {
+  if (result === 'failed' || result === 'incomplete') return 'text-danger'
+  if (result === 'cancelled') return 'crew-tone-muted'
+  return ''
+}
+
+/** What an ended wake that did not complete says. */
+export const WAKE_RESULT_KEY: Record<string, string> = {
+  failed: 'pages.membersPage.sessions_panel_wake_failed',
+  cancelled: 'pages.membersPage.sessions_panel_wake_cancelled',
+  incomplete: 'pages.membersPage.sessions_panel_wake_incomplete',
+}
+
+/** Whether `key` names the session of a turn an app woke a Bot in
+ *  (`crew_api_bot_wake`: `resp-g-w<hex>` for a grant's, `resp-w<hex>` for the owner's). */
+export function isWakeKey(key: string): boolean {
+  return /^resp-(g-)?w[0-9a-f]+$/.test(key)
+}
+
+/** Whether `row` is a running turn an app woke Bot `bot` in: it is listed on that
+ *  Bot's thread, whichever thread of the Bot is open. A row that no longer runs is
+ *  the ended turn, which the worker list names from then on. */
+export function isWakeOf(row: LiveCrewWorkerRow, bot: string): boolean {
+  return !!bot && isWakeKey(row.key) && !!row.running && row.agent === bot && !row.peer_id
 }
 
 /** The worker list as shown: the route's rows (which win where both name a key,
@@ -153,10 +207,12 @@ export function groupCrewWorkers(workers: CrewWorker[]): { group: CrewWorkerGrou
  *  The side panel folds it away under one toggle so live workers stay on top. */
 export const CREW_FINISHED_GROUP: CrewWorkerGroup = 'done'
 
-/** Fold text for the worker search: NFKC (full-width forms match their ASCII
- *  twins), then case-insensitive. CJK has no case and is left as typed. */
-function foldForSearch(text: string): string {
-  return text.normalize('NFKC').toLocaleLowerCase()
+/** Fold text for the worker and milestone searches: NFKC (full-width forms
+ *  match their ASCII twins), then case-insensitive. CJK has no case and is
+ *  left as typed. The lowercasing is locale-independent: the browser's own
+ *  locale would fold "I" to dotless "ı" in Turkish, so "ci" would miss "CI". */
+export function foldForSearch(text: string): string {
+  return text.normalize('NFKC').toLowerCase()
 }
 
 /** The workers whose title or task line (`summary`) holds `query`, live and
@@ -220,14 +276,14 @@ export interface CrewRowCount {
  *  one whole, so the urgent count stays), zero buckets left out.
  *  Needs you is a tool approval (the only thing a worker owes the person);
  *  working is a worker with a turn in progress, the row's "running" count;
- *  waiting is a worker that is not moving: idle, or held on a question or
- *  blocker its conductor answers. Done is not counted. */
+ *  waiting is a worker that is not moving: idle, interrupted, or held on a
+ *  question or blocker its conductor answers. Done is not counted. */
 export function crewRowCounts(groups: readonly CrewWorkerGroup[]): CrewRowCount[] {
   const n = (...gs: CrewWorkerGroup[]) => groups.filter(g => gs.includes(g)).length
   const all: CrewRowCount[] = [
     { bucket: 'needs_you', group: 'approval', count: n('approval') },
     { bucket: 'working', group: 'working', count: n('working') },
-    { bucket: 'waiting', group: 'waiting', count: n('with_conductor', 'waiting') },
+    { bucket: 'waiting', group: 'waiting', count: n('with_conductor', 'interrupted', 'waiting') },
   ]
   return all.filter(c => c.count > 0)
 }

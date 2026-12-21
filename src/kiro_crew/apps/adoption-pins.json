@@ -63,10 +63,10 @@
     {
       "name": "file-explorer",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-file-explorer",
-      "commit": "864051f69c16992562f30ebd087644672a9b29fd",
-      "version": "1.0.3",
-      "treeSha256": "977aa98acbbc5eeb6f9bcdb124432de34c402c690045179a13e9edb02b30a2d3",
-      "archiveSha256": "5f15e57bf915cd3d0be73ef0e05468ae00894ce89329558ffa4b4e18380c21d6",
+      "commit": "3b582876cc18652ae2d972652a2adfb764418275",
+      "version": "1.0.5",
+      "treeSha256": "bc3c16ea8d91fb5b4c4e613e9e928e716d2654f38d3c78844bf5f60430c31d06",
+      "archiveSha256": "ef6ccb5230c233bfb8e1ecbb26641c720ace39138ad4efb05e12db1f71455adb",
       "minAppSdkLevel": 46,
       "legacyNav": {
         "route": "/file-explorer",
@@ -79,6 +79,13 @@
           ]
         },
         "grants": {
+          "api": [
+            "/apps/file-explorer/api"
+          ]
+        }
+      },
+      "disclosure": {
+        "permissions": {
           "api": [
             "/apps/file-explorer/api"
           ]
@@ -803,10 +810,10 @@
     {
       "name": "dev-fleet",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-dev-fleet",
-      "commit": "ce32b3ad72a582cf6ff9975ec97ba576da2d5a42",
-      "version": "1.1.8",
-      "treeSha256": "32aba7bf91652671b275dfa0eb4fd4d1b27c5886ea4a0689c630d478b4020973",
-      "archiveSha256": "1c8a840fd2ff3fdf07d2c223f57410dba2b60fc72afacfa71e517cdd6f9678c0",
+      "commit": "f418e7b740e922d65c5451ec1e99b13429dc05cc",
+      "version": "1.1.9",
+      "treeSha256": "deff5d45c902e74e3afa28ff30496b406b440ee0f2a011d631786e9c6fdee0aa",
+      "archiveSha256": "7178ff3d381759b43e1e350e78d96401a0614a4943b85a73c47a92cc82a4b624",
       "minAppSdkLevel": 100,
       "legacyNav": {
         "route": "/dev-fleet",

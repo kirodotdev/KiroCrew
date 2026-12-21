@@ -81,7 +81,9 @@ Edit `ui/src/App.tsx`. Your app is a standard React component that uses
 > bare `@kirocrew/app-sdk` specifier resolves to the host's vendored copy via
 > `window.__kirocrew_modules`. This guarantees your app shares the host's exact
 > React instance (so hooks work) and stays a small bundle. Mark these as
-> externals in your build (don't bundle them).
+> externals in your build (don't bundle them). The scaffolded `ui/package.json`
+> lists `@kirocrew/app-sdk` and `lucide-react` as optional peer dependencies, so
+> `npm install` does not try to fetch them.
 
 **TypeScript types.** Your dashboard serves the declarations for both
 specifiers at `/vendor/kirocrew-app-sdk.d.ts`, generated from the SDK it hosts.
@@ -345,8 +347,9 @@ The main SDK exports `useImeGuard` so app-owned inputs reuse the host's IME
 Enter protection. It also exports `activeLocale`, `fmtNumber`, `fmtCurrency`,
 `fmtDate`, `fmtTime`, `fmtDateTime`, `fmtRelative`, `compareText` and
 `useLanguageGeneration`. Subscribe with the hook when a memoized component
-needs to repaint on language changes. Apps own their translation catalogs;
-these helpers share locale selection and formatting, not permission to modify
+needs to repaint on language changes, or when an effect hands a component's
+translated strings on (an imperative model fed from a memo). Apps own their
+translation catalogs; these helpers share locale selection and formatting, not permission to modify
 the dashboard's catalogs.
 
 For chat handoff, `openChat({ message, autoSend: false })` creates an unsent

@@ -325,11 +325,15 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ),
         ("_auto_approve_reason", "function", "(slot: 'Any', yolo_active: 'bool') -> 'str'"),
         ("_name_grant_refusal_for", "async function", "(event: 'object') -> 'Refusal | None'"),
-        ("_native_crew_should_auto_approve", "function", "(native_tracker, state, slot) -> 'bool'"),
+        (
+            "_native_crew_should_auto_approve",
+            "function",
+            "(native_tracker, state, slot, turn=None) -> 'bool'",
+        ),
         ("_persistable_session_policy", "function", "(slot: 'Any', yolo_active: 'bool') -> 'str'"),
         ("_pre_tool_block_reason", "function", "(pre_hook_results: 'Any') -> 'str'"),
         ("_pre_tool_hooks_should_block", "function", "(pre_hook_results: 'Any') -> 'bool'"),
-        ("_slot_is_trusted", "function", "(slot: 'Any') -> 'bool'"),
+        ("_slot_is_trusted", "function", "(slot: 'Any', *, granted: 'bool' = False) -> 'bool'"),
         ("_spec_confirm_hooks_notice", "function", "(agent: 'str', count: 'int') -> 'str'"),
         ("_spec_keys_notice", "function", "(agent: 'str', keys: 'list[str]') -> 'str'"),
     ),
@@ -467,7 +471,11 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(event: 'Any', pre_hook_results: 'Any') -> 'tuple[str, str]'",
         ),
         ("_STEER_NOTICE_BOUND_SECS", "value", "float"),
-        ("_steer_repeat_loop_notice", "async function", "(client: 'Any', notice: 'str') -> 'bool'"),
+        (
+            "_steer_repeat_loop_notice",
+            "async function",
+            "(client: 'Any', notice: 'str', slot: 'Any' = None) -> 'bool'",
+        ),
         ("_CREDENTIAL_HINT_CLASSES", "value", "frozenset"),
         (
             "_credential_tool_hint_for",
@@ -477,7 +485,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_steer_policy_notice",
             "async function",
-            "(client: 'Any', title: 'str', reason: 'str', notices: 'list[str]', slot: 'Any' = None, state: 'Any' = None, *, cause: 'str' = 'policy', hook_name: 'str' = '', reason_sent: 'bool' = False) -> 'bool'",
+            "(client: 'Any', title: 'str', reason: 'str', notices: 'list[str]', slot: 'Any' = None, state: 'Any' = None, *, cause: 'str' = 'policy', hook_name: 'str' = '', reason_sent: 'bool' = False, checkin_slot: 'Any' = None) -> 'bool'",
         ),
         (
             "_reject_attributed",
@@ -651,11 +659,6 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "function",
             "(state: 'DashboardState', slot: '_ChatSlot') -> 'bool'",
         ),
-        (
-            "_tool_risk_meta",
-            "async function",
-            "(state: 'DashboardState', slot: '_ChatSlot', event: \"'LLMEvent'\", *, session_key: 'str', message: 'str', calls_this_turn: 'int') -> 'dict | None'",
-        ),
     ),
     "eager_spawn": (
         ("_EAGER_SPAWN_DEBOUNCE_SECS", "value", "float"),
@@ -822,7 +825,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_flush_segment",
             "function",
-            "(state: 'DashboardState', slot: '_ChatSlot', assistant_text: 'str', *, broadcast: 'bool' = True, quiet_persist: 'bool' = False, interrupted: 'bool' = False) -> 'dict[str, Any]'",
+            "(state: 'DashboardState', slot: '_ChatSlot', assistant_text: 'str', *, broadcast: 'bool' = True, quiet_persist: 'bool' = False, interrupted: 'bool' = False, strip_provider_banner: 'bool' = False) -> 'dict[str, Any] | None'",
         ),
         (
             "_schedule_widget_registration",

@@ -13,7 +13,7 @@ writing both marks, not editing the page and leaving the rule to look broken.
 
 | Mirror | Upstream |
 |---|---|
-| [kiro-cli/](kiro-cli/README.md) | The `kiro-cli` documentation, mirrored from the current 3.0 information architecture, with version-specific measurements called out in place. kiro-cli runs Kiro Crew's Kiro CLI backend and is one of the two routes of its default KAS backend (`kiro-cli acp --agent-engine v3`), so its ACP surface, agent-spec schema, and MCP config shape are load-bearing here. |
+| [kiro-cli/](kiro-cli/README.md) | The `kiro-cli` documentation, mirrored from the current 3.0 information architecture, with version-specific measurements called out in place. Kiro Crew no longer runs kiro-cli: KAS runs on Kiro Crew's own engine. The agent-spec schema, MCP config shape and ACP surface described here are the ones that engine shares, so they stay load-bearing. |
 | [ledger-conductor-sequence.md](ledger-conductor-sequence.md) | **Named exception — local page, no upstream.** Kiro Crew's own end-to-end sequence for the work-ledger dispatch lifecycle. Preserve it across a re-fetch. |
 | [crew-log/](crew-log/README.md) | **Named exception — local pages, no upstream.** API-style reference for the append-only crew log: envelope, session and crew entry types, member-log linkage, the reader and writer surface, and the error codes. Preserve it across a re-fetch. |
 | [crew-api/](crew-api/README.md) | **Named exception — local pages, no upstream.** The Crew API reference: every endpoint under `/v1`, marked available now or planned. Generated from the Crew API spec by `scripts/generate_crew_api_reference.py`; regenerate it, do not edit it. Preserve it across a re-fetch. |

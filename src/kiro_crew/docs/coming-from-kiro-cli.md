@@ -1,9 +1,10 @@
 # Coming from kiro-cli
 
-Kiro Crew is a layer on top of kiro-cli, not a replacement for it. Crew starts
-kiro-cli in ACP mode (`kiro-cli acp`) and drives it over the Agent Client
-Protocol, so by default kiro-cli's engine, your login and your agent files do
-the work. What Crew adds
+Kiro Crew does not run kiro-cli. Its default harness, KAS, runs Kiro Crew's own
+pinned copy of the `@kiro/agent` engine (the engine kiro-cli's v3 runs) over the
+Agent Client Protocol, on Kiro Crew's own sign-in (or a Kiro API key). Your agent files, MCP servers
+and steering carry over; kiro-cli itself and its login do not, and you do not
+need kiro-cli installed. What Crew adds
 is everything a single terminal session does not keep: chats that persist,
 memory, schedules, messaging channels, and sessions that hand work to other
 sessions.
@@ -12,12 +13,12 @@ sessions.
 
 | From kiro-cli | In Kiro Crew |
 |---|---|
-| Your login (`kiro-cli login`) | Used as is. On the default harness you can instead sign in to Kiro from the **Kiro account** tab in Settings, and Crew then holds that sign-in itself. |
-| Agents in `~/.kiro/agents/` and a project's `.kiro/agents/` | Switch a chat to one with `/agent <name>`; agents in `~/.kiro/agents/` are also offered by the agent chip under the message box. A project agent needs the chat to have that project as its folder. A JSON agent runs on both Kiro harnesses; a markdown agent needs the default one ([Agents](agents.md#markdown-agents)). |
-| MCP servers in `~/.kiro/settings/mcp.json` | Merged into the default `kirocrew` agent. A custom agent keeps its own `mcpServers`; on the Kiro CLI harness it also loads `~/.kiro/settings/mcp.json` unless it sets `"includeMcpJson": false`. On the default harness it loads `~/.kiro/settings/mcp.json` and the workspace `.kiro/settings/mcp.json` only when it sets `"includeMcpJson": true` (or `useLegacyMcpJson`). An agent file you already had when this rule reached KAS, and that sets neither key, keeps loading those servers on KAS. Add more on the **MCP Servers** page (`/mcp`, see [Connections](connections.md)). |
-| Steering in `~/.kiro/steering/` and `<project>/.kiro/steering/` | Loaded by kiro-cli, as in the terminal. Project steering needs the chat to have that project as its folder (see below). |
-| Skills in `~/.kiro/skills/` | Not read by the default agent, whose skills live in `~/.kiro/crew/skills/`. Add `~/.kiro/skills` under **Settings → Skills → Extra skill paths** to use them there. A custom agent on the Kiro CLI harness still inherits `~/.kiro/skills`, as in the terminal ([Skills](skills.md)). |
-| Slash commands | `/agent <name>`, `/compact` and `/clear` work in the chat box on both Kiro harnesses, as do Crew's own `/goal`, `/prompts`, `/side` and `/workflow`; in the dashboard's Chat page, `/fork <prompt>` forks the session and sends the prompt to the fork. kiro-cli's other commands (`/context`, `/mcp`, `/model`, `/tools`, `/usage` and the rest) run only on the **Kiro CLI** harness; the default harness answers that the command doesn't work there. Terminal-only ones such as `/quit`, `/chat`, `/paste`, `/editor` and `/tangent` are refused everywhere. |
+| Your login (`kiro-cli login`) | Not read. Sign in to Kiro from the **Kiro account** tab in Settings (or `kirocrew kas login`), and Crew then holds that sign-in itself. |
+| Agents in `~/.kiro/agents/` and a project's `.kiro/agents/` | Switch a chat to one with `/agent <name>`; agents in `~/.kiro/agents/` are also offered by the agent chip under the message box. A project agent needs the chat to have that project as its folder. JSON and markdown agents both run on KAS ([Agents](agents.md#markdown-agents)). |
+| MCP servers in `~/.kiro/settings/mcp.json` | Merged into the default `kirocrew` agent. A custom agent keeps its own `mcpServers`, and on KAS it also loads `~/.kiro/settings/mcp.json` and the workspace `.kiro/settings/mcp.json` only when it sets `"includeMcpJson": true` (or `useLegacyMcpJson`). An agent file you already had when this rule reached KAS, and that sets neither key, keeps loading those servers on KAS. Add more on the **MCP Servers** page (`/mcp`, see [Connections](connections.md)). |
+| Steering in `~/.kiro/steering/` and `<project>/.kiro/steering/` | Loaded into each session, as in the terminal ([Steering files](steering-and-hooks.md#steering-files)). Project steering needs the chat to have that project as its folder (see below). |
+| Skills in `~/.kiro/skills/` | Not read by the default agent, whose skills live in `~/.kiro/crew/skills/`. Add `~/.kiro/skills` under **Settings → Skills → Extra skill paths** to use them there ([Skills](skills.md)). |
+| Slash commands | `/agent <name>`, `/compact` and `/clear` work in the chat box on KAS, as do Crew's own `/goal`, `/prompts`, `/side` and `/workflow`; in the dashboard's Chat page, `/fork <prompt>` forks the session and sends the prompt to the fork. Crew answers `/code`, `/context`, `/help`, `/hooks`, `/knowledge`, `/mcp`, `/model`, `/tools` and `/usage` itself on KAS, from the dashboard's own state or KAS's own verb; an argument it does not handle, and kiro-cli's other commands, get a notice that the command doesn't work there. Terminal-only ones such as `/quit`, `/chat`, `/paste`, `/editor` and `/tangent` are refused everywhere. |
 
 ## What Crew adds
 
@@ -45,17 +46,13 @@ answer, or a different approach, than it would in `kiro-cli chat`.
 To work with a CLI-style agent instead:
 
 - **Your own agent.** Pick any agent from `~/.kiro/agents/` with the agent chip
-  under the message box, or type `/agent <name>`. A JSON agent works on both
-  Kiro harnesses.
-- **kiro-cli's built-in `kiro_default`.** `/agent kiro_default` works when the
-  harness is **Kiro CLI**: choose it under **Settings → Agent Harness**, or run
-  `kirocrew config set agent.acp_backend kiro`. The default harness, KAS
-  (kiro-cli's v3 engine), has no safe match for kiro-cli's built-in agents
-  (`kiro_default`, `kiro_planner`, `kiro_guide`): a chat that picks one there
-  does not start, and the message names Kiro Crew's default agent to pick
-  instead. A Kiro CLI pick runs on KAS once your kiro-cli supports v3, so to
-  use a built-in agent there, run `kiro-cli --agent <name>` in a chat's
-  **Terminal** tab (below), or use your own agent.
+  under the message box, or type `/agent <name>`. A JSON agent works on KAS.
+- **kiro-cli's built-in `kiro_default`.** KAS has no safe match for kiro-cli's
+  built-in agents (`kiro_default`, `kiro_planner`, `kiro_guide`): a chat that
+  picks one does not start, and the message names Kiro Crew's default agent to
+  pick instead. The Kiro CLI harness can no longer be chosen (a saved `kiro`
+  runs on KAS), so to use a built-in agent, run `kiro-cli --agent <name>` in a
+  chat's **Terminal** tab (below), or use your own agent.
 - **Make it the default for new chats.** Open **Customize → Custom agents** and
   pick it in **New sessions use**. This writes `agent.default_agent`. The picker
   offers agents in `~/.kiro/agents/`, not a project's `.kiro/agents/` and not
@@ -64,8 +61,8 @@ To work with a CLI-style agent instead:
 On any agent, Crew still adds memory, learned corrections and the dashboard
 reply rules. A custom agent in `~/.kiro/agents/` can set
 `"includeCrewContext": false` to drop Crew's block of dashboard rules and its
-dashboard-tool reminders; some reply-format guidance still comes. On kiro-cli,
-KAS, Codex and Claude Code it is sent with the first message of a conversation,
+dashboard-tool reminders; some reply-format guidance still comes. On KAS,
+Codex and Claude Code it is sent with the first message of a conversation,
 and again after anything that empties or restarts it (a compaction, `/clear`, a
 stopped turn, a restart) or when that guidance changes, in a chat with a crew
 member too. On every other harness it is sent with each message.

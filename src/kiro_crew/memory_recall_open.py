@@ -26,7 +26,8 @@ reply from its verdict. Every condition must pass, in this order:
 5. no row of the recorded span, the ones the turn cap leaves out included, and no
    shown context row has a recorded sender who is a person other than the owner
    (:data:`NOTICE_UNAVAILABLE`). These rows are
-   the ones ``get_chat_session`` reads: recall roles, never a warm task brief;
+   the ones ``get_chat_session`` reads: ``REPLAY_ROLES``, never a steered wake or a
+   warm task brief;
 6. the span's first and last rows are still in the transcript, found by ``ts``
    (and ``meta.mid`` where recorded). A regenerate, rewind or fork archives the
    rows it drops as discarded content, which the reader never serves, so a
@@ -62,7 +63,7 @@ from typing import Any, Final
 
 from kiro_crew import memory_record_position as record_position
 from kiro_crew import memory_schema, memory_v2
-from kiro_crew.context_assembly.replay import RECALL_ROLES
+from kiro_crew.context_assembly.replay import REPLAY_ROLES, is_steered_wake
 from kiro_crew.warm_task_brief_contract import is_warm_task_brief_message
 
 NOTICE_UNAVAILABLE: Final = "The original conversation is no longer available"
@@ -132,6 +133,7 @@ def find_record(store: Any, record_id: str, *, project_dir: str | None) -> dict 
                     return None
             text = f"{row[0]}: {memory_v2.visible_json(row[1])}"
             written_at = row[2]
+            shown = {"value_json": row[1]}
         else:
             # Only the Crew episode table records edits; the legacy table has no timestamp for them.
             stamp = "updated_at" if store._lineage == memory_schema.LINEAGE_CREW else "NULL"
@@ -143,16 +145,22 @@ def find_record(store: Any, record_id: str, *, project_dir: str | None) -> dict 
             if row is None:
                 return None
             kind, text, written_at = "episode", str(row[0]), row[1]
+            shown = {"text": row[0]}
         meta = db.execute(
             "SELECT source_ref FROM memory_record_meta WHERE record_id=?", (record_id,)
         ).fetchone()
         position = record_position.read(db, record_id)
+        from kiro_crew import memory_verdicts
+
+        shown_version = memory_verdicts.version(shown, memory_verdicts.key(store, db))
     # Outside the hold: the eligibility read takes the store lock itself.
     if record_id in store._ineligible_ids([record_id]):
         return None
     changed = position is not None and written_at is not None and position.predates(written_at)
     return {
         "id": record_id,
+        # The version of the value read here, which the reference shows and memory_rate checks.
+        "version": shown_version,
         "kind": kind,
         "text": text,
         "quote": _quote(meta[0] if meta else None),
@@ -220,11 +228,13 @@ def excerpt(
         return None
 
     def shown(part: list[dict]) -> list[dict]:
-        # The rows get_chat_session reads: recall roles, never a warm task brief.
+        # The rows get_chat_session reads: never a steered wake or a warm task brief.
         return [
             row
             for row in part
-            if row.get("role") in RECALL_ROLES and not is_warm_task_brief_message(row)
+            if row.get("role") in REPLAY_ROLES
+            and not is_steered_wake(row)
+            and not is_warm_task_brief_message(row)
         ]
 
     before = shown(rows[:first])[-CONTEXT_TURNS:]

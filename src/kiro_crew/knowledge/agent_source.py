@@ -30,6 +30,7 @@ import os
 import tempfile
 from datetime import datetime
 
+from kiro_crew import _sqlite_compat
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.sel import sel
 
@@ -252,10 +253,10 @@ def _write_ingest_intent(store: KnowledgeStore, source_id: str, slug: str,
             "ON CONFLICT(source_id, slug, content_hash) DO UPDATE SET "
             "started_at = MIN(agent_ingest_intent.started_at, excluded.started_at)",
             (source_id, slug, content_hash, datetime.now().isoformat()))
+        store.db.execute("COMMIT")
     except BaseException:
-        store.db.execute("ROLLBACK")
+        _sqlite_compat.rollback_if_open(store.db)
         raise
-    store.db.execute("COMMIT")
 
 
 def clear_ingesting(store: KnowledgeStore, source_id: str, slug: str,

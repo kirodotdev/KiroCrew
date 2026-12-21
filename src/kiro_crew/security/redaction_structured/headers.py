@@ -86,8 +86,12 @@ _NETRC_TOKENS = 6
 _BASIC_DECODE_MAX = 512
 # How long a value still running at the end of a stream window is held undecided.
 _HOLD_MAX = 4096
-# The longest prefix the look-behind keeps in front of its raw tail: a ``Set-Cookie``
-# name, a quote on each side, the separator and the ``_=;`` stand-in.
+# The margin :func:`_separator_max` leaves under ``stream.CONTEXT``: a ``Set-Cookie``
+# name, a quote on each side, the separator and the ``_=;`` stand-in, so a held name,
+# its gap and its separator fit in one look-behind with a stand-in to spare. The names
+# the look-behind keeps in front of its raw tail are not counted: a name still waiting
+# for its separator is held in the stream's pending text, so the hold fails closed at
+# the same blank count whatever is kept in front of it.
 _KEPT_PREFIX_MAX = len("set-cookie") + 2 + 1 + len("_=;")
 
 
@@ -95,7 +99,7 @@ _KEPT_PREFIX_MAX = len("set-cookie") + 2 + 1 + len("_=;")
 def _separator_max() -> int:
     """How many blanks and quotes a stream holds after a Cookie name while its separator
     has not arrived yet: what the look-behind (``stream.CONTEXT``) can still carry in
-    front of the name, less the longest kept prefix, so the hold fails closed before the
+    front of the name, less :data:`_KEPT_PREFIX_MAX`, so the hold fails closed before the
     name could leave the window."""
     from .stream import CONTEXT
 
@@ -107,6 +111,11 @@ def _separator_max() -> int:
 #: (``compat._joined_stream_read`` sets it around the view reading).
 RAW_OFFSETS: ContextVar[tuple[str, Callable[[int], int]] | None] = ContextVar(
     "kirocrew_structured_raw_offsets", default=None
+)
+#: ``(wide, text)`` while :func:`detect_headers` reads ``wide``, the full-width fold of
+#: the text as written, where a quoted command-line value closes (:func:`_word_value`).
+_WRITTEN: ContextVar[tuple[str, str] | None] = ContextVar(
+    "kirocrew_structured_written", default=None
 )
 
 
@@ -549,32 +558,34 @@ def _cookie_names(text: str, lo: int, hi: int) -> list[tuple[int, int, bool]]:
     return names
 
 
-def _look_behind_name(text: str, lo: int, hi: int, cut: int) -> tuple[int, int] | None:
-    """The Cookie header name a look-behind keeps for ``text[lo:hi]`` cut at *cut*.
+def _open_names(
+    reading: str, lo: int, hi: int, cut: int
+) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+    """``(cookies, set_cookies)``: ``(name, first pair)`` of each plain Cookie and each
+    Set-Cookie header name one reading of ``text[lo:hi]`` finds, in line order.
 
-    Names are read as whole text reads them: raw (``X\u200bCookie`` reads ``Cookie``)
-    and in the ignorable view mapped back to raw offsets (``Cook\u200bie``), each with
-    the Set-Cookie decision of the reading that found it. Only a name that begins
-    before the cut and whose pair list is still open where the kept text ends (where
-    the next window reads on) counts: a Cookie list runs to the end of the line, a
-    Set-Cookie list closes at the ``;`` after its first pair. An open plain Cookie wins,
-    since every later pair on the line is its own; only when none is open does the last
-    open Set-Cookie govern. Two linear readings and one ``rfind``: ``O(hi - lo)``."""
-    names = set(_cookie_names(text, lo, hi))
-    line = text[lo:hi]
-    if not line.isascii():
+    Names are read raw (``X\u200bCookie`` reads ``Cookie``) and in the reading's
+    ignorable view mapped back to raw offsets (``Cook\u200bie``), each with the
+    Set-Cookie decision of the pass that found it. Only a name that begins before the
+    cut and whose pair list is still open where the kept text ends (where the next
+    window reads on) counts: a Cookie list runs to the end of the line, a Set-Cookie
+    list closes at the reading's ``;`` after its first pair. Two linear passes and one
+    ``rfind``: ``O(hi - lo)``."""
+    names = set(_cookie_names(reading, lo, hi))
+    part = reading[lo:hi]
+    if not part.isascii():
         import kiro_crew.security.redaction as redaction
 
-        view = redaction._ignorable_view("", line, 0)[1]
-        if len(view) != len(line):
-            to_text = redaction._view_to_text(line)
+        view = redaction._ignorable_view("", part, 0)[1]
+        if len(view) != len(part):
+            to_text = redaction._view_to_text(part)
             names.update(
                 (lo + to_text(at), lo + to_text(i), is_set)
                 for at, i, is_set in _cookie_names(view, 0, len(view))
             )
     # A Set-Cookie list is closed when any ``;`` follows its first pair: the last one on
     # the line answers that for every name in one search, so the call stays linear.
-    last_semi = text.rfind(";", lo, hi)
+    last_semi = reading.rfind(";", lo, hi)
     # A name read two ways (``Set-\u200bCookie`` is ``Cookie`` raw, ``Set-Cookie`` in
     # the view) keeps the reading that masks more: a plain Cookie, from its own start
     # and first pair; it counts as begun from the earliest reading, so the cut never
@@ -583,22 +594,53 @@ def _look_behind_name(text: str, lo: int, hi: int, cut: int) -> tuple[int, int] 
     # share whatever blanks, quotes or ignorable characters follow it.
     readings: dict[int, list[tuple[int, int, bool]]] = {}
     for at, i, is_set in names:
-        sep = max(text.rfind(":", at, i), text.rfind("=", at, i))
+        sep = max(reading.rfind(":", at, i), reading.rfind("=", at, i))
         readings.setdefault(sep, []).append((at, i, is_set))
-    plain, sets = [], []
+    cookies, set_cookies = [], []
     for _, found in sorted(readings.items()):
         if min(at for at, _, _ in found) >= cut:
             continue
         own = [(at, i) for at, i, is_set in found if not is_set]
         if own:
-            plain.append(min(own))
+            cookies.append(min(own))
         else:
             at, i = min(at for at, _, _ in found), max(i for _, i, _ in found)
             if last_semi < i:
-                sets.append((at, i))
-    if plain:
-        return plain[-1]
-    return sets[-1] if sets else None
+                set_cookies.append((at, i))
+    return cookies, set_cookies
+
+
+def _look_behind_names(text: str, lo: int, hi: int, cut: int) -> list[tuple[int, int]]:
+    """``(name, first pair)`` of each Cookie header a look-behind keeps for
+    ``text[lo:hi]`` cut at *cut*, in line order.
+
+    Each reading of the line keeps its own names (:func:`_open_names`), since two
+    readings can find a name in different places (``Set－Cookie`` is ``Cookie`` as
+    written, ``Set-Cookie`` through the fold). The text as written keeps its last open
+    Cookie, else its last open Set-Cookie. A line the full-width fold changes
+    (``Ｃｏｏｋｉｅ：``) is read through the fold too, which keeps its last open Cookie
+    and, when one opened after it, its last open Set-Cookie (the Set-Cookie reads its
+    first pair, the Cookie every pair after that), else its last open Set-Cookie. A
+    header both readings keep is kept once, from the earlier of their starts. At most
+    two readings, each linear in the text."""
+    line = text[lo:hi]
+    cookies, set_cookies = _open_names(text, lo, hi, cut)
+    kept = cookies[-1:] or set_cookies[-1:]
+    folded = fold_wide(line)
+    if folded != line:
+        # The fold keeps every index, so its names and separators are in raw offsets too.
+        cookies, set_cookies = _open_names(text[:lo] + folded + text[hi:], lo, hi, cut)
+        kept += cookies[-1:]
+        kept += [name for name in set_cookies[-1:] if not cookies or name[0] > cookies[-1][0]]
+    names: list[tuple[int, int]] = []
+    for at, i in sorted(kept):
+        if names and at < names[-1][1]:
+            # One header the two readings read apart (``Set－Cookie``): its text from the
+            # earlier start holds both names, each followed by its own first pair.
+            names[-1] = (names[-1][0], max(names[-1][1], i))
+        else:
+            names.append((at, i))
+    return names
 
 
 def _tail_from(text: str, start: int) -> str:
@@ -606,20 +648,29 @@ def _tail_from(text: str, start: int) -> str:
     the first kept word is the whole name the whole text reads there (``Set-Cookie``,
     ``MyCookie`` and ``X-Api-Key`` stay themselves). No stand-in character there: any
     one left in front of a cut suffix of a hyphenated table name reads as a longer
-    name. The move is bounded by the longest header name the table reads. A run longer
-    than that cannot be a table name in full, so only a suffix of it could anchor: it
-    is cut where it is, behind a stand-in for the character before the cut (``-`` after
-    ``-``, ``_`` after any other name character) so that suffix stays the tail of a
-    longer name, as in the whole text. Every table name fits the bound, so no cut
-    suffix of one ever takes the stand-in."""
-    if 0 < start and text[start - 1] in _NAME_CHARS:
+    name. The run is read through the full-width fold (``１C|ookie``, ``ＸＣ|ｏｏｋｉｅ``),
+    so the tail keeps every character the fold joins to the name and the fold finds no
+    name at the cut that the whole text's does not. The move is bounded by the longest
+    header name the table reads. A run longer than that cannot be a table name in full,
+    so only a suffix of it could anchor: it is cut where it is, behind a stand-in for
+    the character before the cut so that suffix stays the tail of a longer name, as in
+    the whole text. The stand-in reads as that character does in each reading: ``-``
+    after ``-`` and ``_`` after any other ASCII name character, ``－`` after ``－`` and
+    ``＿`` after any other character only the fold reads as a name character. Every
+    table name fits the bound, so no cut suffix of a run that is one ever takes the
+    stand-in."""
+    if 0 < start and fold_wide(text[start - 1]) in _NAME_CHARS:
+        # On ASCII text the fold changes no character: this is the ASCII walk.
         back = start
         limit = max(0, start - _header_name_max())
-        while back > limit and text[back - 1] in _NAME_CHARS:
+        while back > limit and fold_wide(text[back - 1]) in _NAME_CHARS:
             back -= 1
-        if back == 0 or text[back - 1] not in _NAME_CHARS:
+        if back == 0 or fold_wide(text[back - 1]) not in _NAME_CHARS:
             return text[back:]
-        return ("-" if text[start - 1] == "-" else "_") + text[start:]
+        before = text[start - 1]
+        if before.isascii():
+            return ("-" if before == "-" else "_") + text[start:]
+        return ("\uff0d" if fold_wide(before) == "-" else "\uff3f") + text[start:]
     return text[start:]
 
 
@@ -636,11 +687,24 @@ def _skippable(ch: str) -> bool:
     return ch in _BLANKS or ord(ch) in DEFAULT_IGNORABLE
 
 
+def _kept_name(text: str, at: int, i: int, line_start: int) -> str:
+    """The Cookie name at *at* with its quotes and separator up to its first pair *i*,
+    without their blanks or ignorable characters: a bounded prefix that reads the same
+    way, raw and in the ignorable view. A character before it that only the fold reads
+    as a name character (``１Cookie``) stays in front: each reading then finds the name
+    where the whole text does."""
+    kept = "".join(ch for ch in text[at:i] if not _skippable(ch))
+    before = text[at - 1] if at > line_start else ""
+    if before and before not in _NAME_CHARS and fold_wide(before) in _NAME_CHARS:
+        kept = before + kept
+    return kept
+
+
 def cookie_look_behind(text: str, keep: int) -> str:
     """A stream's look-behind: the last *keep* characters of the raw *text* it has let
-    go, except that while a Cookie header line is still running, its name and
-    separator are kept in front of them. A later pair is then
-    read from that name as the whole text reads it, without the stream holding the
+    go, except that while a Cookie header line is still running, the names and
+    separators its readings read on from are kept in front of them. A later pair is then
+    read from those names as the whole text reads it, without the stream holding the
     line, so each feed reads only new text."""
     n = len(text)
     if n <= keep:
@@ -649,13 +713,14 @@ def cookie_look_behind(text: str, keep: int) -> str:
     line_start = max(text.rfind("\n"), text.rfind("\r")) + 1
     if line_start >= cut:
         return _tail_from(text, cut)
-    head = _look_behind_name(text, line_start, n, cut)
-    if head is None:
+    names = _look_behind_names(text, line_start, n, cut)
+    if not names:
         return _tail_from(text, cut)
-    at, i = head
-    # The name, quotes and separator without their blanks or ignorable characters: a
-    # bounded prefix that reads the same way, raw and in the ignorable view.
-    prefix = "".join(ch for ch in text[at:i] if not _skippable(ch))
+    # Every kept name but the last closes on a placeholder pair (``_=``), so each
+    # reading reads the tail's pairs on from every name it keeps.
+    prefix = "".join(_kept_name(text, at, i, line_start) + "_=" for at, i in names[:-1])
+    at, i = names[-1]
+    prefix += _kept_name(text, at, i, line_start)
     # The raw tail stays whole, so every other unit keeps the look-behind it had. A
     # tail that starts inside a pair is read as the value of a placeholder pair (``_=``)
     # up to the next separator, never as a cookie name; a pair a later window can still
@@ -664,16 +729,17 @@ def cookie_look_behind(text: str, keep: int) -> str:
     start = max(i, cut)
     if start > i:
         # The placeholder names where the cut fell. Inside a value, ``_=`` makes the
-        # tail that value. Between pairs (only blanks back to a ``;``), ``_=;`` so the
-        # next pair is read as a name. Inside a name it cannot fall: an open pair is held
+        # tail that value. Between pairs (only blanks back to a ``;`` or ``；``), ``_=``
+        # and that separator as written, so each reading reads the next pair as the
+        # whole text does. Inside a name it cannot fall: an open pair is held
         # whole from its pair start (``_held``), so the cut stays before its name. The
         # back-scan reads the blanks to the separator, never to a budget: *text* is the
         # look-behind plus the text just let go, so it stays linear.
         j = start
         while j > i and _skippable(text[j - 1]):
             j -= 1
-        between = j > i and text[j - 1] == ";"
-        prefix += "_=;" if between else "_="
+        between = j > i and fold_wide(text[j - 1]) == ";"
+        prefix += ("_=" + text[j - 1]) if between else "_="
     # The raw tail keeps the full *keep* budget: the bounded prefix rides in front of
     # it, so every other anchor (an ``Authorization`` label) keeps the look-behind it
     # has without a Cookie line.
@@ -697,7 +763,9 @@ def _cookies(text: str, at: int, name: str, row: HeaderRow, final: bool, walk: _
         # maps its offsets back (``_Walk.raw_gap``).
         j = _separator_gap_end(text, k, walk, k == end)
         if j == n:
-            if walk.raw_gap(end, n) <= _separator_max():
+            # A view that ends at the name (the rest was removed as ignorable runs) is
+            # held: its masked rest would start after those runs.
+            if end == n or walk.raw_gap(end, n) <= _separator_max():
                 raise _Open
             return [Hit(end, n, row.id, row.tier, "cookie", "known_key", tail=TAIL_LINE)]
         if (
@@ -824,10 +892,23 @@ def _word_value(text: str, i: int, row: HeaderRow, final: bool, detector: str) -
         if not final:
             raise _Open
         return None
-    quote = text[i] if text[i] in _QUOTES else ""
-    if quote:
-        i += 1
-    end = _value(text, i, frozenset(quote + "\r\n") if quote else _WORD_STOPS)
+    if text[i] not in _QUOTES:
+        return _word_hit(text, i, _value(text, i, _WORD_STOPS), row, final, detector)
+    # The full-width pass closes the value at its opening quote as written first
+    # (``"ab＂cd"``), then, if that value is not kept, at the first quote it folds to.
+    written = _WRITTEN.get()
+    sources = (written[1], text) if written is not None and written[0] is text else (text,)
+    for end in dict.fromkeys(_value(s, i + 1, frozenset(s[i] + "\r\n")) for s in sources):
+        found = _word_hit(text, i + 1, end, row, final, detector)
+        if found is not None:
+            return found
+    return None
+
+
+def _word_hit(
+    text: str, i: int, end: int, row: HeaderRow, final: bool, detector: str
+) -> Hit | None:
+    """``text[i:end]`` as a Secret hit, held while it runs to the end of the window."""
     if end == len(text) and not final:
         return _held(i, end, row, detector)
     if not _keep(text, i, end, row) or reads_as_words(text[i:end]):
@@ -971,10 +1052,20 @@ def detect_headers(
                 at = low.find(name, at + 1)
     if text.isascii() or (wide := fold_wide(text)) == text:
         return hits, opens
-    # A header written in full-width forms (``Ａｕｔｈｏｒｉｚａｔｉｏｎ：Ｂｅａｒｅｒ``, a
-    # full-width value) is read again through the fold, one index for one, as
-    # ``known_key`` reads a full-width label. That read only adds hits and holds.
-    header_rows = tuple(row for row in rows if row.reader == "header")
-    more, more_opens = detect_headers(wide, header_rows, final, ascii_lower(wide))
+    # A header, cookie or command line written in full-width forms
+    # (``Ａｕｔｈｏｒｉｚａｔｉｏｎ：Ｂｅａｒｅｒ``, ``Cookie：``, a full-width value) is read again
+    # through the fold, one index for one, as ``known_key`` reads a full-width label.
+    # That read only adds hits and holds. ``curl -u`` is read as written only.
+    rows = tuple(row for row in rows if row.reader != "curl_user")
+    # The fold keeps every index, so a stream's view-to-raw mapping of *text* holds for it.
+    raw = RAW_OFFSETS.get()
+    token = RAW_OFFSETS.set((wide, raw[1])) if raw is not None and raw[0] == text else None
+    written = _WRITTEN.set((wide, text))
+    try:
+        more, more_opens = detect_headers(wide, rows, final, ascii_lower(wide))
+    finally:
+        _WRITTEN.reset(written)
+        if token is not None:
+            RAW_OFFSETS.reset(token)
     seen = {(hit.start, hit.end) for hit in hits}
     return hits + [hit for hit in more if (hit.start, hit.end) not in seen], opens + more_opens

@@ -40,6 +40,7 @@ from kiro_crew.chat_attachments import (
     restore_staged_attachments,
     stage_attachments_removal,
 )
+from kiro_crew.context_assembly.replay import is_steered_wake
 from kiro_crew.execution_context import STRICTEST_MEMORY_MODE
 from kiro_crew.history_cache import (
     _TRANSCRIPT_CACHE_IDLE_TTL,
@@ -69,6 +70,8 @@ from kiro_crew.history_projection_contract import (
     _history_facade,
 )
 from kiro_crew.history_rewrite import (
+    KEEP_HEAD,
+    KeepHead,
     rewrite_head_streaming,
     rewrite_metadata_line,
     rewrite_transcript,
@@ -148,6 +151,14 @@ def metadata_record_for_update(metadata: dict, fields: dict, *, healing_corrupt_
         record["memory_mode"] = STRICTEST_MEMORY_MODE
         record.pop("memory_store", None)
     return record
+
+
+def _reserialized(head: str) -> bytes | None:
+    """Line 0 as a metadata update would write it back, or None when it is not JSON."""
+    try:
+        return (json.dumps(json.loads(head)) + "\n").encode("utf-8")
+    except ValueError:
+        return None
 
 
 class SessionMetadataProjection:
@@ -608,8 +619,8 @@ class SessionMetadataProjection:
         stage-outside-the-lock path cannot serve them. *durable* ``True`` (the
         agent-selection rollback) syncs before the rename.
 
-        Returns True when the line was written, False when the write was
-        SKIPPED — a first line that is JSON but not a metadata object (a
+        Returns True when the line was written or already held *fields*, False
+        when the write was SKIPPED — a first line that is JSON but not a metadata object (a
         legacy row-first file) is left as it was, as before, and the caller's
         CAS can require a write rather than report a claim that is not on disk.
 
@@ -626,15 +637,34 @@ class SessionMetadataProjection:
         """
         path = self._log._path(key)
         previous_mtime = _history_facade()._safe_mtime(path)
+        # A merge that changes nothing writes nothing: copying a long transcript
+        # to restate its own line 0 costs seconds under the lock every writer of
+        # the session waits on. The rows still get the copy's checks, so a body
+        # the copy would refuse takes the whole-file path below as a rewrite
+        # does. The line on disk already carries *fields*, so the update counts
+        # as written. A durable caller still rewrites, because the line it reads
+        # may not have been synced yet.
+        unchanged = False
+
+        def replace_head(head: str) -> bytes | KeepHead | None:
+            nonlocal unchanged
+            new_head = self._metadata_replacement(key, head, fields)
+            if new_head is not None and not durable and new_head == _reserialized(head):
+                unchanged = True
+                return KEEP_HEAD
+            return new_head
+
         # Only line 0 changes, so the rows are copied in chunks rather than read
         # into memory; None means this file needs the whole-file path below.
         count_before = stamp_before_append(path)
         streamed = rewrite_head_streaming(
             path,
-            lambda head: self._metadata_replacement(key, head, fields),
+            replace_head,
             fsync=durable,
             replace_budget_s=TRANSCRIPT_REPLACE_BUDGET_SECONDS,
         )
+        if unchanged and streamed is False:
+            return True
         if streamed is not None:
             if streamed:
                 _history_facade()._restore_mtime(path, previous_mtime)
@@ -799,6 +829,7 @@ _BOUND_FOR_IMPORTERS = (
     dataclass,
     datetime,
     hashlib,
+    is_steered_wake,
     is_warm_task_brief_message,
     logging,
     message_row,

@@ -171,6 +171,7 @@ class AcpSessionHandle:
     # What KAS speaks beyond ACP on a session: ``kiro_crew.acp.session_handle_kas``.
     discard_unanswered_prompt = _sh_kas.discard_unanswered_prompt
     kas_command_call = _sh_kas.kas_command_call
+    kas_job_call = _sh_kas.kas_job_call
     _is_kas_hooks_request = _sh_kas._is_kas_hooks_request
     _answer_kas_hooks_request = _sh_kas._answer_kas_hooks_request
     _answer_kas_hook_execute = _sh_kas._answer_kas_hook_execute
@@ -975,20 +976,14 @@ class AcpSessionHandle:
         # (``KasHarness.agent_prompt_applied``); False without that evidence.
         self.kas_agent_prompt_applied: bool = False
         # The engine version when Crew knows it, i.e. its own bundle's
-        # (``KasHarness.bundle_engine_version``); "" on the relay.
+        # (``KasHarness.bundle_engine_version``); "" when unread.
         self.kas_bundle_engine_version: str = ""
-        # The engine version a relay KAS runs, read from kiro-cli's unpacked
-        # engine (``KasHarness.relay_engine_version``); "" when unread.
-        self.kas_relay_engine_version: str = ""
         # The notice when the kiro-cli a relay KAS runs under is outside its tested
         # range (``KasHarness.untested_version_notice``); "" otherwise.
         self.kas_untested_version_notice: str = ""
         # The notice when the kiro-cli a relay KAS runs under ships a KAS that does
         # not name Kiro Crew as its client (``KasHarness.client_origin_notice``).
         self.kas_client_origin_notice: str = ""
-        # The notice that this chat runs on kiro-cli because the build default's
-        # first move to Crew's engine failed (``KasHarness.engine_fallback_notice``).
-        self.kas_engine_fallback_notice: str = ""
         # The notice naming the MCP servers this session's projection sent without
         # part of their env or headers, by key name only
         # (``kas_agents.withheld_credentials_notice``); "" otherwise.
@@ -1254,6 +1249,19 @@ class AcpSessionHandle:
     _on_agent_turn: Callable[[], None] | None = None
     _agent_turn_reading: bool = False
     _agent_turn_hold_end: asyncio.Event | None = None
+    #: Whether a KAS job's wake turn is open in this queue (its ``turn_start`` queued,
+    #: its ``turn_end`` not yet), and the permission requests it raised, newest last:
+    #: a channel refuses those asks whoever reads them (``slack.wake_turns``).
+    _job_wake_open: bool = False
+    wake_request_ids: tuple[str | int, ...] = ()
+    #: Job wake turns started in this queue, and the number of the last one whose
+    #: ``turn_end`` was queued: a reader cancels a wake only while it still runs.
+    job_wake_seq: int = 0
+    job_wake_ended_seq: int = 0
+    #: ``(start frame, its number)`` of recent job wakes: a frame put back in the queue
+    #: (``_rearm_agent_turn``) keeps its number instead of taking a new one.
+    job_wake_starts: tuple[tuple[object, int], ...] = ()
+    _job_wake_open_seq: int = 0
 
     # The command list a KAS session's ``available_commands_update`` last listed,
     # bounded and scrubbed (``session_handle_kas._handle_kas_update``). Replaced, never

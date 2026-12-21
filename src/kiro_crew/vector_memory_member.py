@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING
 from kiro_crew import memory_lesson_dedup as lesson_dedup
 from kiro_crew import memory_record_metadata as record_meta
 from kiro_crew import memory_record_position as record_position
-from kiro_crew import memory_schema, memory_stores, platform_compat, sqlite_wal
+from kiro_crew import memory_schema, memory_stores, memory_v2, platform_compat, sqlite_wal
 from kiro_crew.lesson_validation import (
     contains_volatile_lesson_fact,
     extracted_lesson_applies,
@@ -68,9 +68,12 @@ logger = logging.getLogger("kiro_crew.vector_memory")
 
 def consolidation_source_digest(messages: list[dict]) -> str:
     """Fingerprint an exact transcript prefix without retaining another copy."""
+    # A transcript row can hold a lone surrogate (half of an emoji's pair, kept by the
+    # JSON round trip). Strict UTF-8 refuses it, so it is hashed as it is; text that
+    # encodes under strict UTF-8 gives the same bytes either way.
     encoded = json.dumps(
         messages, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str
-    ).encode("utf-8")
+    ).encode("utf-8", "surrogatepass")
     return hashlib.sha256(encoded).hexdigest()
 
 
@@ -461,9 +464,17 @@ def search_memory(self: VectorMemoryStore, query: str, *, limit: int = 5) -> lis
 def rebuild_memory_index(self: VectorMemoryStore) -> int:
     with self._db_lock, self.db:
         self.db.execute("DELETE FROM memory_fts")
-        self.db.execute(
-            "INSERT INTO memory_fts(path,content) SELECT id,COALESCE(key,'')||' '||text "
-            "FROM memory_items WHERE is_deleted=0"
+        items = self.db.execute(
+            "SELECT id,kind=?,COALESCE(key,''),text FROM memory_items WHERE is_deleted=0",
+            (memory_schema.KIND_EPISODE,),
+        )
+        # A fact's or rule's text is its value_json: index it as sync_record does.
+        self.db.executemany(
+            "INSERT INTO memory_fts(path,content) VALUES (?,?)",
+            (
+                (item_id, f"{key} {text if episode else memory_v2.visible_text(text)}")
+                for item_id, episode, key, text in items
+            ),
         )
         self.db.execute(
             "INSERT INTO memory_fts(path,content) SELECT 'history:'||day,content FROM memory_history"
@@ -665,6 +676,7 @@ def apply_consolidation(
                     messages=messages,
                     session_key=session_key,
                 )
+                reaffirmed: list[str] = []
                 rejection = self._write_semantic(
                     key,
                     json.dumps(value, ensure_ascii=False),
@@ -674,8 +686,9 @@ def apply_consolidation(
                     expected_revision=evidence.revision if evidence else None,
                     correction=evidence,
                     _consolidation=True,
+                    _reaffirmed=reaffirmed,
                 )
-                if not rejection:
+                if not rejection and not reaffirmed:
                     receipt["semantic"] += 1
                     fresh["fact"].append(key)
                     if facets:
@@ -695,8 +708,12 @@ def apply_consolidation(
                     importance = float(item.get("importance", 0.5))
                 except (TypeError, ValueError):
                     continue
+                # A lone surrogate is JSON-legal but not UTF-8 encodable: the
+                # lookup below binds the text, and a raise there would roll back
+                # the whole span, so the item is skipped instead.
                 if (
                     not _EPISODIC_TEXT_MIN <= len(text) <= _EPISODIC_TEXT_MAX
+                    or not utf8_encodable(text)
                     or _contains_injection(text)
                     or not isinstance(tags, list)
                     or any(not isinstance(tag, str) for tag in tags)
@@ -801,13 +818,18 @@ def apply_consolidation(
                     if dedup.mode != lesson_dedup.MODE_OFF
                     else None
                 )
-                if not self._write_semantic(
-                    key,
-                    json.dumps(value, ensure_ascii=False),
-                    0.9,
-                    source,
-                    metadata={"source_ref": source_id},
-                    _consolidation=True,
+                reaffirmed_lesson: list[str] = []
+                if (
+                    not self._write_semantic(
+                        key,
+                        json.dumps(value, ensure_ascii=False),
+                        0.9,
+                        source,
+                        metadata={"source_ref": source_id},
+                        _consolidation=True,
+                        _reaffirmed=reaffirmed_lesson,
+                    )
+                    and not reaffirmed_lesson
                 ):
                     receipt["lessons"] += 1
                     fresh["directive"].append(key)
@@ -819,7 +841,9 @@ def apply_consolidation(
                             memory_schema.facet_stamp_params(f"key:{key}", facets),
                         )
             entry = result.get("history_entry")
-            if isinstance(entry, str) and entry.strip():
+            # The history line is stored as text too: one that is not UTF-8
+            # encodable is left out, as a blank one is, and the span applies.
+            if isinstance(entry, str) and entry.strip() and utf8_encodable(entry):
                 self._append_history(entry)
             # Present only when nonzero, so a clean span's receipt keeps its shape.
             if fields_dropped:

@@ -7,7 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
-import { bridge, calls, endDesktopAgentPageCase, enter, field, fx, installBridge, mount, openIsland, ready, reply, resetDesktopAgentPageCase, runningStore, sendDispatched, sendFailed, shortcut, SLOT, state, tool, type, userRow, viewIs } from '../../test/desktopAgentPageSetup'
+import { bridge, calls, echoSteer, endDesktopAgentPageCase, enter, field, fx, installBridge, mount, openIsland, ready, reply, resetDesktopAgentPageCase, runningStore, sendDispatched, sendFailed, shortcut, SLOT, state, tool, type, userRow, viewIs } from '../../test/desktopAgentPageSetup'
 import type { DesktopAgentState } from '../../api/client/browserAndComputerUse'
 import { api, ApiError } from '../../api/client'
 import { createTestStore, renderWithProviders } from '../../test/helpers'
@@ -15,6 +15,7 @@ import { appendSlotMessage, confirmOptimisticSend, setQuestionCard } from '../..
 import { i18nT } from '../../i18n/t'
 import { DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
 import DesktopAgentPage from './DesktopAgentPage'
+import { speaksRepliesBySentence, speaksRepliesOf, speaksRepliesWithFallback } from '../../lib/autoSpeakSlots'
 import { INPUT_MODE_STORAGE_KEY, LIVE_ACK_TIMEOUT_MS, SUMMON_WAIT_TIMEOUT_MS } from './useDesktopAgentPanel'
 
 beforeEach(() => {
@@ -258,22 +259,55 @@ describe('desktop agent panel: sending', () => {
     await openIsland()
     type('use the second window')
     enter()
-    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledWith({ slot: SLOT, message: 'use the second window', steer: true }))
+    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledWith({ slot: SLOT, message: 'use the second window', steer: true, meta: { sendId: expect.any(String) } }))
     expect(api.askDesktopAgent).not.toHaveBeenCalled()
     expect(field().value).toBe('')
   })
 
-  it('speaks the finished reply when Speak replies is on', async () => {
+  it('with Speak replies on, the chat is read aloud as its reply streams, by the webview when the gateway cannot', async () => {
     const view = mount(state('idle', { speak_replies: true }))
     await ready()
-    type('what is 2+2')
-    enter()
-    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalled())
+    await waitFor(() => expect(speaksRepliesOf(SLOT)).toBe(true))
+    expect(speaksRepliesWithFallback(SLOT)).toBe(true)
+    // The hands-free echo rule reads what plays by the sentence.
+    expect(speaksRepliesBySentence(SLOT)).toBe(true)
     act(() => {
-      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply('It is 4.') }))
-      view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, { ...state('idle', { speak_replies: true }), run: { state: 'idle', reason: 'done', target_app: '' } })
+      view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('idle', { speak_replies: false }))
     })
-    await waitFor(() => expect(fx.speakText).toHaveBeenCalledWith(expect.any(Function), SLOT, 'It is 4.'))
+    await waitFor(() => expect(speaksRepliesOf(SLOT)).toBe(false))
+  })
+
+  it('with Speak replies off, the chat is not read aloud', async () => {
+    mount(state('idle'))
+    await ready()
+    expect(speaksRepliesOf(SLOT)).toBe(false)
+  })
+
+  it('the shortcut ends a reading in typing mode too', async () => {
+    localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'typing')
+    mount(state('idle', { speak_replies: true }))
+    await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
+    act(() => shortcut())
+    await waitFor(() => expect(fx.stopSpeaking).toHaveBeenCalledTimes(1))
+    expect(document.activeElement).toBe(field())
+  })
+
+  it('switching to voice ends a reading, even before macOS lets the panel listen', async () => {
+    localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'typing')
+    installBridge('not-determined')
+    mount(state('idle', { speak_replies: true }))
+    await ready()
+    fireEvent.click(screen.getByTestId('desktop-agent-mode'))
+    await waitFor(() => expect(fx.stopSpeaking).toHaveBeenCalledTimes(1))
+    expect(fx.startVoice).not.toHaveBeenCalled()
+  })
+
+  it('Stop ends a reading', async () => {
+    mount(state('running', { speak_replies: true }))
+    await viewIs('mark')
+    fireEvent.click(screen.getByTestId('desktop-agent-stop'))
+    await waitFor(() => expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1))
+    expect(fx.stopSpeaking).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -489,6 +523,43 @@ describe('desktop agent panel: each send receipt', () => {
     expect(field().value).toBe('the other one')
     expect(fx.sendTurn).toHaveBeenCalledTimes(1)
     expect(api.stopDesktopAgent).not.toHaveBeenCalled()
+  })
+
+  /** The field's words steered into the running turn, the chat's answer held
+   *  until the returned function gives it; with *echoed*, the gateway's echo
+   *  of the steer lands first. */
+  async function steerHeld(echoed: boolean) {
+    let answerSend: (value: Record<string, unknown>) => void = () => {}
+    const store = runningStore()
+    mount(state('running'), store)
+    await viewIs('mark')
+    await openIsland()
+    fx.sendTurn.mockImplementation(() => new Promise(resolve => { answerSend = resolve }))
+    type('the other one')
+    enter()
+    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
+    if (echoed) echoSteer(store, fx.sendTurn.mock.calls[0][0])
+    return async (receipt: Record<string, unknown>) => { await act(async () => { answerSend({ body: {}, ...receipt }) }) }
+  }
+
+  it.each([
+    ['answered too late', 'response-late'],
+    ['lost on its way back', 'transport-error'],
+  ])('a steer %s after the gateway echoed it stays sent: nothing comes back and no line or error shows', async (_how, status) => {
+    const answer = await steerHeld(true)
+    await answer({ status })
+    expect(field().value).toBe('')
+    expect(unconfirmedLine()).toBeNull()
+    expect(screen.queryByTestId('desktop-agent-error')).toBeNull()
+    expect(fx.sendTurn).toHaveBeenCalledTimes(1)
+  })
+
+  it('a steer lost on its way back with no echo puts the words back with the error', async () => {
+    const answer = await steerHeld(false)
+    await answer({ status: 'transport-error' })
+    expect(await screen.findByText(sendFailed())).toBeInTheDocument()
+    expect(field().value).toBe('the other one')
+    expect(unconfirmedLine()).toBeNull()
   })
 })
 
@@ -729,5 +800,395 @@ describe('desktop agent panel: a request names the app of the newest summon', ()
     expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1)
     expect(field().value).toBe('close this window')
     expect(screen.queryByText(sendFailed())).toBeNull()
+  })
+})
+
+/** Enter where the focus is, as the person presses it: it reaches the field
+ *  only while the field holds the focus. */
+const bareEnter = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Enter', code: 'Enter' })
+
+/** The panel summoned in typing mode, its field focused as the shortcut leaves
+ *  it and holding *words*. */
+async function focusedField(words: string) {
+  localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'typing')
+  const view = mount(state('idle'))
+  await ready()
+  act(() => shortcut())
+  await waitFor(() => expect(document.activeElement).toBe(field()))
+  type(words)
+  return view
+}
+
+/** *first* as the first answer, then the default one. */
+function firstThen<T>(first: () => T | Promise<T>, then: () => T | Promise<T>) {
+  let used = false
+  return () => {
+    if (used) return then()
+    used = true
+    return first()
+  }
+}
+
+const askOk = { ok: true as const, slot: SLOT, session_key: 'session-1' }
+
+describe('desktop agent panel: words a send did not deliver come back into a focused field', () => {
+  const WHICH_NOTE = [{ question: 'Which note?', options: [{ label: 'Groceries' }, { label: 'Work' }] }]
+
+  /** The field holds *words* and the focus, and a bare Enter sends them again,
+   *  as far as `sendTurn`. */
+  async function bareEnterSendsAgain(words: string, sentBefore = 0) {
+    expect(field().value).toBe(words)
+    expect(document.activeElement).toBe(field())
+    const from = calls.length
+    bareEnter()
+    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(sentBefore + 1))
+    expect(calls.slice(from)).toEqual(['ask', 'sendTurn'])
+    expect(fx.sendTurn).toHaveBeenLastCalledWith(expect.objectContaining({ message: words, slot: SLOT }))
+  }
+
+  it('a live report the shell refused', async () => {
+    let refuse = true
+    installBridge('granted', async report => !(report.live && refuse))
+    await focusedField('press 3 in Calculator')
+    bareEnter()
+    expect(await screen.findByText(sendFailed())).toBeInTheDocument()
+    await viewIs('pill')
+    refuse = false
+    await bareEnterSendsAgain('press 3 in Calculator')
+  })
+
+  it('a summon that failed: a bare Enter reads the app in front again, then asks', async () => {
+    const summons = holdSummons()
+    await focusedField('close this window')
+    await act(async () => { summons[0].fail() })
+    bareEnter()
+    expect(await screen.findByText(sendFailed())).toBeInTheDocument()
+    await viewIs('pill')
+    expect(document.activeElement).toBe(field())
+    bareEnter()
+    await waitFor(() => expect(summons).toHaveLength(2))
+    await act(async () => { summons[1].answer() })
+    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
+    expect(calls).toEqual(['summon 1', 'summon 1 failed', 'summon 2', 'summon 2 answered', 'ask', 'sendTurn'])
+  })
+
+  it('a summon that did not answer in time: a bare Enter reads the app in front again, then asks', async () => {
+    const summons = holdSummons()
+    await focusedField('close this window')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      bareEnter()
+      await act(async () => {})
+      await act(async () => { await vi.advanceTimersByTimeAsync(SUMMON_WAIT_TIMEOUT_MS) })
+      expect(screen.getByText(sendFailed())).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+    await viewIs('pill')
+    expect(document.activeElement).toBe(field())
+    bareEnter()
+    await waitFor(() => expect(summons).toHaveLength(2))
+    await act(async () => { summons[1].answer() })
+    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
+    expect(calls.slice(-3)).toEqual(['summon 2 answered', 'ask', 'sendTurn'])
+  })
+
+  it.each([
+    ['refused as busy', async () => ({ ok: false as const, error: 'desktop_agent_busy' }), () => i18nT('desktopAgent.panel.busy')],
+    ['that threw', async () => { throw new ApiError(500, 'down') }, sendFailed],
+  ])('an ask %s', async (_how, firstAsk, message) => {
+    vi.spyOn(api, 'askDesktopAgent').mockImplementation(firstThen(
+      () => { calls.push('ask'); return firstAsk() },
+      async () => { calls.push('ask'); return askOk },
+    ))
+    await focusedField('open Notes')
+    bareEnter()
+    expect(await screen.findByText(message())).toBeInTheDocument()
+    await viewIs('pill')
+    await bareEnterSendsAgain('open Notes')
+  })
+
+  /** The first answer a send waits on, held for a Stop to land while it is out. */
+  type Held = { out: () => Promise<unknown>; release: () => void }
+  const HELD: [string, () => Held][] = [
+    ['the shell has the live report', () => {
+      let take: (took: boolean) => void = () => {}
+      let held = false
+      installBridge('granted', report => {
+        if (!report.live || held) return Promise.resolve(true)
+        held = true
+        return new Promise<boolean>(resolve => { take = resolve })
+      })
+      return { out: () => waitFor(() => expect(held).toBe(true)), release: () => take(true) }
+    }],
+    ['the summon is out', () => {
+      const summons = holdSummons()
+      return { out: pastLiveReport, release: () => summons[0].answer() }
+    }],
+    ['ask is out', () => {
+      let answerAsk: (value: typeof askOk) => void = () => {}
+      vi.spyOn(api, 'askDesktopAgent').mockImplementation(firstThen(
+        () => new Promise(resolve => { calls.push('ask'); answerAsk = resolve }),
+        async () => { calls.push('ask'); return askOk },
+      ))
+      return { out: () => waitFor(() => expect(api.askDesktopAgent).toHaveBeenCalledTimes(1)), release: () => answerAsk(askOk) }
+    }],
+  ]
+
+  it.each(HELD)('a Stop while %s', async (_while, hold) => {
+    const held = hold()
+    await focusedField('open Notes')
+    bareEnter()
+    await held.out()
+    fireEvent.click(screen.getByTestId('desktop-agent-stop'))
+    await waitFor(() => expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1))
+    await act(async () => { held.release() })
+    await viewIs('pill')
+    expect(fx.sendTurn).not.toHaveBeenCalled()
+    await bareEnterSendsAgain('open Notes')
+  })
+
+  it('a send a Stop cancelled before its POST left', async () => {
+    let answerSend: (value: Record<string, unknown>) => void = () => {}
+    fx.sendTurn.mockImplementation(firstThen(
+      () => new Promise(resolve => { calls.push('sendTurn'); answerSend = resolve }),
+      sendDispatched,
+    ))
+    await focusedField('scroll down')
+    bareEnter()
+    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByTestId('desktop-agent-stop'))
+    await waitFor(() => expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1))
+    await act(async () => { answerSend({ status: 'response-late', unsent: true, body: {} }) })
+    await viewIs('pill')
+    await bareEnterSendsAgain('scroll down', 1)
+  })
+
+  it('a send that threw once its words had left the field', async () => {
+    fx.sendTurn.mockImplementation(firstThen(
+      async () => { calls.push('sendTurn'); throw new Error('lost') },
+      sendDispatched,
+    ))
+    await focusedField('scroll down')
+    bareEnter()
+    expect(await screen.findByText(sendFailed())).toBeInTheDocument()
+    await bareEnterSendsAgain('scroll down', 1)
+  })
+
+  it.each([
+    ['refused', { status: 'refused', reason: 'Session is gone' }, () => 'Session is gone'],
+    ['transport-error', { status: 'transport-error' }, sendFailed],
+  ])('a send the chat answered %s', async (_how, receipt, message) => {
+    fx.sendTurn.mockImplementation(firstThen(
+      async () => { calls.push('sendTurn'); return { body: {}, ...receipt } },
+      sendDispatched,
+    ))
+    await focusedField('scroll down')
+    bareEnter()
+    expect(await screen.findByText(message())).toBeInTheDocument()
+    await waitFor(() => expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1))
+    await viewIs('pill')
+    await bareEnterSendsAgain('scroll down', 1)
+  })
+
+  it('a send answered too late that no turn took', async () => {
+    vi.spyOn(api, 'chatSlots').mockResolvedValue([] as never)
+    fx.sendTurn.mockImplementation(firstThen(
+      async () => { calls.push('sendTurn'); return { status: 'response-late', body: {} } },
+      sendDispatched,
+    ))
+    await focusedField('scroll down')
+    bareEnter()
+    expect(await screen.findByText(sendFailed())).toBeInTheDocument()
+    await bareEnterSendsAgain('scroll down', 1)
+  })
+
+  it('a question\'s answer a failed summon held back: a bare Enter sends it from the field', async () => {
+    const summons = holdSummons()
+    const view = await focusedField('')
+    await act(async () => { summons[0].fail() })
+    act(() => { view.store.dispatch(setQuestionCard({ slot: SLOT, questions: WHICH_NOTE })) })
+    await viewIs('island')
+    fireEvent.click(screen.getByText('Work'))
+    fireEvent.click(screen.getByText('Submit'))
+    expect(await screen.findByText(sendFailed())).toBeInTheDocument()
+    expect(field().value).toBe('Work')
+    expect(document.activeElement).toBe(field())
+    bareEnter()
+    await waitFor(() => expect(summons).toHaveLength(2))
+    await act(async () => { summons[1].answer() })
+    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledWith(expect.objectContaining({ message: 'Work', slot: SLOT })))
+  })
+
+  it('a question\'s answer while a send is out: the field takes the focus as the island opens', async () => {
+    let answerSend: (value: Record<string, unknown>) => void = () => {}
+    fx.sendTurn.mockImplementation(firstThen(
+      () => new Promise(resolve => { calls.push('sendTurn'); answerSend = resolve }),
+      sendDispatched,
+    ))
+    const view = await focusedField('open Notes')
+    bareEnter()
+    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
+    act(() => { view.store.dispatch(setQuestionCard({ slot: SLOT, questions: WHICH_NOTE })) })
+    await viewIs('island')
+    fireEvent.click(screen.getByText('Work'))
+    fireEvent.click(screen.getByText('Submit'))
+    await act(async () => { answerSend({ status: 'dispatched', body: {} }) })
+    await openIsland()
+    await bareEnterSendsAgain('Work', 1)
+  })
+
+  it('a question\'s answer whose wait is gone', async () => {
+    vi.spyOn(api, 'answerQuestion').mockRejectedValue(new ApiError(404, 'gone'))
+    const view = mount(state('idle'))
+    await ready()
+    act(() => { view.store.dispatch(setQuestionCard({ slot: SLOT, ask_id: 'ask-1', questions: WHICH_NOTE })) })
+    await viewIs('island')
+    fireEvent.click(screen.getByText('Groceries'))
+    fireEvent.click(screen.getByText('Submit'))
+    await waitFor(() => expect(field().value).toBe('Groceries'))
+    await bareEnterSendsAgain('Groceries')
+  })
+
+  // A press on Send takes the focus from the field, as a click does in the
+  // panel's browser, and Send goes as the steer empties the field.
+  it.each([
+    ['refused', { status: 'refused', body: {}, reason: 'Session is gone' }],
+    ['answered too late', { status: 'response-late', body: {} }],
+  ])('a steer the chat %s', async (_how, receipt) => {
+    mount(state('running'), runningStore())
+    await viewIs('mark')
+    await openIsland()
+    fx.sendTurn.mockImplementation(firstThen(async () => receipt, async () => ({ status: 'dispatched', body: {} })))
+    type('the other one')
+    const send = screen.getByTestId('desktop-agent-send')
+    send.focus()
+    fireEvent.click(send)
+    await waitFor(() => expect(field().value).toBe('the other one'))
+    expect(document.activeElement).toBe(field())
+    bareEnter()
+    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(2))
+    expect(fx.sendTurn).toHaveBeenLastCalledWith({ slot: SLOT, message: 'the other one', steer: true, meta: { sendId: expect.any(String) } })
+    expect(api.askDesktopAgent).not.toHaveBeenCalled()
+  })
+
+  /** A run that ended done, its reply (*answer*, none when '') under the
+   *  mark, then the panel summoned in typing mode with *words* in its focused
+   *  field. */
+  async function focusedFieldAfterARun(words: string, answer = 'It is 4.') {
+    localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'typing')
+    const view = mount(state('running'))
+    await viewIs('mark')
+    act(() => {
+      view.store.dispatch(appendSlotMessage({ slot: SLOT, message: tool('call-1', { done: true }) }))
+      if (answer) view.store.dispatch(appendSlotMessage({ slot: SLOT, message: reply(answer) }))
+      view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('idle', { run: { state: 'idle', reason: 'done', target_app: '' } }))
+    })
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-mark-face')).toHaveAttribute('data-ending', 'done'))
+    act(() => shortcut())
+    await viewIs('pill')
+    await waitFor(() => expect(document.activeElement).toBe(field()))
+    type(words)
+    return view
+  }
+
+  // The earlier run's steps and reply are still the feed, and the send's own
+  // end is not that run's ending: no mark comes back with its reply.
+  it.each([
+    ['an ask refused as busy', () => i18nT('desktopAgent.panel.busy'), 0, () => {
+      vi.spyOn(api, 'askDesktopAgent').mockImplementation(firstThen(
+        async () => { calls.push('ask'); return { ok: false as const, error: 'desktop_agent_busy' } },
+        async () => { calls.push('ask'); return askOk },
+      ))
+    }],
+    ['a send the chat refused', () => 'Session is gone', 1, () => {
+      fx.sendTurn.mockImplementation(firstThen(
+        async () => { calls.push('sendTurn'); return { status: 'refused', reason: 'Session is gone', body: {} } },
+        sendDispatched,
+      ))
+    }],
+  ])('after an earlier run ended: %s shows the pill, not that run\'s mark', async (_how, message, sentBefore, arrange) => {
+    arrange()
+    await focusedFieldAfterARun('open Notes')
+    bareEnter()
+    await waitFor(() => expect(fx.disarmForSend).toHaveBeenCalled())
+    await viewIs('pill')
+    expect(screen.getByText(message())).toBeInTheDocument()
+    expect(screen.queryByTestId('desktop-agent-mark-face')).toBeNull()
+    await bareEnterSendsAgain('open Notes', sentBefore)
+  })
+
+  it('after an earlier run ended: a Stop that answers after its send gave the words back still leaves the pill', async () => {
+    let answerAsk: (value: typeof askOk) => void = () => {}
+    vi.spyOn(api, 'askDesktopAgent').mockImplementation(firstThen(
+      () => new Promise(resolve => { calls.push('ask'); answerAsk = resolve }),
+      async () => { calls.push('ask'); return askOk },
+    ))
+    let answerStop: (value: DesktopAgentState) => void = () => {}
+    vi.spyOn(api, 'stopDesktopAgent').mockImplementation(firstThen(
+      () => new Promise<DesktopAgentState>(resolve => { answerStop = resolve }),
+      async () => state('idle'),
+    ))
+    // An earlier run that ended on its steps alone: no reply reads its State's
+    // running as answered.
+    const view = await focusedFieldAfterARun('open Notes', '')
+    bareEnter()
+    await waitFor(() => expect(api.askDesktopAgent).toHaveBeenCalledTimes(1))
+    // The gateway's frame for the hold `ask` set running reaches the panel.
+    act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('running')) })
+    fireEvent.click(screen.getByTestId('desktop-agent-stop'))
+    await waitFor(() => expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1))
+    // The words come back while the run still reads live; the Stop's answer
+    // ends it a render later.
+    await act(async () => { answerAsk(askOk) })
+    expect(screen.getByTestId('desktop-agent-mark-face')).toBeInTheDocument()
+    await act(async () => { answerStop(state('stopped', { run: { state: 'stopped', reason: 'person', target_app: '' } })) })
+    await viewIs('pill')
+    expect(screen.queryByTestId('desktop-agent-mark-face')).toBeNull()
+    expect(bridge.hidePanel).not.toHaveBeenCalled()
+    await bareEnterSendsAgain('open Notes')
+  })
+
+  it('after an earlier run ended: a Stop while ask is out shows the pill, and the panel stays', async () => {
+    let answerAsk: (value: typeof askOk) => void = () => {}
+    vi.spyOn(api, 'askDesktopAgent').mockImplementation(firstThen(
+      () => new Promise(resolve => { calls.push('ask'); answerAsk = resolve }),
+      async () => { calls.push('ask'); return askOk },
+    ))
+    await focusedFieldAfterARun('open Notes')
+    bareEnter()
+    await waitFor(() => expect(api.askDesktopAgent).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByTestId('desktop-agent-stop'))
+    await waitFor(() => expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1))
+    await act(async () => { answerAsk(askOk) })
+    await viewIs('pill')
+    expect(bridge.hidePanel).not.toHaveBeenCalled()
+    await bareEnterSendsAgain('open Notes')
+  })
+})
+
+describe('desktop agent panel: words typed while a send waits', () => {
+  // The send waits on `ask` with its words still in the field, which the
+  // island shows once the mark is opened; what is typed there is not sent.
+  it.each([
+    ['added after the words that went', 'open Notes and then Safari', 'and then Safari'],
+    ['typed in place of them', 'close Safari', 'close Safari'],
+    ['none: the words that went', 'open Notes', ''],
+  ])('stay in the field once the send goes: %s', async (_how, typed, after) => {
+    let answerAsk: (value: typeof askOk) => void = () => {}
+    vi.spyOn(api, 'askDesktopAgent').mockImplementation(() => new Promise(resolve => { calls.push('ask'); answerAsk = resolve }))
+    localStorage.setItem(INPUT_MODE_STORAGE_KEY, 'typing')
+    mount(state('idle'))
+    await ready()
+    type('open Notes')
+    enter()
+    await waitFor(() => expect(api.askDesktopAgent).toHaveBeenCalledTimes(1))
+    await openIsland()
+    expect(field().value).toBe('open Notes')
+    type(typed)
+    await act(async () => { answerAsk(askOk) })
+    await waitFor(() => expect(fx.sendTurn).toHaveBeenCalledTimes(1))
+    expect(fx.sendTurn).toHaveBeenCalledWith(expect.objectContaining({ message: 'open Notes', slot: SLOT }))
+    expect(field().value).toBe(after)
   })
 })

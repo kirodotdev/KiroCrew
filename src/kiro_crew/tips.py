@@ -33,7 +33,7 @@ from kiro_crew.platform import PROFILE_STANDALONE, current_context, safe_context
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.suggestions import recent_history_excerpt
 from kiro_crew.tips_allowlist import TIP_DOC_ALLOWLIST
-from kiro_crew.tips_exploratory import load_exploratory_tips
+from kiro_crew.tips_exploratory import clean_exploratory_tips, load_exploratory_tips
 from kiro_crew.tips_metrics import (
     record_context_pick,
     record_tip_feedback_metric,
@@ -509,9 +509,13 @@ class TipsCache:
     # ``TipsPool.metric_tip_ids``); empty for the public pool, whose shipped ids
     # the counter already knows.
     metric_tip_ids: frozenset[str] = frozenset()
+    # Pick weight by tip id from ``TipsPool.weights``; empty (the public pool) is the
+    # uniform pick. Read by the card's weighted pick and its explore pick.
+    weights: dict[str, float] = field(default_factory=dict)
     # The exploratory bank (kiro_crew.tips_exploratory), shown beside
-    # "Thinking..." and never in the tip card. Public pool only: an edition
-    # pool replaces every public tip, and these advertise public features.
+    # "Thinking..." and never in the tip card. The public bank is never served
+    # on an edition build: an edition pool replaces every public tip, and these
+    # advertise public features. It serves its own ``TipsPool.exploratory``.
     exploratory: list[dict] = field(default_factory=list)  # type: ignore[type-arg]
     # Contextual tips (kiro_crew.tips_context): tip id -> triggers, public pool
     # only (empty for an edition pool). ``pick_by_tip`` remembers, in memory, how
@@ -713,6 +717,34 @@ def _sanitize_pool(pool: TipsPool) -> tuple[list[dict], list[CatalogEntry]]:  # 
     return curated, catalog
 
 
+def _sanitize_pool_exploratory(
+    pool: TipsPool,
+    curated: list[dict],  # type: ignore[type-arg]
+    catalog: list[CatalogEntry],
+) -> list[dict]:  # type: ignore[type-arg]
+    """The pool's exploratory tips that pass the public bank's checks.
+
+    A tip whose id is also a card tip of the pool is dropped too: both lists
+    share one dismissal store, and feedback for an id in this bank is read as a
+    thinking-row reaction, so a shared id would dismiss a card tip with it and
+    leave its card impression uncounted. The card ids are the curated ids and
+    the ids the catalog fallback derives from each doc (``X.md`` becomes
+    ``X-tip``).
+    """
+    served = {t.get("id") for t in curated}
+    served |= {e.doc.replace(".md", "-tip") for e in catalog}
+    valid = clean_exploratory_tips(pool.exploratory)
+    tips = [dict(t) for t in valid if t["id"] not in served]
+    dropped = len(pool.exploratory) - len(tips)
+    if dropped:
+        logger.warning(
+            "tips pool %r: dropped %d malformed or duplicate exploratory tip(s)",
+            pool.pool_id,
+            dropped,
+        )
+    return tips
+
+
 # A tip id the feedback counter may carry as a name: a lowercase slug, the shape
 # every shipped curated id has.
 _METRIC_TIP_ID_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
@@ -792,6 +824,7 @@ async def get_tips_cache(state: DashboardState) -> TipsCache:
                 metric_tip_ids: frozenset[str] = frozenset()
                 exploratory: list[dict] = []  # type: ignore[type-arg]
                 context_rules: dict[str, tuple[str, ...]] = {}
+                weights: dict[str, float] = {}
                 if pool is not None:
                     # Full replacement: neither the bundled/scanned public
                     # catalog nor the bundled curated file is consulted, so no
@@ -799,12 +832,24 @@ async def get_tips_cache(state: DashboardState) -> TipsCache:
                     # through the same validation as the public pool's.
                     curated, catalog = await loop.run_in_executor(None, _sanitize_pool, pool)
                     pool_id = pool.pool_id
+                    served = {str(t.get("id", "")) for t in curated}
+                    weights = {k: v for k, v in pool.weights.items() if k in served}
                     metric_tip_ids = _pool_metric_tip_ids(pool, curated)
+                    exploratory = _sanitize_pool_exploratory(pool, curated, catalog)
+                    # The edition ships its exploratory bank as a fixed list of
+                    # slug ids, so every served id may name the counter's feature.
+                    metric_tip_ids |= {
+                        str(t["id"])
+                        for t in exploratory
+                        if len(str(t["id"])) <= _METRIC_TIP_ID_MAX_CHARS
+                    }
                     logger.debug(
-                        "Tips pool %r composed by the edition (%d curated, %d catalog)",
+                        "Tips pool %r composed by the edition (%d curated, %d catalog, "
+                        "%d exploratory)",
                         pool_id,
                         len(curated),
                         len(catalog),
+                        len(exploratory),
                     )
                 else:
                     pool_id = PUBLIC_POOL_ID
@@ -848,6 +893,7 @@ async def get_tips_cache(state: DashboardState) -> TipsCache:
                 cache.catalog = catalog
                 cache.curated = curated
                 cache.metric_tip_ids = metric_tip_ids
+                cache.weights = weights
                 cache.exploratory = exploratory
                 cache.context_rules = context_rules
                 cache.state = st
@@ -862,11 +908,25 @@ async def get_tips_cache(state: DashboardState) -> TipsCache:
 # ── Selection (weighted-random, newer-biased) ──
 
 
+def _relative_weights(
+    tips: list[dict],  # type: ignore[type-arg]
+    pick_weights: dict[str, float] | None,
+) -> list[float]:
+    """Each tip's pick weight divided by the largest among *tips*, so the sum cannot overflow.
+
+    Only the ratios matter to a weighted draw. All 1.0 without *pick_weights*.
+    """
+    raw = [(pick_weights or {}).get(t.get("id", ""), 1.0) for t in tips]
+    top = max(raw, default=1.0)
+    return [w / top for w in raw]
+
+
 def _select_tip(
     candidates: list[dict],  # type: ignore[type-arg]
     catalog: list[CatalogEntry],
     recency_decay: float = 0.6,
     rng: random.Random | None = None,
+    pick_weights: dict[str, float] | None = None,
 ) -> dict | None:  # type: ignore[type-arg]
     """Pick one tip via weighted-random with newer-biased weights.
 
@@ -874,7 +934,8 @@ def _select_tip(
     (doc file mtime) among the distinct mtimes present, newest first. Tips
     sharing an mtime are equally recent and so share a tier and a weight. A tip
     with no catalog doc or id match has no recency signal; all such tips share
-    the oldest tier.
+    the oldest tier. A tip's weight is multiplied by its entry in *pick_weights*
+    (``TipsPool.weights``), 1.0 when it has none.
     """
     if not candidates:
         return None
@@ -921,7 +982,11 @@ def _select_tip(
         mtime: tier
         for tier, mtime in enumerate(sorted({mtimes[id(t)] for t in candidates}, reverse=True))
     }
-    weights = [recency_decay ** tier_of[mtimes[id(t)]] for t in sorted_candidates]
+    relative = _relative_weights(sorted_candidates, pick_weights)
+    weights = [
+        recency_decay ** tier_of[mtimes[id(t)]] * relative[i]
+        for i, t in enumerate(sorted_candidates)
+    ]
     total = sum(weights)
     if total == 0:
         return sorted_candidates[0]
@@ -1466,20 +1531,33 @@ async def api_tips_next(request: web.Request) -> web.Response:
         rng = random.Random()
         tip: dict | None = None  # type: ignore[type-arg]
         if match is not None:
-            tip = _select_tip(match[0], cache.catalog, recency_decay=recency_decay)
+            tip = _select_tip(
+                match[0], cache.catalog, recency_decay=recency_decay, pick_weights=cache.weights
+            )
         elif rng.random() < explore_ratio:
             explore_pool = curated_candidates or [
                 t
                 for t in _fallback_tips(cache.catalog, st)
                 if _is_eligible(t, st, now, snooze_hours)
             ]
-            if explore_pool:
+            if explore_pool and cache.weights:
+                tip = rng.choices(
+                    explore_pool, weights=_relative_weights(explore_pool, cache.weights)
+                )[0]
+            elif explore_pool:
                 tip = rng.choice(explore_pool)
             else:
-                tip = _select_tip(candidates, cache.catalog, recency_decay=recency_decay)
+                tip = _select_tip(
+                    candidates,
+                    cache.catalog,
+                    recency_decay=recency_decay,
+                    pick_weights=cache.weights,
+                )
         else:
             # Exploit: weighted-random newer-biased across the merged pool
-            tip = _select_tip(candidates, cache.catalog, recency_decay=recency_decay)
+            tip = _select_tip(
+                candidates, cache.catalog, recency_decay=recency_decay, pick_weights=cache.weights
+            )
         if not tip:
             return web.json_response({"tip": None, "glow": False})
 
@@ -1545,7 +1623,8 @@ async def api_tips_exploratory(request: web.Request) -> web.Response:
     Returns ``{"tips": [{id, body, requires, shortcut?}]}``: the active pool's exploratory
     bank minus the tips this user dismissed. Empty when ``tips_enabled`` is off,
     the user opted out of tips, the saved state could not be read, or an
-    edition pool is active (it has no exploratory bank). Read-only: showing a
+    edition pool without an exploratory bank is active. An edition pool serves
+    its own bank, never the public one. Read-only: showing a
     tip is reported through ``/api/tips/feedback``. With ``tips_contextual`` on,
     the answer also says ``contextual: true`` and a tip the context map prefers
     while the user types carries ``when: ["turn_draft"]``.

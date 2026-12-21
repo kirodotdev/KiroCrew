@@ -82,9 +82,11 @@ from kiro_crew.acp.runtime_models import (
     resolve_pin_spelling_on,
 )
 from kiro_crew.acp.structured_error_data import (
+    CREDENTIALS_REFUSED_TEXT,
     OVERSIZE_REPLY_DATA,
     _error_kind_from_frame,
     frame_is_unknown_session,
+    frame_names_authentication_failure,
     provider_data_text,
     structured_data_prose,
 )
@@ -344,7 +346,13 @@ class AcpProcessDied(AcpError):  # noqa: N818
     An ambiguous death is never transient: a retry ladder that re-sends on a
     transient verdict would replay exactly the prompt that may have run, so the
     verdict is pinned False rather than left to the message's wording.
+
+    ``scope_start_refused`` is the client's twin of ``AcpRuntimeDead``'s: the
+    process exited during scope admission while the user manager was not up
+    (``acp.user_manager_exit``). Set only by the client's ``_admit_scope``.
     """
+
+    scope_start_refused = False
 
     def __init__(self, *args: object, ambiguous_delivery: bool = False, **kwargs: object) -> None:
         # Forward transient/code to AcpError so AcpRegistrationRateLimited (which
@@ -1170,6 +1178,10 @@ def _format_acp_error_worded(
                 "Bedrock InvokeModel access."
                 f"{req_id_suffix}"
             )
+        elif frame_names_authentication_failure(error):
+            # The provider named the refused credential: its own prose is the remedy.
+            detail = str(error.get("message", "") or "").removeprefix("Internal error: ")
+            formatted = CREDENTIALS_REFUSED_TEXT.format(detail=detail) + req_id_suffix
         elif _is_session_expired(haystack):
             # Session expiry (401/403, or prose saying as much) — distinct from
             # the Bedrock credential errors above. Switching models cannot
@@ -1522,7 +1534,7 @@ def _raise_acp_error(
     limit_frame = bool(_RE_USAGE_LIMIT.search(raw_data)) or kiro_limit is not None
     err.sign_in_needed = (
         not rejected
-        and _is_session_expired(raw_data)
+        and (_is_session_expired(raw_data) or frame_names_authentication_failure(error))
         and not _RE_AUTH.search(raw_data)
         and not limit_frame
     )
@@ -1547,6 +1559,9 @@ def _raise_acp_error(
     # for a harness that loads its own credentials (harness parity H6).
     if _error_kind_from_frame(error) == "cloud_credential_error":
         err.credential_reload = True
+        err.transient = False
+    if frame_names_authentication_failure(error):
+        # Terminal as ``-32000`` is: a retry re-sends the credential the provider refused.
         err.transient = False
     err.session_unknown = frame_is_unknown_session(error)
     raise err

@@ -265,6 +265,42 @@ def test_a_request_model_goes_out_under_the_spec_field_names() -> None:
         assert json.loads(request.content)["text"]["format"]["schema"] == {"type": "object"}
 
 
+def test_a_file_upload_goes_out_as_multipart_with_its_name() -> None:
+    seen: list[httpx.Request] = []
+    stored = {
+        "id": "file_" + "a" * 24,
+        "object": "file",
+        "bytes": 5,
+        "created_at": 1,
+        "expires_at": 2,
+        "filename": "notes.txt",
+        "mime_type": "text/plain",
+        "purpose": "user_data",
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(201, json=stored)
+
+    made = api.create_file(
+        _crew(handler, token="tok-1"), {"purpose": "user_data", "file": ("notes.txt", b"hello", "text/plain")}
+    )
+    assert made.id == stored["id"]
+    request = seen[0]
+    assert request.headers["content-type"].startswith("multipart/form-data; boundary=")
+    sent = request.read()
+    assert b'name="purpose"\r\n\r\nuser_data' in sent
+    assert b'name="file"; filename="notes.txt"' in sent and b"\r\n\r\nhello\r\n" in sent
+
+
+def test_a_multipart_body_without_a_file_part_is_refused_before_sending() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("nothing is sent")
+
+    with pytest.raises(TypeError, match="file part"):
+        api.create_file(_crew(handler, token="tok-1"), {"purpose": "user_data", "file": "hello"})
+
+
 def test_a_refused_stream_raises_before_the_first_event() -> None:
     body = {"error": {"type": "rate_limit_error", "code": "rate_limited", "message": "slow down", "param": None}}
     crew = _crew(lambda request: httpx.Response(429, json=body, headers={"retry-after": "7"}))
@@ -686,3 +722,17 @@ def test_astream_chat_raises_a_404_before_any_event_without_retrying() -> None:
 
     asyncio.run(run())
     assert len(seen) == 1
+
+
+def test_a_schedule_update_offers_only_what_the_gateway_takes() -> None:
+    # A one-shot's time is set only when it is made: an update of at is refused.
+    assert models.UpdateScheduleRequest.model_validate({"schedule": {"cron": "0 9 * * *"}}).schedule
+    with pytest.raises(ValueError):
+        models.UpdateScheduleRequest.model_validate({"schedule": {"at": 1_900_000_000}})
+    with pytest.raises(ValueError):
+        models.UpdateScheduleRequest.model_validate(
+            {"schedule": {"every_secs": 60, "at": 1_900_000_000}}
+        )
+    assert models.CreateScheduleRequest.model_validate(
+        {"name": "n", "model": "m", "message": "x", "schedule": {"at": 1_900_000_000}}
+    ).schedule

@@ -14,7 +14,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kiro_crew import cli_doctor
 from kiro_crew.doctor_checks import render
@@ -278,45 +278,6 @@ def _chat_delegate_target(kiro: str) -> str | None:
     return shutil.which("kiro-cli-chat", path=search_path) or ""
 
 
-def kas_relay_entry(kiro: str | None) -> str | None:
-    """The ``kiro-cli-chat`` a relay KAS spawn execs in place of *kiro*, or ``None``.
-
-    Mirrors the swap in ``KasHarness.resolve_spawn``: when Crew's vault holds a
-    usable identity, the relay enters through the ``kiro-cli-chat`` beside the
-    resolved launcher (:func:`kiro_cli.chat_sibling`) rather than through the
-    launcher, so the launcher's ``~/.local/bin`` delegate is not on that path.
-    ``None`` whenever the spawn keeps the launcher: no usable vault identity,
-    the operator's own ``KIROCREW_KIRO_BIN`` (never swapped), no executable
-    sibling, or a standalone ``kiro-cli`` 3.0.0 or later, which is the chat
-    binary itself (:func:`kiro_cli.resolved_kiro_cli_version`, the spawn's own
-    read). A plain read of the vault, a ``stat`` and that version; never raises.
-    """
-    if not kiro:
-        return None
-    try:
-        # Local imports: the vault reader pulls in cryptography, which the rest
-        # of doctor's import graph does not need. The override rule is the
-        # harness's own, so the two cannot drift.
-        from kiro_crew.agent_sdk.kas_bundle import kas_operator_override
-        from kiro_crew.auth.bridge import vault_holds_identity
-        from kiro_crew.kiro_cli import (
-            chat_sibling,
-            resolved_kiro_cli_version,
-            standalone_kiro_cli,
-        )
-
-        if kas_operator_override(kiro, os.environ):
-            return None
-        sibling = chat_sibling(kiro)
-        if not sibling or not vault_holds_identity(warn=False):
-            return None
-        if standalone_kiro_cli(resolved_kiro_cli_version(kiro, wait=True)):
-            return None
-    except Exception:  # noqa: BLE001 - a diagnostic probe must not fail doctor
-        return None
-    return sibling
-
-
 def _probe_chat_binary(probe: str) -> tuple[str | None, str]:
     """Run ``<probe> --version``: ``(None, version)`` when it launches, else ``(reason, "")``."""
     if not probe:
@@ -356,15 +317,15 @@ def _doctor_kiro_chat_delegate(
     backend or the crewmate backend) spawns kiro-cli at all. When one does, a
     broken delegate fails every session on that role, so it is appended to ``issues``
     and doctor exits non-zero. When it does not (Claude, a KAS bundle, any other
-    harness), the same failure is printed as advisory and left out of
-    ``issues``, like the ``kiro-cli --version`` row: failing doctor over an
+    harness), nothing is probed: no harness runs a leftover kiro-cli. The
+    advisory case below is a relay entry no role selects; failing doctor over an
     unused backend would make a working host red. Silent when there is no
     kiro-cli, on Windows, and for a wrapper whose delegate cannot be named
     (:func:`_chat_delegate_target`).
 
-    *relay_entry* is the binary relay KAS sessions exec when Crew's vault signs
-    them in (:func:`kas_relay_entry`), passed whenever relay KAS is selected for
-    either role. *kiro_role* is whether the Kiro CLI backend is selected too.
+    *relay_entry* is a second binary a selected role execs in place of the
+    launcher; no caller passes one, since KAS runs no kiro-cli. *kiro_role* is
+    whether the Kiro CLI backend is selected.
     Each binary a selected role runs is probed on its own: the launcher's
     delegate when *kiro_role* is set or there is no *relay_entry*, and
     *relay_entry* whenever it is given. Any of those failing is fatal, so a
@@ -373,7 +334,9 @@ def _doctor_kiro_chat_delegate(
     *relay_entry*) is reported as advisory, since only the launcher's own
     non-session paths still reach it.
     """
-    if not kiro:
+    # No harness runs kiro-cli unless a role selects it: probing a leftover install
+    # would only execute a binary nothing uses.
+    if not kiro or not (required or kiro_role or relay_entry):
         return
     target = _chat_delegate_target(kiro)
     if target is None:
@@ -662,6 +625,13 @@ def _doctor_remote_access_hint(port: int) -> None:
     print("     Then run: kirocrew token")
 
 
+def _direct_urlopen(req: urllib.request.Request, timeout: float) -> Any:
+    """Open *req* straight to its host, never through ``http_proxy``: a proxy's 403 is
+    not the dashboard's. ``loopback_urlopen`` refuses a host off loopback."""
+    # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- reaching the operator's OWN configured dashboard host is the test: this asserts token auth is enforced off loopback. The scheme is a literal and the host comes from dashboard.url, not from input  # noqa: E501
+    return urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout)
+
+
 def _doctor_gateway_reachability(dashboard: DashboardBinding, issues: list[str]) -> None:
     """The ``Connectivity`` rows after the kiro-cli one: is the gateway up, and does
     it enforce token auth off loopback."""
@@ -717,8 +687,7 @@ def _doctor_gateway_reachability(dashboard: DashboardBinding, issues: list[str])
             try:
                 ext_req = urllib.request.Request(f"http://{_host}:{_port}/api/status")
                 try:
-                    # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- reaching the operator's OWN configured dashboard host is the test: this asserts token auth is enforced off loopback. The scheme is a literal and the host comes from dashboard.url, not from input  # noqa: E501
-                    with urllib.request.urlopen(ext_req, timeout=2) as resp:
+                    with _direct_urlopen(ext_req, timeout=2) as resp:
                         # 200 without token = auth is NOT enforced
                         print("  auth check:  ❌ external access allowed without token!")
                         issues.append("dashboard auth: no token required on external interface")

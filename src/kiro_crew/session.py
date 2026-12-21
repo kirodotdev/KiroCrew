@@ -678,6 +678,7 @@ class SessionManager:
     _configured_bg_backend_raw = _runtimes._configured_bg_backend_raw
     _bg_backend_override = _runtimes._bg_backend_override
     _configured_bg_backend = _runtimes._configured_bg_backend
+    peek_background_runtime = _runtimes.peek_background_runtime
     _bg_backend_supports_runtime = _runtimes._bg_backend_supports_runtime
     _reap_drained_bg_runtimes_locked = _runtimes._reap_drained_bg_runtimes_locked
     _detach_bg_runtime_locked = _runtimes._detach_bg_runtime_locked
@@ -845,6 +846,7 @@ class SessionManager:
     _send_abort_for_session = _teardown._send_abort_for_session
     _eager_respawn = _teardown._eager_respawn
     drain_all_providers = _teardown.drain_all_providers
+    reset_after_turns = _teardown.reset_after_turns
     # -- The cleanup loop and its watchdog hooks (session_parts.sweeps).
     runtime_reconciler = _sweeps.runtime_reconciler
     _cleanup_deps = _sweeps._cleanup_deps
@@ -856,6 +858,8 @@ class SessionManager:
     _has_pending_injection = _sweeps._has_pending_injection
     set_idle_hold = _sweeps.set_idle_hold
     _idle_held_keys = _sweeps._idle_held_keys
+    set_rss_job_relief = _sweeps.set_rss_job_relief
+    _rss_job_relief_for = _sweeps._rss_job_relief_for
     set_idle_compaction_probe = _sweeps.set_idle_compaction_probe
     _idle_compaction_blocker = _sweeps._idle_compaction_blocker
     _expire_idle_hook = _sweeps._expire_idle_hook
@@ -931,6 +935,10 @@ class SessionManager:
         # Installed by the dashboard (set_idle_hold); None means the idle clock
         # holds only the keys ``session.idle_exempt_keys`` lists.
         self._idle_hold: "Callable[[], Iterable[str]] | None" = None
+        # The named sources the idle hold unions (set_idle_hold).
+        self._idle_holds: "dict[str, Callable[[], Iterable[str]]]" = {}
+        # Installed by the dashboard (set_rss_job_relief); None recycles as before.
+        self._rss_job_relief: "Callable[[str, int, int, int], bool] | None" = None
         # Installed by the dashboard (set_idle_compaction_probe); None means no
         # chat can be shown idle, so no idle compaction runs.
         self._idle_compaction_probe: "Callable[[str, float | None], str | None] | None" = None

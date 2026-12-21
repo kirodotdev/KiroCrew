@@ -2,7 +2,7 @@
 
 Kiro Crew is a personal, autonomous AI agent that runs locally on your own
 machine. It drives a Kiro agent engine over the Agent Client Protocol (by
-default KAS, kiro-cli's v3 engine, reached through kiro-cli) and reaches tools
+default KAS, Kiro Crew's own pinned `@kiro/agent` engine) and reaches tools
 over the Model Context Protocol (MCP). Everything below is the reference for the features you
 can reach from the dashboard, the CLI, or a connected messaging channel.
 
@@ -20,9 +20,11 @@ Then start the gateway and open the dashboard:
 kirocrew gateway     # → http://localhost:5476
 ```
 
-`kiro-cli` must be installed, on your `PATH`, and logged in, unless you run
-Kiro Crew's own engine bundle (`kirocrew kas install`, see `agent.kas_bundle` in
-[Configuration](configuration.md#agent)). See
+No `kiro-cli` is needed: the gateway downloads Kiro Crew's own pinned engine when it
+starts (`kirocrew kas install` does it by hand), and you sign in on the
+dashboard's **Kiro account** page or with `kirocrew kas login`, or use a Kiro
+API key (see
+[ACP Backend](configuration.md#acp-backend)). See
 [Getting Started](getting-started.md) for the source install, the pip channel
 index, first-time setup, and connecting messaging channels. Already using
 kiro-cli? [Coming from kiro-cli](coming-from-kiro-cli.md) explains what carries
@@ -59,7 +61,7 @@ around it.
 | [Conductor Rules & Worker Guidance](conductor-rules-and-worker-guidance.md) | Feature preview: a `conductor.md` the conductor reads, and named `workers/` files it can hand a worker, from your data folder and the workspace |
 | [Browser Control](browser-control.md) | Drive a real web page from the dashboard's Browser panel: navigate, snapshot, click, type, screenshot |
 | [Computer Use](computer-use.md) | Read and drive native desktop applications through the accessibility layer; opt-in and off by default |
-| [Jev Decisions](decisions.md) | Let a small fast model choose the automatic skill, the model for a chat turn, whether a message sent mid-turn steers or queues, which recalled memories reach the prompt and whether a watching loop wakes its session; flag a risky tool call on its own card without changing any permission; fall back to what shipped whenever it cannot, and keep a basic log of the calls |
+| [Jev Decisions](decisions.md) | Let a small fast model choose the automatic skill, the model for a chat turn, whether a message sent mid-turn steers or queues, which recalled memories reach the prompt and whether a watching loop wakes its session; fall back to what shipped whenever it cannot, and keep a basic log of the calls |
 
 ## Additional Features
 
@@ -75,7 +77,7 @@ around it.
 | [Queued-Message Editing](dashboard.md) | Edit, reorder, or cancel a chat message waiting in the queue before it runs |
 | [Cooperative Stop](dashboard.md) | Stop sends a cancel first and only hard-kills after a budget, so session state survives |
 | [Streaming Speech-to-Text](configuration.md) | Live transcription partials in the dashboard input, with local Whisper, the macOS on-device recognizer, or optional AWS Transcribe |
-| [Warm Pool](configuration.md) | Keep kiro-cli processes pre-spawned so a new session starts instantly |
+| [Warm Pool](configuration.md) | Keep agent processes pre-spawned so a new session starts instantly |
 | [Secrets Vault](secrets-vault.md) | Credentials encrypted on disk and refused to the agent, with a `secret://` reference left in `.env` |
 | [Scripted Test Model](scripted-test-model.md) | Test agent specs, hooks, cron scripts and apps against a stand-in model whose replies come from a file: no tokens, the same result every run |
 
@@ -159,7 +161,7 @@ gracefully rather than failing the turn.
 
 ## Security
 
-- OS-level sandbox for the agent process, layered on top of kiro-cli's own
+- OS-level sandbox for the agent process ([Security Model](security-model.md))
 - Credential redaction on every LLM output path, one owner toggle in Settings →
   Security → Redaction (off unless you turn it on or an administrator's policy
   keeps it on); the request-blocking credential checks run either way

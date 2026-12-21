@@ -66,6 +66,12 @@ REFUSED_FOR_ITS_OWN_SHAPE = {
     # Served: the probe names a conversation and a response that do not exist.
     "conversation": "404 not_found",
     "previous_response_id": "404 not_found",
+    # Served: the probe names a file nobody uploaded.
+    "input[].content[].type=input_file": "404 not_found",
+    # Served: the probe's schema is ``{}``, and a result schema must be an object schema.
+    "text.format.type=json_schema": "400 invalid_request",
+    "text.format.type=json_schema.description": "400 invalid_request",
+    "text.format.type=json_schema.strict=true": "400 invalid_request",
     "input[].role=assistant": "400 invalid_request",
     "input[].role=developer": "400 invalid_request",
     "input[].role=system": "400 invalid_request",

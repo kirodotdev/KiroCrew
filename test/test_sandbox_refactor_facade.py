@@ -64,6 +64,7 @@ from kiro_crew import (
     sandbox,
     sandbox_aliases,
     sandbox_argv,
+    sandbox_artifact_sweep,
     sandbox_cgroup,
     sandbox_delegation,
     sandbox_launcher,
@@ -106,6 +107,7 @@ _CARVED: dict[str, ModuleType] = {
         sandbox_staging,
         sandbox_workspace,
         sandbox_argv,
+        sandbox_artifact_sweep,
         sandbox_delegation,
         sandbox_probe,
         sandbox_unavailable,
@@ -178,7 +180,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _crew_home_alias_roots _relocated_crew_targets _POD_OS_HOME_GRANT_STORE_LEAVES
         _POD_OS_HOME_MASKED_SUBLEAVES _pod_os_home_targets _relocated_policy_cache_dirs
         _POD_HOST_CREW_SECRET_LEAVES _pod_host_crew_secret_targets
-        _CC_EXPOSE_FILES _CC_FILES _SENSITIVE_ENV_PREFIXES _PYTHON_ENV_PREFIXES
+        _CC_EXPOSE_FILES _UNLINK_EXEMPT_DIRS _CC_FILES _SENSITIVE_ENV_PREFIXES _PYTHON_ENV_PREFIXES
         _AGENT_DENIED_ENV_KEYS _sandbox_policy _SANDBOX_MODE_FALLBACK configured_sandbox_mode
         _IN_SANDBOX_MARKER _IN_SANDBOX_LEVEL_VAR _TIER_ORDINALS _mode_to_level _SANDBOX_MODE_ALIASES
         _CGROUP_AGENTS_SLICE
@@ -207,7 +209,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _EMPTY_KIRO_MCP_REGISTRY _materialize_kiro_mcp_registry _materialize_mate_ledger
         _MAX_REGISTRY_LINK_HOPS _registry_chain_end
         _default_kiro_hooks_dirs _resolved_kiro_hooks_targets _materialize_kiro_hooks_dirs
-        _linked_kiro_hook_files
+        _linked_kiro_hook_files _LINK_WARNED _LINK_WARNED_MAX _warn_link_once
         """.split()),
     "kiro_crew.sandbox_aliases": tuple("""
         _CREW_ALIAS_TOLERATED_LEAVES _CREW_ALIAS_CHAIN_DEGRADE_LEAVES _CREW_HARDLINK_REFUSED_LEAVES
@@ -263,9 +265,10 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _ensure_run_dir _LAUNCHER_INTERPRETER_FLAGS _launcher_script_of _log_refusals
         _carveout_probes _plan_cwd _live_plan_host _spawn_plan _build_launcher_script
         _build_seatbelt_profile namespace_argv _pinned_env_bin sandbox_exec_argv
-        _sandbox_env_scrub_keys _sandbox_env_unset_args cleanup_stale_sandbox_profiles
+        _sandbox_env_scrub_keys _sandbox_env_unset_args
         _ENV_BINARY_CANDIDATES _unset_env_argv _operator_layer_probes
         """.split()),
+    "kiro_crew.sandbox_artifact_sweep": ("cleanup_stale_sandbox_profiles",),
     "kiro_crew.sandbox_delegation": tuple("""
         _KIRO_INTERNAL_SETTINGS_PATH _KIRO_INTERNAL_SANDBOX_KEY _kiro_delegation_warned
         kiro_internal_sandbox_enabled kiro_internal_sandbox_switch SANDBOX_LAYER_CREW
@@ -335,7 +338,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _probe_cgroup_scope _log_cgroup_scope_transition _compute_cgroup_scope_probe
         _CPU_DELEGATED _cpu_controller_delegated _cgroup_limits_from_config
         _CGROUP_DEFAULT_SCOPE_MEMORY_HIGH_PCT _scope_memory_high_mb _read_resource_limits
-        _CGROUP_SCOPE_EPOCH _cgroup_scope_epoch
+        _CGROUP_SCOPE_EPOCH _cgroup_scope_epoch expire_cgroup_scope_probe
         """.split()),
     "kiro_crew.sandbox_slice": tuple("""
         _SLICE_MEMORY_HIGH_FRACTION _SLICE_FALLBACK_MEMORY_HIGH_MB _SLICE_MEMHIGH_APPLIED
@@ -354,7 +357,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _CGROUP_DEFAULT_MAX_TOTAL_TASKS _default_max_total_tasks _default_max_total_memory_mb
         _slice_limits_from_config _SLICE_LIMITS_APPLIED ensure_agents_slice_limits
         _slice_limits_unit _slice_limits_dir _fill_unset_parent_limits
-        _USER_MANAGER_CGROUP_BASE _agents_slice_cgroup_dir _read_cgroup_counters
+        _USER_MANAGER_CGROUP_BASE _agents_slice_cgroup_dir _agents_slice_expected_cgroup_dir
+        _read_cgroup_counters
         read_cgroup_int _SLICE_THROTTLE_PROBE_SEEN _SLICE_THROTTLE_EDGE_AT
         _SLICE_THROTTLE_EDGE_HOLD_SECS agents_slice_throttling _SLICE_OOM_SEEN
         check_agents_slice_pressure _SLICE_RECLAIM_DEFAULT_TRIGGER_PCT
@@ -380,6 +384,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         RLIMIT_PROFILE_SESSION_HOST RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST RLIMIT_PROFILE_EXTRACTOR _EXTRACTOR_MAX_AS_BYTES
         _EXTRACTOR_MAX_CPU_SECS _EXTRACTOR_MAX_NOFILE RLIMIT_PROFILE_NONE _PROFILE_OOM_BIAS
         _SHIM_ARGV_SEPARATOR _SHIM_CHDIR_FD_FLAG _SHIM_CTTY_FD_FLAG _SHIM_ARGV_CACHE
+        _SHIM_GROUP_ANCHOR_FD_FLAG
         _SHIM_UNAVAILABLE_LOGGED _rlimit_spec spawn_shim_argv _shim_prefix_entering_fd
         _pass_fds_including _preexec_for_profile _resolve_spawn_target _pinned_spawn_path
         _needs_path_search create_subprocess_limited _prepare_limited_spawn run_limited
@@ -433,13 +438,15 @@ _CARVED_IMPORTS: dict[str, frozenset[str]] = {
             "kiro_crew.sandbox_aliases",
             "kiro_crew.sandbox_launcher",
             "kiro_crew.sandbox_leaves",
-            "kiro_crew.sandbox_mount_sweep",
             "kiro_crew.sandbox_seals",
             "kiro_crew.sandbox_seatbelt",
             "kiro_crew.sandbox_staging",
             "kiro_crew.sandbox_tiers",
             "kiro_crew.sandbox_workspace",
         }
+    ),
+    "kiro_crew.sandbox_artifact_sweep": frozenset(
+        {"kiro_crew.sandbox_argv", "kiro_crew.sandbox_mount_sweep"}
     ),
     "kiro_crew.sandbox_delegation": frozenset(
         {
@@ -1638,8 +1645,8 @@ def test_a_patched_tmpfs_root_list_reaches_the_legacy_sweep(
 def test_the_facade_s_cleanup_pass_reaches_a_patched_sweep_seam(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``cleanup_stale_sandbox_profiles`` (in ``sandbox_argv``) runs the moved keyed sweep,
-    which reads the patched root list from its own module."""
+    """``cleanup_stale_sandbox_profiles`` (in ``sandbox_artifact_sweep``) runs the moved
+    keyed sweep, which reads the patched root list from its own module."""
     monkeypatch.setattr(sandbox, "_mount_source_candidate_roots", _raiser("keyed"))
     with pytest.raises(_Reached, match="keyed"):
         sandbox.cleanup_stale_sandbox_profiles(data_home=tmp_path, legacy_dir=str(tmp_path))

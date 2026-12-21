@@ -1,0 +1,2 @@
++15
+The own-host worker in argv_floor_hosts.py adds an address literal to the own set as inet_ntop spells it instead of passing it to getaddrinfo: on macOS that lookup of the machine's own link-local address counts as local-network access, so the desktop app showed the Local Network prompt at first launch. Eight lines of reason comment and a seven-line branch that falls back to the lookup when the literal cannot be formatted.

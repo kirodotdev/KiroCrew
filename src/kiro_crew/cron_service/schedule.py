@@ -88,7 +88,7 @@ def validate_cron_expr(expr: str) -> bool:
     ``@`` aliases (``@daily``, ``@yearly``) stay — they carry no seconds field.
     """
     # croniter calls ``.lower()`` on its input, so a non-string (a JSON number,
-    # list or object from a PATCH body) raised instead of reading as invalid.
+    # list or object from a PATCH body) is refused here, before it can raise.
     if not isinstance(expr, str) or not croniter.is_valid(expr):
         return False
     parts = expr.split()
@@ -584,7 +584,10 @@ def parse_time_string(s: str, tz_name: str = "") -> float | str:
         tz = ZoneInfo(tz_name)
     elif tz_name:
         resolved_tz_name = host_timezone.published_host_timezone() or "UTC"
-        tz = ZoneInfo(resolved_tz_name)
+        try:
+            tz = ZoneInfo(resolved_tz_name)
+        except Exception:  # no zone data on this host: fixed UTC, as get_local_tz falls back
+            resolved_tz_name, tz = "UTC", timezone.utc
     else:
         resolved_tz_name, tz = seams.get_local_tz()
     now = seams.datetime.now(tz)
@@ -655,7 +658,7 @@ def _job_tz(job: CronJob) -> tzinfo:
     Both callers reach this from the event loop: :meth:`CronService._on_timer`
     scans EVERY cron-expression job through :meth:`_is_due` on every tick, and
     :meth:`CronJob.set_run_result` renders a completed run's stamp, so a config
-    stat/read/validate here was a recurring gateway stall
+    stat/read/validate here would be a recurring gateway stall
     (``no-blocking-call-on-event-loop``). The snapshot is refreshed by every
     successful config load, so a timezone change still reaches a running
     gateway on the following tick; the host zone is refreshed by the tick's

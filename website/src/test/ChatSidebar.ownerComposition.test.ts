@@ -23,6 +23,7 @@ import { join, relative } from 'node:path'
 import * as facade from '../pages/ChatSidebar'
 import * as collision from '../pages/chat-sidebar/dnd/collision'
 import * as board from '../pages/chat-sidebar/board'
+import * as interruptedRowLabel from '../pages/chat-sidebar/interruptedRowLabel'
 
 const PAGES = join(__dirname, '..', 'pages')
 const OWNER_DIR = join(PAGES, 'chat-sidebar')
@@ -113,17 +114,17 @@ describe('the facade composition', () => {
   const CALL_ORDER = [
     'useRowStatusSelect', 'useSearchScopeState', 'useSessionSources', 'useDebouncedSessionSearchState', 'useSessionRename', 'useSessionAutoTitle', 'useSessionSort', 'useSidebarLane',
     'useSessionFilterState', 'useSessionStatusFilters', 'useSharedCrewListView', 'useHistoryPane', 'useRowStatusSelect', 'useSessionCleanup', 'useBulkModelSwitch', 'useResumeAll', 'usePinnedSessionOrder',
-    'useManualSessionOrder',
+    'useNativeSessionDrag', 'useRowStatusSelect', 'useUnreadFirst', 'useManualSessionOrder',
     'useStaleCollapse', 'useFolderSort', 'useUnfiledAboveFolders', 'useFolderRename', 'useSearchScope', 'useSidebarTags',
     'useSidebarModels', 'useSidebarCreators', 'useBoardColumns', 'useSidebarResize', 'useFullTitlesOnScrollSetting', 'useNeedsMeHoverCardSetting', 'usePinnedOrderAuthority', 'useColumnPopover', 'useBoardColumnMutations',
-    'useColumnMatches', 'useFolderVisibility', 'useStaleMoveWatcher', 'useNativeSessionDrag', 'useSearchMatches',
+    'useColumnMatches', 'useFolderVisibility', 'useStaleMoveWatcher', 'useSearchMatches',
     'useRowStatusSelect', 'useCollapsedCrews', 'useCollapsedCrewSpaces', 'useCrewEnable', 'useHoverHold', 'useLineageAvailable', 'useHoverPinLiveness', 'useStaleNarrowBridge',
     'useFolderFilterReveal', 'useConductorLane', 'useLaneCycle', 'useSidebarScrollPeek', 'useShortcutOrder',
     'useFolderFilterRows', 'useFolderMutations', 'useHoldPinnedHeaderOnCollapse', 'useRowAnimSettled', 'useBoardFolderCollapse',
     'useFolderDropOps',
     'useFolderTree', 'useSidebarReveal', 'useSidebarMoveUndo', 'useRowStatusSelect', 'useSidebarDragHandlers',
     'useFolderChatCreate', 'useSessionCreate', 'usePinnedKeyboardReorder', 'useManualKeyboardReorder', 'useActiveRowAmong',
-    'useRootFolderLanes', 'useStableKeySet', 'useRowStatusStore',
+    'useRootFolderLanes', 'useStableKeySet', 'useStableKeySet', 'useRowStatusStore',
   ]
 
   it('calls every owner hook once, in the pinned order', () => {
@@ -139,6 +140,7 @@ describe('the facade composition', () => {
     expect(facade.sidebarCollision).toBe(collision.sidebarCollision)
     expect(facade.isFolderNestBand).toBe(collision.isFolderNestBand)
     expect(facade.boardSidebarWidth).toBe(board.boardSidebarWidth)
+    expect(facade.useInterruptedRowLabel).toBe(interruptedRowLabel.useInterruptedRowLabel)
   })
 })
 

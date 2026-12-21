@@ -600,7 +600,7 @@ class _MemorySectionNotObject(Exception):
 
 async def api_memory_settings(request: web.Request) -> web.Response:
     """GET/PUT /api/memory/settings — memory consolidation config."""
-    from kiro_crew.config.memory_sections import pinned_memory_mode_from
+    from kiro_crew import pinned_memory
 
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     if request.method == "PUT":
@@ -719,7 +719,8 @@ async def api_memory_settings(request: web.Request) -> web.Response:
             "history_idle_hours": cfg.memory.history_idle_hours,
             "history_max_days": cfg.memory.history_max_days,
             "migrated": cfg.memory.migrated,
-            "pinned_memory": pinned_memory_mode_from(getattr(cfg.memory, "pinned_memory", None)),
+            # The runtime's reading, so a half-read config shows off here too.
+            "pinned_memory": pinned_memory.effective_mode(cfg),
         }
     )
 
@@ -1188,10 +1189,11 @@ async def api_memory_stats(request: web.Request) -> web.Response:
     """GET /api/memory/stats — statistics for the store named by ``?store=``, else the
     GLOBAL store.
 
-    Only the counts are per store. The three fields appended below stay
-    INSTALL-wide: the ``memory.*`` embedding provider, the migration flag and the
-    legacy-markdown probe describe one machine's configuration rather than one
-    store's rows, so a ``?store=`` does not change them.
+    Only the counts are per store. The four fields appended below stay
+    INSTALL-wide: the ``memory.*`` embedding provider, the migration flag, the
+    legacy-markdown probe and the global memory folder's files that are not valid
+    UTF-8 describe one machine's configuration rather than one store's rows, so a
+    ``?store=`` does not change them.
     """
     state: DashboardState = request.app["state"]
     store, _store_name, denial = await _vector_tier_for_request(request, state, "stats.read")
@@ -1212,6 +1214,13 @@ async def api_memory_stats(request: web.Request) -> web.Response:
     from kiro_crew.memory import legacy_memory_present  # noqa: F811
 
     stats["has_legacy_memory"] = await asyncio.to_thread(legacy_memory_present)
+    # Every markdown reader skips such a file with only a log line; the Memory
+    # page names them from this. Offloaded like the probe above: it reads each file.
+    from kiro_crew.memory_undecodable import undecodable_memory_files
+
+    undecodable = await asyncio.to_thread(undecodable_memory_files)
+    stats["undecodable_files"] = undecodable.names
+    stats["undecodable_files_more"] = undecodable.more
     return web.json_response(stats)
 
 
@@ -1552,7 +1561,7 @@ async def api_memory_consolidate(request: web.Request) -> web.Response:
         #
         # The extent the cap is scoped to needs the transcript's message total, and
         # reading it is blocking file IO — offload it rather than stalling the loop on
-        # a large transcript.
+        # a large transcript. The retry record's metadata-line read is offloaded too.
         _total = None
         if include_history:
             try:
@@ -1563,7 +1572,9 @@ async def api_memory_consolidate(request: web.Request) -> web.Response:
                 # No count means the extent test is skipped and the cap stands, which
                 # only ever refuses a turn — never spends one on an unverified premise.
                 logger.warning("Could not read message count for %s", key, exc_info=True)
-        if include_history and not state.consolidator.retry_eligible(key, message_count=_total):
+        if include_history and not await asyncio.to_thread(
+            state.consolidator.retry_eligible, key, message_count=_total
+        ):
             return web.json_response(
                 {
                     "error": "consolidation is in retry backoff for this session",
@@ -1710,6 +1721,7 @@ async def api_memory_graph(request: web.Request) -> web.Response:
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.dashboard.handlers.memory_embeddings import (  # noqa: F401
         _MODEL_LOAD_TIMEOUT_SECS,
+        _PIP_OWN_LINE_STARTS,
         _PIP_STDERR_LOG_CHARS,
         _SETUP_STEP_LEGACY,
         _STORE_OPEN_TIMEOUT_SECS,
@@ -1720,6 +1732,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _faiss_install_lock,
         _ollama_provider_refusal,
         _open_unopened_stores,
+        _pip_reason_line,
+        _pip_verdict,
         _probe_model_path,
         _redact_pip_stderr,
         _store_progress_adapter,

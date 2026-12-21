@@ -1,0 +1,385 @@
+"""A Bot's channel connections, as the Bots page sets them up.
+
+The one place that turns "connect this Bot to Slack" into a
+``channel_servers.servers`` entry (:mod:`kiro_crew.channel_host.settings`) and back.
+The channel host stays generic; this catalog is where a chat app the package ships
+a server for is named. A new chat app is one more :class:`ChannelType` row.
+
+The entry this writes, for Bot ``Momo`` (slug ``momo``) on Slack::
+
+    "slack-momo": {
+      "command": ["<the gateway's python>", "-P", "-m", "kirocrew_channel_slack"],
+      "env": {"CHANNEL_REAL": "1",
+              "SLACK_BOT_TOKEN": "secret://channel-slack-momo-bot_token-<rev>",
+              "SLACK_APP_TOKEN": "secret://channel-slack-momo-app_token-<rev>"},
+      "account": "momo", "channel_type": "slack", "managed_by": "bots_page",
+      "updated_at": 1797300000.0,
+      "bots": {"momo": {"bot": "Momo", "allow_senders": ["W0177"]}}
+    }
+
+A Bot limited to some conversations also holds ``"allow_conversations": ["C0123"]``
+beside ``allow_senders``; without it the Bot listens in every conversation. The
+owner's own id on the app, when the owner gave it, is ``"owner_id": "U0123"``: it
+names the owner's messages to the model, nothing else.
+
+Tokens live in the vault only, each save's under its own ``<rev>``; the entry holds
+``secret://`` references, and a read never returns a token, only whether one is
+stored. Pure functions: the route
+(``dashboard/handlers/bot_channels.py``) does the I/O.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import re
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from kiro_crew.channel_host.settings import (
+    MAX_ALLOW_CONVERSATIONS,
+    MAX_ALLOW_SENDERS,
+    entry_fingerprint,
+    parse_server,
+    valid_name,
+)
+
+#: ``managed_by`` on an entry this module wrote. An entry without it is a hand-written
+#: one: it is shown as such and never edited or removed from the Bots page.
+MANAGED_BY = "bots_page"
+_TOKEN_MAX = 500
+SECRET_PREFIX = "secret://"
+
+
+class ChannelRequestError(ValueError):
+    """A request the route refuses with 400; ``code`` is the stable reason."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class SecretField:
+    #: The request and response key (``tokens.<id>``, ``has_<id>``).
+    id: str
+    #: The server's environment name, given a ``secret://`` reference.
+    env: str
+    #: What a real value starts with, so a pasted wrong token is refused.
+    prefix: str
+
+
+@dataclass(frozen=True)
+class ChannelType:
+    name: str
+    #: The server module, started as ``<python> -P -m <module>``.
+    module: str
+    secrets: tuple[SecretField, ...]
+    #: A chat user id, for each allowed sender. The server reads the Bot's own id
+    #: from the chat app (Slack's ``auth.test``), so the page never asks for it.
+    user_id: re.Pattern[str]
+    #: A conversation id, for each conversation the Bot listens in.
+    conversation_id: re.Pattern[str]
+    #: A person's own member id, for the owner's id on the chat app.
+    owner_id: re.Pattern[str]
+    #: Set on every entry of this type.
+    fixed_env: tuple[tuple[str, str], ...] = ()
+
+
+CHANNEL_TYPES: dict[str, ChannelType] = {
+    "slack": ChannelType(
+        name="slack",
+        module="kirocrew_channel_slack",
+        secrets=(
+            SecretField("bot_token", "SLACK_BOT_TOKEN", "xoxb-"),
+            SecretField("app_token", "SLACK_APP_TOKEN", "xapp-"),
+        ),
+        user_id=re.compile(r"^[UWB][A-Z0-9]{2,30}$"),
+        conversation_id=re.compile(r"^[CGD][A-Z0-9]{2,30}$"),
+        # A member id, never a bot's: the shape ``config.sections_slack.is_slack_user_id``
+        # checks, which the owner check asks again.
+        owner_id=re.compile(r"^[UW][A-Z0-9]{1,19}$"),
+        fixed_env=(("CHANNEL_REAL", "1"),),
+    ),
+}
+
+
+def channel_type(kind: str) -> ChannelType:
+    found = CHANNEL_TYPES.get(kind)
+    if found is None:
+        raise ChannelRequestError("unknown_channel_type", f"unknown channel type {kind!r}")
+    return found
+
+
+def server_name(kind: str, slug: str) -> str:
+    """The entry name for Bot *slug* on *kind*: one connection per chat app per Bot."""
+    name = f"{kind}-{slug}"
+    if not valid_name(name) or not valid_name(slug):
+        raise ChannelRequestError("bot_name_too_long", "this Bot's name is too long for a channel")
+    return name
+
+
+def vault_prefix(server: str) -> str:
+    """The start of every vault name this module stores for *server*."""
+    return f"channel-{server}-"
+
+
+def vault_name(server: str, field: SecretField, rev: str) -> str:
+    """The vault name of *field*'s token as saved by the save *rev*.
+
+    Each save stores under its own name, so a save that is then refused (a second
+    tab's create, a hand-written entry) never replaces a token an entry runs on.
+    """
+    return f"{vault_prefix(server)}{field.id}-{rev}"
+
+
+def secret_ref(name: str) -> str:
+    return f"{SECRET_PREFIX}{name}"
+
+
+def _ids(values: list[Any], shape: re.Pattern[str], field: str, cap: int) -> list[str]:
+    """*values* as trimmed ids of *shape*, each once, or a refusal naming *field*."""
+    clean: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        if not isinstance(value, str) or not shape.match(value.strip()):
+            raise ChannelRequestError(f"invalid_{field}", f"{field} holds a bad id")
+        value = value.strip()
+        if value not in seen:
+            if len(clean) >= cap:
+                raise ChannelRequestError(f"too_many_{field}", f"{field} holds more than {cap} ids")
+            seen.add(value)
+            clean.append(value)
+    return clean
+
+
+def parse_request(kind: str, body: dict[str, Any], *, creating: bool) -> dict[str, Any]:
+    """Validate a PUT body into ``{tokens, allow_senders, allow_conversations, owner_id}``.
+
+    A token left out keeps the stored one; creating needs every token.
+    ``allow_conversations`` left out reads as ``None`` (keep the stored list); an
+    empty list is every conversation. ``owner_id`` left out reads as ``None`` too
+    (keep the stored one); an empty string clears it. Raises :class:`ChannelRequestError` naming
+    the field, never echoing a value.
+    """
+    ct = channel_type(kind)
+    raw_tokens = body.get("tokens", {})
+    if not isinstance(raw_tokens, dict):
+        raise ChannelRequestError("invalid_tokens", "tokens must be an object")
+    tokens: dict[str, str] = {}
+    for field in ct.secrets:
+        value = raw_tokens.get(field.id, "")
+        if not isinstance(value, str):
+            raise ChannelRequestError(f"invalid_{field.id}", f"{field.id} must be a string")
+        value = value.strip()
+        if not value:
+            if creating:
+                raise ChannelRequestError(f"missing_{field.id}", f"{field.id} is required")
+            continue
+        if (
+            not value.startswith(field.prefix)
+            or len(value) > _TOKEN_MAX
+            or any(c.isspace() for c in value)
+        ):
+            raise ChannelRequestError(
+                f"invalid_{field.id}", f"{field.id} must start with {field.prefix}"
+            )
+        tokens[field.id] = value
+    unknown = set(raw_tokens) - {f.id for f in ct.secrets}
+    if unknown:
+        raise ChannelRequestError("invalid_tokens", "tokens has a field this channel does not take")
+    senders = body.get("allow_senders")
+    if not isinstance(senders, list) or not senders:
+        raise ChannelRequestError("missing_allow_senders", "allow_senders needs at least one id")
+    # Only a missing key is "left out": a null is refused like any other non-list.
+    conversations = body.get("allow_conversations")
+    if "allow_conversations" in body and not isinstance(conversations, list):
+        raise ChannelRequestError(
+            "invalid_allow_conversations", "allow_conversations must be a list"
+        )
+    owner_id = body.get("owner_id")
+    if "owner_id" in body:
+        if not isinstance(owner_id, str) or (
+            owner_id.strip() and not ct.owner_id.match(owner_id.strip())
+        ):
+            raise ChannelRequestError("invalid_owner_id", "owner_id must be a member id")
+        owner_id = owner_id.strip()
+    return {
+        "tokens": tokens,
+        "owner_id": owner_id,
+        "allow_senders": _ids(senders, ct.user_id, "allow_senders", MAX_ALLOW_SENDERS),
+        "allow_conversations": (
+            None
+            if conversations is None
+            else _ids(
+                conversations, ct.conversation_id, "allow_conversations", MAX_ALLOW_CONVERSATIONS
+            )
+        ),
+    }
+
+
+def build_entry(
+    kind: str,
+    slug: str,
+    bot: str,
+    request: dict[str, Any],
+    *,
+    now: float,
+    rev: str,
+    current: object = None,
+    python: str = "",
+) -> dict[str, Any]:
+    """The ``channel_servers.servers`` entry for Bot *bot* (slug *slug*) on *kind*.
+
+    A token in *request* is referenced under this save's name (:func:`vault_name`
+    with *rev*); a token left out keeps the reference *current* (the entry being
+    edited) holds. Validated by the host's own parser, so the host never skips
+    what this writes.
+    shortcut: the command names the gateway's Python at save time; a moved
+    install needs one more save (or a hand edit) until the host resolves it at start.
+    """
+    ct = channel_type(kind)
+    server = server_name(kind, slug)
+    raw_env = current.get("env") if isinstance(current, dict) else None
+    current_env: dict[str, Any] = raw_env if isinstance(raw_env, dict) else {}
+    env = dict(ct.fixed_env)
+    for field in ct.secrets:
+        if field.id in request["tokens"]:
+            env[field.env] = secret_ref(vault_name(server, field, rev))
+            continue
+        kept = current_env.get(field.env)
+        if not isinstance(kept, str) or not kept.startswith(SECRET_PREFIX):
+            raise ChannelRequestError(f"missing_{field.id}", f"{field.id} is required")
+        env[field.env] = kept
+    # The host starts the server with a clean environment, so a gateway run from a
+    # source checkout (its packages on PYTHONPATH, not installed) names where the
+    # server package lives. Located without importing it: core never imports it.
+    found = importlib.util.find_spec(ct.module)
+    if found is not None and found.origin:
+        env["PYTHONPATH"] = str(Path(found.origin).parent.parent)
+    grant: dict[str, Any] = {"bot": bot, "allow_senders": list(request["allow_senders"])}
+    conversations = request.get("allow_conversations")
+    owner_id = request.get("owner_id")
+    stored: dict[str, Any] = {}
+    if isinstance(current, dict):
+        # Keep an omitted field only from the single grant this module writes.
+        # A bots map edited by hand has no value this save can vouch for: an
+        # omitted list then refuses the save (dropping it would widen the Bot to
+        # every conversation), and an omitted owner id is dropped (it names nobody).
+        # Copy the value unchanged so the host refuses an unreadable list below.
+        raw_bots = current.get("bots")
+        if (
+            isinstance(raw_bots, dict)
+            and set(raw_bots) == {slug}
+            and isinstance(raw_bots[slug], dict)
+            and raw_bots[slug].get("bot") == bot
+        ):
+            stored = raw_bots[slug]
+        elif conversations is None:
+            raise ChannelRequestError("invalid_entry", "the channel entry did not validate")
+    if conversations is None:
+        if "allow_conversations" in stored:
+            grant["allow_conversations"] = stored["allow_conversations"]
+    elif conversations:
+        grant["allow_conversations"] = conversations
+    if owner_id is None:
+        if "owner_id" in stored:
+            grant["owner_id"] = stored["owner_id"]
+    elif owner_id:
+        grant["owner_id"] = owner_id
+    entry = {
+        "command": [python or sys.executable, "-P", "-m", ct.module],
+        "env": env,
+        "account": slug,
+        "channel_type": ct.name,
+        "managed_by": MANAGED_BY,
+        "updated_at": now,
+        "bots": {slug: grant},
+    }
+    # A catalog bug, or a kept conversation list a hand edit left unreadable: the
+    # host's parser skips such a bot and still answers a server with none.
+    spec = parse_server(server, entry)
+    if spec is None or not spec.bots:
+        raise ChannelRequestError("invalid_entry", "the channel entry did not validate")
+    return entry
+
+
+def _running(state_dir: Path, server: str, bot: str) -> bool:
+    """Whether the host runs *server* for *bot*: its key file exists."""
+    from kiro_crew.channel_host.host import runtime_file
+
+    # One key file per bot, written once the server listens and removed at stop.
+    return runtime_file(state_dir, server, bot).is_file()
+
+
+def connections_for(
+    servers: dict[str, Any],
+    bot: str,
+    slug: str,
+    state_dir: Path,
+    applied: dict[str, str],
+    denied: frozenset[str] = frozenset(),
+) -> list[dict[str, Any]]:
+    """What the Bots page shows for Bot *bot*: every entry given to it. Blocking.
+
+    Never a token: each secret field reads as ``has_<id>``, true when the entry
+    references one. ``restart_needed`` is true until the host runs the entry as it
+    is now: no key file for the Bot, or an entry that differs from the one the
+    running host started with (*applied*, ``boot.config_applied``). A respawn of a
+    server rewrites its key file but still runs the start-time entry, and a save
+    made while the gateway was starting is not in that entry, so neither the key
+    file's age nor a clock says anything here. ``valid`` is whether the host takes
+    this bot of the entry. ``denied`` is true for an entry the ``channels`` policy
+    denied when the gateway started (*denied*, ``boot.config_denied``): a restart
+    does not start it, so it never reads as needing one.
+    """
+    out: list[dict[str, Any]] = []
+    for name, raw in sorted(servers.items()):
+        if not isinstance(raw, dict):
+            continue
+        bots = raw.get("bots")
+        if not isinstance(bots, dict):
+            continue
+        for key, b in bots.items():
+            if not isinstance(b, dict) or b.get("bot") != bot:
+                continue
+            kind = str(raw.get("channel_type") or name)
+            ct = CHANNEL_TYPES.get(kind)
+            raw_env = raw.get("env")
+            env: dict[str, Any] = raw_env if isinstance(raw_env, dict) else {}
+            managed = raw.get("managed_by") == MANAGED_BY and name == _safe_server(kind, slug)
+            spec = parse_server(name, raw)
+            raw_senders = b.get("allow_senders")
+            senders: list[Any] = raw_senders if isinstance(raw_senders, list) else []
+            valid = spec is not None and any(sb.name == key for sb in spec.bots)
+            row: dict[str, Any] = {
+                "server": name,
+                "channel_type": kind,
+                "managed": managed,
+                "valid": valid,
+                # A hand-written entry may hold anything here; the host skips it.
+                "allow_senders": [s for s in senders if isinstance(s, str)],
+                # The conversations the Bot listens in; empty is every conversation.
+                # Only a list the host took is returned: that one is within its bounds.
+                "allow_conversations": b.get("allow_conversations", []) if valid else [],
+                # The owner's own id on the app, "" when unset or not a string.
+                "owner_id": b.get("owner_id") if isinstance(b.get("owner_id"), str) else "",
+                "denied": name in denied,
+                "restart_needed": name not in denied
+                and (
+                    not _running(state_dir, name, str(key))
+                    or applied.get(name) != entry_fingerprint(raw)
+                ),
+            }
+            for field in ct.secrets if ct else ():
+                row[f"has_{field.id}"] = str(env.get(field.env, "")).startswith("secret://")
+            out.append(row)
+    return out
+
+
+def _safe_server(kind: str, slug: str) -> str:
+    try:
+        return server_name(kind, slug)
+    except ChannelRequestError:
+        return ""

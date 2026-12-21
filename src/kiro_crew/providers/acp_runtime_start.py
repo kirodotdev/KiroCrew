@@ -11,13 +11,13 @@ and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_client``,
 ``_defer_replay_sid_promotion``, ``_history_replay_needed``, ``_resume_refused_sid``,
-``_shared_scratch``, ``kas_memory_mode``.
+``_shared_scratch``, ``kas_memory_mode``, ``start_phases``.
 
 Instance fields read: ``_accepts_elicitation``, ``_child_fidelity_aware``, ``_crew_agent``,
 ``background_qos``,
 ``_harness_pin``, ``_keepalive_routed``, ``_on_gate_acquired``, ``_on_gate_queued``,
 ``_tool_search``, ``focus_resume``, ``kas_memory_new_mode``, ``member_context``, ``memory_mode``,
-``owning_app``,
+``hosts_other_sessions``, ``owning_app``,
 ``start_priority``.
 """
 
@@ -320,6 +320,7 @@ async def _start_kiro_runtime(self: AcpProvider) -> None:
     try:
         await self._start_kiro_runtime_impl(phases, meta)
         outcome = "ready"
+        self.start_phases = phases
         # A session was created, so this backend is signed in: its warm pool may fill.
         backend = meta.get("backend")
         if isinstance(backend, str):
@@ -561,6 +562,8 @@ def _harness_session_options(provider: AcpProvider) -> dict[str, Any]:
         # This chat's own model, which the session's settings seed names: on a
         # process another session of its tree founded, the runtime's is that one's.
         "model": getattr(client, "_model", None) or "",
+        # The app the gate judges this chat's calls under, for its envelope's profile.
+        "governance_app": getattr(provider, "owning_app", "") or "",
     }
 
 
@@ -815,6 +818,8 @@ async def _start_kiro_runtime_impl(
         # The session this provider serves and the app it runs under, read for
         # the profiles its KAS projection meets.
         governance_scope=(self._owning_session_key(), getattr(self, "owning_app", "") or ""),
+        founder_session_key=self._owning_session_key(),
+        founder_hosts_other_sessions=self.hosts_other_sessions,
         background_qos=self.background_qos,
     )
     # One priority for both start queues this path enters, set by the session
@@ -1041,6 +1046,8 @@ async def _start_kiro_runtime_impl(
             # The founding session's own scope, as the unshared start passes it. Per
             # session: a joiner's key never matches it, so a joiner gets no app.
             governance_scope=(self._owning_session_key(), getattr(self, "owning_app", "") or ""),
+            founder_session_key=self._owning_session_key(),
+            founder_hosts_other_sessions=self.hosts_other_sessions,
         )
         await _spawn_checked(fresh)
         return fresh
@@ -1207,6 +1214,8 @@ async def _start_kiro_runtime_impl(
                         self._owning_session_key(),
                         getattr(self, "owning_app", "") or "",
                     ),
+                    founder_session_key=self._owning_session_key(),
+                    founder_hosts_other_sessions=self.hosts_other_sessions,
                     background_qos=self.background_qos,
                 )
                 if remote is not None:

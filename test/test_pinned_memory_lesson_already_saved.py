@@ -130,3 +130,44 @@ def test_a_refused_pin_of_an_already_saved_lesson_does_not_offer_to_remove_it(
         assert len(store.get_lessons()) == 1
     finally:
         store.close()
+
+
+def test_remember_and_pin_reports_deduped_provider_lesson_without_claiming_save(monkeypatch):
+    from kiro_crew import mcp_core
+    from kiro_crew.mcp_tools import learn
+
+    pin_requests: list[dict] = []
+    covering_lesson = "Run the unit tests with uv run pytest."
+
+    def _post(path, body, *, session_key=None, **_kw):
+        if path == "/api/lessons":
+            return {
+                "ok": True,
+                "outcome": "deduped",
+                "reason": "covered_by_existing",
+                "superseded": [],
+                "provider": "mem-app",
+                "winner": covering_lesson,
+                "winner_repo_scope": None,
+            }
+        if body["op"] == "remember_and_pin":
+            return {"ok": True, "outcome": "ready"}
+        pin_requests.append(body)
+        return {"ok": True}
+
+    monkeypatch.setattr(mcp_core, "require_strict_session_key", lambda refusal: (_KEY, ""))
+    monkeypatch.setattr(mcp_core, "_vet_memory_writes_governance", lambda *a: None)
+    monkeypatch.setattr(mcp_core, "_post", _post)
+
+    answer = learn.pinned_memory(
+        "pinned_memory",
+        {"op": "remember_and_pin", "kind": "directive", "content": covering_lesson},
+    )
+
+    assert pin_requests == []
+    assert answer.startswith("Nothing pinned")
+    assert "nothing was saved" in answer
+    assert covering_lesson in answer
+    # Text dedup can keep an opposite directive: never claim it covers the submission.
+    assert "covers it" not in answer
+    assert "Saved as a lesson" not in answer

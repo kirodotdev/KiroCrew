@@ -184,8 +184,10 @@ _BASE_NAMES = frozenset("""
 #: SHA-256 of the sorted ``"<name> <kind> <signature>"`` lines of every name in
 #: ``_BASE_OWNERS``, captured from the one-module file before the split: each moved
 #: name keeps the kind and signature it had there, except ``_apply_startup_yolo``,
-#: which also takes the gateway's ``approval_mode``.
-_BASE_SHAPE_DIGEST = "8177a15dcf3115ecb5fbe803a7f343b86cca6a8bb28555e72ed57bbe2852b33f"
+#: which also takes the gateway's ``approval_mode``, and ``_make_csrf_middleware``,
+#: which also takes the keyword-only listener holders ``tailnet_direct`` and
+#: ``ssm_gate``.
+_BASE_SHAPE_DIGEST = "b3a4c547035ad5a60c158fc68e0f19c985dbdb6148ae614e10047a2cde902c44"
 
 #: The definitions of the one-module file that ``_BASE_OWNERS`` does not name: the two
 #: entrypoints, and the helpers repository guards read by path or that own module
@@ -528,9 +530,11 @@ def test_the_moved_names_keep_their_base_shapes() -> None:
 
 
 #: SHA-256 of the same ``"<name> <kind> <signature>"`` lines for the helpers of
-#: ``_FACADE_DEFS``, captured from the server module before they moved to their homes.
+#: ``_FACADE_DEFS``, captured from the server module before they moved to their homes,
+#: except ``_retake_hops_then_revive`` and ``_revive_intended_instances``, which also
+#: take the keyword-only startup budget ``max_attempts`` and ``backoff_max_secs``.
 #: The two entrypoints are left out: their ``port`` default reads ``KIROCREW_PORT``.
-_FACADE_HELPER_SHAPE_DIGEST = "0952dafb87df8d73c3c54e406f8028bf9043f91c08354f04d8a015faf2d76936"
+_FACADE_HELPER_SHAPE_DIGEST = "a5e50f3abc6d976999536b62e3044130b9e77bc9d114ff1b15293495459988ab"
 
 
 def test_the_moved_facade_helpers_keep_their_base_shapes() -> None:

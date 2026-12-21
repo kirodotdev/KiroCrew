@@ -27,7 +27,12 @@ What this route serves:
   record, and no ``instructions`` of an earlier turn. Earlier turns and the new input
   together fit one prompt, or the turn is ``413 payload_too_large``. A conversation
   runs one turn at a time: a second one is ``409 response_in_progress``.
-* ``background``, tools and the phase 2 fields answer
+* An ``input_file`` part that names a text file the caller uploaded
+  (``crew_api_file_records``): the agent reads its text as context ahead of the
+  conversation, the part holds its ``[file: <file_id>]`` line, and the record keeps that
+  line alone, never the file's name or text
+  (:func:`_content_text`).
+* ``background``, tools and the other phase 2 fields answer
   ``422 capability_unavailable``: the endpoint exists and this Kiro Crew cannot do
   them yet.
 * A turn charged to its caller. Fair admission (``shared_crew.turn_gate``) judges the
@@ -46,6 +51,7 @@ import asyncio
 import functools
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -54,10 +60,13 @@ from typing import Any, Final
 
 from aiohttp import web
 
+from kiro_crew import session_mounts
 from kiro_crew.agent_sdk import TURN_STOP_REASON_CANCELLED
 from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCEL_UNACKED
+from kiro_crew.context_assembly.markers import _apply_marker_spans, _marker_spans
 from kiro_crew.dashboard import crew_api_grant_turn
 from kiro_crew.dashboard import crew_api_idempotency as idempotency
+from kiro_crew.dashboard import crew_api_structured_output as structured
 from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
 from kiro_crew.dashboard.chat_delivery import COMMANDS_OFF_META_KEY, EXPANSIONS_OFF_META_KEY
 from kiro_crew.dashboard.chat_handlers import (
@@ -71,6 +80,7 @@ from kiro_crew.dashboard.chat_utils import (
     CARRIED_USER_SEGMENT_META_KEY,
     TEXT_INJECTED_META_KEY,
     _sync_dashboard_slots,
+    session_key_for,
 )
 from kiro_crew.dashboard.crew_api_app_turn import GRANT_SLOT_PREFIX, session_memory_mode
 from kiro_crew.dashboard.crew_api_approvals import (
@@ -82,10 +92,12 @@ from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_conversations import (
     CONVERSATIONS_KEY,
     OWNER,
+    WORKSPACE_FIELD,
     Caller,
     ConversationStore,
     busy_is_callers,
     metadata_refusal,
+    workspace_roots,
 )
 from kiro_crew.dashboard.crew_api_errors import (
     CREW_API_VERSION,
@@ -102,6 +114,8 @@ from kiro_crew.dashboard.crew_api_event_records import (
     TURN_STARTED,
     EventLog,
 )
+from kiro_crew.dashboard.crew_api_file_records import STORE_KEY as FILES_STORE_KEY
+from kiro_crew.dashboard.crew_api_file_records import FileStore
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_grant_turn import GrantTurn
 from kiro_crew.dashboard.crew_api_models import usable_models_off_loop
@@ -110,6 +124,8 @@ from kiro_crew.dashboard.crew_api_response_reads import replay_turn
 from kiro_crew.dashboard.crew_api_response_records import (
     MAX_REQUEST_BYTES,
     NAMESPACE,
+    SCHEDULE_FIELD,
+    STOP_ASKED,
     STORE_KEY,
     RecordNotDurable,
     ResponseStore,
@@ -127,10 +143,13 @@ from kiro_crew.dashboard.kiro_readiness import (
     turn_gate_target,
 )
 from kiro_crew.dashboard.openai_compat import (
+    _FENCE_NEUTRALIZED,
     _MAX_MESSAGES,
     _MAX_PROMPT_BYTES,
     _flatten_messages,
+    _neutralize_structural_markers,
     _redact,
+    _scrub_caller_fences,
     _TurnOutcome,
 )
 from kiro_crew.dashboard.state import (
@@ -144,7 +163,12 @@ from kiro_crew.dashboard.turn_dispatch import (
     native_cancel_ack_timeout_secs,
     spawn_guarded_turn,
 )
-from kiro_crew.prompt_segments import SegmentedPrompt, sole_user_segment
+from kiro_crew.prompt_segments import (
+    SOURCE_INJECTED,
+    SegmentedPrompt,
+    segments_of,
+    sole_user_segment,
+)
 from kiro_crew.sel import sel
 from kiro_crew.shared_crew.admission_gate import actor_budget
 from kiro_crew.shared_crew.turn_gate import initiated_by
@@ -211,7 +235,7 @@ _READ_FIELDS: Final = frozenset(
     }
 )
 _INPUT_ITEMS_NOT_SERVED: Final = frozenset({"function_call_output", "mcp_approval_response"})
-_CONTENT_PARTS_NOT_SERVED: Final = frozenset({"input_image", "input_file"})
+_CONTENT_PARTS_NOT_SERVED: Final = frozenset({"input_image"})
 _TOOLS_NOT_SERVED: Final = frozenset({"function", "mcp"})
 
 
@@ -240,6 +264,22 @@ def _not_served(what: str) -> Refusal:
     return Refusal(422, "capability_unavailable", f"{what} is not available on this Kiro Crew yet")
 
 
+#: What an ``input_file`` part names: the file's name and its UTF-8 text. Raises the
+#: :class:`Refusal` a file id is answered with. ``None`` serves no ``input_file``.
+FileReader = Callable[[str], tuple[str, str]]
+
+# The file block's own fence, kept out of the file's name and text so neither can end
+# its block early. Matched on the raw text, then on the markers module's normalized
+# view, as ``openai_compat._scrub_caller_fences`` matches its fences.
+_FILE_FENCE_RE: Final = re.compile(r"(?<!-)[-]{3,}\s*FILE\b", re.IGNORECASE)
+
+
+def _scrub_file_fences(text: str) -> str:
+    text = _FILE_FENCE_RE.sub(_FENCE_NEUTRALIZED, text)
+    spans = _marker_spans(text, (_FILE_FENCE_RE,), drop_controls=True)
+    return _apply_marker_spans(text, spans, _FENCE_NEUTRALIZED)
+
+
 @dataclass(frozen=True)
 class ParsedRequest:
     """A request this route serves: who runs it, the prompt, and what the answer echoes."""
@@ -249,13 +289,18 @@ class ParsedRequest:
     metadata: dict[str, str] = field(default_factory=dict)
     ignored: list[str] = field(default_factory=list)
     stream: bool = False
-    #: The input items as sent, each its role and its text. ``instructions`` is not one.
+    #: The input items, each its role and its text: an ``input_file`` part is its
+    #: ``[file: <file_id>]`` line. ``instructions`` is not one.
     items: tuple[tuple[str, str], ...] = ()
+    #: File texts as injected context ahead of the conversation, in request order.
+    files: str = ""
     instructions: str = ""
     #: The request's ``conversation`` and ``previous_response_id``, as sent: neither
     #: is known to name anything yet.
     conversation: str | None = None
     previous_response_id: str | None = None
+    #: The ``json_schema`` format the answer is to be in; ``None`` for a text answer.
+    output_format: structured.ResultFormat | None = None
 
 
 def _flag(body: dict[str, Any], name: str) -> bool:
@@ -272,7 +317,18 @@ def _switch(body: dict[str, Any], name: str) -> None:
         raise _not_served(f"{name}: true")
 
 
-def _content_text(content: object) -> str:
+def _content_text(
+    content: object, files: FileReader | None, role: str, read: list[int], blocks: list[str]
+) -> str:
+    """The text a message gives the agent and its record keeps.
+
+    An ``input_file`` part is its ``[file: <file_id>]`` line: a gateway-made id, so
+    no path or markup. The file's name and text go into *blocks* as injected
+    context, never a user segment. Only a user message takes one. *read* holds the
+    bytes of file text read so far for the whole request: past the input limit of
+    one turn the request is ``413`` at once, so no request holds more than one
+    file's text over that limit.
+    """
     if isinstance(content, str):
         return content
     if not isinstance(content, list):
@@ -282,20 +338,40 @@ def _content_text(content: object) -> str:
         kind = part.get("type") if isinstance(part, dict) else None
         if isinstance(kind, str) and kind in _CONTENT_PARTS_NOT_SERVED:
             raise _not_served(f"an {kind} part")
+        if kind == "input_file":
+            if files is None:
+                raise _not_served("an input_file part")
+            file_id = part.get("file_id")
+            if set(part) != {"type", "file_id"} or not isinstance(file_id, str):
+                raise _invalid("an input_file part takes a file_id string only")
+            if role != "user":
+                raise _invalid("only a user message takes an input_file part")
+            filename, text = files(file_id)
+            read[0] += len(text.encode("utf-8"))
+            if read[0] > _MAX_PROMPT_BYTES:
+                raise Refusal(413, "payload_too_large", "the input is too large")
+            name, body = _scrub_file_fences(filename), _scrub_file_fences(text)
+            block = f"--- FILE {file_id}: {name} BEGIN ---\n{body}\n--- FILE {file_id} END ---\n"
+            blocks.append(_scrub_caller_fences(_neutralize_structural_markers(block)))
+            texts.append(f"[file: {file_id}]")
+            continue
         if kind != "input_text" or not isinstance(part.get("text"), str):
             raise _invalid("a content part must be input_text with a text string")
         texts.append(part["text"])
     return "\n".join(texts)
 
 
-def _messages(given: object) -> list[dict[str, str]]:
+def _messages(given: object, files: FileReader | None, blocks: list[str]) -> list[dict[str, str]]:
+    """The input's messages: each one's role for the prompt, the role it was sent
+    with (``sent_role``) and its text (``content``)."""
     if isinstance(given, str):
-        return [{"role": "user", "content": given}]
+        return [{"role": "user", "sent_role": "user", "content": given}]
     if not isinstance(given, list) or not given:
         raise _invalid("input must be a non-empty string or a non-empty list of items")
     if len(given) > _MAX_MESSAGES:
         raise _invalid(f"input holds too many items (at most {_MAX_MESSAGES})")
     messages: list[dict[str, str]] = []
+    read = [0]
     for item in given:
         if not isinstance(item, dict):
             raise _invalid("each input item must be an object")
@@ -307,7 +383,9 @@ def _messages(given: object) -> list[dict[str, str]]:
             raise _invalid(
                 "an input item must be a message from user, assistant, developer or system"
             )
-        messages.append({"role": role, "content": _content_text(item.get("content"))})
+        sender = str(sender)  # one of _ROLES' keys: checked above
+        text = _content_text(item.get("content"), files, sender, read, blocks)
+        messages.append({"role": role, "sent_role": sender, "content": text})
     return messages
 
 
@@ -339,20 +417,36 @@ def _tools(body: dict[str, Any]) -> None:
         raise _invalid("tool_choice must be auto or none")
 
 
-def _output_format(body: dict[str, Any]) -> None:
+def _output_format(body: dict[str, Any]) -> structured.ResultFormat | None:
+    """The ``json_schema`` format the request asks its answer in; ``None`` for text."""
     text = body.get("text")
     if text is None:
-        return
+        return None
     output_format = text.get("format") if isinstance(text, dict) else "invalid"
     kind = output_format.get("type") if isinstance(output_format, dict) else output_format
-    if kind == "json_schema":
-        raise _not_served("text.format: json_schema")
+    if kind == "json_schema" and isinstance(output_format, dict):
+        try:
+            return structured.parse_format(output_format)
+        except structured.FormatRefused as refused:
+            raise _invalid(str(refused)) from None
     if kind not in (None, "text"):
-        raise _invalid("text.format.type must be text")
+        raise _invalid("text.format.type must be text or json_schema")
+    return None
 
 
-def parse_request(body: object) -> ParsedRequest:
-    """*body* as a request this route serves, or the :class:`Refusal` it is answered with."""
+def _with_files(files: str, prompt: str) -> str:
+    """Keep uploaded text out of user segments, including a plain-string prompt."""
+    if not files:
+        return prompt
+    return SegmentedPrompt([(SOURCE_INJECTED, files + "\n"), *segments_of(prompt)])
+
+
+def parse_request(body: object, files: FileReader | None = None) -> ParsedRequest:
+    """*body* as a request this route serves, or the :class:`Refusal` it is answered with.
+
+    *files* reads the caller's own files for ``input_file`` parts; it may block, so a
+    caller that passes one runs this off the event loop.
+    """
     if not isinstance(body, dict):
         raise _invalid("the body must be a JSON object")
     model = body.get("model")
@@ -363,26 +457,38 @@ def parse_request(body: object) -> ParsedRequest:
         raise Refusal(400, "unsupported_parameter", f"{name} is not supported")
     if body.get("store") is not None and body.get("store") is not True:
         raise _invalid("store must be true")
+    if "crew" in body:
+        # Never accepted and ignored: a turn that asked for a working directory and ran
+        # elsewhere would not run where its caller meant.
+        raise Refusal(
+            400,
+            "unsupported_parameter",
+            "crew is set on POST /v1/conversations; a turn runs in its conversation's",
+        )
     for name in ("conversation", "previous_response_id"):
         if body.get(name) is not None and not isinstance(body[name], str):
             raise _invalid(f"{name} must be a string")
     stream = _flag(body, "stream")
     _switch(body, "background")
     _tools(body)
-    _output_format(body)
+    output_format = _output_format(body)
     reasoning = body.get("reasoning")
     if isinstance(reasoning, dict) and reasoning.get("summary") is not None:
         raise _not_served("reasoning.summary")
     instructions = body.get("instructions")
     if instructions is not None and not isinstance(instructions, str):
         raise _invalid("instructions must be a string")
-    messages = _messages(body.get("input"))
+    blocks: list[str] = []
+    messages = _messages(body.get("input"), files, blocks)
+    items = tuple((message["sent_role"], message["content"]) for message in messages)
     if instructions:
         # Context ahead of the conversation: it never replaces the agent's own prompt.
         messages.insert(0, {"role": "system", "content": instructions})
-    prompt = _flatten_messages(messages)
+    prompt = _flatten_messages([{"role": m["role"], "content": m["content"]} for m in messages])
     if not prompt:
         raise _invalid("input must hold a user message with text")
+    file_context = "".join(blocks)
+    prompt = _with_files(file_context, prompt)
     try:
         size = len(prompt.encode("utf-8"))
     except UnicodeEncodeError:
@@ -396,18 +502,13 @@ def parse_request(body: object) -> ParsedRequest:
         metadata=_metadata(body.get("metadata")),
         ignored=sorted(name for name in body if name not in _READ_FIELDS),
         stream=stream,
-        items=_sent_items(body["input"]),
+        items=items,
+        files=file_context,
         instructions=instructions or "",
         conversation=body.get("conversation"),
         previous_response_id=body.get("previous_response_id"),
+        output_format=output_format,
     )
-
-
-def _sent_items(given: Any) -> tuple[tuple[str, str], ...]:
-    """The roles and texts of an input :func:`_messages` already accepted."""
-    if isinstance(given, str):
-        return (("user", given),)
-    return tuple((item["role"], _content_text(item.get("content"))) for item in given)
 
 
 def _input_items(parsed: ParsedRequest) -> list[dict[str, Any]]:
@@ -519,7 +620,7 @@ def _stop_took_effect(slot: Any) -> bool:
 
 
 async def _answer(
-    request: web.Request,
+    request: web.Request | None,
     state: DashboardState,
     slot: Any,
     task: "asyncio.Task[Any]",
@@ -532,7 +633,8 @@ async def _answer(
     *said* is how a stream follows the turn: it is awaited with each piece of reply
     text as it is read, and with ``None`` when a wait ended with nothing new.
     *turn_stream* is the turn's conversation stream, which is told of each tool
-    prompt as its row is read.
+    prompt as its row is read. *request* is ``None`` for a turn no caller waits on
+    (a schedule's run, ``crew_api_schedule_runs``): there is no reader to lose.
     """
     collected: list[str] = []
     outcome = _TurnOutcome()
@@ -559,7 +661,7 @@ async def _answer(
             break
         if asked and turn_stream is not None:
             await turn_stream.approvals_raised(state, slot.key)
-        if _client_gone(request):
+        if request is not None and _client_gone(request):
             await stop_slot_turn(state, slot, source="crew_api", escalate=False)
             await _settled(task)
             raise CallerGone(500, "internal_error", "the caller closed the connection")
@@ -596,6 +698,49 @@ async def _answer(
     return answering.response("completed", text)
 
 
+@dataclass(frozen=True)
+class _ResultRun:
+    """A turn that wants its answer as data (``crew_api_structured_output``)."""
+
+    turn: structured.ResultTurn
+    #: Starts the one more turn a turn that ended without a result is given.
+    nudge: "Callable[[], asyncio.Task[Any]]"
+    #: Whether a stop was asked for the turn (the cancel route, a grant that ended):
+    #: then no more attempt starts.
+    stopped: "Callable[[], bool]" = lambda: False
+
+
+async def _answer_turn(
+    request: web.Request,
+    state: DashboardState,
+    slot: Any,
+    task: "asyncio.Task[Any]",
+    answering: _Answering,
+    said: "Callable[[str | None], Awaitable[None]] | None",
+    turn_stream: "_TurnStream | None",
+    result: _ResultRun | None,
+) -> dict[str, Any]:
+    """The ``Response`` the turn is answered with: :func:`_answer`'s for a text answer.
+
+    A turn that wants its answer as data is answered with its result, as JSON, and
+    never with its reply text. One that ends without a result is asked once more; with
+    still none it is ``incomplete``, reason ``output_schema_mismatch``. A turn that
+    did not complete keeps its own status and has no output.
+    """
+    final = await _answer(request, state, slot, task, answering, said, turn_stream)
+    if result is None:
+        return final
+    if final["status"] == "completed" and result.turn.result is None:
+        if result.stopped():
+            return answering.response("cancelled")
+        final = await _answer(request, state, slot, result.nudge(), answering, said, turn_stream)
+    if final["status"] != "completed":
+        return {**final, "output": []}
+    if result.turn.result is None:
+        return answering.response("incomplete", incomplete=structured.MISMATCH)
+    return answering.response("completed", structured.output_text(result.turn.result))
+
+
 async def _stream(
     request: web.Request,
     state: DashboardState,
@@ -604,11 +749,14 @@ async def _stream(
     answering: _Answering,
     keep: "Callable[[dict[str, Any], dict[str, Any] | None], Awaitable[None]]",
     turn_stream: "_TurnStream | None",
+    result: _ResultRun | None = None,
 ) -> web.StreamResponse:
     """Answer the turn as Responses stream events, and *keep* how it ended.
 
     The events end on the ``Response`` the JSON answer would be. The headers leave
     before the turn ends, so a turn that cannot be answered is an ``error`` event.
+    A turn that wants its answer as data streams none of its reply text: its result
+    is one text delta, sent once the turn has ended.
     """
     resp = web.StreamResponse()
     resp.content_type = "text/event-stream"
@@ -623,18 +771,25 @@ async def _stream(
         for event in batch:
             await write_sse_or_abort(request, resp, encode(event))
 
+    #: When the stream last sent a keepalive for reply text it did not send.
+    kept_alive = [time.monotonic()]
+
     async def _said(text: str | None) -> None:
-        if text is None:
-            await write_sse_or_abort(request, resp, b": keepalive\n\n")
-        else:
+        if result is None and text is not None:
             await _write(events.text(text))
+        elif text is None or time.monotonic() - kept_alive[0] >= WAKE_SECS:
+            # A turn whose reply text is not streamed still shows it is alive.
+            kept_alive[0] = time.monotonic()
+            await write_sse_or_abort(request, resp, b": keepalive\n\n")
 
     kept = False
     try:
         await resp.prepare(request)
         await _write(events.start(answering.response("in_progress")))
         try:
-            final = await _answer(request, state, slot, task, answering, _said, turn_stream)
+            final = await _answer_turn(
+                request, state, slot, task, answering, _said, turn_stream, result
+            )
         except CallerGone:
             # Stopped for a reader that left: the ending the write path below keeps.
             raise ConnectionResetError from None
@@ -643,7 +798,10 @@ async def _stream(
             final = answering.response("failed", error=refusal.message)
             closed_on_error = True
         else:
-            batch = events.end(final)
+            batch = []
+            if result is not None and final["output"]:
+                batch = events.delta(final["output"][0]["content"][0]["text"])
+            batch += events.end(final)
             final = batch[-1]["response"]
             closed_on_error = False
         # Kept before the last events leave: a reader that saw the turn end finds it.
@@ -727,12 +885,15 @@ async def _record(
     items: list[dict[str, Any]],
     stream: dict[str, Any] | None,
     caller: Caller,
+    *,
+    scheduled: bool = False,
 ) -> bool:
     """Keep the turn that ended as *response*, so it can be read back; whether a
     read finds it.
 
     *stream* is what a stream's events are made from again
     (``crew_api_response_stream.rebuilt``), ``None`` for a turn answered as JSON.
+    *scheduled* marks the turn of a Crew API schedule's run.
     """
     record = {
         "id": response["id"],
@@ -744,6 +905,8 @@ async def _record(
         "created_by_grant": caller.grant,
         "namespace": NAMESPACE,
     }
+    if scheduled:
+        record[SCHEDULE_FIELD] = True
     try:
         await asyncio.to_thread(store.save, record)
     except RecordNotDurable as exc:
@@ -892,7 +1055,9 @@ def _continued(
         for item in kept["response"]["output"]:
             messages.append({"role": "assistant", "content": item["content"][0]["text"]})
     messages.extend({"role": _ROLES[role], "content": text} for role, text in parsed.items)
-    prompt = _flatten_messages(_replies_after_the_next_question(messages))
+    prompt = _with_files(
+        parsed.files, _flatten_messages(_replies_after_the_next_question(messages))
+    )
     if len(prompt.encode("utf-8")) > _MAX_PROMPT_BYTES:
         raise Refusal(
             413,
@@ -1152,12 +1317,46 @@ async def _unkeep(store: ResponseStore, response_id: str) -> None:
         )
 
 
+def _file_reader(request: web.Request) -> FileReader | None:
+    """Reads the caller's own uploads (``POST /v1/files``) for ``input_file`` parts.
+
+    The caller is the verified app credential's grant, or the machine owner. A file
+    another caller uploaded reads as one that does not exist: ``404 not_found``. So
+    does an expired or deleted one. A file whose bytes cannot be read right now, or
+    are not the UTF-8 text the upload checked, is ``503 instance_unavailable``. A
+    file that is not text (an image) is ``422``: no turn takes an image yet.
+    """
+    files = request.app.get(FILES_STORE_KEY)
+    if not isinstance(files, FileStore):
+        return None
+    credential = request.get(CREDENTIAL_KEY)
+    grant = None if credential is None else str(credential.grant_id)
+
+    def read(file_id: str) -> tuple[str, str]:
+        try:
+            found = files.content(file_id, grant)
+        except OSError:
+            raise Refusal(503, "instance_unavailable", "the files are unavailable") from None
+        if found is None:
+            raise Refusal(404, "not_found", "no such file")
+        record, data = found
+        if not str(record["mime_type"]).startswith(("text/", "application/json")):
+            raise _not_served("a file that is not text in an input_file part")
+        try:
+            return str(record["filename"]), data.decode("utf-8")
+        except UnicodeDecodeError:
+            raise Refusal(503, "instance_unavailable", "the files are unavailable") from None
+
+    return read
+
+
 async def _respond(request: web.Request) -> web.StreamResponse:
     try:
         body = await request.json()
     except ValueError:
         raise _invalid("the body must be JSON") from None
-    parsed = parse_request(body)
+    # Off the loop: an input_file part reads a file from disk.
+    parsed = await asyncio.to_thread(parse_request, body, _file_reader(request))
     credential = request.get(CREDENTIAL_KEY)
     grant: GrantTurn | None = None
     # Judged for every turn: no turn is allowed by what an earlier one was.
@@ -1214,12 +1413,17 @@ async def _respond_parsed(
         raise Refusal(409, "response_in_progress", "the conversation already has a turn running")
     try:
         try:
+            # Judged before the continuation renews the conversation's retention: a
+            # turn refused here keeps nothing alive.
+            workspace = await asyncio.to_thread(
+                _workspace_of, request, conversations, conversation_id, caller
+            )
             prompt = await asyncio.to_thread(
                 _continued, parsed, conversation_id, conversations, store, caller
             )
         except OSError:
             raise _records_unreadable() from None
-        return await _run(request, parsed, prompt, items, conversation_id, caller, grant)
+        return await _run(request, parsed, prompt, items, conversation_id, caller, grant, workspace)
     finally:
         # Every way out, a refusal, a failure and a cancelled handler included: a
         # conversation left taken would answer 409 until the gateway restarts.
@@ -1236,6 +1440,91 @@ _GRANT_ROW_MARKS: Final = (
 )
 
 
+def _with_instruction(prompt: str, instruction: str) -> SegmentedPrompt:
+    """*prompt* with *instruction* after it, as injected context: never the caller's words."""
+    return SegmentedPrompt([*segments_of(prompt), (SOURCE_INJECTED, "\n\n" + instruction)])
+
+
+def _start_nudge(
+    request: web.Request, state: DashboardState, slot: Any, grant: GrantTurn | None
+) -> "asyncio.Task[Any]":
+    """Start the one more turn of a turn that ended without its result, on its session.
+
+    Its prompt is the gateway's (``crew_api_structured_output.NUDGE``), marked as
+    injected text, and the turn is charged to the caller as the first one was. Called
+    while the request's handler still holds the session's turns.
+    """
+    nudge = SegmentedPrompt([(SOURCE_INJECTED, structured.NUDGE)])
+    meta: dict[str, Any] = (
+        dict.fromkeys(_GRANT_ROW_MARKS, True)
+        if grant is not None
+        else {TEXT_INJECTED_META_KEY: True}
+    )
+    slot.append("user", nudge, "msg msg-u", meta=meta)
+    with initiated_by(actor_budget(request)):
+        task = spawn_guarded_turn(
+            state,
+            slot,
+            _run_chat(
+                state, slot, nudge, _directive_user_origin=grant is None, _message_is_typed=False
+            ),
+        )
+    slot.task = task
+    return task
+
+
+#: The releases in flight, held so the loop does not drop them.
+_RELEASING: set["asyncio.Future[None]"] = set()
+
+
+async def _release_workspace(state: Any, session_key: str, task: Any) -> None:
+    """Close *session_key*'s session once its turn has ended, then forget its workspace.
+
+    The binding outlives every process of the session: while a process is still alive
+    after the turn, the gateway's own writes for it stay inside its working directory
+    (``session_mounts.gateway_may_write``). A close that fails keeps the binding, which
+    only refuses more.
+    """
+    if task is not None and not task.done():
+        await asyncio.wait({task})
+    try:
+        await state.sessions.destroy(session_key)
+    except Exception as exc:  # noqa: BLE001 - kept bound: the fail-closed direction
+        logger.warning(
+            "Crew API session %s was not closed (%s); its workspace stays bound",
+            session_key,
+            type(exc).__name__,
+        )
+        return
+    session_mounts.unbind(session_key)
+
+
+def _workspace_of(
+    request: web.Request,
+    conversations: ConversationStore,
+    conversation_id: str,
+    caller: Caller,
+) -> session_mounts.SessionWorkspace | None:
+    """The workspace *conversation_id*'s turns run in, judged again against the caller's
+    grant as it is now; ``None`` for a conversation with none. Blocking.
+
+    Raises :class:`Refusal` when the grant does not give its folder now or the working
+    directory changed, and ``OSError`` when the record cannot be read.
+    """
+    record = conversations.load(conversation_id, caller)
+    if record is None or WORKSPACE_FIELD not in record:
+        return None
+    workspace = session_mounts.from_record(record[WORKSPACE_FIELD])
+    try:
+        return session_mounts.recheck(workspace, workspace_roots(request.get(CREDENTIAL_KEY)))
+    except session_mounts.WorkspaceRefused as refused:
+        if refused.code in ("workspace_not_granted", "mount_outside_grant", "mount_forbidden"):
+            status = 403
+        else:
+            status = 409
+        raise Refusal(status, refused.code, refused.message) from None
+
+
 async def _run(
     request: web.Request,
     parsed: ParsedRequest,
@@ -1244,6 +1533,7 @@ async def _run(
     conversation_id: str | None,
     caller: Caller,
     grant: GrantTurn | None,
+    workspace: session_mounts.SessionWorkspace | None = None,
 ) -> web.StreamResponse:
     """Run the one turn of a request on a session of its own, and answer it.
 
@@ -1265,14 +1555,27 @@ async def _run(
             429, "concurrency_limit", "too many sessions are live", extra={"limit": "turns"}
         )
     response_id = "resp_" + uuid.uuid4().hex
-    if grant is None:
-        slot = state.get_or_create_slot("resp-" + response_id.removeprefix("resp_"))
-    else:
-        slot = state.get_or_create_slot(
-            GRANT_SLOT_PREFIX + response_id.removeprefix("resp_"),
-            app=grant.claim,
-            memory_mode=session_memory_mode(grant.memory),
-        )
+    slot_key = ("resp-" if grant is None else GRANT_SLOT_PREFIX) + response_id.removeprefix("resp_")
+    # Bound before the slot exists, so no process of this session can start without
+    # the conversation's working directory; unbound once the slot is gone (below).
+    bound_key = session_key_for(slot_key, "") if workspace is not None else ""
+    if workspace is not None:
+        session_mounts.bind(bound_key, workspace)
+    try:
+        if grant is None:
+            slot = state.get_or_create_slot(slot_key)
+        else:
+            slot = state.get_or_create_slot(
+                slot_key,
+                app=grant.claim,
+                memory_mode=session_memory_mode(grant.memory),
+            )
+    except BaseException:
+        if bound_key:
+            session_mounts.unbind(bound_key)
+        raise
+    if workspace is not None:
+        slot.project = workspace.workdir
     # One request's session, removed when it returns: nobody views its card.
     slot._dashboard_card_exempt = True
     slot.agent = parsed.model
@@ -1318,6 +1621,16 @@ async def _run(
         # wrote a grant's, so it is always marked injected and a card's (no
         # auto-approval), with commands and mentions off, and never the person's: the
         # row is what a session reopened from History keeps, without the grant's owner.
+        result: _ResultRun | None = None
+        if parsed.output_format is not None:
+            # The session lists the tool the result is handed in from here on: its
+            # servers read its tool policy when the turn starts them.
+            prompt = _with_instruction(prompt, structured.instruction(parsed.output_format))
+            result = _ResultRun(
+                structured.attach(slot, parsed.output_format),
+                functools.partial(_start_nudge, request, state, slot, grant),
+                lambda: bool((store.live.get(response_id) or {}).get(STOP_ASKED)),
+            )
         if grant is not None:
             meta: dict[str, Any] | None = dict.fromkeys(_GRANT_ROW_MARKS, True)
         elif isinstance(prompt, SegmentedPrompt):
@@ -1392,11 +1705,16 @@ async def _run(
                     store.live[response_id]["stream"] = stream_of_turn
                 await asyncio.shield(stream_of_turn.started())
             if parsed.stream:
-                return await _stream(request, state, slot, task, answering, _keep, stream_of_turn)
-            final = await _answer(request, state, slot, task, answering, None, stream_of_turn)
+                return await _stream(
+                    request, state, slot, task, answering, _keep, stream_of_turn, result
+                )
+            final = await _answer_turn(
+                request, state, slot, task, answering, None, stream_of_turn, result
+            )
             await _keep(final, None)
             return web.json_response(final)
     finally:
+        structured.detach(slot)
         if started is not None:
             # The caller of this function releases a conversation it named.
             conversations.release(started)
@@ -1421,6 +1739,12 @@ async def _run(
             task.cancel()
         if state._slots.pop(slot.key, None) is not None:
             _sync_dashboard_slots(state)
+        if bound_key:
+            # Kept until the session's processes are gone, so the gateway's writes for
+            # anything still running in them stay in its working directory.
+            released = asyncio.ensure_future(_release_workspace(state, bound_key, task))
+            _RELEASING.add(released)
+            released.add_done_callback(_RELEASING.discard)
 
 
 async def _create_response(request: web.Request) -> web.StreamResponse:

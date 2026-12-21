@@ -387,6 +387,7 @@ from kiro_crew.platform import governance
 from kiro_crew.relay_client import provider as relay_provider
 from kiro_crew.security import paths as security_paths
 from kiro_crew.testing import fake_acp_backend
+from kiro_crew.testing.fake_kas_engine import fake_kas_engine_env
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, finished
 
 try:  # POSIX only; the layer is Linux-only in CI, but keep the import honest.
@@ -1446,13 +1447,16 @@ async def booted_gateway(
 
 #: Home-override variables production reads that neither the agent auth table
 #: nor the import sources declare: the OpenClaw adapter's config, workspace and
-#: profile selectors (``onboarding_sources/openclaw.py``) and mise's data root
-#: (``env.mise_data_dir``).
+#: profile selectors (``onboarding_sources/openclaw.py``) and mise's data,
+#: config and state roots (``env.mise_data_dir``; a gateway child inherits all
+#: three from ``env_mise._pin_mise_dirs``).
 _UNDECLARED_HOME_OVERRIDES = (
     "OPENCLAW_CONFIG_PATH",
     "OPENCLAW_WORKSPACE_DIR",
     "OPENCLAW_PROFILE",
     "MISE_DATA_DIR",
+    "MISE_CONFIG_DIR",
+    "MISE_STATE_DIR",
 )
 
 
@@ -1593,6 +1597,10 @@ def integration_home(
     # exempts -- so its "read-only use" caveat (writes would reach the operator's
     # live agents) does not apply here.
     monkeypatch.setenv("KIROCREW_KIRO_BIN", str(fake_acp_backend.__file__))
+    # Every KAS spawn runs Kiro Crew's own engine, never ``KIROCREW_KIRO_BIN``:
+    # point it at the fake engine root so no chat downloads or runs the real one.
+    for name, value in fake_kas_engine_env(tmp_path / "kas-engine").items():
+        monkeypatch.setenv(name, value)
     monkeypatch.delenv("KIROCREW_PROJECT_DIR", raising=False)
     # Unsandboxed consent, for THIS disposable home only, written as the operator
     # would write it. The agent binary is the fake above -- a stdlib echo stub --

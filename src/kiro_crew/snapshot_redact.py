@@ -927,6 +927,11 @@ def _redact_database(path: Path, report: RedactionReport, rel: str, *, product: 
                 # Same for the memory index's change log: a key rewrite would copy
                 # the original key into it, and the restored copy rebuilds its index.
                 memory_index_changelog.strip(conn)
+                # The memory_rate version key: a copy that keeps it lets its holder
+                # check guesses against the versions a recall reply shows.
+                from kiro_crew import memory_verdicts
+
+                memory_verdicts.strip_key(conn)
                 conn.commit()
             _refuse_credential_in_schema(conn, rel)
             fts_tables, skip_tables = _fts_layout(conn)

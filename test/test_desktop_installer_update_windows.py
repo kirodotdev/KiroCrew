@@ -136,3 +136,55 @@ def test_the_successor_gets_the_gateways_own_module_path(ps7_module_path, monkey
         "PSModulePath": ps7_module_path,
         desktop.SUCCESSOR_MODULE_PATH_ENV: None,
     }
+
+
+def test_a_process_left_in_the_install_dir_is_named_by_image_and_pid(tmp_path):
+    # A Python child stands in for a shell left open on the install directory.
+    install_dir = Path(sys.executable).parent
+    blocker = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(120)"], stdin=subprocess.DEVNULL
+    )
+    try:
+        plan = desktop.HelperPlan(
+            wait_pids=(),
+            installer=str(tmp_path / "KiroCrew-Setup.exe"),
+            sha512="A" * 86 + "==",
+            size=1,
+            publishers=("Example Publisher",),
+            version="0.13.1",
+            scope=desktop.SCOPE_CURRENT_USER,
+            install_dir=str(install_dir),
+            result_path=str(tmp_path / desktop.RESULT_FILE),
+            log_path=str(tmp_path / desktop.HELPER_LOG),
+        )
+        bound = f"$WaitSecs = {desktop.HELPER_WAIT_EXIT_SECS}\n"
+        script = desktop.helper_script(plan)
+        assert script.count(bound) == 1
+        script = script.replace(bound, "$WaitSecs = 3\n")
+        proc = subprocess.run(
+            [
+                desktop._powershell(),
+                "-NoProfile",
+                "-NonInteractive",
+                "-EncodedCommand",
+                base64.b64encode(script.encode("utf-16-le")).decode("ascii"),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=default_timeout(),
+            env=platform_compat.windows_powershell_env(os.environ),
+            stdin=subprocess.DEVNULL,
+        )
+        assert proc.returncode == 0, proc.stderr
+        result = json.loads((tmp_path / desktop.RESULT_FILE).read_text(encoding="utf-8-sig"))
+    finally:
+        blocker.kill()
+        blocker.wait(timeout=default_timeout())
+    named = f"{Path(sys.executable).name} (pid {blocker.pid})"
+    assert result["ok"] is False
+    assert named in result["error"], result["error"]
+    assert "still runs from the install directory" in result["error"]
+    log = (tmp_path / desktop.HELPER_LOG).read_text(encoding="utf-8-sig")
+    assert named in log, log

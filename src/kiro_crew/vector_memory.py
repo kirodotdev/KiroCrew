@@ -343,9 +343,10 @@ def _semantic_scoring_max_bytes() -> int:
     try:
         # The standalone reader answers from the owner without loading the sub-agent
         # manager (about 1,000 modules), and follows a patch of the facade.
-        from kiro_crew.subagent_standalone import _available_memory_gb
+        from kiro_crew.subagent_standalone import _gateway_available_memory_gb
 
-        available_gb = _available_memory_gb()
+        # The set is held in this process, so its own cgroup bounds it.
+        available_gb = _gateway_available_memory_gb()
     except Exception:  # pragma: no cover - defensive; the probe must never raise here
         return floor
     if available_gb <= 0:  # unreadable probe -> fail safe to the floor
@@ -1077,6 +1078,7 @@ class VectorMemoryStore:
         retirement_embedding: list[float] | None = None,
         retirement_embedding_resolved: bool = False,
         retirement_value_json: str | None = None,
+        proposals: list[tuple[int, bool]] | None = None,
     ) -> tuple[SemanticRejectCode, str] | None:
         """Write a semantic memory entry with full validation pipeline."""
         return _semantic.write_value(
@@ -1096,6 +1098,7 @@ class VectorMemoryStore:
             retirement_embedding=retirement_embedding,
             retirement_embedding_resolved=retirement_embedding_resolved,
             retirement_value_json=retirement_value_json,
+            proposals=proposals,
         )
 
     def set_semantic_if_absent(
@@ -1454,10 +1457,13 @@ class VectorMemoryStore:
 
         V1: an access timestamp on episodic rows, debounced per row. V2: any
         ``memory_items`` ids, noted in the caller's ``memory_usage`` collection.
+        Neither inside ``memory_usage.untracked()``.
         """
-        if self.algorithm_version == "v2":
-            from kiro_crew import memory_usage
+        from kiro_crew import memory_usage
 
+        if memory_usage.is_untracked():
+            return None
+        if self.algorithm_version == "v2":
             memory_usage.note(self, mem_ids)
             return None
         return _episodic_search.touch_last_accessed(self, mem_ids)

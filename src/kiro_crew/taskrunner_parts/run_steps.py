@@ -448,7 +448,7 @@ async def _try_replan(self: TaskRunner, run: Project, failed_task: Task) -> bool
         "You are a planning agent. A task in the pipeline failed.\n"
         "Re-plan ONLY the remaining work. Do not repeat completed tasks.\n"
         "Address the failure cause in your new plan.\n\n"
-        f"## Original Specification\n\n{run.spec_content}\n\n"
+        f"## Original Specification\n\n{run.spec_content or run.original_input}\n\n"
         f"## Completed Tasks\n{completed_summary}\n\n"
         f"## Failed Task\n- Error: {failed_task.title}: {err_detail}\n{may_have_run}\n"
         f"{memory_ctx}\n\nRe-plan the REMAINING work."
@@ -575,10 +575,17 @@ async def _watchdog_loop(self: TaskRunner, run: Project) -> None:
                 f"No progress in {int(since_last / 60)} min",
                 run=run,
             )
-            try:
-                await self._sessions.reset(step_key)
-            except Exception:
-                logger.debug("Watchdog reset failed", exc_info=True)
+            # Every running step, not only the last starter: a parallel group stalls together.
+            keys = {step_key} | {
+                f"{_SESSION_PREFIX}:{run.task_id}:task{t.index}"
+                for t in run.tasks
+                if t.status == TaskStatus.IN_PROGRESS
+            }
+            for key in sorted(keys):
+                try:
+                    await self._sessions.reset(key)
+                except Exception:
+                    logger.debug("Watchdog reset failed", exc_info=True)
         elif since_last >= _STALL_TIMEOUT and not stall_notified:
             stall_notified = True
             logger.warning("Watchdog: no task progress in %d min", int(since_last / 60))

@@ -13,6 +13,7 @@ Tools:
     learn_remove    — remove lessons by substring
     learn_update    — change one lesson's always/on_topic tier
     pinned_memory   — pin, unpin or list the memories this chat pins
+    memory_rate     — say a memory helped, or was wrong, after using it
     task_run        — start the autonomous task runner
 """
 
@@ -43,6 +44,9 @@ from kiro_crew.config.loader import (  # noqa: F401
 from kiro_crew.config.sections_defaults import (  # noqa: F401
     DEFAULT_SEARCH_SCAN_WINDOW as SEARCH_SCAN_WINDOW,
 )
+
+# Bound for mcp_core_parts/history.py, as the history_search names below are.
+from kiro_crew.context_assembly.replay import is_steered_wake  # noqa: F401
 from kiro_crew.context_management import summarize_result
 from kiro_crew.dashboard.origin import dashboard_socket_path  # noqa: F401
 from kiro_crew.history import (  # noqa: F401
@@ -253,11 +257,10 @@ def _get_knowledge_search(db_path: Path, cfg_path: Path) -> tuple[Any, Any]:
     with _KNOWLEDGE_CACHE_LOCK:
         if _KNOWLEDGE_CACHE is not None and _KNOWLEDGE_CACHE[0] == sig:
             return _KNOWLEDGE_CACHE[1], _KNOWLEDGE_CACHE[2]
-        # Rebuild. Build the new store FIRST; only close the stale connection
-        # after the build succeeds. If KnowledgeStore.__init__ raises (locked or
+        # Rebuild. Build the new store FIRST; only close the stale store after
+        # the build succeeds. If KnowledgeStore.__init__ raises (locked or
         # corrupt DB, disk-full during the migrate DELETE), we leave the existing
-        # cache entry — and its still-open connection — intact rather than
-        # stranding a closed connection in the cache for the next caller.
+        # cache entry intact for the next caller.
         prev = _KNOWLEDGE_CACHE
         store = KnowledgeStore(str(db_path))
         try:
@@ -267,12 +270,13 @@ def _get_knowledge_search(db_path: Path, cfg_path: Path) -> tuple[Any, Any]:
         if not isinstance(cfg, dict):
             cfg = {}
         embedder = create_embedder_from_config(cfg)
-        # Close the stale connection only AFTER the full rebuild (store + cfg +
+        # Close the stale store only AFTER the full rebuild (store + cfg +
         # embedder) succeeds. If any step above raised, the existing cache entry
-        # — and its open connection — is left intact and usable for the next call.
+        # is left intact and usable for the next call. close() closes only the
+        # connection this thread holds; each search closes its own when it ends.
         if prev is not None:
             with contextlib.suppress(Exception):
-                prev[1].db.close()
+                prev[1].close()
         # Re-fingerprint AFTER building: KnowledgeStore.__init__ creates/migrates
         # the DB (writing the file + -wal), so the pre-build signature no longer
         # matches the on-disk state. Caching under the post-build signature lets
@@ -339,6 +343,42 @@ def _artifact_ref_link(slug: str, name: str) -> str:
 _FOLDER_PATH_SEP = "/"
 
 
+def _folder_path_segments(path: str, *, cut: bool) -> list[str]:
+    """*path*'s segments, stripped and lowercased; with *cut*, cut as the store cuts a name."""
+    from kiro_crew.artifact_store.folders import ArtifactFolderStore
+
+    parts = [s for s in path.split(_FOLDER_PATH_SEP) if s.strip()]
+    if cut:
+        return [ArtifactFolderStore.clean_name(s).lower() for s in parts]
+    return [s.strip().lower() for s in parts]
+
+
+def _find_folder_by_path(folders: list[Any], ref: str, *, cut: bool) -> str | None:
+    """The id of the folder *ref* names in *folders*, or ``None``: the walk, then the listed path.
+
+    With *cut*, only a sole match counts: the store breaks a tie in its own file order, which
+    the listing does not carry, so two candidates name no folder rather than a guessed one."""
+    segments = _folder_path_segments(ref, cut=cut)
+    parent = ""
+    for seg in segments:
+        named = [
+            f
+            for f in folders
+            if str(f.get("parent_id") or "") == parent
+            and str(f.get("name", "")).strip().lower() == seg
+        ]
+        if not named or (cut and len(named) > 1):
+            listed = [
+                f
+                for f in folders
+                if f.get("id")
+                and _folder_path_segments(str(f.get("path") or ""), cut=cut) == segments
+            ]
+            return str(listed[0]["id"]) if listed and not (cut and len(listed) > 1) else None
+        parent = str(named[0].get("id") or "")
+    return parent
+
+
 def _resolve_artifact_folder_id(ref: str) -> tuple[str, str | None]:
     """Resolve an artifact-folder reference (id or human path) to a folder id.
 
@@ -354,7 +394,9 @@ def _resolve_artifact_folder_id(ref: str) -> tuple[str, str | None]:
     folder's full path, so a whole-path match is enough here; the store's
     ``resolve_path`` also matches a leading part because it creates the rest.
     The walk runs first, so a path that resolved by name still resolves the same
-    way.
+    way. Only when neither finds the path do both run again with each segment cut
+    as the store cuts a name (``ArtifactFolderStore.clean_name``), so the path that
+    created a folder names it and a path that matches uncut keeps that match.
     """
     ref = str(ref or "").strip()
     if not ref or ref.lower() == "root":
@@ -366,44 +408,16 @@ def _resolve_artifact_folder_id(ref: str) -> tuple[str, str | None]:
     by_id = {f.get("id"): f for f in folders if isinstance(f, dict) and f.get("id")}
     if ref in by_id:
         return ref, None
-    segments = [s.strip().lower() for s in ref.split(_FOLDER_PATH_SEP) if s.strip()]
-    if not segments:
+    if not _folder_path_segments(ref, cut=False):
         return "", None
-    parent = ""
-    cur = ""
-    for seg in segments:
-        match = next(
-            (
-                f
-                for f in folders
-                if str(f.get("parent_id") or "") == parent
-                and str(f.get("name", "")).strip().lower() == seg
-            ),
-            None,
-        )
-        if match is None:
-            listed = next(
-                (
-                    f
-                    for f in folders
-                    if f.get("id")
-                    and [
-                        p.strip().lower()
-                        for p in str(f.get("path") or "").split(_FOLDER_PATH_SEP)
-                        if p.strip()
-                    ]
-                    == segments
-                ),
-                None,
-            )
-            if listed is not None:
-                return str(listed["id"]), None
-            safe_ref, _ = redact_exfiltration_urls(ref)
-            safe_ref, _ = redact_credentials(safe_ref)
-            return "", f"folder not found: {safe_ref}"
-        cur = str(match.get("id") or "")
-        parent = cur
-    return cur, None
+    found = _find_folder_by_path(folders, ref, cut=False)
+    if found is None:
+        found = _find_folder_by_path(folders, ref, cut=True)
+    if found is None:
+        safe_ref, _ = redact_exfiltration_urls(ref)
+        safe_ref, _ = redact_credentials(safe_ref)
+        return "", f"folder not found: {safe_ref}"
+    return found, None
 
 
 def _artifact_reemit_hint(slug: str, name: str, kind: str = "widget") -> str:
@@ -798,6 +812,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _invalidate_api_base,
         _resolve_api_port,
         _socket_path_for,
+        _verb_headers,
         session_identity_headers,
     )
     from kiro_crew.mcp_core_parts.governance import (  # noqa: F401

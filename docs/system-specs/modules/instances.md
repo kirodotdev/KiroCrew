@@ -112,7 +112,8 @@ Settings → Remote Crew offers the same toggle (it PATCHes
 When enabled at startup, the gateway:
 
 1. creates the instances registry + `SshTunnelManager` and auto-reconnects every
-   instance whose `was_connected` hint is set, and
+   instance whose `was_connected` hint is set, retrying a failed one within the
+   self-heal budget (see **Startup revive** below), and
 2. extends the dashboard CSP `frame-src` with `http://*.localhost:*` so an
    embedded remote dashboard on a `*.localhost` host can render.
 
@@ -576,14 +577,38 @@ instance with `was_connected` set, serially (so they do not contend for allocate
 forward ports) and each wrapped, so one unreachable host neither aborts the rest
 nor crashes startup. It runs as a background task rather than awaited, because
 `on_startup` fires *before* the HTTP port is bound and serial SSH connects would
-delay the bind past the desktop app's gateway-wait window. A failed revive leaves
-`was_connected` true and records the failure reason, so the entry persists showing
-why it is down. A crew whose `disabled` or `cloud_stopped` flag is set is skipped with its
+delay the bind past the desktop app's gateway-wait window. The crews that fail are
+tried again in later passes, up to `instances.max_recovery_attempts` passes in all,
+with a wait between passes that doubles from 1 s up to
+`instances.recover_backoff_max_secs` (1, 2, 4, 8, 16, 30 and 30 s at the defaults,
+about 90 s in all). A cause that clears on its own shortly after the gateway starts,
+such as an SSH agent or a short-lived SSH certificate that is not in place yet, then
+needs no click. Each pass reaches every crew still failing before the next wait, so
+one down host holds up no other. The attempt cap and the wait cap are the
+self-heal's, passed in by the startup hook from the config; nothing new is
+configured. Unlike the self-heal, the revive does not try again later in the hour:
+it stops after its last pass. The retry is a loop over
+`connect()` here, not the manager's from-row self-heal: that one runs only inside
+the outage window a dropped tunnel opens, rebuilds on the row's recorded port and
+never runs for a chained crew. A crew at startup has no such window and may have no
+recorded port, and `connect()` runs the cycle guard and far-end check that a
+chained crew needs. Every revive connect passes `only_if_intended`, which reads
+`was_connected` under the manager lock that `disconnect` clears it under, and a
+crew whose intent is clear spawns nothing and is not tried again. The revive's list
+is older than a Disconnect that lands while another crew's connect holds the lock,
+and a successful connect writes the intent back, so a check made before the lock
+could undo that Disconnect. A crew removed, disabled or cloud-stopped since the
+revive began raises in `connect()` and is not tried again. A crew still failing
+after the last pass leaves `was_connected` true and keeps the failure reason, so
+the entry persists showing why it is down and its Retry reconnects it. A crew
+whose `disabled` or `cloud_stopped` flag is set is skipped with its
 `was_connected` intact, and one chained behind a disabled crew is refused by
-`connect()` and spawns nothing. A gateway restart or stop that lands mid-revive
-stops it at the next instance, with every remaining `was_connected` left set: the
-restart's pre-exec seam and the stop's cleanup hook have already torn the tunnels
-down, so one connected after that would outlive the gateway.
+`connect()` and spawns nothing. A gateway restart or stop that lands mid-revive,
+a backoff wait included, stops it at the next instance, with every remaining
+`was_connected` left set: the restart's pre-exec seam and the stop's cleanup hook
+have already torn the tunnels down, so one connected after that would outlive the
+gateway. The boot close sweep of remote dispatch runs after the last pass, not the
+first, so a crew that comes back on a retry is swept too.
 
 **The same supervisor without a gateway: `kirocrew desktop tunnel`.** The desktop
 app's client-only mode runs no local gateway, so nothing above is running there,
@@ -1337,7 +1362,15 @@ what its own edit invalidated, and never reopens anything on the user's behalf.
    between often can be PINNED beside the trigger as chips, so the switch costs no
    dropdown click — see [Pinned crew chips](#pinned-crew-chips). While a crew's
    pane fills the page, the browser tab is titled with that crew's name instead
-   of the hidden local page.
+   of the hidden local page. A switch also moves the keyboard, as a relay
+   Crew's pane does: the pane in front gets focus while the window is active,
+   or once it is active again (its own last-focused element comes back), a
+   pane still loading gets it once it is ready, a pane under a menu or dialog
+   of this window gets it once that closes, and a pane that goes behind or
+   under the connecting or error panel gives it up. So a shortcut typed right after a switch reaches the crew on
+   screen. While a crew covers Local, the local chat shortcuts (next and
+   previous chat, chat jumps, recent chat) do nothing, so they cannot change the
+   hidden local chat (`useFrontPaneKeyboard`, `useKeyboardShortcuts`).
 6. **Diagnose** a flaky instance (runs the ladder), or **Disconnect** it, from
    its row's details. A row shows one main action for its state; **Diagnose**,
    **Edit settings**, **Remove** and the rest sit behind the row's chevron, so
@@ -1767,7 +1800,8 @@ without a shell). Its `CreateProcessW failed error:2` line is not used, because
 `error:2` also begins unrelated codes such as `error:225`. When that program is a refused
 `session-manager-plugin`, they name its file, the refusal, for an ownership
 refusal every file and folder the provenance check refuses on the way to it
-(each path terminal-escaped), and
+(each path terminal-escaped), every other copy the same walk refused with its
+reason, and
 the fix instead (`cloud.ssm.session_manager_plugin_unavailable_message`), and the
 proxy's own output is logged at warning level, not shown: it is the plugin's "not installed, run setup"
 line, and that setup reinstalls the refused file (`token_mint.with_proxy_output`).
@@ -2966,6 +3000,7 @@ existing session, on either side. Consequences worth stating:
 | Field | Travels? | Why |
 |---|---|---|
 | transcript (`user` / `assistant` turns) | yes | Layer A — the portable display copy. Tool and system frames are dropped from it: they reference local tool state. An `inject` row that opened a turn (`TURN_OPENING_INJECT_KINDS`: `cron`, `mcp_app`, `resource`, `synthesis`, `automation_notice`, `workflow`, `heartbeat`) travels as the `user` prompt the model received, with an additive `injected: <kind>` key, in a sent copy and in both export formats (§14.7). An importer stores it as a `user` turn marked `personAuthorityWithheld`, so a Regenerate there does not lend the cron's or app's text the person's authority over session directives, and `textInjected`, so that Regenerate runs it as injected text, not as the person's words; it also carries `importedInjected`, so a re-export sends it as `injected: "injected"` again and the next import withholds the person's authority too; an older importer drops the key. |
+| `section_markers` | yes, when the session has any | The agent's chapter breaks. Each carries `at` (the count of transcript turns before it), `label`, `content` and `ts`; label and content are credential- and exfiltration-redacted and capped. The importer checks each one against `SECTION_MARKER_SCHEMA`, redacts it again and puts it back between the same two turns; a bad marker refuses the bundle with a `transfer_section_marker_*` code. An older importer drops the key. |
 | **`layer_b`** (kiro-cli context: envelope + events) | **yes (v2)** | Layer B — the real context window, so the session RESUMES rather than replaying a lossy ~8K prefix. Only host-naming fields are rewritten on arrival (fresh `sid`, cleared `cwd`/`allowed_*_paths`, target agent), and the sender's tool grants (`trusted_tools`, `allowed_commands`) are emptied so this host's approval posture applies, as for KAS's `autopilot`; deny-only fields are kept. The conversation payload travels **byte-exact and unredacted**, because its thinking-block signatures are validated on replay. Optional, and best-effort on import. |
 | **`layer_b_kas`** (a KAS session: `session.json` + `messages.jsonl`) | **yes (v2)** | The same, for the default engine's session store (§14.1a). `messages.jsonl` is byte-exact; `session.json` drops `_meta` and `description` before it leaves, and gets a fresh `sess_` id, an empty title and this host's default workspace on arrival. |
 | sub-agent conversations | no | Their results are already inside Layer B as injected context. Only `spawn_continue` on one specific sub-agent is lost. |
@@ -3172,8 +3207,9 @@ CPython stores a whole string at the width of its widest one: `_parse_factor`
 is the decoded text's width plus twice the parsed strings' width, at least
 `_PARSE_MEMORY_FACTOR` (3). ASCII is 3, one CJK character 5 or 6, one emoji 9
 (escaped) or 12 (raw); measured peaks are 2.05, 4.75, 7.25 and 8.0. All three
-figures are read off the file a chunk at a time by `_measure_document`: messages
-by their `"role"` key, the widths by UTF-8 lead bytes and `\u` escapes, values by
+figures are read off the file a chunk at a time by `_measure_document`: rows
+(messages and section markers) as the objects directly inside a top-level array,
+found by bracket depth outside strings so an escaped key cannot hide one, the widths by UTF-8 lead bytes and `\u` escapes, values by
 the `{` `[` `,` `:` bytes outside strings, one of which precedes every value but
 the outermost (escapes are dropped and string contents cut out first, so a
 code-dense transcript or an embedded log reserves nothing for the marks in its
@@ -3478,8 +3514,8 @@ account, with a working tunnel between them. A laptop that is asleep can receive
 nothing, and two machines that never see each other have no path at all. A file
 needs none of that.
 
-**It adds no format.** `bundle_version` stays **2**. The keys the export adds are
-additive, which is what keeps §14.3's compatibility promise: `_validate_bundle`
+**It adds no format.** `bundle_version` stays **2**. The keys the export adds
+(`injected`, `section_markers`) are additive, which is what keeps §14.3's compatibility promise: `_validate_bundle`
 refuses an unrecognised version outright but drops an unknown KEY silently, so a
 version bump would stop every instance that has not updated from receiving
 anything, while a new optional key costs it nothing.
@@ -4907,12 +4943,13 @@ returned row whose `memory_mode` is restricted, through the canonical
 case-normalizing `is_incognito_transcript` (a peer is untrusted input, so
 `Incognito` refuses like `incognito`); that is the version-independent floor, and
 it costs nothing. And **`read` filters to
-`RECALL_ROLES`** before tail-capping, dropping the `system`/tool rows that
-`get_chat_session` also excludes. The hub sends its `max_messages` to the peer with
+`REPLAY_ROLES`** before tail-capping, dropping the `system`/tool rows and the
+steered sub-agent reports and wakes that `get_chat_session` also excludes. The
+hub sends its `max_messages` to the peer with
 the read, and a peer that knows the parameter answers through
 `ConversationLog.derive_recent`, the read the local `get_chat_session` makes: the
-newest `max_messages` rows of `RECALL_ROLES` (role and content, task-brief rows left
-out, at most 200), taken from the end of the file under the same lock hold as the
+newest `max_messages` rows of `REPLAY_ROLES` (role and content, steered wakes and
+task-brief rows left out, at most 200), taken from the end of the file under the same lock hold as the
 line's verdict. Its cost and its reply then follow the count and not the
 transcript's size. A peer from before the parameter ignores it and answers the
 whole transcript; the hub shapes either reply the same way, so a transcript over

@@ -22,12 +22,14 @@ What makes it un-flippable by the agent:
 * every read fails soft to ``{}`` -> **NOT CONSENTED**. A missing, unreadable,
   truncated or hand-mangled file must never mean "send".
 
-Four scopes sit on the keystone beside the switch, and each is a SEPARATE yes:
-``tool_args`` (the arguments of the one call about to run), ``compaction`` (a whole
-slot transcript, conversation text and every tool input in it), ``memory_text``
-(the text of recalled memories) and ``nudge_evidence`` (a watched session's
-transcript tail, and a watched pull request's typed facts plus a fixed-width
-fingerprint of its comment bodies, never their text). A ceiling sits beside them --
+Five scopes sit on the keystone beside the switch, and each is a SEPARATE yes:
+``tool_args`` (one tool-call argument: the task of a sub-agent start the decision
+model routes), ``compaction`` (a whole slot transcript, conversation text and every
+tool input in it), ``memory_text`` (the text of recalled memories),
+``nudge_evidence`` (a watched session's transcript tail, and a watched pull
+request's typed facts plus a fixed-width fingerprint of its comment bodies, never
+their text) and ``desktop_text`` (what is said near the desktop agent, and the
+front app's name). A ceiling sits beside them --
 ``history_budget_chars``, on prior turns. Absent reads as not consented in every
 case, so a record written before a scope existed authorizes exactly the text its
 owner reviewed and never a category added later. The two browser scopes
@@ -70,21 +72,22 @@ STATE_KEY_ENDPOINT = "endpoint"
 #: conversation would be sent -- the same argument that put ``endpoint`` here.
 STATE_KEY_HISTORY_BUDGET = "history_budget_chars"
 
-#: Whether the owner consented to sending TOOL-CALL ARGUMENTS, the category
-#: ``tool.risk`` needs and ``skills.select`` does not. A separate leaf rather than a
-#: wider reading of ``enabled``, for the reason the history ceiling is one: consent
-#: is recorded against the text the owner reviewed -- a message excerpt and skill
-#: descriptions -- so a record written before this key existed authorizes exactly
-#: that and nothing more. Absent reads as NOT consented, which is what keeps every
-#: such record meaning what its owner agreed to.
+#: Whether the owner consented to sending TOOL-CALL ARGUMENTS, the category a
+#: sub-agent start's ``model.route`` question carries (its task is an argument the
+#: agent wrote into ``spawn_run``) and ``skills.select`` does not. A separate leaf
+#: rather than a wider reading of ``enabled``, for the reason the history ceiling
+#: is one: consent is recorded against the text the owner reviewed -- a message
+#: excerpt and skill descriptions -- so a record written before this key existed
+#: authorizes exactly that and nothing more. Absent reads as NOT consented, which
+#: is what keeps every such record meaning what its owner agreed to.
 STATE_KEY_TOOL_ARGS = "tool_args"
 
 #: Whether the owner consented to sending a WHOLE SLOT TRANSCRIPT -- the
 #: conversation text and every tool-call input in it -- which is what
 #: ``compaction.keep`` scores and neither of the scopes above covers. A third leaf
 #: for the reason there is a second: consent is recorded against the text the owner
-#: reviewed, and ``tool_args`` was reviewed as "the arguments of the one call about
-#: to run", not as "everything this session has ever run". Absent reads as NOT
+#: reviewed, and ``tool_args`` was reviewed as "one tool-call argument", not as
+#: "everything this session has ever run". Absent reads as NOT
 #: consented, so an install that granted either of the others is inert here.
 STATE_KEY_COMPACTION = "compaction"
 
@@ -108,6 +111,14 @@ STATE_KEY_MEMORY_TEXT = "memory_text"
 #: Absent reads as NOT consented, so an install that granted any of the other
 #: three is inert here.
 STATE_KEY_NUDGE_EVIDENCE = "nudge_evidence"
+
+#: Whether the owner consented to sending WHAT IS SAID NEAR THE DESKTOP AGENT -- an
+#: utterance the hands-free voice session heard, the agent's own last line and the
+#: name of the app in front -- the category ``voice.addressed`` needs. Its own leaf
+#: because the text may be talk between other people in the room, which no other
+#: scope was reviewed as. Absent reads as NOT consented, with no copy of the
+#: browser's default-on exception.
+STATE_KEY_DESKTOP_TEXT = "desktop_text"
 
 #: The PAGE-OUTLINE scope ``browser.step`` needs: the outline of the agent's own
 #: browser tab (roles, names, headings) and the element the agent described. ON
@@ -158,6 +169,9 @@ KEEP_MEMORY_TEXT: object = object()
 #: lock so an enabling PUT cannot restore a scope a concurrent revoking PUT just
 #: cleared.
 KEEP_NUDGE_EVIDENCE: object = object()
+
+#: "Keep whatever desktop-speech scope is recorded", on the same terms.
+KEEP_DESKTOP_TEXT: object = object()
 
 #: "Keep whatever browser scope is recorded" -- one for each of the two browser
 #: fields, on the same terms as the sentinels above.
@@ -336,6 +350,17 @@ def consented_nudge_evidence(state: "dict | None" = None) -> bool:
     return data.get(STATE_KEY_NUDGE_EVIDENCE) is True
 
 
+def consented_desktop_text(state: "dict | None" = None) -> bool:
+    """Whether the owner consented to sending speech heard near the desktop agent.
+
+    Absent reads False. Only a literal ``True`` consents, on the terms of
+    :func:`consented_tool_args`: the text may be people talking to each other, so a
+    value nobody can read back as a deliberate yes is a no.
+    """
+    data = load_state() if state is None else state
+    return data.get(STATE_KEY_DESKTOP_TEXT) is True
+
+
 def consented_browser(state: "dict | None" = None) -> bool:
     """Whether page outlines may be sent while consent stands. Absent reads TRUE.
 
@@ -419,6 +444,7 @@ def save_enabled(
     compaction: object = False,
     memory_text: object = False,
     nudge_evidence: object = False,
+    desktop_text: object = False,
     browser: object = KEEP_BROWSER,
     browser_images: object = KEEP_BROWSER_IMAGES,
 ) -> dict:
@@ -469,8 +495,8 @@ def save_enabled(
 
     *memory_text* is the RECALLED-MEMORY egress scope and behaves identically, down
     to :data:`KEEP_MEMORY_TEXT` and the lock. The two scopes are independent fields
-    because they are independent decisions: an owner may want risky tool calls
-    flagged without the contents of their memory store leaving the machine, and
+    because they are independent decisions: an owner may want sub-agent starts
+    routed without the contents of their memory store leaving the machine, and
     either order of those two answers has to be recordable.
 
     Pass :data:`KEEP_ENABLED` for a write that moves only a scope. The switch and the
@@ -485,6 +511,9 @@ def save_enabled(
     independent field because it is a fourth independent decision: an owner may want
     their own transcript scored for compaction without the tail of every session they
     are watching leaving the machine.
+
+    *desktop_text* is the DESKTOP-SPEECH scope ``voice.addressed`` needs, on the same
+    terms again, down to :data:`KEEP_DESKTOP_TEXT` and the lock.
 
     This is what makes the route safe rather than careful. A caller that must supply
     ``enabled`` can only supply what it last read, so a view read before a revoke
@@ -524,6 +553,9 @@ def save_enabled(
     keep_nudge = nudge_evidence is KEEP_NUDGE_EVIDENCE
     if not keep_nudge and not isinstance(nudge_evidence, bool):
         raise ValueError("nudge_evidence must be a bool")
+    keep_desktop = desktop_text is KEEP_DESKTOP_TEXT
+    if not keep_desktop and not isinstance(desktop_text, bool):
+        raise ValueError("desktop_text must be a bool")
     for name, value, sentinel in (
         ("browser", browser, KEEP_BROWSER),
         ("browser_images", browser_images, KEEP_BROWSER_IMAGES),
@@ -564,6 +596,8 @@ def save_enabled(
             memory_text = consented_memory_text(state)
         if keep_nudge:
             nudge_evidence = consented_nudge_evidence(state)
+        if keep_desktop:
+            desktop_text = consented_desktop_text(state)
         state[STATE_KEY_ENABLED] = enabled
         state[STATE_KEY_ENDPOINT] = target if enabled else ""
         state[STATE_KEY_HISTORY_BUDGET] = history_budget_chars if enabled else 0
@@ -571,6 +605,7 @@ def save_enabled(
         state[STATE_KEY_COMPACTION] = compaction is True if enabled else False
         state[STATE_KEY_MEMORY_TEXT] = memory_text is True if enabled else False
         state[STATE_KEY_NUDGE_EVIDENCE] = nudge_evidence is True if enabled else False
+        state[STATE_KEY_DESKTOP_TEXT] = desktop_text is True if enabled else False
         # Both browser scopes are on by default. A disabling write drops a recorded
         # yes (back to the default) but KEEPS a recorded no: an owner who turned one
         # off must not have it back just by cycling consent.

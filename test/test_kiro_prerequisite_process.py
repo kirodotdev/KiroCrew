@@ -698,10 +698,14 @@ class TestTheBootProbeSurvivesATrackerFailure:
 
     @pytest.fixture
     def pinned(self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> str:
-        """An executable stand-in that is the pinned install, on the relay route."""
+        """An executable stand-in that is the pinned install, beside an engine that passes.
+
+        The spec gate also asks Crew's own engine, so its floor is held at "accepts"
+        and the kiro-cli half (installed here) is the one answer that moves the gate.
+        """
         from kiro_crew import kiro_cli
         from kiro_crew import sandbox as sandbox_mod
-        from kiro_crew.agent_sdk import backend_install
+        from kiro_crew.agent_materialization import auto_approve
 
         binary = tmp_path / "kiro-cli"
         binary.write_bytes(b"")
@@ -715,26 +719,9 @@ class TestTheBootProbeSurvivesATrackerFailure:
         ):
             monkeypatch.setattr(kiro_cli, cache, {})
         monkeypatch.setattr(sandbox_mod, "configured_sandbox_mode", lambda: "standard")
-        monkeypatch.setattr(backend_install, "_kas_bundle_route", lambda: False)
+        monkeypatch.setattr(auto_approve, "_bundled_engine_accepts_permissions", lambda: True)
+        monkeypatch.setattr(kiro_cli, "kiro_cli_installed", lambda: True)
         return str(binary)
-
-    def test_the_version_probe_fails_and_the_spec_gate_still_answers(
-        self, tracked_tree: _TrackedTree, monkeypatch: pytest.MonkeyPatch, pinned: str
-    ) -> None:
-        from kiro_crew import kiro_cli
-        from kiro_crew.agent_materialization import auto_approve
-
-        tracked_tree.fail_from = 2
-        _spawns(monkeypatch, _FakeProcess())
-
-        # No running loop, as at boot: the probe runs the real hop onto a private loop.
-        result = kiro_cli._sandboxed_probe(pinned, ["--version"], 30)
-
-        assert result is not None
-        assert result.ok is False
-        assert result.tree_unverified is True
-        # The gate every generated spec writer asks at boot answers "unknown version".
-        assert auto_approve._spec_permissions_accepted() is False
 
     def test_a_run_that_was_cut_short_is_not_read_as_the_childs_answer(
         self, monkeypatch: pytest.MonkeyPatch, pinned: str

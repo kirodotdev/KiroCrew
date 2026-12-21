@@ -1,9 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
-import WrappedHost, { WrappedBanner, WrappedUsageCard } from './WrappedHost'
-import type { WrappedData } from './wrappedData'
+import { WrappedUsageCard } from './WrappedHost'
+import { LazyWrappedHost, WrappedBanner } from './WrappedBanner'
+import { openWrapped, type WrappedData } from './wrappedData'
 import { sendErrorToChat } from '../../utils/errorReport'
+import { i18nT } from '../../i18n/t'
 
 // html-to-image needs a canvas jsdom does not have; the export is stood in for.
 const toBlobMock = vi.fn(async () => new Blob(['png-bytes'], { type: 'image/png' }))
@@ -57,12 +59,21 @@ vi.mock('../../utils/errorReport', async (orig) => {
   return { ...real, sendErrorToChat: vi.fn(() => true) }
 })
 
+// Whether the page runs in the desktop shell, read at each tap: a browser
+// unless a test says otherwise.
+const electronEnv = vi.hoisted(() => ({ isElectron: false }))
+vi.mock('../../lib/electron', async (orig) => {
+  const real = await orig<typeof import('../../lib/electron')>()
+  return { ...real, get isElectron() { return electronEnv.isElectron } }
+})
+
 /** A stand-in for the tab `window.open` reserves inside the tap. */
 const fakeTab = () => ({ close: vi.fn(), opener: {} as unknown, location: { href: '' } })
 
+// The host as the shell mounts it: loaded on the first open, which it then shows.
 const renderAll = () => renderWithProviders(
   <>
-    <WrappedHost />
+    <LazyWrappedHost />
     <WrappedBanner />
     <WrappedUsageCard />
   </>,
@@ -78,6 +89,7 @@ describe('Wrapped', () => {
     // the next one. The reset keeps the vi.fn(impl) default PNG.
     toBlobMock.mockReset()
     vi.mocked(sendErrorToChat).mockClear()
+    electronEnv.isElectron = false
     usageWrapped.mockReset().mockResolvedValue(DATA)
     dashboardConfig.mockReset()
     dashboardConfig.mockResolvedValue({ social_share_enabled: true, social_share_sites: ALL_SITES })
@@ -99,7 +111,9 @@ describe('Wrapped', () => {
 
     expect(screen.queryByTestId('wrapped-open')).toBeNull()
     expect(await screen.findByRole('dialog')).toHaveTextContent('2026')
-    expect(localStorage.getItem('kirocrew.wrapped.seen')).toBe('2026')
+    // The host marks the banner seen in its mount effect, which can run after the
+    // dialog is drawn: wait for the write, not for the next tick.
+    await waitFor(() => expect(localStorage.getItem('kirocrew.wrapped.seen')).toBe('2026'))
   })
 
   it('does not show the banner again once it was seen', async () => {
@@ -108,6 +122,26 @@ describe('Wrapped', () => {
     await screen.findByTestId('wrapped-usage-share')
 
     expect(screen.queryByTestId('wrapped-open')).toBeNull()
+  })
+
+  it('reads no totals on a page whose banner was already seen and where Wrapped is closed', async () => {
+    localStorage.setItem('kirocrew.wrapped.seen', '2026')
+    const { queryClient } = renderWithProviders(<><LazyWrappedHost /><WrappedBanner /></>)
+    // Flush the mount effects, where a query that is enabled starts its fetch.
+    await act(async () => {})
+
+    expect(queryClient.getQueryState(['wrapped', 2026])?.fetchStatus ?? 'idle').toBe('idle')
+    expect(usageWrapped).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('wrapped-open')).toBeNull()
+  })
+
+  it('reads the totals once Wrapped is opened on a page whose banner was already seen', async () => {
+    localStorage.setItem('kirocrew.wrapped.seen', '2026')
+    renderWithProviders(<><LazyWrappedHost /><WrappedBanner /></>)
+    await act(async () => { openWrapped({ view: 'story' }) })
+
+    expect(await screen.findByRole('dialog')).toHaveTextContent('2026')
+    expect(usageWrapped).toHaveBeenCalledTimes(1)
   })
 
   it('draws no share control while the share policy is off', async () => {
@@ -297,6 +331,46 @@ describe('Wrapped', () => {
     expect(await screen.findByRole('alert', {}, EXPORT_CHAIN)).toHaveTextContent(/blocked/i)
     expect(screen.queryByRole('status')).toBeNull()
     expect(toBlobMock).not.toHaveBeenCalled()
+  })
+
+  // The desktop shell's main process denies every blank target, so its
+  // window.open answers null for a tab no pop-up blocker refused.
+  it('in the desktop shell, reserves no blank tab and hands the post box URL to the shell', async () => {
+    electronEnv.isElectron = true
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    dashboardConfig.mockResolvedValue({ social_share_enabled: true, social_share_sites: ['x'] })
+    renderAll()
+    fireEvent.click(await screen.findByTestId('wrapped-usage-share'))
+    await waitFor(() => expect(screen.getByTestId('wrapped-share')).toBeEnabled(), EXPORT_CHAIN)
+    fireEvent.click(screen.getByTestId('wrapped-share'))
+    const site = await screen.findByRole('menuitem', { name: 'X' })
+    await waitFor(() => expect(site).toBeEnabled(), EXPORT_CHAIN)
+    fireEvent.click(site)
+
+    expect(await screen.findByRole('status', {}, EXPORT_CHAIN)).toHaveTextContent(/X opened/)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(open).toHaveBeenCalledOnce()
+    expect(open).toHaveBeenCalledWith(expect.stringMatching(/^https:\/\/x\.com\/intent\/post\?text=/), '_blank', 'noopener,noreferrer')
+  })
+
+  it('in the desktop shell, opens nothing for a site revoked during export', async () => {
+    electronEnv.isElectron = true
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    dashboardConfig.mockResolvedValue({ social_share_enabled: true, social_share_sites: ['x'] })
+    renderAll()
+    fireEvent.click(await screen.findByTestId('wrapped-usage-share'))
+    await waitFor(() => expect(screen.getByTestId('wrapped-share')).toBeEnabled(), EXPORT_CHAIN)
+    fireEvent.click(screen.getByTestId('wrapped-share'))
+    const site = await screen.findByRole('menuitem', { name: 'X' })
+    await waitFor(() => expect(site).toBeEnabled(), EXPORT_CHAIN)
+    toBlobMock.mockImplementationOnce(async () => {
+      dashboardConfig.mockResolvedValue({ social_share_enabled: true, social_share_sites: [] })
+      return new Blob(['png'], { type: 'image/png' })
+    })
+    fireEvent.click(site)
+
+    expect(await screen.findByRole('alert', {}, EXPORT_CHAIN)).toHaveTextContent(/policy/i)
+    expect(open).not.toHaveBeenCalled()
   })
 
   it('moves focus into the share sheet on open and back to its trigger on close', async () => {
@@ -689,13 +763,152 @@ describe('Wrapped', () => {
     dashboardConfig.mockRejectedValueOnce(new Error('Policy unavailable'))
     fireEvent.click(share)
 
-    expect(await screen.findByRole('alert', {}, EXPORT_CHAIN)).toHaveTextContent(/Couldn't check which sites/)
+    expect(await screen.findByRole('alert', {}, EXPORT_CHAIN)).toHaveTextContent(i18nT('pages.wrapped.share_sites_unavailable_all'))
     expect(screen.queryByTestId('wrapped-share-menu')).toBeNull()
     expect(share).toHaveAttribute('aria-expanded', 'false')
     // One more tap reads again and opens the menu.
     await waitFor(() => expect(share).toBeEnabled(), EXPORT_CHAIN)
     fireEvent.click(share)
     expect(await screen.findByTestId('wrapped-share-menu', {}, EXPORT_CHAIN)).toBeInTheDocument()
+  })
+
+  it('closes the site-list line, and the next failed site read shows it again', async () => {
+    await openAllCards()
+    const share = screen.getByTestId('wrapped-share')
+    await waitFor(() => expect(share).toBeEnabled(), EXPORT_CHAIN)
+    dashboardConfig.mockRejectedValueOnce(new Error('Policy unavailable'))
+    fireEvent.click(share)
+    const alert = await screen.findByRole('alert', {}, EXPORT_CHAIN)
+    expect(alert).toHaveTextContent(i18nT('pages.wrapped.share_sites_unavailable_all'))
+
+    fireEvent.click(within(alert).getByRole('button', { name: i18nT('components.errorNotice.dismiss') }))
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    await waitFor(() => expect(share).toBeEnabled(), EXPORT_CHAIN)
+    dashboardConfig.mockRejectedValueOnce(new Error('Policy unavailable'))
+    fireEvent.click(share)
+    expect(await screen.findByRole('alert', {}, EXPORT_CHAIN)).toHaveTextContent(i18nT('pages.wrapped.share_sites_unavailable_all'))
+  })
+
+  it('on one card, a failed site read at the tap opens the menu, says to close it first, then to press Share again', async () => {
+    renderAll()
+    fireEvent.click(await screen.findByTestId('wrapped-usage-share'))
+    // The sheet mounts behind a lazy import, so this wait gets the export chain's timeout.
+    await screen.findByRole('dialog', { name: /2026/ }, EXPORT_CHAIN)
+    const share = screen.getByTestId('wrapped-share')
+    await waitFor(() => expect(share).toBeEnabled(), EXPORT_CHAIN)
+    dashboardConfig.mockRejectedValueOnce(new Error('Policy unavailable'))
+    fireEvent.click(share)
+
+    expect(await screen.findByRole('alert', {}, EXPORT_CHAIN)).toHaveTextContent(i18nT('pages.wrapped.share_sites_unavailable'))
+    expect(screen.getByTestId('wrapped-share-menu')).toBeInTheDocument()
+    // Share closes the menu; the line then has no menu to name.
+    fireEvent.click(share)
+    expect(screen.queryByTestId('wrapped-share-menu')).toBeNull()
+    expect(screen.getByRole('alert')).toHaveTextContent(i18nT('pages.wrapped.share_sites_unavailable_all'))
+  })
+
+  it('a failed site read when the choice changes says to press Share again and keeps Share', async () => {
+    renderAll()
+    fireEvent.click(await screen.findByTestId('wrapped-usage-share'))
+    // The sheet mounts behind a lazy import, so this wait gets the export chain's timeout.
+    const sheet = await screen.findByRole('dialog', { name: /2026/ }, EXPORT_CHAIN)
+    await waitFor(() => expect(screen.getByTestId('wrapped-share')).toBeEnabled(), EXPORT_CHAIN)
+    dashboardConfig.mockRejectedValueOnce(new Error('Policy unavailable'))
+    fireEvent.click(within(sheet).getByRole('button', { name: /all 5/i }))
+
+    expect(await screen.findByRole('alert', {}, EXPORT_CHAIN)).toHaveTextContent(i18nT('pages.wrapped.share_sites_unavailable_all'))
+    expect(screen.getByTestId('wrapped-share')).toBeEnabled()
+  })
+
+  it('a download after a failed site read keeps the site-list line', async () => {
+    renderAll()
+    fireEvent.click(await screen.findByTestId('wrapped-usage-share'))
+    // The sheet mounts behind a lazy import, so this wait gets the export chain's timeout.
+    const sheet = await screen.findByRole('dialog', { name: /2026/ }, EXPORT_CHAIN)
+    await waitFor(() => expect(screen.getByTestId('wrapped-share')).toBeEnabled(), EXPORT_CHAIN)
+    dashboardConfig.mockRejectedValueOnce(new Error('Policy unavailable'))
+    fireEvent.click(within(sheet).getByRole('button', { name: /all 5/i }))
+    expect(await screen.findByRole('alert', {}, EXPORT_CHAIN)).toHaveTextContent(i18nT('pages.wrapped.share_sites_unavailable_all'))
+
+    fireEvent.click(screen.getByTestId('wrapped-save-all'))
+    expect(await screen.findByRole('status', {}, EXPORT_CHAIN)).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(i18nT('pages.wrapped.share_sites_unavailable_all'))
+  })
+
+  it('clears a failed site read once All 5 cards reads a policy that allows no site', async () => {
+    renderAll()
+    fireEvent.click(await screen.findByTestId('wrapped-usage-share'))
+    // The sheet mounts behind a lazy import, so this wait gets the export chain's timeout.
+    const sheet = await screen.findByRole('dialog', { name: /2026/ }, EXPORT_CHAIN)
+    const share = screen.getByTestId('wrapped-share')
+    await waitFor(() => expect(share).toBeEnabled(), EXPORT_CHAIN)
+    dashboardConfig.mockRejectedValueOnce(new Error('Policy unavailable'))
+    fireEvent.click(share)
+    expect(await screen.findByRole('alert', {}, EXPORT_CHAIN)).toHaveTextContent(i18nT('pages.wrapped.share_sites_unavailable'))
+
+    dashboardConfig.mockResolvedValue({ social_share_enabled: true, social_share_sites: [] })
+    fireEvent.click(within(sheet).getByRole('button', { name: /all 5/i }))
+    await waitFor(() => expect(screen.queryByTestId('wrapped-share')).toBeNull(), EXPORT_CHAIN)
+    expect(screen.queryByText(i18nT('pages.wrapped.share_sites_unavailable_all'))).toBeNull()
+  })
+
+  it('an export error and a failed site read show as two alerts, neither hiding the other', async () => {
+    renderAll()
+    fireEvent.click(await screen.findByTestId('wrapped-usage-share'))
+    // The sheet mounts behind a lazy import, so this wait gets the export chain's timeout.
+    const sheet = await screen.findByRole('dialog', { name: /2026/ }, EXPORT_CHAIN)
+    await waitFor(() => expect(screen.getByTestId('wrapped-share')).toBeEnabled(), EXPORT_CHAIN)
+    dashboardConfig.mockRejectedValueOnce(new Error('Policy unavailable'))
+    fireEvent.click(within(sheet).getByRole('button', { name: /all 5/i }))
+    expect(await screen.findByRole('alert', {}, EXPORT_CHAIN)).toHaveTextContent(i18nT('pages.wrapped.share_sites_unavailable_all'))
+
+    toBlobMock.mockRejectedValueOnce(new Error('PNG failed'))
+    fireEvent.click(screen.getByTestId('wrapped-save-all'))
+    await waitFor(() => expect(within(sheet).getAllByRole('alert')).toHaveLength(2), EXPORT_CHAIN)
+    const alerts = within(sheet).getAllByRole('alert')
+    expect(alerts[0]).toHaveTextContent('PNG failed')
+    expect(alerts[1]).toHaveTextContent(i18nT('pages.wrapped.share_sites_unavailable_all'))
+  })
+
+  it('while exports are held, a failed site read says only that the list did not load', async () => {
+    kirocrewConfig.mockRejectedValue(new Error('config unreachable'))
+    renderAll()
+    fireEvent.click(await screen.findByTestId('wrapped-usage-share'))
+    const sheet = await screen.findByRole('dialog', { name: /2026/ }, EXPORT_CHAIN)
+    dashboardConfig.mockRejectedValueOnce(new Error('Policy unavailable'))
+    fireEvent.click(within(sheet).getByRole('button', { name: /all 5/i }))
+
+    expect(await within(sheet).findByText(i18nT('pages.wrapped.share_sites_unavailable_held'), {}, EXPORT_CHAIN)).toBeInTheDocument()
+    expect(screen.getByTestId('wrapped-share')).toBeDisabled()
+    expect(sheet).not.toHaveTextContent(/Press Share/)
+  })
+
+  it('shows no site-list line while a Share tap reads the list again', async () => {
+    renderAll()
+    fireEvent.click(await screen.findByTestId('wrapped-usage-share'))
+    // The sheet mounts behind a lazy import, so this wait gets the export chain's timeout.
+    const sheet = await screen.findByRole('dialog', { name: /2026/ }, EXPORT_CHAIN)
+    const share = screen.getByTestId('wrapped-share')
+    await waitFor(() => expect(share).toBeEnabled(), EXPORT_CHAIN)
+    dashboardConfig.mockRejectedValueOnce(new Error('Policy unavailable'))
+    fireEvent.click(share)
+    expect(await screen.findByRole('alert', {}, EXPORT_CHAIN)).toHaveTextContent(i18nT('pages.wrapped.share_sites_unavailable'))
+    fireEvent.click(share)
+    expect(screen.getByRole('alert')).toHaveTextContent(i18nT('pages.wrapped.share_sites_unavailable_all'))
+
+    // The tap's read waits on this promise until the test answers it.
+    let answer: ((v: Record<string, unknown>) => void) | null = null
+    dashboardConfig.mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
+    fireEvent.click(share)
+    await waitFor(() => expect(answer).not.toBeNull(), EXPORT_CHAIN)
+    const menu = await screen.findByTestId('wrapped-share-menu', {}, EXPORT_CHAIN)
+    expect(menu.querySelector('[data-site]')).toBeNull()
+    expect(within(sheet).queryByRole('alert')).toBeNull()
+
+    await act(async () => { answer!({ social_share_enabled: true, social_share_sites: ALL_SITES }) })
+    expect(await within(menu).findByRole('menuitem', { name: 'X' }, EXPORT_CHAIN)).toBeInTheDocument()
+    expect(within(sheet).queryByRole('alert')).toBeNull()
   })
 
   it('a site post on all 5 cards saves the same zip as Save all 5, never the row image', async () => {

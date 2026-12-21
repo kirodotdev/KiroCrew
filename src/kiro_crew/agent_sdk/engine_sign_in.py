@@ -8,7 +8,8 @@ list is recorded under, the credit reading, the sign-in status the dashboard and
 and :func:`auth.bridge.api_key_sign_in_applies`.
 
 The order is the spawn's: machine mode, the workload identity, a stored Kiro Crew
-sign-in, ``KIRO_API_KEY`` under ``agent.kas_api_key_sign_in``, nothing.
+sign-in, ``KIRO_API_KEY`` under ``agent.kas_api_key_sign_in``, nothing. With
+``agent.kas_api_key_first`` on, the key comes before the stored sign-in.
 """
 
 from __future__ import annotations
@@ -139,11 +140,13 @@ def engine_sign_in(machine: object = CONFIGURED, *, warn: bool = True) -> Engine
         vault_identity_fingerprint,
     )
 
+    # The key first: ``api_key_sign_in_applies`` already holds the stored sign-in
+    # back when ``agent.kas_api_key_first`` is off, so it is asked before the vault.
+    if key and api_key_sign_in_applies(os.environ, warn=warn):
+        return EngineSignIn(API_KEY, api_key_identity(key))
     fingerprint = vault_identity_fingerprint()
     if fingerprint:
         return EngineSignIn(LOGIN, fingerprint, bool(key))
-    if key and api_key_sign_in_applies(os.environ, warn=warn):
-        return EngineSignIn(API_KEY, api_key_identity(key))
     # A stored sign-in that is lapsed or cannot be read still owns the spawn.
     if for_new_chat and vault_holds_identity(warn=warn):
         return EngineSignIn(LOGIN, "", bool(key))

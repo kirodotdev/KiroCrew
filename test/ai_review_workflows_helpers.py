@@ -140,9 +140,10 @@ def _step_script(workflow: str, step_name: str) -> str:
     workflow = workflow.replace("\r\n", "\n").replace("\r", "\n")
     step_start = workflow.index(f"      - name: {step_name}")
     run_start = workflow.index("        run: |\n", step_start) + len("        run: |\n")
-    # The next step may begin with `- uses:` rather than `- name:`; stopping only
-    # at `- name:` would splice that step's YAML into the returned script.
-    nxt = re.search(r"\n      - (?:name|uses):", workflow[run_start:])
+    # The next step may begin with `- uses:` rather than `- name:`, and the last
+    # step of a job is followed by the next job's key or its comment block at two
+    # spaces; stopping only at `- name:` would splice that YAML into the script.
+    nxt = re.search(r"\n(?:      - (?:name|uses):|  [#A-Za-z0-9_-])", workflow[run_start:])
     step_end = len(workflow) if nxt is None else run_start + nxt.start()
     return "\n".join(
         line[10:] if line.startswith("          ") else line

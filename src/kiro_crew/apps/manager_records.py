@@ -583,9 +583,9 @@ def _read_installed(
     ``check_consent=False`` skips the consent check, and with it the manifest
     read that check can make, so ``sessionApprovalConsentPending`` is only the
     value decoded from the file, not the effective one (a record with no key
-    reads False). Only ``builtin_owns_installed``, the frame-sources scan and the
-    app-loop disabled check pass it; they never read that flag. The owner's
-    disable still applies.
+    reads False). Only ``builtin_owns_installed``, the frame-sources scan, the
+    app-loop disabled check and the skills catalog's disabled-app read pass it;
+    they never read that flag. The owner's disable still applies.
     """
     meta_path = app_dir(name) / INSTALLED_META_FILENAME
     if not meta_path.is_file():
@@ -1844,6 +1844,10 @@ class AppResult:
     #: left the app disabled pending consent). Serialized as ``notice`` so it can
     #: never be mistaken for the failure ``code``.
     notice: str = ""
+    #: What a SUCCESSFUL operation left for the owner to do by hand, each also in
+    #: ``message`` for the CLI. Not serialized here: the dashboard route that ran the
+    #: operation adds each to its own ``warnings`` list, which the dashboard shows.
+    warnings: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {"ok": self.ok, "name": self.name}
