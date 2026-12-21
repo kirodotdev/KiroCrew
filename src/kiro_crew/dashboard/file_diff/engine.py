@@ -43,10 +43,12 @@ from typing import Any
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.dashboard.file_diff import (
     cache,
+    disposition,
     fingerprint,
     formats,
     formats_stream,
     index,
+    media_mime,
     pair_budget,
     redact_stream,
     safe_open,
@@ -81,8 +83,9 @@ logger = logging.getLogger(__name__)
 #: diff cached before is computed again. "6": a notebook's ``cells`` view lists
 #: markdown attachments and ends every text with a newline, and a ``listing``
 #: keeps same-name entries in archive order. "7": a ``listing`` hashes an old
-#: GNU sparse tar member instead of writing ``-``.
-ENGINE_VERSION = "7"
+#: GNU sparse tar member instead of writing ``-``. "8": the clean-checkout probe,
+#: JSON numbers, the SVG sniff, archive path keys and staged-byte limits change.
+ENGINE_VERSION = "8"
 DEADLINE_BASE_SECS = 10.0
 DEADLINE_PER_MB_SECS = 1.0
 #: The same, for a request whose sides go through a credential pass. The pass and
@@ -414,7 +417,7 @@ def _stage(
         # git ignores the executable bit here, so a mode change is no change.
         old, new = dataclasses.replace(old, mode=""), dataclasses.replace(new, mode="")
     if old.exists and new.exists and old.sha256 != new.sha256 and new.raw is not None:
-        if worktree_matches_base(old.sha256, new.raw, repo, env=env, deadline=deadline):
+        if worktree_matches_base(old, new.raw, repo, env=env, deadline=deadline):
             new = dataclasses.replace(new, same_as_base=True)
     if not old.exists and new.exists and path_is_ignored(repo, env=env, deadline=deadline):
         new = dataclasses.replace(new, ignored=True)
@@ -426,7 +429,7 @@ def _head_bytes(*sides: Side) -> bytes:
     for side in sides:
         if side.raw is not None and side.size > 0:
             with safe_open.open_read(side.raw) as fh:
-                return bytes(fh.read(8192))
+                return bytes(fh.read(media_mime.HEAD_BYTES))
     return b""
 
 
@@ -619,6 +622,8 @@ def _vet_pdf_text(side: Side, req: DiffRequest, staging: Path, name: str, deadli
     out = staging / f"{name}.pdftext"
     try:
         result = formats.normalize_to_file("pdf", "extracted", side.raw, out, deadline=deadline)
+        if result.reason == "timeout":
+            raise DiffRefusal("timeout")  # the deadline, not the side, stopped the read
         if not result.ok:
             raise DiffRefusal("unsupported", "media_unverified")
         with safe_open.open_read(out, "r", encoding="utf-8", errors="replace") as fh:
@@ -671,8 +676,9 @@ def _text_of(
     deadline: float,
     redactor: Callable[[str], str] | None = None,
     checksum_key: bytes | None = None,
+    max_bytes: int | None = None,
 ) -> Path:
-    """*side* normalized to the view's text, at ``<name>.norm``.
+    """*side* normalized to the view's text, at ``<name>.norm``, at most *max_bytes* long.
 
     A side that does not exist or holds no bytes is the empty text, written
     directly: no format parser reads it (an empty file is no valid notebook,
@@ -692,6 +698,7 @@ def _text_of(
         deadline=deadline,
         cell_redactor=redactor,
         checksum_key=checksum_key,
+        max_bytes=max_bytes,
     )
     if not result.ok:
         # A partial text is never diffed, cached or served.
@@ -836,7 +843,7 @@ def _compute_into(
                         _vet_pdf_text(side, req, staging, name, deadline)
                 except DiffRefusal as exc:
                     if status == "clean":
-                        return _clean_summary(diff_id, kind, view, views, old, new), None
+                        return _clean_summary(diff_id, kind, view, views, old, new, exc), None
                     return (
                         refusal_summary(
                             exc,
@@ -856,7 +863,7 @@ def _compute_into(
             )
         except DiffRefusal as exc:
             if status == "clean":
-                return _clean_summary(diff_id, kind, view, views, old, new), None
+                return _clean_summary(diff_id, kind, view, views, old, new, exc), None
             return (
                 refusal_summary(
                     exc,
@@ -919,6 +926,7 @@ def _clean_summary(
     views: list[str],
     old: Side,
     new: Side,
+    refused: DiffRefusal | None = None,
     *,
     same_bytes: bool = True,
 ) -> dict[str, Any]:
@@ -926,9 +934,10 @@ def _clean_summary(
 
     The two sides hold the same bytes, so the answer is "no changes" however large they
     are or whatever a view would refuse. Nothing is published with it (no raw media side,
-    no text), so the caller returns it with no diff id to keep.
+    no text), so the caller returns it with no diff id to keep. *refused* is the refusal
+    the view met, kept only for the route's audit (``disposition.REFUSAL_KEY``).
     """
-    return {
+    out: dict[str, Any] = {
         "diff_id": diff_id,
         "status": "clean",
         "kind": kind,
@@ -941,6 +950,9 @@ def _clean_summary(
         "new": _side_json(new, None),
         "stats": {"additions": 0, "deletions": 0, "hunks": 0},
     }
+    if refused is not None:
+        out[disposition.REFUSAL_KEY] = [refused.reason, refused.detail]
+    return out
 
 
 #: The head every credential placeholder the redactor writes starts with
@@ -983,7 +995,31 @@ def _texts(
     """Both sides as indexed ``<name>.txt``; whether a credential pass ran, how many values it hid, and line counts.
 
     *checksum_key* keys the checksums a redacted audience sees, one key for both sides.
+
+    Each derived writer (``.masked``, ``.pre``, ``.norm``, ``.txt``) may write only the
+    bytes the cache budget leaves, stops with ``too_large`` before it passes that, and
+    its staged input is removed once it is complete.
     """
+    budget = cache.budget_bytes()
+
+    def allowance() -> int:
+        left = budget - cache.staged_bytes(staging)
+        if left < 0:
+            raise DiffRefusal("too_large")
+        return left
+
+    def derive(write: Callable[..., None], src: Path, dst: Path) -> Path:
+        """*dst* written from *src* within :func:`allowance`; *src* released after."""
+        try:
+            write(src, dst, req.redactor, deadline=deadline, limit=allowance())
+        except redact_stream.RedactionTimeout as exc:
+            raise DiffRefusal("timeout") from exc
+        except safe_open.WriteCapExceeded as exc:
+            raise DiffRefusal("too_large") from exc
+        if src.parent == staging:
+            src.unlink(missing_ok=True)
+        return dst
+
     counting = _CountingRedactor(req.redactor) if req.redactor is not None else None
     # The vets run the pass over scan windows whose text is never shown: they get the
     # plain redactor, so only the passes that write a side count what they hid.
@@ -1010,11 +1046,7 @@ def _texts(
             # A dump of the bytes hides a credential from the text pass that
             # follows, so the bytes are redacted first.
             _vet_byte_side(side, vet_req, deadline)
-            masked = staging / f"{name}.masked"
-            try:
-                redact_stream.redact_bytes_file(side.raw, masked, req.redactor, deadline=deadline)
-            except redact_stream.RedactionTimeout as exc:
-                raise DiffRefusal("timeout") from exc
+            masked = derive(redact_stream.redact_bytes_file, side.raw, staging / f"{name}.masked")
             for window, _block in _raw_windows(masked, deadline):
                 if _utf8_left_after_byte_pass(window, req.redactor):
                     raise DiffRefusal("unsupported", "wide_credential_detected")
@@ -1024,27 +1056,21 @@ def _texts(
             # This view escapes the text (a newline inside a CSV field becomes
             # ``\\n``), which splits a credential the pass after it would match:
             # the source is redacted first.
-            pre = staging / f"{name}.pre"
-            try:
-                redact_stream.redact_file(side.raw, pre, req.redactor, deadline=deadline)
-            except redact_stream.RedactionTimeout as exc:
-                raise DiffRefusal("timeout") from exc
+            pre = derive(redact_stream.redact_file, side.raw, staging / f"{name}.pre")
             side = dataclasses.replace(side, raw=pre, size=pre.stat().st_size)
             redacted = True
-        norm = _text_of(side, staging, name, kind, view, deadline, req.redactor, checksum_key)
+        norm = _text_of(
+            side, staging, name, kind, view, deadline, req.redactor, checksum_key, allowance()
+        )
+        for done in (side.raw, staging / f"{name}.raw"):
+            if done is not None and done.parent == staging:
+                done.unlink(missing_ok=True)  # the normalized text replaces its source
         txt = staging / f"{name}.txt"
-        (staging / f"{name}.masked").unlink(missing_ok=True)
-        (staging / f"{name}.pre").unlink(missing_ok=True)
         if req.redactor is None:
             replace_with_retry(norm, txt)
         else:
-            try:
-                redact_stream.redact_file(norm, txt, req.redactor, deadline=deadline)
-            except redact_stream.RedactionTimeout as exc:
-                raise DiffRefusal("timeout") from exc
-            norm.unlink(missing_ok=True)
+            derive(redact_stream.redact_file, norm, txt)
             redacted = True
-        (staging / f"{name}.raw").unlink(missing_ok=True)
         if txt.stat().st_size > GIT_DIFF_MAX_BYTES:
             raise DiffRefusal("too_large")  # git's diff refuses it: never a failed diff
         line_counts[name] = index.index_lines(txt, staging / f"{name}.lines.bin", check)
@@ -1418,6 +1444,7 @@ def _hunk_json(h: index.Hunk, sheets: dict[str, index.SheetHeaders] | None) -> d
     if h.line_cut:
         out["line_cut"] = True
         out["line_bytes"] = h.line_bytes
+        out["line_next_offset"] = h.line_next_offset
     if sheets is not None:
         # The sheet of the segment's first line: on the new side, or on the old
         # side when the segment only removes.
@@ -1459,11 +1486,14 @@ def hunks_page(diff_id: str, start: int, count: int) -> dict[str, Any] | None:
     return {"hunks": [_hunk_json(h, sheets) for h in hunks], "total": total}
 
 
-def lines_page(diff_id: str, side: str, start: int, count: int) -> dict[str, Any] | None:
+def lines_page(
+    diff_id: str, side: str, start: int, count: int, offset: int | None = None
+) -> dict[str, Any] | None:
     """``FileDiffLinesPage`` of one side's lines ``start ..``, or None when gone.
 
     A page holds at most :data:`PAGE_MAX_BYTES` of line text, so it may hold
-    fewer than *count* lines; the client steps by the lines it received.
+    fewer than *count* lines; the client steps by the lines it received. With *offset*
+    it holds one part of line *start* (``index.read_line_part``) and its ``next_offset``.
     """
     if side not in _SIDES:
         return None
@@ -1473,8 +1503,21 @@ def lines_page(diff_id: str, side: str, start: int, count: int) -> dict[str, Any
     cache.touch(path)
     summary = read_summary(diff_id) or {}
     total = int((summary.get(side) or {}).get("lines") or 0)
-    cuts: list[tuple[int, int]] = []
+    cuts: list[tuple[int, int, int]] = []
     try:
+        if offset is not None:
+            text, lines_bin = path / f"{side}.txt", path / f"{side}.lines.bin"
+            escape = _entry_escapes(path)
+            part = index.read_line_part(text, lines_bin, start, offset, escape=escape)
+            if part is None:
+                return {"start": start, "lines": [], "total_lines": total, "next_offset": None}
+            return {
+                "start": start,
+                "lines": [part.text],
+                "total_lines": total,
+                "offset": offset,
+                "next_offset": part.next_offset,
+            }
         lines = index.read_lines(
             path / f"{side}.txt",
             path / f"{side}.lines.bin",
@@ -1489,17 +1532,19 @@ def lines_page(diff_id: str, side: str, start: int, count: int) -> dict[str, Any
     page: dict[str, Any] = {"start": start, "lines": lines, "total_lines": total}
     if cuts:
         # A line past index.LINE_CUT_BYTES came back cut: say which, and its size.
-        page["cut_lines"] = [{"line": n, "bytes": size} for n, size in cuts]
+        page["cut_lines"] = [
+            {"line": n, "bytes": size, "next_offset": shown} for n, size, shown in cuts
+        ]
     return page
 
 
 @dataclass(frozen=True)
 class MediaSide:
-    """One raw side of a ``media`` diff: its file, the diff's kind and the file's name."""
+    """One raw side of a ``media`` diff: its file, its name and its own content type."""
 
     raw: Path
-    kind: str
     name: str
+    content_type: str = media_mime.OCTET_STREAM
 
 
 def media_side(diff_id: str, side: str) -> MediaSide | None:
@@ -1518,7 +1563,10 @@ def media_side(diff_id: str, side: str) -> MediaSide | None:
         name = str(json.loads(safe_open.read_text(path / _META_FILE)).get("name", ""))
     except (OSError, ValueError, AttributeError):
         name = ""
-    return MediaSide(raw=raw, kind=str(summary.get("kind", "")), name=name or side)
+    content_type = media_mime.file_mime(raw, name or side)
+    if content_type is None:
+        return None  # evicted since the check: expired
+    return MediaSide(raw=raw, name=name or side, content_type=content_type)
 
 
 __all__ = [

@@ -6441,6 +6441,8 @@
       "loading_changes": "Değişiklikler yükleniyor…",
       "line_cut": "Bu satır {{size}} uzunluğunda, bu yüzden yalnızca başı gösteriliyor.",
       "line_cut_unknown": "Bu satır tamamı gösterilemeyecek kadar uzun, bu yüzden yalnızca başı gösteriliyor.",
+      "line_part_next": "Sonraki bölümü göster",
+      "line_part_range": "{{total}} bayttan {{from}} ile {{to}} arası",
       "hunks_failed": "Farkın bu bölümü yüklenemedi.",
       "lines_failed": "Bu satırlar yüklenemedi.",
       "unchanged_hidden": "Gizlenen değişmemiş satır: {{hidden}}",

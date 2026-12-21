@@ -8750,6 +8750,8 @@
       "loading_changes": "Carregando alterações…",
       "line_cut": "Esta linha tem {{size}}, por isso só o início dela é mostrado.",
       "line_cut_unknown": "Esta linha é longa demais para ser mostrada inteira, por isso só o início dela é mostrado.",
+      "line_part_next": "Mostrar a próxima parte",
+      "line_part_range": "Bytes {{from}} a {{to}} de {{total}}",
       "hunks_failed": "Não foi possível carregar esta parte das diferenças.",
       "lines_failed": "Não foi possível carregar estas linhas.",
       "unchanged_hidden": "Linhas inalteradas ocultas: {{hidden}}",

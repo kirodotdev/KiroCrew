@@ -133,7 +133,13 @@ SAFE_SITES: dict[str, str] = {
         f"src/kiro_crew/dashboard/file_diff/sides.py::{owner}::pathspec:ls-files": (
             "the path carries :(top,literal), written as an f-string"
         )
-        for owner in ("_unmerged", "_git_mode", "path_is_ignored")
+        for owner in (
+            "_unmerged",
+            "_git_mode",
+            "path_is_ignored",
+            "_git_reads_text",
+            "_index_holds_base",
+        )
     },
     "src/kiro_crew/code_fingerprint.py::_git_fingerprint::pathspec:diff": (
         "the pathspec is the work tree itself; the text is only digested"

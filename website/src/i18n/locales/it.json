@@ -8750,6 +8750,8 @@
       "loading_changes": "Caricamento delle modifiche…",
       "line_cut": "Questa riga occupa {{size}}, quindi ne viene mostrato solo l'inizio.",
       "line_cut_unknown": "Questa riga è troppo lunga per essere mostrata per intero, quindi ne viene mostrato solo l'inizio.",
+      "line_part_next": "Mostra la parte successiva",
+      "line_part_range": "Byte da {{from}} a {{to}} di {{total}}",
       "hunks_failed": "Impossibile caricare questa parte delle differenze.",
       "lines_failed": "Impossibile caricare queste righe.",
       "unchanged_hidden": "Righe invariate nascoste: {{hidden}}",

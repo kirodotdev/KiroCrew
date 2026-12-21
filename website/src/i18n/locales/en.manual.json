@@ -4952,6 +4952,8 @@
       "loading_changes": "Loading changes…",
       "line_cut": "This line is {{size}} long, so only its start is shown.",
       "line_cut_unknown": "This line is too long to show in full, so only its start is shown.",
+      "line_part_next": "Show the next part",
+      "line_part_range": "Bytes {{from}} to {{to}} of {{total}}",
       "hunks_failed": "Could not load this part of the diff.",
       "lines_failed": "Could not load these lines.",
       "unchanged_hidden": "Unchanged lines hidden: {{hidden}}",

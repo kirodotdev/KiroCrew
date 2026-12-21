@@ -149,6 +149,71 @@ def test_a_hex_view_counts_a_hidden_credential_once(repo: Path) -> None:
     assert s["redacted_count"] == 1
 
 
+def test_a_view_that_expands_its_side_stays_inside_the_cache_budget_while_staged(
+    repo: Path, monkeypatch
+) -> None:
+    """The normalizer writes only what the budget leaves, so staging never holds more."""
+    from kiro_crew.dashboard.file_diff import cache, formats
+
+    budget = 900  # both raw sides (512 bytes) fit; a hex dump of one (about 4x) does not
+    monkeypatch.setattr(cache, "budget_bytes", lambda: budget)
+    real = formats.normalize_to_file
+    staged: list[int] = []
+
+    def spy(kind, view, src, dst, **kwargs):
+        result = real(kind, view, src, dst, **kwargs)
+        staged.append(cache.staged_bytes(dst.parent))  # before the engine drops a partial text
+        return result
+
+    monkeypatch.setattr(formats, "normalize_to_file", spy)
+    body = bytes(range(256))
+    f = _commit(repo, "a.db", body)
+    f.write_bytes(body[::-1])
+
+    s = engine.compute(_req(f, view="hex"))
+
+    assert s.get("reason") == "too_large", s
+    assert staged and max(staged) <= budget
+
+
+@pytest.mark.parametrize(
+    ("name", "view", "body"),
+    [
+        ("a.csv", "cells", b"a,b\n" * 250),  # the credential-free ``.pre`` copy
+        ("a.db", "hex", bytes(range(256))),  # the masked bytes, ``.masked``
+    ],
+    ids=["csv-pre", "hex-masked"],
+)
+def test_a_redacted_copy_stops_before_it_passes_the_cache_budget(
+    repo: Path, monkeypatch, name: str, view: str, body: bytes
+) -> None:
+    """A derived copy gets what the budget leaves as its limit, so staging never holds more."""
+    from kiro_crew.dashboard.file_diff import cache, redact_stream
+
+    budget = 2 * len(body) + len(body) // 2  # both raw sides fit; a full copy of one does not
+    monkeypatch.setattr(cache, "budget_bytes", lambda: budget)
+    staged: list[int] = []
+
+    def spying(real):
+        def spy(src, dst, *args, **kwargs):
+            try:
+                return real(src, dst, *args, **kwargs)
+            finally:
+                staged.append(cache.staged_bytes(dst.parent))
+
+        return spy
+
+    for writer in ("redact_file", "redact_bytes_file"):
+        monkeypatch.setattr(redact_stream, writer, spying(getattr(redact_stream, writer)))
+    f = _commit(repo, name, body)
+    f.write_bytes(body[::-1])
+
+    s = engine.compute(_req(f, view=view, redactor=redact))
+
+    assert s.get("reason") == "too_large", s
+    assert staged and max(staged) <= budget, staged
+
+
 #: The engine's shipped allowance rule, read at import, before any test's guard
 #: raises its result to the suite's fallback bound (``conftest_resets_file_diff``).
 _SHIPPED_DEADLINE_SECS = engine.deadline_secs

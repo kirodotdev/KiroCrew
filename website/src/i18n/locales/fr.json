@@ -8750,6 +8750,8 @@
       "loading_changes": "Chargement des modifications…",
       "line_cut": "Cette ligne fait {{size}}, seul son début est donc affiché.",
       "line_cut_unknown": "Cette ligne est trop longue pour être affichée en entier, seul son début est donc affiché.",
+      "line_part_next": "Afficher la partie suivante",
+      "line_part_range": "Octets {{from}} à {{to}} sur {{total}}",
       "hunks_failed": "Impossible de charger cette partie des différences.",
       "lines_failed": "Impossible de charger ces lignes.",
       "unchanged_hidden": "Lignes inchangées masquées : {{hidden}}",
