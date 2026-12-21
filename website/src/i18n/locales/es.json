@@ -861,6 +861,7 @@
         "message_label": "Mensaje para {{name}}",
         "edit_cancel": "Cancelar",
         "edit_mode": "Editando — envía para reemplazar o cancela",
+        "edit_unavailable": "No se puede editar en este chat. Envía tu cambio como un mensaje nuevo.",
         "load_earlier": "Cargar mensajes anteriores",
         "scroll_bottom": "Ir a lo último",
         "send": "Enviar",

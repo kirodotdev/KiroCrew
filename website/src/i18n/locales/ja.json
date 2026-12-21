@@ -901,6 +901,7 @@
         "message_label": "{{name}} へのメッセージ",
         "edit_cancel": "キャンセル",
         "edit_mode": "編集中 — 送信して置き換えるか、キャンセル",
+        "edit_unavailable": "このチャットでは編集できません。変更内容を新しいメッセージとして送信してください。",
         "load_earlier": "前のメッセージを読み込む",
         "scroll_bottom": "最新にスクロール",
         "send": "送信",

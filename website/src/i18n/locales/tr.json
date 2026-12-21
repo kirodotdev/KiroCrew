@@ -1114,6 +1114,7 @@
         "ask_placeholder": "{{name}} için bir soru yazın…",
         "edit_cancel": "İptal",
         "edit_mode": "Düzenleniyor — değiştirmek için gönderin veya iptal edin",
+        "edit_unavailable": "Bu sohbette düzenleme kullanılamıyor. Değişikliğinizi yeni bir mesaj olarak gönderin.",
         "load_earlier": "Önceki mesajları yükle",
         "message_label": "{{name}} için mesaj",
         "scroll_bottom": "En Yeniye Kaydır",

@@ -254,6 +254,10 @@ def init_transcript_fields(self: _ChatSlot) -> None:
     # always via :func:`durable_row_count`. Never persisted — every restore
     # path recomputes it from the messages on disk.
     self._disk_older_durable_count = 0
+    # The part of the durable count that size rotation moved out of the live
+    # files: the base counts them, the live-file count does not, so while the two
+    # agree ``_disk_older_count + this == _disk_older_durable_count``.
+    self._disk_older_rotated_rows = 0
     # Count of in-memory window messages the LAST save persisted to disk
     # (the on-disk window region). Trimming may only fold a leading window
     # message into the frozen prefix once it is known to be on disk; this

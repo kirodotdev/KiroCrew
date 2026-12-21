@@ -923,6 +923,7 @@
         "message_label": "Nachricht an {{name}}",
         "edit_cancel": "Abbrechen",
         "edit_mode": "Bearbeiten — zum Ersetzen senden oder abbrechen",
+        "edit_unavailable": "In diesem Chat ist Bearbeiten nicht möglich. Sende deine Änderung als neue Nachricht.",
         "load_earlier": "Ältere Nachrichten laden",
         "scroll_bottom": "Zum Neuesten springen",
         "send": "Senden",
