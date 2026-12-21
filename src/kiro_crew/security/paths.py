@@ -845,7 +845,7 @@ def _anchored_home_targets(
     # so it neither holds a resolver child nor queues ahead of the loop; the spawn
     # side bounds that wait (``_run_preflight_bounded``, 60 s) and refuses the
     # adapter on expiry rather than starting it unmasked.
-    resolved = _resolve_root_anchors(str(Path.home()))
+    resolved = _resolve_root_anchors(str(Path.home()), aws_files=False)  # no mask reads them
     # BOTH home spellings, reusing the two anchors the read gate already keys on.
     # On a host whose home is itself a symlink (``/home/u`` -> ``/local/home/u``) the
     # resolved and logical spellings differ, and the read gate can absorb that because
@@ -1074,6 +1074,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _Listed,
     )
     from kiro_crew.security.paths_lists import (  # noqa: F401
+        _AWS_FILE_ENVS,
         _CREW_MCP_JSON_LEAF,
         _CREW_MCP_REGISTRY_ROWS,
         _CREW_SECRET_LEAVES,

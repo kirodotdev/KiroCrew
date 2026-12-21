@@ -1339,10 +1339,11 @@ def _realpaths_of_files_in_folders(paths: list[str]) -> list[str | None]:
     """:func:`_realpaths_or_none` for files a loader opens as written: ``None`` also where
     the folder that spelling walks to is missing, or the path names a folder
     (``_child_realpath.realpaths_of_files_in_folders``). Absolutized first, since that
-    walk reads each path's folder off its text."""
+    walk reads each path's folder off its text; a path that opens with ``~`` goes as it
+    is, for that walk to look its account up."""
     from ._child_realpath import realpaths_of_files_in_folders
 
-    absolute = [_absolutized(path) for path in paths]
+    absolute = [path if path.startswith("~") else _absolutized(path) for path in paths]
     return _child_batch(OP_REALPATH_FILE_IN_FOLDER, absolute, realpaths_of_files_in_folders)
 
 
@@ -1356,7 +1357,9 @@ def _child_batch(
     if _outside_bounded_call():
         return inline(paths)
     try:
-        payload = _child_request(op, pack_strings(os.fsencode(_absolutized(p)) for p in paths))
+        # The file walk's paths arrive absolute, or open with ``~`` for the child to look up.
+        sent = paths if op == OP_REALPATH_FILE_IN_FOLDER else [_absolutized(p) for p in paths]
+        payload = _child_request(op, pack_strings(os.fsencode(p) for p in sent))
     except SubprocessPoolUnavailable as exc:
         logger.debug("resolver child faulted on the anchors: %s", exc)
         raise PathResolutionStalled(

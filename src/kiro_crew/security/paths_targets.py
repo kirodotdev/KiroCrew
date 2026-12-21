@@ -35,6 +35,7 @@ from kiro_crew.agent_sdk import host_auth, native_allow_stores
 
 from .paths_app_rows import _AppRowsListing, _Listed
 from .paths_lists import (
+    _AWS_FILE_ENVS,
     _CREW_HOME_PREFIXES,
     _KAS_KEYS_DIR,
     _KEYSTONE_ARTIFACT_PARENTS,
@@ -50,8 +51,10 @@ from .paths_resolver import (
     PathResolutionStalled,
     StallCause,
     StallStage,
+    _absolutized,
     _expanded_env_root,
     _expanded_spellings,
+    _fold_same_file_alias,
     _fold_windows_alias,
     _keeps_short_name,
     _lexical_root,
@@ -575,6 +578,8 @@ def _anchor_targets(
     for (_leaf, _env), _file in zip(_POLICY_FILE_ENVS, resolved.policy_files):
         if _file and _leaf in listed:  # already resolved, like every root
             sensitive_targets.add(_file.casefold())
+    if ".aws" in listed:  # already resolved, like a policy file
+        sensitive_targets.update(_file.casefold() for _file in resolved.aws_files)
     # Did any path this build resolved come through a symlink? Read off the memo
     # this build already filled -- the six classes named on ``_BuiltTargets``, so
     # ``$HOME`` plus one entry per *home_dirs* entry off WSL with no home override
@@ -1017,6 +1022,8 @@ class _ResolvedRoots(NamedTuple):
     #: The resolved file each ``_POLICY_FILE_ENVS`` variable names; ``None`` when unset, or
     #: when its loader's spelling walks to no folder or names one.
     policy_files: tuple[str | None, ...] = ()
+    #: The file each set ``_AWS_FILE_ENVS`` variable names, resolved and as set, fenced as ``.aws`` is.
+    aws_files: tuple[str, ...] = ()
 
 
 #: Sensitive leaf -> the ``$HOME``-override VARIABLES that move it, and the
@@ -1059,7 +1066,7 @@ _OVERRIDE_ROOT_ENVS: tuple[tuple[str, str], ...] = (
 )
 
 
-def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
+def _resolve_root_anchors(logical_home: str, *, aws_files: bool = True) -> _ResolvedRoots:
     """Resolve every root the target set anchors on, in ONE child round trip.
 
     ``$HOME``, the override roots and every declared harness home travel in one
@@ -1068,8 +1075,9 @@ def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
     round trip rather than seven.  Each failed root keeps its lexical form, exactly
     as :func:`_resolved_env_root` does.  The stall bookkeeping is charged to the
     logical home's prefix: that is the mount every root ordinarily lives under,
-    and it is the one the crash dumps named.  A named policy file is a second request,
-    sent only while one is set (:func:`_realpaths_of_files_in_folders`).
+    and it is the one the crash dumps named.  A named policy or AWS file is a second request,
+    sent only while one is set (:func:`_realpaths_of_files_in_folders`); a caller that
+    fences no AWS file (the sandbox mask) passes *aws_files* false, and none is probed.
     """
     overrides = {field: _expanded_env_root(env) for field, env in _OVERRIDE_ROOT_ENVS}
     adapters = tuple((env, _expanded_env_root(env)) for env in _ADAPTER_ROOT_ENVS)
@@ -1079,8 +1087,24 @@ def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
     # As each loader spells it. No answer is no target: a lexical fold of a ``..`` the
     # kernel cannot walk would fence some other file.
     values = [os.environ.get(env, "").strip() for _leaf, env in _POLICY_FILE_ENVS]
-    files = [os.fspath(Path(value)) if value else None for value in values]
-    named = [path for path in files if path]
+    files = [_absolutized(os.fspath(Path(value))) if value else None for value in values]
+    # An AWS file as written and as botocore expands it, read verbatim like an override root.
+    # An expansion that opens with ``~account`` goes to the resolver as it is, which looks the
+    # account up off the event loop; a Windows alias of a local path goes by its plain
+    # spelling as well, where that names the same file. Every other spelling is made
+    # absolute here.
+    moved: dict[str, None] = {}
+    for value in filter(None, map(os.environ.get, _AWS_FILE_ENVS if aws_files else ())):
+        expanded = os.path.expandvars(value)
+        if expanded == "~" or expanded.startswith(("~/", "~" + os.sep)):
+            expanded = logical_home + expanded[1:]
+        for as_written, spelling in ((True, value), (False, expanded)):
+            if spelling.casefold() == os.devnull:
+                continue
+            if as_written or not spelling.startswith("~"):
+                spelling = _absolutized(spelling)
+            moved.update(dict.fromkeys((spelling, _fold_same_file_alias(spelling))))
+    named = [path for path in files if path] + list(moved)
     found = dict(zip(named, _realpaths_of_files_in_folders(named)))
 
     def _root(expanded: str | None) -> str | None:
@@ -1094,7 +1118,19 @@ def _resolve_root_anchors(logical_home: str) -> _ResolvedRoots:
         adapter_roots=tuple((env, _root(root)) for env, root in adapters),
         **{field: _root(root) for field, root in overrides.items()},
         policy_files=tuple(found[path] if path else None for path in files),
+        aws_files=tuple(dict.fromkeys(n for p in moved for n in _fenced_names(p, found[p]))),
     )
+
+
+def _fenced_names(path: str, answer: str | None) -> tuple[str, ...]:
+    """What fences one AWS file: its resolved file, and its name as set, which stays fenced
+    when a rotated link moves the file. Nothing where it resolves to the null device."""
+    real, _, name = (answer or "").partition("\0")  # an account spelling's answer has its name
+    if not real or real.casefold() in (os.devnull, "\\\\.\\nul"):
+        return ()
+    name = name or path
+    # Normalized, unless a ``..`` in it could fold past a link.
+    return (real, name if os.pardir in Path(name).parts else os.path.normpath(name))
 
 
 def _resolved_root_key() -> _ResolvedRoots:
