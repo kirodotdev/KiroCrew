@@ -280,7 +280,10 @@ _NEW_OWNER_DEFS: dict[str, tuple[str, ...]] = {
 #: ``safe_read_file_bytes_nolink`` takes a keyword-only ``opened_path_allowed=None``
 #: (the dashboard save's ``view_file`` asks the read ceiling of the opened
 #: descriptor), so its callers fit too.
-_BASE_SHAPE_DIGEST = "3760ae5ca1a2b520148f62a4afc4c2eca4ce6acfb076a59921bbaf027f5f4c5c"
+#: ``_script_hooks_capability_denied`` takes keyword-only ``app=""`` and ``agent=""``
+#: (a workflow step is judged under its run's app and agent profile), so every
+#: existing caller still fits.
+_BASE_SHAPE_DIGEST = "d639a705693b4f72b61603c39c216ee8bc6c447794977d40c93334e921c3b805"
 
 #: Definitions that stay in the facade file, each because a guard, a contract or the
 #: ``compose`` ordering reads it there. The reason per entry is in
