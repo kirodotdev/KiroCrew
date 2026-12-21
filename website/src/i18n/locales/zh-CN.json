@@ -8550,8 +8550,6 @@
       "offline_showing_loaded": "离线 – 正在显示已加载的内容",
       "showing_loaded_draft_kept": "正在显示已加载的内容 – 草稿已保留",
       "back_online": "已恢复在线",
-      "send_offline": "离线中",
-      "send_offline_title": "草稿已保留。恢复在线后请按“发送”",
       "tunnel_down": "连接已断开",
       "reconnect": "重新连接"
     }

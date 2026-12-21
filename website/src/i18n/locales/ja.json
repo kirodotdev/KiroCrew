@@ -8550,8 +8550,6 @@
       "offline_showing_loaded": "オフライン – 読み込み済みの内容を表示中",
       "showing_loaded_draft_kept": "読み込み済みの内容を表示中 – 下書きは保持されます",
       "back_online": "オンラインに戻りました",
-      "send_offline": "オフライン",
-      "send_offline_title": "下書きは保持されます。オンラインに戻ったら送信を押してください",
       "tunnel_down": "接続が切れました",
       "reconnect": "再接続"
     }

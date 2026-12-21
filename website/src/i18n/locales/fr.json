@@ -8876,8 +8876,6 @@
       "offline_showing_loaded": "Hors ligne – affichage de ce qui est chargé",
       "showing_loaded_draft_kept": "Affichage de ce qui est chargé – ton brouillon est conservé",
       "back_online": "De nouveau en ligne",
-      "send_offline": "Hors ligne",
-      "send_offline_title": "Ton brouillon est conservé. Appuie sur Envoyer une fois de nouveau en ligne",
       "tunnel_down": "Connexion perdue",
       "reconnect": "Reconnecter"
     }

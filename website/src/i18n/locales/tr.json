@@ -8693,8 +8693,6 @@
       "offline_showing_loaded": "Çevrimdışı – yüklenmiş içerik gösteriliyor",
       "showing_loaded_draft_kept": "Yüklenmiş içerik gösteriliyor – taslağınız korunuyor",
       "back_online": "Yeniden çevrimiçi",
-      "send_offline": "Çevrimdışı",
-      "send_offline_title": "Taslağınız korunuyor. Yeniden çevrimiçi olduğunuzda Gönder'e basın",
       "tunnel_down": "Bağlantı koptu",
       "reconnect": "Yeniden bağlan"
     }

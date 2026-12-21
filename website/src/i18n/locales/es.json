@@ -8876,8 +8876,6 @@
       "offline_showing_loaded": "Sin conexión – mostrando lo que ya se cargó",
       "showing_loaded_draft_kept": "Mostrando lo que ya se cargó – tu borrador se conserva",
       "back_online": "De nuevo en línea",
-      "send_offline": "Sin conexión",
-      "send_offline_title": "Tu borrador se conserva. Pulsa Enviar cuando vuelvas a estar en línea",
       "tunnel_down": "Conexión perdida",
       "reconnect": "Reconectar"
     }

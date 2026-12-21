@@ -8713,8 +8713,6 @@
       "offline_showing_loaded": "Offline – Geladenes wird angezeigt",
       "showing_loaded_draft_kept": "Geladenes wird angezeigt – dein Entwurf bleibt erhalten",
       "back_online": "Wieder online",
-      "send_offline": "Offline",
-      "send_offline_title": "Dein Entwurf bleibt erhalten. Drücke Senden, wenn du wieder online bist",
       "tunnel_down": "Verbindung unterbrochen",
       "reconnect": "Neu verbinden"
     }

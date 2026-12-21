@@ -761,8 +761,6 @@
       "offline_showing_loaded": "Offline – showing what's loaded",
       "showing_loaded_draft_kept": "Showing what's loaded – your draft is kept",
       "back_online": "Back online",
-      "send_offline": "Offline",
-      "send_offline_title": "Your draft is kept. Press Send when you're back online",
       "tunnel_down": "Connection lost",
       "reconnect": "Reconnect"
     },

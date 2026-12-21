@@ -1694,13 +1694,6 @@ function ChatInput({
                   {continuing ? <Loader2 size={14} className="animate-spin" /> : <RotateCw size={14} />}
                   {i18nT('components.chatInput.resume')}
                 </button>
-              ) : readingOffline ? (
-                <Btn type="button" disabled aria-disabled="true" data-testid="composer-send-offline"
-                  title={i18nT('components.offlineReading.send_offline_title')}
-                  className="h-8 px-3 rounded-full border-border bg-bg-elevated text-muted text-[12px] font-medium leading-none disabled:opacity-100 animate-in fade-in-0 zoom-in-90 duration-200 motion-reduce:animate-none">
-                  <CloudOff size={14} aria-hidden="true" />
-                  {i18nT('components.offlineReading.send_offline')}
-                </Btn>
               ) : (
               <button
                 className="primary w-8 h-8 rounded-full bg-accent text-accent-fg border-none flex items-center justify-center cursor-pointer hover:bg-accent-hover disabled:opacity-30 disabled:cursor-not-allowed transition-all"
@@ -1711,7 +1704,9 @@ function ChatInput({
                 {...offlineProps(connected, i18nT('utils.offline.send'), i18nT('components.chatInput.send'), gatewayConnecting)}
                 {...uiLocation('composer.send')}
               >
-                <ArrowUp size={18} />
+                {/* Offline the same button stays, disabled, with an offline glyph;
+                    its tooltip (offlineProps) says to reconnect to send. */}
+                {readingOffline ? <CloudOff size={16} aria-hidden="true" /> : <ArrowUp size={18} />}
               </button>
               )}
             </>)}

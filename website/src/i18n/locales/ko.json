@@ -8550,8 +8550,6 @@
       "offline_showing_loaded": "오프라인 – 불러온 내용을 표시하는 중",
       "showing_loaded_draft_kept": "불러온 내용을 표시하는 중 – 초안은 유지됩니다",
       "back_online": "다시 온라인",
-      "send_offline": "오프라인",
-      "send_offline_title": "초안은 유지됩니다. 다시 온라인이 되면 보내기를 누르세요",
       "tunnel_down": "연결이 끊김",
       "reconnect": "다시 연결"
     }
