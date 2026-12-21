@@ -55,8 +55,10 @@ def grant(
     ``[WORKER MCP]`` and ``worker_capabilities`` read, since a grant never reaches a
     child by any route. Raises
     ``worker_mcp_selection.SelectionRefused`` for a missing record
-    (``worker_record_unavailable``), a backend or a name the fence refuses; nothing
-    is written then.
+    (``worker_record_unavailable``), a granter that may carry a selection whose record
+    cannot be read (``SelectionUnreadable``: its fence is unknown; any other granter's
+    is none), a backend or a name the fence
+    refuses; nothing is written then.
     """
     from kiro_crew import worker_mcp_selection as sel
     from kiro_crew.execution_context import bind_session_execution, read_session_execution

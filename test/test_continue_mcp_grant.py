@@ -29,6 +29,8 @@ pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 KEY = "subagent:r1"
 PARENT = "dashboard:p"
+#: The fence's own reader, before ``world`` replaces it.
+_REAL_STARTER_SCOPE = sel.starter_scope
 
 
 def _spec(name: str = "kirocrew") -> dict:
@@ -314,6 +316,38 @@ def test_the_continue_fence_leaves_out_the_parents_own_grants(world, monkeypatch
     assert refusal is not None and refusal.status == 400
     assert json.loads(refusal.body)["code"] == sel.UNKNOWN_CODE
     assert world.writes == writes
+
+
+@pytest.mark.parametrize("selection", [("slack",), None], ids=["dispatched", "persons-own"])
+def test_a_parent_whose_record_cannot_be_read(world, monkeypatch, selection):
+    """The parent's selection is the fence. A parent read carrying a selection whose
+    record then cannot be read leaves it unknown, so the continue is refused (503) and
+    nothing is written. A person's own chat never carries a selection, so it fences
+    nothing, read or not, and the server is added."""
+    from kiro_crew import execution_context
+
+    world.records[PARENT] = _record(selection)
+    assert _REAL_STARTER_SCOPE(PARENT) == (selection, False)
+
+    def read(key, **_kw):
+        if key == PARENT:
+            raise execution_context._unavailable("session record is unreadable")
+        return world.records.get(key)
+
+    monkeypatch.setattr(execution_context, "read_session_execution", read)
+    monkeypatch.setattr(sel, "starter_scope", _REAL_STARTER_SCOPE)
+    before = world.records[KEY]
+
+    done, keys, refusal = _go(world, ["slack"])
+
+    if selection is None:
+        assert refusal is None and keys == {"mcp_servers_added": ["slack"]}
+        assert world.records[KEY].mcp_granted == ("slack",)
+        return
+    assert done is None and keys == {}
+    assert refusal is not None and refusal.status == 503
+    assert json.loads(refusal.body)["code"] == sel.UNREADABLE_CODE
+    assert world.writes == 0 and world.records[KEY] is before
 
 
 @pytest.mark.parametrize("parent", ["", "dashboard:someone-else"])

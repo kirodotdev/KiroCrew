@@ -1280,9 +1280,23 @@ stdio servers to the lazy launcher.
 item's create.
 
 **What it is not.** Narrowing is a memory and start-time measure, not a permission fence. A worker that rewrites its own record gets at most what every worker has on main today. The record sits in the session's own metadata
-line, which code in the worker's sandbox can write, and every reader (the projections, the
-gate row, the not-given block) fails open to no selection when it cannot read it
-(`session_scope`, logged). Permissions stay `POLICY ∩ PROFILE` at the gate, unchanged.
+line, which code in the worker's sandbox can write. A missing record is no selection. A
+record that exists but cannot be read is no selection either for a session not known to
+carry one, such as a person's own chat, because only automation gives a session one;
+every reader then answers as with the switch off. For a session that may carry one
+(`worker_mcp_selection.may_carry_selection`, told without the record: a `subagent:`,
+workflow or `taskrunner:` key, or a session whose record this process read carrying a
+selection, as a start or a turn reads it first) it is an unknown selection, never no selection
+(`session_scope` and `starter_scope` raise `SelectionUnreadable`, code
+`mcp_selection_unreadable`, logged), so every reader refuses: the gate row refuses each
+call that names a server, a KAS start is refused (`AcpAgentUnavailable`), an array host
+refuses a worker's start and mounts no server from any other session's spec
+(`client_mcp_array`), both grant routes refuse with 503, `worker_capabilities`
+answers 409 `memory_unavailable`, and the turn shows no `[WORKER MCP]` block. Known
+limit: a session whose record this process has not read yet, or read so long ago that
+newer ones pushed it out (`_MAX_SEEN_SELECTED`), is not known to carry one; a dashboard
+turn's admission fails on a record it cannot read. Permissions stay `POLICY ∩ PROFILE` at the gate,
+unchanged.
 
 `work_grant_mcp` (`kirocrew-dashboard`, `mcp_work_grant_mcp.py`; route
 `POST /api/work-ledger/grant-mcp`, `dashboard/handlers/work_grant_mcp.py`; its fence and

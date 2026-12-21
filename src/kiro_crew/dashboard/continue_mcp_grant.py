@@ -124,12 +124,16 @@ async def grant_for_continue(
                     status=404,
                 ),
             )
+        status = 400
+        if exc.code == NOT_PARENT_CODE:
+            status = 403
+        elif isinstance(exc, sel.SelectionUnreadable):  # a record that may read again
+            status = 503
         return (
             None,
             {},
             web.json_response(
-                {"error": f"{exc}; nothing was written", "code": exc.code},
-                status=403 if exc.code == NOT_PARENT_CODE else 400,
+                {"error": f"{exc}; nothing was written", "code": exc.code}, status=status
             ),
         )
     except DerivedSpecStale:

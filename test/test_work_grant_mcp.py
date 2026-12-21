@@ -310,6 +310,36 @@ async def test_a_narrowed_conductor_grants_what_it_holds(records, delivered):
     assert status == 200 and body["servers_added"] == ["slack"]
 
 
+@pytest.mark.parametrize("selection", [("slack",), None], ids=["dispatched", "persons-own"])
+async def test_a_conductor_whose_record_cannot_be_read(records, delivered, monkeypatch, selection):
+    """Its selection is the fence. A conductor read carrying a selection whose record
+    then cannot be read leaves it unknown, so the grant is refused for a retry (503) and
+    nothing is written. A person's own chat never carries a selection, so it fences
+    nothing, read or not, and the server is granted."""
+    records.by_key[CONDUCTOR] = ExecutionContext(
+        None, MemoryStoreRef("default"), "template", "kirocrew-conductor", mcp_selection=selection
+    )
+    assert sel.starter_scope(CONDUCTOR) == (selection, False)
+
+    def read(key: str, **kw: Any) -> ExecutionContext | None:
+        if key == CONDUCTOR:
+            raise execution_context._unavailable("session record is unreadable")
+        return records.read(key, **kw)
+
+    monkeypatch.setattr(execution_context, "read_session_execution", read)
+    item_id = _open_item()
+
+    status, body = await _grant({"item_id": item_id, "servers": ["puppeteer"]})
+
+    if selection is None:
+        assert status == 200 and body["servers_added"] == ["puppeteer"]
+        assert _granted(records) == ("puppeteer",)
+        return
+    assert (status, body["code"]) == (503, sel.UNREADABLE_CODE)
+    assert _granted(records) == () and delivered == [] and records.written == []
+    assert wl.read_work_item(CONDUCTOR, item_id).decision == ""
+
+
 # ── the grant ─────────────────────────────────────────────────────────
 
 

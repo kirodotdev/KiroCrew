@@ -321,6 +321,9 @@ async def api_work_grant_mcp(request: web.Request) -> web.Response:
                 _before, _after, added, held, backend = await routes._drain_before_cancelling(
                     write()
                 )
+        except sel.SelectionUnreadable as exc:  # a record that may read again: retry
+            routes._audit(key, OPERATION, "denied", resources=item_id, error=exc.code)
+            return routes._refuse_503(exc.code, f"{exc}; nothing was granted")
         except sel.SelectionRefused as exc:
             routes._audit(key, OPERATION, "denied", resources=item_id, error=exc.code)
             return routes._refuse_409(exc.code, str(exc))

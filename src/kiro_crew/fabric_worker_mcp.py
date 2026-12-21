@@ -284,6 +284,9 @@ def turn_block_on(
         # window's record standing for the new one.
         with self._worker_mcp_lock:
             self._worker_mcp_told.pop(key, None)
+    from kiro_crew.worker_mcp_selection import session_scope, starter_words
+
+    bare = False
     try:
         spec, bot = (None, False) if run else _worker_spec(agent, member, project)
         if spec is not None:
@@ -295,7 +298,9 @@ def turn_block_on(
         else:
             off_set = False
             servers, hidden = _not_given(session_key, agent, member, project)
-    except Exception:  # noqa: BLE001 - a block is never worth a failed turn
+            # Read here, so a record that stops reading fails this block, not the turn.
+            bare = bool(servers or hidden) and session_scope(session_key)[1]
+    except Exception:  # noqa: BLE001 - a block is never worth a failed turn, nor shown unread
         _wm.logger.debug("worker MCP servers unreadable for %s", session_key, exc_info=True)
         return ""
     if spec is None and not servers and not hidden:
@@ -315,7 +320,5 @@ def turn_block_on(
             self._worker_mcp_told.popitem(last=False)
     if spec is not None:
         return render(servers, bot=bot, hidden=hidden, off_set=off_set)
-    from kiro_crew.worker_mcp_selection import session_scope, starter_words
-
-    who, _starter, how = starter_words(session_key, session_scope(session_key)[1])
+    who, _starter, how = starter_words(session_key, bare)
     return render(servers, bot=bot, not_given=True, who=who, how=how, hidden=hidden)

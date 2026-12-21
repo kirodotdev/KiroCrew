@@ -175,18 +175,27 @@ def _reset_managed_server_tool_spellings():
 
 @per_test_guard
 def _reset_declared_mcp_servers():
-    """Start each test with no remembered spec servers for the ``mcp-not-given`` row.
+    """Start each test with no remembered spec servers for the ``mcp-not-given`` row,
+    and no session remembered as carrying a selection.
 
     ``worker_mcp_selection._declared`` keeps the servers an agent's spec declares, keyed
     on the agents folder's path and mtime but read from the spec file's content. Tests
     reuse agent names and can land on the same folder and mtime, so a set one test read
-    would answer for the next test's own spec.
+    would answer for the next test's own spec. ``worker_mcp_selection._SEEN_SELECTED``
+    keeps the session keys whose record was read carrying a selection; tests reuse
+    session keys, so one test's narrowed worker would make the next test's own chat of
+    that key refuse every server once its record cannot be read.
     """
 
     def clear():
-        cached = getattr(sys.modules.get("kiro_crew.worker_mcp_selection"), "_declared", None)
+        module = sys.modules.get("kiro_crew.worker_mcp_selection")
+        cached = getattr(module, "_declared", None)
         if callable(getattr(cached, "cache_clear", None)):
             cached.cache_clear()
+        seen = getattr(module, "_SEEN_SELECTED", None)
+        if seen is not None:
+            with module._SEEN_LOCK:
+                seen.clear()
 
     clear()
     try:
