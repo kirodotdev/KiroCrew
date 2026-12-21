@@ -441,6 +441,19 @@ class TestPiVerdicts:
         assert state.installed == probe.INSTALLED
         assert state.restart_required is True
 
+    def test_windows_checks_the_release_floor_without_a_rescan(self, monkeypatch):
+        from kiro_crew.agent_sdk.drivers import acp as driver
+
+        _stub_resolvers(monkeypatch)
+        monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", True)
+        monkeypatch.setattr(probe.env, "checking_rescanned_node_dirs", lambda: False)
+        monkeypatch.setattr(driver, "pi_too_old", lambda: ("1.0.9", "1.1.0"))
+        state = probe.probe_backend(ACP_BACKEND_PI)
+        assert state.installed == probe.MISSING
+        assert state.missing_components == (f"{probe.COMPONENT_PI_CLI} 1.1.0",)
+        assert state.found_version == "1.0.9"
+        assert state.install_command == ""
+
 
 # ── The codex driver seams ──
 
