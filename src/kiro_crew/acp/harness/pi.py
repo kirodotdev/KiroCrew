@@ -209,7 +209,7 @@ _PI_MCP_SERVER_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
 # digest over the raw bytes would read every Windows install as tampered and refuse
 # every pi session there. ``.gitattributes`` pins the checkout LF as well; the
 # normalization here is what keeps the property from resting on a repo-config line.
-PI_GATE_EXTENSION_SHA256 = "f9b1190e959b6dd2d78385dbcb771099b3ff8bef72bfb22fd37c57f720b34fb7"
+PI_GATE_EXTENSION_SHA256 = "07347f48db9046da1e68a81889c027927842581f2d08a0a89512fbb7cb3aed30"
 
 _pi_acp_argv_cache: tuple[list[str] | None, str] | object = launch_mod._UNRESOLVED
 
