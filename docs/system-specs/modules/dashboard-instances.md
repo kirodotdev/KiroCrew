@@ -477,18 +477,19 @@ that the value is not current, never why; the reason goes to the mate.
 The read carries no `stale` key, and no shipped template draws a freshness or
 staleness message of its own: no badge from a read flag, no quiet band from a fold
 stamp, no live/"no new entry" indicator (`test_no_shipped_page_reads_stale` and
-`test_no_shipped_page_draws_its_own_staleness_band` pin it). One exception, behind the
-opt-in feature preview `dashboard_stale_fields` and drawn by the HOST, never by a page:
+`test_no_shipped_page_draws_its_own_staleness_band` pin it). One exception, in every
+build but LTS with no switch (`dashboard_agentic.stale_fields_enabled`) and drawn by the
+HOST, never by a page:
 an agentic field the Bot has not rewritten within its `stale_after_s` (24 hours by
 default, `0` for never) carries an "updated <age> · the Bot is asked to update it" label
 on its bound element, from the read's `stale_after` map, while the Bot's `[DASHBOARD]`
 turn names the same field. It covers only values the Bot itself asserts, which no fold
 keeps current; fold fields keep the rule above. That turn block, and the Daily Goal
 Reminder and Heartbeat wakes, reach only a Bot that has a turn; a Bot with neither
-check-in on would keep an out-of-date field until someone talks to it. The same
-preview, `dashboard_stale_fields`, closes that too: one
-gateway-owned cron job (installer key `dashboard-stale-wake`, every 10 minutes, present
-only while the preview is on) looks at every Bot and starts one hidden turn in its own
+check-in on would keep an out-of-date field until someone talks to it. Under the same
+gate, one gateway-owned cron job (installer key `dashboard-stale-wake`, every 10
+minutes, matched once when the scheduler starts and removed by its own tick in an LTS
+build) looks at every Bot and starts one hidden turn in its own
 thread naming the stale fields and asking it to write them with `dashboard_write`
 (`dashboard/stale_wake.py`). One wake per field per stale period: a book under the data
 home keeps the write stamp each field was woken for, so only a new write re-arms it;
@@ -502,7 +503,11 @@ since a held tick fires no turn) is tried again on the next tick. The pause is r
 before the Bot's thread is loaded, as for a goal check-in, so a thread the person
 closed stays closed for the whole pause. Each wake is a model turn the person pays for, so it is recorded on the
 Bot's log as `dashboard/stale_wake` (actor `gateway`, reason `stale_fields`, the field
-names). A tick that wakes no one writes no row in the cron run history, so the
+names). No preview switch turns it off: `kirocrew cron pause` on the job stops every
+wake, and the start-up sync keeps an existing job as it is, so a pause survives a restart
+(an LTS start removes only a job that is still enabled under the cron store lock, so
+the pause also survives a start of an LTS build on the same data home);
+a field's own `stale_after_s` sets how often it can wake the Bot, and `0` means never. A tick that wakes no one writes no row in the cron run history, so the
 ten-minute job does not fill the shared history index. A task's own "gone quiet"
 status on a row is the task's state, not the page's freshness, and stays; a read that cannot be
 serialized is sent as an empty one, and the page draws its own empty state.

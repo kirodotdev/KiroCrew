@@ -3059,19 +3059,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
-    "id": "developer.mark-out-of-date-dashboard-fields-and-wake-bots-to-update-them",
-    "label": "Mark out-of-date Dashboard fields and wake bots to update them",
-    "labelKey": "pages.developer.featurePreviewsTab.dashboard_stale_fields",
-    "description": "Uses model credits: up to one short turn per bot every 30 minutes.",
-    "hint": "A field is out of date when a bot has not updated it for a day, or for the field's own limit.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
     "id": "developer.mcp-events",
     "label": "MCP events",
     "labelKey": "pages.developer.featurePreviewsTab.mcp_events",

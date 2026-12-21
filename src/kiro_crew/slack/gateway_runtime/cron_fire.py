@@ -139,7 +139,7 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
         # its current goal record (dashboard.goal_reminder).
         from kiro_crew.dashboard import goal_reminder, stale_wake
 
-        # The stale-wake job (preview dashboard_stale_fields) takes the same path: it
+        # The stale-wake job (dashboard/stale_wake.py) takes the same path: it
         # starts hidden turns in Bots' own threads, so it passes the same gate.
         is_stale_wake = stale_wake.is_stale_wake_job(job)
         if is_stale_wake or goal_reminder.is_reminder_job(job):
@@ -1378,9 +1378,8 @@ async def _start_cron_after_memory_ready(self: GatewayOrchestrator) -> None:
         raise RuntimeError("Cron scheduler cannot start before memory preparation completes")
     await self.cron_svc.start()
     self._cron_armed = True
-    # The stale-wake job follows its preview switch, which the config watcher only
-    # reports when it moves: a switch already on (or off) at start is matched once
-    # here, off the boot path.
+    # The stale-wake job exists in every build but LTS, so it is matched once here,
+    # off the boot path.
     from kiro_crew.dashboard import stale_wake
 
     stale_wake.schedule_sync(self.cron_svc)

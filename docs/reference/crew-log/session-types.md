@@ -1801,7 +1801,7 @@ that writer's next record replaces the row, and `custom.failures` lists the writ
 ### `dashboard/stale_wake`
 
 Kind `session`, `src` `gateway`. Written by the gateway (`dashboard/stale_wake.py`,
-preview `dashboard_stale_fields`) right after it starts a hidden turn in this Bot's thread
+every build but LTS) right after it starts a hidden turn in this Bot's thread
 because agentic fields on its page went out of date. Best-effort: a Bot with no crew log
 yet gets none. No fold reads it; it is the record of a model turn no one typed, for a
 reader adding up what wakes cost.
