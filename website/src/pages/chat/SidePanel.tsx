@@ -1292,7 +1292,7 @@ export default function SidePanel({
             if (!isActive || panelHidden) return null
             return (
               <div key={`${t.id}:${slot}`} className="absolute inset-0">
-                <BackgroundTasksPanel slot={slot ?? null} coversChat={fillWidth != null && !isBottom} />
+                <BackgroundTasksPanel slot={slot ?? null} coversChat={fillWidth != null && !isBottom} onClose={onClose} />
               </div>
             )
           }

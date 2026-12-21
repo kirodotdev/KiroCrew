@@ -981,7 +981,9 @@ exec, which skips `_shutdown`, does not leave a server holding its state lock.
 ## The Bots page
 
 While the preview is on, a Bot's Profile card has a Channels group
-(`website/src/pages/members/BotChannelsSection.tsx`). It adds, edits and removes
+(`website/src/pages/members/BotChannelsSection.tsx`); while it is off the group is
+one row that names the preview and leads to Feature Previews, and a build that
+locks Feature Previews shows nothing. It adds, edits and removes
 one connection per chat app per Bot, through the one writer for those entries:
 
 | Route | Who | Does |
@@ -1032,7 +1034,26 @@ entry, and a save made while the gateway was starting is not in it, so neither
 the key file's age nor a clock is the test. An entry the `channels` policy denied
 at start (`boot.config_denied`) reads `denied` instead, never `restart_needed`, and
 its row says the organization's policy turned it off. While a row needs a restart, the group asks
-again every 15 s, since nothing announces a key file. A save the config floor
+again every 15 s, since nothing announces a key file, and shows the About tab's
+two-step Restart button (`POST /api/restart`) under the group.
+
+A Slack row also carries `senders`, one `{id, name, role, status}` per listed id
+(`dashboard/slack_shared_access.py::bot_sender_views`, beside the one other reader of
+the people record outside `slack/`), from the same reads a Bot turn makes
+(`deliver._role_block`): `status` is `owner` (the built-in Slack's owner id),
+`applied` (on Share Slack access: the people record's role), `not_shared` (not on
+that list: a guest), `sharing_off` (on the list, but its switch is off: a guest) or
+`builtin_off` (the built-in Slack is not connected and the entry names no owner
+id, so no record is read: a guest). An entry's own `owner_id` reads as `owner` too. `name` is the one the owner gave in the
+people record, shown over the id whatever the status. The dialog lists them under
+"Who it listens to", folded by default behind a "Saved senders" header with the count, each row
+the same three columns (name or "No name", id, role or reason), with a link that opens Share Slack access in a new tab, so the
+dialog's unsaved edits stay. The field takes member ids
+or Slack profile links (`pages/settings/slackMemberInput.ts`, shared with Share
+Slack access); a link is saved as the id in it.
+shortcut: the Bot app's own workspace is not known to the dashboard, so a sender
+of a Bot app in another workspace reads `applied` though its turn gets `guest`;
+the dialog says roles need the built-in Slack's workspace. A save the config floor
 refuses (`ConfigWriteRefused`, such as a change outside Kiro Crew awaiting
 review) answers 409 with its code and drops this save's tokens. The edit dialog's
 footer holds Remove and Save; the dialog's own close button cancels.

@@ -2975,8 +2975,11 @@ paths:
         response.incomplete with status cancelled. It also closes, with no event, when the chat leaves the list or
         the credential fails its check. A run whose text passes 8 MiB, the most one event stream keeps, ends
         response.incomplete there and the turn runs on. When no turn runs the answer is 404 turn_not_running and the chat''s
-        items hold the reply. Known limit: a tab whose turns the scheduler runs on its own cron session opens no
-        turn in the chat, so its stream is 404 turn_not_running while the list may say running (#53358). A client
+        items hold the reply. A cron job''s scheduled run in its tab streams the same way; no chat.turn.started or
+        chat.turn.completed names its turn. A run of a job hidden from chat, a run whose session has KAS background
+        jobs on (the kas_background_jobs Feature Preview), and a run that starts while the tab runs a turn of its
+        own or waits to start one (the owner''s turn waiting for the job''s session included) open no stream: while
+        one runs the list may say running and the stream answers 404 turn_not_running. A client
         reads the stream once and resumes with response_id and starting_after itself; in the TypeScript SDK that is
         streamChat, while the generated getChatStream retries a refused or ended stream on its own (#53488).
         Amendment, 2026-12-17, proposed: between the message items, in turn order, the stream also carries one
@@ -2988,7 +2991,9 @@ paths:
         stream; a refusal is on the call in the chat''s items once the turn ends. An mcp_approval_request is added
         and done at once, with the instance-wide approval id that GET /v1/crew/owner/approvals lists; how the
         approval ended arrives as its call''s result. An approval that ended before a reader reached it, or whose
-        record cannot be written, has no item. The text bound counts the texts of tool calls and approvals too.'
+        record cannot be written, has no item. The text bound counts the texts of tool calls and approvals too. A
+        cron job''s scheduled run carries neither kind of item: its tab shows none of its tool calls, and a call only
+        ends the open message item.'
   /v1/crew/artifacts:
     get:
       operationId: get_v1_crew_artifacts

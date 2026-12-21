@@ -2,7 +2,7 @@
  * A Bot's chat (the Members page thread) draws the Background tasks bar, so a
  * job the Bot runs can be stopped from the dashboard as in any chat.
  */
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
@@ -42,7 +42,20 @@ vi.mock('../hooks/useWebSocket', () => ({ useWebSocket: () => ({ subscribeLogs: 
 
 const SLOT = 'member-rtbot.memory-1'
 
-afterEach(() => { cleanup(); localStorage.clear() })
+// Each observed element's callback, so a test can fire a resize by hand.
+const observed = new Map<Element, () => void>()
+beforeEach(() => {
+  observed.clear()
+  vi.stubGlobal('ResizeObserver', class {
+    cb: ResizeObserverCallback
+    constructor(cb: ResizeObserverCallback) { this.cb = cb }
+    observe(el: Element) { observed.set(el, () => this.cb([], this as unknown as ResizeObserver)) }
+    unobserve() {}
+    disconnect() {}
+  })
+})
+
+afterEach(() => { cleanup(); localStorage.clear(); vi.unstubAllGlobals() })
 
 describe('ChatPane background tasks in a Bot chat', () => {
   it('draws the Background tasks bar with a Stop for a running job', async () => {
@@ -92,5 +105,23 @@ describe('ChatPane background tasks in a Bot chat', () => {
     expect(screen.queryByTestId('background-tasks-all')).toBeNull()
     expect(screen.queryByTestId('background-task-row-output')).toBeNull()
     expect(screen.getByTestId('background-tasks-hide')).toBeInTheDocument()
+    // The full-width box lets the wheel through beside a short bar, and catches
+    // input (its own scrollbar) only while it overflows.
+    const box = screen.getByTestId('bot-activity-dock-scroll')
+    expect(box.classList.contains('dock-inert')).toBe(true)
+    const fire = observed.get(box)
+    expect(fire).toBeDefined()
+    fire!()
+    expect(box.dataset.overflowing).toBe('false')
+    Object.defineProperty(box, 'scrollHeight', { configurable: true, value: 500 })
+    Object.defineProperty(box, 'clientHeight', { configurable: true, value: 100 })
+    fire!()
+    expect(box.dataset.overflowing).toBe('true')
+    // At the cap only the list inside grows, so it is watched too.
+    expect(observed.has(box.firstElementChild!)).toBe(true)
+    // The bar's entrance slides it in without a resize: measured again once it lands.
+    Object.defineProperty(box, 'scrollHeight', { configurable: true, value: 100 })
+    box.firstElementChild!.dispatchEvent(new Event('animationend', { bubbles: true }))
+    expect(box.dataset.overflowing).toBe('false')
   })
 })

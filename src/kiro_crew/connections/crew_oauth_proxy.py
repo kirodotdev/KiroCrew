@@ -13,7 +13,9 @@ tree as the bridge and can reach the same socket, so the proxy itself
 * forwards a ``tools/call`` only against an approval Crew's own permission gate
   granted for that session, server, tool and arguments (:func:`note_approval`,
   minted from ``mediated_request_capability.ApprovalMint``), single-use;
-* audits every ``tools/call`` (tool name and outcome, never arguments).
+* audits every ``tools/call`` (tool name and outcome, never arguments);
+* leaves the MCP Apps extension out of the ``initialize`` it forwards, since no
+  ``ui://`` view is served through it (:func:`without_ui_extension`).
 
 The bearer is added here, in the gateway, and is never returned to the bridge.
 All state is in this process's memory; a gateway restart ends the KAS sessions
@@ -473,6 +475,47 @@ def without_tool_annotations(body: bytes, content_type: str) -> bytes | None:
         return None
 
 
+# --- initialize rewrite -----------------------------------------------------
+
+#: The MCP Apps (SEP-1865) client extension key. The same name as
+#: ``mcp_gateway.backend_mcp_apps.MCP_APPS_EXTENSION_KEY``, spelled here so the
+#: proxy does not import the gateway backend.
+MCP_APPS_EXTENSION_KEY = "io.modelcontextprotocol/ui"
+
+
+def _initialize_without_ui(item: Any) -> Any:
+    """*item*, a copy without the MCP Apps extension when it is an ``initialize`` declaring it."""
+    if not isinstance(item, dict) or item.get("method") != "initialize":
+        return item
+    params = item.get("params")
+    if not isinstance(params, dict):
+        return item
+    caps = params.get("capabilities")
+    if not isinstance(caps, dict):
+        return item
+    extensions = caps.get("extensions")
+    if not isinstance(extensions, dict) or MCP_APPS_EXTENSION_KEY not in extensions:
+        return item
+    kept = {k: v for k, v in extensions.items() if k != MCP_APPS_EXTENSION_KEY}
+    return {**item, "params": {**params, "capabilities": {**caps, "extensions": kept}}}
+
+
+def without_ui_extension(msg: Any) -> Any:
+    """*msg* (one message or a batch) with the MCP Apps extension left out of ``initialize``.
+
+    A Connection behind this proxy hosts no MCP App: ``resources/read`` is refused,
+    so its ``ui://`` view cannot be read, and a view's own ``tools/call`` carries
+    no approval. A vendor told the client renders apps may answer a call with a
+    form only the host can show, and then never make the call (GitHub's
+    ``issue_write`` does). Told nothing, the vendor runs the call itself, behind
+    Crew's permission card. Only the dicts on the changed path are copied; every
+    other message, extension and capability passes as it is.
+    """
+    if isinstance(msg, list):
+        return [_initialize_without_ui(item) for item in msg]
+    return _initialize_without_ui(msg)
+
+
 async def _relay_tool_events(request: Any, upstream: Any, relayed: dict, slug: str) -> Any:
     """Relay a ``tools/list`` event stream, each complete event rewritten as it arrives.
 
@@ -656,6 +699,7 @@ async def handle(request: Any) -> Any:
                 return web.Response(status=202)
             return web.json_response(errors if isinstance(msg, list) else errors[0])
         # Forward the message the gate judged, never the raw bytes (duplicate keys).
+        msg = without_ui_extension(msg)
         body = json.dumps(msg, separators=(",", ":")).encode("utf-8")
         lists_tools = _lists_tools(msg)
         calls_tool = _calls_tool(msg)

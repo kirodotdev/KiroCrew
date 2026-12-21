@@ -7,6 +7,7 @@ identity constants, ``_stop`` itself and the bounded ``_wait_for_pids_exit``.
 
 import contextlib
 import json
+import shlex
 import socket
 import sys
 import urllib.error
@@ -18,20 +19,43 @@ from cli_helpers import (  # noqa: F401 -- the autouse fixture registers by impo
     _doctor_reads_the_warm_probe_cache,
 )
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+
+@contextlib.contextmanager
+def _command_line(value):
+    """Answer both reads of any pid's command line with *value*.
+
+    ``process_command_line`` gives the string; ``process_argv`` gives it split the
+    way the host splits a command line, ``None`` when there is nothing to read.
+    """
+    from kiro_crew import platform_compat
+
+    def argv(_pid):
+        try:
+            parts = shlex.split(value, posix=not platform_compat.IS_WINDOWS)
+        except ValueError:
+            parts = value.split()
+        return parts or None
+
+    with (
+        patch("kiro_crew.cli_server.platform_compat.process_command_line", return_value=value),
+        patch("kiro_crew.cli_server.platform_compat.process_argv", side_effect=argv),
+    ):
+        yield
+
 
 class TestIsKirocrewProcess:
     """Tests for _is_kirocrew_process helper.
 
-    It now verifies via ``platform_compat.process_command_line`` (cross-platform:
-    Linux /proc, macOS ps, Windows WMI) rather than calling ``ps`` directly, so a
+    It now verifies via ``platform_compat.process_argv`` (cross-platform:
+    Linux /proc, macOS KERN_PROCARGS2, Windows WMI) rather than calling ``ps`` directly, so a
     process whose image name is ``python``/``python.exe`` (the venv kirocrew.exe
     re-exec) is still classified by its command line.
     """
 
     def _cmdline(self, value):
-        return patch(
-            "kiro_crew.cli_server.platform_compat.process_command_line", return_value=value
-        )
+        return _command_line(value)
 
     def test_returns_true_for_kirocrew(self):
         from kiro_crew.cli_server import _is_kirocrew_process
@@ -75,6 +99,48 @@ class TestIsKirocrewProcess:
                 assert _is_kirocrew_process(1234) is True
             with self._cmdline(r"C:\Python312\python.exe -m kiro_crew gateway"):
                 assert _is_kirocrew_process(1234) is True
+
+    def test_a_windows_gateway_with_an_unbalanced_quote_is_still_recognised(self):
+        """``process_argv``'s split gives up on a stray quote; the string classifier
+        falls back to a whitespace split, so the gateway is still found."""
+        from kiro_crew.cli_server import _is_kirocrew_process
+
+        line = r"C:\Python312\python.exe -m kiro_crew gateway --seed 'smoke"
+        quoted = r'"C:\Program Files\Python312\python.exe"' + " -X utf8 -m kiro_crew gateway 'local"
+        with (
+            patch("kiro_crew.cli_server.platform_compat.IS_WINDOWS", True),
+            patch("kiro_crew.cli_server.platform_compat.process_argv", return_value=None),
+        ):
+            spaced_option = (
+                r'"C:\Program Files\Python312\python.exe" "-Wignore:deprecated API"'
+                " -m kiro_crew gateway"
+            )
+            for value in (line, quoted, spaced_option):
+                with patch(
+                    "kiro_crew.cli_server.platform_compat.process_command_line",
+                    return_value=value,
+                ):
+                    assert _is_kirocrew_process(1234) is True
+
+    @pytest.mark.parametrize(
+        ("line", "argv"),
+        [
+            # The Microsoft C runtime's documented examples.
+            (r'"a b c" d e', ["a b c", "d", "e"]),
+            (r'"ab\"c" "\\" d', ['ab"c', "\\", "d"]),
+            (r"a\\\b d" + '"e f"g h', [r"a\\\b", "de fg", "h"]),
+            (r"a\\\"b c d", [r"a\"b", "c", "d"]),
+            (r'a\\\\"b c" d e', [r"a\\b c", "d", "e"]),
+            (r'a"b"" c d', ['ab" c d']),
+            # An apostrophe is ordinary; an empty quoted argument is kept.
+            ('x \'y "" z', ["x", "'y", "", "z"]),
+            (" \t ", []),
+        ],
+    )
+    def test_windows_command_lines_split_by_the_c_runtime_rules(self, line, argv):
+        from kiro_crew.port_resolution import _windows_argv
+
+        assert _windows_argv(line) == argv
 
     def test_returns_false_for_unrelated(self):
         from kiro_crew.cli_server import _is_kirocrew_process
@@ -172,6 +238,178 @@ class TestArgsLookLikeKirocrew:
         from kiro_crew.cli_server import _args_look_like_kirocrew
 
         assert _args_look_like_kirocrew("python -m kiro_crew GATEWAY") is False
+
+
+class TestArgsLookLikeKirocrewIsAnchoredToTheProgram:
+    """Only the program being run names a gateway, never a later argument.
+
+    Port reclaim ends the port holder this check vouches for, so a local forward
+    such as ``ssh -L 5476:... host kirocrew gateway`` must read as another program.
+    """
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            # The issue's rows.
+            "ssh -L 5476:127.0.0.1:5476 host kirocrew gateway",
+            "tail -f /var/log/x kirocrew start",
+            "python -c pass -m kiro_crew gateway",
+            "python -c <sleep> -L 5476:127.0.0.1:5476 host kirocrew gateway",
+            # Nearby: the words after another program, a -c program or stdin.
+            "/usr/bin/ssh -N host kirocrew dashboard",
+            "env kirocrew gateway",
+            "nohup kirocrew gateway",
+            "sudo -u someone python -m kiro_crew gateway",
+            "uv run python -m kiro_crew gateway",
+            "node /x/server.js -m kiro_crew gateway",
+            "python -Ic pass -m kiro_crew gateway",
+            "python -c pass /usr/bin/kirocrew gateway",
+            "python - kirocrew gateway",
+            "python /x/other.py kirocrew gateway",
+            "python /x/other.py -m kiro_crew gateway",
+            "python -m http.server 8000 kirocrew gateway",
+            "python -m pytest -m kiro_crew gateway",
+            # 'kirocrew' as a path component, not the program.
+            "/opt/kirocrew/bin/node gateway",
+            "/home/u/kirocrew/tool gateway",
+            "python /home/u/kirocrew/serve.py gateway",
+        ],
+    )
+    def test_a_later_argument_never_names_a_gateway(self, args):
+        from kiro_crew.cli_server import _args_look_like_kirocrew
+
+        assert _args_look_like_kirocrew(args) is False
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            # Interpreter options before -m, as the launchers spawn it.
+            "/x/bin/python3.12 -s -P -m kiro_crew gateway --port auto --no-open",
+            "python3 -I -P -m kiro_crew gateway",
+            "python3 -W ignore -X utf8 -m kiro_crew gateway",
+            "python3 -Wignore -Xutf8 -m kiro_crew dashboard",
+            "python3 --check-hash-based-pycs never -m kiro_crew gateway",
+            "python3 -sPm kiro_crew gateway",
+            "python3 -mkiro_crew gateway",
+            "pythonw -m kiro_crew gateway",
+            # A POSIX shebang script: the interpreter runs the console script.
+            "/x/.venv/bin/python3 /x/.venv/bin/kirocrew gateway --no-open",
+            "/x/.venv/bin/python3 -s /x/.venv/bin/kirocrew start",
+        ],
+    )
+    def test_real_launch_forms_still_match(self, args):
+        from kiro_crew.cli_server import _args_look_like_kirocrew
+
+        assert _args_look_like_kirocrew(args) is True
+
+    @pytest.mark.parametrize(
+        ("args", "expected"),
+        [
+            (r'"C:\Program Files\Python312\python.exe" -s -m kiro_crew gateway', True),
+            # An unquoted path with a space has lost its boundary: not matched.
+            (r"C:\Program Files\Python312\python.exe -m kiro_crew gateway", False),
+            (r'"D:\U\.kirocrew\.venv\Scripts\kirocrew.exe" gateway', True),
+            (r"D:\U\.venv\Scripts\kirocrew.exe dashboard", True),
+            (
+                r"C:\Windows\System32\OpenSSH\ssh.exe -L 5476:127.0.0.1:5476 host kirocrew gateway",
+                False,
+            ),
+            (r'"C:\Program Files\Git\usr\bin\tail.exe" -f x kirocrew start', False),
+        ],
+    )
+    def test_windows_command_lines(self, args, expected):
+        from kiro_crew.cli_server import _args_look_like_kirocrew
+
+        with patch("kiro_crew.cli_server.platform_compat.IS_WINDOWS", True):
+            assert _args_look_like_kirocrew(args) is expected
+
+    @pytest.mark.parametrize(
+        ("argv", "expected"),
+        [
+            # A path with a space is one argument, whatever its folders are named.
+            (["/home/Jane Doe/.venv/bin/python3", "-m", "kiro_crew", "gateway"], True),
+            (["/Users/j/Python Projects/.venv/bin/python3", "-m", "kiro_crew", "gateway"], True),
+            (["/home/u/kirocrew dev/.venv/bin/kirocrew", "gateway"], True),
+            (["/home/J D/.venv/bin/python3", "/home/J D/.venv/bin/kirocrew", "gateway"], True),
+            # A relative argument is its own argument, never the program's path.
+            (["/usr/bin/python3", "relay.py", "-m", "kiro_crew", "gateway"], False),
+            (["/usr/bin/ssh", "host", "bin/kirocrew", "gateway"], False),
+            (["/opt/gone/tunnel", "host", "./kirocrew", "gateway"], False),
+            (["/usr/bin/python3", "/tmp/x.py", "bin/kirocrew", "gateway"], False),
+            (["/home/Jane", "Doe/.venv/bin/python3", "-m", "kiro_crew", "gateway"], False),
+            ([], False),
+        ],
+    )
+    def test_each_argument_is_read_whole(self, argv, expected):
+        from kiro_crew.port_resolution import _argv_look_like_kirocrew
+
+        assert _argv_look_like_kirocrew(argv) is expected
+
+    @pytest.mark.parametrize(
+        ("args", "expected"),
+        [
+            # A relocatable runtime's shim execs the interpreter through the loader.
+            (
+                "/lib/ld-linux-aarch64.so.1 --library-path /rt/lib:/root/lib "
+                "/rt/bin/real/python3.12 -P -m kiro_crew gateway --no-open",
+                True,
+            ),
+            ("/lib64/ld-linux-x86-64.so.2 /rt/bin/python3 -m kiro_crew gateway", True),
+            ("/lib/ld-musl-x86_64.so.1 --preload x.so /rt/bin/kirocrew start", True),
+            ("/usr/lib/ld.so --inhibit-cache /rt/bin/python3 -m kiro_crew dashboard", True),
+            # The loader does not make a later argument the program.
+            (
+                "/lib/ld-linux-aarch64.so.1 --library-path /rt/lib "
+                "/usr/bin/ssh -L 5476:127.0.0.1:5476 host kirocrew gateway",
+                False,
+            ),
+            ("/lib64/ld-linux-x86-64.so.2 --list /rt/bin/python3 -m kiro_crew gateway", False),
+            ("/lib64/ld-linux-x86-64.so.2 --unknown /rt/bin/python3 -m kiro_crew gateway", False),
+            ("/lib64/ld-linux-x86-64.so.2 -- /rt/bin/python3 -m kiro_crew gateway", True),
+            ("/lib64/ld-linux-x86-64.so.2 --library-path", False),
+        ],
+    )
+    def test_the_dynamic_loader_is_transparent(self, args, expected):
+        from kiro_crew.cli_server import _args_look_like_kirocrew
+
+        assert _args_look_like_kirocrew(args) is expected
+
+    def test_a_loader_argv_with_non_ascii_or_undecodable_bytes_does_not_raise(self, monkeypatch):
+        """The loader skip round-trips text without the filesystem codec, which an
+        ASCII locale would make raise on a non-ASCII install path."""
+        from kiro_crew.port_resolution import _argv_look_like_kirocrew
+
+        def ascii_only(text):
+            return text.encode("ascii")
+
+        monkeypatch.setattr("os.fsencode", ascii_only)
+        for program in ("/opt/café/bin/python3", "/opt/\udcff/bin/python3"):
+            argv = ["/lib64/ld-linux-x86-64.so.2", program, "-m", "kiro_crew", "gateway"]
+            assert _argv_look_like_kirocrew(argv) is True
+
+    def test_a_live_child_with_the_words_in_its_arguments_is_not_a_gateway(self):
+        """The issue's live-process row, through the real command-line read."""
+        import subprocess
+
+        from kiro_crew.cli_server import _is_kirocrew_process
+
+        child = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import sys; sys.stdin.read()",
+                "-L",
+                "5476:127.0.0.1:5476",
+                "host",
+                "kirocrew",
+                "gateway",
+            ],
+            stdin=subprocess.PIPE,
+        )
+        try:
+            assert _is_kirocrew_process(child.pid) is False
+        finally:
+            child.communicate(input=b"", timeout=FALLBACK_TIMEOUT_SECS)
 
 
 class TestComposedEditionGatewayModule:
@@ -356,9 +594,7 @@ class TestStop:
 
     def _cmdline(self, value):
         # Same cmdline for any PID queried.
-        return patch(
-            "kiro_crew.cli_server.platform_compat.process_command_line", return_value=value
-        )
+        return _command_line(value)
 
     def test_no_process_on_port(self, capsys):
         # No listener on the port (lsof empty / netstat no match) → nothing to stop.

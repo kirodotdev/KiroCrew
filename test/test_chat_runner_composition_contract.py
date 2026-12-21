@@ -508,6 +508,7 @@ def test_run_chat_keeps_its_entry_signature() -> None:
         "_slack_voice",
         "_turn_actor",
         "_sound_automation",
+        "_live_sender_key",
         "_agent_started",
         "regenerate_hint",
         "_on_consumed",

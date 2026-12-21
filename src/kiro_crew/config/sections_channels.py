@@ -296,7 +296,7 @@ def _coerce_whatsapp_groups(raw: object) -> list[dict]:
             mode = "mention"
         try:
             cooldown = int(entry.get("cooldown_s", _WHATSAPP_GROUP_COOLDOWN_DEFAULT))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             cooldown = _WHATSAPP_GROUP_COOLDOWN_DEFAULT
         if cooldown < 0:
             # Keyed by list position: a group id does not belong in a log line.

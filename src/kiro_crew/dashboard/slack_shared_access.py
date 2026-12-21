@@ -28,6 +28,10 @@ turns it on, off, and edits the list:
   the person's role, name and lines too; 503 ``record_write_failed`` means access
   is revoked but record cleanup needs a retry.
 
+The Bots page's Slack dialog reads the same records through :func:`bot_sender_views`
+(``GET /api/members/{slug}/channels``): each sender's owner-given name, role and why
+that role does or does not reach the Bot. It writes nothing.
+
 Every route is the dashboard owner's (``require_owner_dashboard_request``). Writes
 are accepted only from this machine's own browser (like the rest of the Slack
 settings) and never from an app token or an internal caller. A write answers once
@@ -146,6 +150,60 @@ def _stored_people(user_ids: list[str], owner_id: str) -> tuple[dict[str, dict],
             "lines_ok": lines.checkable or everyone is None,
         }
     return by_id, {"lines": list(everyone or ()), "ok": everyone is not None}
+
+
+#: Why a listed sender's role does or does not reach the Bot (``senders[].status``).
+SENDER_OWNER = "owner"
+SENDER_APPLIED = "applied"
+#: Not on Settings → Messaging Channels → Slack → Share Slack access: a guest with no name.
+SENDER_NOT_SHARED = "not_shared"
+#: On that list, but its switch is off: a guest with no name until it is on.
+SENDER_SHARING_OFF = "sharing_off"
+#: Neither the built-in Slack is connected nor the entry names its owner, so the
+#: people record is not read at all.
+SENDER_BUILTIN_OFF = "builtin_off"
+
+
+def bot_sender_views(ids: list[str], entry_owner: str = "") -> list[dict[str, str]]:
+    """Each sender a Bot's Slack app listens to, as the Bots page shows them. Blocking.
+
+    A name, a role and why that role does or does not reach the Bot.
+
+    The same reads a Bot turn makes (``channel_host.deliver._role_block``): the
+    built-in Slack's owner id and workspace, the owner id the Bot's own entry holds
+    (*entry_owner*), and the people record for someone on Share Slack access. ``name`` is the one the owner gave in that record, kept
+    even when the role is not applied, so the dialog shows a name over an id.
+    shortcut: the Bot app's own workspace is not known here, so a sender of a Bot
+    app in another workspace reads as applied; the dialog says roles need the same
+    workspace. Upgrade once the host records the workspace its server signed in to.
+    """
+    from kiro_crew.slack import enterprise, handler
+
+    builtin = bool(enterprise.validated_workspace())
+    entry_owned = is_slack_user_id(entry_owner)
+    connected = builtin or entry_owned
+    cfg = handler.slack_cfg()
+    _, saved = shared_access._settings(cfg)
+    views: list[dict[str, str]] = []
+    for user_id in ids:
+        key = people.person_key(people.CHANNEL_SLACK, user_id)
+        person = people.resolve(cfg, key)
+        given = person or people.resolve(_listed_view(saved + [user_id]), key)
+        name = given.name if given else ""
+        if not connected:
+            role, status = people.ROLE_GUEST, SENDER_BUILTIN_OFF
+        elif (builtin and handler.is_owner(user_id)) or (
+            entry_owned and shared_access.is_owner_id(user_id, entry_owner)
+        ):
+            role, status = SENDER_OWNER, SENDER_OWNER
+        else:
+            role = person.role if person else people.ROLE_GUEST
+            if person:
+                status = SENDER_APPLIED
+            else:
+                status = SENDER_SHARING_OFF if user_id in saved else SENDER_NOT_SHARED
+        views.append({"id": user_id, "name": name, "role": role, "status": status})
+    return views
 
 
 def _reset_person(user_id: str, *, fresh: bool) -> str:

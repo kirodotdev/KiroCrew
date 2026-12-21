@@ -277,6 +277,8 @@
    the overflowing stack (`data-overflowing`, useChatPageTranscriptController.tsx) and it catches input
    as a whole for exactly that stretch. */
 .dock-inert{pointer-events:none}.dock-inert>*{pointer-events:auto}
+/* A scroll box inside a wrapper (ChatPane's Bot dock) is inert in its own right. */
+.dock-inert>.dock-inert{pointer-events:none}
 .dock-inert[data-overflowing="true"]{pointer-events:auto}
 
 /* File-diff chips (FileChangeChips.tsx): flatter edge — no top highlight or

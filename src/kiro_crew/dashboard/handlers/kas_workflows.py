@@ -348,7 +348,10 @@ def _mark_running_turn(slot: Any, message: str) -> None:
         return
     # Channel content reached the chat, as other work does (``deny_override``),
     # so its sub-agents and later background turns get no YOLO answer after this.
+    from kiro_crew.dashboard.deny_override import mark_wake_foreign
+
     slot._others_wrote = True
+    mark_wake_foreign(slot)
     if getattr(slot, "turn_running", False) is True:
         slot._turn_run_from_channel = True
 
