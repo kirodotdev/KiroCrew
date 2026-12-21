@@ -542,6 +542,8 @@ def _dims_for(suite: SuiteInfo, query: ItemQuery) -> list[str]:
     dim = CATEGORY_DIMS.get(query.category)
     if dim is None and suite.id == "mab":
         dim = "M2" if query.category == "multi_hop" else "M4"
+    if dim is None and suite.scorer == "extraction":
+        return []  # a question type with no report dimension: its verdict is kept, unscored
     if dim is None:
         dim = suite.dims[0] if suite.dims else "M1"
     return [dim]
