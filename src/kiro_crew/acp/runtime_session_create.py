@@ -24,7 +24,7 @@ Instance fields read: ``_acp_backend``, ``_agent``, ``_agent_capabilities``, ``_
 ``_pid``, ``_pool_lookup``, ``_process``, ``_record_tree_in_background``,
 ``_refuse_over_ceiling_start``, ``_remote_session_servers``, ``_remote_workspace_agents``,
 ``_sandbox_wrapped_by_crew``, ``_session_label_elements``, ``_start_collect_timeout``,
-``_start_time``, ``_wire_mode_id``, ``_work_dir``, ``_workflow_sink``, ``_write_remote_token``.
+``_start_time``, ``_wire_mode_id``, ``_work_dir``, ``_write_remote_token``.
 """
 
 from __future__ import annotations
