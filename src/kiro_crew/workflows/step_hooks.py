@@ -19,7 +19,7 @@ On a backend whose harness runs the spec's hooks itself, the spec read is empty 
 only the Hooks page's hooks fire here. A step of a run an app started fires none of
 these: their governance would resolve the step's key, not the app's own profile.
 shortcut: app runs keep the PreToolUse-only behaviour; upgrade when the hook fires
-can carry the app's profile (#56461).
+can carry the app's profile.
 """
 
 from __future__ import annotations
