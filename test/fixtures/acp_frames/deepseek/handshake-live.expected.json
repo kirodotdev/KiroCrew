@@ -30,7 +30,7 @@
         "options": [
           {
             "group": "deepseek-official",
-            "name": "DeepSeek",
+            "name": "DeepSeek API",
             "options": [
               {
                 "name": "deepseek-v4-flash",

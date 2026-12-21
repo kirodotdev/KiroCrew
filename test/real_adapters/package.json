@@ -6,7 +6,7 @@
   "dependencies": {
     "@agentclientprotocol/claude-agent-acp": "0.115.0",
     "@agentclientprotocol/codex-acp": "2.15.0",
-    "@deepseek-ai/dsh": "0.2.2-rc.5",
+    "@deepseek-ai/dsh": "0.3.0-rc.2",
     "@earendil-works/pi-coding-agent": "1.10.0",
     "@strands-agents/cli": "0.7.0",
     "opencode-ai": "1.19.6",

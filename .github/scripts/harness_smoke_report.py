@@ -116,7 +116,7 @@ def _side(directory: Path, backend: str, versions: dict | None) -> dict:
     ok = record.get("ok") and not failed
     return {
         # The installed release; agentInfo.version is kept beside it, since some
-        # harnesses report a version of their own (dsh 0.2.2-rc.5 answers 0.0.1).
+        # harnesses report a version of their own (dsh 0.3.0-rc.2 answers 0.0.1).
         "version": safe_version(version or record.get("agent_version")),
         "agent_version": safe_version(record.get("agent_version")),
         "status": "pass" if ok else "fail",
