@@ -485,15 +485,16 @@ def plan(
         target = targets[pid]
         mode, why = ingest_mode(options, target, suite)
         na: dict[str, str] = {}
+        dims = suite.dims_of(corpus.variant)
         if not target.info.keeps_origin:
-            for dim in suite.dims:
+            for dim in dims:
                 if dim in ("M1", "M2", "M3", "M4", "M7"):
                     na[dim] = (
                         "provider does not keep origin ids; answer mode only (a proxy is shown)"
                     )
         if not target.info.as_of:
             for dim in ("M3", "M4"):
-                if dim in suite.dims:
+                if dim in dims:
                     na.setdefault(dim, "measured without as_of")
         writes = sum(len(u.items) for u in corpus.units) if mode == "items" else 0
         turns = (
@@ -513,7 +514,7 @@ def plan(
             }
         )
     return {
-        "suite": suite.to_dict(),
+        "suite": suite.to_dict(corpus.variant),
         "variant": corpus.variant,
         "units": len(corpus.units),
         "queries": queries,

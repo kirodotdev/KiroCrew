@@ -8232,7 +8232,11 @@ multiple choice), PrecisionMemBench (must-include and must-exclude assertions, n
 Crew's forget suite (built at run time; removed, leaked and collateral rates) and
 isolation probe (two stores held at once; a hit with the other store's origin or its
 marker text is a leak, and the count must be 0), and HaluMem (off by
-default; CC BY-NC-ND, converted in memory only). HaluMem's question types map to report categories
+default; CC BY-NC-ND, converted in memory only). A suite's `dims` are the dimensions it
+measures; `variant_dims` names them for a variant that measures others, and the plan's n/a
+reasons and the `dims` the run plan and saved report list follow the variant that runs: MemoryAgentBench's EventQA is single-fact recall
+(`M1`), while the suite's `dims` stay FactConsolidation's multi-hop and knowledge update
+(`M2`, `M4`). HaluMem's question types map to report categories
 (`halumem.QUESTION_CATEGORIES`); a type with no dimension (`Generalization & Application`,
 and `Memory Boundary` with evidence, whose verdict is judged on its answer and so is no
 abstention) keeps its verdict in its row under no dimension, so no cell or paired delta

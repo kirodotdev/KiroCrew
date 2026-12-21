@@ -319,7 +319,7 @@ async def _execute(
     own = run.options.suite.startswith("own:")
     variant = run.options.suite.removeprefix("own:") if own else corpus.variant
     built = await asyncio.to_thread(
-        report.build, done, results, suite={**suite.to_dict(), "variant": variant}
+        report.build, done, results, suite={**suite.to_dict(corpus.variant), "variant": variant}
     )
     await asyncio.to_thread(provider_run.save_report, run.id, built)
     _notify(app)(done)
