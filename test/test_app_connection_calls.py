@@ -731,6 +731,26 @@ async def test_the_proxy_lookup_runs_off_the_event_loop_once_per_call(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("approved")
+async def test_an_unusable_proxy_is_a_transport_error_naming_no_proxy(
+    mcp: tuple[FakeMcp, FakeSeams], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.http_proxy import ProxyUnavailable
+
+    fake, _seams = mcp
+
+    def lookup(_url: str) -> None:
+        raise ProxyUnavailable("socks5://proxy.internal.test:1080")
+
+    monkeypatch.setattr(calls, "resolve_proxy", lookup)
+    with pytest.raises(calls.ConnectionCallError) as err:
+        await _call()
+    assert (err.value.status, err.value.code) == (502, "connection_unreachable")
+    assert "proxy.internal.test" not in json.dumps(err.value.body())
+    assert fake.seen == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("approved")
 async def test_a_refused_refresh_is_a_sign_in_error(mcp: tuple[FakeMcp, FakeSeams]) -> None:
     fake, seams = mcp
     seams.refuse_token = True

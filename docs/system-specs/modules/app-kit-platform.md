@@ -19027,7 +19027,8 @@ annotations are never an authorization input.
 **The token stays in the gateway.** It is in no answer, error body, log line or audit row.
 `call_connection_tool` is the single exit for the route and `ctx.connection_call`: every
 value leaving it (the result, the error message, the vendor's `upstream` text) passes one
-redaction, `_redact_sent`, which replaces every token the call sent (the first and a renewed
+redaction, `sent_redaction.remove_sent` (one copy, shared with the Kiro call route), which
+replaces every token the call sent (the first and a renewed
 one) in every string of the value; vendor error text also passes the credential redactor
 before it is cut to 300 characters (a registered redaction sink). The error is raised outside
 the handlers, so the original error, whose frames hold the token, is not attached; an

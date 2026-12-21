@@ -57,6 +57,7 @@ from kiro_crew.apps.kiro_operations import (
     kiro_app_enabled,
 )
 from kiro_crew.apps.rpc_cbor import cbor_decode, cbor_encode
+from kiro_crew.apps.sent_redaction import sent_removed_text
 from kiro_crew.http_proxy import resolve_proxy
 
 logger = logging.getLogger(__name__)
@@ -281,20 +282,6 @@ def jsonable(value: Any) -> Any:
     return value
 
 
-def _short(text: Any, sent: tuple[str, ...]) -> str:
-    """Upstream text cut short, with every credential this call sent and any known secret removed."""
-    from kiro_crew.security.text_redaction import redact_and_truncate  # noqa: PLC0415
-
-    if not isinstance(text, str):
-        return ""
-    # The exact values sent are removed first: a bare token matches no secret pattern.
-    for value in sent:
-        if value:
-            text = text.replace(value, "[REDACTED]")
-    # Redacted before the cut, so a secret the cut would split is still recognized.
-    return redact_and_truncate(text, MAX_ERROR_MESSAGE)
-
-
 # ---------------------------------------------------------------------------
 # The call
 # ---------------------------------------------------------------------------
@@ -365,9 +352,13 @@ def _output(reply: _Reply, sent: tuple[str, ...]) -> dict[str, Any]:
         raise KiroCallError(502, "kiro_bad_reply", "The Kiro reply is not a map.")
     if 200 <= reply.status < 300:
         return decoded
+    from kiro_crew.security.text_redaction import redact_and_truncate  # noqa: PLC0415
+
     error_type = decoded.get("__type")
     error_type = error_type.rsplit("#", 1)[-1] if isinstance(error_type, str) else ""
-    message = _short(decoded.get("message", decoded.get("Message")), sent)
+    message = redact_and_truncate(
+        sent_removed_text(decoded.get("message", decoded.get("Message")), sent), MAX_ERROR_MESSAGE
+    )
     # Only a 401 after the renewal is a sign-in problem; a 403 can be the
     # operation's own refusal of a valid sign-in, which signing in again cannot fix.
     if reply.status == 401:
@@ -375,13 +366,21 @@ def _output(reply: _Reply, sent: tuple[str, ...]) -> dict[str, Any]:
             409,
             "kiro_sign_in_refused",
             f"Kiro refused the sign-in. {SIGN_IN_HINT}",
-            upstream={"status": reply.status, "type": _short(error_type, sent), "message": message},
+            upstream={
+                "status": reply.status,
+                "type": redact_and_truncate(sent_removed_text(error_type, sent), MAX_ERROR_MESSAGE),
+                "message": message,
+            },
         )
     raise KiroCallError(
         502,
         "kiro_operation_failed",
         message or f"Kiro answered HTTP {reply.status}.",
-        upstream={"status": reply.status, "type": _short(error_type, sent), "message": message},
+        upstream={
+            "status": reply.status,
+            "type": redact_and_truncate(sent_removed_text(error_type, sent), MAX_ERROR_MESSAGE),
+            "message": message,
+        },
     )
 
 

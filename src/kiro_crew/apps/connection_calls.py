@@ -58,7 +58,8 @@ from kiro_crew.apps.connection_call_grants import (
     is_tool_name,
 )
 from kiro_crew.apps.kiro_operations import kiro_app_enabled
-from kiro_crew.http_proxy import resolve_proxy
+from kiro_crew.apps.sent_redaction import remove_sent, sent_removed_text
+from kiro_crew.http_proxy import ProxyUnavailable, resolve_proxy
 
 logger = logging.getLogger(__name__)
 
@@ -258,35 +259,6 @@ def parse_call_body(raw: bytes) -> tuple[str, dict[str, Any]]:
         )
     arguments = payload.get("arguments", {})
     return payload["tool"], check_arguments(arguments)
-
-
-def _redact_sent(value: Any, sent: list[str] | tuple[str, ...]) -> Any:
-    """*value* with every exact token in *sent* replaced by ``[REDACTED]``.
-
-    Every string inside dicts and lists is rewritten, keys included; any other value
-    is returned unchanged. A bare token matches no secret pattern, so the exact
-    values this call sent are what is removed.
-    """
-    if isinstance(value, str):
-        # The longest first, so a token that holds another is removed whole.
-        for token in sorted({t for t in sent if t}, key=len, reverse=True):
-            value = value.replace(token, "[REDACTED]")
-        return value
-    if isinstance(value, dict):
-        return {_redact_sent(k, sent): _redact_sent(v, sent) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_redact_sent(v, sent) for v in value]
-    return value
-
-
-def _short(text: Any, sent: tuple[str, ...]) -> str:
-    """Vendor text cut short, with every token this call sent and any known secret removed."""
-    from kiro_crew.security.text_redaction import redact_and_truncate  # noqa: PLC0415
-
-    if not isinstance(text, str):
-        return ""
-    # Redacted before the cut, so a secret the cut would split is still recognized.
-    return redact_and_truncate(_redact_sent(text, sent), MAX_ERROR_MESSAGE)
 
 
 # ---------------------------------------------------------------------------
@@ -492,9 +464,17 @@ def _result(reply: Any, token: str) -> dict[str, Any]:
         raise _bad_reply("is not JSON-RPC")
     error = reply.get("error")
     if isinstance(error, dict):
-        message = _short(error.get("message"), (token,))
+        from kiro_crew.security.text_redaction import redact_and_truncate  # noqa: PLC0415
+
+        message = redact_and_truncate(
+            sent_removed_text(error.get("message"), (token,)), MAX_ERROR_MESSAGE
+        )
         code = error.get("code")
-        kind = _short(str(code), (token,))[:64] if code is not None else ""
+        kind = (
+            redact_and_truncate(sent_removed_text(str(code), (token,)), MAX_ERROR_MESSAGE)[:64]
+            if code is not None
+            else ""
+        )
         raise ConnectionCallError(
             502,
             "connection_call_failed",
@@ -653,7 +633,15 @@ async def _run(
     """The MCP session, renewed once on a 401. Every token it uses is appended to *sent*."""
     url = seams.endpoint(slug)
     # Once per call and off the loop: reading the OS proxy settings can resolve names.
-    proxy = await asyncio.to_thread(resolve_proxy, url)
+    try:
+        proxy = await asyncio.to_thread(resolve_proxy, url)
+    except ProxyUnavailable:
+        # A transport failure like any other; the proxy's own address stays out of it.
+        raise ConnectionCallError(
+            502,
+            "connection_unreachable",
+            "The Connection could not be reached through the configured proxy.",
+        ) from None
     token, grant, revision = await _token_for_approved(app, slug, tool, seams, sent, None)
     try:
         return await _session_call(url, token, grant, slug, tool, arguments, proxy)
@@ -729,7 +717,7 @@ async def call_connection_tool(
         sent.clear()
         raise failure
     audit_connection_call(app, slug, tool, caller, "success")
-    redacted: dict[str, Any] = _redact_sent(result, sent)
+    redacted: dict[str, Any] = remove_sent(result, sent)
     sent.clear()
     return redacted
 
@@ -738,8 +726,8 @@ def _redacted_error(exc: ConnectionCallError, sent: list[str]) -> ConnectionCall
     return ConnectionCallError(
         exc.status,
         exc.code,
-        _redact_sent(exc.message, sent),
-        upstream=_redact_sent(exc.upstream, sent),
+        remove_sent(exc.message, sent),
+        upstream=remove_sent(exc.upstream, sent),
     )
 
 
