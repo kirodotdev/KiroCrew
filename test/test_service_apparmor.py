@@ -112,6 +112,7 @@ class TestAppArmorGate:
         assert bare.index("apparmor package") < bare.index("kirocrew service install")
         # A moved app has a stale attachment; the prerequisite is still named.
         monkeypatch.setattr(aa, "installed_attachment", lambda *a, **k: "/old/App.AppImage")
+        monkeypatch.setattr(aa, "validate_exec_path", lambda p, **k: (p, None))
         stale_ok, stale = aa.launcher_status("/opt/kiro/App.AppImage")
         assert stale_ok is False
         assert "apparmor package" in stale

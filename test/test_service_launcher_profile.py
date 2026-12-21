@@ -746,6 +746,8 @@ class TestLauncherStatusTellsTheTruth:
     def _restricted(monkeypatch, aa):
         monkeypatch.setattr(aa, "apparmor_is_active", lambda: True)
         monkeypatch.setattr(aa, "userns_restricted", lambda: True)
+        # A usable parser, so status never runs the host's own apparmor_parser.
+        monkeypatch.setattr(aa, "should_install", lambda: (True, "restricted"))
 
     def test_unaffected_host_is_reported_as_fine(self, monkeypatch):
         from kiro_crew.service import apparmor as aa
@@ -763,7 +765,6 @@ class TestLauncherStatusTellsTheTruth:
 
         self._restricted(monkeypatch, aa)
         monkeypatch.setattr(aa, "installed_attachment", lambda: None)
-        monkeypatch.setattr(aa, "should_install", lambda: (True, "restricted"))
 
         ok, detail = aa.launcher_status("/home/u/Apps/kirocrew.AppImage")
 
@@ -791,8 +792,6 @@ class TestLauncherStatusTellsTheTruth:
         app.write_text("#!/bin/sh\n")
         self._restricted(monkeypatch, aa)
         monkeypatch.setattr(aa, "installed_attachment", lambda: "/old/place/kirocrew.AppImage")
-        # The remedy depends on the parser, which differs by host; pin a usable one.
-        monkeypatch.setattr(aa, "should_install", lambda: (True, "restricted"))
 
         ok, detail = aa.launcher_status(str(app))
 
