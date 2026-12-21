@@ -483,18 +483,22 @@ def install(*, headless: bool = False) -> apparmor.ProfileOutcome:
         else apparmor.skipped_outcome(profile_reason)
     )
 
+    # A later systemd failure raises, so a failed profile step rides on that error
+    # rather than being lost: the operator still has it to fix after systemd.
+    profile_note = "" if profile_outcome.ok else f"\n{profile_outcome.message}"
+
     reload_res = _systemctl("daemon-reload")
     if reload_res.returncode != 0:
         raise ServiceInstallError(
             f"`sudo systemctl daemon-reload` failed: "
-            f"{(reload_res.stderr or reload_res.stdout).strip()}"
+            f"{(reload_res.stderr or reload_res.stdout).strip()}" + profile_note
         )
 
     enable_res = _systemctl("enable", f"{SERVICE_NAME}.service")
     if enable_res.returncode != 0:
         raise ServiceInstallError(
             f"`sudo systemctl enable` failed: "
-            f"{(enable_res.stderr or enable_res.stdout).strip()}"
+            f"{(enable_res.stderr or enable_res.stdout).strip()}" + profile_note
         )
 
     # Clear the unit's failed state and start counter first (best-effort): an
@@ -515,6 +519,7 @@ def install(*, headless: bool = False) -> apparmor.ProfileOutcome:
             # here. Name SELinux where the unit has actually failed rather than
             # leave the operator with only a journalctl command.
             + selinux_start_failure_hint()
+            + profile_note
         )
 
     return profile_outcome
