@@ -31,6 +31,11 @@ AGENT = {"X-Test-Auth": "internal", "X-Session-Key": SK}
 OWNER = {"X-Test-Auth": "owner"}
 
 
+def _any_read(_path: str) -> bool:
+    """A read check that permits every path, for tests of the manifest reader itself."""
+    return True
+
+
 def _source(path: Path) -> dict[str, Any]:
     return {"type": "local", "path": str(path)}
 
@@ -127,7 +132,7 @@ def test_preview_reads_only_the_manifest_and_reports_install_or_update(tmp_path,
     pack = _make_theme(tmp_path / "source", name="Card Pack")
     (pack / "variables.json").unlink()
 
-    preview = theme_handlers.preview_theme_install(_source(pack))
+    preview = theme_handlers.preview_theme_install(_source(pack), _any_read)
     assert preview == {
         "name": "Card Pack",
         "slug": "lcars",
@@ -140,7 +145,7 @@ def test_preview_reads_only_the_manifest_and_reports_install_or_update(tmp_path,
     }
 
     (themes / "lcars").mkdir()
-    update = theme_handlers.preview_theme_install(_source(pack))
+    update = theme_handlers.preview_theme_install(_source(pack), _any_read)
     assert update["action"] == "update"
     assert isinstance(update["installed"], str) and update["installed"]
 
@@ -154,7 +159,7 @@ def test_preview_refuses_a_linked_manifest(tmp_path, monkeypatch):
     (pack / "theme.json").unlink()
     (pack / "theme.json").symlink_to(outside)
 
-    assert "error" in theme_handlers.preview_theme_install(_source(pack))
+    assert "error" in theme_handlers.preview_theme_install(_source(pack), _any_read)
 
 
 @pytest.mark.parametrize("field", ["name", "emoji"])
@@ -163,7 +168,7 @@ def test_preview_refuses_manifest_text_that_is_not_utf8(tmp_path, monkeypatch, f
     pack = _make_theme(tmp_path / "source")
     _edit_manifest(pack, **{field: "Pack \ud800"})
 
-    assert "error" in theme_handlers.preview_theme_install(_source(pack))
+    assert "error" in theme_handlers.preview_theme_install(_source(pack), _any_read)
 
 
 def _failed_press(store: CardStore, body: dict[str, Any]) -> dict[str, Any]:
@@ -212,7 +217,9 @@ def test_a_press_failure_naming_a_secret_looking_key_is_not_stored(tmp_path):
 def test_refused_proposal_returns_fixed_text_not_manifest_content(monkeypatch):
     planted = "manifest says secret-value"
     monkeypatch.setattr(theme_handlers, "_theme_install_admission", lambda **_k: None)
-    monkeypatch.setattr(theme_handlers, "preview_theme_install", lambda _source: {"error": planted})
+    monkeypatch.setattr(
+        theme_handlers, "preview_theme_install", lambda _source, _read_allowed: {"error": planted}
+    )
 
     with pytest.raises(catalog.CardCatalogError) as exc:
         readers._theme_install_context({"source": _source(Path("/packs/bad"))})
@@ -357,6 +364,35 @@ def test_owner_press_runs_the_settings_install_route(tmp_path, monkeypatch):
         assert pressed.status == 200, await pressed.text()
         assert (tmp_path / "themes" / "lcars" / "theme.json").is_file()
         assert state._change_card_store.get(card["id"])["status"] == "applied"
+
+    _run(state, go, monkeypatch, tmp_path)
+
+
+def test_a_re_preview_asks_the_agents_that_proposed_the_card(tmp_path, monkeypatch):
+    # The chat switches agent between the proposal and the owner's re-preview.
+    pack = _make_theme(tmp_path / "source", name="Card Pack")
+    state = _State()
+    state._slots[SLOT].agent = "agent-a"
+    asked: list[dict[str, Any]] = []
+
+    async def go(client: TestClient):
+        monkeypatch.setattr(theme_handlers, "_theme_install_admission", lambda **k: asked.append(k))
+        proposed = await _propose(client, pack)
+        assert proposed.status == 200, await proposed.text()
+        card = await proposed.json()
+        state._slots[SLOT].agent = "agent-b"
+        revised = await client.post(
+            f"/api/cards/{card['id']}/preview",
+            json={"revision": card["revision"], "params": {"source": _source(pack)}},
+            headers=OWNER,
+        )
+        assert revised.status == 200, await revised.text()
+        assert [(k["session_key"], k["agents"]) for k in asked] == [
+            (SK, ("agent-a",)),
+            (SK, ("agent-a", "agent-b")),
+        ]
+        stored = state._change_card_store.get(card["id"])
+        assert stored["context"]["proposer_agents"] == ["agent-a"]
 
     _run(state, go, monkeypatch, tmp_path)
 

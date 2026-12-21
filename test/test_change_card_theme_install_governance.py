@@ -122,10 +122,21 @@ def _dashboard_denies() -> None:
     gov_mod.reset_store()
 
 
-def _stored_card(state: _State, source: dict[str, str], session_key: str) -> dict[str, Any]:
-    """A pending card as its preview stored it, without running admission here."""
+def _stored_card(
+    state: _State,
+    source: dict[str, str],
+    session_key: str,
+    agents: tuple[str, ...] | None = (),
+) -> dict[str, Any]:
+    """A pending card as its preview stored it, without running admission here.
+
+    *agents* are the proposing agents the preview recorded; ``None`` stores a
+    context with no record of them, as a card from an earlier build has.
+    """
     params = catalog.validate_params(KIND, {"source": source})
-    context = theme_handlers.preview_theme_install(source)
+    context = theme_handlers.preview_theme_install(source, lambda _path: True)
+    if agents is not None:
+        context["proposer_agents"] = list(agents)
     return state._change_card_store.propose(
         slot_key=SLOT,
         session_key=session_key,
@@ -276,9 +287,13 @@ def test_a_permitting_policy_previews_as_before(policy, tmp_path, decisions, the
     assert context["action"] == "install"
     assert preview
     assert list(themes_root.iterdir()) == []
-    assert [(d["scope"], d["outcome"]) for d in decisions] == [
-        ("capabilities.theme_install", "allowed")
-    ]
+    assert [
+        (d["scope"], d["outcome"]) for d in decisions if d["scope"] == "capabilities.theme_install"
+    ] == [("capabilities.theme_install", "allowed")]
+    # The manifest read itself was asked too, before the open and of the opened file.
+    assert {(d["scope"], d["outcome"], d["tool_name"]) for d in decisions} >= {
+        ("filesystem.read", "allowed", "theme_install_preview")
+    }
 
 
 def test_the_gate_runs_before_the_preview_on_a_permit(tmp_path, monkeypatch, themes_root):
@@ -291,9 +306,9 @@ def test_the_gate_runs_before_the_preview_on_a_permit(tmp_path, monkeypatch, the
         order.append("admission")
         return real_admission(**kwargs)
 
-    def _preview(source: Any):
+    def _preview(source: Any, read_allowed: Any):
         order.append("preview")
-        return real_preview(source)
+        return real_preview(source, read_allowed)
 
     monkeypatch.setattr(theme_handlers, "_theme_install_admission", _admission)
     monkeypatch.setattr(theme_handlers, "preview_theme_install", _preview)
@@ -455,3 +470,156 @@ def test_settings_installs_keep_the_policy_only_admission(decisions):
 
     assert theme_handlers._theme_install_admission() is None
     assert [(d["outcome"], d["session_key"]) for d in decisions] == [("allowed", "")]
+
+
+def _read_denied_under(root: Path) -> None:
+    """A policy that permits theme installs but denies reading anything under *root*."""
+    _install(
+        {
+            "version": 1,
+            "boot": {"fail_closed": True},
+            "filesystem": {"read": {"mode": "deny", "deny": [f"{root.resolve()}/**"]}},
+        }
+    )
+
+
+def _read_rows(decisions: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
+    return [
+        (d["outcome"], d.get("agent"), d["tool_name"])
+        for d in decisions
+        if d["scope"] == "filesystem.read"
+    ]
+
+
+def test_a_read_ceiling_that_denies_the_manifest_refuses_the_preview(
+    tmp_path, decisions, themes_root
+):
+    # Theme installs are permitted; reading the pack's folder is not.
+    src = _make_theme(tmp_path / "src", name="Governed Pack")
+    _read_denied_under(src)
+
+    with pytest.raises(catalog.CardCatalogError) as exc:
+        _build({"type": "local", "path": str(src)}, _State())
+
+    assert exc.value.code == "invalid_theme"
+    assert "Governed Pack" not in exc.value.message
+    assert ("denied", "kirocrew", "theme_install_preview") in _read_rows(decisions)
+    assert list(themes_root.iterdir()) == []
+
+
+def test_a_folder_link_to_a_denied_pack_is_refused(tmp_path, decisions, themes_root):
+    from kiro_crew.testing.links import make_dir_link
+
+    denied = tmp_path / "denied"
+    _make_theme(denied / "pack", name="Linked Pack")
+    make_dir_link(tmp_path / "ok", denied)
+    _read_denied_under(denied)
+
+    with pytest.raises(catalog.CardCatalogError) as exc:
+        _build({"type": "local", "path": str(tmp_path / "ok" / "pack" / "theme")}, _State())
+
+    assert exc.value.code == "invalid_theme"
+    assert "Linked Pack" not in exc.value.message
+    assert ("denied", "kirocrew", "theme_install_preview") in _read_rows(decisions)
+
+
+def test_the_proposing_agents_read_ceiling_refuses_the_preview(
+    tmp_path, monkeypatch, decisions, themes_root
+):
+    # The session may read the pack; the agent the chat runs as may not.
+    from types import SimpleNamespace
+
+    _install(_SILENT)
+    (gov_mod._PROFILES_DIR / "agent.json").write_text(
+        json.dumps({"name": "agent", "bind": {"type": "task", "id": AGENT}}), encoding="utf-8"
+    )
+    gov_mod.reset_store()
+
+    def _permits(scope: str, item: str, **kw: Any):
+        denied = scope == "filesystem.read" and kw.get("agent") == AGENT
+        return SimpleNamespace(
+            permitted=not denied, rule="", layer="profile" if denied else "", reason=""
+        )
+
+    monkeypatch.setattr(gov_mod, "governance_permits", _permits)
+    state = _State()
+    state._slots[SLOT].agent = AGENT
+
+    with pytest.raises(catalog.CardCatalogError) as exc:
+        _build(_source(tmp_path), state)
+
+    assert exc.value.code == "invalid_theme"
+    assert ("denied", AGENT, "theme_install_preview") in _read_rows(decisions)
+
+
+def test_the_press_asks_the_agent_that_proposed_the_card_after_a_switch(
+    tmp_path, monkeypatch, decisions, themes_root
+):
+    # Agent A proposed; A's profile then turns installs off and the chat moves to B.
+    _install(_SILENT)
+    state = _State()
+    state._slots[SLOT].agent = AGENT
+    rec = _stored_card(state, _source(tmp_path), SK, (AGENT,))
+    _agent_denies()
+    state._slots[SLOT].agent = "other-agent"
+
+    resp = _press(state, rec["id"], monkeypatch)
+
+    assert resp.status == 403
+    assert "profile denies: capability disabled" in json.loads(resp.text)["error"]
+    assert list(themes_root.iterdir()) == []
+    assert ("denied", AGENT, "api_themes_install") in [
+        (d["outcome"], d.get("agent"), d["tool_name"]) for d in decisions
+    ]
+
+
+def test_a_theme_card_with_no_recorded_proposer_agents_fails_closed(
+    tmp_path, monkeypatch, decisions, themes_root
+):
+    _install(_SILENT)
+    state = _State()
+    rec = _stored_card(state, _source(tmp_path), SK, None)
+    asked: list[Any] = []
+    monkeypatch.setattr(gov_mod, "governance_permits", lambda *a, **k: asked.append((a, k)))
+
+    resp = _press(state, rec["id"], monkeypatch)
+
+    assert resp.status == 403
+    assert json.loads(resp.text) == {
+        "error": "theme installation blocked (card has no proposing session)",
+        "code": "theme_install_no_proposer",
+    }
+    assert asked == []
+    assert list(themes_root.iterdir()) == []
+
+
+def test_a_re_preview_keeps_the_proposers_agents(tmp_path, decisions, themes_root):
+    # The owner's re-preview after a switch still asks the agent that proposed.
+    _install(_SILENT)
+    _agent_denies()
+    state = _State()
+    state._slots[SLOT].agent = "other-agent"
+    source = _source(tmp_path)
+
+    with pytest.raises(catalog.CardCatalogError) as exc:
+        asyncio.run(
+            readers.build(
+                KIND,
+                catalog.validate_params(KIND, {"source": source}),
+                state=state,
+                app=None,
+                session_key=SK,
+                agents=(AGENT,),
+            )
+        )
+
+    assert exc.value.code == "theme_install_denied"
+    assert ("denied", AGENT) in [(d["outcome"], d.get("agent")) for d in decisions]
+
+
+def test_theme_card_proposer_reads_the_stored_record():
+    rec = {"session_key": SK, "context": {"proposer_agents": [AGENT, 3, ""]}}
+    assert theme_handlers.theme_card_proposer(rec) == ("", ())
+    rec["context"]["proposer_agents"] = [AGENT]
+    assert theme_handlers.theme_card_proposer(rec) == (SK, (AGENT,))
+    assert theme_handlers.theme_card_proposer({"session_key": SK, "context": {}}) == ("", ())

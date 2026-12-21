@@ -943,12 +943,19 @@ async def api_cards_preview(request: web.Request) -> web.Response:
         params = catalog.validate_params(rec["kind"], body.get("params"))
         params = await cards.resolve_params(rec["kind"], params)
         catalog.check_editable(rec["kind"], rec["params"], params)
+        proposer, agents = str(rec.get("session_key") or ""), None
+        if rec["kind"] == catalog.KIND_THEME_INSTALL:
+            from kiro_crew.dashboard.handlers.themes import theme_card_proposer
+
+            # The agents that proposed the card are asked again, not only the chat's current one.
+            proposer, agents = theme_card_proposer(rec)
         preview, before, context = await cards.build(
             rec["kind"],
             params,
             state=request.app["state"],
             app=request.app,
-            session_key=str(rec.get("session_key") or ""),
+            session_key=proposer,
+            agents=agents,
         )
         store.revise(
             rec,

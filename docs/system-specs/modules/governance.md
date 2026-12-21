@@ -3856,7 +3856,15 @@ so a profile bound to that session (a `dashboard` surface profile, say) is asked
 as well as the policy, and the SEL record carries that key. Each agent that
 session's chat runs as (`_caller_agents`) and that a `task` profile names is then
 asked under that profile too, as `agents_deny_browse` does: it can refuse, never
-permit what the session's answer refused, and its row names the agent. A card with no
+permit what the session's answer refused, and its row names the agent. The
+preview records those agents on the card (`context.proposer_agents`); the press
+and the owner's re-preview ask the recorded agents and the ones the chat runs as
+then, so switching the chat's agent cannot drop the proposer's profile, and a
+card with no recorded agents is refused as having no proposing session. The
+preview's read of `theme.json` asks `filesystem.read` for the same session and
+agents (`governance_reads.read_permitted`, audited as `theme_install_preview`),
+before the open and of the opened file; a refused read previews as an invalid
+pack, so the agent learns nothing about a file it may not read. A card with no
 proposing session is refused without asking governance
 (`theme installation blocked (card has no proposing session)`), since an empty
 key matches no profile. A Settings install has no proposing session and keeps

@@ -31,6 +31,7 @@ import tempfile
 import threading
 import urllib.parse
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -333,12 +334,16 @@ def _resolve_local_source(path_str: str) -> tuple[Path | None, str | None]:
     return resolved, None
 
 
-def _read_theme_card_manifest(source: Any) -> tuple[dict[str, Any] | None, str | None]:
+def _read_theme_card_manifest(
+    source: Any, read_allowed: Callable[[str], bool]
+) -> tuple[dict[str, Any] | None, str | None]:
     """Read the manifest facts a ``theme.install`` card may preview.
 
     This intentionally reads only ``theme.json`` through the existing pinned,
     no-link, size-capped chokepoint. Settings validates the complete pack at
-    press time through :func:`_do_install`.
+    press time through :func:`_do_install`. *read_allowed* is the proposer's
+    ``filesystem.read`` (:func:`theme_card_read_allowed`), asked of the resolved
+    path before the open and of the opened file; a refusal reads as a bad manifest.
     """
     candidate = source if isinstance(source, dict) else {}
     if candidate.get("type") != "local":
@@ -346,11 +351,15 @@ def _read_theme_card_manifest(source: Any) -> tuple[dict[str, Any] | None, str |
     root, error = _resolve_local_source(candidate.get("path", ""))
     if error is not None or root is None:
         return None, error or "invalid source"
+    manifest_path = str(root / _THEME_MANIFEST_NAME)
+    if not read_allowed(manifest_path):
+        return None, "invalid theme manifest"
     try:
         raw = safe_read_file_bytes_nolink(
-            str(root / _THEME_MANIFEST_NAME),
+            manifest_path,
             within_root=str(root),
             max_bytes=_THEME_FILE_CAPS["manifest"],
+            opened_path_allowed=read_allowed,
         )
     except (FileTooLargeError, OSError, ValueError):
         return None, "invalid theme manifest"
@@ -417,10 +426,53 @@ def _read_theme_card_manifest(source: Any) -> tuple[dict[str, Any] | None, str |
     )
 
 
-def preview_theme_install(source: Any) -> dict[str, Any]:
+def preview_theme_install(source: Any, read_allowed: Callable[[str], bool]) -> dict[str, Any]:
     """Return manifest-only facts for a local ``theme.install`` proposal."""
-    context, error = _read_theme_card_manifest(source)
+    context, error = _read_theme_card_manifest(source, read_allowed)
     return context if context is not None else {"error": error or "invalid theme"}
+
+
+def theme_card_read_allowed(
+    session_key: str, agents: tuple[str, ...] = ()
+) -> Callable[[str], bool]:
+    """Whether a theme card's proposer may read a path, asked the way admission asks.
+
+    The session's ``filesystem.read`` first, then each of *agents* a ``task``
+    profile names, under that profile: it can refuse, never permit. Each answer
+    is audited as the card preview. Fail-closed.
+    """
+    from kiro_crew.dashboard.handlers.governance_reads import read_permitted
+    from kiro_crew.platform.governance_profiles import resolve_task_bound_profile
+
+    def allowed(path: str) -> bool:
+        if not read_permitted(session_key, "", "", path, audit_tool="theme_install_preview"):
+            return False
+        try:
+            bound = [agent for agent in agents if resolve_task_bound_profile(agent) is not None]
+        except Exception:  # noqa: BLE001 - unevaluable denies
+            return False
+        return all(
+            read_permitted(session_key, agent, "", path, audit_tool="theme_install_preview")
+            for agent in bound
+        )
+
+    return allowed
+
+
+def theme_card_proposer(record: dict[str, Any]) -> tuple[str, tuple[str, ...]]:
+    """A theme card's proposing session and agents, ``("", ())`` when it records neither.
+
+    The preview stores the agents it asked as ``context["proposer_agents"]``. A card
+    without that record (an earlier build's) has no known proposer, so it is refused.
+    """
+    context = record.get("context")
+    agents = context.get("proposer_agents") if isinstance(context, dict) else None
+    key = record.get("session_key")
+    if not (isinstance(key, str) and key and isinstance(agents, list)):
+        return "", ()
+    if not all(isinstance(agent, str) and agent for agent in agents):
+        return "", ()
+    return key, tuple(agents)
 
 
 def _card_press_record(request: web.Request) -> dict[str, Any] | None:
@@ -1162,12 +1214,17 @@ async def api_themes_install(request: web.Request) -> web.Response:
     # A card press is admitted for the session that proposed the card, so the
     # profile bound to it is asked again; a Settings install asks the policy only.
     card = _card_press_record(request)
-    key = None if card is None else str(card.get("session_key") or "")
+    key: str | None = None
     agents: tuple[str, ...] = ()
-    if key:
-        from kiro_crew.dashboard.handlers.messaging import _caller_agents
+    if card is not None:
+        # The agents the preview recorded and the ones the chat runs as now: a
+        # switch between preview and press cannot drop the proposer's profile.
+        key, recorded = theme_card_proposer(card)
+        if key:
+            from kiro_crew.dashboard.handlers.messaging import _caller_agents
 
-        agents = _caller_agents(request.app["state"], key)
+            live = _caller_agents(request.app["state"], key)
+            agents = tuple(dict.fromkeys((*recorded, *live)))
     refused = _theme_install_admission(session_key=key, agents=agents)
     if refused is not None:
         return refused

@@ -280,7 +280,7 @@ def test_a_capability_whose_put_fails_stale_applies_nothing_and_offers_no_undo(
             return dict(_CAP_BEFORE)
         return {"revision": "r-other-tab", "rows": []}
 
-    async def read_context(kind, params, before, *, state, app, session_key=""):
+    async def read_context(kind, params, before, *, state, app, session_key="", agents=None):
         return {"impact": _CAP_IMPACT}
 
     monkeypatch.setattr(cards, "read_state", read_state)
@@ -329,7 +329,7 @@ def test_a_capability_undo_binds_to_the_put_revision_not_a_fresh_read(tmp_path, 
             return dict(_CAP_BEFORE)  # pre-apply precheck
         return {"revision": seen_after["revision"], "rows": []}
 
-    async def read_context(kind, params, before, *, state, app, session_key=""):
+    async def read_context(kind, params, before, *, state, app, session_key="", agents=None):
         return {"impact": _CAP_IMPACT}
 
     monkeypatch.setattr(cards, "read_state", read_state)
