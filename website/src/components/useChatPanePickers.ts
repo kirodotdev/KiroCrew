@@ -14,7 +14,7 @@ import { useAnchoredTriggerRect } from '../hooks/useAnchoredTriggerRect'
 import { useAvailableModelsQuery } from '../hooks/useAvailableModels'
 import { effortToCarry, filterInteractiveModels, legacyCodexEffort, modelWithoutEffort, shouldSeparateModelEffort, switchGroupedModel, useModelPickerConfigured, useModelPickerHiddenModelsQuery } from '../hooks/useInteractiveModels'
 import { effortInForce, effortOffOnAuto, modelSupportsEffort, selectionCapabilitiesFailed } from '../lib/effort'
-import { JEV_ROUTE_MODEL, jevRouteOffered, withJevRoute } from '../lib/jevRoute'
+import { JEV_ROUTE_MODEL, isUnpinnedModel, jevRouteOffered, withJevRoute } from '../lib/jevRoute'
 import { useListboxKeyboard } from '../hooks/useListboxKeyboard'
 import { useDefaultEffort } from '../hooks/useDefaultEffort'
 import { useImeGuard } from '../hooks/useImeGuard'
@@ -26,7 +26,7 @@ import { performAgentSlotSwitch } from '../lib/agentSwitch'
 import { api } from '../api/client'
 import { retryThroughRestart } from '../api/queryClient'
 import { displayModel, modelChipMarker } from '../lib/model'
-import { useSettingsDefaultModel } from '../hooks/useSettingsDefaultModel'
+import { useAgentSetsModel, useSettingsDefaultModel } from '../hooks/useSettingsDefaultModel'
 import { useSlotInheritedModel } from '../hooks/useSlotInheritedModel'
 import { i18nT } from '../i18n/t'
 import { slotRowByKey } from '../store/slotIndex'
@@ -232,6 +232,10 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
     codexPairModels,
     paneSlot?.agent_kind,
   )
+  const agentSetsModel = useAgentSetsModel(
+    jevRouteOn && paneSlot && isUnpinnedModel(paneSlot.model) ? paneAgentName : '',
+    paneSlot?.agent_kind,
+  )
   const modelMarker = modelChipMarker(
     paneSlot?.model || '',
     shownModel,
@@ -245,7 +249,7 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
     installedAgents, displayAgents, agentChoices, defaultAgent, paneAgentName, queryClient, navigate, defaultAgentFailed, toggleDefaultAgent, agentDD, templatesOnly,
     selectionCapabilitiesQ, ownModelsQuery, ownModelsFailed, codexPairModels, hiddenModelsQ, modelPickerConfigured, jevRouteOn, modelDD,
     attachModelList, modelListEdges, agentBtnRect, anchorAgentBtn, modelBtnRect, anchorModelBtn, shownModel,
-    effortSupported, effortLevelsOverride, effortAutoNote, defaultEffort, effectiveEffort, effortNotOffered, chipDefault, modelMarker, kiroCliSignedOut, paneRunsHere, activeSlotRunsHere,
+    effortSupported, effortLevelsOverride, effortAutoNote, defaultEffort, effectiveEffort, effortNotOffered, chipDefault, modelMarker, agentSetsModel, kiroCliSignedOut, paneRunsHere, activeSlotRunsHere,
     projectLocked, projectPickerOpen, setProjectPickerOpen, projectBtnRect, anchorProjectBtn,
   }
 }

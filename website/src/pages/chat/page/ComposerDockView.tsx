@@ -279,6 +279,7 @@ interface ComposerDockViewProps {
   /** The active slot's KAS approve-for-me (the read's `approve_for_me` field). */
   approveForMe?: boolean
   modelMarker: 'auto' | 'default' | 'agent' | null
+  agentSetsModel?: boolean
   pinModelToAgentMut: ReturnType<typeof useComposerChips>['pinModelToAgentMut']
   projectBranch: string
   projectGit: ReturnType<typeof useComposerChips>['projectGit']
@@ -375,7 +376,7 @@ export default function ComposerDockView({
   currentSlot, activeFolderName, anchorSessionControl, openSessionControl, refreshSessionControlStatuses, sessionControlKey, sessionControlRect, sessionControls, setOpenSessionControl,
   activeAgentName, attachmentAnnouncement, clampOutOfTokens, handleAddToContext, mentionKeyEdit, optimizerMentionGuard, mentionEditRange, removeDirChip, removeFileChip, replacePendingFiles, selectPickedFile, followupAddToSession,
   followupStartInNewChat, followupStartInWorktree, displayMode, _modelPinActive, _modelPinAgent, _modelPinPinned, _pinShownModel, _slotProject, defaultEffort, effectiveEffort, effortNotOffered, effortLevelsOverride,
-  effortSupported, effortAutoNote = false, ultracode, fastMode, fastUnavailable, autoMode, approveForMe, modelMarker, pinModelToAgentMut, projectBranch, projectGit, projectGitError, shownModel, cardOwnsRecovery, resumeAfterSignIn, continuable, continuing, handleContinue, interrupted, dockGutter, dockRef,
+  effortSupported, effortAutoNote = false, ultracode, fastMode, fastUnavailable, autoMode, approveForMe, modelMarker, agentSetsModel, pinModelToAgentMut, projectBranch, projectGit, projectGitError, shownModel, cardOwnsRecovery, resumeAfterSignIn, continuable, continuing, handleContinue, interrupted, dockGutter, dockRef,
   endQuoteFlight, flyingQuote, inputAreaRef, isAtBottom, answerQuestionCard, handleCancelQueued, handleCancelAllQueued, handleEditQueued, handleEditOpenQueued, handleInterruptQueued, handleReorderQueued, keepQuestionAnswer, queuedMessages,
   queuePendingIds, steer, stopTurn, systemDeliveryCount, handleEditLastRequest, composerOptimizing, handleOptimizingChange, memorySwitching, showComposerMemoryChip, switchMemoryMode, composerAbove, typingLock, composerPresence,
   composerSessionControls, crewModeOffered, crewModeMidChatOffered = false, turnOnCrewMode, turnOffCrewMode, crewModeSwitching = null, agentPickerHidden = false, agentPickerKept = false, crewChipPressed = false, agentSwitchLocked = false, steerWorker, steerWorkerRoot = '',
@@ -759,12 +760,12 @@ export default function ComposerDockView({
               modelIsAutoChosen={modelMarker === 'auto'}
               modelIsAgentSet={modelMarker === 'agent'}
               // The turn's model is Jev's to pick exactly when the routing gate
-              // says so: the slot names no model, and the preview is on. Reads the
+              // says so: the slot names no model, its agent pins none, and the preview is on. Reads the
               // slot's RAW model, not `shownModel` -- that one substitutes the
               // served id for an inheriting slot, so it is almost never `auto` and
               // would hide every routed turn. Same `jevRouteOn` the picker's row is
-              // drawn from, so chip, menu and gate cannot disagree.
-              modelIsJevRouted={jevRouteOn && isUnpinnedModel(currentSlot?.model)}
+              // drawn from, so chip, menu and gate share one consent read.
+              modelIsJevRouted={jevRouteOn && isUnpinnedModel(currentSlot?.model) && agentSetsModel === false}
               harnessBackend={modelsBackend}
               // The conductor mode bolt, in place of the agent picker or before a
               // kept one. On a crew member that is not itself a conductor its tip

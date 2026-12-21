@@ -257,6 +257,42 @@ class TestRefusalsKeepTheCurrentModel:
         assert _switched_to(client) == []
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("explicit", [True, False])
+    async def test_a_slot_whose_agent_pins_a_model_is_never_routed(
+        self, tmp_path, answers, monkeypatch, explicit
+    ):
+        answers("complex")
+        asked: list[tuple] = []
+
+        def _pin(_cfg, name, *, selection_kind=""):
+            asked.append((name, selection_kind))
+            return "model-a"
+
+        monkeypatch.setattr("kiro_crew.config.loader.resolve_agent_tier_model", _pin)
+        slot = _routed_slot("chat-agent-pin") if explicit else _slot("chat-agent-pin")
+        if not explicit:
+            slot.model = "auto"
+        client = await _run(tmp_path, slot)
+
+        assert _switched_to(client) == []
+        assert asked == [(slot.agent or None, slot.agent_kind)]
+
+    @pytest.mark.asyncio
+    async def test_an_unreadable_agent_pin_routes_nothing(self, tmp_path, answers, monkeypatch):
+        answers("complex")
+        calls: list[str] = []
+
+        def _broken(*_args, **_kwargs):
+            calls.append("probe")
+            raise OSError("agent file unreadable")
+
+        monkeypatch.setattr("kiro_crew.config.loader.resolve_agent_tier_model", _broken)
+        client = await _run(tmp_path, _routed_slot("chat-agent-pin-broken"))
+
+        assert _switched_to(client) == []
+        assert calls == ["probe"]
+
+    @pytest.mark.asyncio
     async def test_an_unconsented_keystone_routes_nothing(self, tmp_path, answers, monkeypatch):
         answers("complex")
         monkeypatch.setattr(

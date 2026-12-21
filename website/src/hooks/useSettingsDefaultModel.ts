@@ -53,3 +53,13 @@ export function useSettingsDefaultModel(
     : ''
   return { settingsDefault, agentPinned, agentModel, failed }
 }
+
+export function useAgentSetsModel(agentName: string, agentKind: ChatSlot['agent_kind'] = ''): boolean | undefined {
+  const kind = (agentName && agentKind) || ''
+  const resolvedQ = useQuery<Pick<AgentResolvedModel, 'model' | 'pinned' | 'agent_model'>>({
+    queryKey: ['agent-resolved-model', agentName, kind],
+    queryFn: () => api.agentResolvedModel(agentName, undefined, kind),
+    enabled: !!agentName,
+  })
+  return resolvedQ.data ? !!resolvedQ.data.agent_model : undefined
+}

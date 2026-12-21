@@ -5,10 +5,11 @@ import type { KiroCrewAgent } from '../../../components/AgentSelector'
 import { filterInteractiveModels, legacyCodexEffort, modelWithoutEffort } from '../../../hooks/useInteractiveModels'
 import { useDefaultEffort } from '../../../hooks/useDefaultEffort'
 import { useProjectGit } from '../../../hooks/useProjectGit'
-import { useSettingsDefaultModel } from '../../../hooks/useSettingsDefaultModel'
+import { useAgentSetsModel, useSettingsDefaultModel } from '../../../hooks/useSettingsDefaultModel'
 import { useSlotInheritedModel } from '../../../hooks/useSlotInheritedModel'
 import { i18nT } from '../../../i18n/t'
 import { effortInForce, effortOffOnAuto, modelSupportsEffort, selectionCapabilitiesFailed } from '../../../lib/effort'
+import { isUnpinnedModel } from '../../../lib/jevRoute'
 import { displayModel, modelChipMarker } from '../../../lib/model'
 import type { useProvider } from '../../../providers'
 import { modelHealthKey, useModelsUnconfirmed } from '../../../providers/modelListHealth'
@@ -29,6 +30,7 @@ interface ComposerChipsOptions {
   /** The roster the picker offers. */
   availableModels: ModelInfo[]
   codexPairModels: boolean
+  jevRouteOn?: boolean
   /** The slot's ACP capability answer, once known. */
   selectionCapabilities: Awaited<ReturnType<typeof api.chatSlotSelectionCapabilities>> | undefined
   selectionCapabilitiesQ: {
@@ -55,6 +57,7 @@ export function useComposerChips({
   provider,
   availableModels,
   codexPairModels,
+  jevRouteOn = false,
   selectionCapabilities,
   selectionCapabilitiesQ,
   dispatch,
@@ -179,6 +182,8 @@ export function useComposerChips({
   // The chip says `default` only for the Settings default; a model picked for
   // the user (Auto router, withheld pin's fallback) is marked `auto` instead.
   const chipDefault = useSettingsDefaultModel(_slotAgentName, codexPairModels, _slotKind)
+  const _routedAgentName = jevRouteOn && currentSlot && isUnpinnedModel(currentSlot.model) ? (currentSlot.agent || defaultAgent || 'default') : ''
+  const agentSetsModel = useAgentSetsModel(_routedAgentName, currentSlot?.agent_kind)
   const modelMarker = modelChipMarker(
     currentSlot?.model || '',
     shownModel,
@@ -218,7 +223,7 @@ export function useComposerChips({
   const _slotProject = currentSlot?.project || ''
   const { projectGit, projectGitError, projectBranch } = useProjectGit(_slotProject)
   return {
-    shownModel, _pinShownModel, chipDefault, modelMarker, effortSupported, effortLevelsOverride, effortAutoNote,
+    shownModel, _pinShownModel, chipDefault, modelMarker, agentSetsModel, effortSupported, effortLevelsOverride, effortAutoNote,
     _modelPinAgent, _modelPinActive, _modelPinPinned, pinModelToAgentMut,
     defaultEffort, effectiveEffort, effortNotOffered,
     _slotProject, projectGit, projectGitError, projectBranch,

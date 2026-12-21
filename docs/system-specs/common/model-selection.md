@@ -873,7 +873,10 @@ its own once the cache refreshes with a list that carries it.
   (`chat_api/slot_create._default_routes_new_chat`). Anything else starts it on
   plain inherit, so with consent off, no decision model, a governance denial or
   a session outside the sample nothing changes. The Background and Subagent role
-  rows do not offer it: `model.route` never routes their turns.
+  rows do not offer it: `model.route` never routes their turns. A chat that
+  later lands on an agent that pins a model, such as the Crew Mode conductor
+  after the welcome chip's switch, keeps `auto` and `jev_route` but is not
+  routed: the turn gate asks the same agent pin before routing (decisions.md).
 - Backends with `resolves_model_from_advertised_list` use their own advertised
   model namespace: their live session's model ids, then their persisted
   namespace cache (`_advertised_cc_models`), so "no session is up" is never read
