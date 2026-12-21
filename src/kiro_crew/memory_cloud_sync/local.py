@@ -332,8 +332,10 @@ class StoreLocal:
         """
         memory = self._memory()
         if self._private:
+            from kiro_crew.memory_stores import memory_store_namespace_lock
+
             vectors = self._vectors()
-            with vectors._db_lock:
+            with memory_store_namespace_lock(), vectors._db_lock:
                 vectors.db.execute("BEGIN IMMEDIATE")
                 try:
                     vectors._write_history(day, "")

@@ -8657,6 +8657,8 @@ The parent rechecks the selection and resolves its registered owner. After sign-
 
 The worker holds the POSIX gateway directory lock. It refuses saved memory, private stores, unrecognized backups, pending restores and roster conflicts. It validates the snapshot in private sibling storage before replacing the empty stores, removes derived indexes and old sync checkpoints, and merges the roster through the config endorsement writer. The provisioned engine, admission policy and vault stay in place. The last write is a private receipt. The worker checks its contents and the installed stores; the launch card requires the worker’s marker and an active service. A failed install is not retried or rolled back: delete the Crew and launch again.
 
+On refusal the importer does not publish memory, config or a receipt. A real policy denial still appends the normal security audit event. The first eligible gateway heartbeat can back up even an empty store, so eligibility checks the database and seeded documents inside a hot backup; its presence alone does not prove somebody saved memory. A member store that is still present always refuses import.
+
 The first sync registers a new identity and verifies the source owner again. If the gateway registered between provisioning and import, that separate empty registration remains in the account. The import neither forces registration nor deletes an existing registration. Launches without a selection follow the ordinary startup path.
 
 **Offline acceptance (repository root; no login, socket or cloud service).**

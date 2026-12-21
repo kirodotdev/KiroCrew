@@ -110,13 +110,13 @@ def _publish(home: Path, restored: Path, base: dict, receipt: dict) -> None:
     from kiro_crew.atomic_write import atomic_write
 
     roster = json.loads((restored / "config.json").read_bytes())
-    checks = {
-        p.relative_to(restored): _digest(p)
-        for leaf in ("memory.db", "workspace", "memory_stores", "memory_cloud_sync")
-        for root in [restored / leaf]
-        for p in ([root] if root.is_file() else root.rglob("*"))
-        if p.is_file()
-    }
+    if any(restored.glob("memory.db-*")):
+        raise ValueError("The staged global store is not closed")
+    checks = {Path("memory.db"): _digest(restored / "memory.db")}
+    for leaf in ("workspace", "memory_stores", "memory_cloud_sync"):
+        for path in (restored / leaf).rglob("*"):
+            if path.is_file():
+                checks[path.relative_to(restored)] = _digest(path)
     _install_stores(home, restored)
     _clear_indexes(home)
     _replace_sync(home, restored)
@@ -138,7 +138,7 @@ async def _stage(home: Path, source: str, owner: str, config: Any) -> None:
         raise cloud.CloudError("Restore", cloud.KIND_ACCOUNT_UNVERIFIED)
     with tempfile.TemporaryDirectory(dir=home.parent, prefix=".crew-import-") as directory:
         scratch = Path(directory)
-        base = launch_empty.inspect(home, config, scratch)
+        base = launch_empty.inspect(home, config, scratch, owner)
         restored = scratch / "restored"
         count = await restore._install(remote, source, restored)
         own = instance.recorded(restored / "memory_cloud_sync")

@@ -393,19 +393,24 @@ def _member_backups(root: Path, scratch: Path) -> None:
                         _refuse()
 
 
-def inspect(home: Path, config: Any, scratch: Path) -> dict:
+def inspect(home: Path, config: Any, scratch: Path, owner: str) -> dict:
     from kiro_crew import memory_backup
-    from kiro_crew.memory import PREFERENCES_FILE, PROJECTS_FILE, memory_dir
+    from kiro_crew.memory import PREFERENCES_FILE, PROJECTS_FILE, MemoryStore, memory_dir
     from kiro_crew.memory_cloud_sync import instance
+    from kiro_crew.memory_files import LocalMemoryFiles
     from kiro_crew.memory_provider.resolver import builtin_background_allowed
     from kiro_crew.memory_stores import MEMBER_BACKUPS_DIR_NAME
 
+    # Never overwrite a base home retired by an earlier version of the importer.
+    if _entries(home / "memory-generation"):
+        _refuse()
     if (
         not config.memory.migrated
         or not builtin_background_allowed(None, config)
         or memory_dir() != home / "workspace/memory"
         or set(config.memory_stores) - {"default"}
         or set(config.agents) - {"default"}
+        or type(MemoryStore()._files) is not LocalMemoryFiles
         or _reserved_bindings(home)
     ):
         _refuse()
@@ -425,9 +430,13 @@ def inspect(home: Path, config: Any, scratch: Path) -> dict:
     own = instance.recorded(sync)
     known = {"instance.json", "upload.claim", "status.json"}
     if own:
-        if own.source_id:
+        if own.source_id or own.owner_binding not in (None, owner):
             _refuse()
-        known.add("CREW-" + own.id + ".json")
+        checkpoint = "CREW-" + own.id + ".json"
+        previous = _read(sync / checkpoint, _MAX_CONFIG_BYTES)
+        if previous and json.loads(previous[0]).get("rows") != []:
+            _refuse()
+        known.add(checkpoint)
     if entries - known:
         _refuse()
     stores = home / "memory_stores"
