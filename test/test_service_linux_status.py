@@ -238,7 +238,7 @@ class TestLinuxControlPaths:
             ):
                 with pytest.raises(svc_linux.ServiceInstallError) as exc_info:
                     svc_linux.install()
-            assert "apparmor-utils" in str(exc_info.value), step
+            assert "apparmor package" in str(exc_info.value), step
 
     def test_install_propagates_failure_at_enable(self, monkeypatch):
         from kiro_crew.service import linux as svc_linux

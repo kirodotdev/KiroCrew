@@ -225,7 +225,11 @@ def parser_remedy(then: str = "run the same command again") -> str:
     It names no command: the operator may have used the bundled CLI path, a port
     override or an app path that needs checking, so the caller says what to do next.
     """
-    return f"Install apparmor-utils (apparmor_parser 4.x or newer), then {then}."
+    return (
+        "Install or upgrade the apparmor package (apparmor_parser 4.x or newer), "
+        f"then {then}."
+    )
+
 
 _STATUS_REMEDY = parser_remedy("install the launcher profile")
 
@@ -1347,7 +1351,7 @@ def launcher_status(exec_path: str | None = None) -> tuple[bool, str]:
             # The service profile needs the same parser, so name it first.
             first = (
                 f"The AppArmor profile cannot be installed yet: {blocked}. "
-                "Install apparmor-utils (apparmor_parser 4.x or newer) first. "
+                "Install or upgrade the apparmor package (apparmor_parser 4.x or newer) first. "
                 if isinstance(blocked := _parser_blocker(), BlockedReason)
                 else ""
             )

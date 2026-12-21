@@ -101,20 +101,20 @@ class TestAppArmorGate:
             assert outcome.ok is False
             assert "not needed" not in outcome.message
             assert text in outcome.message
-            assert "apparmor-utils" in outcome.message
+            assert "apparmor package" in outcome.message
         status_ok, status = aa.launcher_status("/opt/kiro/App.AppImage")
         assert status_ok is False
-        assert "apparmor-utils" in status
+        assert "apparmor package" in status
         assert "Run `kirocrew sandbox install-profile`" not in status
         # No target (a CLI user): the prerequisite is named before the service advice.
         monkeypatch.delenv("APPIMAGE", raising=False)
         _, bare = aa.launcher_status(None)
-        assert bare.index("apparmor-utils") < bare.index("kirocrew service install")
+        assert bare.index("apparmor package") < bare.index("kirocrew service install")
         # A moved app has a stale attachment; the prerequisite is still named.
         monkeypatch.setattr(aa, "installed_attachment", lambda *a, **k: "/old/App.AppImage")
         stale_ok, stale = aa.launcher_status("/opt/kiro/App.AppImage")
         assert stale_ok is False
-        assert "apparmor-utils" in stale
+        assert "apparmor package" in stale
         assert "then install the launcher profile" in stale
 
     def test_install_remedy_says_to_repeat_the_command(self, monkeypatch):

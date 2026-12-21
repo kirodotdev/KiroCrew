@@ -1181,7 +1181,7 @@ not an active LSM or when the sysctl is not `1`. So on Debian, Arch, RHEL and
 Amazon Linux nothing changes. When the sysctl is `1` but `apparmor_parser` is
 absent, unreadable or older than 4.x (the `userns` rule needs 4.x or newer),
 the profile is needed and cannot be installed: `kirocrew service install`
-prints a warning that names `apparmor-utils`, and `kirocrew sandbox
+prints a warning that names the `apparmor` package, and `kirocrew sandbox
 install-profile` exits 1.
 
 **Running the gateway outside systemd** (for example `kirocrew gateway` in a
