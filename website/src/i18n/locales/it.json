@@ -8848,7 +8848,7 @@
       "list_failed": "Impossibile leggere le attività in background di questa esecuzione",
       "scope_note": "Stop termina solo quell’attività. L’esecuzione continua.",
       "stop_failed_named": "Impossibile fermare {{name}}",
-      "stop_unknown_named": "Non è chiaro se {{name}} si sia fermato",
+      "stop_unknown_named": "{{name}} potrebbe essere ancora in corso. Premi di nuovo Ferma.",
       "stop_unconfirmed": "Arresto in corso… non ancora confermato"
     }
   },
@@ -8901,7 +8901,7 @@
       "next_prompt": "Prompt successivo di questa chat (fuori dai campi di testo)",
       "notifications_panel": "Pannello delle notifiche (fuori dai campi di testo)",
       "open_agent_monitor": "Apri il monitor degli agenti (subagenti)",
-      "move_running_commands_to_background": "Sposta i comandi in esecuzione in background",
+      "move_running_tasks_to_background": "Sposta in background le attività in corso",
       "open_settings": "Apri le impostazioni",
       "open_shortcuts_help": "Apri la guida alle scorciatoie",
       "previous_agent": "Agente precedente",
@@ -12111,11 +12111,12 @@
         "move_ended": "È terminata prima di potersi spostare",
         "move_not_movable": "Questa chiamata non può passare in background",
         "move_failed": "Impossibile spostare in background",
-        "move_all_moved": "I comandi in esecuzione sono passati in background.",
-        "move_all_partial": "Alcuni comandi in esecuzione sono passati in background; altri no.",
-        "move_all_none": "Nessun comando in esecuzione può passare in background.",
-        "move_all_failed": "Impossibile spostare i comandi in esecuzione in background.",
-        "panel_keys_tip": "X interrompe l'attività con il focus. Maiusc+X interrompe tutte le attività."
+        "move_all_moved": "Le attività in corso sono state spostate in background.",
+        "move_all_partial": "Alcune attività in corso sono state spostate in background; altre no.",
+        "move_all_none": "Nessuna attività in corso può passare in background.",
+        "move_all_waiting": "Un'attività in attesa della tua approvazione non può ancora passare in background.",
+        "move_all_failed": "Impossibile spostare in background le attività in corso.",
+        "panel_keys_tip": "X arresta l'attività evidenziata. Maiusc+X arresta tutte le attività in background in corso di questa chat, anche quelle non ancora elencate, e il turno dell'agente per un'attività in background."
       }
     },
     "chatPage": {

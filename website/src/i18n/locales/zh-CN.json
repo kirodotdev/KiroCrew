@@ -8526,7 +8526,7 @@
       "list_failed": "无法读取此次运行的后台任务",
       "scope_note": "Stop 只结束这一个任务，运行会继续。",
       "stop_failed_named": "无法停止 {{name}}",
-      "stop_unknown_named": "无法确定 {{name}} 是否已停止",
+      "stop_unknown_named": "{{name}} 可能仍在运行。请再按一次“停止”。",
       "stop_unconfirmed": "正在停止… 尚未确认"
     }
   },
@@ -8579,7 +8579,7 @@
       "next_prompt": "当前聊天的下一个提示词（不在文本框中时）",
       "notifications_panel": "通知面板（不在文本框中时）",
       "open_agent_monitor": "打开代理监视器（子代理）",
-      "move_running_commands_to_background": "把运行中的命令移到后台",
+      "move_running_tasks_to_background": "将运行中的任务移到后台",
       "open_settings": "打开设置",
       "open_shortcuts_help": "打开快捷键帮助",
       "previous_agent": "上一个代理",
@@ -11589,11 +11589,12 @@
         "move_ended": "它在移动前已结束",
         "move_not_movable": "这个调用无法移到后台",
         "move_failed": "无法移到后台",
-        "move_all_moved": "运行中的命令已移到后台。",
-        "move_all_partial": "部分运行中的命令已移到后台，其余的没能移走。",
-        "move_all_none": "没有可以移到后台的运行中命令。",
-        "move_all_failed": "无法把运行中的命令移到后台。",
-        "panel_keys_tip": "X 停止焦点所在的任务，Shift+X 停止全部任务。"
+        "move_all_moved": "运行中的任务已移到后台。",
+        "move_all_partial": "部分运行中的任务已移到后台，其余未能移动。",
+        "move_all_none": "没有可以移到后台的运行中任务。",
+        "move_all_waiting": "等待你批准的任务暂时不能移到后台。",
+        "move_all_failed": "无法将运行中的任务移到后台。",
+        "panel_keys_tip": "X 停止带轮廓的任务。Shift+X 停止此对话中全部运行中后台任务（含尚未列出者），以及代理为后台任务开启的轮次。"
       }
     },
     "chatPage": {

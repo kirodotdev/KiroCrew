@@ -5032,7 +5032,7 @@
       "list_failed": "Couldn't read this run's background tasks",
       "scope_note": "Stop ends only that task. The run keeps going.",
       "stop_failed_named": "Couldn't stop {{name}}",
-      "stop_unknown_named": "Couldn't tell whether {{name}} stopped",
+      "stop_unknown_named": "{{name}} may still be running. Press Stop to try again.",
       "stop_unconfirmed": "Stopping… not confirmed yet"
     }
   },
@@ -5078,7 +5078,7 @@
       "next_prompt": "Next prompt in this chat (outside text fields)",
       "notifications_panel": "Notifications panel (outside text fields)",
       "open_agent_monitor": "Open agent monitor (subagents)",
-      "move_running_commands_to_background": "Move running commands to the background",
+      "move_running_tasks_to_background": "Move running tasks to the background",
       "open_settings": "Open settings",
       "open_shortcuts_help": "Open shortcuts help",
       "previous_agent": "Previous agent",
@@ -6908,11 +6908,12 @@
         "move_ended": "It ended before it could move",
         "move_not_movable": "This call can't move to the background",
         "move_failed": "Couldn't move it to the background",
-        "move_all_moved": "Running commands moved to the background.",
-        "move_all_partial": "Some running commands moved to the background; others could not.",
-        "move_all_none": "No running command can move to the background.",
-        "move_all_failed": "Couldn't move the running commands to the background.",
-        "panel_keys_tip": "X stops the task that has focus. Shift+X stops all tasks."
+        "move_all_moved": "Running tasks moved to the background.",
+        "move_all_partial": "Some running tasks moved to the background; others could not.",
+        "move_all_none": "No running task can move to the background.",
+        "move_all_waiting": "A task that waits for your approval can't move to the background yet.",
+        "move_all_failed": "Couldn't move the running tasks to the background.",
+        "panel_keys_tip": "X stops the outlined task. Shift+X stops every running background task in this chat, also one not listed yet, and the agent's turn for a background task."
       }
     },
     "chatPage": {

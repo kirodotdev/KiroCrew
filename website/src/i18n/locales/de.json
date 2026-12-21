@@ -8687,7 +8687,7 @@
       "list_failed": "Die Hintergrundaufgaben dieses Laufs konnten nicht gelesen werden",
       "scope_note": "Stop beendet nur diese Aufgabe. Der Lauf geht weiter.",
       "stop_failed_named": "{{name}} konnte nicht gestoppt werden",
-      "stop_unknown_named": "Unklar, ob {{name}} gestoppt wurde",
+      "stop_unknown_named": "{{name}} läuft vielleicht noch. Drücke erneut auf Stoppen.",
       "stop_unconfirmed": "Wird gestoppt… noch nicht bestätigt"
     }
   },
@@ -8740,7 +8740,7 @@
       "next_prompt": "Nächster Prompt in diesem Chat (außerhalb von Textfeldern)",
       "notifications_panel": "Benachrichtigungs-Panel (außerhalb von Textfeldern)",
       "open_agent_monitor": "Agenten-Monitor öffnen (Subagenten)",
-      "move_running_commands_to_background": "Laufende Befehle in den Hintergrund verschieben",
+      "move_running_tasks_to_background": "Laufende Aufgaben in den Hintergrund verschieben",
       "open_settings": "Einstellungen öffnen",
       "open_shortcuts_help": "Hilfe zu Tastenkürzeln öffnen",
       "previous_agent": "Vorheriger Agent",
@@ -11850,11 +11850,12 @@
         "move_ended": "Es endete, bevor es verschoben werden konnte",
         "move_not_movable": "Dieser Aufruf kann nicht in den Hintergrund",
         "move_failed": "Konnte nicht in den Hintergrund verschoben werden",
-        "move_all_moved": "Laufende Befehle wurden in den Hintergrund verschoben.",
-        "move_all_partial": "Einige laufende Befehle wurden in den Hintergrund verschoben, andere nicht.",
-        "move_all_none": "Kein laufender Befehl kann in den Hintergrund verschoben werden.",
-        "move_all_failed": "Die laufenden Befehle konnten nicht in den Hintergrund verschoben werden.",
-        "panel_keys_tip": "X stoppt die Aufgabe mit dem Fokus. Umschalt+X stoppt alle Aufgaben."
+        "move_all_moved": "Laufende Aufgaben wurden in den Hintergrund verschoben.",
+        "move_all_partial": "Einige laufende Aufgaben wurden in den Hintergrund verschoben, andere nicht.",
+        "move_all_none": "Keine laufende Aufgabe kann in den Hintergrund verschoben werden.",
+        "move_all_waiting": "Eine Aufgabe, die auf deine Freigabe wartet, kann noch nicht in den Hintergrund.",
+        "move_all_failed": "Die laufenden Aufgaben konnten nicht in den Hintergrund verschoben werden.",
+        "panel_keys_tip": "X stoppt die umrandete Aufgabe. Umschalt+X stoppt jede laufende Hintergrundaufgabe in diesem Chat, auch eine noch nicht gelistete, und den Turn des Agenten für eine Hintergrundaufgabe."
       }
     },
     "chatPage": {
