@@ -377,6 +377,13 @@ def _read_theme_card_manifest(source: Any) -> tuple[dict[str, Any] | None, str |
     emoji = manifest.get("emoji", _THEME_DEFAULT_EMOJI)
     if not isinstance(emoji, str):
         return None, "invalid theme manifest"
+    try:
+        # The card stores both as UTF-8; JSON accepts an escaped lone surrogate
+        # that cannot be encoded, so refuse it here rather than at the store.
+        name.encode("utf-8")
+        emoji.encode("utf-8")
+    except UnicodeEncodeError:
+        return None, "invalid theme manifest"
 
     identity = _theme_identity_source(manifest)
     slug = _slugify_theme_name(identity)

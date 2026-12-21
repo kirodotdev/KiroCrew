@@ -150,6 +150,15 @@ def test_preview_refuses_a_linked_manifest(tmp_path, monkeypatch):
     assert "error" in theme_handlers.preview_theme_install(_source(pack))
 
 
+@pytest.mark.parametrize("field", ["name", "emoji"])
+def test_preview_refuses_manifest_text_that_is_not_utf8(tmp_path, monkeypatch, field):
+    _isolate_themes(tmp_path, monkeypatch)
+    pack = _make_theme(tmp_path / "source")
+    _edit_manifest(pack, **{field: "Pack \ud800"})
+
+    assert "error" in theme_handlers.preview_theme_install(_source(pack))
+
+
 def test_refused_proposal_returns_fixed_text_not_manifest_content(monkeypatch):
     planted = "manifest says secret-value"
     monkeypatch.setattr(theme_handlers, "_theme_install_admission", lambda: None)

@@ -7724,7 +7724,7 @@
       "primary_template_update": "টেমপ্লেট সেভ করো",
       "primary_template_mcp_server": "সার্ভার যোগ করো",
       "primary_theme_install": "থিম ইনস্টল করো",
-      "risk_theme_install": "লেভেল ২ থিম ড্যাশবোর্ডের ভিতরে স্ক্রিপ্ট চালাতে পারে।",
+      "risk_theme_install": "লেভেল 2 থিম ড্যাশবোর্ডের ভিতরে স্ক্রিপ্ট চালাতে পারে।",
       "primary_trust_app": "অ্যাপকে বিশ্বাস করো",
       "reason_label": "{{name}}-এর কারণ",
       "refresh_preview": "প্রিভিউ রিফ্রেশ করো",
