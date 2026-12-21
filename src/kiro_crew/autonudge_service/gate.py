@@ -723,8 +723,8 @@ async def _publish_pr_observation(
             ident = str(row.get("id", ""))
             body_digest = str(row.get("body_digest", "") or "")
             ids.append(ident)
-            if body_digest:
-                bodies[ident] = body_digest
+            # Kept even when empty: a blank review that later gains text is an edit.
+            bodies[ident] = body_digest
             prior_body = seen_bodies.get(ident)
             edited = isinstance(prior_body, str) and prior_body != body_digest
             row["first_seen_this_tick"] = ident not in seen or edited
@@ -787,9 +787,8 @@ async def _publish_pr_observation(
     # exactly as it was.
     kept_ids = ids[:_JUDGE_PR_SEEN_REMARKS]
     staged_baseline: dict = {"digest": this_digest, "remarks": kept_ids}
-    kept_bodies = {ident: bodies[ident] for ident in kept_ids if ident in bodies}
-    if kept_bodies:
-        staged_baseline["bodies"] = kept_bodies
+    if kept_ids:
+        staged_baseline["bodies"] = {ident: bodies[ident] for ident in kept_ids}
     if settled:
         staged_baseline["settled"] = settled
     return unchanged, staged_baseline

@@ -182,9 +182,9 @@ def _bounded_judge_pr_seen(raw: object) -> dict:
         if isinstance(ident, str) and ident.strip():
             ids.append(ident.strip()[:_JUDGE_MAX_TARGET_CHARS])
     out["remarks"] = ids
-    # One body digest per RETAINED id, so the map is bounded by the id cap. A digest
-    # dropped here only makes that remark's edit invisible for one baseline, the
-    # id-only freshness every stored row had before digests were kept.
+    # One body digest per RETAINED id, so the map is bounded by the id cap. An empty
+    # digest is kept: it is a blank body, and text added to it later is an edit. A
+    # digest dropped here falls back to id-only freshness for that remark.
     stored_bodies = raw.get("bodies")
     retained = set(ids)
     bodies = {
@@ -193,7 +193,6 @@ def _bounded_judge_pr_seen(raw: object) -> dict:
         if isinstance(ident, str)
         and ident.strip()[:_JUDGE_MAX_TARGET_CHARS] in retained
         and isinstance(digest, str)
-        and digest.strip()
     }
     if bodies:
         out["bodies"] = bodies

@@ -1,10 +1,10 @@
-"""An edited remark the judge already saw counts as fresh evidence (#56466).
+"""An edited remark the judge already saw counts as fresh evidence.
 
-Freshness was keyed on the remark id alone, so a reviewer editing a judged comment
-produced a body the scrub could refuse without that refusal counting as fresh: a
-quiet verdict on the rest of the pull request then held the wake until the
-quiet-streak floor. The judged baseline keeps one body digest per remark beside the
-ids, and a changed digest reads as new.
+Keyed on the remark id alone, a reviewer editing a judged comment produces a body
+the scrub can refuse without that refusal counting as fresh, and a quiet verdict on
+the rest of the pull request holds the wake until the quiet-streak floor. The judged
+baseline keeps one body digest per remark beside the ids, and a changed digest reads
+as new.
 """
 
 from __future__ import annotations
@@ -108,6 +108,14 @@ def test_a_refused_edit_of_a_judged_remark_counts_as_a_fresh_refusal(tmp_path) -
     assert refusals.get("scrubbed_fresh") == 1, "so the tick must not read as calm"
 
 
+def test_text_added_to_a_blank_judged_remark_is_fresh(tmp_path) -> None:
+    """A blank review has an empty digest, and that empty digest is still a baseline."""
+    _row, baseline = _publish(tmp_path, {}, "")
+    assert baseline["bodies"] == {"comment:C1": ""}
+    edited, _ = _publish(tmp_path, baseline, "please rename the flag")
+    assert edited["first_seen_this_tick"] is True
+
+
 def test_a_baseline_from_before_body_digests_keeps_id_only_freshness(tmp_path) -> None:
     """A stored baseline with no ``bodies`` cannot tell an edit, so it wakes no extra turn."""
     row, after = _publish(tmp_path, {"digest": "x" * 16, "remarks": ["comment:C1"]}, "anything")
@@ -121,10 +129,10 @@ def test_the_loader_bounds_stored_body_digests_to_retained_ids() -> None:
     loaded = _an._bounded_judge_pr_seen(
         {
             "digest": "a" * 16,
-            "remarks": ["c1", "c2"],
-            "bodies": {"c1": "d" * 9_000, "c2": 7, "gone": "abc", 5: "abc"},
+            "remarks": ["c1", "c2", "c3"],
+            "bodies": {"c1": "d" * 9_000, "c2": 7, "c3": "", "gone": "abc", 5: "abc"},
         }
     )
-    assert loaded["bodies"] == {"c1": "d" * _an._JUDGE_PR_SEEN_DIGEST_CHARS}
+    assert loaded["bodies"] == {"c1": "d" * _an._JUDGE_PR_SEEN_DIGEST_CHARS, "c3": ""}
     for raw in ("abc", ["c1"], None):
         assert "bodies" not in _an._bounded_judge_pr_seen({"remarks": ["c1"], "bodies": raw})
