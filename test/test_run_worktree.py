@@ -360,6 +360,27 @@ def test_a_clean_worktree_with_an_empty_submodule_folder_is_removed(projects, tm
     assert not os.path.exists(made.path)
 
 
+def test_the_head_tree_read_names_no_submodule_path(projects, tmp_path, monkeypatch):
+    """Hundreds of submodule paths on one ``ls-tree`` line can pass Windows'
+    32,767-character limit; the read takes the whole tree instead."""
+    root, repo = projects
+    _add_submodules(repo, tmp_path, "vendor/one", "vendor/two")
+    made = cw.make_run_worktree(repo, RUN_A, [root])
+    wt = cw._wt()
+    real = wt._run_git
+    argvs: list[list[str]] = []
+
+    def spy(argv, *args, **kwargs):
+        argvs.append(list(argv))
+        return real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(wt, "_run_git", spy)
+    report = cw.remove_run_worktree(made.path, made.base, RUN_A)
+    assert report.removed and report.kept_because == ""
+    reads = [argv for argv in argvs if "ls-tree" in argv]
+    assert reads and all(not any("vendor/" in arg for arg in argv) for argv in reads)
+
+
 def test_a_missing_submodule_folder_is_left_to_gits_own_refusal(projects, tmp_path):
     """``git worktree remove`` itself refuses a tree whose submodule folder is gone."""
     root, repo = projects

@@ -569,8 +569,10 @@ def submodule_keep_reason(wt, dest: str) -> str:
     for path in staged:
         if _holds_anything(dest, path):
             return f"it holds files in a submodule folder ({_shown(path)})"
+    # The whole tree, no pathspecs: hundreds of submodule paths on one command
+    # line can pass Windows' 32,767-character limit and keep a clean worktree.
     tree = wt._run_git(
-        ["--literal-pathspecs", "ls-tree", "-r", "-z", "HEAD", "--", *staged],
+        ["ls-tree", "-r", "-z", "HEAD"],
         dest,
         stdout_decoder=utf8_path_stdout,
     )
