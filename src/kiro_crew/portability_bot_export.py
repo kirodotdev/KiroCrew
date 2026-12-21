@@ -621,11 +621,11 @@ def linked_members_fields(mc_real: str) -> dict[str, Any]:
     ancestors (:func:`iter_bot_store_files`), so no record, briefing or pinned package
     below such a root is found and none is carried. ``bot_member_stores_not_carried``
     (:data:`MEMBER_STORES_NOT_CARRIED`) says so, with the reason word the snapshot
-    records for the same root (``snapshot_archive.SKIP_LINKED_TREE_ROOT``); without it
+    records for the same root (``snapshot.SKIP_LINKED_TREE_ROOT``); without it
     the import would read an archive that holds no store of a Bot as a Bot that had
     none. ``{}`` when ``members`` is a real directory or is not there.
     """
-    from kiro_crew.snapshot_archive import SKIP_LINKED_TREE_ROOT
+    from kiro_crew.snapshot import SKIP_LINKED_TREE_ROOT
 
     if not platform_compat.is_link_or_junction(os.path.join(mc_real, MEMBERS_DIR_NAME)):
         return {}
