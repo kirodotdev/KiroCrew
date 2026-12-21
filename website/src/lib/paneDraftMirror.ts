@@ -120,16 +120,7 @@ function storesOf(win: Window): Record<DraftArea, Storage> {
 /** Ask the host for this pane's drafts and write them back into the area each
  *  came from. Resolves when they arrive or after a short wait, so a host without
  *  a copy only delays the boot by that wait. */
-export interface MirrorOptions {
-  /** The host's origin when it is not the pane's own URL (a loopback pane on
-   *  its own port, whose parent is the hub). */
-  host?: string
-  /** Seed only keys this document's storage does not hold: a loopback pane's
-   *  storage persists, and its own copy is the newer one. */
-  onlyMissing?: boolean
-}
-
-export function seedPaneDrafts(win: Window = window, stores: Record<DraftArea, Storage> = storesOf(win), opts: MirrorOptions = {}): Promise<void> {
+export function seedPaneDrafts(win: Window = window, stores: Record<DraftArea, Storage> = storesOf(win)): Promise<void> {
   const parent = win.parent
   if (!parent || parent === win) return Promise.resolve()
   return new Promise(resolve => {
@@ -147,7 +138,6 @@ export function seedPaneDrafts(win: Window = window, stores: Record<DraftArea, S
         for (const area of AREAS) {
           for (const [key, value] of Object.entries(set[area])) {
             registered[area].keys.add(key)
-            if (opts.onlyMissing && stores[area].getItem(key) !== null) continue
             stores[area].setItem(key, value)
           }
         }
@@ -156,14 +146,14 @@ export function seedPaneDrafts(win: Window = window, stores: Record<DraftArea, S
     }
     const timer = setTimeout(done, SEED_WAIT_MS)
     win.addEventListener('message', onMessage)
-    parent.postMessage({ type: DRAFTS_REQUEST, v: 1 }, opts.host ?? hostOrigin(win))
+    parent.postMessage({ type: DRAFTS_REQUEST, v: 1 }, hostOrigin(win))
   })
 }
 
 /** Send this pane's drafts to the host after each change to a draft key in
  *  either area. A set past the bound is sent as `null`, so the host drops its
  *  older copy instead of restoring text the person has since replaced. */
-export function mirrorPaneDrafts(win: Window = window, stores: Record<DraftArea, Storage> = storesOf(win), opts: MirrorOptions = {}): void {
+export function mirrorPaneDrafts(win: Window = window, stores: Record<DraftArea, Storage> = storesOf(win)): void {
   const parent = win.parent
   if (!parent || parent === win) return
   let timer: ReturnType<typeof setTimeout> | null = null
@@ -174,7 +164,7 @@ export function mirrorPaneDrafts(win: Window = window, stores: Record<DraftArea,
   const flush = () => {
     if (timer !== null) clearTimeout(timer)
     timer = null
-    parent.postMessage({ type: DRAFTS_MESSAGE, v: 1, drafts: snapshot(stores) }, opts.host ?? hostOrigin(win))
+    parent.postMessage({ type: DRAFTS_MESSAGE, v: 1, drafts: snapshot(stores) }, hostOrigin(win))
   }
   // Capture phase, registered before the app boots: the flag is up before any
   // later unload handler (the composer's final save) writes its drafts. A
@@ -194,29 +184,11 @@ export function mirrorPaneDrafts(win: Window = window, stores: Record<DraftArea,
       if (timer !== null) return
       timer = setTimeout(flush, MIRROR_DEBOUNCE_MS)
     }
-    if (typeof Storage !== 'undefined' && storage instanceof Storage) {
-      // Native Web Storage (a loopback pane): assigning `setItem` on the
-      // instance only stores an item named "setItem", so hook the prototype.
-      hookNativeStorage(Object.getPrototypeOf(storage) as Storage)
-      nativeWrites.set(storage, schedule)
-      continue
-    }
     const setItem = storage.setItem.bind(storage)
     const removeItem = storage.removeItem.bind(storage)
     storage.setItem = (key: string, value: string) => { setItem(key, value); schedule(key) }
     storage.removeItem = (key: string) => { removeItem(key); schedule(key) }
   }
-}
-
-// The native stores being mirrored, and what each write tells the mirror.
-const nativeWrites = new Map<Storage, (key: string) => void>()
-const hookedProtos = new WeakSet<object>()
-function hookNativeStorage(proto: Storage): void {
-  if (hookedProtos.has(proto)) return
-  hookedProtos.add(proto)
-  const { setItem, removeItem } = proto
-  proto.setItem = function (this: Storage, key: string, value: string) { setItem.call(this, key, value); nativeWrites.get(this)?.(key) }
-  proto.removeItem = function (this: Storage, key: string) { removeItem.call(this, key); nativeWrites.get(this)?.(key) }
 }
 
 // ── in the host dashboard ────────────────────────────────────────────────

@@ -41,8 +41,7 @@ import { readPaneSlot } from '../lib/paneLastSlot'
 import { setWarm, type WarmConn } from '../store/instancesSlice'
 import type { AppDispatch } from '../store'
 import { errMessage } from '../utils/thunkError'
-import { DRAFTS_MESSAGE, DRAFTS_REQUEST, forgetClosedPaneDrafts, handlePaneDraftMessage } from '../lib/paneDraftMirror'
-import { isEmbeddableLoopbackOrigin } from '../lib/tunnelOrigin'
+import { DRAFTS_MESSAGE, forgetClosedPaneDrafts, handlePaneDraftMessage } from '../lib/paneDraftMirror'
 
 /** What a refused mint says on the pane. The remote-version refusal is the one a
  *  person can act on, so it is shown in their language with the next step; any
@@ -150,24 +149,11 @@ export function usePaneRelayCapability(
   // capability, so one pane can never read or overwrite another's.
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
-      if (!e.data || typeof e.data !== 'object' || !e.source) return
-      // A loopback pane (its own port) mirrors too, so a reconnect that moves its
-      // forward to a new port, a new origin with empty storage, gets its drafts
-      // back. Attributed by the sending frame and the port its origin names.
-      let loopbackPort = 0
-      if (e.origin !== 'null') {
-        let u: URL
-        try { u = new URL(e.origin) } catch { return }
-        if (!isEmbeddableLoopbackOrigin(u.protocol, u.hostname)) return
-        if (e.data.type !== DRAFTS_MESSAGE && e.data.type !== DRAFTS_REQUEST) return
-        loopbackPort = Number(u.port)
-      }
+      if (e.origin !== 'null' || !e.data || typeof e.data !== 'object' || !e.source) return
       const frame = [...document.querySelectorAll('iframe')].find(f => f.contentWindow === e.source)
       const path = frame ? new URL(frame.src, window.location.href).pathname : ''
       let id = frame ? Object.keys(warmRef.current).find(k => {
-        const w = warmRef.current[k]
-        if (loopbackPort) return !w?.relayCapability && w?.port === loopbackPort
-        const cap = w?.relayCapability
+        const cap = warmRef.current[k]?.relayCapability
         return !!cap && path.includes(`/instance-pane/${encodeURIComponent(cap)}/`)
       }) : undefined
       if (id) {

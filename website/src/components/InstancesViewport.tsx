@@ -98,7 +98,7 @@ import { LINUX_CAPTION_CONTROLS_WIDTH, LINUX_CAPTION_RESERVE_PX, TRAFFIC_LIGHT_I
 import { isEmbeddedPane } from '../lib/embedded'
 import { PANE_ACTIVE_SLOT_TYPE, readPaneSlot, rememberPaneSlot } from '../lib/paneLastSlot'
 import ErrorNotice from './ErrorNotice'
-import { KeptPaneCard, holdKeptSrc, keptPaneView, releaseKept, useKeptOfflineState, useKeptPaneRecovery } from './KeptOfflinePane'
+import { KeptPaneCard, armHold, holdKeptSrc, keptPaneView, releaseKept, useKeptOfflineState, useKeptPaneRecovery } from './KeptOfflinePane'
 import { errMessage } from '../utils/thunkError'
 import { reportInstanceFailure } from '../utils/instanceFailureReport'
 import { instancesPollInterval } from '../utils/instancesDisabled'
@@ -1632,7 +1632,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
   // time: its JSX branch fires on `showNonLoopbackCard`, and the two overlay
   // branches carry `&& !showNonLoopbackCard` so neither paints over it.
   const { keep: keepOfflinePane, showCard: showKeptCard } = keptPaneView(kept, activeId, {
-    warm: activeId !== null && !!warm[activeId], live: activeLive, timedOut: activeTimedOut, ready: activeReady, src: activeId ? srcCacheRef.current[activeId]?.src : undefined,
+    warm: activeId !== null && !!warm[activeId], live: activeLive, timedOut: activeTimedOut, ready: activeReady,
   })
   const showPanel = activeId !== null && (!warm[activeId] || !activeLive || activeTimedOut) && !keepOfflinePane
   // Loading overlay: the active pane is warm and the backend says connected,
@@ -1866,7 +1866,7 @@ export default function InstancesViewport({ macInset = false }: { macInset?: boo
       )}
       {showKeptCard && activeId && (
         <KeptPaneCard name={nameFor(activeId)} connecting={panelConnecting} error={panelError} report={panelReport}
-          onReconnect={() => connectMutation.mutate({ id: activeId, rebuild: false })} onHandoff={() => dispatch(setActiveId(null))} />
+          onReconnect={() => { const disarm = armHold(keptRefs, activeId, srcCacheRef.current[activeId]?.src); connectMutation.mutate({ id: activeId, rebuild: false }, { onSettled: () => { setTimeout(disarm, 0) } }) }} onHandoff={() => dispatch(setActiveId(null))} />
       )}
       {showLoading && !showNonLoopbackCard && !activeRelayMintError && activeId && (
         <div className="absolute inset-0 flex flex-col bg-bg">

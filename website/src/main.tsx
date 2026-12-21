@@ -34,7 +34,6 @@ import { StandaloneRouteRecorder } from './components/StandaloneRouteRecorder'
 import { restoreStandaloneLastRoute } from './lib/standaloneLastRoute'
 import { initRum } from './rum'
 import { isEmbeddedPane } from './lib/embedded'
-import { isEmbeddableHubOrigin } from './lib/tunnelOrigin'
 import { BASE_PATH, appPathname, isRelayedPane } from './lib/basePath'
 import { mirrorPaneDrafts, seedPaneDrafts } from './lib/paneDraftMirror'
 import { appPopoutRouterBasename } from './utils/appPopoutRoute'
@@ -366,67 +365,42 @@ function boot(startSync: boolean): void {
   })
 }
 
-function start(): void {
-  if (isRelayedPane()) {
-    // A relayed pane's storage is an in-memory stand-in that starts empty on every
-    // load, so the reload the paths below take after a restore would hydrate and
-    // reload again forever. It restores the remote's preferences once into that
-    // storage and boots without a reload or a sync (the relay denies the write).
-    // shortcut: a preference a module read at import time keeps its default here
-    // until the pane is opened directly; restore before those imports to upgrade.
-    // Its unsent drafts come back from the host first (paneDraftMirror), so the
-    // composer reads them on mount, and every later change is mirrored back.
-    void seedPaneDrafts()
-      .then(() => { mirrorPaneDrafts(); return hydrateUiPrefs() })
-      .then(() => boot(false), () => boot(false))
-  } else if (needsHydrate()) {
-    void hydrateUiPrefs().then(
-      (restored) => {
-        if (restored > 0) reloadKeepingSafe()
-        else boot(!needsHydrate())
-      },
-      () => boot(false),
-    )
-  } else if (hasUnreconciledKeys()) {
-    // A WARM profile whose build upgrade added keys to DURABLE_PREF_KEYS: read
-    // the host's copy of the new keys before the first flush may run, or a
-    // default a hook persists on mount would overwrite the value another origin
-    // backed up (growth-gap issue 9491). Same shape as the cold path above --
-    // reload when something was written locally (module-scope readers already
-    // captured the pre-restore value), and do NOT sync after a failure (the
-    // next boot retries; flushing unreconciled keys is the clobber itself).
-    // Runs once per allowlist growth, not per boot: success records the roster.
-    void reconcileNewDurableKeys().then(
-      (restored) => {
-        if (restored > 0) reloadKeepingSafe()
-        else boot(restored === 0)
-      },
-      () => boot(false),
-    )
-  } else {
-    boot(true)
-  }
-}
-
-// A loopback pane (a remote crew in another dashboard, on its own port) keeps
-// its drafts in its own storage, and mirrors them to the hub as a relayed pane
-// does: a reconnect that moves the forward to another port opens a new origin
-// with empty storage, and the copy brings the unsent text back. Only keys this
-// document lacks are seeded, so the pane's own copy wins.
-const loopbackHost = isEmbeddedPane() && !isRelayedPane() ? referrerOrigin() : ''
-if (loopbackHost) {
-  void seedPaneDrafts(window, undefined, { host: loopbackHost, onlyMissing: true })
-    .then(() => { mirrorPaneDrafts(window, undefined, { host: loopbackHost }) })
-    .then(start, start)
+if (isRelayedPane()) {
+  // A relayed pane's storage is an in-memory stand-in that starts empty on every
+  // load, so the reload the paths below take after a restore would hydrate and
+  // reload again forever. It restores the remote's preferences once into that
+  // storage and boots without a reload or a sync (the relay denies the write).
+  // shortcut: a preference a module read at import time keeps its default here
+  // until the pane is opened directly; restore before those imports to upgrade.
+  // Its unsent drafts come back from the host first (paneDraftMirror), so the
+  // composer reads them on mount, and every later change is mirrored back.
+  void seedPaneDrafts()
+    .then(() => { mirrorPaneDrafts(); return hydrateUiPrefs() })
+    .then(() => boot(false), () => boot(false))
+} else if (needsHydrate()) {
+  void hydrateUiPrefs().then(
+    (restored) => {
+      if (restored > 0) reloadKeepingSafe()
+      else boot(!needsHydrate())
+    },
+    () => boot(false),
+  )
+} else if (hasUnreconciledKeys()) {
+  // A WARM profile whose build upgrade added keys to DURABLE_PREF_KEYS: read
+  // the host's copy of the new keys before the first flush may run, or a
+  // default a hook persists on mount would overwrite the value another origin
+  // backed up (growth-gap issue 9491). Same shape as the cold path above --
+  // reload when something was written locally (module-scope readers already
+  // captured the pre-restore value), and do NOT sync after a failure (the
+  // next boot retries; flushing unreconciled keys is the clobber itself).
+  // Runs once per allowlist growth, not per boot: success records the roster.
+  void reconcileNewDurableKeys().then(
+    (restored) => {
+      if (restored > 0) reloadKeepingSafe()
+      else boot(restored === 0)
+    },
+    () => boot(false),
+  )
 } else {
-  start()
-}
-
-// The hub that framed this pane, and only a loopback one (the set a pane relays
-// to): drafts never go to a framer outside it.
-function referrerOrigin(): string {
-  try {
-    const origin = document.referrer ? new URL(document.referrer).origin : ''
-    return isEmbeddableHubOrigin(origin) ? origin : ''
-  } catch { return '' }
+  boot(true)
 }

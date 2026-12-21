@@ -22,33 +22,28 @@ export interface KeptOfflineState {
    *  tunnel status lags the pane by a poll, and the pane knows it is back. */
   paneOnline: Record<string, boolean>
   setPaneOnline: (id: string, online: boolean) => void
-  /** Kept panes, by the src their page was loaded from. A reconnect re-mints
-   *  the credential; the mounted document keeps working on its session, so a
-   *  credential change on the same port must not navigate it (`holdKeptSrc`). */
-  keptRef: MutableRefObject<Record<string, string>>
-  /** Kept panes whose reconnect re-mint `holdKeptSrc` has already absorbed. */
-  absorbedRef: MutableRefObject<Record<string, boolean>>
-  /** Panes released for an auth-recovery mint: not kept again this outage. */
-  releasedRef: MutableRefObject<Record<string, boolean>>
-  /** The refs above, as one object that never changes identity. */
+  /** The one-shot holds, as one object that never changes identity. */
   refs: KeptRefs
 }
-type KeptRefs = Pick<KeptOfflineState, 'keptRef' | 'absorbedRef' | 'releasedRef'>
+interface KeptRefs {
+  /** Armed by the card's Reconnect: the src of the page it keeps. The next
+   *  same-port mint for that page does not navigate it (`holdKeptSrc`). */
+  hold: Record<string, string>
+  /** A mint `holdKeptSrc` just held: its page never left, so it is still ready. */
+  heldReady: Record<string, string>
+}
 
 export function useKeptOfflineState(): KeptOfflineState {
   const [paneOnline, setOnline] = useState<Record<string, boolean>>({})
   const readsRef = useRef<Record<string, boolean>>({})
-  const keptRef = useRef<Record<string, string>>({})
-  const absorbedRef = useRef<Record<string, boolean>>({})
-  const releasedRef = useRef<Record<string, boolean>>({})
   const queryClient = useQueryClient()
   const setPaneOnline = useCallback((id: string, online: boolean) => {
     setOnline(prev => (prev[id] === online ? prev : { ...prev, [id]: online }))
     // Back: ask for the tunnel status now instead of at the next poll.
     if (online) void queryClient.invalidateQueries({ queryKey: ['instances'] })
   }, [queryClient])
-  const refs = useRef<KeptRefs>({ keptRef, absorbedRef, releasedRef }).current
-  return { readsRef, paneOnline, setPaneOnline, keptRef, absorbedRef, releasedRef, refs }
+  const refs = useRef<KeptRefs>({ hold: {}, heldReady: {} }).current
+  return { readsRef, paneOnline, setPaneOnline, refs }
 }
 
 /** Whether the active pane is kept, and whether its card shows. A pane that has
@@ -57,41 +52,48 @@ export function useKeptOfflineState(): KeptOfflineState {
  *  (lib/offlineReading). The panel stays for a pane that never loaded, or whose
  *  load timed out, where there is nothing to read. Only a page that announced it
  *  reads offline (EmbeddedHostBridge) is kept: an older crew's page covers itself
- *  with a local-gateway notice, so it still gets the panel. Records the src the
- *  kept page was loaded from, which is how `holdKeptSrc` tells a held re-mint
- *  from a new src. */
+ *  with a local-gateway notice, so it still gets the panel. */
 export function keptPaneView(kept: KeptOfflineState, id: string | null, pane: {
-  warm: boolean; live: boolean; timedOut: boolean; ready: boolean; src: string | undefined
+  warm: boolean; live: boolean; timedOut: boolean; ready: boolean
 }): { keep: boolean; showCard: boolean } {
   const keep = id !== null && pane.warm && !pane.live && !pane.timedOut && pane.ready && !!kept.readsRef.current[id]
-  if (!keep && id !== null) delete kept.releasedRef.current[id]
-  else if (keep && pane.src && !kept.releasedRef.current[id]) kept.keptRef.current[id] = pane.src
   // The card: the tunnel is not connected and the pane does not yet say it is back.
   return { keep, showCard: keep && kept.paneOnline[id] !== true }
 }
 
-/** srcFor's hold: a kept pane on the same port, with no Retry asked for, keeps
- *  the src it holds while the load key moves on. Null when it does not apply. */
+/** The card's Reconnect: hold the next same-port mint for the page on screen.
+ *  `disarm` runs once the connect settles, so a mint that never came (a failed
+ *  connect, an unchanged token) leaves no hold behind. */
+export function armHold(kept: KeptRefs, id: string, src: string | undefined): () => void {
+  if (src) kept.hold[id] = src
+  return () => { if (kept.hold[id] === src) delete kept.hold[id] }
+}
+
+/** srcFor's hold: the mint the card's Reconnect armed, on the same port, with
+ *  no Retry asked for and for the page still loaded, keeps that page's src while
+ *  the load key moves on. One shot. Null when it does not apply. */
 export function holdKeptSrc(
   kept: KeptRefs, id: string, cached: { load: string; src: string } | undefined,
   load: string, port: number, seq: number, relayed: boolean,
 ): { load: string; src: string } | null {
-  if (!cached || !kept.keptRef.current[id] || relayed) return null
+  const armed = kept.hold[id]
+  if (!armed || !cached || relayed || cached.src !== armed) return null
   if (!cached.load.startsWith(`${port}|`) || !cached.load.endsWith(`||${seq}`)) return null
-  kept.absorbedRef.current[id] = true
+  delete kept.hold[id]
+  kept.heldReady[id] = cached.src
   return { load, src: cached.src }
 }
 
-/** Make a kept pane ordinary now, so its next credential navigates it: an
- *  auth-recovery mint has to reach the document, which asks only once. */
+/** Drop any hold, so the next credential navigates the pane: an auth-recovery
+ *  mint has to reach the document, which asks only once. */
 export function releaseKept(kept: KeptRefs, id: string): void {
-  delete kept.keptRef.current[id]
-  delete kept.absorbedRef.current[id]
-  kept.releasedRef.current[id] = true
+  delete kept.hold[id]
+  delete kept.heldReady[id]
 }
 
-/** Keep a held pane ready across its re-mint, and make a kept pane an ordinary
- *  one again once it is back, so a later credential refresh reloads it. */
+/** Keep a held pane ready across its re-mint (setWarm drops readiness, but the
+ *  page never left), and show the card again on a new outage the hub sees
+ *  first. */
 export function useKeptPaneRecovery(kept: KeptOfflineState, deps: {
   iframes: MutableRefObject<Map<string, HTMLIFrameElement>>
   srcCache: MutableRefObject<Record<string, { load: string; src: string }>>
@@ -101,7 +103,7 @@ export function useKeptPaneRecovery(kept: KeptOfflineState, deps: {
 }): void {
   const { iframes, srcCache, instances, warm, dispatch } = deps
   const ready = useAppSelector(s => s.instances.ready)
-  const { paneOnline, setPaneOnline, keptRef, absorbedRef } = kept
+  const { paneOnline, setPaneOnline, refs } = kept
   // A new outage the hub sees first (its poll beats the pane's socket): the
   // pane's "online" from the last recovery no longer holds, so the card shows.
   const lastState = useRef<Record<string, string | undefined>>({})
@@ -114,26 +116,13 @@ export function useKeptPaneRecovery(kept: KeptOfflineState, deps: {
     }
   }, [instances, paneOnline, setPaneOnline])
   useEffect(() => {
-    for (const id of Object.keys(keptRef.current)) {
-      // A re-mint drops the pane's readiness (setWarm: a new token reloads), but
-      // the hold kept this one's src, so its document never left: still ready.
-      const held = keptRef.current[id]
+    for (const [id, held] of Object.entries(refs.heldReady)) {
+      delete refs.heldReady[id]
       if (!ready?.[id] && iframes.current.get(id)?.getAttribute('src') === held && srcCache.current[id]?.src === held) {
         dispatch(setPaneReady(id))
-        continue
-      }
-      const live = instances?.find(i => i.id === id)?.status?.state === 'connected'
-      // Only once the reconnect's re-mint has landed: the tunnel and the pane's
-      // socket are back before it, and clearing earlier lets it reload the page.
-      // shortcut: a reconnect that re-mints the same token leaves the mark set, so a
-      // later same-port token refresh also keeps the document (it authenticates by
-      // cookie); clear on a mint outcome from connectInstanceInto if that matters.
-      if (live && paneOnline[id] && ready?.[id] && absorbedRef.current[id]) {
-        delete keptRef.current[id]
-        delete absorbedRef.current[id]
       }
     }
-  }, [keptRef, absorbedRef, iframes, srcCache, paneOnline, instances, ready, warm, dispatch])
+  }, [refs, iframes, srcCache, ready, warm, dispatch])
 }
 
 /** The card over a kept pane: the panel's diagnosis and its own reconnect. The

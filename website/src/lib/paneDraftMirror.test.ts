@@ -146,44 +146,6 @@ describe('paneDraftMirror', () => {
     expect(s.local.getItem(FILE_DRAFTS_KEY)).toBeNull()
   })
 
-  it('a loopback pane asks the hub it names, and keeps its own copy of a key over the seed', async () => {
-    const parent = { postMessage: vi.fn() }
-    const win = paneWindow(parent)
-    const s = stores()
-    s.local.setItem(DRAFTS_KEY, '{"s1":"newer, typed here"}')
-    const seeded = seedPaneDrafts(win, s, { host: 'http://127.0.0.1:6790', onlyMissing: true })
-    expect(parent.postMessage).toHaveBeenCalledWith({ type: DRAFTS_REQUEST, v: 1 }, 'http://127.0.0.1:6790')
-    const seed = new MessageEvent('message', {
-      data: { type: DRAFTS_SEED, drafts: { local: { [DRAFTS_KEY]: '{"s1":"older"}' }, session: { [FILE_DRAFTS_KEY]: '{"s1":["a"]}' } } },
-    })
-    Object.defineProperty(seed, 'source', { value: parent })
-    win.dispatchEvent(seed)
-    await seeded
-    expect(s.local.getItem(DRAFTS_KEY)).toBe('{"s1":"newer, typed here"}')
-    expect(s.session.getItem(FILE_DRAFTS_KEY)).toBe('{"s1":["a"]}')
-
-    vi.useFakeTimers()
-    mirrorPaneDrafts(win, s, { host: 'http://127.0.0.1:6790' })
-    s.local.setItem(DRAFTS_KEY, '{"s1":"more"}')
-    vi.advanceTimersByTime(200)
-    expect(parent.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ type: DRAFTS_MESSAGE }), 'http://127.0.0.1:6790')
-  })
-
-  it('mirrors writes to native Web Storage, as a loopback pane has', () => {
-    vi.useFakeTimers()
-    const posted: unknown[] = []
-    const win = paneWindow({ postMessage: m => posted.push(m) })
-    localStorage.removeItem(DRAFTS_KEY)
-    mirrorPaneDrafts(win, { local: window.localStorage, session: window.sessionStorage }, { host: 'http://127.0.0.1:6790' })
-    window.localStorage.setItem(DRAFTS_KEY, '{"s1":"typed in a loopback pane"}')
-    vi.advanceTimersByTime(200)
-    // A browser turns an instance assignment into an item; jsdom does not, so
-    // check the store kept its native method.
-    expect(Object.prototype.hasOwnProperty.call(window.localStorage, 'setItem')).toBe(false)
-    expect(posted).toEqual([expect.objectContaining({ type: DRAFTS_MESSAGE, drafts: expect.objectContaining({ local: { [DRAFTS_KEY]: '{"s1":"typed in a loopback pane"}' } }) })])
-    localStorage.removeItem(DRAFTS_KEY)
-  })
-
   it('keeps a restored draft in later snapshots before its store is created again', async () => {
     const parent = { postMessage: vi.fn() }
     const win = paneWindow(parent)
