@@ -17362,7 +17362,18 @@
         "default_session_folder_none": "কোনোটিই নয় (ফোল্ডার ছাড়া)",
         "default_session_folder_deleted": "মুছে ফেলা ফোল্ডার",
         "default_session_folder_save_failed": "ডিফল্ট ফোল্ডার সংরক্ষণ করা যায়নি। আবার চেষ্টা করো।",
-        "default_session_folder_load_failed": "তোমার সাইডবার ফোল্ডারগুলো লোড করা যায়নি, তাই এখানে সেগুলো দেখানো হচ্ছে না।"
+        "default_session_folder_load_failed": "তোমার সাইডবার ফোল্ডারগুলো লোড করা যায়নি, তাই এখানে সেগুলো দেখানো হচ্ছে না।",
+        "small_model": "ছোট মডেল",
+        "small_model_hint": "এই হার্নেসে ব্যাকগ্রাউন্ড ফিচারের জন্য একটি সস্তা মডেল। অটো হার্নেসের ডিফল্ট ব্যবহার করে।",
+        "small_model_auto": "অটো ({{model}})",
+        "small_model_auto_default": "অটো (ব্যাকএন্ড ডিফল্ট)",
+        "small_model_fallback": "তোমার বাছাই {{pick}} এই হার্নেসে নেই; {{model}} ব্যবহার হচ্ছে",
+        "small_model_features": "যে ফিচারগুলো এটি ব্যবহার করে",
+        "small_model_feature_wake_judge": "ওয়েক বিচারক",
+        "small_model_feature_dashboard_card": "ড্যাশবোর্ড কার্ড",
+        "small_model_feature_claude_code_background": "Claude Code ব্যাকগ্রাউন্ড এজেন্ট",
+        "small_model_own_setting": "{{model}} (নিজস্ব সেটিং)",
+        "small_model_backend_default": "ব্যাকএন্ড ডিফল্ট"
       },
       "computerUsePanel": {
         "more_title": "আরও",

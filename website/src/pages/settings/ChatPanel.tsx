@@ -31,6 +31,7 @@ import { useChatPanelTypedFields } from './useChatPanelTypedFields'
 import { useIdleCompactionFields, idleCompactionPct } from './useIdleCompactionFields'
 import { chatPanelConfigOpts, useChatPanelFallbackModels, useChatPanelModelDefaults } from './useChatPanelModels'
 import { AppModelsSection } from './AppModelsSection'
+import { SmallModelSetting } from './SmallModelSetting'
 import { FollowDefaultModelAction } from './FollowDefaultModelAction'
 import { KIRO_MODEL_SETTINGS_URL, KiroHarnessFallbackNote } from './KiroHarnessFallbackNote'
 import { DefaultSessionFolderSetting } from './DefaultSessionFolderSetting'
@@ -705,6 +706,12 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
             optionLabels={effortLabels}
             onChange={v => backgroundEffortMut.mutate(v)}
             disabled={!mcQ.isSuccess || !bgEffortSupported}
+          />
+          <SmallModelSetting
+            modelNames={availableModels.map(m => m.name)}
+            overlay={overlay}
+            optimisticConfigOpts={optimisticConfigOpts}
+            disabled={!mcQ.isSuccess}
           />
         </SettingsCard>
         </div>

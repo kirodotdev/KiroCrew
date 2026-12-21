@@ -18258,7 +18258,18 @@
         "default_session_folder_none": "Нет (без папки)",
         "default_session_folder_deleted": "Удалённая папка",
         "default_session_folder_save_failed": "Не удалось сохранить папку по умолчанию. Попробуй ещё раз.",
-        "default_session_folder_load_failed": "Не удалось загрузить твои папки боковой панели, поэтому их здесь нет."
+        "default_session_folder_load_failed": "Не удалось загрузить твои папки боковой панели, поэтому их здесь нет.",
+        "small_model": "Малая модель",
+        "small_model_hint": "Одна более дешёвая модель для фоновых функций в этой среде. «Авто» берёт модель среды по умолчанию.",
+        "small_model_auto": "Авто ({{model}})",
+        "small_model_auto_default": "Авто (по умолчанию бэкенда)",
+        "small_model_fallback": "Выбранной модели {{pick}} нет в этой среде; используется {{model}}",
+        "small_model_features": "Функции, которые её используют",
+        "small_model_feature_wake_judge": "Судья пробуждения",
+        "small_model_feature_dashboard_card": "Карточки панели",
+        "small_model_feature_claude_code_background": "Фоновые агенты Claude Code",
+        "small_model_own_setting": "{{model}} (своя настройка)",
+        "small_model_backend_default": "По умолчанию бэкенда"
       },
       "computerUsePanel": {
         "more_title": "Ещё",

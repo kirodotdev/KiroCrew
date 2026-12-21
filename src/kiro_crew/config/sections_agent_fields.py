@@ -295,12 +295,39 @@ def normalize_agent_model(model: object) -> str:
 # the owner's pin says what that kind runs on, so a spawn cannot reach a model or
 # effort the owner never set.
 TASK_KINDS: tuple[str, ...] = ("coding", "research", "writing", "review")
+
+# The shared small model (``kiro_crew.small_model``) is picked per harness, because a
+# model one harness serves is often not served by another: one ``small_<harness>``
+# role per known harness. The Kiro CLI pick runs on KAS and shares its key. Spelled
+# here rather than read from the backend table, which this config owner does not
+# import; ``test_small_model`` pins it to ``ACP_BACKENDS_KNOWN``.
+SMALL_MODEL_HARNESSES: tuple[str, ...] = (
+    "antigravity",
+    "claude",
+    "codex",
+    "copilot",
+    "deepseek",
+    "goose",
+    "kas",
+    "mimocode",
+    "opencode",
+    "pi",
+    "strands",
+)
+
+
+def small_role(harness: str) -> str:
+    """The ``agent.role_models`` key of the small-model pick on *harness*."""
+    return f"small_{harness or 'kas'}"
+
+
 ROLE_MODEL_KEYS: tuple[str, ...] = (
     "background",
     "subagent",
     "subagent_light",
     *(f"subagent_{_kind}" for _kind in TASK_KINDS),
     "optimizer",
+    *(small_role(_harness) for _harness in SMALL_MODEL_HARNESSES),
 )
 
 

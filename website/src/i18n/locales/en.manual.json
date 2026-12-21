@@ -9869,7 +9869,18 @@
         "follow_default_done_one": "{{count}} chat now follows the Default Model setting.",
         "follow_default_done_other": "{{count}} chats now follow the Default Model setting.",
         "follow_default_changed": "Nothing was changed. Some chats changed after the count. Press the button again to see the new count.",
-        "follow_default_failed": "Couldn't update the chats. Try again."
+        "follow_default_failed": "Couldn't update the chats. Try again.",
+        "small_model": "Small model",
+        "small_model_hint": "One cheaper model for background features on this harness. Auto uses the harness default.",
+        "small_model_auto": "Auto ({{model}})",
+        "small_model_auto_default": "Auto (backend default)",
+        "small_model_fallback": "Your pick {{pick}} isn't on this harness; using {{model}}",
+        "small_model_features": "Features that use it",
+        "small_model_feature_wake_judge": "Wake judge",
+        "small_model_feature_dashboard_card": "Dashboard cards",
+        "small_model_feature_claude_code_background": "Claude Code background agents",
+        "small_model_own_setting": "{{model}} (own setting)",
+        "small_model_backend_default": "Backend default"
       },
       "displayPanel": {
         "color": "Color {{n}}",

@@ -289,3 +289,47 @@ async def test_a_session_of_the_previous_account_does_not_judge_the_pin() -> Non
     assert await core._revalidate_role_pin_evidence("claude-opus-5", request) is None
     assert core._validate_role_model("claude-opus-5", request) is None
     old.maybe_refresh_available_models.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_per_harness_small_model_pick_is_revalidated_on_its_own_harness(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """``agent.role_models.small_<harness>`` binds its harness with a
+    ``functools.partial``; the PATCH path still revalidates, scoped to that harness."""
+    import json
+    import unittest.mock
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from kiro_crew.dashboard.handlers import api_kirocrew_config_patch, core_config_patch
+
+    @web.middleware
+    async def _owner(request: Any, handler: Any) -> Any:
+        request["user"] = "local-app"
+        request["app"] = ""
+        request.app["state"].owner_id = ""
+        return await handler(request)
+
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"agent": {}}), encoding="utf-8")
+    monkeypatch.setattr("kiro_crew.config.loader.config_path", lambda *a, **k: path)
+    monkeypatch.setattr(
+        core_config_patch, "_active_provider_and_pin_backend", lambda: ("kiro", "kas")
+    )
+    revalidate = AsyncMock(return_value="model list is refreshing; retry")
+    monkeypatch.setattr(core_config_patch, "_revalidate_role_pin_evidence", revalidate)
+
+    app = web.Application(middlewares=[_owner])
+    app["state"] = unittest.mock.MagicMock()
+    app.router.add_patch("/api/config/kirocrew", api_kirocrew_config_patch)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.patch(
+            "/api/config/kirocrew",
+            json={"path": "agent.role_models.small_claude", "value": "sonnet"},
+        )
+    assert resp.status == 400
+    revalidate.assert_awaited_once()
+    assert revalidate.await_args.kwargs["backend"] == "claude"
+    assert "small_claude" not in path.read_text(encoding="utf-8")

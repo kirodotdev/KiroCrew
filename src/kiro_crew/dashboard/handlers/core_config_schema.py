@@ -9,6 +9,7 @@ import and patch; this module never imports it."""
 
 from __future__ import annotations
 
+import functools
 import re
 from typing import Any
 
@@ -78,12 +79,14 @@ from kiro_crew.config.sections import (
     REMOTE_EDITOR_IDS,
     SESSION_SORT_MODES,
     SHARED_CREW_BOUNDS,
+    SMALL_MODEL_HARNESSES,
     STRANDS_PROVIDER_CHOICES,
     TASK_KINDS,
     TITLE_INSTRUCTIONS_MAX_CHARS,
     TITLE_REFRESH_EVERY_TURNS_MAX,
     WARM_TASK_BRIEF_AWAY_MINUTES_MAX,
     WARM_TASK_BRIEF_AWAY_MINUTES_MIN,
+    small_role,
     validate_deepseek_env_patch,
     validate_strands_env_patch,
 )
@@ -255,6 +258,18 @@ _EDITABLE_CONFIG: dict[str, dict] = {
             "validate_fn": _validate_role_model,
         }
         for _kind in TASK_KINDS
+    },
+    # The shared small model, one pick per harness (``small_model``). Each is judged
+    # against ITS harness's list, not the configured one, so the validator is bound
+    # to that harness.
+    **{
+        f"agent.role_models.{small_role(_harness)}": {
+            "type": "str",
+            "max_len": _MODEL_PIN_MAX_LEN,
+            "pattern": _MODEL_PIN_PATTERN,
+            "validate_fn": functools.partial(_validate_role_model, backend=_harness),
+        }
+        for _harness in SMALL_MODEL_HARNESSES
     },
     # Throttle-exhaustion fallback model. Single value: "auto" (default) defers
     # to the backend's availability-aware routing; a concrete id is tried first

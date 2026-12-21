@@ -90,6 +90,26 @@ def _isolate_kas_model_catalog_recording():
 
 
 @per_test_guard
+def _isolate_small_model_warnings():
+    """Start each test with no small-model fallback logged.
+
+    ``small_model._WARNED`` keeps the fallback last warned per harness; left set,
+    one test's fallback would silence the next test's warning.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.small_model")
+        if module is not None:
+            module._WARNED.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _isolate_advertised_models_listener():
     """Start each test with no ``model_registry`` advertised-models listener.
 

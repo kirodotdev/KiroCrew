@@ -133,11 +133,22 @@ def _background_agent_model() -> str:
 def _background_cc_model() -> str:
     """cc_model (claude_code seam) for background agents.
 
-    The CC backend cannot resolve ``"auto"``, so an unpinned background role
-    falls back to :data:`_BACKGROUND_CC_MODEL`; an operator's explicit pin is
-    honored when it names a concrete model.
+    The CC backend cannot resolve ``"auto"``. The background pin when it was
+    chosen for Claude Code, else the Claude Code small model
+    (``small_model.resolve_feature_model``: the Claude Code pick, then
+    :data:`_BACKGROUND_CC_MODEL` while Claude Code's list carries it). Never the
+    chat model: when the resolver falls that far, or answers something Claude Code
+    cannot take (``""`` / ``"auto"``), :data:`_BACKGROUND_CC_MODEL` stays, as before.
     """
-    m = _background_agent_model()
+    try:
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.small_model import SOURCE_CHAT, resolve_feature_model
+
+        choice = resolve_feature_model("claude_code_background", cfg=KiroCrewConfig.load())
+        m = "" if choice.source == SOURCE_CHAT else choice.model
+    except Exception:
+        logger.debug("Claude Code background model did not resolve", exc_info=True)
+        m = ""
     return m if m and m != "auto" else _BACKGROUND_CC_MODEL
 
 

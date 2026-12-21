@@ -145,7 +145,12 @@ def _background_role_model() -> str:
         from kiro_crew.config import live
 
         snapshot = live.snapshot()
-        return "" if snapshot is None else str(snapshot.agent.resolve_model("background"))
+        if snapshot is None:
+            return ""
+        from kiro_crew.small_model import resolve_feature_model
+
+        # The background pin, else the shared small model of the active harness.
+        return resolve_feature_model("wake_judge", cfg=snapshot).model
     except Exception:
         logger.debug("decisions: background role model unreadable", exc_info=True)
         return ""
@@ -259,8 +264,9 @@ def build_session_runner(sessions: Any, *, model: str = "") -> Runner:
         # machine that decides without ever running a judge should not pay for it.
         from kiro_crew.llm_helpers import run_bg_oneliner
 
+        call_model = resolved or _background_role_model()
         if not _has_shared_runtime(sessions):
-            return await _call_on_own_session(sessions, prompt, resolved)
+            return await _call_on_own_session(sessions, prompt, call_model)
         # The output bound counts each chunk as it arrives, so a runaway generation
         # is refused before it is held in full; the parser keeps its own check.
         # No rejected-model retry: its fallback is the first model the account
@@ -269,7 +275,7 @@ def build_session_runner(sessions: Any, *, model: str = "") -> Runner:
             run_bg_oneliner(
                 sessions,
                 prompt,
-                model=resolved or _background_role_model() or None,
+                model=call_model or None,
                 sel_source=_SEL_SOURCE,
                 timeout=_RUN_CEILING_SECS,
                 max_output_bytes=_MAX_RESPONSE_CHARS,

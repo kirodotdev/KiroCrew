@@ -576,7 +576,7 @@ class _OwnSessionBackend:
 
 def _background_role(monkeypatch: pytest.MonkeyPatch, model: str) -> None:
     """Make the live snapshot's background role resolve to *model*."""
-    agent = SimpleNamespace(resolve_model=lambda role: model if role == "background" else "auto")
+    agent = SimpleNamespace(acp_backend="kas", role_models={"background": model}, model="auto")
     monkeypatch.setattr("kiro_crew.config.live.snapshot", lambda: SimpleNamespace(agent=agent))
 
 
@@ -660,7 +660,23 @@ class TestRunnerSeam:
         monkeypatch.setattr("kiro_crew.llm_helpers.stream_and_collect", _fake_collect)
         own = _OwnSessionBackend()
         asyncio.run(impl_llm.build_session_runner(own, model="not a model id; rm -rf /")("p"))
-        assert own.asked == [(impl_llm.JUDGE_AGENT_NAME, None)]
+        assert own.asked == [(impl_llm.JUDGE_AGENT_NAME, "claude-haiku-4.5")]
+
+    def test_own_session_inherits_the_small_model_at_call_time(self, monkeypatch) -> None:
+        async def collect(provider, prompt, **kwargs):
+            return _body()
+
+        monkeypatch.setattr("kiro_crew.llm_helpers.stream_and_collect", collect)
+        own = _OwnSessionBackend()
+        runner = impl_llm.build_session_runner(own)
+        monkeypatch.setattr(impl_llm, "_background_role_model", lambda: "small-pick")
+        asyncio.run(runner("p"))
+        monkeypatch.setattr(impl_llm, "_background_role_model", lambda: "")
+        asyncio.run(runner("p"))
+        assert own.asked == [
+            (impl_llm.JUDGE_AGENT_NAME, "small-pick"),
+            (impl_llm.JUDGE_AGENT_NAME, None),
+        ]
 
     def test_inherit_asks_for_the_background_role_model(self, monkeypatch) -> None:
         """``auto`` means the agent's own model: the background role the template carries.

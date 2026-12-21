@@ -17362,7 +17362,18 @@
         "default_session_folder_none": "कोई नहीं (बिना फ़ोल्डर)",
         "default_session_folder_deleted": "हटाया गया फ़ोल्डर",
         "default_session_folder_save_failed": "डिफ़ॉल्ट फ़ोल्डर सहेजा नहीं जा सका। फिर से कोशिश करो।",
-        "default_session_folder_load_failed": "तुम्हारे साइडबार फ़ोल्डर लोड नहीं हो सके, इसलिए वे यहाँ नहीं दिख रहे हैं।"
+        "default_session_folder_load_failed": "तुम्हारे साइडबार फ़ोल्डर लोड नहीं हो सके, इसलिए वे यहाँ नहीं दिख रहे हैं।",
+        "small_model": "छोटा मॉडल",
+        "small_model_hint": "इस हार्नेस पर बैकग्राउंड सुविधाओं के लिए एक सस्ता मॉडल। ऑटो हार्नेस का डिफ़ॉल्ट इस्तेमाल करता है।",
+        "small_model_auto": "ऑटो ({{model}})",
+        "small_model_auto_default": "ऑटो (बैकएंड डिफ़ॉल्ट)",
+        "small_model_fallback": "तुम्हारा चुना {{pick}} इस हार्नेस पर नहीं है; {{model}} इस्तेमाल हो रहा है",
+        "small_model_features": "इसे इस्तेमाल करने वाली सुविधाएँ",
+        "small_model_feature_wake_judge": "वेक जज",
+        "small_model_feature_dashboard_card": "डैशबोर्ड कार्ड",
+        "small_model_feature_claude_code_background": "Claude Code बैकग्राउंड एजेंट",
+        "small_model_own_setting": "{{model}} (अपनी सेटिंग)",
+        "small_model_backend_default": "बैकएंड डिफ़ॉल्ट"
       },
       "computerUsePanel": {
         "more_title": "अधिक",

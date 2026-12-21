@@ -914,6 +914,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # and only the credential family that lent the link (mobile_link_status.py).
     # Reads whether that link has been opened; mints and writes nothing.
     ("POST", "/api/auth/mobile-link/status"): RouteAccess("mobile_link.status", UNSTABLE),
+    # Owner dashboard only (handlers/small_model.py). Reads config and the in-memory
+    # model lists: the shared small model and the features that run on it.
+    ("GET", "/api/small-model"): RouteAccess("small_model.read", UNSTABLE),
 }
 
 

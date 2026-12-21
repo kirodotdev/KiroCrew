@@ -408,6 +408,7 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/slack/owner-claim"),
         ("GET", "/api/slack/shared-access"),
         ("GET", "/api/slash-commands"),
+        ("GET", "/api/small-model"),
         ("GET", "/api/spawn"),
         ("GET", "/api/spawn/adaptive"),
         ("GET", "/api/spawn/{agent_id}"),

@@ -1333,6 +1333,55 @@ carry that id in `providers.acp` (Fable 5.1's row carries `claude-fable-5.1`):
 a row without one makes every kiro or KAS pin of that model fail whenever no
 live session has advertised a list, after a gateway restart for example.
 
+## The shared small model (`small_model.py`)
+
+Features that want a cheaper model ask one function,
+`small_model.resolve_small_model(purpose)`, or `resolve_feature_model(purpose)` for
+a feature that also has a setting of its own. The order, highest first:
+
+| Step | Model | Skipped when |
+|---|---|---|
+| 1 | the user's pick for the active harness, `agent.role_models.small_<harness>` | unset, chosen for another harness (`pin_applies`), not on the harness's list, or refused |
+| 2 | the harness default: `_BACKGROUND_CC_MODEL` on Claude Code, else `auto` | not on the harness's list, or refused |
+| 3 | the chat's model: the caller's, else `agent.model` scoped to the harness (in memory, no file read, so a caller on the event loop may ask) | never: it is the last net |
+
+- **Per harness.** The pick is one `role_models` key per known harness
+  (`SMALL_MODEL_HARNESSES`, `small_role`), because a model one harness serves is
+  often not served by another. The Kiro CLI pick runs on KAS and shares `small_kas`.
+  Each key's save is judged against its own harness (`core_config_schema`).
+- **Active harness** is the configured background backend
+  (`background_backend_for(agent, agent.acp_backend)`). A Bot on another harness
+  finds out after the send.
+- **Not available** means: not on the list the harness last advertised
+  (`model_registry.advertised_models`, matched by the pin fold or by the family alias
+  the wire folds an id onto, `resolve_wire_model_id`), before the send; or, after it, an error
+  `model_refused` reads as a refused model (`AcpModelUnavailable`, `unentitled`,
+  `model_unavailable`, a named `rejected_model`). The caller passes the refused model
+  in `refused` and asks again. With no list known nothing is skipped before the send,
+  as `pin_applies` keeps it.
+- **Nothing is stored.** Each call reads the list in force then, so a gateway
+  restart or a harness switch needs no refresh. The only module state is which
+  fallback was last warned per harness (`_WARNED`): a fallback logs one warning per
+  change, not per call.
+- **No id table.** Every harness but Claude Code defaults to `auto`; Claude Code's
+  default is the one allowed literal below, checked against Claude Code's list.
+- **Features** that run on it are listed in `small_model.FEATURES`, each with its own
+  settings (`own_pins`, outranking the small model): the wake judge
+  (`decisions.nudge_wake.llm_model`, `agent.role_models.background`), the dynamic
+  dashboard card, and Claude Code's background agents (`_background_cc_model`, which
+  keeps `_BACKGROUND_CC_MODEL` rather than fall to the chat model). A new caller adds
+  its row there.
+- **Settings.** `GET /api/small-model` (`dashboard/handlers/small_model.py`) answers
+  the active harness, its key, the pick, what it (or Auto) resolves to, the pick it
+  fell back from, and every feature with its model now. The Small model row
+  (`SmallModelSetting.tsx`, Settings > Chat > Background) shows Auto as
+  "Auto (<model>)", one line when the pick fell back, and the feature list folded.
+- **Not yet.** No price-based detection: it works only on KAS, where `auto` already
+  picks an entitled model. Places that still pick their own cheaper model (the
+  `kirocrew-lite` spec's `_background_agent_model`, session summaries, titles through
+  `run_bg_oneliner`, Optimize prompt, light sub-agents, `model.route` tiers) keep
+  their rules.
+
 ## The one allowed concrete fallback
 
 The `claude_code` seam's `cc_model` (`_BACKGROUND_CC_MODEL` in `agent_parts/spec_build.py`) is the one

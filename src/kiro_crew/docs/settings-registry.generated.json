@@ -1536,6 +1536,14 @@
       "guidable": true
     },
     {
+      "id": "chat.small-model",
+      "label": "Small model",
+      "tab": "chat",
+      "route": "/settings/chat/models?highlight=chat.small-model",
+      "hint": "One cheaper model for background features on this harness. Auto uses the harness default.",
+      "guidable": true
+    },
+    {
       "id": "chat.soft-stop-budget-seconds",
       "label": "Soft-stop budget (seconds)",
       "tab": "chat",

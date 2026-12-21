@@ -16914,7 +16914,18 @@
         "default_session_folder_none": "なし（フォルダーなし）",
         "default_session_folder_deleted": "削除されたフォルダー",
         "default_session_folder_save_failed": "既定のフォルダーを保存できませんでした。もう一度お試しください。",
-        "default_session_folder_load_failed": "サイドバーのフォルダーを読み込めなかったため、ここには表示されていません。"
+        "default_session_folder_load_failed": "サイドバーのフォルダーを読み込めなかったため、ここには表示されていません。",
+        "small_model": "小型モデル",
+        "small_model_hint": "このハーネスのバックグラウンド機能で使う安価なモデルです。自動はハーネスの既定を使います。",
+        "small_model_auto": "自動（{{model}}）",
+        "small_model_auto_default": "自動（バックエンドの既定）",
+        "small_model_fallback": "選んだ {{pick}} はこのハーネスにありません。{{model}} を使います",
+        "small_model_features": "これを使う機能",
+        "small_model_feature_wake_judge": "起動判定",
+        "small_model_feature_dashboard_card": "ダッシュボードカード",
+        "small_model_feature_claude_code_background": "Claude Code のバックグラウンドエージェント",
+        "small_model_own_setting": "{{model}}（個別設定）",
+        "small_model_backend_default": "バックエンドの既定"
       },
       "computerUsePanel": {
         "more_title": "その他",

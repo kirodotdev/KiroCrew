@@ -17362,7 +17362,18 @@
         "default_session_folder_none": "Keiner (ohne Ordner)",
         "default_session_folder_deleted": "Gelöschter Ordner",
         "default_session_folder_save_failed": "Der Standardordner konnte nicht gespeichert werden. Versuche es erneut.",
-        "default_session_folder_load_failed": "Deine Seitenleistenordner konnten nicht geladen werden, daher sind sie hier nicht aufgeführt."
+        "default_session_folder_load_failed": "Deine Seitenleistenordner konnten nicht geladen werden, daher sind sie hier nicht aufgeführt.",
+        "small_model": "Kleines Modell",
+        "small_model_hint": "Ein günstigeres Modell für Hintergrundfunktionen auf diesem Harness. Auto nutzt den Standard des Harness.",
+        "small_model_auto": "Auto ({{model}})",
+        "small_model_auto_default": "Auto (Backend-Standard)",
+        "small_model_fallback": "Deine Wahl {{pick}} ist auf diesem Harness nicht verfügbar; {{model}} wird verwendet",
+        "small_model_features": "Funktionen, die es nutzen",
+        "small_model_feature_wake_judge": "Weck-Richter",
+        "small_model_feature_dashboard_card": "Dashboard-Karten",
+        "small_model_feature_claude_code_background": "Hintergrundagenten von Claude Code",
+        "small_model_own_setting": "{{model}} (eigene Einstellung)",
+        "small_model_backend_default": "Backend-Standard"
       },
       "computerUsePanel": {
         "more_title": "Mehr",

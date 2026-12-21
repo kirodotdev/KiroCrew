@@ -517,14 +517,17 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
             # keys that carry a hook. One hop per request, and only for a key that has
             # a validator at all. A ``validate_fn`` added later takes the provider as
             # its third argument for this reason.
-            if validate_fn is _validate_role_model:
+            if getattr(validate_fn, "func", validate_fn) is _validate_role_model:
                 # The validator is synchronous and judges the pin against the live
                 # snapshot as it stands; revalidate that snapshot first so a
                 # startup-race answer cannot deny a pin the account is entitled to.
-                # Both steps are scoped to the default harness the pin runs on, so
-                # the newest live session of ANOTHER harness (a member DM) is never
-                # the evidence that judges it.
+                # Both steps are scoped to the harness the pin runs on: the default
+                # one, or the one a ``functools.partial`` binds (a per-harness small
+                # model pick), so the newest live session of ANOTHER harness (a
+                # member DM) is never the evidence that judges it.
                 provider, pin_backend = await asyncio.to_thread(_active_provider_and_pin_backend)
+                bound = getattr(validate_fn, "keywords", None) or {}
+                pin_backend = bound.get("backend", pin_backend)
                 pending = await _revalidate_role_pin_evidence(value, request, backend=pin_backend)
                 if pending:
                     return _deny(pending, f"{path_key}={value}")

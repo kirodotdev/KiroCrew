@@ -354,6 +354,8 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   // yields no entry today; mapped so a static control added to it lands on the
   // Model page's deep link.
   'AppModelsSection.tsx': { tab: 'chat', params: { sub: 'models' } },
+  // The shared Small model row ChatPanel's Model page mounts in its Background card.
+  'SmallModelSetting.tsx': { tab: 'chat', params: { sub: 'models' } },
   // The link-pattern rule editor ChatPanel's Transcript page mounts. Its row is indexed
   // from the `<LinkPatternsEditor>` use in ChatPanel.tsx; mapped so a static control added
   // to the editor lands on the Transcript page's deep link.

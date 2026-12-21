@@ -50,6 +50,7 @@ from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.security.exfil import refuses
 from kiro_crew.security.redaction import redact_credentials_with_records
 from kiro_crew.session_summary import _is_injected
+from kiro_crew.small_model import resolve_feature_model
 from kiro_crew.url_token_end import url_runs
 
 logger = logging.getLogger(__name__)
@@ -1288,7 +1289,7 @@ class CardLifecycle:
         text = await run_bg_oneliner(
             state.sessions,
             _ROOT_PROMPT + context,
-            model=cfg.agent.resolve_model("background"),
+            model=resolve_feature_model("dashboard_card", cfg=cfg).model,
             sel_source="dynamic_dashboard_card",
             crew_log_kind="dynamic_card",
             crew_log_session_key=effective_session_key(slot),

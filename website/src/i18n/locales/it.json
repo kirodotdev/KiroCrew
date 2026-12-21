@@ -17810,7 +17810,18 @@
         "default_session_folder_none": "Nessuna (senza cartella)",
         "default_session_folder_deleted": "Cartella eliminata",
         "default_session_folder_save_failed": "Impossibile salvare la cartella predefinita. Riprova.",
-        "default_session_folder_load_failed": "Non è stato possibile caricare le tue cartelle della barra laterale, quindi non sono elencate qui."
+        "default_session_folder_load_failed": "Non è stato possibile caricare le tue cartelle della barra laterale, quindi non sono elencate qui.",
+        "small_model": "Modello piccolo",
+        "small_model_hint": "Un modello più economico per le funzioni in background di questo harness. Auto usa il predefinito dell'harness.",
+        "small_model_auto": "Auto ({{model}})",
+        "small_model_auto_default": "Auto (predefinito del backend)",
+        "small_model_fallback": "La tua scelta {{pick}} non è su questo harness; si usa {{model}}",
+        "small_model_features": "Funzioni che lo usano",
+        "small_model_feature_wake_judge": "Giudice di risveglio",
+        "small_model_feature_dashboard_card": "Schede della dashboard",
+        "small_model_feature_claude_code_background": "Agenti in background di Claude Code",
+        "small_model_own_setting": "{{model}} (impostazione propria)",
+        "small_model_backend_default": "Predefinito del backend"
       },
       "computerUsePanel": {
         "more_title": "Altro",

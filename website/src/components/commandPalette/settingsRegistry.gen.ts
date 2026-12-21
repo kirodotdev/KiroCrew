@@ -2319,6 +2319,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "dashboard.warm_task_brief"
   },
   {
+    "id": "chat.small-model",
+    "label": "Small model",
+    "labelKey": "pages.settings.chatPanel.small_model",
+    "hint": "One cheaper model for background features on this harness. Auto uses the harness default.",
+    "tab": "chat",
+    "type": "select",
+    "occurrence": 1,
+    "params": {
+      "sub": "models"
+    }
+  },
+  {
     "id": "chat.soft-stop-budget-seconds",
     "label": "Soft-stop budget (seconds)",
     "labelKey": "pages.settings.chatPanel.soft_stop_budget_seconds",

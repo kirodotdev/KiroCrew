@@ -17810,7 +17810,18 @@
         "default_session_folder_none": "Ninguna (sin carpeta)",
         "default_session_folder_deleted": "Carpeta eliminada",
         "default_session_folder_save_failed": "No se pudo guardar la carpeta predeterminada. Inténtalo de nuevo.",
-        "default_session_folder_load_failed": "No se pudieron cargar tus carpetas de la barra lateral, así que no aparecen aquí."
+        "default_session_folder_load_failed": "No se pudieron cargar tus carpetas de la barra lateral, así que no aparecen aquí.",
+        "small_model": "Modelo pequeño",
+        "small_model_hint": "Un modelo más barato para las funciones en segundo plano de este arnés. Auto usa el predeterminado del arnés.",
+        "small_model_auto": "Auto ({{model}})",
+        "small_model_auto_default": "Auto (predeterminado del backend)",
+        "small_model_fallback": "Tu elección {{pick}} no está en este arnés; se usa {{model}}",
+        "small_model_features": "Funciones que lo usan",
+        "small_model_feature_wake_judge": "Juez de activación",
+        "small_model_feature_dashboard_card": "Tarjetas del panel",
+        "small_model_feature_claude_code_background": "Agentes en segundo plano de Claude Code",
+        "small_model_own_setting": "{{model}} (ajuste propio)",
+        "small_model_backend_default": "Predeterminado del backend"
       },
       "computerUsePanel": {
         "more_title": "Más",

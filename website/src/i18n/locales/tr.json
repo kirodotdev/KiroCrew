@@ -18959,7 +18959,18 @@
         "which_model_new_sessions_start_with_pick_a_model_tip": "Ajanı bir model sabitlemediğinde yeni oturumların hangi modelle başlayacağını belirler. Ajan başına modeli Özelleştir → Botlar altında ayarlayın veya yalnızca o oturumda geçersiz kılmak için oturum içinde bir model seçin. Kendi modeli yapılandırılmış ajanlar bu ayarı yok sayar. “Varsayılan”, ajan yapılandırmasındaki modeli, hiçbiri yapılandırılmamışsa sistem varsayılanını kullanır. Bu ayarı değiştirmek, zaten açık olan oturumları etkilemez.",
         "which_part_of_a_subagent_s_stream_to_keep_when_i": "Bir alt ajanın tamamlanma olayı üst oturuma eklenirken akışının hangi bölümünün tutulacağını belirler. Baş, başlangıcı korur (varsayılan). Son, nihai özeti korur. Her ikisi, iki uçtan birer dilim alır ve aralarına bir işaret koyar.",
         "widget_density": "Pencere öğesi yoğunluğu",
-        "your_role": "Rolünüz"
+        "your_role": "Rolünüz",
+        "small_model": "Küçük model",
+        "small_model_hint": "Bu altyapıdaki arka plan özellikleri için daha ucuz bir model. Otomatik, altyapının varsayılanını kullanır.",
+        "small_model_auto": "Otomatik ({{model}})",
+        "small_model_auto_default": "Otomatik (arka uç varsayılanı)",
+        "small_model_fallback": "Seçtiğin {{pick}} bu altyapıda yok; {{model}} kullanılıyor",
+        "small_model_features": "Bunu kullanan özellikler",
+        "small_model_feature_wake_judge": "Uyandırma hakemi",
+        "small_model_feature_dashboard_card": "Pano kartları",
+        "small_model_feature_claude_code_background": "Claude Code arka plan ajanları",
+        "small_model_own_setting": "{{model}} (kendi ayarı)",
+        "small_model_backend_default": "Arka uç varsayılanı"
       },
       "computerUsePanel": {
         "also_capture_the_target_window_and_pass_its_file": "Hedef pencerenin görüntüsünü de alır ve dosya yolunu ajana verir. Ajan önce pencerenin denetimlerini okur. Parola alanı içeren pencerenin görüntüsü hiçbir zaman alınmaz.",

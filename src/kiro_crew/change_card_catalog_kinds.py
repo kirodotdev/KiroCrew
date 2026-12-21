@@ -37,7 +37,9 @@ from kiro_crew.config.sections import (
     MAX_PER_CREATOR_MAX,
     MAX_PER_CREATOR_MIN,
     MEMBER_APPROVAL_MODES,
+    SMALL_MODEL_HARNESSES,
     TASK_KINDS,
+    small_role,
 )
 from kiro_crew.terminal_safe import _is_invisible
 
@@ -312,6 +314,8 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         # never what an agent may reach.
         *(f"agent.role_models.subagent_{_kind}" for _kind in TASK_KINDS),
         *(f"agent.role_efforts.subagent_{_kind}" for _kind in TASK_KINDS),
+        # The small model on each harness: which model background features run on.
+        *(f"agent.role_models.{small_role(_harness)}" for _harness in SMALL_MODEL_HARNESSES),
         "agent.soft_stop_budget_secs",
         "agent.tool_search",
         "auto_update",

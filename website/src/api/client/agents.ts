@@ -15,6 +15,22 @@ import { isOwnerOnlyRefusal } from '../crewApiError'
 import { PREVIEW_CREW_API_DATA, readPreviewFlag } from '../../utils/previewFlags'
 import type { ClientTransport } from './transport'
 
+/** `GET /api/small-model`: the shared small model on the active harness. */
+export interface SmallModelInfo {
+  harness: string
+  /** The config key the active harness's pick is saved under. */
+  config_key: string
+  /** The saved pick; '' is Auto. */
+  pick: string
+  /** What the pick, or Auto, resolves to now; '' is the backend's own default. */
+  model: string
+  /** 'pin', 'default', 'chat', or the config key of a feature's own setting. */
+  source: string
+  /** The pick when this harness cannot run it, else ''. */
+  fell_back_from: string
+  features: { purpose: string; harness: string; model: string; source: string }[]
+}
+
 /** The profile card's Export toggles (rfc-crewmate-share.md §5.3). */
 export interface CrewmateExportChoices {
   rules: boolean
@@ -518,6 +534,8 @@ export function createAgentsEndpoints({ post, put, del, j, jfetch: fetch, jMembe
       fetch('/api/agents', {
         headers: sessionKey ? { 'X-Session-Key': sessionKey } : { ..._sk },
       }).then(j),
+    /** The shared small model on the active harness and the features on it. */
+    smallModel: () => fetch('/api/small-model').then(j) as Promise<SmallModelInfo>,
     /** The model a new session on this Kiro Crew agent would run on. Empty
      *  `agent` resolves the configured default agent; `app` adds the owning
      *  app's own model setting. `kind` is the namespace a chat was stamped in

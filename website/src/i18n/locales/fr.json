@@ -17810,7 +17810,18 @@
         "default_session_folder_none": "Aucun (non classé)",
         "default_session_folder_deleted": "Dossier supprimé",
         "default_session_folder_save_failed": "Impossible d'enregistrer le dossier par défaut. Réessaie.",
-        "default_session_folder_load_failed": "Impossible de charger tes dossiers de la barre latérale, ils ne sont donc pas listés ici."
+        "default_session_folder_load_failed": "Impossible de charger tes dossiers de la barre latérale, ils ne sont donc pas listés ici.",
+        "small_model": "Petit modèle",
+        "small_model_hint": "Un modèle moins cher pour les fonctions en arrière-plan de ce harnais. Auto utilise le modèle par défaut du harnais.",
+        "small_model_auto": "Auto ({{model}})",
+        "small_model_auto_default": "Auto (par défaut du backend)",
+        "small_model_fallback": "Ton choix {{pick}} n'est pas sur ce harnais ; {{model}} est utilisé",
+        "small_model_features": "Fonctions qui l'utilisent",
+        "small_model_feature_wake_judge": "Juge de réveil",
+        "small_model_feature_dashboard_card": "Cartes du tableau de bord",
+        "small_model_feature_claude_code_background": "Agents en arrière-plan de Claude Code",
+        "small_model_own_setting": "{{model}} (réglage propre)",
+        "small_model_backend_default": "Par défaut du backend"
       },
       "computerUsePanel": {
         "more_title": "Plus",

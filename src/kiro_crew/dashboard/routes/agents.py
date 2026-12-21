@@ -20,6 +20,7 @@ from kiro_crew.dashboard.handlers import (
     member_held_limits,
 )
 from kiro_crew.dashboard.handlers.agent_catalog import api_agent_catalog
+from kiro_crew.dashboard.handlers.small_model import api_small_model
 
 
 def register(app: web.Application) -> None:
@@ -36,6 +37,7 @@ def register(app: web.Application) -> None:
     app.router.add_get("/api/agents/templates", agent_templates.api_agent_templates)
     app.router.add_post("/api/agents/templates", agent_templates.api_agent_template_create)
     app.router.add_get("/api/models", handlers.api_models)
+    app.router.add_get("/api/small-model", api_small_model)
     app.router.add_get("/api/effort-levels", handlers.api_effort_levels)
     app.router.add_get("/api/slash-commands", handlers.api_slash_commands)
     app.router.add_get("/api/agents/detail/{name}", handlers.api_agent_detail)

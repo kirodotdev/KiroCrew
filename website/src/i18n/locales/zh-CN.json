@@ -16914,7 +16914,18 @@
         "default_session_folder_none": "无（不归档）",
         "default_session_folder_deleted": "已删除的文件夹",
         "default_session_folder_save_failed": "无法保存默认文件夹。请重试。",
-        "default_session_folder_load_failed": "无法加载侧边栏文件夹，因此这里没有列出它们。"
+        "default_session_folder_load_failed": "无法加载侧边栏文件夹，因此这里没有列出它们。",
+        "small_model": "小模型",
+        "small_model_hint": "此运行框架上后台功能共用的一个更便宜的模型。自动使用该运行框架的默认模型。",
+        "small_model_auto": "自动（{{model}}）",
+        "small_model_auto_default": "自动（后端默认）",
+        "small_model_fallback": "你选的 {{pick}} 不在此运行框架上；改用 {{model}}",
+        "small_model_features": "使用它的功能",
+        "small_model_feature_wake_judge": "唤醒判断",
+        "small_model_feature_dashboard_card": "仪表板卡片",
+        "small_model_feature_claude_code_background": "Claude Code 后台代理",
+        "small_model_own_setting": "{{model}}（单独设置）",
+        "small_model_backend_default": "后端默认"
       },
       "computerUsePanel": {
         "more_title": "更多",
