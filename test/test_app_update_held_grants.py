@@ -20,6 +20,7 @@ from kiro_crew.apps.manager import (
     get_app,
     install_app,
     register_external_app,
+    uninstall_app,
     update_app,
 )
 from kiro_crew.apps.manager_records import (
@@ -467,6 +468,18 @@ def test_a_pre_change_app_is_seeded_once_from_its_app_json(tmp_path):
     assert protected_app_state.read_declared_before(APP)["events"] == frozenset(
         {"slots:own", "notification"}
     )
+
+
+@pytest.mark.parametrize("damage", [b"{not json", b"\xff"], ids=["not-json", "not-utf8"])
+def test_an_uninstall_with_a_damaged_declared_before_record_removes_it(tmp_path, damage):
+    _installed_v1(tmp_path)
+    path = protected_app_state._declared_before_path(APP)
+    path.write_bytes(damage)
+
+    result = uninstall_app(APP)
+
+    assert result.ok, result.error
+    assert not path.exists()
 
 
 def test_an_uninstall_forgets_the_declared_before_record():

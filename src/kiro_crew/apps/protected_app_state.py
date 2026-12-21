@@ -470,7 +470,7 @@ def snapshot_app(app_name: str) -> AppSnapshot:
         read_startup_text(app_name),
         _read_revoked_text(app_name),
         owner_held_snapshot(app_name),
-        _read_optional_text(_declared_before_path(app_name)),
+        _declared_before_snapshot(app_name),
     )
 
 
@@ -585,6 +585,15 @@ seed from, or a record that does not parse): no update approves an added entry t
 _INCOMPLETE: dict[str, frozenset[str]] = {HISTORY_INCOMPLETE: frozenset({"true"})}
 
 
+def _declared_before_snapshot(app_name: str) -> str | None:
+    """The record's text, to put back later; one that is not UTF-8 is put back as the
+    incomplete mark, so no damaged bytes ever stop an uninstall or a rollback."""
+    try:
+        return _read_optional_text(_declared_before_path(app_name))
+    except ValueError:
+        return json.dumps({HISTORY_INCOMPLETE: ["true"]}) + "\n"
+
+
 def _parse_declared(text: str) -> dict[str, frozenset[str]]:
     data = json.loads(text)
     if not isinstance(data, dict):
@@ -642,10 +651,7 @@ def record_declared(
     """
     path = _declared_before_path(app_name)
     with _exclusive_lock(_record_path(APP_GRANTS_KIND, app_name, ".declared-before.lock")):
-        try:
-            prior_text = _read_optional_text(path)
-        except ValueError:  # not UTF-8: a rollback puts back the incomplete mark
-            prior_text = json.dumps({HISTORY_INCOMPLETE: ["true"]}) + "\n"
+        prior_text = _declared_before_snapshot(app_name)
         seen = read_declared_before(app_name)
         merged: dict[str, set[str]] = {}
         for part in (seen, before, entries):
