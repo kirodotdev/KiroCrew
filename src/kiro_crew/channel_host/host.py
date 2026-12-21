@@ -18,6 +18,7 @@ A server named in *routed* routes each event to a session of the bot
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -125,7 +126,9 @@ def queue_file(state_root: Path, server: str) -> Path:
 
 def _free_loopback_port() -> int:
     # shortcut: the port is picked here and bound by the child, so another process
-    # could take it in between; upgrade to a port file the server writes if that shows up.
+    # could take it in between. Another user's process then gets no key
+    # (``_wait_listening`` reads whose server accepted its connection), but the start
+    # fails; upgrade to a port file the server writes if that shows up.
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return int(s.getsockname()[1])
@@ -141,16 +144,45 @@ _HANDS_SECRET = sys.platform == "linux"
 
 
 async def _wait_listening(port: int, proc: asyncio.subprocess.Process, budget: float) -> bool:
+    """Whether *proc*'s server listens on *port*, as this OS user, within *budget* seconds.
+
+    A connect alone does not say whose server answered: the port is picked here and
+    bound by the child, and it is kept across a respawn, so another process could
+    hold it first. Keys go only to a server of the user the key files are restricted
+    to, who can read them anyway. That owner is read from the server end of the
+    connection made here, never from whatever listens on the port by then; a server
+    of another user, or one whose owner cannot be read, is not this server.
+    """
+    from kiro_crew.platform_compat import loopback_peer_is_this_users
+
     loop = asyncio.get_running_loop()
     end = loop.time() + budget
+    owner: bool | None = True
     while loop.time() < end and proc.returncode is None:
         try:
             _reader, writer = await asyncio.open_connection("127.0.0.1", port)
-            writer.close()
-            await writer.wait_closed()
-            return True
         except OSError:
             await asyncio.sleep(0.2)
+            continue
+        try:
+            owner = await asyncio.to_thread(
+                loopback_peer_is_this_users,
+                writer.get_extra_info("sockname"),
+                writer.get_extra_info("peername"),
+            )
+        finally:
+            writer.close()
+            with contextlib.suppress(OSError):
+                await writer.wait_closed()
+        if owner:
+            return True
+        await asyncio.sleep(0.2)
+    if not owner:
+        logger.warning(
+            "channel host: the server on port %d is %s",
+            port,
+            "another user's" if owner is False else "of a user this host could not read",
+        )
     return False
 
 
@@ -606,15 +638,21 @@ class ChannelHost:
         stop: Callable[[str, str, str, str], Awaitable[None]] | None = None,
         routed: dict[str, Routes] | None = None,
         pre_route: Callable[[str, dict[str, Any]], Awaitable[bool | str]] | None = None,
+        turn: Callable[[str], asyncio.Future[Any] | None] | None = None,
     ):
         """*routed* names the servers whose events are routed per session, each with its routes.
 
         *pre_route(bot, event)* asks before a routed event is given a session (the
         policy, and whether *bot* may have it now): True routes it, ``DROPPED``
         takes it with no session, anything else holds it.
+
+        *turn(session_key)* answers the turn that session runs now, or None: a bot's
+        shim holding a message for the session, or a routed session's queue, tries
+        again when that turn ends.
         """
         self.state_root = state_root
         self.deliver = deliver
+        self.turn = turn
         self._cursor_stores: dict[str, CursorStore] = {}
         #: Cancels the turn running in a session, for a chat app's Stop press.
         self.stop = stop
@@ -624,7 +662,7 @@ class ChannelHost:
         self.routed = dict(routed or {})
         self.pre_route = pre_route
         self.deliveries = {
-            name: Delivery(queue_file(state_root, name), self._deliver_for(name))
+            name: Delivery(queue_file(state_root, name), self._deliver_for(name), turn=turn)
             for name in self.routed
         }
         self._tg: asyncio.TaskGroup | None = None
@@ -720,6 +758,7 @@ class ChannelHost:
             self._cursor_store(server.spec.name),
             take,
             proof=lambda: (server.start, server.secret),
+            turn=lambda: self.turn(session_key) if self.turn is not None else None,
         )
 
     def _cursor_store(self, server: str) -> CursorStore:

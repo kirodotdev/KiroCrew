@@ -37,6 +37,10 @@ from kiro_crew.config.resolution import (
     drop_extra_section_keys,
 )
 from kiro_crew.config.sections import _migrate_workspaces, _sanitize_bot_name
+from kiro_crew.config.sections_dashboard import (
+    dashboard_replacing_non_object,
+    previews_replacing_non_object,
+)
 from kiro_crew.config.sections_tailnet import TAILNET_OPENING_PATHS
 from kiro_crew.config.superseded_defaults import (
     ack_explicit_write_tree,
@@ -524,11 +528,13 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
             # value outside it is to degrade the setting with a WARNING nobody
             # reads. `stt.provider off` was accepted this way while `off` did not
             # exist, and the loader turned it into the one provider the user was
-            # trying to escape (kirodotdev/KiroCrew#13179).
+            # trying to escape (kirodotdev/KiroCrew#13179). An object is checked
+            # leaf by leaf, so `agent '{"sandbox": "zzz"}'` is refused as
+            # `agent.sandbox zzz` is.
             try:
-                parsed = _declared_enum_value(key, parsed)
+                parsed = _declared_enum_leaves(key, parsed)
             except ValueError as enum_error:
-                print(f"❌ {key}: {enum_error}", file=sys.stderr)
+                print(f"❌ {enum_error}", file=sys.stderr)
                 sys.exit(1)
             # `stt.threads` stores an int but accepts `auto` as the spelling of 0.
             # Refused here rather than written and degraded at load, for the same
@@ -720,7 +726,8 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
     elif action == "edit":
 
         p = config_path()
-        if not p.exists():
+        # A dangling link is a config.json that cannot be read, not a fresh install.
+        if not p.exists() and not p.is_symlink():
             cfg = KiroCrewConfig()
             cfg.save()
             print(f"👻 Created default config: {p}")
@@ -1531,12 +1538,35 @@ def _print_dropped_overlay_keys(key: str, dropped: list[str]) -> None:
 def _dict_set_create(d: dict, key: str, value: object) -> None:
     """Set a value in a nested dict, creating intermediate dicts as needed."""
     parts = key.split(".")
+    before = {parts[0]: d[parts[0]]} if parts[0] in d else {}
     cur = d
-    for p in parts[:-1]:
+    for i, p in enumerate(parts[:-1]):
         if p not in cur or not isinstance(cur[p], dict):
-            cur[p] = {}
+            cur[p] = _replacement(parts[: i + 1], cur, {})
         cur = cur[p]
-    cur[parts[-1]] = value
+    cur[parts[-1]] = _replacement(parts, cur, value)
+    if len(parts) > 1:
+        # The whole section as written, over what it replaced: a key under a
+        # replaced ``dashboard`` can be the ``feature_previews`` map itself.
+        d[parts[0]] = _replacement(parts[:1], before, d[parts[0]])
+
+
+def _replacement(path: list[str], parent: dict, value: object) -> object:
+    """*value* as it is stored at *path* in *parent*, over what *parent* holds there.
+
+    A ``dashboard`` or ``dashboard.feature_previews`` stored as a non-object reads as
+    every preview off, so a map that replaces it keeps the default-on previews it does
+    not name off.
+    """
+    if not (
+        path[-1] in parent and not isinstance(parent[path[-1]], dict) and isinstance(value, dict)
+    ):
+        return value
+    if path == ["dashboard"]:
+        return dashboard_replacing_non_object(value)
+    if path == ["dashboard", "feature_previews"]:
+        return previews_replacing_non_object(value)
+    return value
 
 
 def _declared_entry(key: str) -> ConfigEntry | None:
@@ -1628,6 +1658,26 @@ def _declared_enum_value(key: str, value: object) -> object:
                 return candidate
     allowed = ", ".join(str(v) for v in entry.enum_values)
     raise ValueError(f"{value!r} is not one of the selectable values: {allowed}")
+
+
+def _declared_enum_leaves(key: str, value: object) -> object:
+    """:func:`_declared_enum_value` at *key*, then at every leaf of an object *value*.
+
+    An object written at a key above a declared enum holds each such leaf to it as
+    the dotted key would, and writes it in the enum's own spelling. A ``null`` leaf
+    is not checked: it is saved as before. The ``ValueError`` names the dotted key
+    it is about.
+    """
+    try:
+        value = _declared_enum_value(key, value)
+    except ValueError as error:
+        raise ValueError(f"{key}: {error}") from None
+    if not isinstance(value, dict):
+        return value
+    return {
+        name: leaf if leaf is None else _declared_enum_leaves(f"{key}.{name}", leaf)
+        for name, leaf in value.items()
+    }
 
 
 def _stt_model_canonical(value: str) -> str | None:

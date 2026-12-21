@@ -707,14 +707,16 @@ async def _monitor_update(
                 )
             elif reason == CONSECUTIVE_FAILURE_REASON:
                 # Not a cap and not a human pause: several of its own cycles
-                # reached a session and died in a row. Raising a bound does not
+                # reached a session and died in a row, or one met a spent usage
+                # limit, which charges the whole streak. Raising a bound does not
                 # fix the fault, so this stays in the deny path with the remedy
                 # that works — look at the error, fix the cause, re-arm; a cycle
                 # that completes clears the streak.
                 bound = (
-                    "several of its cycles reached a model session and then died "
+                    "its cycles reached a model session and then died: several "
                     "in a row (a backend error, a persistent tool failure or a "
-                    "timeout); look at the session for the error, fix the cause, "
+                    "timeout), or one on a spent usage limit; look at the session "
+                    "for the error, fix the cause or wait for the limit to reset, "
                     "then re-arm it with monitor_start"
                 )
             elif reason == STOP_SENTINEL_REASON:

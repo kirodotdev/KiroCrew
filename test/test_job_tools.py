@@ -56,10 +56,11 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # that overrides it (5,063 -> 5,143, the row's exact size).
     "kirocrew": 5_143,
     # 1,200 for ``work_brief``, ``work_report`` and ``mcp_server_wait``; then +2,300
-    # for ``spawn_run``, the call the worker prompt sends it to for independent parts
-    # of its item (2,165 measured, plus 5% of it: 1,200 -> 3,473, the next 50 up),
+    # for ``spawn_run``, the sub-agent tool a worker hands the independent parts of
+    # its item to when the engine mounts none of its own (2,165 measured, plus 5% of it: 1,200 -> 3,473, the next 50 up),
     # because ``spawn_run``'s description carries the installed agent roster and so
-    # moves a little per host.
+    # moves a little per host; then +29 for what an omitted ``model`` runs on and
+    # what tasks without ``isolate`` share (3,365 -> 3,394, inside the budget).
     "kirocrew-worker": 3_500,
     "kirocrew-mate-worker": 1_200,
     # ``nothing_to_do`` alone, 257 measured with :func:`_engine_tokens`; plus 5%, the
@@ -223,9 +224,10 @@ class TestJobToolIds:
         assert job_tool_ids("kirocrew-worker", own_spec) == ["kirocrew-work::work_brief"]
 
     def test_a_dispatched_worker_keeps_spawn_run_direct_and_a_bots_worker_does_not(self):
-        """The worker prompt sends a dispatched worker to ``spawn_run`` for the
-        independent parts of its item, so the call is on its first turn's tool list;
-        a Bot's worker shares the item calls but not that row."""
+        """The worker prompt tells a dispatched worker to hand the independent parts
+        of its item to sub-agents, and ``spawn_run`` is the tool that does it when the
+        engine mounts no sub-agent tool of its own, so the call is on its first turn's
+        tool list; a Bot's worker shares the item calls but not that row."""
         worker = job_tool_ids("kirocrew-worker", {"tools": _ALL_SERVERS})
         mate_worker = job_tool_ids("kirocrew-mate-worker", {"tools": _ALL_SERVERS})
         assert "kirocrew-core::spawn_run" in worker

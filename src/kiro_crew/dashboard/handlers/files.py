@@ -90,6 +90,7 @@ from kiro_crew.config.sections import (  # noqa: F401
     PREFERRED_LANGUAGES,
     link_pattern_url_ok,
 )
+from kiro_crew.config.sections_dashboard import dashboard_replacing_non_object  # noqa: F401
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS  # noqa: F401
 from kiro_crew.dashboard import git_repo_touches as _git_repo_touches  # noqa: F401
 from kiro_crew.dashboard import part_stream, upload_destination  # noqa: F401

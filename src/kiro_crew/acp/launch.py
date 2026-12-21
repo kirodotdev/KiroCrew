@@ -613,7 +613,10 @@ def _resolve_self_served_bin(backend: str) -> tuple[str | None, str]:
 
     Three rungs, the plain-binary ladder: explicit override, then mise, then the
     augmented PATH with the record's ``install_dirs`` behind it, so an install made
-    while the gateway runs resolves on the next probe. No ``node_modules`` rung and no
+    while the gateway runs resolves on the next probe. On Windows a record that
+    installs with ``npm i -g`` also has npm's default global folder (``%APPDATA%\\npm``)
+    behind those, for the same reason: npm puts it on PATH for new shells only, and
+    the gateway's PATH is the one it started with. No ``node_modules`` rung and no
     node resolution, because every harness this serves is a binary that speaks ACP
     itself rather than a Node entry script -- which is exactly what membership in
     ``ACP_BACKEND_LAUNCH`` asserts.
@@ -628,6 +631,7 @@ def _resolve_self_served_bin(backend: str) -> tuple[str | None, str]:
     # ``kiro_crew.acp.client.subprocess_mod`` under ``_mise_which``, and that rebind has
     # to reach every ladder that asks mise; a rebind of the client's ``augmented_path``
     # has to reach the directory list this ladder searches and reports.
+    from kiro_crew import env_node_windows
     from kiro_crew.acp.client import _mise_which, augmented_path
 
     launch = launch_for(backend)
@@ -636,8 +640,11 @@ def _resolve_self_served_bin(backend: str) -> tuple[str | None, str]:
     install_dirs = [
         _validated_bin_dir(os.path.normpath(d.format(home=home))) for d in launch.install_dirs
     ]
+    # Empty off Windows; each entry passes the same absolute, no-separator, no-NUL
+    # test as ``_validated_bin_dir``.
+    npm_dirs = env_node_windows.npm_global_dirs(home) if launch.installs_with_npm_global else []
     search_path = os.pathsep.join(
-        p for p in (augmented_path(os.environ.get("PATH", "")), *install_dirs) if p
+        p for p in (augmented_path(os.environ.get("PATH", "")), *install_dirs, *npm_dirs) if p
     )
 
     override = os.environ.get(launch.bin_env_var)

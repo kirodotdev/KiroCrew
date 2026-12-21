@@ -25,7 +25,7 @@ from aiohttp.test_utils import TestServer
 from kiro_crew.channel_host import boot, deliver, host, settings, shim
 from kiro_crew.channel_host.mcp_http import ChannelServerError, McpHttpClient
 from kiro_crew.config.loader_config import KiroCrewConfig
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 
 def _server(**over: Any) -> dict[str, Any]:
@@ -286,6 +286,7 @@ class TestSecretHandOver:
         assert server.secret == b"" and server.start == before + 1
 
     @pytest.mark.skipif(sys.platform != "linux", reason="a server hands a secret on Linux only")
+    @pytest.mark.xdist_group(name="subprocess_spawn")
     def test_a_real_server_process_hands_over_the_secret_it_keeps(self) -> None:
         """``owner.host_secret`` in a child: the host's end reads what the child kept."""
         mine, theirs = socket.socketpair()
@@ -345,11 +346,14 @@ class TestServerProcess:
 
     @pytest.mark.asyncio
     async def test_a_listening_server_is_found_and_an_exited_one_is_not(self) -> None:
-        server = await asyncio.start_server(lambda r, w: w.close(), "127.0.0.1", 0)
+        held: list[asyncio.StreamWriter] = []  # open: the owner of each server end is read
+        server = await asyncio.start_server(lambda r, w: held.append(w), "127.0.0.1", 0)
         port = server.sockets[0].getsockname()[1]
         try:
             assert await host._wait_listening(port, _Proc(), 30)
         finally:
+            for writer in held:
+                writer.close()
             server.close()
             await server.wait_closed()
 
@@ -362,6 +366,48 @@ class TestServerProcess:
                 return None if self.tries == 1 else 1
 
         assert not await host._wait_listening(port, ExitsAfterOneTry(), 30)  # type: ignore[arg-type]
+
+    @pytest.mark.asyncio
+    @pytest.mark.xdist_group(name="subprocess_spawn")
+    async def test_a_server_whose_listener_is_a_process_it_started_is_found(self) -> None:
+        # The Windows venv python.exe is a launcher: the listener is its child, never
+        # the process the host started. Each runs as this user, which is what counts.
+        # The listener binds its own port and prints it, so no other process can take
+        # the port between a pick and the bind. It accepts and keeps each connection, as
+        # a server does: the owner read is that of the connection's server end.
+        listener = (
+            "import socket, sys, threading\n"
+            "s = socket.socket()\n"
+            "s.bind(('127.0.0.1', 0))\n"
+            "s.listen(1)\n"
+            "held = []\n"
+            "def serve():\n"
+            "    while True:\n"
+            "        held.append(s.accept())\n"
+            "threading.Thread(target=serve, daemon=True).start()\n"
+            "print(s.getsockname()[1], flush=True)\n"
+            "sys.stdin.read()\n"
+        )
+        launcher = (
+            "import subprocess, sys\n"
+            f"sys.exit(subprocess.call([sys.executable, '-c', {listener!r}], stdin=sys.stdin))\n"
+        )
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            launcher,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+        )
+        try:
+            assert proc.stdout is not None
+            line = await asyncio.wait_for(proc.stdout.readline(), FALLBACK_TIMEOUT_SECS)
+            assert line.strip().isdigit(), f"the listener printed no port: {line!r}"
+            assert await host._wait_listening(int(line), proc, FALLBACK_TIMEOUT_SECS)
+        finally:
+            assert proc.stdin is not None
+            proc.stdin.close()
+            await asyncio.wait_for(proc.wait(), FALLBACK_TIMEOUT_SECS)
 
     @pytest.mark.asyncio
     async def test_a_started_server_publishes_one_key_file_per_bot(
@@ -783,6 +829,167 @@ class TestServerProcess:
         assert reaped == [child]
 
 
+class TestListenerOfAnotherUser:
+    """A server on the server's port that is not this OS user's is sent no key.
+
+    The owner lookup is the stand-in here: CI has one account, so it reports the
+    server end of a connection as another user's, or as one it could not read.
+    """
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("owner", "logged"),
+        [(False, "another user's"), (None, "could not read")],
+        ids=["another-user", "owner-unknown"],
+    )
+    async def test_a_start_that_finds_it_writes_no_key_file_and_sends_nothing(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        owner: bool | None,
+        logged: str,
+    ) -> None:
+        got: list[bytes] = []
+        asked: list[int] = []
+
+        async def squat(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            got.append(await reader.read())
+            writer.close()
+
+        squatter = await asyncio.start_server(squat, "127.0.0.1", 0)
+        port = squatter.sockets[0].getsockname()[1]
+        child = _Proc()
+        reaped: list[Any] = []
+
+        async def spawn(*args: Any, **kwargs: Any) -> Any:
+            return child
+
+        async def reap(self: Any, proc: Any) -> None:
+            reaped.append(proc)
+
+        monkeypatch.setattr(host.asyncio, "create_subprocess_exec", spawn)
+
+        def lookup(local: tuple[str, int], remote: tuple[str, int]) -> bool | None:
+            asked.append(remote[1])
+            child.returncode = 1  # gives up after one look, so the budget is not waited out
+            return owner
+
+        monkeypatch.setattr(host.ServerProcess, "_reap", reap)
+        monkeypatch.setattr("kiro_crew.platform_compat.loopback_peer_is_this_users", lookup)
+        caplog.set_level("WARNING")
+        server = host.ServerProcess(_spec(), tmp_path, lambda env: {})
+        server.port = port  # the picked port, bound first by someone else
+        try:
+            with pytest.raises(OSError, match="did not start"):
+                await asyncio.wait_for(server._start(), 30)
+        finally:
+            squatter.close()
+            await squatter.wait_closed()
+        assert reaped == [child] and server.port == 0 and not server.published
+        assert not host.runtime_file(tmp_path, "chat", "momo").exists()
+        assert asked and set(asked) == {port}
+        assert b"".join(got) == b""  # connected to, never written to
+        assert logged in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_its_shim_and_set_posting_send_nothing_to_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(shim, "RETRY_FIRST_SECS", 0)
+        seen: list[dict[str, Any]] = []
+        asked: list[int] = []
+
+        def lookup(local: tuple[str, int], remote: tuple[str, int]) -> bool:
+            asked.append(remote[1])
+            return False
+
+        async def deliver_cb(*args: Any) -> bool:
+            return True
+
+        monkeypatch.setattr("kiro_crew.platform_compat.loopback_peer_is_this_users", lookup)
+        async with TestServer(_mcp_app([], seen, asyncio.Event())) as srv:
+            port = srv.port  # read while it runs: closing the server clears it
+            h = host.ChannelHost([_spec()], tmp_path, deliver_cb, lambda env: {})
+            server = h.servers[0]
+            server.port = port  # the kept port, held now by another user's server
+            server.proc = _Proc()  # type: ignore[assignment]
+            server.ready.set()  # the host takes it for its running server
+            await server._push_posting()
+            before = len(asked)
+            assert before == 1  # the one bot's connection, refused before set_posting
+            task = asyncio.create_task(h._shim(server, "momo", "dashboard:s").run())
+            try:  # three connects of the shim, each refused before its first request
+                await async_wait_until(
+                    lambda: len(asked) >= before + 3, describe=lambda: f"asked={asked}"
+                )
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        assert seen == [] and set(asked) == {port}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("owner", [False, None], ids=["another-user", "owner-unknown"])
+    async def test_the_host_s_client_writes_nothing_on_a_connection_to_it(
+        self, monkeypatch: pytest.MonkeyPatch, owner: bool | None
+    ) -> None:
+        seen: list[dict[str, Any]] = []
+        asked: list[int] = []
+
+        def lookup(local: tuple[str, int], remote: tuple[str, int]) -> bool | None:
+            asked.append(remote[1])
+            return owner
+
+        monkeypatch.setattr("kiro_crew.platform_compat.loopback_peer_is_this_users", lookup)
+        async with TestServer(_mcp_app([], seen, asyncio.Event())) as srv:
+            port = srv.port  # read while it runs: closing the server clears it
+            with pytest.raises(ChannelServerError):
+                async with McpHttpClient(str(srv.make_url("/mcp")), "k"):
+                    pass
+        assert asked == [port]  # the connection it opened, before any request
+        assert seen == []  # so the server got no request and no key
+
+    @pytest.mark.asyncio
+    async def test_the_host_s_client_reaches_a_server_of_this_user(self) -> None:
+        seen: list[dict[str, Any]] = []
+        async with TestServer(_mcp_app([], seen, asyncio.Event())) as srv:
+            async with McpHttpClient(str(srv.make_url("/mcp")), "k"):
+                pass
+        assert [c["headers"]["Authorization"] for c in seen] == ["Bearer k", "Bearer k"]
+
+    def test_the_facade_writes_nothing_to_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from kiro_crew.channel_host.facade_bridge import ChannelBridge
+
+        monkeypatch.setattr(
+            "kiro_crew.platform_compat.loopback_peer_is_this_users", lambda local, remote: False
+        )
+        squatter = socket.socket()
+        try:
+            squatter.bind(("127.0.0.1", 0))
+            squatter.listen(1)
+            out = io.BytesIO()
+            bridge = ChannelBridge(
+                f"http://127.0.0.1:{squatter.getsockname()[1]}/mcp",
+                {"Authorization": "Bearer k"},
+                server="channel-chat",
+                out=out,
+                err=io.StringIO(),
+                permitted=lambda: True,
+                redact=lambda text: text,
+            )
+            call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"arguments": {}}}
+            bridge.send(json.dumps(call).encode())
+            squatter.settimeout(FALLBACK_TIMEOUT_SECS)
+            conn, _peer = squatter.accept()  # the connect reached it
+            with conn:
+                conn.settimeout(FALLBACK_TIMEOUT_SECS)
+                assert conn.recv(4096) == b""  # closed with no request written
+        finally:
+            squatter.close()
+        answer = json.loads(out.getvalue())
+        assert answer["id"] == 1 and "not run by this user" in str(answer["error"])
+
+
 class TestHost:
     @pytest.mark.asyncio
     async def test_each_kind_of_event_is_taken_the_way_it_must_be(self, tmp_path: Path) -> None:
@@ -844,7 +1051,7 @@ class TestBootWiring:
         release = asyncio.Event()
 
         class FakeHost:
-            def __init__(self, *args: Any) -> None:
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
                 captured["args"] = args
 
             async def run(self) -> None:
@@ -924,7 +1131,7 @@ class TestBootWiring:
         parked = asyncio.Event()
 
         class FakeHost:
-            def __init__(self, *args: Any) -> None:
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
                 pass
 
             async def run(self) -> None:
@@ -985,7 +1192,7 @@ class TestPreExecStop:
         parked = asyncio.Event()
 
         class FakeHost:
-            def __init__(self, *args: Any) -> None:
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
                 pass
 
             async def run(self) -> None:

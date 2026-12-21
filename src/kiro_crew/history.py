@@ -332,7 +332,7 @@ TranscriptWithheld.__module__ = __name__
 TranscriptBusy.__module__ = __name__
 
 
-_SESSION_MAX_BYTES = 10 * 1024 * 1024  # 10MB
+_SESSION_MAX_BYTES = 10 * 1024 * 1024
 _SESSION_KEEP_LINES = 200
 
 

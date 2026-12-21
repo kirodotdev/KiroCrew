@@ -129,7 +129,7 @@ async def _host(
     release = asyncio.Event()
 
     class FakeHost:
-        def __init__(self, *args: Any) -> None:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
             captured.extend(args)
 
         async def run(self) -> None:

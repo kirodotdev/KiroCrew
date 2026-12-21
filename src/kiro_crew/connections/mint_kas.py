@@ -190,16 +190,45 @@ def kas_sign_in_routes(names: list[str]) -> dict[str, bool] | None:
     if not mcp_grant_kas.persistence_enabled():
         return dict.fromkeys(names, False)
     servers = _configured_servers()
-    routes: dict[str, bool] = {}
-    for name in names:
-        provider = get_provider(name)
-        entry = servers.get(mcp_server_alias(name))
-        routes[name] = (
-            (provider is None or not is_preregistered(provider))
-            and isinstance(entry, dict)
-            and _sent_bare(entry)
-        )
-    return routes
+    return {name: _kas_sign_in_server(name, servers.get(mcp_server_alias(name))) for name in names}
+
+
+def _kas_sign_in_server(name: str, entry: object) -> bool:
+    """Whether a KAS chat signs in to the server *name* with *entry* through the vault."""
+    provider = get_provider(name)
+    return (
+        (provider is None or not is_preregistered(provider))
+        and isinstance(entry, dict)
+        and _sent_bare(entry)
+    )
+
+
+def kas_sign_in_servers() -> dict[str, str] | None:
+    """The url of every main-spec MCP server a KAS chat signs in to through the vault. Blocking.
+
+    By server name: the servers :func:`kas_sign_in_routes` routes to the KAS engine,
+    from one read of the main agent spec. ``None`` while ordinary chats do not run on
+    KAS, ``{}`` with sign-in persistence off: no KAS chat reads a saved sign-in then.
+    """
+    if not _status.chat_backend_is_kas():
+        return None
+    if not mcp_grant_kas.persistence_enabled():
+        return {}
+    return kas_sign_in_urls(_configured_servers())
+
+
+def kas_sign_in_urls(servers: Mapping[str, Any]) -> dict[str, str]:
+    """The url of each entry of *servers* a KAS chat signs in to through the vault, by name.
+
+    The entry half of :func:`kas_sign_in_servers` for an ``mcpServers`` map read
+    from anywhere; the caller has already asked whether chats run on KAS with
+    persistence on.
+    """
+    return {
+        str(name): str(entry["url"])
+        for name, entry in servers.items()
+        if _kas_sign_in_server(str(name), entry)
+    }
 
 
 def kas_sign_in_entry(slug: str, pinned: dict[str, Any] | None = None) -> dict[str, Any] | None:

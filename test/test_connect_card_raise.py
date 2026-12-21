@@ -1,0 +1,514 @@
+"""The gateway raises the Connect card on a dead Crew-held sign-in (RFC sign-in §7.3).
+
+Covers :mod:`kiro_crew.dashboard.connect_card_raise`, the Connection proxy's
+``needs_auth`` refusals that call it, and the card's Reconnect read and preview.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import types
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from kiro_crew import change_card_catalog as catalog
+from kiro_crew.connections import crew_oauth
+from kiro_crew.connections.crew_oauth import CrewOAuthError, Tokens, TokenStore
+from kiro_crew.dashboard import connect_card_raise as raise_mod
+from kiro_crew.secrets import SecretVault
+from kiro_crew.testing.wait import await_until
+
+
+def _slot(**over):
+    base = {
+        "_app": "",
+        "turn_running": True,
+        "_turn_channel_origin": False,
+        "_turn_channel_narrowed": False,
+        "_turn_user_sent": True,
+    }
+    base.update(over)
+    return types.SimpleNamespace(**base)
+
+
+def _state(monkeypatch, slot, slot_key="web:chat-1"):
+    import kiro_crew.dashboard.session_control as session_control
+
+    monkeypatch.setattr(session_control, "caller_slot_key", lambda state, sk: slot_key)
+    return types.SimpleNamespace(get_slot=lambda key: slot if key == slot_key else None)
+
+
+_SLOT_CASES = [
+    ({}, "web:chat-1", "chat-1"),
+    ({"turn_running": False}, "web:chat-1", "chat-1"),
+    ({"_turn_channel_origin": True}, "web:chat-1", "chat-1"),
+    ({"_turn_channel_narrowed": True}, "web:chat-1", "chat-1"),
+    ({"_turn_user_sent": False}, "web:chat-1", "chat-1"),
+    ({"_app": "notes"}, "web:chat-1", "chat-1"),
+    ({}, "cron-job", "cron-run"),
+    ({}, "workflow-run", "workflow-run"),
+    ({}, "web:chat-1", "subagent:abc"),
+]
+_SLOT_IDS = [
+    "person-sent",
+    "no-turn",
+    "channel-turn",
+    "channel-steer",
+    "not-sent-by-person",
+    "app-session",
+    "cron-slot",
+    "workflow-slot",
+    "subagent",
+]
+
+
+def test_only_a_turn_the_person_sent_in_the_dashboard_names_its_slot(monkeypatch):
+    for over, slot_key, sk in _SLOT_CASES:
+        state = _state(monkeypatch, _slot(**over), slot_key=slot_key)
+        got = raise_mod.dashboard_user_turn_slot(state, sk)
+        assert got == (
+            slot_key if over == {} and slot_key == "web:chat-1" and sk == "chat-1" else None
+        )
+
+
+class _Request(dict):
+    def __init__(self, sk, state):
+        super().__init__(internal_auth=True)
+        self.headers = {"X-Session-Key": sk}
+        self.app = {"state": state}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("over", "slot_key", "sk"), _SLOT_CASES, ids=_SLOT_IDS)
+async def test_the_gateway_admits_exactly_the_turns_the_card_route_admits(
+    monkeypatch, over, slot_key, sk
+):
+    """A tightening of the card route's admission must reach the gateway's copy."""
+    import kiro_crew.member_memory_auth as member_memory_auth
+    from kiro_crew.dashboard.guide_runs import GuideError
+    from kiro_crew.dashboard.handlers import guide
+
+    monkeypatch.setattr(member_memory_auth, "session_key_is_attested", lambda request, key: True)
+    state = _state(monkeypatch, _slot(**over), slot_key=slot_key)
+    try:
+        await guide._resolve_agent_caller(_Request(sk, state), "cards.propose")
+        route_admits = True
+    except GuideError:
+        route_admits = False
+    assert (raise_mod.dashboard_user_turn_slot(state, sk) is not None) == route_admits
+
+
+_GRANT = {"grantPresent": True, "fingerprint": "f1", "needs_auth": True}
+
+
+def _card(status="pending", before=None):
+    return {
+        "id": "c1",
+        "status": status,
+        "params": {"slug": "slack"},
+        "before": dict(_GRANT if before is None else before),
+    }
+
+
+class _Store:
+    def __init__(self, open_card=None, *, save_fails=False):
+        self.open_card = open_card
+        self.save_fails = save_fails
+        self.flushes = 0
+
+    def open_duplicate(self, slot_key, kind, params):
+        return self.open_card
+
+    async def flush(self, *, strict=False):
+        from kiro_crew.dashboard.change_cards import CardError
+
+        self.flushes += 1
+        if self.save_fails:
+            raise CardError(503, "checkpoint_failed", "the change card could not be saved")
+
+
+def _raise_env(
+    monkeypatch, store, *, slugs=("slack",), refuse=None, gate=None, now=None, expired=None
+):
+    import kiro_crew.connections.registry as registry
+    import kiro_crew.dashboard.change_cards as change_cards
+    import kiro_crew.dashboard.handlers.change_cards as routes
+    import kiro_crew.dashboard.handlers.change_cards_propose as propose_mod
+
+    monkeypatch.setattr(registry, "get_visible_providers", lambda: [{"slug": s} for s in slugs])
+    monkeypatch.setattr(change_cards, "card_store_for", lambda state: store)
+
+    async def _read_state(kind, params, evidence, *, state=None, app=None):
+        return dict(_GRANT if now is None else now)
+
+    async def _expire(state, slot_key, kind, params):
+        if expired is not None:
+            expired.append(params)
+        store.open_card = None
+
+    monkeypatch.setattr(change_cards, "read_state", _read_state)
+    monkeypatch.setattr(routes, "_expire_made", _expire)
+    proposed = []
+
+    async def _propose(state, slot_key, sk, *, kind, params, reason, app=None, claim=None):
+        if refuse is not None:
+            raise refuse
+        if gate is not None:
+            await gate(proposed)
+        proposed.append((slot_key, sk, kind, params, reason))
+        store.open_card = _card()
+        return {}
+
+    monkeypatch.setattr(propose_mod, "propose_in_slot", _propose)
+    return proposed
+
+
+@pytest.mark.asyncio
+async def test_a_refused_call_puts_one_connect_card_in_the_chat(monkeypatch):
+    state = _state(monkeypatch, _slot())
+    proposed = _raise_env(monkeypatch, _Store())
+    assert await raise_mod.raise_connect_card({"state": state}, "chat-1", "slack")
+    assert proposed == [
+        (
+            "web:chat-1",
+            "chat-1",
+            catalog.KIND_CONNECTION_CONNECT,
+            {"slug": "slack"},
+            "A slack tool call was refused. The saved sign-in no longer works.",
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_call_with_no_saved_sign_in_says_so_on_the_card(monkeypatch):
+    state = _state(monkeypatch, _slot())
+    proposed = _raise_env(monkeypatch, _Store())
+    assert await raise_mod.raise_connect_card({"state": state}, "chat-1", "slack", dead=False)
+    assert proposed[0][4] == "A slack tool call was refused. No sign-in is saved for it."
+
+
+@pytest.mark.asyncio
+async def test_a_second_refusal_while_the_card_waits_proposes_nothing(monkeypatch):
+    state = _state(monkeypatch, _slot())
+    store = _Store(open_card=_card())
+    proposed = _raise_env(monkeypatch, store)
+    assert await raise_mod.raise_connect_card({"state": state}, "chat-1", "slack")
+    assert proposed == [] and store.flushes == 1
+
+
+@pytest.mark.asyncio
+async def test_a_card_previewed_before_the_grant_changed_is_replaced(monkeypatch):
+    state = _state(monkeypatch, _slot())
+    expired = []
+    store = _Store(open_card=_card(before={"grantPresent": False, "fingerprint": None}))
+    proposed = _raise_env(monkeypatch, store, expired=expired)
+    assert await raise_mod.raise_connect_card({"state": state}, "chat-1", "slack")
+    assert expired == [{"slug": "slack"}] and len(proposed) == 1
+
+
+@pytest.mark.asyncio
+async def test_only_needs_auth_changing_keeps_the_waiting_card(monkeypatch):
+    state = _state(monkeypatch, _slot())
+    expired = []
+    store = _Store(open_card=_card(before={**_GRANT, "needs_auth": False}))
+    proposed = _raise_env(monkeypatch, store, expired=expired)
+    assert await raise_mod.raise_connect_card({"state": state}, "chat-1", "slack")
+    assert expired == [] and proposed == []
+
+
+@pytest.mark.asyncio
+async def test_a_waiting_card_that_cannot_be_saved_is_not_reported_as_shown(monkeypatch):
+    state = _state(monkeypatch, _slot())
+    proposed = _raise_env(monkeypatch, _Store(open_card=_card(), save_fails=True))
+    assert not await raise_mod.raise_connect_card({"state": state}, "chat-1", "slack")
+    assert proposed == []
+
+
+@pytest.mark.asyncio
+async def test_a_card_being_applied_counts_as_shown(monkeypatch):
+    state = _state(monkeypatch, _slot())
+    expired = []
+    store = _Store(open_card=_card(status="applying", before={"grantPresent": False}))
+    proposed = _raise_env(monkeypatch, store, expired=expired)
+    assert await raise_mod.raise_connect_card({"state": state}, "chat-1", "slack")
+    assert expired == [] and proposed == []
+
+
+@pytest.mark.asyncio
+async def test_two_refusals_at_once_propose_one_card(monkeypatch):
+    state = _state(monkeypatch, _slot())
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def _gate(proposed):
+        entered.set()
+        await await_until(release, what="the test releases the first proposal")
+
+    proposed = _raise_env(monkeypatch, _Store(), gate=_gate)
+    first = asyncio.ensure_future(raise_mod.raise_connect_card({"state": state}, "chat-1", "slack"))
+    await await_until(entered, what="the first raise reaches its proposal")
+    second = asyncio.ensure_future(
+        raise_mod.raise_connect_card({"state": state}, "chat-1", "slack")
+    )
+    release.set()
+    assert await await_until(asyncio.gather(first, second), what="both raises") == [True, True]
+    assert len(proposed) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_agent_s_own_card_landing_first_still_counts_as_shown(monkeypatch):
+    from kiro_crew.dashboard.change_cards import CardError
+
+    state = _state(monkeypatch, _slot())
+    store = _Store()
+    _raise_env(monkeypatch, store, refuse=CardError(409, "duplicate_card", "same card"))
+    store.open_duplicate = _appears_after_first_look()
+    assert await raise_mod.raise_connect_card({"state": state}, "chat-1", "slack")
+    assert store.flushes == 1
+
+
+@pytest.mark.asyncio
+async def test_the_agent_s_card_failing_to_save_is_not_reported_as_shown(monkeypatch):
+    from kiro_crew.dashboard.change_cards import CardError
+
+    state = _state(monkeypatch, _slot())
+    store = _Store(save_fails=True)
+    _raise_env(monkeypatch, store, refuse=CardError(409, "duplicate_card", "same card"))
+    store.open_duplicate = _appears_after_first_look()
+    assert not await raise_mod.raise_connect_card({"state": state}, "chat-1", "slack")
+
+
+def _appears_after_first_look():
+    """An ``open_duplicate`` that finds nothing, then the agent's card inserted meanwhile."""
+    looks = []
+
+    def _open(slot_key, kind, params):
+        looks.append(1)
+        return None if len(looks) == 1 else _card()
+
+    return _open
+
+
+@pytest.mark.asyncio
+async def test_a_worker_turn_raises_no_card(monkeypatch):
+    state = _state(monkeypatch, _slot(_turn_user_sent=False))
+    proposed = _raise_env(monkeypatch, _Store())
+    assert not await raise_mod.raise_connect_card({"state": state}, "chat-1", "slack")
+    assert proposed == []
+
+
+@pytest.mark.asyncio
+async def test_a_server_with_no_card_raises_none(monkeypatch):
+    state = _state(monkeypatch, _slot())
+    proposed = _raise_env(monkeypatch, _Store(), slugs=("github",))
+    assert not await raise_mod.raise_connect_card({"state": state}, "chat-1", "custom-abc")
+    assert proposed == []
+
+
+@pytest.mark.asyncio
+async def test_a_refused_proposal_leaves_the_refusal_as_it_was(monkeypatch):
+    from kiro_crew.dashboard.change_cards import CardError
+
+    state = _state(monkeypatch, _slot())
+    _raise_env(monkeypatch, _Store(), refuse=CardError(409, "too_many_cards", "full"))
+    assert not await raise_mod.raise_connect_card({"state": state}, "chat-1", "slack")
+
+
+def _vault_store(monkeypatch, tmp_path):
+    vault = SecretVault(tmp_path)
+    monkeypatch.setattr(crew_oauth, "TokenStore", lambda: TokenStore(vault))
+    return TokenStore(vault)
+
+
+def test_only_the_refused_grant_reads_as_needing_a_sign_in(monkeypatch, tmp_path):
+    store = _vault_store(monkeypatch, tmp_path)
+    store.replace("slack", Tokens("a", "r", 1.0, "chat:read"))
+    assert store.revision("slack") == store.read("slack")[1]
+    assert not raise_mod.grant_needs_auth("slack")
+    assert raise_mod.note_dead_grant("slack")
+    assert raise_mod.grant_needs_auth("slack")
+    store.replace("slack", Tokens("b", "r2", 2.0, "chat:read"))
+    assert not raise_mod.grant_needs_auth("slack")
+
+
+def test_no_stored_grant_is_never_marked(monkeypatch, tmp_path):
+    _vault_store(monkeypatch, tmp_path)
+    assert not raise_mod.note_dead_grant("slack")
+    assert raise_mod._dead == {}
+    assert not raise_mod.grant_needs_auth("slack")
+
+
+@pytest.mark.asyncio
+async def test_the_card_reads_a_refused_grant_as_needing_a_sign_in(monkeypatch, tmp_path):
+    import kiro_crew.connections.status as status
+    from kiro_crew.dashboard import change_cards as cards
+
+    store = _vault_store(monkeypatch, tmp_path)
+    store.replace("slack", Tokens("a", "r", 1.0, "chat:read"))
+
+    async def _statuses():
+        return [{"slug": "slack", "grantPresent": True}]
+
+    monkeypatch.setattr(status, "collect_connection_statuses", _statuses)
+    monkeypatch.setattr(cards, "_connection_grant_fingerprint", lambda slug: "rev")
+    read = lambda: cards.read_state(  # noqa: E731
+        catalog.KIND_CONNECTION_CONNECT, {"slug": "slack"}, [], state=None, app=None
+    )
+    assert (await read())["needs_auth"] is False
+    raise_mod.note_dead_grant("slack")
+    dead = await read()
+    assert dead["needs_auth"] is True
+    # A Reconnect card waiting across a gateway restart, which forgets the mark,
+    # is no conflict at Apply: only the grant itself is compared.
+    raise_mod._dead.clear()
+    assert cards.canonical(
+        cards.comparable_state(catalog.KIND_CONNECTION_CONNECT, await read())
+    ) == cards.canonical(cards.comparable_state(catalog.KIND_CONNECTION_CONNECT, dead))
+    # A sign-in made in Settings while the card waits is a conflict at Apply, even
+    # though the card's other fields (granted, the native fingerprint) read the same.
+    store.replace("slack", Tokens("b", "r2", 2.0, "chat:read"))
+    assert cards.canonical(
+        cards.comparable_state(catalog.KIND_CONNECTION_CONNECT, await read())
+    ) != cards.canonical(cards.comparable_state(catalog.KIND_CONNECTION_CONNECT, dead))
+
+
+def test_a_card_saved_before_crew_grant_existed_still_matches():
+    from kiro_crew.dashboard import change_cards as cards
+
+    kind = catalog.KIND_CONNECTION_CONNECT
+    saved = {"known": True, "granted": False, "grant": None}
+    now = {**saved, "needs_auth": False, "crew_grant": None}
+    same = cards.canonical(cards.comparable_state(kind, saved))
+    assert cards.canonical(cards.comparable_state(kind, now)) == same
+    # A Crew-held grant stored since is still a change.
+    signed_in = {**now, "crew_grant": "rev-1"}
+    assert cards.canonical(cards.comparable_state(kind, signed_in)) != same
+
+
+def test_a_dead_grant_reads_as_a_reconnect_and_a_live_one_as_no_change():
+    params = catalog.validate_params(catalog.KIND_CONNECTION_CONNECT, {"slug": "slack"})
+    dead = {"known": True, "granted": True, "needs_auth": True, "grant": None}
+    out = catalog.build_preview(catalog.KIND_CONNECTION_CONNECT, params, dead, {})
+    assert out["title"] == "Reconnect slack"
+    assert out["changes"][0]["before"] == "sign-in no longer works"
+    live = {"known": True, "granted": True, "needs_auth": False, "grant": None}
+    with pytest.raises(catalog.CardCatalogError) as refused:
+        catalog.build_preview(catalog.KIND_CONNECTION_CONNECT, params, live, {})
+    assert refused.value.code == "no_change"
+    absent = {"known": True, "granted": False, "needs_auth": False, "grant": None}
+    assert (
+        catalog.build_preview(catalog.KIND_CONNECTION_CONNECT, params, absent, {})["title"]
+        == "Connect slack"
+    )
+
+
+def test_a_batch_carrying_a_tool_call_counts_as_one():
+    from kiro_crew.connections.crew_oauth_proxy import _calls_tool
+
+    assert _calls_tool([{"method": "notifications/x"}, {"method": "tools/call"}])
+    assert not _calls_tool([{"method": "tools/list"}, {"id": 1, "result": {}}])
+    assert not _calls_tool({"method": "initialize"})
+
+
+async def _proxy_refusal(monkeypatch, method, *, card=True, upstream_401=False):
+    import kiro_crew.dashboard.origin as origin
+    import kiro_crew.http_proxy as http_proxy
+    import kiro_crew.mcp_gateway.socketsec as socketsec
+    from kiro_crew.connections import crew_oauth_proxy
+
+    monkeypatch.setattr(origin, "request_is_unix_socket", lambda request: True)
+    monkeypatch.setattr(socketsec, "get_peer_pid", lambda sock: os.getpid())
+    monkeypatch.setattr(crew_oauth, "manages", lambda slug: True)
+    monkeypatch.setattr(crew_oauth, "custody_on", lambda slug: True)
+    monkeypatch.setattr(http_proxy, "resolve_proxy", lambda url: None)
+    # The approval gate has its own tests; here every call is taken as approved.
+    monkeypatch.setattr(crew_oauth_proxy, "gate_calls", lambda bridge, msg: (False, []))
+
+    async def _token(slug, *, force=False, store=None):
+        if upstream_401:
+            return "tok"
+        raise CrewOAuthError("needs_auth")
+
+    monkeypatch.setattr(crew_oauth, "access_token", _token)
+    marked = []
+
+    def _mark(slug):
+        marked.append(slug)
+        return True
+
+    monkeypatch.setattr(raise_mod, "note_dead_grant", _mark)
+    raised = []
+
+    async def _raise(app, session_key, slug, *, dead=True):
+        raised.append((session_key, slug, dead))
+        return card
+
+    monkeypatch.setattr(raise_mod, "raise_connect_card", _raise)
+
+    async def _vendor(request):
+        return web.Response(status=401)
+
+    vendor = web.Application()
+    vendor.router.add_post("/mcp", _vendor)
+
+    @web.middleware
+    async def _auth(request, handler):
+        request["internal_auth"] = True
+        return await handler(request)
+
+    app = web.Application(middlewares=[_auth])
+    app.router.add_post(crew_oauth_proxy.PROXY_PATH, crew_oauth_proxy.handle)
+    async with TestServer(vendor) as vendor_server, TestClient(TestServer(app)) as client:
+        monkeypatch.setattr(crew_oauth_proxy, "_bridges", {})
+        crew_oauth_proxy.register_bridge(
+            version="v1",
+            token="tok",
+            session_key="chat-1",
+            server="slack",
+            slug="slack",
+            mcp_url=str(vendor_server.make_url("/mcp")),
+        )
+        resp = await client.post(
+            crew_oauth_proxy.PROXY_PATH,
+            json={"jsonrpc": "2.0", "id": 1, "method": method, "params": {"name": "x"}},
+            headers={
+                crew_oauth_proxy.BRIDGE_HEADER: "v1",
+                crew_oauth_proxy.BRIDGE_TOKEN_HEADER: "tok",
+            },
+        )
+        assert resp.status == 409
+        assert resp.headers[crew_oauth_proxy.REFUSAL_HEADER] == "needs_auth"
+        return (await resp.json())["error"], raised, marked
+
+
+@pytest.mark.asyncio
+async def test_a_refused_tool_call_tells_the_agent_a_card_is_shown(monkeypatch):
+    error, raised, marked = await _proxy_refusal(monkeypatch, "tools/call")
+    assert marked == ["slack"]
+    assert raised == [("chat-1", "slack", True)]
+    assert error == (
+        "not connected: reconnect it on the Connections page. " + raise_mod.CARD_SHOWN_LINE
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_provider_refusing_the_stored_sign_in_raises_the_card_too(monkeypatch):
+    error, raised, marked = await _proxy_refusal(monkeypatch, "tools/call", upstream_401=True)
+    assert marked == ["slack"] and raised == [("chat-1", "slack", True)]
+    assert error.startswith("the provider refused the stored sign-in: reconnect it")
+    assert error.endswith(raise_mod.CARD_SHOWN_LINE)
+
+
+@pytest.mark.asyncio
+async def test_no_card_shown_keeps_the_refusal_text(monkeypatch):
+    error, raised, _ = await _proxy_refusal(monkeypatch, "tools/call", card=False)
+    assert raised and error == "not connected: reconnect it on the Connections page"
+
+
+@pytest.mark.asyncio
+async def test_a_refused_tool_list_raises_no_card(monkeypatch):
+    error, raised, marked = await _proxy_refusal(monkeypatch, "tools/list")
+    assert marked == ["slack"] and raised == []
+    assert error == "not connected: reconnect it on the Connections page"

@@ -2286,18 +2286,10 @@ itself a choice to use it -- and a team whose Bots are all hidden keeps its
 hidden, the roster says so and names the search. A row from an older gateway
 that carries no `has_dm_message` is listed, and a `default` row that carries no
 `has_user_dm_message` keeps the `has_dm_message` rule. The header count and the filter
-tallies count the listed rows plus any hidden row the search reaches. So that
-count is not read as the whole crew, the list ends with one muted line
-naming the Bots the rule hides by the label their row shows, the ones the
-user made first (origin Mine, or created on the dashboard) and then in roster
-order: all of them when there are up to three (`hidden_named_hint`), else the
-first three and a count of the rest as the last item of the same list
-(`hidden_more_count` inside `hidden_more_hint`, so each language places one
-conjunction), saying that the count above leaves them out
-(`member-hidden-hint`); the form that names every hidden Bot also says the
-search finds them. The line is drawn only
-while no search is typed, no filter narrows the list, and at least one row is
-listed (the every-row-hidden case already has its own line).
+tallies count the listed rows plus any hidden row the search reaches. The list
+does not end with a line naming or counting the hidden Bots: the owner asked
+for that line (added for #21852) to be removed, so the search is the only way
+the roster points at them.
 Before any of the landing rules, a bare visit opens Bot while no message has been exchanged with it (`resolveMateLanding`:
 Bot's row has neither `has_dm_message` nor a live `last_message`), ahead of a
 remembered, the last-chatted or a more recently used Bot, at most once per
@@ -2553,23 +2545,29 @@ the per-crew star, the filters and the sort live on the roster
 column, and on desktop nothing else reaches them once a DM is open (the Back
 control is `md:hidden` and a bare `/members` reopens a Bot). So the
 popover's footer carries a second action beside **New Bot**: **Show the
-full roster** (`roster_show`) pins the roster column back beside the thread —
-kept for the tab only (`rosterPinned`, saved under `mc-members-roster-pinned`
-in sessionStorage, so it survives leaving the page and coming back but not a
-new tab or window), since the folded roster is the desktop norm and a pin is a
-detour from it. A person who wants the pin as their norm turns on Settings →
-Display → Sidebar → **Keep the roster open on the Bots page**
-(`KeepBotsRosterOpenSetting`, localStorage `mc-members-roster-keep-open`, off
-by default, kept per browser like the Discover switch beside it). Until it is
-on, the popover draws a small **Always keep it open** (`roster_keep_open`)
-under **Show the full roster**: it turns the setting on through the same
-`usePersistedBool` key and pins the column at once (`turnOnKeepRosterOpen` in
-`useMembersPageLayout`). While it is on, every mount of the page off the phone
-layout starts pinned, so the roster
-header's close control (`member-roster-hide`) folds the column only until the
-page mounts again. A phone mount ignores it: below `md` the roster is a drawer
-with no pinned column, and a pin at mount would draw the roster as the whole
-page on the landing's first frame. While pinned the aside is `hidden
+full roster** (`roster_show`) pins the roster column back beside the thread.
+A click (or Enter) on the chip itself does the same (#56353), so the chip's
+own press opens the column; hovering it, or Tabbing onto it, shows the list
+as a popover without moving focus (`useHoverIntent`), and ArrowDown opens the
+list with focus in its search, also when hover or Tab already shows it.
+Focus moving into a hover-opened list holds it open until it is dismissed.
+While a guide step waits for this list to open (`menu:members.switcher`, the
+New Bot and Import from file guides), a click on the chip opens the list
+instead and holds it up, and hover stands down, so only the press finishes the
+step. On a phone (where a channel header can host the switcher) the page passes
+no `onShowRoster`, so a tap opens the list; a press on a list hover or Tab
+shows holds it and focuses its search. Every close, the chip's roster press
+included, clears the search. The pin (`rosterPinned`) is kept per browser,
+under `mc-members-roster-pinned` in localStorage, so the roster opens as it
+was last left after a reload and in a new tab; the roster header's close
+control (`member-roster-hide`) lifts it the same way. The old Settings →
+Display → Sidebar switch "Keep the roster open on the Bots page" and the
+popover's "Always keep it open" link are gone: `useMembersPageLayout` reads
+their key (`mc-members-roster-keep-open`) once, pins the roster when it was
+on and no pin is saved yet, and drops it; a tab still holding the old
+sessionStorage pin carries it over the same way. A phone mount ignores the pin:
+below `md` the roster is a drawer with no pinned column, and a pin at mount
+would draw the roster as the whole page on the landing's first frame. While pinned the aside is `hidden
 md:flex` (still folded below `md`, where Back is the way), it reserves its width
 again for `panelSitsBeside`, and its resize handle returns. The switcher chip
 fades out in place (`opacity-0 invisible`, 200ms, a cut under reduced motion)
@@ -4379,7 +4377,12 @@ view: a stage opened for another of its sessions closes the older one.
   sentence names the active hours when there are any
   (`goal_reminder.active_hours_line`: "a wake every 1 hr between 08:00 and 20:00"),
   because the gap across the quiet hours is what the Bot plans a hand-off
-  against. Right
+  against. For a Bot with the ledger tools, the out-of-date fields line is
+  followed by the `[needs you]` list with titles (`goal_reminder.needs_you_for`,
+  `ledger_attention.block_for` on `session_ledger.ledger_key(slot_key)`): its
+  open items that are stale or carry an unanswered report, oldest first, eight
+  rows at most. A thread a loop drives skips the heartbeat and gets the
+  structural list on that loop's turn instead (monitor-architecture). Right
   under the progress block, the prompt asks for `nothing_to_do` at once, with
   no text before it, when nothing can move forward. The rest of the prompt
   is written as principles: look at the goals, milestones and open work-ledger
@@ -6354,7 +6357,8 @@ things here and leaves every other git step to the worker's prompt
    is still seen through the checkout that moved away from it), or its own
    `ORIG_HEAD` or `REBASE_HEAD` or any line of its `FETCH_HEAD`, all read from its own git folder
    without following a link (`crewmate_worktree_history.history_commits`: a link
-   there, a file it cannot read whole, a name in one that is not a full 40 or 64
+   there, a Windows junction included, a file it cannot read whole, a name in one
+   that is not a full 40 or 64
    character object name, or refs not stored as files keep it; a git
    older than 2.45 echoes `rev-parse --show-ref-format` back and knows only
    files, so that echo reads as files), which go with it (branches, tags and
@@ -6961,9 +6965,10 @@ the session handle stamps them on its own agent's requests
 placed with the deny rows, refuses every shell call of that agent that is not
 read-only (`gate_tiers._command_is_read_only`). A grouped alternation such as
 `(a|b) .*` or a repeated group `(a|b)+` reads alike in Rust and in Crew's reader,
-so the gate judges it per command (`spec-denies`); because that judge reads each
-command of a chain on its own, the row still holds a command such an entry matches
-whole or by any leading piece, or cannot tell, unless `spec-denies` refused it
+so the gate judges it per command and against the whole line (`spec-denies`);
+because that judge reads only pieces that end at a word and the line whole, the row
+still holds a command such an entry matches by any leading piece, or cannot tell,
+unless `spec-denies` refused it
 (`kas_tool_view.unjudged_denies_for_command`, `allowed_commands.denied_text_match`).
 The same holds for any judged entry whose text holds one of
 `UNGRANTABLE_COMMAND_CHARS` as regex syntax: a `$` assertion past the end anchor
@@ -6997,9 +7002,14 @@ then formats them only in `spec_keys_notice`. Both gate rows use
 `platform.spec_denied_gate.shell_denies_match`: a match is refused by
 `spec-denies`, a definite no-match keeps the normal approval policy, and an
 unknown result holds a worker's non-read-only command at `spec-unjudged-denies`.
-Unknown includes redirects, chains containing `#` or `[[`, and non-ASCII commands
-against ASCII-only patterns. The preview and the kit view return these
-conditional entries as `conditional_denies`, apart from `unenforced_denies`
+The judge reads each command of a plain chain and the whole line, each entry
+anchored at both ends as kiro-cli reads it; a match in either refuses, and a
+definite no-match needs both
+(`2026-12-19-a-shell-deny-regex-also-refuses-a-command-line-it-matches-whole.md` in `docs/decisions/`).
+Unknown includes redirects, commands it cannot split that no entry matches whole,
+chains containing `#` or `[[`, a whole-line read the match budget cannot finish,
+and non-ASCII commands against ASCII-only patterns. The preview and the kit view
+return these conditional entries as `conditional_denies`, apart from `unenforced_denies`
 (`mate_spec_policy.conditional_denies`), and the pane names them in a second
 group, "Blocked commands it can check only in simple form", under a sentence
 naming the command shapes the worker then refuses. Truly unjudged entries still
@@ -7007,7 +7017,7 @@ hold every non-read-only command. Ordinary sessions continue to refuse only
 definite matches. On a Bot's worker (`kirocrew-mate-worker`) the session-start
 notice (`spec_keys_notice`) says the worker refuses those commands unless they
 are read-only, instead of "no effect" or "runs without a refusal"; an ordinary
-session keeps the old wording.
+session's notice names what still runs without a refusal.
 A named bundle (`policies`) beside the agent's `rules` is left behind and the
 rules are carried, as the upgrade path reads it: KAS's projection leaves a
 bundle out, and a bundle only expands into allow rules, so leaving it narrows.

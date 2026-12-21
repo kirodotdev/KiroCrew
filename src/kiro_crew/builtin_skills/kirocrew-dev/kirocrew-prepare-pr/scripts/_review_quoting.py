@@ -77,6 +77,34 @@ def base_copy_commands(
     ]
 
 
+#: local_review.py's evidence flags, each taking one value; a base copy older than
+#: them would refuse a command that passes them.
+EVIDENCE_FLAGS = ("--screenshot", "--body-file")
+
+
+def forwardable(arguments: list[str], script_text: str) -> tuple[list[str], list[str]]:
+    """``arguments`` minus each EVIDENCE_FLAGS pair ``script_text`` does not define.
+
+    Returns the arguments to print and the sorted names of the flags left out, so the
+    printed command runs on the base copy and the caller can say what it drops.
+    """
+    kept: list[str] = []
+    dropped: set[str] = set()
+    index = 0
+    while index < len(arguments):
+        word = arguments[index]
+        if word in EVIDENCE_FLAGS and index + 1 < len(arguments):
+            if '"{}"'.format(word) in script_text:
+                kept += arguments[index : index + 2]
+            else:
+                dropped.add(word)
+            index += 2
+            continue
+        kept.append(word)
+        index += 1
+    return kept, sorted(dropped)
+
+
 def shell_lines(commands: list[list[str]], windows: bool) -> list[str]:
     """Indented lines that run ``commands`` in order, under a label per Windows shell.
 

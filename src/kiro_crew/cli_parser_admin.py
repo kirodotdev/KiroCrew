@@ -26,8 +26,7 @@ from kiro_crew.sel_filter import FIELD_KEYS
 if TYPE_CHECKING:
     _Commands = argparse._SubParsersAction[argparse.ArgumentParser]
 
-# Helper for commands with examples
-_fmt = argparse.RawDescriptionHelpFormatter
+_examples_formatter = argparse.RawDescriptionHelpFormatter
 
 
 def register_snapshot_parser(sub: _Commands) -> None:
@@ -240,7 +239,7 @@ Examples:
   kirocrew eval run --suite tasks --check   # each case fails on its base, passes on its reference
   kirocrew eval run --suite tasks --tier simple --harness crew-chat,claude-code --eval-home /srv/eval
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
         parents=[_jail_opts],
     )
     eval_parser.add_argument(
@@ -943,7 +942,7 @@ Examples:
   kirocrew cloud iam-policy              # print the least-privilege IAM policy
   kirocrew cloud doctor                  # check prerequisites + AWS reachability
 """,
-        formatter_class=_fmt,
+        formatter_class=_examples_formatter,
     )
 
     # --profile/--region are universal; --tag only applies to verbs that address ONE

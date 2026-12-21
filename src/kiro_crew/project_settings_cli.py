@@ -149,7 +149,7 @@ def _run(args: argparse.Namespace) -> int:
         print(f"✅ {_shown(key)}: its settings load from the next session, until they change.")
     else:
         print(
-            f"✅ {_shown(key)}: its settings are held again from the next session. A Codex "
-            "project config it shares with other worktrees of its repository is off there too."
+            f"✅ {_shown(key)}: its settings are held again from the next session. Project "
+            "settings it shares with other worktrees of its repository are off there too."
         )
     return 0

@@ -32,6 +32,7 @@ import time
 import zoneinfo
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 from kiro_crew import platform_compat
@@ -50,12 +51,19 @@ HOST_ZONE_TTL_SECS = 30.0
 _HISTORY_MAX = 32
 
 
+class _ZoneSince(NamedTuple):
+    """A host zone and the wall-clock epoch it was first seen."""
+
+    since: float
+    zone: str
+
+
 @dataclass(frozen=True)
 class _HostZone:
     zone: str
     checked_at: float
-    # (wall-clock epoch the zone was first seen, zone), oldest first.
-    history: tuple[tuple[float, str], ...]
+    # Oldest first.
+    history: tuple[_ZoneSince, ...]
 
 
 _STATE: _HostZone | None = None
@@ -377,10 +385,10 @@ def publish_host_timezone(zone: str, *, at: float | None = None) -> None:
         prev = _STATE
         history = prev.history if prev is not None else ()
         kept = zone or (prev.zone if prev is not None else "")
-        if kept and (not history or history[-1][1] != kept):
+        if kept and (not history or history[-1].zone != kept):
             if history:
-                logger.info("Host time zone changed: %s -> %s", history[-1][1], kept)
-            history = (*history, (seen_at, kept))[-_HISTORY_MAX:]
+                logger.info("Host time zone changed: %s -> %s", history[-1].zone, kept)
+            history = (*history, _ZoneSince(seen_at, kept))[-_HISTORY_MAX:]
         _STATE = _HostZone(zone=kept, checked_at=time.monotonic(), history=history)
 
 

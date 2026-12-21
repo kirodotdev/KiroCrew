@@ -61,6 +61,7 @@ from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable
 
 from kiro_crew.apps.agent_turn_sdk import _KEY_ID_RE
 from kiro_crew.apps.scrub_sdk import ScrubSDK
+from kiro_crew.execution_context import MEMORY_MODES
 
 if TYPE_CHECKING:
     from kiro_crew.apps.chat_slot_crew_log import SlotLogAppend, SlotLogCursor, SlotLogRead
@@ -186,6 +187,23 @@ def _with_usable_send_id(meta: dict[str, Any] | None) -> dict[str, Any] | None:
         return meta
     kept = {key: value for key, value in meta.items() if key != "sendId"}
     return kept or None
+
+
+def _birth_memory_mode(memory_mode: str | None) -> str:
+    """The memory mode *memory_mode* names, as the slot store spells it; ``""`` for none.
+
+    ``"normal"`` is the dashboard's label for ``"persistent"``. Any other value than the
+    store's three modes raises :class:`ValueError`.
+    """
+    if not memory_mode:
+        return ""
+    mode = "persistent" if memory_mode == "normal" else memory_mode
+    if mode not in MEMORY_MODES:
+        raise ValueError(
+            f"memory_mode must be one of 'normal', 'persistent', 'incognito', 'temporary', "
+            f"not {memory_mode!r}"
+        )
+    return mode
 
 
 class ChatSlotSDK:
@@ -413,6 +431,7 @@ class ChatSlotSDK:
         model: str | None = None,
         agent: str | None = None,
         workspace: str | None = None,
+        memory_mode: str | None = None,
     ) -> tuple[Any, bool]:
         """This app's slot under *key*, created when absent: ``(slot, created)``.
 
@@ -460,11 +479,25 @@ class ChatSlotSDK:
         *workspace*, the agent's bound workspace is stamped, the one the route derives;
         a *workspace* is stamped as named, as ``POST /api/chat/slots/{slot}/workspace``
         takes one. ``""`` or ``None`` leaves either to the slot's default.
+
+        *memory_mode* (seam level 102) is stamped on a new slot only, as
+        ``POST /api/chat/slots`` stamps a create's: ``"persistent"`` (``"normal"`` is
+        accepted for it), ``"incognito"`` or ``"temporary"``; anything else raises
+        :class:`ValueError` and creates nothing. ``""`` or ``None`` leaves the slot's
+        default, ``"persistent"``. An existing slot keeps the mode it has, and a mode
+        can only be tightened afterwards, never loosened, so the app's pick cannot
+        reopen what the Gateway has already closed.
         """
         self.check_key(key)
-        for name, value in (("model", model), ("agent", agent), ("workspace", workspace)):
+        for name, value in (
+            ("model", model),
+            ("agent", agent),
+            ("workspace", workspace),
+            ("memory_mode", memory_mode),
+        ):
             if value is not None and not isinstance(value, str):
                 raise ValueError(f"{name} must be a string")
+        birth_memory_mode = _birth_memory_mode(memory_mode)
         existing = state.get_slot(key)
         birth_project = ""
         birth_workspace = ""
@@ -503,6 +536,7 @@ class ChatSlotSDK:
                 ("model", model),
                 ("agent", agent),
                 ("workspace", workspace or birth_workspace),
+                ("memory_mode", birth_memory_mode),
             )
             if value
         }

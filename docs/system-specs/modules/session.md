@@ -838,7 +838,7 @@ that Trust may be offered) and, for a coordinator request such as a spawn,
 relays the decision can pin it.
 
 **A chat's Trust or Read mode is kept across an exit the user did not choose, and
-the chat says so** (`dashboard/chat_trust_restart.py`; the store and the user-stop
+a chat that lost it says so** (`dashboard/chat_trust_restart.py`; the store and the user-stop
 mark are [security](security.md), "Grants kept across an exit the user did not
 choose"). The periodic flush, the shutdown save every restart runs
 (`save_all_slots_to_history`) and a write the gateway loop schedules right after any
@@ -853,13 +853,32 @@ crewmate chat (`_member_approval_seeded`) and a card-scoped crew-member trust
 taken the previous record. `_restore_dashboard_sessions` takes it before the open-tab
 restore and, after it, gives each kept chat its mode back with the picker's own
 writes (every slot sharing the session, the stored `approval_policy`, the
-inherited-posture walk for its workers), audited as `mode_change:<mode>`, with one
-`agent` bell note ("... was kept after a restart") and one system row. A kept chat is
+inherited-posture walk for its workers), audited as `mode_change:<mode>`. A kept chat
+gets no note and no row: its tools run as they did before the exit, so there is
+nothing for the owner to act on. A kept chat is
 refused, and gets the turned-off notice instead, when it now addresses another
 session or the ceiling denies the mode. After a stop the user chose, nothing is kept
 and nothing is posted.
-Every other recorded chat that came back without its mode gets one `agent` bell note
-(`meta.slot`, `meta.approval_mode`) and one system row saying it was turned off; an
+Every other recorded chat that came back without its mode gets one system row saying
+it was turned off, and the bell gets one `agent` note per mode for all of them
+(`meta.slot` the first such chat, `meta.approval_mode`): it names the chat when one
+lost the mode and counts them when more did (`chats_note_copy`). Each chat is checked
+again when its row is written, so one that got its mode back meanwhile (a pick, or an
+old YOLO's move to Trust on all chats) gets no row and is not counted; the note is
+posted after the rows and names only chats whose row landed and that still lack
+the mode when it is posted. The rows and the note
+are written by a task the restore starts and does not await (`report_task`), so the
+boot, and the session list it completes, never waits on a chat's window read; the
+modes themselves are given back before the restore returns. Until that task is
+done, each chat it reports stays in the record, marked report-only (`keep` off), so a
+restart during the report leaves the next boot to report that chat and restore none;
+a stop that cancels the task keeps them, a mode pick that reaches the chat (or All
+chats) drops it, and the task's end drops the rest with an awaited rewrite. A
+report-only entry never counts as a mode turned off, so neither adding nor dropping
+one unlinks the record: only a renamed-in-place rewrite replaces it, and a crash at
+any point of the report leaves the kept chats on disk. Nor does a recorded chat
+with no open slot (a tab that did not come back), and the restore gives a kept
+Trust its owner marker before the mode, so restoring it never reads as narrowed. An
 unsigned `chat_trust_held.json` an earlier release left at the data-home root is read
 once for that notice and deleted. A chat whose tools still run
 unasked with nobody acting is owed no notice. An app-owned chat (`_app`) is never
@@ -895,8 +914,9 @@ cold read (`last_speech_info`) skips it, so the Crewmates roster's recency stays
 `last_ts`, so they stay put too. `last_ts` still counts the row, so a read covers it. The
 lifecycle readers of the newest durable row (`is_interruption_stale`, the idle expiry and
 window release in `slot_retention` / `slot_window_release`, `session_status`'s activity
-age) still count it; a chat restarted more often than their windows is kept by them. The kept system row carries
-`meta.kind = "trust_kept_notice"` and `meta.approval_mode`; no card reads that kind.
+age) still count it; a chat restarted more often than their windows is kept by them. The kept system row an
+earlier build wrote carries `meta.kind = "trust_kept_notice"` and `meta.approval_mode`;
+no card reads that kind and no build writes it now.
 The turned-off system row carries `meta.kind = "trust_reset_notice"` and `meta.approval_mode`;
 the dashboard draws it as a localized card (`pages/chat/TrustResetNoticeCard.tsx`)
 with one **Turn Trust back on** (or **Turn Reads back on**) button, gone once the chat holds

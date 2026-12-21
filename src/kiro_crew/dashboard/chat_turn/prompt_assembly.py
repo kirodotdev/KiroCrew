@@ -496,7 +496,7 @@ def _resolve_prompt_mention(
         return message, "not_found", ""
 
     # Parse @name from start of message — name ends at first whitespace or EOL
-    body = message[1:]  # strip leading @
+    body = message.removeprefix("@")
     parts = body.split(None, 1)
     mention = parts[0] if parts else body
     user_text = parts[1].strip() if len(parts) > 1 else ""

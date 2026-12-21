@@ -40,6 +40,8 @@ from kiro_crew.dashboard.handlers import change_cards as routes
 
 # The shared fixtures, bound here by name so pytest registers them for this module.
 world = change_cards_helpers.world
+#: The gateway's reader, kept before the ``world`` fixture swaps in its fake.
+_REAL_READ_STATE = cards.read_state
 
 
 # ── undo staleness: the post-apply snapshot changes when the thing is edited ──
@@ -857,7 +859,13 @@ def test_connection_read_state_carries_the_grant_fingerprint(monkeypatch):
     got = asyncio.run(
         cards.read_state("connection.connect", {"slug": "github"}, [], state=None, app=None)
     )
-    assert got == {"known": True, "granted": True, "grant": [7, 42]}
+    assert got == {
+        "known": True,
+        "granted": True,
+        "needs_auth": False,
+        "grant": [7, 42],
+        "crew_grant": None,
+    }
 
 
 def test_connection_grant_fingerprint_reads_the_provider_token_artifact(monkeypatch):
@@ -913,3 +921,79 @@ def test_connection_grant_fingerprint_reads_a_kas_held_sign_in(monkeypatch, kas_
     assert cards._connection_grant_fingerprint("github") == {"kiroCli": [5, 6], "kas": "rev-1"}
     vault.clear()
     assert cards._connection_grant_fingerprint("github") == [5, 6]
+
+
+def test_a_sign_in_after_the_reconnect_preview_refuses_apply(world, tmp_path, monkeypatch):
+    # The Reconnect card was previewed on the dead Crew-held grant. The person
+    # then signs in again from Settings: presence and the native fingerprint read
+    # the same, only the Crew-held grant changed. Apply must refuse and open no
+    # second sign-in.
+    import kiro_crew.connections.status as status
+    from kiro_crew.connections import crew_oauth
+    from kiro_crew.connections.crew_oauth import Tokens, TokenStore
+    from kiro_crew.dashboard import connect_card_raise
+    from kiro_crew.secrets import SecretVault
+
+    # The real reader, not the world fixture's settings-only fake.
+    monkeypatch.setattr(cards, "read_state", _REAL_READ_STATE)
+    vault = SecretVault(tmp_path / "vault")
+    monkeypatch.setattr(crew_oauth, "TokenStore", lambda: TokenStore(vault))
+    TokenStore(vault).replace("slack", Tokens("a", "r", 1.0, "chat:read"))
+
+    async def statuses():
+        return [{"slug": "slack", "grantPresent": True}]
+
+    monkeypatch.setattr(status, "collect_connection_statuses", statuses)
+    monkeypatch.setattr(cards, "_connection_grant_fingerprint", lambda slug: None)
+    assert connect_card_raise.note_dead_grant("slack")
+    before = asyncio.run(
+        cards.read_state(
+            catalog.KIND_CONNECTION_CONNECT, {"slug": "slack"}, [], state=None, app=None
+        )
+    )
+    assert before["needs_auth"] is True
+    mint_step = {"method": "POST", "path": "/api/connections/mint", "body": {"slug": "slack"}}
+    store = CardStore(tmp_path / "c.json")
+    store._ensure_loaded()
+    rec = {
+        "id": "cc_reconnect1",
+        "title": "Reconnect slack",
+        "risk": "low",
+        "slot_key": SLOT,
+        "kind": catalog.KIND_CONNECTION_CONNECT,
+        "revision": 1,
+        "status": "pending",
+        "params": {"slug": "slack"},
+        "plan": {"apply": [mint_step], "undo": None},
+        "before": before,
+        "evidence": [],
+        "undo_evidence": [],
+        "progress": None,
+        "inflight": None,
+        "expires_at": 10**12,
+    }
+    store._cards[rec["id"]] = rec
+    TokenStore(vault).replace("slack", Tokens("b", "r2", 2.0, "chat:read"))
+    minted = []
+
+    async def mint(request):
+        minted.append(1)
+        return web.json_response({"ok": True})
+
+    async def main():
+        app = _app(world, store)
+        app.router.add_post("/api/connections/mint", mint)
+        client = TestClient(TestServer(app))
+        await client.start_server()
+        try:
+            r = await client.post(
+                mint_step["path"],
+                json=mint_step["body"],
+                headers=_card_headers({"id": rec["id"], "revision": 1}),
+            )
+            return r.status, (await r.json()).get("code")
+        finally:
+            await client.close()
+
+    assert asyncio.run(main()) == (409, "changed_since_preview")
+    assert minted == []

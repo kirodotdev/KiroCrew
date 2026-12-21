@@ -236,6 +236,20 @@ class _Prewarmer:
                     )
                     return
                 payloads = hot_keys.top_register_payloads(self.prewarm_count)
+                # Unpin backends whose key fell out of the current top-N so
+                # the idle sweeper can reclaim them. Prevents unbounded pin
+                # accumulation across hot-set drift and config_snapshot_hash
+                # changes (only the CURRENT top-N stays pinned). Runs before
+                # the empty return: with no key left, every pin goes.
+                current_top_digests = {
+                    PoolKey.from_register(p).stable_hash() for p in payloads[: self.prewarm_count]
+                }
+                for pool_key, backend in await pool.snapshot():
+                    if (
+                        getattr(backend, "pinned", False)
+                        and pool_key.stable_hash() not in current_top_digests
+                    ):
+                        backend.pinned = False
                 if not payloads:
                     logger.info("prewarm: no hot keys yet — nothing to warm")
                     return
@@ -301,20 +315,6 @@ class _Prewarmer:
                     limit=self.prewarm_count,
                     unreserve=pool.unreserve,
                 )
-
-                # Unpin backends whose key fell out of the current top-N so
-                # the idle sweeper can reclaim them. Prevents unbounded pin
-                # accumulation across hot-set drift and config_snapshot_hash
-                # changes (only the CURRENT top-N stays pinned).
-                current_top_digests = {
-                    PoolKey.from_register(p).stable_hash() for p in payloads[: self.prewarm_count]
-                }
-                for pool_key, backend in await pool.snapshot():
-                    if (
-                        getattr(backend, "pinned", False)
-                        and pool_key.stable_hash() not in current_top_digests
-                    ):
-                        backend.pinned = False
             except asyncio.CancelledError:
                 raise
             except Exception:  # pragma: no cover -- defensive

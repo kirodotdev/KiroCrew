@@ -16,7 +16,8 @@ get warmed:
   guard;
 * ``prewarm_from_payloads``: the empty/limit guards, a malformed payload being
   skipped, ``acquire`` returning ``None`` (which must NOT be counted as warmed),
-  ``acquire`` raising, the pin, and the unreserve callback.
+  ``acquire`` raising, the pin, and the unreserve callback;
+* ``_Prewarmer.run_pass`` unpinning a backend when no key is left to warm.
 
 No sleeps and no real time dependence: every ``last_seen`` is written explicitly.
 """
@@ -26,10 +27,13 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from kiro_crew.mcp_gateway import hazards
+from kiro_crew.mcp_gateway.daemon.warm_pool import _Prewarmer
 from kiro_crew.mcp_gateway.pool import PoolKey
 from kiro_crew.mcp_gateway.prewarm import (
     HOT_KEYS_FILENAME,
@@ -43,10 +47,12 @@ pytestmark = pytest.mark.xdist_group("mcp_gateway")
 
 def _register(server: str = "test-mcp", agent: str = "test-agent") -> dict[str, Any]:
     """A payload complete enough for ``PoolKey.from_register``; anything less is
-    silently dropped by ``record`` and would make the assertions vacuous."""
+    silently dropped by ``record`` and would make the assertions vacuous. It asks
+    for the pool, as only a pooled key is ever prewarmed."""
     return {
         "type": "register",
         "stub_uuid": "stub-1",
+        "poolable": True,
         "server_name": server,
         "agent_name": agent,
         "command_args_hash": "a" * 64,
@@ -169,6 +175,41 @@ class TestTopRegisterPayloads:
         store.record(_register(server="hot"))
         top = store.top_register_payloads(2)
         assert [r["server_name"] for r in top] == ["hot", "cold"]
+
+    def test_a_key_served_privately_gives_its_slot_to_a_pooled_one(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A hot key whose launch retreated to private backends, or one registered
+        without ``poolable``, would take a warm slot no stub attaches to."""
+        monkeypatch.setattr(hazards, "_sink", hazards.HazardLedger(hazards.ledger_path(tmp_path)))
+        retreated = _register(server="retreated")
+        key = PoolKey.from_register(retreated)
+        hazards.record_observed(
+            "retreated",
+            hazards.HAZARD_UNROUTABLE_SERVER_REQUEST,
+            hazards.launch_identity(
+                key.command_args_hash, key.effective_env_hash, key.binary_version
+            ),
+        )
+        store = HotKeyStore(tmp_path / "hot-keys.json")
+        for _ in range(3):
+            store.record(retreated)
+            store.record({**_register(server="private"), "poolable": False})
+        store.record(_register(server="pooled"))
+        assert [r["server_name"] for r in store.top_register_payloads(1)] == ["pooled"]
+
+    def test_a_key_saved_as_private_is_picked_once_it_registers_pooled(
+        self, tmp_path: Path
+    ) -> None:
+        """An older build saved private registers too, and ``poolable`` is not a
+        key dimension: the same key registering pooled must replace that payload."""
+        target = tmp_path / "hot-keys.json"
+        legacy = {**_register(), "poolable": False}
+        _write(target, [{"register": legacy, "hits": 5, "last_seen": time.time()}])
+        store = HotKeyStore(target)
+        store.load()
+        store.record(_register())
+        assert [r.get("poolable") for r in store.top_register_payloads(1)] == [True]
 
     def test_the_count_is_a_ceiling(self, tmp_path: Path) -> None:
         store = HotKeyStore(tmp_path / "hot-keys.json")
@@ -397,3 +438,37 @@ class TestPrewarmFromPayloads:
             return _NoPin()
 
         assert await prewarm_from_payloads([_register()], _acquire, limit=5) == 1
+
+
+class TestPrewarmPass:
+    @pytest.mark.asyncio
+    async def test_a_pass_with_no_key_left_to_warm_still_unpins(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The only hot key's launch retreated to private copies, so the pass has
+        nothing to warm. Its backend must lose the pin anyway: the idle and LRU
+        sweeps skip a pinned backend, and no stub attaches to it any more."""
+        monkeypatch.setattr(hazards, "_sink", hazards.HazardLedger(hazards.ledger_path(tmp_path)))
+        register = _register(server="browser")
+        key = PoolKey.from_register(register)
+        hazards.record_observed(
+            "browser",
+            hazards.HAZARD_SINGLE_PAGE_BROWSER,
+            hazards.launch_identity(
+                key.command_args_hash, key.effective_env_hash, key.binary_version
+            ),
+        )
+        store = HotKeyStore(tmp_path / "hot-keys.json")
+        store.record(register)
+        assert store.top_register_payloads(1) == []
+        backend = _FakeBackend()
+        backend.pinned = True
+
+        async def _snapshot() -> list[tuple[PoolKey, Any]]:
+            return [(key, backend)]
+
+        pool: Any = SimpleNamespace(snapshot=_snapshot)
+        admission: Any = SimpleNamespace(gate=SimpleNamespace(queued=0))
+        no_resolver: Any = None  # nothing is warmed, so nothing is resolved
+        await _Prewarmer(pool, no_resolver, admission, store, 1).run_pass()
+        assert backend.pinned is False

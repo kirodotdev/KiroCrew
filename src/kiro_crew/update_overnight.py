@@ -237,7 +237,11 @@ def current_trigger(now: float, zone: tzinfo, jitter: float) -> tuple[float, flo
 
 
 async def sleep_until_next(
-    delay: float, anchor: float | None = None, *, handled: float | None = None
+    delay: float,
+    anchor: float | None = None,
+    *,
+    handled: float | None = None,
+    since: float | None = None,
 ) -> float | None:
     """Sleep *delay* seconds, or until the first night's trigger after *anchor* (now).
 
@@ -250,7 +254,10 @@ async def sleep_until_next(
     suspend, a clock jump or a zone change moves it; a window the host slept
     through is skipped. While this gateway runs its own night
     (:func:`_runs_its_night`), the log names the first night a wait skipped, and
-    says at each call when the night follows the local offset because no zone loads.
+    the first night whose time came after *since* (when the caller's update check
+    began) when its window ended before this call and it is not *handled*, and
+    says at each call when the night follows the local offset because no zone
+    loads.
     """
     from kiro_crew import host_timezone
 
@@ -269,6 +276,12 @@ async def sleep_until_next(
             "night follows this computer's clock, now at %s",
             timezone(datetime.fromtimestamp(now, tz=zone).utcoffset() or timedelta(0)),
         )
+    if since is not None:
+        # The first night whose time came after *since*: one already open then may
+        # have run in an earlier process, which this one cannot tell.
+        _passed, passed_end = next_trigger(since, zone, jitter)
+        if passed_end <= now and passed_end != handled and await asyncio.to_thread(_runs_its_night):
+            _log_missed_night(passed_end, now, zone, jitter)
     tonight, tonight_end = current_trigger(now, zone, jitter)
     if tonight <= now < tonight_end and tonight_end != handled:
         return tonight_end
@@ -281,22 +294,27 @@ async def sleep_until_next(
             if now < window_end:
                 return window_end
             if await asyncio.to_thread(_runs_its_night):
-                # The night the next call runs: the one *now* sits in while it is open.
-                upcoming, upcoming_end = current_trigger(now, zone, jitter)
-                if upcoming_end <= now:
-                    upcoming, _end = next_trigger(now, zone, jitter)
-                info_past_default_gate(
-                    logger,
-                    "Overnight update: the night of %s ended before the update could run "
-                    "(this computer may have been asleep, or its clock or time zone changed); "
-                    "the next night runs from %s",
-                    datetime.fromtimestamp(window_end, tz=zone).date().isoformat(),
-                    datetime.fromtimestamp(upcoming, tz=zone).isoformat(timespec="minutes"),
-                )
+                _log_missed_night(window_end, now, zone, jitter)
             return None
         if end <= now:
             return None
         await _sleep(min(trigger - now, end - now, _MAX_SLEEP_SECS))
+
+
+def _log_missed_night(window_end: float, now: float, zone: tzinfo, jitter: float) -> None:
+    """One INFO line: the night whose window ended at *window_end* did not run, and the next one."""
+    # The night the next call runs: the one *now* sits in while it is open.
+    upcoming, upcoming_end = current_trigger(now, zone, jitter)
+    if upcoming_end <= now:
+        upcoming, _end = next_trigger(now, zone, jitter)
+    info_past_default_gate(
+        logger,
+        "Overnight update: the night of %s ended before the update could run "
+        "(this computer may have been asleep, or its clock or time zone changed); "
+        "the next night runs from %s",
+        datetime.fromtimestamp(window_end, tz=zone).date().isoformat(),
+        datetime.fromtimestamp(upcoming, tz=zone).isoformat(timespec="minutes"),
+    )
 
 
 async def retry_in_window(delay: float, window_end: float) -> float | None:

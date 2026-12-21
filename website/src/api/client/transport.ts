@@ -20,6 +20,8 @@
  * exists here because one core endpoint owns one benign denial, and an edition
  * has no business opting out of a journal entry for a route it does not own.
  */
+import type { DeadlineOptions } from '../../lib/withDeadline'
+
 export interface ClientTransport {
   get: (url: string, sessionKey?: string, signal?: AbortSignal) => Promise<Response>
   post: (
@@ -115,5 +117,6 @@ export interface ClientTransport {
     outer: AbortSignal | undefined,
     endpoint: string,
     attempt: (signal: AbortSignal) => Promise<T>,
+    options?: DeadlineOptions,
   ) => Promise<T>
 }

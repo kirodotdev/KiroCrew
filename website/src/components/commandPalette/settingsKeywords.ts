@@ -157,6 +157,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.auto-title-refresh-interval-turns': ['session title refresh', 'rename chats automatically', 'auto title', 'chat titles'],
   'chat.background-effort': ['background reasoning effort', 'effort for background tasks', 'helper model effort'],
   'chat.background-model': ['model for titles and summaries', 'helper model', 'cheap model for background work', 'background tasks model'],
+  'chat.click-active-session-to-open-and-close-side-panel': ['reclick current session', 'clicking the open chat toggles the panel', 'stop the panel opening on click'],
   'chat.compact-empty-folders': ['collapse empty folders', 'shrink empty folders', 'empty folder rows'],
   // The idle compaction labels name the mechanism; these find them by what it does for the user.
   'chat.compact-idle-chats-before-cache-expiry': ['idle compaction', 'summarize', 'save credits'],
@@ -362,7 +363,6 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'general.hide-pets-from-screen-capture': ['pet not showing', 'pet does not appear', 'companion not visible', 'pet in screenshots', 'content protection'],
   // What users call the behaviour, whatever their platform names the tray.
   'general.keep-running-in-the-background-after-closing-the-window': ['close to tray', 'quit on close', 'exit on close', 'run in background', 'system tray', 'close button'],
-  'display.keep-the-roster-open-on-the-bots-page': ['pin bots side menu', 'always show bot list', 'pin the roster', 'roster keeps folding'],
   'general.language': ['ui language', 'dashboard language', 'change language', 'interface language', 'chinese', 'japanese', 'translate the app'],
   'display.latitude': ['sunrise location', 'sunset location', 'coordinates', 'where i am'],
   'display.light-from': ['light mode schedule', 'light in the day', 'auto light mode time'],

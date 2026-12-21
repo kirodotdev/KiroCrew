@@ -2708,6 +2708,10 @@
         "reads_kept_after_restart_body": "{{productName}} restarted without being stopped, so \"{{chat}}\" is still in Read mode. It stays on until you pick another mode or stop {{productName}}.",
         "reads_turned_off_by_restart_title": "Read mode was turned off by a restart",
         "reads_turned_off_by_restart_body": "{{productName}} restarted and \"{{chat}}\" came back out of Read mode, so its tools ask for approval again. A loop or task left running in it waits for that approval. Turn Read mode back on in the chat if you still want it.",
+        "trust_turned_off_in_chats_body_one": "{{productName}} restarted and {{count}} chat came back out of Trust mode. Its tools ask for approval again. Use Turn Trust back on in the chat if it is offered.",
+        "trust_turned_off_in_chats_body_other": "{{productName}} restarted and {{count}} chats came back out of Trust mode. Their tools ask for approval again. Use Turn Trust back on in each chat where it is offered.",
+        "reads_turned_off_in_chats_body_one": "{{productName}} restarted and {{count}} chat came back out of Read mode. Its tools ask for approval again. Use Turn Reads back on in the chat if it is offered.",
+        "reads_turned_off_in_chats_body_other": "{{productName}} restarted and {{count}} chats came back out of Read mode. Their tools ask for approval again. Use Turn Reads back on in each chat where it is offered.",
         "auto_approve_kept_title": "Auto-approve was kept after a restart",
         "auto_approve_kept_until_stop_body": "{{productName}} restarted without being stopped, so auto-approve is still on. It stays on until you stop {{productName}} or pick another approval mode.",
         "auto_approve_kept_timed_body": "{{productName}} restarted without being stopped, so auto-approve is still on, with the time it had left ({{minutes}} min).",
@@ -5032,7 +5036,7 @@
       "list_failed": "Couldn't read this run's background tasks",
       "scope_note": "Stop ends only that task. The run keeps going.",
       "stop_failed_named": "Couldn't stop {{name}}",
-      "stop_unknown_named": "Couldn't tell whether {{name}} stopped",
+      "stop_unknown_named": "{{name}} may still be running. Press Stop to try again.",
       "stop_unconfirmed": "Stopping… not confirmed yet"
     }
   },
@@ -5078,7 +5082,7 @@
       "next_prompt": "Next prompt in this chat (outside text fields)",
       "notifications_panel": "Notifications panel (outside text fields)",
       "open_agent_monitor": "Open agent monitor (subagents)",
-      "move_running_commands_to_background": "Move running commands to the background",
+      "move_running_tasks_to_background": "Move running tasks to the background",
       "open_settings": "Open settings",
       "open_shortcuts_help": "Open shortcuts help",
       "previous_agent": "Previous agent",
@@ -5342,6 +5346,8 @@
       "grants_reconsent_events": "WebSocket events: lets the app receive or send these real-time dashboard events.",
       "grants_reconsent_bots": "Bot access: what the app may do with the bots you give it.",
       "bots_title": "Bots this app can reach",
+      "unattended_title": "Approved to run without asking you",
+      "unattended_stop": "They run without asking only while this App and its Crew API access are on.",
       "bots_scope_read": "See the bots you tick: name, description, busy or idle, goals and progress. Never their chats, briefings or rules.",
       "bots_scope_wake": "Wake a bot you tick with a fixed note that names this app. The app cannot write what the bot reads.",
       "bots_pick_hint": "The app reaches only the bots you tick here.",
@@ -6908,11 +6914,12 @@
         "move_ended": "It ended before it could move",
         "move_not_movable": "This call can't move to the background",
         "move_failed": "Couldn't move it to the background",
-        "move_all_moved": "Running commands moved to the background.",
-        "move_all_partial": "Some running commands moved to the background; others could not.",
-        "move_all_none": "No running command can move to the background.",
-        "move_all_failed": "Couldn't move the running commands to the background.",
-        "panel_keys_tip": "X stops the task that has focus. Shift+X stops all tasks."
+        "move_all_moved": "Running tasks moved to the background.",
+        "move_all_partial": "Some running tasks moved to the background; others could not.",
+        "move_all_none": "No running task can move to the background.",
+        "move_all_waiting": "A task that waits for your approval can't move to the background yet.",
+        "move_all_failed": "Couldn't move the running tasks to the background.",
+        "panel_keys_tip": "X stops the outlined task. Shift+X stops every running background task in this chat, also one not listed yet, and the agent's turn for a background task."
       }
     },
     "chatPage": {
@@ -9989,8 +9996,6 @@
         "task_runner_save_failed": "Could not save the Task Runner setting. Try again.",
         "show_discover": "Show Discover in the sidebar",
         "show_discover_hint": "Off takes Discover off the left rail in this browser. Open it with Discover apps on the Library page or from Search Everywhere. While it’s off, the count of app updates shows on Library.",
-        "keep_bots_roster_open": "Keep the roster open on the Bots page",
-        "keep_bots_roster_open_hint": "Opens the Bots page with the roster beside the chat, in every tab and window of this browser. Closing the roster hides it until you open the Bots page again. This setting does not apply on a phone.",
         "channels": "Show Channels",
         "channels_hint": "Off hides Channels from the rail and search. Channels and their agents keep running.",
         "channels_save_failed": "Could not save the Channels setting. Try again."
@@ -12767,7 +12772,10 @@
     "copy_reason_provider_active": "Stopped: a memory provider replaces {{target}}'s memory.",
     "copy_reason_bot_deleted": "{{target}} was deleted. To undo this, create a bot with its memory.",
     "copy_reason_restored": "Stopped: {{store}}'s memory was restored from a backup. Copy again to continue.",
-    "copy_reason_repeated_error": "Stopped: it failed 3 times in a row. Copy again to continue."
+    "copy_reason_repeated_error": "Stopped: it failed 3 times in a row. Copy again to continue.",
+    "undecodable_files_title": "Left out of memory: not valid UTF-8",
+    "undecodable_files_fix": "Save each file in the memory folder as UTF-8 text: {{files}}",
+    "undecodable_files_more": "+{{more}} more"
   },
   "sessionEnvironments": {
     "title": "Session Environments",

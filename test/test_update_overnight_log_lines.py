@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -138,3 +138,61 @@ def test_a_wait_reads_the_host_zone_before_it_falls_back(monkeypatch, default_ga
         asyncio.run(update_overnight.sleep_until_next(0))
     assert published["zone"] == "Asia/Tokyo"
     assert _lines(default_gate, "no usable time zone") == []
+
+
+@pytest.mark.parametrize(
+    "since, handled, logged",
+    [
+        (_ts(2026, 12, 8, 23, 0), None, True),  # the check began the evening before
+        (_ts(2026, 12, 9, 0, 4), _ts(2026, 12, 9, 6, 0), False),  # that night ran
+        # A boot's check began inside the night: an earlier process may have run it.
+        (_ts(2026, 12, 9, 5, 59), None, False),
+        (_ts(2026, 12, 9, 6, 30), None, False),  # the check began after the night
+    ],
+)
+def test_a_night_that_ended_during_the_update_check_is_logged(
+    monkeypatch, default_gate, clock, since, handled, logged
+):
+    monkeypatch.setattr(update_overnight, "overnight_zone", lambda: ("Asia/Tokyo", TOKYO))
+    monkeypatch.setattr(update_overnight, "overnight_enabled", lambda: True)
+    # The fixture's clock reads 07:00 the morning after, once the check is over.
+    end = asyncio.run(update_overnight.sleep_until_next(0, handled=handled, since=since))
+    assert end is None
+    expected = (
+        "Overnight update: the night of 2026-12-09 ended before the update could run "
+        "(this computer may have been asleep, or its clock or time zone changed); "
+        "the next night runs from 2026-12-10T00:05+09:00"
+    )
+    assert _lines(default_gate, "ended before the update could run") == (
+        [expected] if logged else []
+    )
+
+
+def test_the_coordinator_logs_a_night_its_update_check_ran_through(
+    monkeypatch, default_gate, clock
+):
+    """The computer sleeps during the 23:00 check and wakes at 07:00, then the wait is called."""
+    from kiro_crew.slack import gateway
+
+    async def wait_ends_the_loop(secs: float) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(update_overnight, "overnight_zone", lambda: ("Asia/Tokyo", TOKYO))
+    monkeypatch.setattr(update_overnight, "overnight_enabled", lambda: True)
+    monkeypatch.setattr(update_overnight, "_sleep", wait_ends_the_loop)
+    monkeypatch.setattr(update_overnight, "settle_last_night", AsyncMock(return_value=""))
+    clock["at"] = _ts(2026, 12, 8, 23, 0)
+
+    async def check() -> None:
+        clock["at"] = _ts(2026, 12, 9, 7, 0)
+
+    orch = object.__new__(gateway.GatewayOrchestrator)
+    orch.dashboard_state = None
+    orch._check_for_updates = check
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(orch._run_update_checks())
+    assert _lines(default_gate, "ended before the update could run") == [
+        "Overnight update: the night of 2026-12-09 ended before the update could run "
+        "(this computer may have been asleep, or its clock or time zone changed); "
+        "the next night runs from 2026-12-10T00:05+09:00"
+    ]

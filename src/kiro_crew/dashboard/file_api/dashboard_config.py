@@ -22,6 +22,7 @@ if TYPE_CHECKING:
         _sel,
         body_int,
         bytes_to_mb_figure,
+        dashboard_replacing_non_object,
         default_session_folder_choosable,
         knowledge_ceiling_bytes,
         link_pattern_url_ok,
@@ -752,10 +753,13 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             # with a fresh dict rather than raising TypeError mid-write. The prior
             # non-dict value carried no valid dashboard settings, so this recovers
             # the section instead of losing data, and leaves other config keys
-            # untouched.
+            # untouched. It did read as every default-on preview off, and still does.
             section = data.get("dashboard")
             if not isinstance(section, dict):
-                section = data["dashboard"] = {}
+                fresh: dict = {}
+                if "dashboard" in data:
+                    fresh = dashboard_replacing_non_object(fresh)
+                section = data["dashboard"] = fresh
             if hidden_model_add is not None or hidden_model_remove is not None:
                 current = section.get("model_picker_hidden_models")
                 current_models = current if isinstance(current, list) else []

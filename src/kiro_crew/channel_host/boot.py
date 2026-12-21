@@ -63,6 +63,17 @@ def workflows_on(orch: Any) -> bool:
     return kas_workflows_enabled(live.snapshot() or orch._cfg)
 
 
+def running_turn(orch: Any, session_key: str) -> asyncio.Future[Any] | None:
+    """The turn *session_key*'s chat runs now, or None: no dashboard, no open
+    chat, or one that runs none. Its end is when a held message is tried again;
+    whether the message is taken then is still ``deliver_to_session``'s answer."""
+    from kiro_crew.dashboard.resource_wakes import slot_key_for
+
+    state = orch.dashboard_state
+    slot = state.get_slot(slot_key_for(session_key)) if state is not None else None
+    return slot.task if slot is not None and slot.turn_running else None
+
+
 def preview_at_start() -> bool:
     """Whether this gateway started with the ``slack_v2`` switch on and in force."""
     return started_with_preview
@@ -304,6 +315,7 @@ async def start_channel_host(
         permitted_now,
         bot_permitted,
         stop,
+        turn=lambda session_key: running_turn(orch, session_key),
     )
 
     async def _run() -> None:

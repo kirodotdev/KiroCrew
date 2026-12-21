@@ -877,6 +877,8 @@ async def dispatch(payload: dict) -> None:
 
 
 _resume_locks: dict[str, LoopBoundLock] = {}
+_MAX_RESUME_LOCKS = 1000
+_RESUME_LOCKS_EVICTED_PER_PASS = 200
 _RESUME_TAB_CLOSED_MSG = (
     "Resumed in Slack. The dashboard tab stays closed; reopen it from History to see it there."
 )
@@ -917,11 +919,10 @@ async def _handle_resume_choice(
     if not session_key:
         return
 
-    # Bounded eviction to prevent unbounded memory growth
-    if len(_resume_locks) > 1000:
+    if len(_resume_locks) > _MAX_RESUME_LOCKS:
         evicted = 0
         for k in list(_resume_locks):
-            if evicted >= 200:
+            if evicted >= _RESUME_LOCKS_EVICTED_PER_PASS:
                 break
             if not _resume_locks[k].locked():
                 _resume_locks.pop(k, None)

@@ -1305,7 +1305,8 @@ def held_notice_text(hold: HeldHarnessConfig) -> str:
         "without asking you."
         + (_codex_off_text(hold) if hold.backend == ACP_BACKEND_CODEX else "")
         + " Open Show commands to read them first, then Turn on to load them from your "
-        "next session."
+        "next session, in this folder and in other worktrees of this repository with the "
+        "same files."
     )
 
 
@@ -1314,7 +1315,9 @@ def held_notice_saved_text(hold: HeldHarnessConfig) -> str:
     label = _backend_label(hold.backend)
     text = (
         f"ℹ This folder's {label} project config is turned on. It loads from your next "
-        "session, until the files change."
+        "session, until the files change. It also loads in other worktrees of this "
+        "repository with the same files, and Turn off in any of them turns it off in all "
+        "of them."
     )
     if hold.backend == ACP_BACKEND_CODEX:
         # The yes carries to other worktrees of the repository (project_hooks_consent).
