@@ -27,12 +27,16 @@ import asyncio
 import importlib
 import logging
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 from kiro_crew.dashboard.deny_override import (
+    DENY_OVERRIDE_KEY_SHOWN_AS,
+    DENY_OVERRIDE_META_KEY,
     DenyOverrideOffer,
     deny_override_enabled,
     live_dashboard_state,
+    override_card_stop,
     slot_is_owners,
     unlocked_deny_key,
 )
@@ -224,14 +228,16 @@ async def spawned_child_session_waivers(
     return waivers
 
 
-def yolo_would_pass(state: Any, record: Any) -> bool:
+def yolo_would_pass(state: Any, record: Any, stop_of: Callable[..., str] | None = None) -> bool:
     """Whether a live YOLO would have drawn no card for the coordinator override *record*.
 
     The card's chat is one a person created and drives from the dashboard, no
-    other work reached it, a live YOLO reaches it, and the rule's scope stop is
-    below YOLO as recorded on the card (:data:`DENY_OVERRIDE_STOP_KEY`, YOLO when
-    the record has none): the conditions of the spawned child's YOLO pass
-    (``deny_override.spawned_child_yolo_waivers``). Blocking: it reads config.
+    other work reached it, a live YOLO reaches it, and the scope stop of the rule
+    that drew the card is below YOLO: as saved now (*stop_of*, ``deny_scope.rule_stops_now``
+    read off the loop by the caller; ``deny_override.override_card_stop``), else as
+    recorded on the card (:data:`DENY_OVERRIDE_STOP_KEY`,
+    YOLO when the record has none). These are the conditions of the spawned child's
+    YOLO pass (``deny_override.spawned_child_yolo_waivers``). Blocking: it reads config.
     """
     record = record or {}
     get_slot = getattr(state, "get_slot", None)
@@ -241,21 +247,33 @@ def yolo_would_pass(state: Any, record: Any) -> bool:
         return False
     if not (state.is_yolo_active() and state.yolo_reaches(slot)):
         return False
-    # The stop recorded when the card was drawn; the one saved now is read off
-    # the loop where the answer is used (:func:`spawned_child_override`).
-    stop = str(record.get(DENY_OVERRIDE_STOP_KEY) or deny_scope.STOP_YOLO)
+    # The rule's stop as saved now when the caller read it (*stop_of*), else the
+    # one recorded when the card was drawn. The answer's own re-check
+    # (:func:`spawned_child_override`) reads the saved stop again off the loop.
+    if stop_of is not None:
+        stop = override_card_stop(
+            stop_of,
+            state._approval_futures.get(str(record.get("id") or "")),
+            str(record.get(DENY_OVERRIDE_META_KEY) or ""),
+            shown=bool(record.get(DENY_OVERRIDE_KEY_SHOWN_AS)),
+        )
+    else:
+        stop = str(record.get(DENY_OVERRIDE_STOP_KEY) or deny_scope.STOP_YOLO)
     if deny_scope.applies_in(stop, deny_scope.STOP_YOLO):
         return False
     return deny_override_enabled()
 
 
-def sweep_yolo_override_cards(state: Any, audit: Any, *, session: str = "") -> None:
+def sweep_yolo_override_cards(
+    state: Any, audit: Any, *, session: str = "", stop_of: Callable[..., str] | None = None
+) -> None:
     """Allow once every waiting sub-agent override card a live YOLO would not have drawn.
 
     Run when YOLO is turned on: for the whole gateway (*session* empty), or for
     one chat's own YOLO, where only the cards of the chat whose session is
-    *session* are answered. *audit* is called with each card id answered. The
-    run judges each call again (``resolve_state_override``).
+    *session* are answered. *audit* is called with each card id answered. *stop_of*
+    is each rule's stop as saved now (:func:`yolo_would_pass`). The run judges each
+    call again (``resolve_state_override``).
     """
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
     from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ONCE
@@ -274,7 +292,7 @@ def sweep_yolo_override_cards(state: Any, audit: Any, *, session: str = "") -> N
             slot = get_slot(str(record.get("slot") or "")) if callable(get_slot) else None
             if slot is None or effective_session_key(slot) != session:
                 continue
-        if yolo_would_pass(state, record) and ApprovalCoordinator.resolve_state_override(
+        if yolo_would_pass(state, record, stop_of) and ApprovalCoordinator.resolve_state_override(
             state, aid, DENY_OVERRIDE_ONCE, by="yolo"
         ):
             audit(aid)
@@ -301,6 +319,9 @@ async def _ask_owner(
         card["deny_override_command"] = command
     # The rule's scope stop, read by :func:`yolo_would_pass`.
     card[DENY_OVERRIDE_STOP_KEY] = stop
+    # The exact refusal key: the coordinator keeps it with the card's future in memory
+    # only, never on the record (``deny_override.hold_exact_key``).
+    card["key"] = key
     # A request id is counted per connection, so it recurs across runs.
     approval_id = f"{ask.request_id}-{uuid.uuid4().hex[:12]}"
     token = watch.opened(ask) if watch is not None else None

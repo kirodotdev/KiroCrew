@@ -63,6 +63,9 @@ if TYPE_CHECKING:
         record_interaction_event,
         telemetry_channel_of,
     )
+    from kiro_crew.dashboard.chat_turn.background_compaction import (
+        _start_background_summary,
+    )
     from kiro_crew.dashboard.chat_turn.file_changes import _turn_rows
     from kiro_crew.dashboard.chat_turn.mcp_session import _redact_acp_string
     from kiro_crew.dashboard.chat_turn.model_fallback import _backfill_canonical_model
@@ -1306,13 +1309,18 @@ async def _turn_context_usage(turn: _ChatTurn) -> None:
         and _responsive_turn.interrupted
         and responsive_chat.first_priority_id(slot) is not None
     )
+    # A KAS chat background compaction covers starts its summary here, past its
+    # start line, while the chat keeps working (background_compaction). Before the
+    # threshold check, so a chat this hands back to today's compaction (a private
+    # chat) is compacted by that check at this same turn end.
+    _start_background_summary(state, slot, session_key, client)
     if _defer_compaction:
         state.sessions.check_context_usage(session_key, client, defer_compaction=True)
     else:
         state.sessions.check_context_usage(session_key, client)
     pct = client.context_usage_pct()
     state.broadcast_context_usage(slot.key, _context_usage_payload(slot.key, client))
-    if turn._turn_lands:
+    if turn._turn_lands and not getattr(turn, "_recovering_provider_artifact", False):
         # An unacted turn (promise-only, or a tool call leaked as text) is
         # deliberately NOT recorded as a landed success: it announced or
         # serialized work it never did, so counting it would tell the

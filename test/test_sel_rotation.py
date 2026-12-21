@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import time
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -35,6 +36,7 @@ from windows_sim import replace_sharing_violation
 import kiro_crew.sel as sel_mod
 from kiro_crew import atomic_write, platform_compat
 from kiro_crew import sel as kiro_crew_sel
+from kiro_crew import sel_reader
 from kiro_crew.sel import SecurityEventLog
 
 
@@ -339,6 +341,191 @@ class TestSizeRotation:
         assert segments, "precondition: rotation happened"
         log.prune(keep_days=365 * 100)
         assert log._segments_oldest_first() == segments
+
+
+def _swap_contents(first: Path, second: Path) -> None:
+    held = first.read_bytes()
+    first.write_bytes(second.read_bytes())
+    second.write_bytes(held)
+
+
+def _cut_tail(path: Path, *, pad: bool) -> None:
+    """Drop the last two records; with *pad*, widen a kept record back to the old size."""
+    size = path.stat().st_size
+    kept = path.read_bytes().splitlines(keepends=True)[:-2]
+    if pad:
+        kept[0] = kept[0].replace(b"{", b"{" + b" " * (size - sum(map(len, kept))), 1)
+    path.write_bytes(b"".join(kept))
+
+
+def _break_the_newest_segments_last_record(log: SecurityEventLog) -> None:
+    """Change one character of the newest segment's last record: same length, bad signature."""
+    newest = log._segments_oldest_first()[-1]
+    records = newest.read_bytes().splitlines(keepends=True)
+    assert b'"seq=' in records[-1], "precondition: the newest segment ends in an event"
+    records[-1] = records[-1].replace(b'"seq=', b'"seQ=', 1)
+    newest.write_bytes(b"".join(records))
+
+
+def _verify_with_listing(
+    log: SecurityEventLog, listing: Callable[[list[Path], int], list[Path]]
+) -> tuple[sel_reader.SelVerification, int]:
+    """Verify with each segment listing passed through ``listing(segments, call_number)``."""
+    real, calls = log._segments_oldest_first, []
+
+    def patched(*, pin=None):
+        calls.append(pin)
+        return listing(real(pin=pin), len(calls))
+
+    with patch.object(log, "_segments_oldest_first", patched):
+        return log.verify_integrity(detailed=True), len(calls)
+
+
+class TestRotationRecordsAccountForTheSegments:
+    """Each rotation record names the segment closed before it and that segment's size.
+
+    ``verify_integrity(detailed=True)`` reads those records against the files it walks,
+    so the losses these cases make are not reported as verifiable, while the ways
+    rotation and retention leave the files stay verifiable. A rotation seen after a walk
+    is walked again from a fresh listing, one during every walk is not verifiable, and a
+    segment no listing shows is a gap.
+    """
+
+    @pytest.mark.parametrize(
+        ("count", "change"),
+        [
+            pytest.param(400, lambda segs: segs[-1].unlink(), id="newest-segment-deleted"),
+            pytest.param(400, lambda segs: segs[1].unlink(), id="middle-segment-deleted"),
+            pytest.param(400, lambda segs: _cut_tail(segs[0], pad=False), id="segment-tail-cut"),
+            pytest.param(400, lambda segs: _cut_tail(segs[0], pad=True), id="tail-cut-and-padded"),
+            pytest.param(
+                400, lambda segs: _cut_tail(segs[-1], pad=True), id="newest-cut-and-padded"
+            ),
+            pytest.param(400, lambda s: s[0].write_bytes(s[0].read_bytes()[:-1]), id="torn-eol"),
+            pytest.param(400, lambda segs: _swap_contents(segs[0], segs[1]), id="segments-swapped"),
+            pytest.param(30, lambda segs: _swap_contents(segs[0], segs[1]), id="first-two-swapped"),
+        ],
+    )
+    def test_history_lost_from_the_segments_is_not_verifiable(
+        self, sel_dir, small_segments, count, change
+    ):
+        log = SecurityEventLog(base_dir=sel_dir, sync=True)
+        _fill(log, count)
+        segments = log._segments_oldest_first()
+        assert len(segments) >= 2, "precondition: rotation closed segments"
+        if count == 30:
+            assert sel_mod._segment_seq(segments[0]) == 1, "precondition: the first segment is kept"
+        assert log.verify_integrity(detailed=True).history_verifiable
+        change(segments)
+        result = log.verify_integrity(detailed=True)
+        assert not result.history_verifiable, f"lost history verified: {result}"
+        assert "segment security_events-" in result.reason
+
+    def test_retention_and_late_appends_stay_verifiable(self, sel_dir, small_segments):
+        log = SecurityEventLog(base_dir=sel_dir, sync=True)
+        _fill(log, 600)  # count retention has deleted the oldest segments
+        newest = log._segments_oldest_first()[-1]
+        tip = json.loads(newest.read_text(encoding="utf-8").strip().splitlines()[-1])
+        late = _make_event(event_id="late0", resources="late")
+        late.prev_hash = tip["entry_hash"]
+        late.entry_hash = log._compute_hash(late)
+        with open(newest, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(asdict(late)) + "\n")  # lands after the rename
+        log._segments_oldest_first()[0].unlink()  # the oldest goes next, as retention does
+        result = log.verify_integrity(detailed=True)
+        assert result.history_verifiable, result
+        assert result.total == result.valid
+
+    def test_the_age_prune_stays_verifiable(self, sel_dir, small_segments, monkeypatch):
+        monkeypatch.setattr(
+            sel_mod, "_SEGMENT_KEEP", kiro_crew_sel._sel_rotation._SEGMENT_KEEP_CEILING
+        )
+        log = SecurityEventLog(base_dir=sel_dir, sync=True)
+        old = datetime(2020, 1, 1, tzinfo=timezone.utc)
+        recent = datetime.now(tz=timezone.utc) - timedelta(days=1)
+        for i in range(80):
+            stamp = (old if i < 40 else recent) + timedelta(seconds=i)
+            log.log(_make_event(event_id=f"e{i:04d}", timestamp=stamp.isoformat()))
+        before = log._segments_oldest_first()
+        log.prune(keep_days=365)
+        after = log._segments_oldest_first()
+        assert after and len(after) < len(before), "precondition: the prune deleted segments"
+        assert log.verify_integrity(detailed=True).history_verifiable
+
+    def test_segments_retention_deletes_during_the_walk_stay_verifiable(
+        self, sel_dir, small_segments
+    ):
+        log = SecurityEventLog(base_dir=sel_dir, sync=True)
+        _fill(log, 400)
+        listed = log._segments_oldest_first()
+
+        def listed_then_two_deleted(*, pin=None):
+            for path in listed[:2]:
+                path.unlink(missing_ok=True)  # retention deletes the oldest after the listing
+            return listed
+
+        with patch.object(log, "_segments_oldest_first", listed_then_two_deleted):
+            result = log.verify_integrity(detailed=True)
+        assert result.history_verifiable, result
+
+    @pytest.mark.parametrize(
+        "window", ["listed-before-it", "live-log-renamed", "emptied", "first-rotation"]
+    )
+    def test_a_rotation_during_the_walk_is_walked_again(
+        self, sel_dir, small_segments, monkeypatch, window
+    ):
+        log = SecurityEventLog(base_dir=sel_dir, sync=True)
+        _fill(log, 400)
+        _break_the_newest_segments_last_record(log)
+        unpatched = log.verify_integrity(detailed=True)
+        target, real_open, pins = log._next_segment_path(), sel_mod._open_segment_dir, []
+
+        def absent_on_the_first_walk(path):
+            pins.append(path)
+            return (None, True) if len(pins) == 1 else real_open(path)
+
+        def listing(segments, call):
+            if window in ("live-log-renamed", "emptied") and call == 1:
+                os.replace(log._path, target)  # rename-ok: stands in for the writer's rotation
+            return segments[: {("listed-before-it", 1): -1, ("emptied", 2): 0}.get((window, call))]
+
+        if window == "first-rotation":
+            monkeypatch.setattr(sel_mod, "_open_segment_dir", absent_on_the_first_walk)
+        result, _calls = _verify_with_listing(log, listing)
+        assert result.history_verifiable, result
+        assert result.total == unpatched.total
+        assert result.valid == result.total - 1
+
+    def test_a_rotation_during_every_walk_is_not_verifiable(self, sel_dir, small_segments):
+        log = SecurityEventLog(base_dir=sel_dir, sync=True)
+        _fill(log, 400)
+        result, calls = _verify_with_listing(log, lambda listed, n: listed[: -1 if n % 2 else None])
+        assert not result.history_verifiable, result
+        assert result.reason == sel_reader._ROTATED_DURING_WALK
+        assert calls == 2 * sel_reader._VERIFY_WALKS
+
+    @pytest.mark.parametrize("kept", [slice(None, -1), slice(1, None)], ids=["newest", "oldest"])
+    def test_a_segment_no_listing_shows_is_not_verifiable(self, sel_dir, small_segments, kept):
+        log = SecurityEventLog(base_dir=sel_dir, sync=True)
+        _fill(log, 400)
+        result, calls = _verify_with_listing(log, lambda listed, _n: listed[kept])
+        assert not result.history_verifiable, result
+        assert "is missing, unreadable or out of order" in result.reason
+        assert calls == 2, "walked again for a rotation that did not happen"
+
+    def test_only_a_rotation_record_names_a_segment(self, sel_dir, small_segments):
+        log = SecurityEventLog(base_dir=sel_dir, sync=True)
+        _fill(log, 400)
+        look_alike = _make_event(
+            operation="sel.rotate",
+            metadata={"previous_segment": "security_events-999999-20200101T000000Z.jsonl"},
+        )
+        look_alike.prev_hash = ""
+        look_alike.entry_hash = log._compute_hash(look_alike)
+        live = sel_dir / "security_events.jsonl"
+        live.write_text(json.dumps(asdict(look_alike)) + "\n", encoding="utf-8")
+        result = log.verify_integrity(detailed=True)
+        assert result.history_verifiable, result
 
 
 class TestRotationIsSerializedAcrossProcesses:

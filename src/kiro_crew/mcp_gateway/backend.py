@@ -1182,8 +1182,23 @@ async def _sandboxed_backend_argv(
 async def _spawn_backend_process(
     argv: list[str], *, sandboxed: bool, **kwargs: Any
 ) -> asyncio.subprocess.Process:
-    """Start *argv*: a sandboxed backend with the session-host resource limits."""
+    """Start *argv*: a sandboxed backend with the session-host resource limits.
+
+    An unsandboxed Windows ``.cmd`` or ``.bat`` head starts as the one ``cmd.exe``
+    line :func:`~kiro_crew.deploy.engine.aws_spawn_command` writes, so each argument
+    reaches the server as given.
+    """
     if not sandboxed:
+        # Imported here so the facade's star-import surface stays as it was.
+        from kiro_crew.deploy.engine import aws_spawn_command
+        from kiro_crew.shell_quoting import WindowsCommandLine
+
+        # Off the loop: finding the system cmd.exe can walk PATH.
+        command = await asyncio.to_thread(aws_spawn_command, argv)
+        if isinstance(command, WindowsCommandLine):
+            from kiro_crew.platform_compat_offloop_spawn import create_subprocess_command_line
+
+            return await create_subprocess_command_line(command, program=argv[0], **kwargs)
         return await asyncio.create_subprocess_exec(*argv, **kwargs)
     from kiro_crew.sandbox_rlimit import RLIMIT_PROFILE_SESSION_HOST, create_subprocess_limited
 

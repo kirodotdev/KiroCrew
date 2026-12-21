@@ -201,7 +201,7 @@ def test_a_custom_sign_in_runs_end_to_end_on_the_owners_port_and_refreshes(vendo
         finally:
             finish.cancel()
             await sign_in.shutdown()
-        return await crew_oauth.access_token(key, force=True)
+        return (await crew_oauth.access_grant(key, force=True))[0]
 
     assert asyncio.run(_run()) == "at2"
     held = TokenStore().read(key)[0]

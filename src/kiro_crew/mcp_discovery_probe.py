@@ -420,6 +420,38 @@ def _with_post_scrub_markers(argv: list[str], managed_env: Mapping[str, str]) ->
     return [*env_argv, *assignments, server, *argv[1:]]
 
 
+async def _reap_windows_tree(probe_pid: Any, name: str) -> None:
+    """``taskkill /T /F`` the probe's tree rooted at *probe_pid*.
+
+    Never raises. Skipped when *probe_pid* is not a real pid (a mock stand-in must
+    never reach taskkill); a root already gone or a failed reap is logged at debug.
+    """
+    if not (isinstance(probe_pid, int) and probe_pid > 1):
+        return
+    try:
+        # OFF the event loop: on Windows kill_process_tree shells out to
+        # ``taskkill /T /F`` via a blocking ``subprocess.run``. Awaited inline it
+        # stalls the loop for the whole spawn+kill of taskkill -- once per failed
+        # probe, and ``probe_all`` fans out across every configured server, so a
+        # discovery pass with several unreachable servers serializes that many
+        # process spawns onto the loop and the dashboard's health check starts
+        # dropping. The POSIX reap is a bare ``killpg`` syscall and needs no offload.
+        await asyncio.to_thread(
+            platform_compat.kill_process_tree, probe_pid, platform_compat.SIGKILL
+        )
+    except ProcessLookupError:
+        # ``taskkill /T /F`` returned rc=128 and kill_process_tree mapped it to
+        # ProcessLookupError (the Windows analog of POSIX ESRCH): the root had
+        # already exited. taskkill cannot walk a tree whose root is gone, so this
+        # is not proof nothing survived -- but a traceback here would make a routine
+        # cleanup race look identical to a genuine reap failure, so log none.
+        logger.debug("Probe tree already gone for %s (pid %s)", name, probe_pid)
+    except OSError:
+        # A genuine cleanup failure (taskkill access-denied, spawn error, etc.)
+        # keeps its traceback-bearing diagnostic.
+        logger.debug("Probe tree reap failed for %s (pid %s)", name, probe_pid, exc_info=True)
+
+
 async def probe_server(
     server: McpServerInfo,
     *,
@@ -472,11 +504,11 @@ async def probe_server(
         return await _probe_remote(server)
 
     if server.registry_pointer and not server.command:
-        # Nothing local to spawn: kiro-cli resolves this pointer from the admin's
+        # Nothing local to spawn: the engine resolves this pointer from the admin's
         # catalog, which Kiro Crew never reads. Reported as ``registry`` -- no
         # verdict, so not cached (a stored tool list survives) and not counted
         # toward quarantine -- instead of an "Error / no command" the user cannot
-        # act on. ``kiro-cli mcp list`` is where it is verified.
+        # act on. A Kiro Agent chat that uses one of its tools is where it is verified.
         _drop_temp_refusals(server)
         server.status = "registry"
         server.error = ""
@@ -886,8 +918,13 @@ async def probe_server(
         except Exception:
             logger.debug("probe temp containment unavailable", exc_info=True)
         try:
-            proc = await create_subprocess_limited(
-                *wrapped_argv,
+            # Imported here, like the Windows resolution above.
+            from kiro_crew.deploy.engine import aws_spawn_command
+            from kiro_crew.shell_quoting import WindowsCommandLine
+
+            # Off the loop: finding the system cmd.exe can walk PATH.
+            command = await asyncio.to_thread(aws_spawn_command, wrapped_argv)
+            spawn_kwargs: dict[str, Any] = dict(
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -910,6 +947,15 @@ async def probe_server(
                 # ignored (mirrors AcpRuntime / AcpClient._spawn).
                 start_new_session=platform_compat.IS_POSIX,
             )
+            if isinstance(command, WindowsCommandLine):
+                from kiro_crew.platform_compat_offloop_spawn import create_subprocess_command_line
+
+                # A .cmd or .bat starts as one cmd.exe line, so each argument arrives as given.
+                proc = await create_subprocess_command_line(
+                    command, program=wrapped_argv[0], **spawn_kwargs
+                )
+            else:
+                proc = await create_subprocess_limited(*wrapped_argv, **spawn_kwargs)
         except BaseException:
             # Spawn failed: the probe never existed, so reclaim its fresh dir
             # here and now -- ownerless-or-provisional dirs are deliberately
@@ -1265,12 +1311,24 @@ async def probe_server(
                     redacted_stderr = clean
             except (asyncio.TimeoutError, Exception):
                 pass
+        # Set once the Windows tree walk ran while its root was still alive, whatever
+        # it found, so the reap below does not walk again from a root that is gone.
+        tree_walked = False
         if proc is not None and proc.returncode is None:
             try:
                 if proc.stdin:
                     proc.stdin.close()
                 await asyncio.wait_for(proc.wait(), timeout=_PROBE_TEARDOWN_WAIT_SECS)
             except (asyncio.TimeoutError, Exception):
+                if platform_compat.IS_WINDOWS:
+                    # ``proc.kill()`` ends only the root on Windows, and ``taskkill /T``
+                    # finds a tree by walking down from a live root: once the root is
+                    # gone its children (``npx.cmd`` / ``cmd.exe`` -> the real server)
+                    # cannot be found. So walk the tree first, while the root
+                    # lives. shortcut: a child whose launcher already exited on its
+                    # own is still missed; a job object around the spawn would catch it.
+                    await _reap_windows_tree(proc.pid, server.name)
+                    tree_walked = True
                 try:
                     proc.kill()
                     await asyncio.wait_for(proc.wait(), timeout=_PROBE_TEARDOWN_WAIT_SECS)
@@ -1302,46 +1360,11 @@ async def probe_server(
                         probe_pid,
                         exc_info=True,
                     )
-        elif proc is not None and platform_compat.IS_WINDOWS:
+        elif proc is not None and platform_compat.IS_WINDOWS and not tree_walked:
             # Windows has no process groups; reap the probe's whole tree via
             # taskkill /T so the launcher's grandchildren (npx/node -> real MCP
             # server) don't leak one tree per failed probe per discovery cycle.
-            probe_pid = proc.pid
-            if isinstance(probe_pid, int) and probe_pid > 1:
-                try:
-                    # OFF the event loop: on Windows kill_process_tree shells
-                    # out to ``taskkill /T /F`` via a blocking
-                    # ``subprocess.run``. Awaited inline it stalls the loop for
-                    # the whole spawn+kill of taskkill — once per failed probe,
-                    # and ``probe_all`` fans out across every configured server,
-                    # so a discovery pass with several unreachable servers
-                    # serializes that many process spawns onto the loop and the
-                    # dashboard's health check starts dropping. The POSIX branch
-                    # above is a bare ``killpg`` syscall and needs no offload.
-                    await asyncio.to_thread(
-                        platform_compat.kill_process_tree, probe_pid, platform_compat.SIGKILL
-                    )
-                except ProcessLookupError:
-                    # The probe already exited before this post-probe reap, so
-                    # ``taskkill /T /F`` returned rc=128 and kill_process_tree
-                    # mapped it to ProcessLookupError (the Windows analog of the
-                    # POSIX ESRCH silently absorbed above). Nothing leaked — a
-                    # traceback here makes a routine cleanup race look identical
-                    # to a genuine reap failure, so log it without one.
-                    logger.debug(
-                        "Probe tree already gone for %s (pid %s)",
-                        server.name,
-                        probe_pid,
-                    )
-                except OSError:
-                    # A genuine cleanup failure (taskkill access-denied,
-                    # spawn error, etc.) keeps its traceback-bearing diagnostic.
-                    logger.debug(
-                        "Probe tree reap failed for %s (pid %s)",
-                        server.name,
-                        probe_pid,
-                        exc_info=True,
-                    )
+            await _reap_windows_tree(proc.pid, server.name)
         if sandbox_cleanup:
             Path(sandbox_cleanup).unlink(missing_ok=True)
         if probe_tmp is not None:

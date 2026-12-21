@@ -564,7 +564,8 @@ def reconcile_members_at_startup(cfg, state, autonudge_svc) -> int:
         fresh_agents = (getattr(fresh_cfg, "agents", {}) or {}) if config_stamp else {}
         if config_stamp is None:
             unfaithful = fresh_cfg is not None and getattr(fresh_cfg, "degraded_sections", True)
-            logger.warning(
+            # DEBUG: the config loader already warns about what it could not use.
+            logger.debug(
                 "the agents config is %s, so this startup sweep reconciles no "
                 "member/config; closers are unaffected and the next roster read of a "
                 "whole, parseable config corrects the log",

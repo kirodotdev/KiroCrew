@@ -22,6 +22,7 @@ import logging
 from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.context_assembly import agent_spec as _agent_spec
 from kiro_crew.context_assembly import budget as _budgets
 from kiro_crew.context_assembly import inclusion as _inclusion
 from kiro_crew.context_assembly import markers as _markers
@@ -158,6 +159,13 @@ def post_compaction_parts(
         # The live session's own mount, which a crewmate worker's conducting rules follow.
         member_dispatch_mounted=getattr(context_provider, "member_dispatch_mounted", None),
     )
+    if is_cc and context_provider is not None:
+        # Claude Code keeps the session's system prompt through its compaction, so a
+        # prompt the envelope carried is still held; other harnesses get the block back.
+        _agent_prompt = _agent_spec.agent_prompt_not_held(
+            _agent_prompt,
+            context_provider.native_context_documents.get(f"template://{agent}#prompt") or "",
+        )
     if _agent_prompt:
         parts.append(f"[AGENT SYSTEM PROMPT]\n{_agent_prompt}\n[END AGENT SYSTEM PROMPT]\n\n")
     # The reply contract went with it, and only its short reminder rides the next
@@ -1176,16 +1184,15 @@ def interactive_guidance(
                         "status artifact.)"
                     )
                 # A conductor's offer to let workers grill a costly choice, and the
-                # ``[GRILL:]`` card line it answers a pick with: only while the
-                # ``worker_grill`` feature preview is on. Off, nothing is added.
-                from kiro_crew.worker_grill_preview import guidance_for
+                # ``[GRILL:]`` card line it answers a pick with. The LTS edition,
+                # which does not offer conductor mode, adds nothing.
+                from kiro_crew.worker_grill import guidance_for
 
-                _grill = guidance_for(agent, current_config)
+                _grill = guidance_for(agent)
                 if _grill:
                     _interactive_guidance.append(_grill)
-                # The worker guidance files a conductor may pick from: only while
-                # the ``conductor_worker_guidance`` preview is on and at least one
-                # file is usable. Off, nothing is read or added.
+                # The worker guidance files a conductor may pick from: only when at
+                # least one file is usable. The LTS edition reads and adds nothing.
                 from kiro_crew.worker_guidance import conductor_note
 
                 _worker_guidance = conductor_note(agent, project)

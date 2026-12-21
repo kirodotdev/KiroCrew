@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from time import time_ns
-from typing import Any
+from typing import Any, Callable
 
 from kiro_crew.conductor_patrol import PATROL_INTERVAL_SECS
 from kiro_crew.session_ledger import _store_name, resolved_within
@@ -55,6 +55,7 @@ from kiro_crew.work_ledger_records import (
 from kiro_crew.work_ledger_rules import (
     _require_artifacts,
     _require_choice,
+    _require_deliverables,
     _require_pr,
     _require_text,
 )
@@ -78,7 +79,9 @@ from kiro_crew.work_vocab import (
     WORK_MAX_INSTANCE_ID_CHARS,
     WORK_MAX_PEER_SLOT_CHARS,
     WORK_REASON_STATUSES,
+    coerce_deliverables,
     coerce_retired_bindings,
+    merge_peer_deliverables,
     verdict_after_report,
 )
 
@@ -328,7 +331,7 @@ def _open_remote_items(board_dir: Path) -> list[WorkItem]:
     return out
 
 
-#: :func:`_has_pending_close` per items directory, ``path -> (stamp, answer)``. Every
+#: :func:`_has_pending_close` per items directory, ``path -> (stamp, crews)``. Every
 #: writer replaces an item file whole through ``atomic_write`` (a temp file in the
 #: directory, then a rename), and a removal unlinks one, so an unchanged
 #: ``(st_ino, st_mtime_ns)`` means an unchanged set of item files. The close sweep
@@ -337,8 +340,14 @@ def _open_remote_items(board_dir: Path) -> list[WorkItem]:
 #:
 #: shortcut: a hand edit made in place leaves the directory's stamp alone and is
 #: seen only once the directory next changes; no writer here edits in place.
-_PENDING_CLOSE_MEMO: OrderedDict[str, tuple[tuple[int, int], bool]] = OrderedDict()
+#:
+#: At most :data:`_PENDING_CLOSE_MEMO_MAX` entries of at most
+#: :data:`_PENDING_CLOSE_CREWS_MAX` crews, each id capped on write
+#: (:data:`MAX_INSTANCE_ID_CHARS`). An answer naming more crews is used for its call
+#: and not kept.
+_PENDING_CLOSE_MEMO: OrderedDict[str, tuple[tuple[int, int], frozenset[str]]] = OrderedDict()
 _PENDING_CLOSE_MEMO_MAX = 4096
+_PENDING_CLOSE_CREWS_MAX = 64
 _PENDING_CLOSE_MEMO_LOCK = threading.Lock()
 #: How long after a directory's last change its answer may be kept. A write in the
 #: same timestamp tick as the stamp a walk started under leaves that stamp as it
@@ -356,8 +365,8 @@ def _items_stamp(items: Path) -> tuple[int, int] | None:
     return (st.st_ino, st.st_mtime_ns) if st.st_ino else None
 
 
-def _has_pending_close(board_dir: Path) -> bool:
-    """Whether *board_dir* holds an item with a ``retired`` binding. Never raises.
+def _has_pending_close(board_dir: Path) -> frozenset[str]:
+    """The crews holding a peer slot still to close on *board_dir*, empty for none. Never raises.
 
     Reads the item files only when the items directory changed since the answer
     kept in :data:`_PENDING_CLOSE_MEMO`.
@@ -375,9 +384,9 @@ def _has_pending_close(board_dir: Path) -> bool:
     found, whole = _walk_pending_close(items)
     if before is None or not settled:
         return found
-    # A "no" from a walk that could not read every file is not kept: the file it
-    # missed may hold the binding, and its next read may succeed.
-    if (found or whole) and _items_stamp(items) == before:
+    # A walk that could not read every file is not kept: the file it missed may
+    # name another crew, and its next read may succeed.
+    if whole and len(found) <= _PENDING_CLOSE_CREWS_MAX and _items_stamp(items) == before:
         with _PENDING_CLOSE_MEMO_LOCK:
             _PENDING_CLOSE_MEMO[key] = (before, found)
             _PENDING_CLOSE_MEMO.move_to_end(key)
@@ -386,8 +395,8 @@ def _has_pending_close(board_dir: Path) -> bool:
     return found
 
 
-def _walk_pending_close(items: Path) -> tuple[bool, bool]:
-    """``(found, whole)``: whether a file in *items* holds a ``retired`` binding, and
+def _walk_pending_close(items: Path) -> tuple[frozenset[str], bool]:
+    """``(crews, whole)``: the crews of every slot still to close in *items*, and
     whether every file was read. Never raises."""
     try:
         with os.scandir(items) as listing:
@@ -395,8 +404,9 @@ def _walk_pending_close(items: Path) -> tuple[bool, bool]:
                 entry.name for entry in listing if fnmatch.fnmatch(entry.name, "it_*.json")
             )
     except OSError:
-        return False, False
+        return frozenset(), False
     whole = True
+    crews: set[str] = set()
     for name in names:
         entry = items / name
         try:
@@ -405,9 +415,15 @@ def _walk_pending_close(items: Path) -> tuple[bool, bool]:
             raw = None
         if not isinstance(raw, dict):
             whole = False
-        elif any(b["state"] == "retired" for b in WorkItem.from_dict(raw).retired_bindings):
-            return True, whole
-    return False, whole
+            continue
+        item = WorkItem.from_dict(raw)
+        crews.update(
+            b["worker_instance_id"] for b in item.retired_bindings if b["state"] == "retired"
+        )
+        # A closed item left bound has no retire yet: a sweep records it once its crew is connected.
+        if item.is_terminal and item.worker_instance_id and item.worker_session_key:
+            crews.add(item.worker_instance_id)
+    return frozenset(crews), whole
 
 
 def _board_dirs() -> list[Path]:
@@ -436,24 +452,25 @@ def open_remote_bindings() -> dict[str, int]:
 def board_has_open_remote(slot_key: str) -> bool:
     """Whether *slot_key*'s ledger needs a pull from its crews. BLOCKING.
 
-    A ledger qualifies with an open crew-bound item, or with a retired binding
-    whose peer slot is not yet closed (wave 8), so a reconnect closes it. Such an
-    entry reserves nothing (:func:`open_remote_bindings`). A ledger with only local
+    A ledger qualifies with an open crew-bound item, or with a peer slot still to
+    close (wave 8), closed by a sweep once its crew is connected. Such a slot
+    reserves nothing (:func:`open_remote_bindings`). A ledger with only local
     items answers ``False``, so its patrol tick makes no peer call. Never raises.
     """
     try:
         board = conductor_dir(slot_key)
     except WorkLedgerError:
         return False
-    return bool(_open_remote_items(board)) or _has_pending_close(board)
+    return bool(_open_remote_items(board)) or bool(_has_pending_close(board))
 
 
-def boards_with_pending_close() -> list[str]:
-    """The conductor keys of every ledger here holding a retired, not yet closed slot. BLOCKING.
+def boards_with_pending_close(crew_ok: Callable[[str], bool] | None = None) -> list[str]:
+    """The conductor keys of every ledger here holding a peer slot still to close. BLOCKING.
 
-    Local file reads only. Walks every board, its closed items included, so a slot
+    With *crew_ok*, only a ledger where one such slot's crew passes it. Local file
+    reads only. Walks every board, its closed items included, so a slot
     retired before its item closed is still found once that conductor's patrol has
-    stopped; a board whose items directory is unchanged since its last walk is
+    stopped; a board whose items directory is unchanged since its last kept walk is
     answered from :data:`_PENDING_CLOSE_MEMO` with one stat. The key comes from the
     board's own header, and a header whose key does
     not name the directory it sits in is skipped, so a close never runs against a
@@ -461,7 +478,10 @@ def boards_with_pending_close() -> list[str]:
     """
     keys: list[str] = []
     for board in _board_dirs():
-        if not _has_pending_close(board):
+        crews = _has_pending_close(board)
+        if crew_ok is not None:
+            crews = frozenset(c for c in crews if crew_ok(c))
+        if not crews:
             continue
         try:
             raw = _read_json_record(board / _CONDUCTOR_FILE)
@@ -698,6 +718,8 @@ def apply_remote_report(
     reason: Any = None,
     reported_at: Any,
     peer_event_id: Any = None,
+    deliverables: Any = None,
+    keep_deliverables: int | None = None,
 ) -> dict[str, Any]:
     """Write one ingested peer report: the worker's fields, stamped *reported_at*.
 
@@ -706,12 +728,18 @@ def apply_remote_report(
     against it; ``received_at`` is the hub's own clock at filing, which the
     quiet-window rules measure from. *peer_event_id*, the peer's own id for the
     report, is the hub event's id verbatim, so filing the same peer event again
-    adds no line.
+    adds no line. *deliverables* is the peer copy's rows the item has not taken, each
+    added under the hub's next ``seq`` and naming the item's ``worker_instance_id``
+    (:func:`~kiro_crew.work_vocab.merge_peer_deliverables`), and the item keeps the
+    first *keep_deliverables* rows of that list, newest first (all by default; none
+    leaves the item's list as it was).
     """
     checked_status = _require_choice(status, WORKER_STATUSES, "status", CODE_INVALID_STATUS)
     checked_summary = _require_text(summary, MAX_SUMMARY_CHARS, "summary", required=False)
     checked_artifacts = _require_artifacts(artifacts)
     checked_pr = _require_pr(pr)
+    checked_deliverables = coerce_deliverables(deliverables)
+    _require_deliverables([row["ref"] for row in checked_deliverables])
     checked_reason: str | None = None
     if reason is not None:
         checked_reason = _require_choice(reason, BLOCKED_REASONS, "reason", CODE_INVALID_VALUE)
@@ -757,6 +785,13 @@ def apply_remote_report(
         item.artifacts = checked_artifacts
         if checked_pr is not None:
             item.pr = checked_pr
+        merged = merge_peer_deliverables(
+            item.deliverables, checked_deliverables, item.worker_instance_id
+        )
+        rows = merged[:keep_deliverables]
+        # A report never clears the list, so none kept leaves it as it was.
+        if rows:
+            item.deliverables = rows
         item.last_report_at = stamp
         # The hub's own clock, for the quiet-window rules: the peer's stamp above
         # is on another machine's clock and stays only as the ingest key.

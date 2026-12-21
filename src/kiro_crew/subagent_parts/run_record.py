@@ -199,6 +199,16 @@ class SubagentInfo:
     _stall_suspect_at: float = (
         0.0  # first reaper sweep that saw the idle threshold exceeded; 2-sweep confirmation (scale dampening)
     )
+    # Health notices this run has sent its parent (``subagent_manager/health_notice``):
+    # how many, and when the last went (``time.monotonic()``).
+    _health_notices: int = 0
+    _health_last_at: float = 0.0
+    #: A stall flagged but not yet told to the parent (held by the gap or declined): the
+    #: liveness verdict and the wall time of the reading.
+    _stall_notice_owed: tuple[str, float] | None = None
+    # Usage-limit waits for this execution attempt, completed and in progress.
+    _exec_paused_secs: float = 0.0
+    _exec_pause_started_mono: float | None = None
     # True while blocked on a human approval prompt — either the pre-execution
     # spawn gate or a mid-run tool prompt; exempt from idle-stall. Paired with
     # ``_exec_started is None`` it also tells the reaper which of the two a

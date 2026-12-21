@@ -12,6 +12,7 @@ and patches as ``kiro_crew.mcp_dashboard.<name>``.
 
 from __future__ import annotations
 
+import math as _math
 import re as _re
 from collections.abc import Callable
 from typing import Any
@@ -132,7 +133,7 @@ def _chat_folder_order(folder: dict) -> int:
     value = folder.get("order")
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return 0
-    if value != value or value in (_POS_INF, _NEG_INF):  # NaN, ±Infinity
+    if isinstance(value, float) and not _math.isfinite(value):
         return 0
     return max(-_CHAT_FOLDER_ORDER_LIMIT, min(_CHAT_FOLDER_ORDER_LIMIT, int(value)))
 
@@ -178,7 +179,7 @@ def _chat_folder_created(folder: dict) -> float | None:
     if isinstance(value, int):
         value = max(-_CHAT_FOLDER_ORDER_LIMIT, min(_CHAT_FOLDER_ORDER_LIMIT, value))
     stamp = float(value)
-    if stamp != stamp or stamp in (_POS_INF, _NEG_INF):  # NaN, ±Infinity
+    if not _math.isfinite(stamp):
         return None
     return max(-float(_CHAT_FOLDER_ORDER_LIMIT), min(float(_CHAT_FOLDER_ORDER_LIMIT), stamp))
 

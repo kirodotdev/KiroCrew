@@ -925,6 +925,7 @@ class TestCtypesStructsAreModuleScoped:
         "_windows_process_parent_map",
         "_win_process_image_name",
         "_process_token_sid_unguarded",
+        "_process_token_sids_unguarded",
         "proc_rss_bytes",
         "proc_peak_rss_bytes",
         "_windows_memory_counters",

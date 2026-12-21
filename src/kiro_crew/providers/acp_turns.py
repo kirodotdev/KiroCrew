@@ -44,6 +44,8 @@ if TYPE_CHECKING:
 #: The provider's own logger: this code logged under that name before the split.
 logger = logging.getLogger("kiro_crew.providers.acp")
 
+_COMPACT_PROMPT_CONTEXT_MAX_CHARS = 4000
+
 
 def _to_llm_event(e: Any) -> LLMEvent:
     return LLMEvent(
@@ -440,8 +442,7 @@ async def compact(self: AcpProvider, context: str = "") -> None:
     await self._ready_confirmed_session()
     self.essential_delivery.invalidate()
     if context:
-        # Truncate to avoid overwhelming the compact prompt
-        prompt = context[:4000] if len(context) > 4000 else context
+        prompt = context[:_COMPACT_PROMPT_CONTEXT_MAX_CHARS]
         message = f"/compact Preserve this session context in the summary:\n{prompt}"
     else:
         message = "/compact"

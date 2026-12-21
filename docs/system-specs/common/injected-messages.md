@@ -315,6 +315,33 @@ All four are redacted before any delivery path. When the parent has no open
 dashboard surface, undelivered notices are batched into a single digest DM rather
 than N pings.
 
+## Sub-agent health notice
+
+A running sub-agent stalled with no tool call of its own stored by `toolCallId` and a
+liveness reading other than `working`, and its parent decides what to do. `subagent_manager/health_notice.py` builds it and the
+gateway delivers it (`_health_notify`, `slack/gateway_runtime/subagent_wiring.py`):
+
+```
+[Subagent health notice]
+Sub-agent `<id>` has had no output for <idle> and may be stuck.
+Running <elapsed>, idle <idle>, <n> tool calls, <c> credits.
+Liveness check at <HH:MM:SS UTC>: <verdict>
+This is an automatic notice from Kiro Crew, not a message from the user. It states what was seen at <HH:MM:SS UTC>: nothing was stopped, and the sub-agent may have resumed or finished since.
+Read spawn_status for `<id>` before you act. If it is working or has finished, do nothing: its completion event still arrives. If it is stuck or off track, correct it with spawn_steer or end it with spawn_stop (the partial result is kept and spawn_continue can resume it).
+```
+
+The `Liveness check` line is left out when no reading exists. The notice holds only what Kiro Crew measured and fixed text: no agent name,
+task, tool title or liveness evidence. The parent reads the last tool and the transcript with
+`spawn_status`; the evidence text stays in the reaper log. It is queued under `SUBAGENT_HEALTH_PROMPT_KIND` (`subagent_health_prompt`),
+one of `GATEWAY_PROMPT_INJECT_KINDS`, so it is a system injection: an idle parent chat starts a turn
+from it through the queue drain, a busy, paused or closing one is offered it again later (it never
+waits in the queue), it is drawn as an `inject` row (`injectKind: subagent_health`), it is never
+the person's bubble, never mirrored to a linked channel as the person's words, and a queued one
+is not kept across a restart. Its turn's actor is `autonudge`, and its text runs with commands and `$skill` expansions
+off, because it is an automatic prompt. Only a chat whose session key is a `dashboard:` one receives it;
+a run is limited to 12 notices, at least 10 minutes apart. The notice is dated because the turn engine retries its turn like any other gateway prompt's, so read `spawn_status` first, then act on the live state (a read that returns a finished run's whole result can settle that completion, and then no separate completion event follows); do not answer
+it as though someone is waiting.
+
 ## How an `inject` row is rendered
 
 Role `inject` covers several unrelated things, so the render side does not guess
@@ -331,6 +358,7 @@ boundary:
 | `mcp_app` | A message an MCP app authored into the chat | App-labelled row (also carries `appLabel`); see [mcp-apps.md](../modules/mcp-apps.md) |
 | `workflow` | The gateway's follow-up prompt after a workflow result lands | Collapsed one-line note |
 | `heartbeat` | A heartbeat task's prompt delivered with `deliver:prompt:dashboard:<slot>` | Collapsed one-line note |
+| `subagent_health` | A running sub-agent's health notice to its parent chat | Collapsed one-line note |
 | `resource` | An MCP resource-subscription wake (the `[Webhook wake]` turn above) | Collapsed one-line note (also carries `resourceServer`) |
 
 A recovery turn that sends an earlier prompt again, unchanged (a `user_replay`
@@ -351,7 +379,7 @@ decision point. The app-sdk default registry (`website/src/app-sdk/messageRender
 calls it, so `ChatPage`, every split-view pane and an app's `ChatEmbed` cannot
 disagree. It prefers a recognised content marker (durable, and
 carrying per-kind copy no tag reproduces), then applies a POSITIVE allowlist:
-only `recovery`, `synthesis`, `workflow`, `heartbeat` and `resource` become a note. Everything
+only `recovery`, `synthesis`, `workflow`, `heartbeat`, `resource` and `subagent_health` become a note. Everything
 else — including a row with no stamp, written by a gateway older than the field —
 keeps whatever the surface drew before, so no history changes rendering underneath
 the user.

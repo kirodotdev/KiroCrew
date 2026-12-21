@@ -113,22 +113,37 @@ def inputs_of(manager: Any) -> Inputs:
     )
 
 
-def _free_gb() -> float | None:
-    """Free memory now, as the notifier's posture reads it: the cgroup-clamped figure
-    the published lines were drawn against, None when it cannot be read."""
+def fresh_lines(pressure_gb: float, critical_gb: float) -> tuple[float, float]:
+    """Resolve the guard's lines against the current agents' memory limit."""
+    # Zero also covers startup, before the notifier has published any lines.
+    if critical_gb <= 0:
+        return pressure_gb, critical_gb
+    try:
+        from kiro_crew import resource_status
+
+        cfg = resource_status._load_config()
+        if cfg is not None:
+            return resource_status._resolve_thresholds(cfg)
+    except Exception:  # noqa: BLE001 - the watchdog can use the last published lines
+        logger.debug("Memory guard (loop silent): could not refresh memory lines", exc_info=True)
+    return pressure_gb, critical_gb
+
+
+def _free_gb(pressure: float, critical: float) -> float | None:
+    """Cgroup-clamped free memory for these posture lines, None when unreadable."""
     from kiro_crew.resource_status import _read_posture_available_gb
 
-    _inputs, pressure, critical = published()
     gb = _read_posture_available_gb(pressure, critical)
     return None if gb < 0 else gb
 
 
-def posture_low(free_gb: Callable[[], float | None] = _free_gb) -> bool:
-    """Whether free memory reads under the notifier's tight line now. Any thread."""
+def posture_low(free_gb: Callable[[], float | None] | None = None) -> bool:
+    """Whether free memory reads under the current tight line. Any thread."""
     _inputs, pressure, critical = published()
+    pressure, critical = fresh_lines(pressure, critical)
     if critical <= 0:
         return False
-    free = free_gb()
+    free = _free_gb(pressure, critical) if free_gb is None else free_gb()
     return free is not None and free < pressure
 
 
@@ -230,9 +245,10 @@ class TreeHold:
         ] = guard.scan_host,
         stop: Callable[[guard.Candidate, frozenset[int]], tuple[int, str]] = guard.stop,
         can_stop: Callable[[], bool] = guard.can_stop_trees,
-        free_gb: Callable[[], float | None] = _free_gb,
+        free_gb: Callable[[], float | None] | None = None,
         psi: Callable[[], float | None] | None = None,
         state: Callable[[], tuple[Inputs | None, float, float]] = published,
+        lines: Callable[[float, float], tuple[float, float]] | None = None,
     ) -> None:
         if psi is None:
             from kiro_crew.platform_compat_metrics import linux_memory_psi_full_avg10
@@ -240,6 +256,7 @@ class TreeHold:
             psi = linux_memory_psi_full_avg10
         self._scan, self._stop, self._can_stop = scan, stop, can_stop
         self._free_gb, self._psi, self._state = free_gb, psi, state
+        self._lines = lines
         #: Root identities tried in this silence: never tried twice, never "left".
         self._tried: set[tuple[int, str]] = set()
         self.last_psi: float | None = None
@@ -314,11 +331,15 @@ class TreeHold:
         BLOCKING: a host-wide /proc scan and, for a stop, up to the guard's grace.
         """
         inputs, pressure, critical = self._state()
+        if self._lines is not None:
+            pressure, critical = self._lines(pressure, critical)
         try:
             self.last_psi = self._psi()
         except Exception:  # noqa: BLE001 - no reading is no PSI arm
             self.last_psi = None
-        self.last_free_gb = self._free_gb()
+        self.last_free_gb = (
+            _free_gb(pressure, critical) if self._free_gb is None else self._free_gb()
+        )
         self.last_inputs_age = (
             time.monotonic() - inputs.at if inputs is not None and inputs.at else None
         )

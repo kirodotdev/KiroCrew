@@ -11,6 +11,12 @@ name: Sensitive Change Review
 # sandbox writes what they checked; this gate makes sure it is written down for
 # this exact commit. It cannot tell a true reason from a false one.
 #
+# The author's comment may be an agent sign-off: an AI agent posting from the
+# author's own account, labelled with an `<!-- agent-signoff ... -->` marker
+# that links a grant entry under docs/decisions/ (checked out here from the
+# default branch). The verdict then says "Agent sign-off"; a marker that does
+# not hold up never counts, and a marker in a review is never an approval.
+#
 # `pull_request_target` runs this FILE from the default branch, and the job
 # checks out only the default branch's checker, so a PR can change neither the
 # rule nor the verdict of this run. The job never checks out or runs PR code;
@@ -59,6 +65,7 @@ jobs:
           sparse-checkout: |
             .github/scripts
             .github/actions/gh-rate-limit
+            docs/decisions
           persist-credentials: false
 
       # The checker's PR reads draw on the installation rate limit the whole

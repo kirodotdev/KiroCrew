@@ -173,6 +173,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
     from kiro_crew.dashboard.handlers.artifacts_parts.publish_sharing import (  # noqa: F401
         _ARTIFACT_PROVIDER_RE,
         _VALID_VISIBILITY,
+        _serialized_after_change,
         _sharing_model_dict,
         _sync_error_response,
         _validate_expiry_body,

@@ -243,6 +243,15 @@ def _register_mcp_routes(app: web.Application) -> None:
     # The ``pinned_memory`` tool's gateway leg: strict internal, the caller's
     # attested session only.
     app.router.add_post("/api/pinned-memory", _deferred("pinned_memory", "api_pinned_memory"))
+    # The ``memory_rate`` tool's gateway leg: strict internal, the caller's own
+    # session, gated as a memory write (handlers/memory_rate.py).
+    app.router.add_post("/api/memory/rate", _deferred("memory_rate", "api_memory_rate"))
+    # The ``submit_result`` tool's gateway leg: the result of the caller's own
+    # ``json_schema`` turn of ``POST /v1/responses``. Strict internal, attested session.
+    app.router.add_post(
+        "/api/crew-api/turn-result",
+        _deferred("crew_api_turn_result", "api_crew_api_turn_result"),
+    )
     # The Crew page's masked read of a conductor's work ledger (RFC Phase 4).
     # Deliberately NOT in ``_STRICT_INTERNAL_API_PATHS``: a browser is its only
     # caller, so it stays on cookie auth — the same split the agent-panel surface
@@ -265,8 +274,8 @@ def _register_mcp_routes(app: web.Application) -> None:
         "/api/crew-board/action",
         _deferred("work_ledger_board", "api_work_ledger_board_action"),
     )
-    # The conductor chat's worker guidance chip (``conductor_worker_guidance``
-    # preview). Cookie-authed and owner-only like the board, for the same reason.
+    # The conductor chat's worker guidance chip (``kiro_crew.worker_guidance``).
+    # Cookie-authed and owner-only like the board, for the same reason.
     app.router.add_get(
         "/api/crew-board/guidance",
         _deferred("worker_guidance_chip", "api_worker_guidance_get"),
@@ -334,12 +343,33 @@ def _register_mcp_routes(app: web.Application) -> None:
         _deferred("background_tasks", "api_background_task_move"),
     )
     app.router.add_post(
+        "/api/chat/slots/{slot}/background-tasks/cancel-all",
+        _deferred("background_tasks", "api_background_task_cancel_all"),
+    )
+    app.router.add_post(
         "/api/chat/slots/{slot}/background-tasks/{task_id}/cancel",
         _deferred("background_tasks", "api_background_task_cancel"),
     )
     app.router.add_get(
         "/api/chat/slots/{slot}/background-tasks/{task_id}/output",
         _deferred("background_tasks", "api_background_task_output"),
+    )
+    # A cron run's and a sub-agent's background jobs (``handlers/run_background_jobs.py``).
+    app.router.add_get(
+        "/api/crons/{job_id}/background-jobs",
+        _deferred("run_background_jobs", "api_cron_background_jobs"),
+    )
+    app.router.add_post(
+        "/api/crons/{job_id}/background-jobs/{task_id}/stop",
+        _deferred("run_background_jobs", "api_cron_background_job_stop"),
+    )
+    app.router.add_get(
+        "/api/spawn/{agent_id}/background-jobs",
+        _deferred("run_background_jobs", "api_spawn_background_jobs"),
+    )
+    app.router.add_post(
+        "/api/spawn/{agent_id}/background-jobs/{task_id}/stop",
+        _deferred("run_background_jobs", "api_spawn_background_job_stop"),
     )
     # The crewmate's dynamic dashboard. Registered through the deferred binder for the
     # reason the panel's routes are: calling the module's own

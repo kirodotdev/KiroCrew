@@ -926,8 +926,15 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         "activity_event", {"slot": slot.key, "kind": "status", "text": "Creating session…"}
     )
     _person_turn = _is_person_turn(turn)
+    from kiro_crew.kas_workflows.router import KasWorkflowRouter, is_observe_turn
+
     # The live session settled before the claim: model picks, owed resets, the Kiro
-    # account check, the context cap and the hook projection checks.
+    # account check, the context cap and the hook projection checks. A Kiro Workflows
+    # observe or reconnect turn reads the session a run lives in, so no background
+    # compaction switch replaces it first.
+    _workflow_turn = not is_slash and (
+        is_observe_turn(message) or KasWorkflowRouter.is_turn_action(message)
+    )
     default_model = (
         await _settle_live_session(
             state,
@@ -941,6 +948,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             # The claim below re-projects a scheduled run's batch for a person.
             person_projection=False,
             require_binding=functools.partial(_require_current_binding, turn),
+            switch_background=not _workflow_turn,
         )
     ).default_model
     # A linked channel can retain a dashboard-owned key. Resolve both the
@@ -1755,7 +1763,12 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # Propagate trust/YOLO to session so subagents inherit auto-approve.
     # A scoped grant is excluded on purpose — see _persistable_session_policy.
     # Assigned unconditionally (not only when granting) so a turn that starts
-    # after a grant went away clears any policy an earlier turn stored.
+    # after a grant went away clears any policy an earlier turn stored. A chat's own
+    # YOLO a ceiling install only masks still counts (``chat_yolo_reaches(held=True)``):
+    # a "" here would stamp a revocation the unmask never clears.
+    from kiro_crew.dashboard.effective_mode import chat_yolo_reaches
+
+    origin = turn._directive_channel_origin
     state.sessions.set_approval_policy(
         session_key,
         # A local grant's session stores none: its turn takes no auto-approval.
@@ -1764,8 +1777,8 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             if grant_of(slot)
             else _persistable_session_policy(
                 slot,
-                state.is_yolo_active()
-                and state.yolo_reaches(slot, channel_origin=turn._directive_channel_origin),
+                (state.is_yolo_active() and state.yolo_reaches(slot, channel_origin=origin))
+                or chat_yolo_reaches(slot, channel_origin=origin, held=True),
             )
         ),
     )

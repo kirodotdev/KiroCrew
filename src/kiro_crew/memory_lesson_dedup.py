@@ -295,7 +295,9 @@ def record_in_transaction(
 ) -> bool:
     """Write *log* inside the caller's open transaction, under its own savepoint.
 
-    Never raises: a log that cannot be written leaves the caller's writes as they were.
+    A log that cannot be written leaves the caller's writes as they were and answers
+    False. It raises in one case: SQLite has ended the transaction itself (a full
+    disk, an I/O error), and the caller's writes went with it.
     """
     if not log.loggable:
         return False
@@ -304,11 +306,14 @@ def record_in_transaction(
     try:
         _bump_counts(db, log, instant)
     except Exception:
+        if not db.in_transaction:
+            raise
         db.execute("ROLLBACK TO memory_dedup_log")
         logger.warning("Could not record the lesson dedup log", exc_info=True)
         return False
     finally:
-        db.execute("RELEASE memory_dedup_log")
+        if db.in_transaction:
+            db.execute("RELEASE memory_dedup_log")
     return True
 
 
@@ -358,8 +363,10 @@ def remember_pending_in_transaction(
 ) -> None:
     """Add new lesson *keys* to the pending list, inside the caller's transaction.
 
-    Under its own savepoint and never raises: a lost entry only means that row
-    is not checked by the vector step, which is today's behavior.
+    Under its own savepoint: a lost entry only means that row is not checked by
+    the vector step, which is today's behavior. It raises in one case: SQLite has
+    ended the transaction itself (a full disk, an I/O error), and the caller's
+    writes went with it.
     """
     if not keys:
         return
@@ -375,10 +382,13 @@ def remember_pending_in_transaction(
         pending += [{"key": k, "at": stamp} for k in keys if k not in known]
         _kind_log._upsert(db, PENDING_KEY, json.dumps(pending[-PENDING_CAP:]), stamp)
     except Exception:
+        if not db.in_transaction:
+            raise
         db.execute("ROLLBACK TO memory_dedup_pending")
         logger.warning("Could not queue new private lessons for the copy check", exc_info=True)
     finally:
-        db.execute("RELEASE memory_dedup_pending")
+        if db.in_transaction:
+            db.execute("RELEASE memory_dedup_pending")
 
 
 def _served_keys(store_name: str, keys: set[str], since: datetime) -> set[str] | None:

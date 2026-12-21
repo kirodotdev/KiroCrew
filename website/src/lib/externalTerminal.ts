@@ -92,19 +92,23 @@ export async function detectExternalTerminals(): Promise<ExternalTerminalDetecti
 /**
  * Why an external launch fell back, one state per sentence the user can act
  * on: the gateway found no app picked (`unpicked`), the desktop shell found the
- * picked app not installed (`not_installed`), this window may not launch apps
- * on this computer (`not_local`), or the app did not start (`failed`).
+ * picked app not installed (`not_installed`), this window is not on this
+ * computer (`not_local`), this window may not launch apps here for another
+ * reason (`no_access`), the project folder no longer exists (`no_folder`), the
+ * terminal is turned off by config or security policy, neither of which the
+ * dashboard can change (`disabled`), the desktop shell could not start the
+ * picked app (`not_started`), or the launch failed some other way that another
+ * try can get past (`failed`).
  * `error` is the code {@link openInExternalTerminal} resolved with.
  */
-export function fallbackReason(error: string | undefined): 'unpicked' | 'not_installed' | 'not_local' | 'failed' {
+export function fallbackReason(error: string | undefined): 'unpicked' | 'not_installed' | 'not_local' | 'no_access' | 'no_folder' | 'disabled' | 'not_started' | 'failed' {
   if (error === 'external_terminal_not_configured') return 'unpicked'
   if (error === 'no-app') return 'not_installed'
-  if (
-    error === 'external_terminal_not_local'
-    || error === 'owner_only'
-    || error === 'http_401'
-    || error === 'unavailable'
-  ) return 'not_local'
+  if (error === 'external_terminal_not_local') return 'not_local'
+  if (error === 'owner_only' || error === 'http_401' || error === 'unavailable') return 'no_access'
+  if (error === 'external_terminal_bad_cwd' || error === 'bad-directory') return 'no_folder'
+  if (error === 'terminal_disabled') return 'disabled'
+  if (error === 'launch-failed') return 'not_started'
   return 'failed'
 }
 

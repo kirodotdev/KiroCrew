@@ -510,6 +510,13 @@ class TestProcessTokenSid:
     def test_agrees_with_the_public_accessor(self) -> None:
         assert pc.current_user_sid() == pc._process_token_sid()
 
+    @pytest.mark.skipif(not pc.IS_WINDOWS, reason="Windows access tokens")
+    def test_reads_our_owner_and_integrity_level_by_pid_and_by_pseudo_handle(self) -> None:
+        found = pc.process_owner_sid_and_integrity(os.getpid())
+        assert found is not None
+        assert found[0] == pc.current_user_sid()
+        assert found == pc.process_owner_sid_and_integrity(None)
+
     @pytest.mark.skipif(pc.IS_WINDOWS, reason="the off-Windows guard")
     def test_returns_none_off_windows(self) -> None:
         assert pc._process_token_sid() is None

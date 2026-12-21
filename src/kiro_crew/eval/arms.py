@@ -155,14 +155,14 @@ class CrewChatArm(Arm):
         return "" if env.get("KIRO_API_KEY") else "KIRO_API_KEY is not set (an eval-only key, §4.3)"
 
     def operator_check(self, env: dict[str, str]) -> str:
-        import tempfile
-
-        found = operator_kiro_cli(env)
-        if not found:
-            return "kiro-cli is not installed"
-        # With a fresh KIRO_HOME, as each run gets: proves the sign-in the runs will see.
-        with tempfile.TemporaryDirectory() as kiro_home:
-            return _probe([found], ["whoami"], {**env, "KIRO_HOME": kiro_home})
+        # The run's gateway runs KAS on Kiro Crew's own sign-in in the run's fresh
+        # data home, which holds none, and never reads kiro-cli's: no operator
+        # sign-in reaches it, so the mode is refused before any run starts.
+        return (
+            "--use-operator-credentials is not supported for a Kiro Crew arm: its gateway "
+            "signs in with Kiro Crew's own sign-in, never kiro-cli's; use an eval-only "
+            "KIRO_API_KEY instead"
+        )
 
     def argv(
         self,

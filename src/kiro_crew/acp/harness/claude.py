@@ -1352,6 +1352,8 @@ class ClaudeHarness(MembershipHarness):
         if state is None:
             return
         await state.adopt_allowlist_spec(spec)
+        # The envelope's ``systemPrompt`` carries the agent's own prompt from it.
+        await state._prepare_claude_own_prompt(spec)
         state._sandbox_wrapped_by_crew = crew_wrapped
         state._claude_keeps_commands_in_own_sandbox = await asyncio.to_thread(
             _settings_keep_commands_in_own_sandbox,
@@ -1361,7 +1363,8 @@ class ClaudeHarness(MembershipHarness):
         )
 
     def bind_session_handle(self, state: Any, handle: Any) -> None:
-        """Stamp the spec's ``toolsSettings`` shell and write allowlists on the handle.
+        """Stamp the spec's ``toolsSettings`` shell and write allowlists on the handle,
+        and record the agent prompt the envelope carried as a native document.
 
         Claude never reads ``toolsSettings``; the per-chat client stamps these on its
         own permission requests (``client_mcp_array``), and on the shared runtime the
@@ -1372,6 +1375,8 @@ class ClaudeHarness(MembershipHarness):
         handle.spec_shell_allowlist = getattr(state, "_spec_shell_allowlist", None)
         handle.spec_write_allowlist = getattr(state, "_spec_write_allowlist", None)
         handle.spec_write_cwd = str(getattr(state, "_spec_write_cwd", "") or "")
+        # The agent prompt the envelope sent, so the context builder leaves its block out.
+        handle.native_context_documents.update(getattr(state, "_harness_native_documents", {}))
 
     # ── Seam 4: inbound requests the host answers ──
 

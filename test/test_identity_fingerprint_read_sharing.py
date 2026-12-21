@@ -23,7 +23,6 @@ from external_logout_detection_helpers import (  # noqa: F401 - autouse fixture
     _private_sel_root_per_test,
     _write_store,
 )
-from test_kas_bundle_sign_in_reads import _FakeRequest, host_fixture  # noqa: F401
 
 from kiro_crew import hooks
 from kiro_crew import kiro_prerequisite as kp
@@ -32,7 +31,7 @@ from kiro_crew.acp import kas_route
 from kiro_crew.testing.wait import await_until, default_timeout
 
 _READ_ID = "kiro_prerequisite.identity_fingerprint"
-# Kept before the kas-bundle host fixture fakes it.
+# Read at import, before any test could replace it.
 _real_kiro_cli_signed_out = kas_route.kiro_cli_signed_out
 
 
@@ -275,39 +274,61 @@ def test_an_answer_that_is_not_definitive_is_read_again() -> None:
     assert len(calls) == 2
 
 
-@pytest.fixture(name="kiro_cli_only")
-def kiro_cli_only_fixture(
-    host: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> list[str]:
-    """The kas-bundle host with only kiro-cli signed in and its real relay sign-in check.
+class _FakeRequest:
+    """The parts of an aiohttp request the KAS engine status reply reads."""
 
-    Returns the identity store's audit rows, in order.
+    def __init__(self) -> None:
+        self.app = {"state": SimpleNamespace(owner_id="")}
+        self.path = "/api/kas-bundle"
+        self._items = {"app": "", "user": "local-app"}
+
+    def __getitem__(self, key):
+        return self._items[key]
+
+    def __contains__(self, key):
+        return key in self._items
+
+    def get(self, key, default=""):
+        return self._items.get(key, default)
+
+
+@pytest.fixture(name="kiro_cli_only")
+def kiro_cli_only_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """A KAS host with only kiro-cli signed in. Returns the identity store's audit rows.
+
+    The real ``kiro_cli_signed_out`` stays in place, so a reply that asked it would
+    read the store and write its rows.
     """
-    monkeypatch.setattr(kas_route, "kiro_cli_signed_out", _real_kiro_cli_signed_out)
+    from kiro_crew.config.loader_locations import config_path
+
     home = tmp_path / "home"
-    # The route reads the store under Path.home(), which is USERPROFILE on Windows,
-    # and treats a redirected data-home variable as a relocated store: point every
-    # one at this home's default.
+    # The store is read under Path.home(), which is USERPROFILE on Windows, and a
+    # redirected data-home variable is a relocated store: point every one at this
+    # home's default.
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_DATA_HOME", str(home / ".local" / "share"))
     monkeypatch.setenv("LOCALAPPDATA", str(home / "AppData" / "Local"))
     monkeypatch.setenv("APPDATA", str(home / "AppData" / "Roaming"))
+    monkeypatch.delenv("KIRO_API_KEY", raising=False)
     _write_store(kp.kiro_identity_store_path(sys.platform, home, {}))
+    config = config_path()
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text('{"agent": {"acp_backend": "kas"}}', encoding="utf-8")
     return _count_rows(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_one_kas_bundle_reply_reads_the_identity_store_once(
+async def test_a_kas_engine_reply_never_reads_the_kiro_cli_store(
     kiro_cli_only: list[str],
 ) -> None:
+    """Every KAS spawn runs Kiro Crew's own engine, so the engine status the
+    dashboard polls asks nothing about kiro-cli's sign-in and writes no rows."""
     from kiro_crew.dashboard.handlers import kas_bundle as handler
 
     body = await handler._reply_payload(_FakeRequest())
 
-    assert body["engine_choice"] == "kiro_cli"
-    # Three route questions, one read, and that read wrote both of its rows.
-    assert kiro_cli_only == ["invoked", "success"]
-    # The next reply reuses that read while the store is unchanged.
+    assert body["engine_choice"] == "engine"
+    assert kiro_cli_only == []
     await handler._reply_payload(_FakeRequest())
-    assert kiro_cli_only == ["invoked", "success"]
+    assert kiro_cli_only == []

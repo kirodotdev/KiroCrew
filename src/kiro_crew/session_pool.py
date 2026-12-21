@@ -22,11 +22,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
 from kiro_crew import kiro_cli
-from kiro_crew.agent_sdk.kas_floor_wait import (
-    await_kas_floor_verdict,
-    note_warm_pool_start_failed,
-    warm_pool_start_held,
-)
+from kiro_crew.agent_sdk.kas_floor_wait import note_warm_pool_start_failed, warm_pool_start_held
 from kiro_crew.config.loader import resolve_agent_identity
 from kiro_crew.kiro_prerequisite import pre_spawn_identity, spawn_pid, stamp_spawn_identity
 
@@ -343,9 +339,7 @@ class WarmSessionPool:
                 await self._ensure_background_unless_lazy()
                 await self._owner._fill_warm_pool()
                 if self._pool_size:
-                    self._pool_health_task = asyncio.create_task(self._owner._pool_health_loop())
-                    self._owner._background_tasks.add(self._pool_health_task)
-                    self._pool_health_task.add_done_callback(self._owner._background_tasks.discard)
+                    self._start_health_loop()
 
             task = asyncio.create_task(_start_bg_and_pool())
             self._owner._background_tasks.add(task)
@@ -361,9 +355,24 @@ class WarmSessionPool:
             task = asyncio.create_task(self._owner._fill_warm_pool())
             self._owner._background_tasks.add(task)
             task.add_done_callback(self._owner._background_tasks.discard)
-            self._pool_health_task = asyncio.create_task(self._owner._pool_health_loop())
-            self._owner._background_tasks.add(self._pool_health_task)
-            self._pool_health_task.add_done_callback(self._owner._background_tasks.discard)
+            self._start_health_loop()
+
+    def _start_health_loop(self) -> None:
+        """Start the pool's health loop unless the one ``_pool_health_task`` names runs.
+
+        A start that follows a ``_pool_started`` reset with no cancel (the sessions
+        restart after its provider reload, or a second config apply that lands while
+        the first start is still filling) keeps the running loop, so one loop sweeps
+        the queue. A caller that wants a fresh loop cancels the running one and
+        clears ``_pool_health_task`` before it starts the pool.
+        """
+        running = self._pool_health_task
+        if running is not None and not running.done():
+            return
+        task = asyncio.create_task(self._owner._pool_health_loop())
+        self._pool_health_task = task
+        self._owner._background_tasks.add(task)
+        task.add_done_callback(self._owner._background_tasks.discard)
 
     async def _ensure_background_unless_lazy(self) -> None:
         """Start the persistent background session now, unless it can wait.
@@ -431,9 +440,6 @@ class WarmSessionPool:
                 # identity change is discarded at the enqueue re-check below
                 # rather than seeded behind the drain, and refused on age at
                 # claim time, whatever order it and the teardown run in.
-                # A defaulted KAS waits (bounded) for the kiro-cli floor first, so a
-                # pooled process is never KAS on a kiro-cli that rejects it.
-                await await_kas_floor_verdict()
                 async with self._pool_fill_lock:
                     factory = self._owner._provider_factory
                     if factory is None or self._warm_pool.qsize() >= self._pool_size:

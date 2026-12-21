@@ -99,6 +99,7 @@ from kiro_crew.config.sections import (
     DiscordConfig,
     ExternalRegistryConfig,
     FeishuConfig,
+    FilesConfig,
     HeartbeatConfig,
     IMessageConfig,
     InstancesConfig,
@@ -282,6 +283,14 @@ class KiroCrewConfig:
             "chat. Settings -> Browser edits every key; nothing here is gated by it.",
         ),
     )
+    files: FilesConfig = field(
+        default_factory=FilesConfig,
+        metadata=_meta(
+            "Files",
+            "Disk budgets of the file viewer: its diff cache, and whole copies of "
+            "large files a chat turn changed, for the Files tab's complete diff.",
+        ),
+    )
     decisions: DecisionsConfig = field(
         default_factory=DecisionsConfig,
         metadata=_meta(
@@ -303,7 +312,10 @@ class KiroCrewConfig:
     )
     power: PowerConfig = field(
         default_factory=PowerConfig,
-        metadata=_meta("Power", "What Knowledge Library sweeps do while on battery."),
+        metadata=_meta(
+            "Power",
+            "What Knowledge Library sweeps do while on battery, and the low-battery note.",
+        ),
     )
     resource_limits: ResourceLimitsConfig = field(
         default_factory=ResourceLimitsConfig,
@@ -629,6 +641,13 @@ class KiroCrewConfig:
     #: answer this for one load: its whole-config marker lasts the process.
     _overlay_unreadable: bool = field(default=False, repr=False, compare=False)
 
+    #: True when ``config.json`` or ``config.local.json`` exists as a name but read as
+    #: absent this load (a link whose target is gone). Describes this read; never
+    #: serialized. A default-on Feature Preview (``edition_locks._previews_unread``)
+    #: and ``agent.kas_api_key_sign_in`` (``auth.bridge._read_whole``) read it as
+    #: off: every other setting loads as for an absent file.
+    _config_layer_unread: bool = field(default=False, repr=False, compare=False)
+
     @property
     def degraded_sections(self) -> frozenset[str]:
         """Sections this load discarded (see ``_degraded_sections``)."""
@@ -878,6 +897,7 @@ class KiroCrewConfig:
             "monitoring": asdict(self.monitoring),
             "decisions": asdict(self.decisions),
             "browser": asdict(self.browser),
+            "files": asdict(self.files),
             "skills": asdict(self.skills),
             "session_summary": asdict(self.session_summary),
             "session_environments": asdict(self.session_environments),
@@ -1012,9 +1032,8 @@ class KiroCrewConfig:
         # reader about one host. On a fresh install there is no file yet, which reads
         # as undeclared and is exactly right: the document this call creates should
         # not contain the key at all.
-        # ``agent.kas_bundle`` is stripped the same way: undeclared, it resolves
-        # to ``False`` and the build prefers the engine per spawn
-        # (``acp.kas_build_default``); writing the ``False`` would turn that off.
+        # ``agent.kas_bundle`` (ignored) and ``agent.kas_api_key_sign_in`` (unset
+        # has its own meaning) are stripped the same way while undeclared.
         strip_undeclared_resolved_defaults(d)
         # Same rule for ``telemetry.enabled``: its absence is load-bearing too.
         # The default is on, and ``metrics.provider.outbound_consented`` reads a

@@ -280,9 +280,10 @@ async def prepare_slack(
         # grant_declared_yolo walks the profiles dir — blocking, so off-loop.
         await asyncio.to_thread(set_yolo_mode, True)
     set_orch_cfg(orch._cfg)
-    from kiro_crew.slack.shared_channel_agent import retire_stale_marks_on_reload
+    from kiro_crew.slack import reconnect, shared_channel_agent
 
-    await retire_stale_marks_on_reload()
+    if not reconnect.reconnect_in_progress(orch):  # the reconnect runs it outside its config lock
+        await shared_channel_agent.retire_stale_marks_on_reload()
     if orch.dashboard_state:
         set_dashboard_state(orch.dashboard_state)
     # Slack Code channels: registers the channel-status turn hooks and loads the

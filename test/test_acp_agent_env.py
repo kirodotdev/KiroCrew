@@ -486,6 +486,28 @@ def test_every_backend_launch_carries_agent_env(backend, tmp_path, gateway_proxy
     _assert_overlay_landed(answers["env_added"], golden["env_added"])
 
 
+def _kas_engine_installed_patches(tmp_path) -> tuple:
+    """Crew's own KAS engine, installed, so a KAS runtime launch downloads nothing.
+
+    Every KAS spawn runs that engine; the launch is captured, never run, so a
+    record naming paths under *tmp_path* is all it reads.
+    """
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    installed = SimpleNamespace(
+        version="0.0.0",
+        node_bin=str(tmp_path / "node"),
+        acp_server=str(tmp_path / "acp-server.js"),
+        node_version="0",
+        bundled=False,
+    )
+    return (
+        patch("kiro_crew.acp.kas_bundle.installed_bundle", lambda **_kw: installed),
+        patch("kiro_crew.acp.harness.kas.ensure_engine_bundle_cache", lambda argv, **_kw: None),
+    )
+
+
 @pytest.mark.parametrize("backend", sorted(ACP_BACKENDS_ACP_RUNTIME), ids=lambda b: b or "kiro")
 def test_every_runtime_launch_carries_agent_env(backend, tmp_path, gateway_proxy) -> None:
     """The ``AcpRuntime`` driver goes through the same tail and gets the same map."""
@@ -495,7 +517,9 @@ def test_every_runtime_launch_carries_agent_env(backend, tmp_path, gateway_proxy
         backend,
         tmp_path,
         capture_mod.fixed_parent_env(),
-        _overlay_patches(_OVERLAY) + _kiro_family_runtime_gate_patches(tmp_path),
+        _overlay_patches(_OVERLAY)
+        + _kiro_family_runtime_gate_patches(tmp_path)
+        + _kas_engine_installed_patches(tmp_path),
     )
     assert answers["env_added"].get("HTTPS_PROXY") == _PROXY["HTTPS_PROXY"]
     assert answers["env_added"].get("NO_PROXY") == _PROXY["NO_PROXY"]

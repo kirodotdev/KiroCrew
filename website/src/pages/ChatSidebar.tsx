@@ -35,6 +35,7 @@ import { useChatPopouts } from '../hooks/useChatPopouts'
 import { useImeGuard } from '../hooks/useImeGuard'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { useIsTouchDevice } from '../hooks/useIsTouchDevice'
+import { useChatSetting } from '../hooks/useChatSetting'
 import ResizeHandle from '../components/ResizeHandle'
 import { ListDock } from '../components/ListDock'
 import { LIST_SHELL_CLS } from '../components/listShell'
@@ -1349,6 +1350,7 @@ function ChatSidebarBody({
 
 type ChatSidebarBodyProps = Omit<ChatSidebarProps, 'activeSlot' | 'unreadSlots' | 'canStageSessionRef' | 'chatDropTarget'>
 const ChatSidebarBodyMemo = memo(ChatSidebarBody)
+const NO_FORKING: string[] = []
 
 /**
  * The sessions sidebar. This outer layer takes the open session and the unread
@@ -1368,10 +1370,15 @@ function ChatSidebar({ activeSlot, unreadSlots, canStageSessionRef, chatDropTarg
   // The caller recomputes the unread keys on every chat switch; the set keeps its
   // identity while they hold.
   const unread = useStableKeySet(unreadSlots)
+  // In the row store like `unread`, so a fork starting or settling repaints its one row.
+  const forking = useStableKeySet(useAppSelector(s => s.chat.forkingSources ?? NO_FORKING))
   // A worker in the pane is not listed, so its root's row is marked as its parent.
   // Through the conductor mode read (`crewMode` above re-renders on the edition lock).
   const crewParent = (crewMode && activeSlot && crewRootOf(body.slots.find(s => s.key === activeSlot))) || null
-  const store = useRowStatusStore({ activeSlot, crewWindow, crewParent, splitMode: !!body.splitMode, openFailed, unread })
+  // Settings -> Chat -> Side panel can turn the open row's side-panel click off.
+  // Only a stored false does: the loader coerces anything else to on.
+  const reclickOff = useChatSetting('sidePanelReclick') === false
+  const store = useRowStatusStore({ activeSlot, crewWindow, crewParent, splitMode: !!body.splitMode, openFailed, reclickOff, unread, forking })
   return (
     <SessionRefStageContext.Provider value={!!canStageSessionRef}>
       <ChatDropTargetContext.Provider value={chatDropTarget ?? null}>

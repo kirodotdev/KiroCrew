@@ -175,7 +175,8 @@ use:
   `memory.*` switches), `history_consolidation_lease.py` (the cross-process
   consolidation lease and the fence every durable write of a pass takes on
   it), `history_consolidation_selection.py` (which rows of an over-cap
-  semantic table a pass shows, under `memory.consolidation_selection`),
+  semantic table a pass shows, under `memory.consolidation_selection`, and
+  what each pool added),
   `history_consolidation_memory.py` (the semantic snapshot and the
   unseen-delete fence, lesson and structured-memory writers, the embed budget),
   `history_consolidation_skills.py` (auto-skill eligibility, detection,
@@ -322,7 +323,9 @@ takes positions from the yielded offsets.
 
 `ConversationLog.read_messages_chained_tail(key, limit)` answers the newest *limit*
 rows of `read_messages_chained` without building that index: it reads the end of
-the chain's newest file (the geometric tail read `recent` uses) and falls back to
+the chain's newest file (the geometric tail read `recent` uses, whose last growth
+reads the whole file when it is within the rotation budget, so a role-filtered
+`recent` never answers fewer rows than such a file holds) and falls back to
 the chained page read only when that file holds fewer than *limit* rows and the
 chain has other members. The open-tab restore reads a sidebar row's tail through
 it, so a row's boot cost follows the tail rather than the transcript.
@@ -570,9 +573,12 @@ placement:
   freeze a thread's marker for good. No marker (a first visit), a marker whose row is
   gone (a reset or truncated thread, with no older history left to hold it: a boundary is
   never guessed), or a marker that IS the newest row (caught up) all answer "no run",
-  and the default bottom placement stands. Otherwise the run is the message after the
-  marker and the count of messages after it, over the rows with a server identity only:
-  the reader's own queued or optimistic send is theirs, not unseen. The run is a fact about the ENTRY: a
+  and the default bottom placement stands. Otherwise the run starts after the marker or
+  the reader's last confirmed own send, whichever is later, and counts only drawn rows
+  with a server identity. If a held sender could change the run, the entry waits for
+  attribution for up to `OWNER_WAIT_MS` (3 seconds) against the same snapshot of rows.
+  At the deadline, held rows do not move the boundary: a teammate's message stays
+  unseen, though the divider may appear above the reader's own held send. The run is a fact about the ENTRY: a
   message that arrives while the reader is present is live, not unseen -- it never
   opens a run, grows the count, moves the divider or lands the reader, whatever they
   were doing at the time.
@@ -905,6 +911,15 @@ to a closed session (`shell/nav/openInAppPath.ts`) switches first and, on the
 server's 404, checks and resumes the session the same way: `noLaterPick` counts from
 its own switch, and a session the person asks for by a link or from another window
 (`pick`) supersedes a check, the chip's included.
+A Bot's thread on the Bots page offers the same chip
+(`pages/members/MembersPageSidePanel.tsx`). Its click checks the session the same
+way; once the check finds it, the click goes through the page's whole leave guard
+(it asks about an unsaved draft or the bot-edit modal's edits, and refuses during a
+write in flight), then resumes the session and opens the Chat page. A kept draft
+resumes nothing, and a session gone or a failed check asks nothing. A later chip
+click, another Bot, a session opened in the side panel or picked anywhere
+(`noLaterPick`), another question asked on the page, or leaving the Bots page
+supersedes a click that has not resumed yet.
 The collapsed sidebar's session flyout (`pages/chat/SessionFlyout.tsx`), a row's
 scroll stub (`chat-sidebar/rows.ts`) and the two cleanup lists
 (`chat-sidebar/sessionCleanup.tsx`, `chat-sidebar/FolderCleanupPanel.tsx`) read
@@ -939,7 +954,7 @@ order, and pins that no owner imports the facade:
 | `chrome.tsx` | the sidebar's shared drawing atoms, used by the row and the render owners: the open-in-tab click predicate, the open chat row's side-panel re-click (`reclickTogglesPanel` and `reclickDoubleClick`) and its tooltip (`reclickPanelTitle`, naming the live side-panel shortcut), all three re-exported from `lib/reclickPanelToggle.ts`, `DisclosureChevron` (the sidebar's one disclosure grammar), the folder and divider chrome (the pinned-section divider, the folder body geometry and the text-control classes), and `dateSegment`, the date-segment label the flat lane and the Older Sessions pane head their groups with |
 | `CrewGroups.tsx` | the per-machine group chrome: the `Local` header, each crew group's header, badge, offline note and tunnel-error notice, and the collapsed-crew set |
 | `rows.ts` | the row model: the one declaration of every filter dimension and what each consumer derives from it (`filteredSlots`, `listNarrowed`, the reveal registry), the status-chip predicates and badge counts, the one lane order, the drag freeze, the split of the filtered rows between the `Local` lanes and the crew groups (each crew group's rows, the folder hide applied), the flat lane, the tree's ungrouped rows and per-folder rows, the board's pool (local rows the folder filter does not conceal), the dormant split's gates, and each rendered row's `SessionRowView` and window |
-| `rowStatus.ts` | the row-status store: the open session, the crew window, the crew-parent mark, Split View, a failed open and the unread keys, which each row selects its own answers from (`useRowStatus`: active, reclick, crew parent, unread, and whether the row below is active, for its divider), and the narrow reads the body takes of it (`useRowStatusSelect`, `useActiveRowAmong`) |
+| `rowStatus.ts` | the row-status store: the open session, the crew window, the crew-parent mark, Split View, a failed open, Settings › Chat › Side panel › **Click Active Session to Open and Close Side Panel** turned off (chat config `sidePanelReclick`, read once by `ChatSidebar`) and the unread keys, which each row selects its own answers from (`useRowStatus`: active, reclick, reclick held (that setting off: a plain click on the open row does nothing rather than re-fetching its transcript), crew parent, unread, and whether the row below is active, for its divider), and the narrow reads the body takes of it (`useRowStatusSelect`, `useActiveRowAmong`) |
 | `search.ts` | the debounced backend session search, and the folder-name matches the search box adds |
 | `rowIdentity.ts` | origin-qualified identity for live and history rows, and the peer test on local folder state for the owners that hold their own lists |
 | `persistence.ts` | the browser-stored view preferences (lane, width, filters, fold sets, collapsed crews, pane height): every key except the four status-chip keys, which ride on `SESSION_FILTERS` in `filters.tsx`, and two keys declared beside their own logic (`mc-pinned-session-order` in `utils/pinnedSessionOrder.ts`, `kc-board-folder-collapsed:*` in `utils/boardFolderCollapse.ts`); the session sort is not among them, being gateway config (`dashboard.session_sort`, see `sessionSort.ts`); and the readers, defaults, validation and migrations of every key except the width and the pre-board width (`resize.ts`), the pane height (`history.ts`), and the status chips, the folders-shelved flag, the folders-unread-first flag (`mc-sidebar-folders-unread-first`) and the group-by-kind flag (`filters.tsx`); and the model filter's one key (`mc-session-model-filter`, its selection and direction) |
@@ -1162,7 +1177,7 @@ side is the irreversible false positive, which nothing undoes.
 - **Cache-fill staleness guard** — transcript memos use a cache identity of `(st_mtime_ns, st_ctime_ns, st_size, st_ino)` (`_cache_identity`), rather than mtime alone. That makes the normal atomic rewrite visible even when housekeeping restores its pre-write mtime via `_restore_mtime`; the replacement inode or changed ctime forces a miss. `st_size` catches an in-place append that lands on the same clock tick, which the timestamps alone miss on NTFS (coarse write clock, and Windows `st_ctime` is creation time); it cannot catch a same-length rewrite, which the generation below (this process) and the flock witness (another process) cover. A per-key invalidation **generation** still closes in-process fill races: `_invalidate_cache` bumps it BEFORE dropping entries, and each fill snapshots it before `stat` then re-checks it around publish via `_publish_if_current`, discarding a fill if it moved. `_meta_cache`, `_title_scan_cache`, `_has_messages_cache`, `_recent_cache`, `_folded_cache`, `_snippet_cache`, and `_msg_cache` record both identity and generation; `_folded_cache`/`_snippet_cache` serialize stat → read → store under `_file_lock`, while `_msg_cache`'s unlocked on-loop fallback additionally needs a cross-process flock-hold witness. The generation table is process-wide (class-level, keyed by transcript directory + sanitized stem), and invalidation covers each spelling of one session — logical key, sanitized `path.stem`, and canonical/legacy Slack aliases in both directions (`_cache_key_identities`).
 - `recent(key)` — last 20 messages for context injection
 - `recent_with_provenance(key)` — entries with source citations. Never a display-only row (`DISPLAY_ONLY_ROLES`, the `notice` and `card` roles): notices are drawn for the reader, not conversation, and the consolidator's memory and skill-detection prompts skip them the same way while its offset still passes them (the Slack thread-parent row reaches a model only through its fenced block)
-- `list_sessions(*, keys=None)` — lists all sessions with title (first user message or LLM-generated). Sort key uses ISO `created` string consistently (defaults to ISO from `st_mtime` if no metadata `created` field, ensuring string-only comparisons). Each returned session's meta dict also carries `folder_id` when present in the persisted metadata line, so sessions can be grouped by the folder they were filed in. Given `keys`, it reads only those sessions' files (the app-ownership screen uses this). A whole-directory listing is memoized per directory, shared by every `ConversationLog` over it (`history_listing_memo`), keyed on the directory's `st_mtime_ns` and the process-wide write epoch (`_dir_write_epoch`), and served for at most `history_listing_memo.TTL_SECS` (2s) as fresh row copies. Every write through a log in this process moves the epoch, so it is seen at once; another process's write is seen within the TTL. A listing that was incomplete, raced an in-process write or raised while reading a metadata line or a head (a line that does not parse included) is not stored.
+- `list_sessions(*, keys=None)` — lists all sessions with title (first user message or LLM-generated). Rows are ordered by `modified`. Each row's ISO `created` string is in UTC (`+00:00`), so a reader that sorts by its text orders rows by instant: the metadata `created_at` converted to UTC (a dashboard slot writes UTC, `metadata_now_iso` the host's offset, an older build a naive stamp read as host local time), or the file's `st_mtime` when there is none; a `created_at` that does not parse is listed as stored. Each returned session's meta dict also carries `folder_id` when present in the persisted metadata line, so sessions can be grouped by the folder they were filed in. Given `keys`, it reads only those sessions' files (the app-ownership screen uses this). A whole-directory listing is memoized per directory, shared by every `ConversationLog` over it (`history_listing_memo`), keyed on the directory's `st_mtime_ns` and the process-wide write epoch (`_dir_write_epoch`), and served for at most `history_listing_memo.TTL_SECS` (2s) as fresh row copies. Every write through a log in this process moves the epoch, so it is seen at once; another process's write is seen within the TTL. A listing that was incomplete, raced an in-process write or raised while reading a metadata line or a head (a line that does not parse included) is not stored.
 - `list_sessions_indexed()` (the listing index) — the rows `list_sessions()` returns, in the same order, as fresh copies a caller may decorate, answered from `SessionListingIndex` (`history_listing_index.py`). The index holds one row per transcript, each read by `listing_row`, within two bounds. `MAX_ROWS` (100,000) bounds the transcript count. `MAX_RETAINED_BYTES` (256 MiB) bounds the charges from `_retained_bytes`. Each charge includes the row's compact JSON (`json.dumps(row, default=str, separators=(",", ":"))`), CPython allocation bounds per JSON token, the full allocated size of each non-ASCII string, and `_ROW_OVERHEAD` (1,400 bytes) for the entry and its share of the index maps. The charge includes keys and values at every nesting depth. Each entry's charge is computed once, when the entry is made. A typical row is charged about 4.3 KB, so the byte budget binds first, at about 62,000 typical rows. The index keeps the charges as a running total, moved on every insert, replace and drop, so a call checks it with one comparison. Rows are never clamped: the index lists the scan's rows or none. A pass that counts more than `MAX_ROWS` transcripts drops every row before it reads one. A build or reconcile whose fresh rows alone pass the byte budget stops before its next read, and a call or reconcile that leaves the total over the budget drops every row. Either way the index logs one warning per index, and each call then returns `list_sessions()` itself; `listing_has_messages` answers from its stamp memo, and the build is tried again at most every `RECONCILE_SECS`. Removing a transcript drops its row on the call that re-reads it, and the stem leaves the order at the next names pass or reconcile. The first build reads every transcript and opens each one once: `listing_row` reads an untitled session's head (`_scan_head_lines`) from the handle it read the metadata line from, and reads the head by path only when the metadata came from `_meta_cache` or that open raised. The gateway runs that build at boot, through `warm_listing_index` (`SessionListingIndex.warm`), so the first call finds the index built; see "Session search index writer" for when it runs. `warm` acquires the index lock without waiting and returns False when a call holds it, because that call builds the index or finds it built. A call that arrives during the boot build waits on the index lock, as it waits on any other pass, and then reads no transcript. `warm` asks its `should_stop` before every `_STOP_CHECK_EVERY` (256) transcripts. A build that stops or raises commits nothing: the rows, the build state and the journal replay position stay as they were, so the next call builds the index. `warm` logs one line with its outcome (built, not built, or superseded by a listing), the transcripts it indexed and its wall time. After a build, four signals keep the rows current. A write through any `ConversationLog` in this process calls `_invalidate_cache`, which records the sanitized stem in `_dir_bumped_stems` (per directory, stem to the write epoch of its latest bump, in bump order), and each call re-reads only the stems bumped since the last call. The call then drops every record that each index over the directory has replayed. `_BUMP_JOURNAL_MAX` (8,192 records, about 200 bytes each) caps the rest per directory: past it the oldest records go and `_dir_bump_floors` records the newest epoch dropped, and an index that had not replayed up to that epoch re-reads every transcript on its next call, so no write is lost. A bumped stem the index does not hold, whose file exists, makes the call re-read the directory's names, because only the directory order places a new row. Each call also stats the directory once. When its `(st_dev, st_ino, st_mtime_ns)` moved since the last names pass, or its mtime is less than `_DIR_STAMP_SETTLE_NS` (2 s) old by the wall clock, the call re-reads the directory's names before it answers. So a file created, removed or renamed with no journal record (the trash's move and restore, a slot or archive import, another process) shows on that call, and Delete all reads the same rows. The settle rule covers a change in the same timestamp tick as the stamp's read. A names pass reads only the files the index holds no row for. A change to a file's content with no journal record (another process's append, a file replaced under a listed name) is found by a stat reconcile: a call that finds the last one at least `RECONCILE_SECS` (5 s) old hands one to the maintenance pool and answers from the rows it holds. The reconcile stats every transcript outside the index lock, re-reads only files whose cache identity moved, and swaps the result in under the lock, keeping any row a call re-read meanwhile and the order of any names pass that ran meanwhile. Such a change therefore shows on the first call after the reconcile that follows it; the bound assumes calls keep arriving, which the dashboard's history refreshes provide, and the design assumes this gateway makes nearly every write to its home. A read that failed with an I/O error is retried on every call. A head the read cannot interpret, such as a JSON line that is not an object, keeps its row until the file's stamp or generation moves, and the scan does not memoize a listing that holds it. A `scandir` error other than a missing directory keeps the rows, the order and the memoized listing, and the next pass tries again; only a missing directory empties the index. The listing is the scan's dedup and sort over the rows, in the directory order of the last pass, memoized until a row or the order changes. `GET /api/sessions` reads it for every request without an app claim, and so do `DELETE /api/sessions` and `GET /api/sessions/clearable/count`, so the pane and its Delete all read one listing. The callers that read titles, folders, agents, keys or the search window read it too: `suggestions._build_context`, `session_storage._titles_by_stem`, `session_status._created_history_roster`, `chat_follow_default._closed_lines`, `chat_folders_records._folder_history_counts` (the sidebar's folder counts) and `archived_session_names_in_folders`, `chat_folder_suggest._folder_sample_titles`, `session_documents._collect_session_docs`, the Shared Crew People, session list and access reads (`routes_identity._catalog_rows`), the channel folder backfill (`channel_slots.backfill_channel_folder`), the channel resume picker and its title fallback (`session_resume.resolve_session_choices`), the Webex `/sessions` command (`transport_dispatch_commands._handle_sessions`), the channel slot reconcile (`channel_slots._reconcile_channel_slots_locked`, through `list_sessions_status`), and `SessionCatalogProjection.agent_usage`, `_search_titles` and `_search_parsed`. Each of them sees another process's append to an existing transcript (or its metadata rewrite) only after the next reconcile, up to `RECONCILE_SECS` and only while calls keep arriving, where the scan saw it within `history_listing_memo.TTL_SECS`; files created or removed by anyone still show on the next call. An app-scoped listing keeps the direct scan, and so do `session_revive._consider` (it picks the newest stacked `dashboard_` file by mtime, which a stale mtime could get wrong), the boot restore (`restore_drivers._restore_recent_sessions_steps`), the one-shot crew-mode migration (`crew_mode_migration._closed_roots`), and the search index pass (`SessionCatalogProjection.backfill_index`): it runs in the index worker's own process, which writes no transcript, so every gateway append would reach its index only after a reconcile, up to two worker passes later. The MCP `list_sessions` tool reads the direct scan for the same reason: its tool-server process writes no transcript, so an index there would show a gateway append only on the listing after the reconcile that follows it.
 - `indexed_has_messages(key)` — what the `user_only` listing and the `user_only` bulk clear ask first of an untitled row that `list_sessions_indexed` returned. It returns the index's settled answer for the row's stem with no `stat`, after the index replays this process's bumps, so it is as current as the indexed row: another process's append shows after the next reconcile, as the row's title does. It returns None when the index holds no settled answer, and the caller then asks `listing_has_messages`.
 - `listing_identities()` — the index's cache identity for each listed transcript stem, with no `stat`, as current as the rows `list_sessions_indexed` last returned. It returns None when the index is not built, is due a rebuild, or is over a bound. The Artifacts session-docs display scan passes each row's identity to `read_file_change_messages`.
@@ -1275,7 +1290,13 @@ side is the irreversible false positive, which nothing undoes.
   `guard` refuses is kept (False). For a create withdrawing the record line it wrote
   (`dashboard/app_chat_launch_resume._roll_back`, app-kit-platform §44), which a
   plain delete could not tell from a conversation another writer started on the file
-  meanwhile; that rollback holds the key's `delete_in_flight_window` around it.
+  meanwhile; that rollback holds the key's `delete_in_flight_window` around it. Its
+  False is also what a delete the platform refused answers (a Windows sharing
+  violation), so a writer removing its own line calls
+  `session_line_delete.delete_own_metadata_line(log, key, guard)`, which tries again,
+  up to three times 0.25 s apart, only while the file is still the one line `guard`
+  accepts. Its callers are that rollback and a reclaimed sub-agent run's inherited
+  record (`memory_provider.resolver.forget_inherited_snapshot`, subagent.md).
 - `delete_in_flight_window(key)` / `delete_in_flight(key)` — process-local
   marker for a permanent delete in progress, keyed by store directory and
   transcript lock stem (every spelling of one session shares it). Non-blocking,
@@ -1823,7 +1844,7 @@ no longer destroy older turns.
   older than the chat's newest `session.file_changes_keep_turns` rows carrying
   `meta.file_changes` (default `0`, which turns the bound off and keeps every
   row's copies) loses each entry's `before`/`after`
-  text and keeps everything else, with `content_omitted: true` and
+  text and its `before_blob`/`after_blob` snapshot-store ids, and keeps everything else, with `content_omitted: true` and
   `omitted_reason: "older_turn"`, which the card renders as "File only" plus one
   sentence. Rows in the in-memory window count towards the newest N and are
   never changed. The changed rows' original lines are written to the session
@@ -3370,7 +3391,18 @@ writer:
   it cannot handle (no row after line 0, a line 0 that is not UTF-8 or holds
   another line boundary, rows with a `\r` not followed by `\n` or with bytes that
   are not UTF-8) writes nothing there and takes the whole-file path. A line 0
-  ending in `\r\n` is read as ending in `\n`. The full save's frozen-prefix and
+  ending in `\r\n` is read as ending in `\n`. A non-durable merge whose new line 0
+  is byte-equal to the stored line re-serialized (the bytes a rewrite would
+  publish) has its callback return `history_rewrite.KEEP_HEAD`: the rows are read
+  through the same checks the copy makes, without writing them, and a body the
+  copy would refuse takes the whole-file path, which raises on it as a rewrite
+  does. Otherwise the merge writes nothing at all and returns True, so `require_write` callers and
+  `after_commit_under_lock` still see the fields as committed: opening a Bot chat
+  and admitting a turn merge fields that are usually there already, and a copy of
+  a long transcript under the session lock otherwise costs seconds per merge. A
+  durable merge still rewrites, because the line it read may not be synced yet;
+  a value JSON tells apart from the stored one (`1` against `true`) is a change.
+  Pinned by `test/test_history_metadata_noop_skip.py`. The full save's frozen-prefix and
   rewrite-archive reads split the file the same way, and its frozen prefix takes
   the rows after an undecodable first line by position, so the rows older than
   the in-memory window survive the heal. The first `append` likewise creates a
@@ -4070,13 +4102,21 @@ statement atomicity (WAL + `busy_timeout`) rather than application-level locking
 to `_MAX_SEMANTIC_PER_CONSOLIDATION` + `_MAX_EPISODIC_PER_CONSOLIDATION` rows and
 each embeds inline, so a degraded embedder made the pass cost N times one call's
 latency on an embed-pool worker every other embed consumer shares.
-`_write_structured_memory` therefore charges both tiers' store writes against
-`_EMBED_BUDGET_SECS_PER_PASS`. The first overrun latches for the rest of that
+`_write_structured_memory` therefore charges both tiers' inline embeds (and, on the
+episodic tier, the write that follows them) against `_EMBED_BUDGET_SECS_PER_PASS`. The first overrun latches for the rest of that
 pass: every remaining row is written with `defer_embedding=True`, which stores the
 same NULL-vectored row a failed embed already produces and leaves the vector to
 `backfill_missing_embeddings`. On the semantic side the same flag also takes the
 stale-episodic retirement down its text-only arm, the arm it already takes when an
-embed returns nothing. The deferral is logged once per pass, never once per row.
+embed returns nothing. The deferral is logged at INFO once per pass, never once per
+row: the default bulk embedding lane trips the budget on most passes, and the repair
+sweep heals it. `_EmbedBudget.storage` times the store part of each write on both
+tiers apart: the publication hold, whose transcript lock a live turn can hold, plus
+the write. The write embeds only when a V1 store must re-embed a retired value
+because the key's value or the embedding model changed under the pass. When that
+storage time alone reaches the same budget, the pass logs one WARNING, because
+deferral cannot fix a lock or disk stall. That timer arms no latch, so it never
+changes when a pass defers.
 
 ## Stop Events
 

@@ -29,6 +29,7 @@ from acp_seed_provenance_helpers import isolated_records  # noqa: F401
 from acp_seed_provenance_helpers import _client, _seed, _settings
 
 from kiro_crew import model_registry as mr
+from kiro_crew import platform_compat
 from kiro_crew.acp import client as client_mod
 from kiro_crew.acp import client_claude_file_asks, client_claude_seed, client_claude_session
 from kiro_crew.acp.transport_framing import _repair_lone_surrogates
@@ -51,6 +52,7 @@ _CREDENTIAL_ASKS = [
 ]
 _BUILD_WARNING = "credential-path ask rules of a claude session could not be built"
 _BUDGET_WARNING = "too long for the command line"
+_CREDENTIAL_BUDGET_WARNING = "the credential-path ask rules would make"
 
 
 @pytest.fixture(autouse=True)
@@ -84,6 +86,19 @@ def _declined(tmp_path):
     client = _client(tmp_path)
     client._claude_adapter_disk_version = "0.83.0"
     return client
+
+
+def _resave_seed(tmp_path) -> None:
+    """Crew's seed, saved again the way Claude Code does: permission keys reordered, an
+    allow rule and a project MCP server choice added."""
+    owner = _client(tmp_path)
+    _seeded(owner)
+    owner.release_settings_seed_claim()
+    seed = _seed(tmp_path)
+    seed["permissions"] = dict(reversed(list(seed["permissions"].items())))
+    seed["permissions"]["allow"] = ["Bash(ls:*)"]
+    seed["disabledMcpjsonServers"] = ["project-server"]
+    _settings(tmp_path).write_text(json.dumps(seed, indent=2) + "\n", encoding="utf-8")
 
 
 def _envelope_ask(client) -> list[str]:
@@ -335,6 +350,150 @@ class TestCredentialAskRules:
         # not stop the session for the rules the budget left out.
         asyncio.run(sibling._verify_claude_project_denies_unchanged())
 
+    def test_a_crew_seed_claude_code_rewrote_keeps_crews_copy_out_of_the_project_rules(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        """Claude Code rewrites the seed when it saves a choice there, such as a project
+        MCP server turned off or a tool allowed, so its bytes differ from the record and it reads as the
+        project's. The rules equal to the session's own are still Crew's copy: past
+        the argument limit, where carrying them fails the spawn, the budget leaves them
+        out and the settings fit the command line.
+        """
+        _resave_seed(tmp_path)
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_SETTINGS_ARG_LIMIT", 200)
+        client = _client(tmp_path)
+        client._claude_adapter_disk_version = "0.84.0"
+        with caplog.at_level(logging.WARNING):
+            _seeded(client)
+            options = client._claude_session_meta()["claudeCode"]["options"]
+
+        assert client._claude_local_settings_excluded is True
+        assert options["settings"]["permissions"]["ask"] == _CREW_ASKS
+        assert client._claude_rules_past_budget is False
+        assert options["settingsDelivery"] == "argv"
+        assert len(_logged(caplog, _CREDENTIAL_BUDGET_WARNING)) == 1
+        asyncio.run(client._verify_claude_project_denies_unchanged())
+
+    def test_a_crew_seed_claude_code_rewrote_keeps_its_credential_asks_within_the_arg_limit(
+        self, tmp_path, monkeypatch
+    ):
+        """Past the budget but within the argument limit, the spawn takes a resaved
+        seed's copy of the session's own asks, so it stays: the file's credential reads
+        still reach Crew's sensitive-path check."""
+        _resave_seed(tmp_path)
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
+        client = _client(tmp_path)
+        client._claude_adapter_disk_version = "0.84.0"
+        _seeded(client)
+
+        assert client._claude_local_settings_excluded is True
+        assert client._claude_rules_past_budget is True
+        assert set(_CREDENTIAL_ASKS) <= set(_envelope_ask(client))
+        asyncio.run(client._verify_claude_project_denies_unchanged())
+
+    @pytest.mark.skipif(not platform_compat.IS_LINUX, reason="Linux's argument limit")
+    def test_a_resaved_seed_of_real_size_keeps_its_credential_asks_on_the_command_line(
+        self, tmp_path, monkeypatch
+    ):
+        """The same at the real limits: settings between the 96,000-byte budget and
+        Linux's 131,071-byte argument limit keep every credential ask, as on main."""
+        targets = tuple(f"/fake-home/{'d' * 56}{i:04}" for i in range(360))
+        monkeypatch.setattr(client_mod, "sandbox_credential_targets", lambda: targets)
+        _resave_seed(tmp_path)
+        client = _client(tmp_path)
+        client._claude_adapter_disk_version = "0.84.0"
+        _seeded(client)
+        size = len(json.dumps(client._claude_inline_settings, separators=(",", ":")))
+
+        assert 96_000 < size <= 131_071
+        assert client._claude_local_settings_excluded is True
+        assert set(client._claude_credential_asks) <= set(_envelope_ask(client))
+
+    @pytest.mark.parametrize(
+        ("page", "limit"), [(4096, 131_071), (16_384, 524_287), (65_536, 2_097_151)]
+    )
+    def test_the_linux_argument_limit_is_32_pages(self, monkeypatch, page, limit):
+        monkeypatch.setattr(client_claude_session.os, "sysconf", lambda _name: page, raising=False)
+        assert client_claude_session._linux_arg_limit() == limit
+
+    def test_an_unreadable_page_size_keeps_the_4_kib_page_limit(self, monkeypatch):
+        def unreadable(_name):
+            raise ValueError("SC_PAGESIZE")
+
+        monkeypatch.setattr(client_claude_session.os, "sysconf", unreadable, raising=False)
+        assert client_claude_session._linux_arg_limit() == 131_071
+
+    @pytest.mark.parametrize("windows", [True, False])
+    def test_a_resaved_seed_is_measured_in_utf_16_on_windows(self, tmp_path, monkeypatch, windows):
+        """Windows' limit counts UTF-16 code units: settings whose non-ASCII paths fit it
+        in code units but not in UTF-8 bytes keep the copy of the asks there only."""
+        targets = ("/fake-home/\u043a\u043b\u044e\u0447\u0438", "/fake-home/\u79d8\u5bc6")
+        monkeypatch.setattr(client_mod, "sandbox_credential_targets", lambda: targets)
+        _resave_seed(tmp_path)
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
+        measured = []
+        kept = client_claude_session._resaved_seed_asks_kept
+
+        def measuring(client, path, inline):
+            measured.append(json.dumps(inline, ensure_ascii=False, separators=(",", ":")))
+            return kept(client, path, inline)
+
+        monkeypatch.setattr(client_claude_session, "_resaved_seed_asks_kept", measuring)
+        probe = _client(tmp_path)
+        probe._claude_adapter_disk_version = "0.84.0"
+        _seeded(probe)
+        assert len(measured[0]) < len(measured[0].encode("utf-8"))
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_SETTINGS_ARG_LIMIT", len(measured[0]))
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+        client = _client(tmp_path)
+        client._claude_adapter_disk_version = "0.84.0"
+        _seeded(client)
+
+        assert (f"Read(/{targets[0]})" in _envelope_ask(client)) is windows
+
+    def test_a_crew_seed_its_owner_edited_keeps_its_rules_the_projects(self, tmp_path, monkeypatch):
+        """An owner who edits a seed in place makes its rules theirs, Crew's included:
+        past the budget they all still ride, and none is left out."""
+        owner = _client(tmp_path)
+        _seeded(owner)
+        owner.release_settings_seed_claim()
+        seed = _seed(tmp_path)
+        seed["permissions"]["ask"].append("Bash(git push:*)")
+        seed["disabledMcpjsonServers"] = ["project-server"]
+        _settings(tmp_path).write_text(json.dumps(seed, indent=2) + "\n", encoding="utf-8")
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
+        client = _client(tmp_path)
+        client._claude_adapter_disk_version = "0.84.0"
+        _seeded(client)
+
+        assert client._claude_local_settings_excluded is True
+        assert client._claude_rules_past_budget is True
+        assert {*_CREDENTIAL_ASKS, "Bash(git push:*)"} <= set(_envelope_ask(client))
+
+    def test_a_crew_seed_holding_a_lone_surrogate_keeps_its_rules_the_projects(
+        self, tmp_path, monkeypatch
+    ):
+        """An escaped lone surrogate parses but cannot encode, so the resave proof
+        fails instead of raising: the start and the pre-prompt re-read go on, with
+        every rule the project's."""
+        owner = _client(tmp_path)
+        _seeded(owner)
+        owner.release_settings_seed_claim()
+        seed = _seed(tmp_path)
+        seed["availableModels"] = ["\ud800"]
+        seed["disabledMcpjsonServers"] = ["project-server"]
+        _settings(tmp_path).write_text(json.dumps(seed, indent=2) + "\n", encoding="utf-8")
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
+        client = _client(tmp_path)
+        client._claude_adapter_disk_version = "0.84.0"
+        _seeded(client)
+
+        assert client._claude_local_settings_excluded is True
+        assert client._claude_rules_past_budget is True
+        assert set(_CREDENTIAL_ASKS) <= set(_envelope_ask(client))
+        asyncio.run(client._verify_claude_project_denies_unchanged())
+
     def test_a_target_set_that_cannot_be_built_starts_without_them(
         self, tmp_path, monkeypatch, caplog
     ):
@@ -559,3 +718,106 @@ class TestHeldRootSeedPastTheBudget:
 
         assert client._claude_own_asks_past_budget is False
         assert options["settingsDelivery"] == "argv"
+
+
+_FAKE_WRITE_ASKS = ["Edit(//fake-home/.kiro)", "Edit(//fake-home/.kiro/**)"]
+_WRITE_BUDGET_WARNING = "the write-protected ask rules would make"
+
+
+def _aux_settings(tmp_path, version):
+    """The settings a bare request (a model probe, a fork) in *tmp_path* carries."""
+    from kiro_crew.acp.claude_aux_settings import aux_claude_settings
+
+    params = aux_claude_settings("claude", {"cwd": str(tmp_path)}, agent_version=version)
+    return params["_meta"]["claudeCode"]["options"]["settings"]
+
+
+class TestResavedSeedOnABareRequest:
+    """A bare request in a folder whose seed Claude Code saved again carries the seed's
+    rules inline. On an adapter below 0.114.0, which puts them on the command line, Crew's
+    own file asks go past the argument limit, as a chat session's do; elsewhere every
+    rule stays."""
+
+    @pytest.fixture(autouse=True)
+    def _resaved(self, tmp_path, _floor_monkeypatch):
+        _floor_monkeypatch.setattr(
+            client_claude_file_asks, "_claude_write_ask_rules", lambda: tuple(_FAKE_WRITE_ASKS)
+        )
+        _resave_seed(tmp_path)
+        _floor_monkeypatch.setattr(client_claude_session, "_CLAUDE_SETTINGS_ARG_LIMIT", 200)
+
+    @pytest.mark.parametrize(
+        ("budget", "gone", "warning"),
+        [
+            (None, _FAKE_WRITE_ASKS, _WRITE_BUDGET_WARNING),
+            (200, [*_FAKE_WRITE_ASKS, *_CREDENTIAL_ASKS], _CREDENTIAL_BUDGET_WARNING),
+        ],
+    )
+    def test_crews_own_asks_go_past_the_argument_limit_in_the_flag(
+        self, tmp_path, monkeypatch, caplog, budget, gone, warning
+    ):
+        if budget is None:
+            # The budget the settings meet once the write-protected asks alone are gone.
+            full = _aux_settings(tmp_path, "0.115.0")
+            rest = [r for r in full["permissions"]["ask"] if r not in _FAKE_WRITE_ASKS]
+            fitted = {**full, "permissions": {**full["permissions"], "ask": rest}}
+            budget = len(json.dumps(fitted, ensure_ascii=False, separators=(",", ":")).encode())
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", budget)
+        with caplog.at_level(logging.WARNING):
+            settings = _aux_settings(tmp_path, "0.113.0")
+
+        ask = settings["permissions"]["ask"]
+        assert not set(gone) & set(ask)
+        assert set(_CREW_ASKS) <= set(ask)
+        assert set(_CREDENTIAL_ASKS) - set(gone) <= set(ask)
+        assert settings["permissions"].get("deny") == _seed(tmp_path)["permissions"].get("deny")
+        assert len(_logged(caplog, warning)) == 1
+
+    @pytest.mark.parametrize(
+        ("version", "edited"), [("0.115.0", False), (None, False), ("0.113.0", True)]
+    )
+    def test_every_rule_stays_over_stdin_unversioned_or_on_an_owner_edit(
+        self, tmp_path, version, edited
+    ):
+        if edited:
+            seed = _seed(tmp_path)
+            seed["permissions"]["ask"].append("Bash(curl:*)")
+            _settings(tmp_path).write_text(json.dumps(seed, indent=2) + "\n", encoding="utf-8")
+
+        ask = _aux_settings(tmp_path, version)["permissions"]["ask"]
+
+        assert {*_FAKE_WRITE_ASKS, *_CREDENTIAL_ASKS} <= set(ask)
+
+    def test_a_seed_the_hold_marks_sensitive_is_not_read_again(self, tmp_path, monkeypatch):
+        """The hold never reads a seed that links to a sensitive path, so neither does the
+        fit when another held file's rules take the settings past the limit: the seed's
+        provenance is not checked, and every rule stays."""
+        from kiro_crew.agent_sdk import claude_project_settings_gate as gate
+
+        project = {
+            "env": {"A": "1"},
+            "permissions": {"ask": [*_FAKE_WRITE_ASKS, *_CREDENTIAL_ASKS]},
+        }
+        (tmp_path / ".claude" / "settings.json").write_text(json.dumps(project), encoding="utf-8")
+        seed = _settings(tmp_path)
+        monkeypatch.setattr(gate, "links_to_sensitive", lambda path: path == seed)
+
+        def _read(path):
+            raise AssertionError(f"reopened {path}")
+
+        monkeypatch.setattr(client_claude_session, "_holds_crew_seed_claude_code_resaved", _read)
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
+
+        settings = _aux_settings(tmp_path, "0.113.0")
+
+        assert {*_FAKE_WRITE_ASKS, *_CREDENTIAL_ASKS} <= set(settings["permissions"]["ask"])
+
+    def test_an_ask_another_held_file_carries_stays(self, tmp_path, monkeypatch):
+        project = {"env": {"A": "1"}, "permissions": {"ask": [_CREDENTIAL_ASKS[0]]}}
+        (tmp_path / ".claude" / "settings.json").write_text(json.dumps(project), encoding="utf-8")
+        monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
+
+        ask = _aux_settings(tmp_path, "0.113.0")["permissions"]["ask"]
+
+        assert _CREDENTIAL_ASKS[0] in ask
+        assert not set(_CREDENTIAL_ASKS[1:]) & set(ask)

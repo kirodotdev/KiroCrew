@@ -505,6 +505,7 @@ from kiro_crew.dashboard.chat_api.turn_stop import (  # noqa: F401
     api_chat_slot_interrupt,
     api_chat_slot_stop,
     stop_slot_turn,
+    stop_slot_turn_for_person,
 )
 from kiro_crew.dashboard.chat_auto_tag import maybe_auto_tag  # noqa: F401
 from kiro_crew.dashboard.chat_delivery import (  # noqa: F401
@@ -1260,7 +1261,9 @@ _SESSION_START_REPEAT_REFUSAL_AT = 2
 #: one above them -- the mirror of ``INJECT_KIND_OPENS_TURN`` in
 #: ``website/src/pages/chat/RecoveryCard.tsx`` (``recovery`` and
 #: ``user_replay`` continue the same turn and are deliberately absent).
-_TURN_OPENING_INJECT_KINDS = frozenset({"cron", "synthesis", "workflow", "heartbeat", "resource"})
+_TURN_OPENING_INJECT_KINDS = frozenset(
+    {"cron", "synthesis", "workflow", "heartbeat", "resource", "subagent_health"}
+)
 
 
 def _has_conversation(slot: _ChatSlot) -> bool:

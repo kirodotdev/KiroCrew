@@ -91,7 +91,7 @@ describe('Markdown panel ⋯ menu: Open in VS Code', () => {
   it('opens in Kiro when Kiro is the chosen editor', () => {
     brandingEnv.remoteEditor = 'kiro'
     openMenu('/home/u/a.md')
-    expect(screen.getByRole('menuitem', { name: 'Open in Kiro' }).getAttribute('href')).toBe('kiro://vscode-remote/ssh-remote+dev-box/home/u/a.md:1')
+    expect(screen.getByRole('menuitem', { name: 'Open in Kiro IDE' }).getAttribute('href')).toBe('kiro://vscode-remote/ssh-remote+dev-box/home/u/a.md:1')
   })
 
   it('is not offered while no editor is picked', () => {

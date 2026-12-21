@@ -91,7 +91,8 @@ def schemas() -> list[dict[str, Any]]:
                     },
                     "budget_total": {
                         "type": "integer",
-                        "description": "Optional token budget ceiling for the run",
+                        # Short on purpose: the real-adapter tool-spec byte ceiling has ~0 headroom.
+                        "description": "Token budget: one warning, run not stopped",
                     },
                     "title": {
                         "type": "string",

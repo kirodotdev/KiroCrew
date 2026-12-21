@@ -9,8 +9,8 @@ rebuild/copy the frontend keeps serving an OLD bundle — the dashboard renders
 This guard is the FRESHNESS counterpart to ``stale_asset_watchdog.py``'s
 PRESENCE check, and it deliberately does NOT share that watchdog's response:
 
-  * The vanish watchdog fires when assets are *gone* — the process can serve
-    nothing useful, so it shuts down and lets a supervisor restart a fresh one.
+  * The vanish watchdog fires when assets are *gone* — the dashboard can serve
+    nothing useful, so it keeps the gateway up and posts a restart notice.
   * This guard fires when assets are *present but stale* — the dashboard still
     works, and a restart alone would serve the *same* stale ``dist`` (a restart
     does not rebuild the frontend). Shutting down would loop forever. So it

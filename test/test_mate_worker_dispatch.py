@@ -24,7 +24,6 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_COPILOT,
     ACP_BACKEND_KAS,
-    ACP_BACKEND_KIRO,
     ACP_BACKENDS_KNOWN,
     ACP_BACKENDS_MATE_WORKER_KIT,
 )
@@ -1033,29 +1032,29 @@ def test_the_worker_runs_on_its_crewmates_backend_not_the_default(
 ):
     """Ray's live shape: ``acp_backend`` Kiro, crewmates on KAS (a stored ``kiro``
     member backend reads as KAS too). The worker follows its crewmate."""
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 
-    _set_backends(tmp_path, default="kiro", member=member)
+    _set_backends(tmp_path, default="claude", member=member)
     state, caller, _execution = crewmate
     worker = state.get_slot(_create(state, caller)["target"])
     key = slot_history_key(worker)
 
     assert _selected(key) == ACP_BACKEND_KAS
     # Any other session on the default keeps the default.
-    assert _selected("dashboard:chat-unrelated") == ACP_BACKEND_KIRO
+    assert _selected("dashboard:chat-unrelated") == "claude"
 
 
 def test_the_worker_keeps_its_backend_after_a_restart(crewmate, tmp_path, no_known_workers):
     """A restart forgets the in-memory set; the record read every turn makes
     before allocating (``resolve_session_agent_bindings``) puts the worker back."""
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
     from kiro_crew.session_agent_selection import resolve_session_agent_bindings
 
-    _set_backends(tmp_path, default="kiro", member="kas")
+    _set_backends(tmp_path, default="claude", member="kas")
     state, caller, _execution = crewmate
     key = slot_history_key(state.get_slot(_create(state, caller)["target"]))
     no_known_workers._CREWMATE_WORKER_SLOTS.clear()
-    assert _selected(key) == ACP_BACKEND_KIRO  # the gap the read below closes
+    assert _selected(key) == "claude"  # the gap the read below closes
 
     def resolver(config, selected, *project, **kwargs):
         return SimpleNamespace(kiro_agent=MATE_WORKER_AGENT, memory_store_name="")
@@ -1072,11 +1071,11 @@ def test_a_worker_switched_to_another_template_leaves_its_crewmates_backend(
     takes the key off the crewmate's backend."""
     from dataclasses import replace
 
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
     from kiro_crew.execution_context import bind_session_execution, read_session_execution
     from kiro_crew.session_agent_selection import resolve_session_agent_bindings
 
-    _set_backends(tmp_path, default="kiro", member="kas")
+    _set_backends(tmp_path, default="claude", member="kas")
     state, caller, _execution = crewmate
     key = slot_history_key(state.get_slot(_create(state, caller)["target"]))
     assert _selected(key) == ACP_BACKEND_KAS
@@ -1089,7 +1088,7 @@ def test_a_worker_switched_to_another_template_leaves_its_crewmates_backend(
 
     resolve_session_agent_bindings(resolver, loader.KiroCrewConfig.load(), key, "kirocrew")
 
-    assert _selected(key) == ACP_BACKEND_KIRO
+    assert _selected(key) == "claude"
 
 
 def test_a_worker_slot_made_again_on_an_ordinary_template_leaves_at_the_commit(
@@ -1101,9 +1100,9 @@ def test_a_worker_slot_made_again_on_an_ordinary_template_leaves_at_the_commit(
     from chat_test_helpers import _make_app_with_agent_routes
     from dashboard_owner_helpers import as_owner
 
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 
-    _set_backends(tmp_path, default="kiro", member="kas")
+    _set_backends(tmp_path, default="claude", member="kas")
     state, caller, _execution = crewmate
     worker = state.get_slot(_create(state, caller)["target"])
     key = slot_history_key(worker)
@@ -1124,14 +1123,14 @@ def test_a_worker_slot_made_again_on_an_ordinary_template_leaves_at_the_commit(
     asyncio.run(remake())
 
     assert state._slots[worker.key].agent == "kirocrew"
-    assert _selected(key) == ACP_BACKEND_KIRO
+    assert _selected(key) == "claude"
 
 
 def test_a_worker_on_a_backend_that_loads_no_member_spec_is_refused(
     crewmate, tmp_path, no_known_workers
 ):
     """The member chat's refusal and code: goose loads no saved member spec."""
-    _set_backends(tmp_path, default="kiro", member="goose")
+    _set_backends(tmp_path, default="claude", member="goose")
     state, caller, _execution = crewmate
     before = set(state._slots)
 
@@ -1143,48 +1142,17 @@ def test_a_worker_on_a_backend_that_loads_no_member_spec_is_refused(
     assert set(state._slots) == before  # nothing was allocated
 
 
-def test_a_worker_that_lands_on_kiro_cli_is_refused(
-    crewmate, tmp_path, no_known_workers, monkeypatch
-):
-    """kiro-cli loads member specs but reads ``--agent`` off disk, where the worker
-    spec is not, so a worker that lands there (KAS not selectable) is refused."""
-    _set_backends(tmp_path, default="kiro", member="kiro")
-    monkeypatch.setattr(mate_worker, "crewmate_worker_backend", lambda *_a: ACP_BACKEND_KIRO)
-    state, caller, _execution = crewmate
-    before = set(state._slots)
-
-    with pytest.raises(sc.SessionControlError) as refused:
-        _create(state, caller)
-
-    assert refused.value.code == "capability_harness_unsupported"
-    assert "(kiro)" in str(refused.value) and harness_label("kas") in str(refused.value)
-    assert set(state._slots) == before  # nothing was allocated
-
-
-def test_a_worker_its_pin_cannot_carry_is_refused_naming_the_pin(
-    crewmate, tmp_path, no_known_workers
-):
-    """The pin outranks ``agent.member_acp_backend``, so a hand-off its ``kiro`` pin
-    put on the kiro-cli v2 launch is refused naming the pin, never the setting that
-    cannot move it. (A pin to a harness Bots cannot run on, such as deepseek, runs
-    on KAS instead and is not refused.)"""
-    _set_backends(tmp_path, default="kiro", member="kas")
+def test_a_worker_whose_bot_is_pinned_to_kiro_runs_on_kas(crewmate, tmp_path, no_known_workers):
+    """A ``kiro`` pin reads as KAS, the harness that carries the worker kit."""
+    _set_backends(tmp_path, default="claude", member="kas")
     path = tmp_path / "config.json"
     config = json.loads(path.read_text(encoding="utf-8"))
     config["agents"]["pixel"]["acp_backend"] = "kiro"
     path.write_text(json.dumps(config), encoding="utf-8")
     loader._invalidate_config_cache()
     state, caller, _execution = crewmate
-    before = set(state._slots)
-
-    with pytest.raises(sc.SessionControlError) as refused:
-        _create(state, caller)
-
-    assert refused.value.code == "capability_harness_unsupported"
-    assert "(kiro)" in str(refused.value)
-    assert "pixel is pinned to" in str(refused.value)
-    assert "agent.member_acp_backend" not in str(refused.value)
-    assert set(state._slots) == before  # nothing was allocated
+    key = slot_history_key(state.get_slot(_create(state, caller)["target"]))
+    assert _selected(key) == "kas"
 
 
 def test_only_the_crewmates_worker_record_routes_to_its_backend(no_known_workers):

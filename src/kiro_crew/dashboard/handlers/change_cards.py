@@ -768,6 +768,14 @@ async def api_members_import(request: web.Request) -> web.Response:
         return denied
     if request.get("app"):
         return web.json_response({"error": "owner only", "code": "owner_only"}, status=403)
+    from kiro_crew.dashboard import bot_share
+
+    # Before the body is read or a copy staged: a refused fleet keeps nothing.
+    if await asyncio.to_thread(bot_share.is_bot_share_denied):
+        _audit("owner", "crewmate.import", "refused", "governance_denied")
+        return web.json_response(
+            {"error": bot_share.DENIED_MESSAGE, "code": "governance_denied"}, status=403
+        )
     from kiro_crew import crewmate_stage
     from kiro_crew.crewmate_bundle import crewmate_import_params, read_crewmate_file
 
@@ -1377,6 +1385,21 @@ async def _run_card_step(
     try:
         await store.warm()
         rec = store.get(card_id)
+        # A card is kept for a day, and the ceiling is read at boot, so a card raised
+        # under one policy can be pressed under another. The press of an import
+        # card is the moment an agent is created, so the gate is asked again here,
+        # before a new apply is admitted: the card stays pending. A later step of
+        # an apply already under way, and an undo, are never blocked.
+        if (
+            op == catalog.OP_APPLY
+            and rec.get("kind") == catalog.KIND_CREWMATE_IMPORT
+            and rec.get("status") in (cards.STATUS_PENDING, cards.STATUS_FAILED)
+        ):
+            from kiro_crew.dashboard import bot_share
+
+            if await asyncio.to_thread(bot_share.is_bot_share_denied):
+                _audit("owner", "crewmate.import", "refused", "governance_denied")
+                return _deny(403, "governance_denied", bot_share.DENIED_MESSAGE)
         # The record as it was before this step was admitted: what disk holds
         # until the admission is saved, and what an unsaved verdict reverts to.
         revert = store.snapshot(rec)
@@ -1437,9 +1460,7 @@ async def _run_card_step(
                     return unsaved
                 return _refusal(exc)
             if op == catalog.OP_APPLY:
-                if cards.canonical(cards.comparable_state(rec["kind"], current)) != cards.canonical(
-                    cards.comparable_state(rec["kind"], rec["before"])
-                ):
+                if not unchanged_since_preview(rec, current):
                     store.abort_step(rec)
                     unsaved = await _published_or_refusal(request, rec, revert)
                     if unsaved is not None:
@@ -1545,20 +1566,9 @@ async def _run_card_step(
         if rec["status"] == cards.STATUS_PARTIAL:
             await _complete(request, rec, partial=True)
         return await _published_or_refusal(request, rec, revert) or resp
-    evidence = catalog.extract_evidence(
-        rec["kind"], op, index, data if isinstance(data, dict) else None
+    outcome = record_step_result(
+        store, rec, op=op, index=index, data=data, pre_write=request.get(REQ_CARD_PRE_WRITE)
     )
-    pre_write = request.get(REQ_CARD_PRE_WRITE)
-    if (
-        op == catalog.OP_APPLY
-        and rec["kind"] == catalog.KIND_CREWMATE_KEY_RESULTS
-        and isinstance(pre_write, list)
-        and isinstance(rec.get("before"), dict)
-    ):
-        # The records the write itself replaced (read under its lock), so the
-        # Undo derived from ``before`` puts back what was there at Apply.
-        rec["before"] = {**rec["before"], cards.KR_RECORDS_KEY: pre_write}
-    outcome = store.record_success(rec, op=op, index=index, evidence=evidence)
     survivors: list[str] = []
     if outcome == "done" and op == catalog.OP_UNDO:
         survivors = await cards.undo_survivors(
@@ -1638,6 +1648,46 @@ async def _run_card_step(
     return resp
 
 
+def unchanged_since_preview(rec: dict[str, Any], current: Any) -> bool:
+    """Whether *current* (``cards.read_state``) still reads as the card's preview did.
+
+    The check before an Apply's first write, shared by the owner's card step and a
+    Bot's own applied change (``handlers.member_self_apply``).
+    """
+    return cards.canonical(cards.comparable_state(rec["kind"], current)) == cards.canonical(
+        cards.comparable_state(rec["kind"], rec["before"])
+    )
+
+
+def record_step_result(
+    store: CardStore,
+    rec: dict[str, Any],
+    *,
+    op: str,
+    index: int,
+    data: Any,
+    pre_write: Any,
+) -> str:
+    """Record one step's successful write on *rec*; ``record_success``'s outcome.
+
+    *data* is the write's answer, from which the step's evidence is taken; *pre_write*
+    the records a key-results write replaced, read under its own lock
+    (:data:`REQ_CARD_PRE_WRITE`), so the Undo derived from ``before`` puts back what
+    was there at Apply. Shared by the owner's card step and a Bot's own applied change.
+    """
+    evidence = catalog.extract_evidence(
+        rec["kind"], op, index, data if isinstance(data, dict) else None
+    )
+    if (
+        op == catalog.OP_APPLY
+        and rec["kind"] == catalog.KIND_CREWMATE_KEY_RESULTS
+        and isinstance(pre_write, list)
+        and isinstance(rec.get("before"), dict)
+    ):
+        rec["before"] = {**rec["before"], cards.KR_RECORDS_KEY: pre_write}
+    return store.record_success(rec, op=op, index=index, evidence=evidence)
+
+
 async def _published_or_refusal(
     request: web.Request, rec: dict[str, Any], revert: dict[str, Any]
 ) -> web.Response | None:
@@ -1686,17 +1736,29 @@ async def _abandon_step(
     await store.flush()
 
 
-async def _complete(request: web.Request, rec: dict[str, Any], *, partial: bool) -> None:
-    """Read what the change made and derive the undo plan from it."""
-    store = card_store_for(request.app["state"])
-    applied = catalog.applied_write_count(rec["plan"]["apply"], len(rec["evidence"]))
+async def read_after(request: web.Request, rec: dict[str, Any], evidence: list[Any]) -> Any:
+    """What *rec*'s change left, read after its write; ``{}`` when it cannot be read."""
     try:
-        after = await cards.read_state(
-            rec["kind"], rec["params"], rec["evidence"], state=request.app["state"], app=request.app
+        return await cards.read_state(
+            rec["kind"], rec["params"], evidence, state=request.app["state"], app=request.app
         )
     except Exception:
         logger.debug("post-apply read failed for card %s", rec["id"], exc_info=True)
-        after = {}
+        return {}
+
+
+async def _complete(
+    request: web.Request, rec: dict[str, Any], *, partial: bool, after: Any = None
+) -> None:
+    """Read what the change made and derive the undo plan from it.
+
+    *after*, when given, is that read already made (:func:`read_after`): the caller
+    then records the step and completes the card with no await in between.
+    """
+    store = card_store_for(request.app["state"])
+    applied = catalog.applied_write_count(rec["plan"]["apply"], len(rec["evidence"]))
+    if after is None:
+        after = await read_after(request, rec, rec["evidence"])
     if rec["kind"] == catalog.KIND_SECRET_SAVE and rec["evidence"]:
         # The save reported the revision it wrote, under the vault's lock; the
         # read above could already see a value another tab saved over it.

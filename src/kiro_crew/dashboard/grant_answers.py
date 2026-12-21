@@ -215,23 +215,22 @@ def swept_by_yolo(row: Any) -> bool:
     return isinstance(meta, dict) and meta.get(YOLO_SWEPT_META_KEY) == "1"
 
 
-def yolo_would_answer(
-    slot: Any, turn: Any, event: Any, *, override_card: bool, stop: str = deny_scope.STOP_YOLO
-) -> bool:
+def yolo_would_answer(slot: Any, turn: Any, event: Any, *, override_card: bool) -> bool:
     """Whether a live YOLO would have drawn no card for this soft-confirm or override card.
 
     Read when the card is drawn, with YOLO off. Never on a card's turn or under a
     held Bot limit, which keep their card under YOLO. An override card also needs
-    a rule whose scope *stop* is below YOLO, the turn :func:`grant_answering`
-    reads and no person-only term but the soft one, which YOLO turns off; a
-    soft-confirm card needs a call the YOLO rung takes.
+    the turn :func:`grant_answering` reads and no person-only term but the soft
+    one, which YOLO turns off; its rule's scope stop is not read here, since it can
+    move while the card waits: the sweep reads it as saved when YOLO is turned on
+    (``slot_approval._sweep_pending_approvals``). A soft-confirm card needs a call
+    the YOLO rung takes.
     """
     if getattr(turn, "_card_origin", False) or getattr(turn, "_bot_limit_held", True):
         return False
     if override_card:
         return (
-            not deny_scope.applies_in(stop, ANSWERED_BY_YOLO)
-            and getattr(turn, "_web_ask", "x") in ("", soft_confirm.TERM)
+            getattr(turn, "_web_ask", "x") in ("", soft_confirm.TERM)
             and slot_is_owners(slot)
             and turn_is_owners(slot)
             # Nor on a turn that reads the end of a run channel content started.

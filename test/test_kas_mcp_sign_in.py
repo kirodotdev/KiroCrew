@@ -20,6 +20,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from kas_stub_engine_helpers import run_stub_as_kas_engine
 from session_handle_helpers import bare_session_handle
 
 from kiro_crew.acp import session_handle_dispatch
@@ -137,14 +138,11 @@ def kas_sign_in_stub(tmp_path, monkeypatch):
     """The KAS relay argv, served by the stub agent on this interpreter."""
     script = tmp_path / "kas_stub.py"
     script.write_text(_STUB_AGENT)
-    launcher = tmp_path / "kiro-cli-stub"
+    launcher = tmp_path / "kas-engine-stub"
     launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
     launcher.chmod(0o755)
 
-    async def fake_bin(*, environ=None, home=None) -> str:
-        return str(launcher)
-
-    monkeypatch.setattr("kiro_crew.acp.client._resolve_kiro_bin_for_spawn", fake_bin)
+    run_stub_as_kas_engine(monkeypatch, launcher, tmp_path / "kas-engine")
     monkeypatch.setenv("KIRO_HOME", str(tmp_path / "kiro-home"))
     capture = tmp_path / "capture.json"
     monkeypatch.setenv("KIROCREW_TEST_SIGN_IN_CAPTURE", str(capture))

@@ -77,13 +77,13 @@ def _message(user: str = OWNER, **data: str) -> dict[str, Any]:
     }
 
 
-def _gateway_owner_check(owner_id: str) -> Callable[[str, str], bool]:
+def _gateway_owner_check(owner_id: str) -> Callable[[str, str, str, str], bool]:
     """The shape of what the gateway hands the host: Slack's owner id, no other chat app's.
 
     The gateway's own check is pinned in ``test_slack_gateway_channels.py``.
     """
     return (
-        lambda member, user_id, workspace: member == "slack"
+        lambda member, user_id, workspace, entry_owner: member == "slack"
         and bool(owner_id)
         and user_id == owner_id
         and workspace == WORKSPACE
@@ -113,7 +113,7 @@ async def _host_delivery(
     release = asyncio.Event()
 
     class FakeHost:
-        def __init__(self, *args: Any) -> None:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
             captured.extend(args)
 
         async def run(self) -> None:

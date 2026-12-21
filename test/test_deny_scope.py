@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -52,8 +53,10 @@ def _read(home: Path) -> dict:
     return json.loads((home / "denied_commands.json").read_text(encoding="utf-8"))
 
 
-def _client() -> TestClient:
+def _client(state=None) -> TestClient:
     app = web.Application()
+    if state is not None:
+        app["state"] = state
     app.router.add_get("/api/security/denied-commands", api_denied_commands_list)
     app.router.add_patch("/api/security/denied-commands/scope", api_denied_commands_scope)
     return TestClient(TestServer(as_owner(app)))
@@ -349,37 +352,56 @@ async def test_a_refused_directory_sync_still_answers_the_stop_it_set(home, monk
 
 
 @pytest.mark.asyncio
-async def test_pin_a_refused_directory_sync_is_logged_only(home, monkeypatch):
-    """Pins today's behaviour (https://github.com/kirodotdev/KiroCrew/issues/55136):
-    the stop is set and answered 200; the refused sync is only logged."""
+@pytest.mark.parametrize("refused", [True, False], ids=["refused", "synced"])
+async def test_a_refused_directory_sync_shows_the_not_saved_notice(home, monkeypatch, refused):
+    """https://github.com/kirodotdev/KiroCrew/issues/55136, item 2: the stop is in
+    force and answered 200, and the owner is told it may not survive a power loss."""
     from kiro_crew import atomic_write
+    from kiro_crew.kept_grants import NOT_SAVED
 
     _seed(home, {"enabled_ids": [_CHMOD]})
 
     def _sync(_path, *, best_effort=False):
-        if not best_effort:
+        if refused and not best_effort:
             raise OSError("sync refused")
 
     monkeypatch.setattr(atomic_write, "fsync_dir", _sync)
-    async with _client() as client:
+    notify = MagicMock()
+    async with _client(SimpleNamespace(notify=notify)) as client:
         resp = await client.patch(
             "/api/security/denied-commands/scope", json={"scope": "normal", "ids": [_CHMOD]}
         )
         assert resp.status == 200
     assert _read(home)["scope"] == {_CHMOD: "normal"}
+    notices = [c for c in notify.call_args_list if c.args and c.args[0] == "safety"]
+    if refused:
+        assert [c.args[2] for c in notices] == [NOT_SAVED]
+    else:
+        assert notices == []
 
 
 @pytest.mark.asyncio
-async def test_pin_a_non_string_disabled_id_answers_500(home):
-    """Pins today's behaviour (https://github.com/kirodotdev/KiroCrew/issues/55136):
-    a hand-edited unhashable entry fails the edit loudly and saves nothing."""
-    _seed(home, {"enabled_ids": [_CHMOD], "disabled_ids": [{}]})
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"disabled_ids": [{}, ["x"], 7]},
+        {"user_added": [{"id": {}, "pattern": "p", "enabled": True}, {"id": ["y"]}]},
+    ],
+    ids=["disabled-ids", "user-added-id"],
+)
+async def test_a_non_string_id_is_kept_and_the_edit_saves(home, extra):
+    """https://github.com/kirodotdev/KiroCrew/issues/55136, item 3: a hand-edited
+    entry that is not a string names no rule; it stays in the file as it was."""
+    _seed(home, {"enabled_ids": [_CHMOD], **extra})
     async with _client() as client:
         resp = await client.patch(
             "/api/security/denied-commands/scope", json={"scope": "normal", "ids": [_CHMOD]}
         )
-        assert resp.status == 500
-    assert "scope" not in _read(home)
+        assert resp.status == 200
+    saved = _read(home)
+    assert saved["scope"] == {_CHMOD: "normal"}
+    for field, value in extra.items():
+        assert saved[field] == value
 
 
 @pytest.mark.asyncio

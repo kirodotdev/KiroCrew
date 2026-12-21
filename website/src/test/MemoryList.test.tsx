@@ -69,6 +69,33 @@ describe('the memory list selection', () => {
     await waitFor(() => expect(screen.getByText('Selected: 0')).toBeVisible())
     expect(within(screen.getByRole('toolbar')).getByRole('button', { name: /^Edit/ })).toBeDisabled()
   })
+
+  it('keeps hand-picked rows when the local day turns over with no date range set', async ({ onTestFinished }) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    vi.setSystemTime(new Date(2026, 11, 18, 23, 59, 50))
+    renderWithProviders(<List selecting />)
+    fireEvent.click(await screen.findByRole('checkbox', { name: /^Select memory: Work in a worktree/ }))
+    expect(screen.getByText('Selected: 1')).toBeVisible()
+    vi.setSystemTime(new Date(2026, 11, 19, 0, 0, 5))
+    // The same day check the midnight timer runs.
+    fireEvent(document, new Event('visibilitychange'))
+    expect(screen.getByText('Selected: 1')).toBeVisible()
+  })
+
+  it('keeps a custom date range on the days it names when the browser changes time zone', async ({ onTestFinished }) => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers(); vi.unstubAllEnvs() })
+    vi.stubEnv('TZ', 'America/New_York')
+    vi.setSystemTime(new Date('2026-12-19T06:30:00Z'))
+    sessionStorage.setItem(`kirocrew:memory-page-view:${STORE}`, JSON.stringify({ q: '', kind: 'all', sort: 'updated', order: 'desc', filters: {}, mode: 'words', range: { preset: 'custom', from: '2026-12-18', to: '2026-12-18' } }))
+    renderWithProviders(<List selecting />)
+    await waitFor(() => expect(lastView()[1].filters.since).toBe('2026-12-18T05:00:00.000Z'))
+    // Los Angeles is still on Dec 18, so the same day check sees the day change.
+    vi.stubEnv('TZ', 'America/Los_Angeles')
+    fireEvent(document, new Event('visibilitychange'))
+    await waitFor(() => expect(lastView()[1].filters).toEqual({ since: '2026-12-18T08:00:00.000Z', until: '2026-12-19T08:00:00.000Z' }))
+  })
 })
 
 describe('the memory list', () => {

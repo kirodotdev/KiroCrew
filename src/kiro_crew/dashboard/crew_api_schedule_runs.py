@@ -54,7 +54,12 @@ from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY, _sync_dashboa
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.crew_api_app_turn import GRANT_SLOT_PREFIX, session_memory_mode
 from kiro_crew.dashboard.crew_api_bots import _bot_identities
-from kiro_crew.dashboard.crew_api_conversations import OWNER, Caller, ConversationStore
+from kiro_crew.dashboard.crew_api_conversations import (
+    OWNER,
+    WORKSPACE_FIELD,
+    Caller,
+    ConversationStore,
+)
 from kiro_crew.dashboard.crew_api_grant_turn import GrantTurn
 from kiro_crew.dashboard.crew_api_models import usable_models_off_loop
 from kiro_crew.dashboard.crew_api_response_records import (
@@ -81,7 +86,7 @@ from kiro_crew.dashboard.state import MAX_LIVE_SLOTS
 from kiro_crew.dashboard.turn_dispatch import spawn_guarded_turn
 from kiro_crew.shared_crew import admission_gate
 from kiro_crew.shared_crew.admission import OperationKind
-from kiro_crew.shared_crew.admission_gate import AUTOMATION_PRINCIPAL
+from kiro_crew.shared_crew.admission_entry import cron_run_budget
 from kiro_crew.shared_crew.turn_gate import admitted_work, initiated_by
 
 if TYPE_CHECKING:
@@ -226,7 +231,7 @@ def set_outcome(job: Any, response_id: str, ok: bool) -> None:
 
 
 class _Skip(Exception):
-    """The run is skipped, as a paused Bot's job is."""
+    """The run is skipped, as a paused Bot's job is: its grant or its Bot is paused."""
 
 
 class _Denied(Exception):
@@ -340,11 +345,12 @@ async def _admitted(job: Any, make_turn: Callable[[], Coroutine[Any, Any, _T]]) 
     if admitted_work():
         return await make_turn()
 
-    async def vetted() -> _T:
+    async def vetted() -> _T | _Skip:
         # The fire-time gate ran before the wait for admission: a policy changed
         # meanwhile (capabilities.cron turned off) refuses the run here, before its
-        # turn starts, as a fire-time denial.
-        from kiro_crew import executors, mcp_cron
+        # turn starts, as a fire-time denial, and a Bot paused meanwhile skips it.
+        from kiro_crew import bot_pause, crew_pause, executors, mcp_cron
+        from kiro_crew.config import live
         from kiro_crew.cron_service.execution import effective_wake_budget
 
         try:
@@ -365,12 +371,18 @@ async def _admitted(job: Any, make_turn: Callable[[], Coroutine[Any, Any, _T]]) 
         if denied:
             job.run_never_started = False
             raise Refusal(403, POLICY_DENIED, denied)
+        await crew_pause.ensure_loaded()
+        if crew_pause.paused_roots():
+            cfg = live.snapshot() or await asyncio.to_thread(KiroCrewConfig.load)
+            if await asyncio.to_thread(bot_pause.paused_bot_for_job, job, cfg):
+                # Returned, not raised: admission settles a raised exception as failed.
+                return _Skip()
         return await make_turn()
 
     try:
-        return await admission_gate.admit_and_run(
+        ran = await admission_gate.admit_and_run(
             vetted(),
-            budget_key=admission_gate.recorded_principal(getattr(job, "created_by_principal", "")),
+            budget_key=cron_run_budget(job),
             session_key=f"cron:{job.id}",
             operation=OperationKind.CRON,
         )
@@ -387,6 +399,9 @@ async def _admitted(job: Any, make_turn: Callable[[], Coroutine[Any, Any, _T]]) 
             "admission_refused",
             f"fair admission ended this run before it started ({ended.work.state.value})",
         ) from None
+    if isinstance(ran, _Skip):
+        raise ran
+    return ran
 
 
 async def _turn(
@@ -421,6 +436,15 @@ async def _turn(
         prompt = parsed.prompt
         if conversation_id is not None:
             try:
+                record = await asyncio.to_thread(conversations.load, conversation_id, caller)
+                if record is not None and WORKSPACE_FIELD in record:
+                    # A run here binds no working directory, so it never continues
+                    # one that was made with crew.
+                    raise Refusal(
+                        400,
+                        "invalid_request",
+                        "a conversation made with crew cannot run on a schedule",
+                    )
                 prompt = await asyncio.to_thread(
                     _continued, parsed, conversation_id, conversations, store, caller
                 )
@@ -446,11 +470,7 @@ async def _turn(
         admitted = admitted_work()
         service = admission_gate.installed_service()
         if admitted and service is not None:
-            service.bind_session(
-                effective_session_key(slot),
-                admission_gate.recorded_principal(getattr(job, "created_by_principal", "")),
-                admitted,
-            )
+            service.bind_session(effective_session_key(slot), cron_run_budget(job), admitted)
         if cron_svc is not None:
             session_key = effective_session_key(slot)
             cron_svc.register_active_session_key(job.id, session_key)
@@ -504,7 +524,7 @@ async def _turn(
         with slot.pending_consumer():
             # Dispatched: from here a deadline ends a run that started.
             job.run_never_started = False
-            with initiated_by(AUTOMATION_PRINCIPAL.id):
+            with initiated_by(cron_run_budget(job)):
                 task = spawn_guarded_turn(
                     state,
                     slot,
@@ -761,6 +781,24 @@ async def fire(state: Any, job: Any, cron_svc: CronService | None = None) -> str
                 job,
                 lambda: _turn(state, runs, job, answering, parsed, items, grant, caller, cron_svc),
             )
+        except _Skip:
+            # Its Bot was paused while the run waited for admission: the fire-time skip.
+            from kiro_crew import bot_pause
+
+            job.fire_time_denied = job.run_skipped = True
+            job.set_run_result(bot_pause.PAUSED_SKIP)
+            if promised is not None:
+                await _keep_refused(
+                    runs,
+                    answering,
+                    items,
+                    caller,
+                    bot_pause.PAUSED_SKIP,
+                    readable=readable_run(job),
+                )
+            # Cleared only now: a deadline in the save above must not count a failure.
+            job.run_never_started = False
+            return bot_pause.PAUSED_SKIP
         except Refusal as refusal:
             denied_late = refusal.code in (GRANT_CHANGED, POLICY_DENIED)
             # A turn still running in its conversation, or no free session: nothing ran.

@@ -181,7 +181,15 @@ def _argv_tokens(cmdline: bytes) -> list[bytes]:
     Same two-step as :func:`_work_orphan_basename`.
     """
     if b"\x00" in cmdline:
-        return [token for token in cmdline.split(b"\x00") if token]
+        tokens = cmdline.split(b"\x00")
+        if tokens[-1] == b"":
+            tokens.pop()
+        # A dynamic loader's command line keeps an empty argument: it can be the value
+        # of one of the loader's options (``--library-path ''``), and dropping it would
+        # shift the program into that value's slot (:func:`_without_dynamic_loader`).
+        if tokens and _is_dynamic_loader_token(tokens[0]):
+            return tokens
+        return [token for token in tokens if token]
     return cmdline.split()
 
 
@@ -220,6 +228,59 @@ def _names_a_running_program_by_pid(token: bytes) -> bool:
     return pid.isdigit() and not pid.startswith(b"0")
 
 
+#: The glibc dynamic loader's options (``ld.so --help``) that can stand between the
+#: loader and the program it runs: those that take a value, and the one that takes none.
+_LOADER_VALUE_OPTIONS = frozenset(
+    {
+        b"--argv0",
+        b"--audit",
+        b"--glibc-hwcaps-mask",
+        b"--glibc-hwcaps-prepend",
+        b"--inhibit-rpath",
+        b"--library-path",
+        b"--preload",
+    }
+)
+_LOADER_FLAG_OPTIONS = frozenset({b"--inhibit-cache"})
+
+
+def _is_dynamic_loader_token(token: bytes) -> bool:
+    """Whether *token*'s basename is a Linux dynamic loader's file name."""
+    # Imported in the call: every name this module binds at import is mirrored on the
+    # ``session_pid`` facade, which serves names of its own family only.
+    from kiro_crew.supervised_tree import is_dynamic_loader_name
+
+    return is_dynamic_loader_name(os.fsdecode(_basename_of(token)))
+
+
+def _without_dynamic_loader(tokens: list[bytes]) -> list[bytes]:
+    """*tokens* from the program the dynamic loader runs, when ``argv[0]`` is the loader.
+
+    A runtime that starts Python as ``ld-linux-x86-64.so.2 --library-path <dir> python``
+    puts the loader in ``argv[0]`` of every process it starts, the sandbox launcher and
+    the MCP servers included (``supervised_tree.supervisor_interpreter``). The program
+    is the first token after the loader's own options. An option this does not know
+    gives ``[]``, so the command line is not recognised: a missed reclaim, never a
+    signal to a process Crew did not start. An exact ``--`` ends the options. An option
+    value may be empty (``--library-path ''``), which :func:`_argv_tokens` keeps for a
+    loader's command line. Any other ``argv[0]`` keeps *tokens* as they are.
+    """
+    if not tokens or not _is_dynamic_loader_token(tokens[0]):
+        return tokens
+    index = 1
+    while index < len(tokens) and tokens[index].startswith(b"--"):
+        if tokens[index] == b"--":
+            index += 1
+            break
+        if tokens[index] in _LOADER_FLAG_OPTIONS:
+            index += 1
+        elif tokens[index] in _LOADER_VALUE_OPTIONS:
+            index += 2
+        else:
+            return []
+    return tokens[index:]
+
+
 def _sandbox_launcher_wrapped_argv(tokens: list[bytes]) -> list[bytes] | None:
     """The argv Crew's own Linux sandbox launcher was asked to RUN, or ``None``.
 
@@ -251,7 +312,8 @@ def _sandbox_launcher_wrapped_argv(tokens: list[bytes]) -> list[bytes] | None:
     Five things must all hold, and the first four are what keep an arbitrary Python
     process out of a KILL path:
 
-    * ``argv[0]``'s basename is a CPython spelling
+    * after a leading dynamic loader and its options, if any
+      (:func:`_without_dynamic_loader`), ``argv[0]``'s basename is a CPython spelling
       (:data:`_LAUNCHER_INTERPRETER_NAME_PREFIX`), or ``argv[0]`` is exactly
       ``/proc/<pid>/exe`` (:func:`_names_a_running_program_by_pid`);
     * the launcher's interpreter flags occupy the next positions EXACTLY, in order;
@@ -301,6 +363,7 @@ def _sandbox_launcher_wrapped_argv(tokens: list[bytes]) -> list[bytes] | None:
     above that. Accepting the nested shape would therefore be authority granted for one
     the OS already makes impossible.
     """
+    tokens = _without_dynamic_loader(tokens)
     if len(tokens) < 3:
         return None
     if not (

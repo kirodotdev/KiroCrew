@@ -1061,9 +1061,7 @@ class SessionAllocationService:
 
             if getattr(runtime, "acp_backend", None) == ACP_BACKEND_KAS:
                 harness = getattr(runtime, "_harness", None)
-                engine = getattr(harness, "bundle_engine_version", "") or getattr(
-                    harness, "relay_engine_version", ""
-                )
+                engine = getattr(harness, "bundle_engine_version", "")
                 if host_is_registry_governed() or not engine_shares_chats(
                     engine if isinstance(engine, str) else None
                 ):

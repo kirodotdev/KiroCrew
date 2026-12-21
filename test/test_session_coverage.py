@@ -574,6 +574,14 @@ class TestSessionSharingEligible:
         _register(mgr, "d1", provider=_stub_provider(is_session_sharing_eligible=True))
         assert mgr.is_session_sharing_eligible("d1") is True
 
+    def test_a_parent_marked_to_restart_on_the_current_sign_in_is_ineligible(self, mgr) -> None:
+        sess = _register(mgr, "d1", provider=_stub_provider(is_session_sharing_eligible=True))
+        sess.retire_on_identity_change = True
+        assert mgr.is_session_sharing_eligible("d1") is False
+        assert mgr.session_sharing_refusal("d1") == (
+            "the parent session restarts on the current sign-in"
+        )
+
 
 class TestContinuableKeys:
     def test_cache_hit_needs_no_disk_read(self, mgr) -> None:

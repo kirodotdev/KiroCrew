@@ -24,7 +24,7 @@ import { useChatPageTranscriptEarlyController } from './chat/useChatPageTranscri
 import { useChatPageSessionController } from './chat/useChatPageSessionController'
 import { usePromoteSlot } from './chat/usePromoteSlot'
 import { useChatPageResourcesController } from './chat/useChatPageResourcesController'
-import { useComposerDraftLifecycle, useComposerDraftStores, useStagedDraftPersistence } from './chat/page/composerDrafts'
+import { useComposerDraftLifecycle, useComposerDraftStores, useSplitPaneDrafts, useStagedDraftPersistence } from './chat/page/composerDrafts'
 import { useComposerStaging, useStagedFolderRefs } from './chat/page/composerStaging'
 import { useFileMentionActions } from './chat/page/composerFileMentions'
 import { useChatEventBridges, useColdFileTabHydration } from './chat/page/eventBridges'
@@ -369,9 +369,13 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // The sessions-only embed renders no transcript, so its active slot stays off
   // screen; a pane hidden by its container is off screen too.
   useEffect(() => (embedMode === 'sessions' ? undefined : holdChatTranscriptMount(chatPaneEl)), [embedMode, chatPaneEl])
+  // Split View panes show this page's draft of their chat and keep the saved copy here current.
+  const paneDraftHost = useSplitPaneDrafts({ prevSlot, composerSlotRef, inputRef, setInput, stores: draftStores, staging, quote: messageQuote.pendingQuote, knowledgeFetchRef, widgetPrefillRef })
   const { reconcileFileChipsRef, onComposerDraftCommit, noCarryCreateIdsRef } = useComposerDraftLifecycle({
     activeSlot,
     stores: draftStores,
+    putFirst: paneDraftHost.putFirst,
+    paneWrites: paneDraftHost.paneWrites,
     staging,
     prevSlot,
     composerSlotRef,
@@ -919,7 +923,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // ---- Continue the thread ---------------------------------------------------
   const {
     continuable, interrupted, sendUnconfirmed, continuing, handleContinue,
-    openModelPickerFromError, openDefaultModelSetting, openKiroSignIn, openMemberCapabilities, openTurnLimitSetting,
+    openModelPickerFromError, openProjectPickerFromError, openDefaultModelSetting, openKiroSignIn, openMemberCapabilities, openTurnLimitSetting,
     cardOwnsRecovery, resumeAfterSignIn,
     freshSession, handleFreshSession,
     repairImages, handleRepairImages,
@@ -931,6 +935,8 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     anchorModelBtn,
     setModelDropdown,
     modelPickerReturnsFocusRef,
+    anchorProjectBtn,
+    setProjectPickerOpen,
     showRefusedPress,
   })
   const {
@@ -957,9 +963,9 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // on /api so cache restores, live merges and other consumers never reuse the overlay.
   const crewItemsPreview = usePreviewFlag(PREVIEW_CREW_API_DATA)
   const overlay = useAppSelector(s => crewItemsPreview ? s.chat.crewItemsOverlay : undefined)
-  const visibleMessages = useMemo(() => crewItemsRows(messages, overlay), [messages, overlay])
+  const visibleMessages = crewItemsRows(messages, overlay)
   const { renderedTranscript, renderedDisplayItems } = useTranscriptRows({
-    messages: visibleMessages, transcriptLoaded: !slotLoading && slotSwitchTarget !== activeSlot, slotRunning, activeSlot, crewItemsPreview, appToolCallIds, displayItemsRef, scrollerRef,
+    messages: visibleMessages, transcriptLoaded: !slotLoading && slotSwitchTarget !== activeSlot, slotRunning, activeSlot, crewItemsPreview, crewItemsOverlay: overlay, appToolCallIds, displayItemsRef, scrollerRef,
   })
   // The rows draw the deferred snapshot, which trails the live list while a
   // landed page waits to render: in that window a loaded message can have no
@@ -1148,7 +1154,8 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     handleFolderOpen, handleOpenDiff, handleSubagentPanelOpen, sessionTitles, handleFork, forkDirectionChoice, highlightTs, landedTs, jumpMid, selectSessionTab, linkPreviewsOn, socialShareOn, connectionsUiOn, planTaskId, showRefusedPress, handleOpenCrewTab,
     decideRow, revealAppInPanel, lastTextIdx, regenerateIdx, regenerating, handleRegenerate, replacingMids, continuable, continuing, freshSession, handleContinue, handleFreshSession, repairImages, handleRepairImages, interrupted,
     openDefaultModelSetting, openKiroSignIn, openMemberCapabilities, openModelPickerFromError, openTurnLimitSetting, quoteWholeMessage, handleAsk, handleQuote, handleEditResend, editLast, farmPassRef,
-    handleEditConsumed, renderUserContentCb, transcriptHot, toggleAct, handleSpeak, handleApplyPlan, renderedDisplayItems, stableMsgKey, handleLoadEarlier, isPinned, handleJumpToQuote, quoteJumpFor, quoteMark,
+    setProject, openProjectPickerFromError, projectLocked,
+    handleEditConsumed, renderUserContentCb, transcriptHot, crewItemsOverlay: renderedTranscript.crewItemsOverlay, toggleAct, handleSpeak, handleApplyPlan, renderedDisplayItems, stableMsgKey, handleLoadEarlier, isPinned, handleJumpToQuote, quoteJumpFor, quoteMark,
     handleTogglePinForMessage, handleShowPins, handleSteerAction, steerActionPending, steerActionRefusals, steerActionRequestFailures,
     editSkillAgent: activeAgentName, editSkillProject: currentSlot?.project || '',
   })
@@ -1321,7 +1328,10 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
             // would be rejected and blank that pane until reconnect.
             onFolderOpen={connected ? handleFolderOpen : undefined}
             onOpenCrewTab={handleOpenCrewTab}
+            // The single-chat surface's own opener and rule (transcriptRendering).
+            onOpenCapabilities={embedded || popout ? undefined : openMemberCapabilities}
             carryHostDraft={carryHostDraft}
+            draftHost={paneDraftHost}
             // The single-chat surface's own sign-in rule (transcriptRendering).
             noSignIn={embedded || popout}
             onClose={() => setSplitMode(false)}

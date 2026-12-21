@@ -27,7 +27,7 @@ Schedule page → fill in the form:
 
 ```bash
 kirocrew cron add "pipeline-check" "check pipeline health" --every 1800
-kirocrew cron add "weekday-9am" "check tickets" --cron "0 9 * * MON-FRI" --approval-mode auto
+kirocrew cron add "weekday-9am" "check tickets" --cron "0 9 * * MON-FRI" --approval-mode trust
 kirocrew cron add "reminder" "call the vet" --at "tomorrow 9am"          # one-shot, deletes itself after firing
 kirocrew cron add "version-check" "" --every 3600 \
   --script ~/.kiro/crew/crons/check.py:run --no-persistent-session --minimal-context   # zero-token script job
@@ -35,7 +35,7 @@ kirocrew cron add "board" "" --every 1800 --script ~/.kiro/crew/crons/board.py:r
   --agent <bot-name> --no-persistent-session --minimal-context   # script job bound to a Bot
 kirocrew cron add "disk" "" --every 600 --command "df -h /" --timeout 30 --timeout-secs 60  # zero-token command job
 kirocrew cron add "digest" "summarize the news" --every 86400 --folder "Veille"  # filed in a Schedule-page folder
-kirocrew cron update <job-id> --name "new name" --message "new prompt" --approval-mode auto
+kirocrew cron update <job-id> --name "new name" --message "new prompt" --approval-mode trust
 kirocrew cron update <job-id> --folder "Reports"   # move to a folder; --folder= moves it out
 kirocrew cron update <job-id> --model <id> --timezone America/New_York --no-persistent-session --minimal-context
 kirocrew cron update <job-id> --on-tab-close fresh   # reopen its tab empty after you close it
@@ -229,15 +229,28 @@ It runs from the gateway, not from the agent's runtime, so a recycled runtime do
 
 ## Approval Mode
 
-Jobs can override the global tool approval mode. Set `approval_mode` to `"auto"` to auto-approve all tools without prompting, or leave empty to use the default hook-based approval.
+A job picks a tool approval mode, as a chat does. The Schedule page's Approval field offers the chat picker's modes with their names and icons:
+
+| Mode | `approval_mode` | A run of the job |
+|---|---|---|
+| Normal | `normal` (or `""`, `default`) | Read-only commands run on their own; every other call its policy does not approve asks on the job's approval card. A job saved with no mode is Normal. |
+| Reads | `trust_reads` (or `reads`) | As Normal, and Kiro Crew's own read-only tools (memory, past chats, skills, the knowledge library) also run without asking, as in a chat on Reads. Changes still ask. Sub-agents the job starts with `spawn_run` run as Normal. |
+| Trust | `trust` (or `auto`, the stored value) | Every call runs without asking. Safety rules and deny rules still apply. |
+
+Approve for me is listed but cannot be picked: KAS approves on your behalf only while you are at the dashboard, and a scheduled run has nobody there. Every writer refuses `approval_mode="approve_for_me"` with the code `job_approve_for_me_unsupported`. YOLO is not a job mode.
 
 ```bash
-kirocrew cron add "auto-check" "check pipeline" --every 300 --approval-mode auto
+kirocrew cron add "auto-check" "check pipeline" --every 300 --approval-mode trust
+kirocrew cron update <job-id> --approval-mode trust_reads
 ```
 
-Or turn it on for a job from the Schedule page: open the job and set its Approval field to Auto-approve. Only the owner can turn `"auto"` on: the MCP tools `cron_add` and `cron_update` refuse `approval_mode="auto"` (they still accept `""`, which turns it off), so an agent creates the job and the user switches it to auto on the Schedule page or with `kirocrew cron update <job-id> --approval-mode auto`; the refusal names both. If `cron_update` later changes what an auto job does (message, agent, model, schedule, channel or thread), auto-approve turns off and the user turns it back on there; a rename keeps it.
+Only the owner can turn Reads or Trust on: the MCP tools `cron_add` and `cron_update` refuse `trust_reads`, `trust` and `auto` in any spelling (they still accept `normal` or `""`, which turns them off), so an agent creates the job and the user switches it on the Schedule page or with `kirocrew cron update <job-id> --approval-mode trust`; the refusal names both. An app token is refused the same way. If `cron_update` later changes what a Reads or Trust job does (message, agent, model, schedule, channel or thread), the mode turns off and the user turns it back on there; a rename keeps it. When your organization's policy turns Reads or Trust off for chats, a job cannot pick it, the Schedule page hides it, and a job that already holds it asks for every call until the policy allows it again.
 
 A job a Bot makes with `cron_add` runs on that Bot's worker, so it also follows the Bot's Profile Permissions. When the Bot's Profile was on Trust at the time the job was made and is still on Trust when the job runs, the job's tools run without asking, the same as the Bot's own chats. This holds across a gateway restart. Lower the Bot's Profile and the job asks again from its next tool call. A job made while the Bot was not on Trust keeps asking, even if the Bot's Profile is raised later. Read only (`trust_reads`) does not carry to a job yet. A tool call under a limit the Bot holds for you still asks, and so does a sub-agent the job starts with `spawn_run`. A job a Bot made with an older version gets the Bot's mode once, at the first start of this version, when its record shows that Bot made it from its own chat or worker; any other job keeps asking.
+
+### A tool call nobody approved
+
+With hook-based approval, a run asks before any call its policy does not approve by itself. If nobody answers in time, a person rejects the call or a governance policy denies it, that call does not run. When another call in the same run did run, the run still counts as a success, and its result starts with a line naming the calls that did not run, for example `1 of 2 tool call(s) did not run, refused or not approved: Read notes.md (not approved).` The line names only the calls that did not run; a later call in the run may still have done that work.
 
 ### A denied-command rule refuses a run
 
@@ -376,9 +389,11 @@ If your workflow requires exact timing or depends on job ordering, set `strict_s
 
 Via MCP: `cron_add(name="standup-prep", message="...", cron_expr="0 9 * * 1-5", strict_schedule=true)`
 
+From the command line: `kirocrew cron add "standup-prep" "..." --cron "0 9 * * 1-5" --strict-schedule`, and `kirocrew cron update <job-id> --strict-schedule` or `--no-strict-schedule` on an existing job.
+
 Via Dashboard: toggle "Strict schedule" when creating or editing a job.
 
-The CLI has no flag for this. `kirocrew cron add` leaves `strict_schedule` at its default of `false`, so a job created there takes the jitter for its frequency; use MCP or the dashboard when you need exact firing.
+Without `--strict-schedule`, `kirocrew cron add` leaves `strict_schedule` at its default of `false`, so the job takes the jitter for its frequency.
 
 ### Waiting for the host sign-in
 
@@ -403,6 +418,8 @@ The field is offered only on such an edition; elsewhere no run waits for a host 
 | Delete an installer's job | Delete button | — | `kirocrew cron remove --managed-by <key>` |
 | Adopt / release | — | — | `kirocrew cron adopt <id> --session-of <slot>` / `--release` |
 
+With the **Kiro Agent background jobs** Feature Preview on, a running agent job's panel on the Schedule page lists the background jobs its run started. A job that can still be stopped has its own **Stop**; in a relayed pane the list is read-only and shows no Stop. The list shows nothing until the run has a job, unless reading it fails, which shows an error instead, and nothing at all while that preview is off. A `spawn_run` sub-agent's card in the Subagents panel shows the same list while the run goes.
+
 `kirocrew cron trigger <id>` exits 0 when the run starts, 75 when the job is already running (try again later), and 1 on any other failure.
 
 `kirocrew cron history <id>` prints the job's latest runs, newest first: start time, status, duration, run id and the first line of the error or result. `-n 50` sets how many (default 20), `--status error` keeps the runs that did not succeed, `--all` reads every job's runs, `--run <run-id>` prints one full record with its trace, and `--json` prints `{"runs": [...], "total": N}`. It is read-only and hides the same credentials the Schedule page hides. Inside an agent's sandbox the run store is not readable, so the command exits 1 there instead of reporting no runs.
@@ -419,7 +436,7 @@ Kiro Crew keeps scheduled jobs in `~/.kiro/crew/cron-store/crons.json`. Before 0
 
 A job's `session_key` names the chat session it belongs to, and that one field carries one meaning: it is also where the job's output is delivered (`session="origin"` sends and script results both resolve a slot from it). A job created outside a chat — `kirocrew cron add`, the dashboard Schedule page, an onboarding import — therefore has no owning session, which is truthful rather than a defect: there is no chat to deliver into.
 
-The consequence is worth stating plainly, because it is easy to read as a job that disappeared. A job with no owning session is outside every chat session's scope: `cron_list` from chat does not list it, and the mutating cron tools answer a deliberately vague `job not found` so the reply cannot be used to enumerate jobs the caller may not see. Those jobs are managed from the operator surfaces instead: `kirocrew cron list` and the dashboard Schedule page. Both list and manage every job regardless of owner and show who owns it: the Schedule page prints the owning `session_key` under the job's name, or says the job has no owning session. The exceptions are the jobs the Schedule page leaves out because another switch controls them: a Bot's goal check-ins and its Heartbeat (their switches in the Proactive section of its Schedules tab) and the stale-wake job (the **Wake bots to update out-of-date fields** feature preview). For those, `kirocrew cron list` names that switch instead of the Schedule page.
+The consequence is worth stating plainly, because it is easy to read as a job that disappeared. A job with no owning session is outside every chat session's scope: `cron_list` from chat does not list it, and the mutating cron tools answer a deliberately vague `job not found` so the reply cannot be used to enumerate jobs the caller may not see. Those jobs are managed from the operator surfaces instead: `kirocrew cron list` and the dashboard Schedule page. Both list and manage every job regardless of owner and show who owns it: the Schedule page prints the owning `session_key` under the job's name, or says the job has no owning session. The exceptions are the jobs the Schedule page leaves out because something else controls them: a Bot's goal check-ins and its Heartbeat (their switches in the Proactive section of its Schedules tab) and the stale-wake job, which has no switch: it runs in every build but LTS and wakes a Bot only for a Dashboard field it writes that went out of date. `kirocrew cron pause <id>` on it stops every wake and stays paused across restarts, and a field with `stale_after_s: 0` never wakes its Bot. For those, `kirocrew cron list` says what controls them instead of naming the Schedule page.
 
 A job a Bot's helper chat creates belongs to the Bot. When a chat that a Bot's thread started (directly, or through a chat it started) and that works as that Bot calls `cron_add`, the job's owning session is the Bot's thread, the same owner the Bot's own `cron_add` records. A chat the Bot started as another Bot keeps its own jobs. The Bot's chat lists it and can pause, trigger or remove it, and its results go to the Bot's chat, after the helper chat is closed too. The helper chat does not list it, and the `cron_add` reply says so. An incognito or temporary helper chat still cannot schedule a job.
 

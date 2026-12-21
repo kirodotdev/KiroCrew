@@ -487,17 +487,31 @@ def test_windows_check_does_not_impersonate_the_pipe_client(
 # --- Client-side server principal check ---------------------------------------
 
 
+_LOW, _MEDIUM, _HIGH = 0x1000, 0x2000, 0x3000
+
+
 def _srv_check(
     monkeypatch: pytest.MonkeyPatch,
     *,
     our_sid: str | None,
     server_pid: int | None,
     server_sid: str | None,
+    server_level: int | None = _MEDIUM,
+    our_level: int | None = _MEDIUM,
 ) -> PeerCredResult:
     monkeypatch.setattr(pc, "IS_WINDOWS", True)
     monkeypatch.setattr(pc, "current_user_sid", lambda: our_sid)
     monkeypatch.setattr(socketsec, "_windows_server_pid", lambda _h: server_pid)
+    # Both token readers answer for the same process, so a tree whose check reads
+    # only the SID gives the same verdicts except where the integrity rule decides.
     monkeypatch.setattr(pc, "process_owner_sid", lambda _p: server_sid)
+
+    def _token(pid: int | None) -> tuple[str, int] | None:
+        sid, level = (our_sid, our_level) if pid is None else (server_sid, server_level)
+        return None if sid is None or level is None else (sid, level)
+
+    # raising=False: the name is new with the integrity rule.
+    monkeypatch.setattr(pc, "process_owner_sid_and_integrity", _token, raising=False)
     return socketsec.check_server_is_self(7)
 
 
@@ -552,6 +566,42 @@ def test_server_check_never_matches_on_an_incomplete_lookup(
             server_sid=server_sid,
         )
         is PeerCredResult.UNVERIFIABLE
+    )
+
+
+@pytest.mark.parametrize(
+    "server_level,our_level,expected",
+    [
+        pytest.param(_LOW, _MEDIUM, PeerCredResult.MISMATCH, id="low-server-medium-client"),
+        pytest.param(_LOW, _HIGH, PeerCredResult.MISMATCH, id="low-server-high-client"),
+        pytest.param(_MEDIUM, _HIGH, PeerCredResult.MATCH, id="medium-server-high-client"),
+        pytest.param(_LOW, _LOW, PeerCredResult.MATCH, id="low-server-low-client"),
+        pytest.param(None, _MEDIUM, PeerCredResult.UNVERIFIABLE, id="server-level-unreadable"),
+        pytest.param(_LOW, None, PeerCredResult.UNVERIFIABLE, id="own-level-unreadable"),
+    ],
+)
+def test_server_check_refuses_our_own_user_below_medium_and_below_us(
+    monkeypatch: pytest.MonkeyPatch,
+    server_level: int | None,
+    our_level: int | None,
+    expected: PeerCredResult,
+) -> None:
+    """A Low process of our own user carries our SID, so it can create the pipe name
+    while no daemon holds it and pass a SID-only check. The daemon runs at its
+    gateway's level, never below Medium, so a server below Medium and below this
+    client is refused before any frame is written. A Medium daemon under an
+    elevated client, and a Low client with a Low daemon, are still matched."""
+    sid = "S-1-5-21-1-2-3-1001"
+    assert (
+        _srv_check(
+            monkeypatch,
+            our_sid=sid,
+            server_pid=99,
+            server_sid=sid,
+            server_level=server_level,
+            our_level=our_level,
+        )
+        is expected
     )
 
 

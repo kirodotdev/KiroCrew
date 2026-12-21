@@ -596,13 +596,13 @@ class TestPointName:
         """
         assert DECISION_POINT_NAMES == (
             "skills.select",
-            "tool.risk",
             "message.steer",
             "model.route",
             "compaction.keep",
             "memory.recall",
             "nudge.wake",
             "browser.step",
+            "voice.addressed",
         )
 
     @pytest.mark.parametrize("unknown", ["skills.dedupe", "cron.novelty", "", "skills.Select"])
@@ -621,9 +621,9 @@ class TestPointName:
     def test_every_shipped_name_is_admitted(self, install_impl, monkeypatch):
         """Each shipped point, given the egress scope its own request needs.
 
-        ``tool.risk``, ``compaction.keep`` and ``memory.recall`` each need their own
-        keystone scope. Scopes are granted through the gate's own table, so a point
-        added with a new scope is covered without editing this test.
+        ``compaction.keep`` and ``memory.recall`` each need their own keystone scope.
+        Scopes are granted through the gate's own table, so a point added with a new
+        scope is covered without editing this test.
         """
         install_impl(_RecordingOracle())
         for reader_name, _category in gate_mod._POINT_SCOPES.values():
@@ -631,27 +631,32 @@ class TestPointName:
         for name in DECISION_POINT_NAMES:
             assert is_enabled(name, config=_config()) is True
 
-    def test_the_annotating_point_is_refused_without_its_egress_scope(self, install_impl):
-        """Consent to SEND is not consent to send tool arguments.
+    def test_the_retired_tool_risk_name_is_refused_like_any_unknown_one(
+        self, install_impl, log_home, monkeypatch
+    ):
+        """A caller still naming the removed point sends nothing and writes no row.
 
-        The keystone this suite writes consents to the endpoint and records no scope,
-        which is the state every install consented before the scope existed is in.
-        ``skills.select`` is unaffected; ``tool.risk`` is inert.
+        The tool-argument scope is granted, so the refusal is the closed vocabulary's
+        and not a missing scope's. ``skills.select`` is unaffected.
         """
-        install_impl(_RecordingOracle())
-        assert is_enabled("skills.select", config=_config()) is True
+        oracle = install_impl(_ExplodingOracle())
+        monkeypatch.setattr(consent_mod, "consented_tool_args", lambda *_a, **_kw: True)
+        assert asyncio.run(decide("tool.risk", "hi", QUESTIONS, config=_config())) is None
         assert is_enabled("tool.risk", config=_config()) is False
+        assert "tool.risk" not in gate_mod.POINT_SCOPE_KEYS
+        assert oracle.entered is False
+        assert log_home() == []
+        assert is_enabled("skills.select", config=_config()) is True
 
     def test_the_compaction_point_is_refused_without_its_own_scope(self, install_impl, monkeypatch):
         """And the tool-argument scope does not grant the wider one.
 
-        ``tool_args`` was reviewed as the arguments of the one call about to run;
-        ``compaction.keep`` sends the conversation and every tool input the session
-        has accumulated. An install that granted the narrower yes must be inert here.
+        ``tool_args`` was reviewed as one tool-call argument; ``compaction.keep``
+        sends the conversation and every tool input the session has accumulated. An
+        install that granted the narrower yes must be inert here.
         """
         install_impl(_RecordingOracle())
         monkeypatch.setattr(consent_mod, "consented_tool_args", lambda *_a, **_kw: True)
-        assert is_enabled("tool.risk", config=_config()) is True
         assert is_enabled("compaction.keep", config=_config()) is False
 
     def test_the_memory_point_is_refused_without_its_own_scope(self, install_impl, monkeypatch):
@@ -664,7 +669,6 @@ class TestPointName:
         install_impl(_RecordingOracle())
         monkeypatch.setattr(consent_mod, "consented_tool_args", lambda *_a, **_kw: True)
         monkeypatch.setattr(consent_mod, "consented_compaction", lambda *_a, **_kw: True)
-        assert is_enabled("tool.risk", config=_config()) is True
         assert is_enabled("compaction.keep", config=_config()) is True
         assert is_enabled("memory.recall", config=_config()) is False
 
@@ -1612,7 +1616,7 @@ class TestDecisionLists:
     @pytest.mark.parametrize(
         "lists",
         [
-            {"points": ["tool.risk"]},
+            {"points": ["memory.recall"]},
             {"models": ["other-model"]},
             {"endpoints": ["jev.corp.example"]},
         ],

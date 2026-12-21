@@ -367,9 +367,9 @@ class SafetyOverride:
         if ttl is None:
             ttl, until_shutdown = self.current_adhoc_duration()
             if until_shutdown:
-                return self._commit_activation(source, ttl=0, permanent=True)
+                return self._commit_activation(source, ttl=0, permanent=True, keep=True)
         ttl = min(ttl, self._MAX_TTL)
-        return self._commit_activation(source, ttl=ttl, permanent=False)
+        return self._commit_activation(source, ttl=ttl, permanent=False, keep=True)
 
     def activate_declared(self, source: str = _DECLARED_SOURCE) -> ActivationResult:
         """Activate a NON-EXPIRING override for an operator-declared grant.
@@ -409,8 +409,15 @@ class SafetyOverride:
         permanent: bool,
         fence: int | None = None,
         age: float = 0.0,
+        keep: bool = False,
     ) -> ActivationResult:
-        """Shared activation commit: audit fail-closed, then install the grant."""
+        """Shared activation commit: audit fail-closed, then install the grant.
+
+        *keep* is an ad-hoc arm's: its kept record (``kept_yolo``) is made durable
+        before the grant is installed, and a record that cannot be saved refuses it.
+        A declared grant and a boot restore do not pass it; the declared grant is
+        armed again by every boot, and a restore puts back a record already on disk.
+        """
         # Policy gate: an ``approval_modes`` deny of ``yolo`` disables YOLO
         # entirely, so arming is refused here BEFORE any commit — this covers the
         # session-wide ad-hoc and declared grants that both funnel through here,
@@ -488,22 +495,35 @@ class SafetyOverride:
         # observes the committed grant; if the revoke got the lock first, the flag is
         # already denied and this read refuses. The read itself is pure memory, so
         # holding the lock across it costs nothing.
-        committed = False
-        with self._lock:
-            cap = self._bounded_cap()
-            left = int(cap - age) if cap else 0
-            if (
-                _yolo_policy_permitted_now()
-                and (fence is None or (fence == self._off_epoch and not self._active))
-                and not (cap and left <= 0)
-            ):
+        from kiro_crew import kept_yolo
+
+        kept = keep and kept_yolo.keeps(source)
+
+        def _install() -> bool:
+            nonlocal permanent, ttl
+            with self._lock:
+                cap = self._bounded_cap()
+                left = int(cap - age) if cap else 0
+                if not (
+                    _yolo_policy_permitted_now()
+                    and (fence is None or (fence == self._off_epoch and not self._active))
+                    and not (cap and left <= 0)
+                ):
+                    return False
                 # Re-read under the lock ``clamp_to_cap`` takes: a smaller cap
                 # installed during the audit above must bound this grant too,
                 # counted from the grant's original activation.
                 if cap and (permanent or ttl <= 0 or ttl > left):
+                    if kept:
+                        # The saved record holds the terms read before the save; a
+                        # cap that now shortens them would leave a record longer
+                        # than the grant, so the arm is refused and retried.
+                        return False
                     permanent = False
                     ttl = left
-                committed = True
+                if kept and not permanent and now_mono + ttl <= time.monotonic():
+                    # The save outlasted the grant's whole life: nothing to arm.
+                    return False
                 self._active = True
                 self._source = source
                 self._permanent = permanent
@@ -515,6 +535,40 @@ class SafetyOverride:
                 self._last_renewed_at = 0.0
                 self._last_renewed_by = ""
                 self._breadcrumb_gen += 1
+                return True
+
+        if kept:
+            # Saved before it is published: the grant goes in only once its signed
+            # record is durable, so a restart keeps every grant the owner was told
+            # is on. A record the disk refused, or a newer change to the grant while
+            # it was written, arms nothing and refuses the activation.
+            tried: list[bool] = []
+
+            def _install_kept() -> bool:
+                tried.append(True)
+                return _install()
+
+            committed = (
+                kept_yolo.commit_grant(
+                    source,
+                    permanent=permanent,
+                    ttl=ttl,
+                    at=now_wall.timestamp(),
+                    install=_install_kept,
+                )
+                is True
+            )
+            if not committed and not tried:
+                # Audited "enabled" above, so the trail reads "enabled, then denied".
+                self._log_sel(
+                    caller="safety_override",
+                    operation="safety_override:activate",
+                    outcome="denied",
+                    resources=f"source:{source}, scope:session, reason:kept_record_not_saved",
+                )
+                return ActivationResult(active=False, ttl=0, source=source, activated_at_iso="")
+        else:
+            committed = _install()
 
         if not committed:
             # Audited outside the lock (it writes to the SEL). The trail reads

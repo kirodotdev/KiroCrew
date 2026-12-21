@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
@@ -25,6 +26,7 @@ import pytest
 from chat_test_helpers import _make_state
 from session_once_helpers import without_once_fields
 
+from kiro_crew.agent_files import WORKER_AGENT_FILENAME
 from kiro_crew.dashboard import chat_fork, create_rate_limit
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.chat_persistence import _save_slot_to_history
@@ -311,6 +313,18 @@ def test_an_agent_fork_keeps_the_sources_color(tmp_path):
     result = _fork(state, caller)
 
     assert state.get_slot(result["target"]).color_index == 4
+
+
+def test_an_agent_fork_of_a_worker_keeps_its_trigger_list(tmp_path):
+    """A worker splitting its own work keeps the skills its conductor listed for it,
+    as the Fork button's child does (``test_fork_keeps_worker_trigger_list.py``)."""
+    state = _make_state(tmp_path)
+    caller = _seed(state, "chat-1", agent=Path(WORKER_AGENT_FILENAME).stem)
+    caller.trigger_skills = ("pr-procedure",)
+
+    result = _fork(state, caller)
+
+    assert state.get_slot(result["target"]).trigger_skills == ("pr-procedure",)
 
 
 def test_an_unknown_folder_refuses_the_whole_fork(tmp_path):

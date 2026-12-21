@@ -534,20 +534,23 @@ function DiscoverPageBody() {
             TabsCount hides the count at zero, so no badge noise when
             everything is current. */}
         <div className={TABS_RAIL_ROW_CLASS}>
-          <TabsList aria-label={i18nT('pages.discoverPage.title')}>
-            <TabsTrigger value="featured">
-              <span>{i18nT('pages.discoverPage.tab_featured')}</span>
-            </TabsTrigger>
-            <TabsTrigger
-              value="updates"
-              title={updatables.length > 0
-                ? i18nT('pages.discoverPage.updates_badge_label', { count: updatables.length })
-                : undefined}
-            >
-              <span>{i18nT('pages.discoverPage.tab_updates')}</span>
-              <TabsCount value={updatables.length} />
-            </TabsTrigger>
-          </TabsList>
+          {/* Replace the parent gutter for the tabs without moving the rule. */}
+          <div className="-mx-4 pl-rail-offset-4 pr-rail-offset-4 md:-mx-6 md:pl-rail-offset-6 md:pr-rail-offset-6">
+            <TabsList aria-label={i18nT('pages.discoverPage.title')}>
+              <TabsTrigger value="featured">
+                <span>{i18nT('pages.discoverPage.tab_featured')}</span>
+              </TabsTrigger>
+              <TabsTrigger
+                value="updates"
+                title={updatables.length > 0
+                  ? i18nT('pages.discoverPage.updates_badge_label', { count: updatables.length })
+                  : undefined}
+              >
+                <span>{i18nT('pages.discoverPage.tab_updates')}</span>
+                <TabsCount value={updatables.length} />
+              </TabsTrigger>
+            </TabsList>
+          </div>
         </div>
         {/* Notifications. No hand-off on the error notice: the SourcesPopover's
             install-path input shares this page — navigating away would discard

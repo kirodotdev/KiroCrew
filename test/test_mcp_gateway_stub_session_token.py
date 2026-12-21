@@ -596,7 +596,8 @@ async def test_the_token_never_reaches_the_prewarm_file(
 ) -> None:
     """Prewarming PERSISTS whole register payloads so the hottest PoolKeys can be
     respawned at startup. It only ever needs the pool dimensions, and a token on
-    disk outlives the session it names."""
+    disk outlives the session it names. The register asks for the pool: only a
+    pooled connection is recorded."""
     hot = prewarm_mod.HotKeyStore(tmp_path / "hot_keys.json")
     backend, sel = _patch_env(monkeypatch)
 
@@ -606,7 +607,9 @@ async def test_the_token_never_reaches_the_prewarm_file(
     pool = _FakePool()
     setattr(pool, "get", _get)
     reader = _QueueReader()
-    reader.feed(_register_with_token(PARENT_KEY, TOKEN_A, stub_uuid="stub-parent"))
+    reader.feed(
+        {**_register_with_token(PARENT_KEY, TOKEN_A, stub_uuid="stub-parent"), "poolable": True}
+    )
     reader.feed(_CALL)
     task = asyncio.create_task(
         finished(

@@ -16,8 +16,7 @@ from zoneinfo import ZoneInfo
 from slack_sdk.errors import SlackApiError
 from slack_sdk.web import WebClient
 
-from kiro_crew import edition, platform_compat, slack_manifest
-from kiro_crew.acp.client import KIRO_CLI_BIN
+from kiro_crew import platform_compat, slack_manifest
 from kiro_crew.agent_sdk import kas_bundle
 from kiro_crew.cli_chat import _ensure_default_agent_in_config
 from kiro_crew.cli_setup_chat_folder import dashboard_chat_folder_lines
@@ -210,7 +209,7 @@ def _ensure_prerequisites() -> bool:
     # calls a missing one not needed, and setup says the same.
     if not shutil.which("node"):
         _header()
-        if kas_bundle.kas_bundle_route():
+        if kas_bundle.kas_selected_for_every_role():
             engine = kas_bundle.installed_bundle()
             own = f"Node {engine.node_version}" if engine and engine.node_version else "Node"
             print(f"  ⏭  node not on PATH; not needed (KAS runs its engine bundle's own {own})\n")
@@ -219,17 +218,27 @@ def _ensure_prerequisites() -> bool:
                 f"  ⚠️  node not found on PATH — install Node.js >= v{format_node_version(MIN_NODE_VERSION)} from https://nodejs.org\n"
             )
 
-    # kiro-cli is the agent backend. Note its absence so the user can install it.
-    # An LTS build runs KAS on Crew's own engine and sign-in, so it never asks the
-    # user to install kiro-cli (RFC crew-lts-edition D4).
-    if not edition.is_lts() and not shutil.which(KIRO_CLI_BIN):
+    # Every KAS chat runs Crew's own engine on Crew's own sign-in, so setup names
+    # that sign-in, never kiro-cli, in every edition.
+    if not _crew_signed_in():
         _header()
         print(
-            "  ℹ️  kiro-cli not found on PATH — install it (the agent backend) "
-            "and run 'kiro-cli login'.\n"
+            "  ℹ️  Kiro is not signed in. Sign in on the dashboard's Kiro account page, "
+            "or run 'kirocrew kas login'.\n"
         )
 
     return True
+
+
+def _crew_signed_in() -> bool:
+    """Whether Kiro Crew's own sign-in serves the engine. True when unknown: a hint
+    that cannot be checked is not printed."""
+    try:
+        from kiro_crew.agent_sdk.engine_sign_in import NONE, engine_sign_in
+
+        return engine_sign_in(warn=False).kind != NONE
+    except Exception:  # noqa: BLE001 - an unreadable vault prints no hint
+        return True
 
 
 def _find_electron_dir() -> Path | None:
@@ -1116,6 +1125,7 @@ def _setup_whatsapp() -> None:
     """
     from kiro_crew import extras
     from kiro_crew.config.paths import data_home
+    from kiro_crew.doctor_checks.render import _probe_file
     from kiro_crew.whatsapp.client import (
         default_db_path,
         neonize_available,
@@ -1142,9 +1152,34 @@ def _setup_whatsapp() -> None:
             print("     see Settings → Messaging Channels → WhatsApp")
 
     store = default_db_path(data_home())
+    # Doctor's WhatsApp row probes the store the same way, so the two cannot
+    # disagree about one store. ``_probe_file`` and not ``Path.exists()``, which
+    # raises a refused ``stat`` (the macOS agent sandbox's answer) on Python 3.12
+    # and 3.13. The Linux agent sandbox binds an empty stand-in over
+    # ``whatsapp/`` instead, so there an absent store proves nothing either.
+    present, refused = _probe_file(store)
+    masked = False
+    if not present and refused is None:
+        # Through the cron script facade, the import path its owner module names.
+        from kiro_crew.cron_script import _vault_is_masked
+
+        masked = _vault_is_masked(store.parent)
     # The gateway's own reading (`session_exists`): a store it cannot read counts.
-    if store.exists() and store_has_paired_device(store) is not False:
+    if present and store_has_paired_device(store) is not False:
         print(f"  ✅ A paired session store already exists: {store}")
+    elif refused is not None or masked:
+        reason = (
+            (refused.strerror or type(refused).__name__)
+            if refused is not None
+            else "hidden from this shell"
+        )
+        # Not "Not paired yet": that would send a paired operator to pair again.
+        print(f"  ⚠  Could not check the session store ({reason}): {store}")
+        print("     If this shell runs inside an agent sandbox, the sandbox hides it:")
+        print("     run 'kirocrew setup --whatsapp' from your own terminal to see")
+        print("     whether a device is paired.")
+        if refused is not None:
+            print("     Otherwise check the ownership and permissions of that folder.")
     else:
         print("  ℹ️  Not paired yet. Pairing is a QR scan from the dashboard:")
         print("     Settings → Messaging Channels → WhatsApp, with the gateway running.")

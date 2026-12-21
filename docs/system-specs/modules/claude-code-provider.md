@@ -28,7 +28,7 @@ PATCH allowlist, and `GET /api/config/schema` together
 this deployment cannot select to the Kiro harness. This boundary is load-bearing:
 `AcpProvider` rejects unknown harnesses, so normalization prevents a persisted or
 hand-edited value from becoming a startup failure.
-`TestConfigRoundTrip.test_unselectable_explicit_values_degrade_to_the_kiro_floor` exercises
+`TestConfigRoundTrip.test_unselectable_explicit_values_degrade_to_the_kas_floor` exercises
 that path, and `test_harness_parity.test_unselectable_backend_degrades_to_default`
 asserts the outcome against the live registry rather than a hardcoded verdict —
 which is why `claude` *survives* that gate instead of degrading.
@@ -36,7 +36,7 @@ which is why `claude` *survives* that gate instead of degrading.
 Selectable is not the same as usable, and it is not the same as permitted.
 Whether a *deployment* may pick a registered harness is answered by the
 `agent_backend` governance scope narrowing the registry
-(`apply_selectable_denials`, floored at `GOVERNANCE_FLOOR_BACKEND` = kiro-cli).
+(`apply_selectable_denials`, floored at `GOVERNANCE_FLOOR_BACKEND` = KAS).
 Whether a *machine* can run it is answered by `agent_sdk.probe_backend`.
 
 ## The Claude harness
@@ -103,9 +103,11 @@ A probe that itself fails reads `UNKNOWN`, never `MISSING`.
 Both operator-facing surfaces read that one verdict:
 
 - `kirocrew doctor` prints Claude Code's row — present, absent with the missing
-  components named, or uncheckable. When `agent.acp_backend` or
-  `agent.member_acp_backend` selects `claude`, a missing component is a ❌ row and
-  an issue (doctor exits 1), because every session on that role fails to spawn.
+  components named, or uncheckable. When a configured role selects `claude`
+  (`crewmate_harness.configured_harness_choices`: `agent.acp_backend`,
+  `agent.member_acp_backend`, a Bot's pin or an enabled failover member), a missing
+  component is a ❌ row and an issue (doctor exits 1), because every session on
+  that role fails to spawn.
   Otherwise it is an optional backend and never a hard failure; kiro-cli is the
   floor. An uncheckable probe is never an issue. Covered by
   `test/test_doctor_claude_backend.py`. Codex has a `codex-acp:` row with the
@@ -130,6 +132,44 @@ reads `claude code`. Nothing else is renamed. "Kiro Crew" is the product on ever
 harness, and the `~/.kiro/crew/...` paths the prompt names are the real data home
 (`KIROCREW_HOME`), which no `~/.claude/...` path stands in for. Pinned by
 `test/test_cc_prompt_branding.py`.
+
+### A named agent's own prompt
+
+Claude Code reads no Crew spec, so a named agent's `prompt` reached the model only
+through the context builder's `[AGENT SYSTEM PROMPT]` block, and a caller that
+streams a provider directly (an app's own agent runner) ran the agent with no prompt.
+The session envelope carries it (`acp/claude_spec_prompt.py`): the resolved
+prompt is `_meta.systemPrompt`, in place of
+Claude Code's coding preset when the spec declares `"tools": []` and as
+`{"append": ...}` to the preset otherwise. Left out for the default agent, a
+prompt-less spec, the managed contract pointer, a Bot's session, whose
+essentials carry the prompt, and a pinned-memory prompt, whose render records its
+intro as told. A prompt carrying Crew's placeholders, such as `{bot_name}` or the
+sub-agent cap, travels as the block's render on live readings
+(`render_live_contract`, the text KAS's wire prompt carries), so a caller with no
+block gets it filled; a render that fails or comes out empty sends none, and text
+the render only appends to travels as written. The text is recorded as the session's native
+`template://<agent>#prompt` document (the direct client's
+`_harness_native_documents`, the shared runtime's handle in `bind_session_handle`).
+A chat's first message still carries the block, so a chat on a named agent holds
+the prompt twice at its start. That copy is kept on purpose: a resumed claude
+session replays its messages and builds its envelope from the spec as it is then,
+which can leave the prompt out (one that gained a pinned-memory token), so the
+replayed first message is what keeps it. Resume, respawn and the session record
+work as on every other harness. A caller that streams the provider directly has
+no block and gets the prompt once. After a compaction, which keeps the system
+prompt, the block is left out when the turn's own agent has a record and its
+rendered prompt, whitespace-trimmed, starts with the trimmed recorded text at a
+line boundary; a conductor suffix after that boundary still travels in the block.
+The direct client reads back only the record for the agent it runs now, so after
+an agent switch the new agent's block is sent.
+A named agent's inline or `file://` prompt is read by the block's own reader
+(`ContextBuilder._load_agent_prompt`) for the session's project and pinned spec: a
+session pin wins, otherwise the spec is resolved by name with the project checkout
+first. The prompt-less and managed-prompt gates read that same selected spec. A
+checkout's prompt file is read only inside its project root, symlinks followed, and
+never from a credential or pseudo-filesystem path. A file that reader refuses is not
+sent. Pinned by `test/test_claude_spec_prompt.py`.
 
 ### Stale cloud credentials
 
@@ -270,10 +310,23 @@ than that budget, so there, in the flag, only a seed Crew governs carries them. 
 session's seed that the exclusion leaves out, recorded in this data home, carries the
 same rules; those equal to the session's own count as Crew's copy, not the project's
 (`_project_settings_restrictions_for`), both for the budget and for the pre-prompt
-re-read. A session whose own build failed, or a seed another data home wrote, has its
-copy read as the project's: carried inline, so on Windows such a session can fail to
-start. A Side Chat's seed carries them, so its seed matches a sibling's, while its
-envelope and its inline settings carry its own deny rules for the same paths instead.
+re-read. So does a seed Claude Code saved again: it adds a choice it saves there, such
+as a project MCP server turned off or a tool allowed for good, and its copy carried as
+the project's took the settings past 128 KiB, so the spawn failed with `E2BIG`. The
+file's content is the proof: with those choices dropped and Crew's key order back, it
+must be the bytes this data home recorded, so an owner's edit keeps every rule the
+project's. Only its asks
+equal to the session's own count as Crew's; its deny rules stay the project's, a
+crewmate worker's included. Even those asks stay while the settings carrying them fit
+one spawn's argument limit (`_CLAUDE_SETTINGS_ARG_LIMIT`: 32 pages on Linux,
+Windows' 32,767-character command line counted in UTF-16 code units, macOS's
+`ARG_MAX`), since a start there takes
+them and they keep the file's credential reads at the sensitive-path check; only past
+that limit does the budget leave them out. A session whose own
+build failed, or a seed another data home wrote, has its copy read as the project's:
+carried inline, so on Windows such a session can fail to start. A Side Chat's seed
+carries them, so its seed matches a sibling's, while its envelope and its inline
+settings carry its own deny rules for the same paths instead.
 Pinned by `test/test_claude_credential_ask_rules.py`.
 
 Claude's file-edit tools also ask before they write one of Crew's static write-protected
@@ -1624,6 +1677,40 @@ work dir alone, with no parent fallback (anthropics/claude-code#79111). A work d
 its own `.git` looks no higher, and the home folder is never a project (its `.claude`
 is the user tier), as the work dir or as a root.
 
+A yes for one checkout of a repository also covers another checkout of it, for each
+settings file, so a run worktree (subagent
+`isolate: "worktree"`, task runner, crewmate, code channel), which is a new folder each
+time and cannot be approved first, starts with the project tier the owner approved.
+`project_hooks_consent._same_repo_claude_keys` accepts another folder's `on` when it holds
+the same digest for that name, sits at the same path inside its checkout, and both name
+the same git common dir (`agent_sdk.linked_worktree.checkout_of`), so bare
+repositories side by side or `--separate-git-dir` stores in one folder stay apart. A `.git` file
+counts only when git's back-link holds: it names `<common>/worktrees/<name>`, whose
+`commondir` is `<common>` and whose `gitdir` points at this folder's own `.git` path (a
+`.git` symlink to another worktree's `.git` does not pass). Each of the three pointer
+files is opened only when it is a regular file, not a symlink, and read up to 4 KiB. A hand-made `.git` file, the
+same bytes in another repository, a non-git folder and an edit all still ask. A folder
+whose own record is `off` never takes a carried yes, nor does one turned off and since
+turned on only for KAS hooks: it is listed under the top-level `claude_project_off`
+(`[folder]`, ignored and kept by an older Crew) until its own Claude `on` covers every
+Claude settings file it holds; a folder whose `off` was saved before that list existed
+is added to it on such a KAS-only `on`. An `off` (the card or `kirocrew
+project-settings hold`) also pops, from every other checkout of the same repository, the
+Claude digest equal to this folder's current one for that name, so Off covers every
+checkout On covered; the turned-on row and the CLI hold line say so.
+The opencode / MiMo Code project-config yes (`harness_project_consented`) carries the
+same way, through the same `checkout_of`, per backend
+(`_same_repo_harness_keys`): an opencode repo with a plugin dir no longer refuses its
+run worktrees. Its record has no per-folder `off`, so a folder turned off for a backend
+is listed under the top-level `harness_project_off` (`{folder: [backend]}`, ignored and
+kept by an older Crew) and takes no carried yes until its own; `kirocrew
+project-settings hold` lists every backend, even one with no config there now, so
+config that comes back later stays held. The Claude Turn on row says the yes covers
+other worktrees of the repository with the same files. That list never drops a
+live folder's entry and never refuses an `off`: at the folder cap it first frees the
+entries of folders that no longer exist, and if it is still full the `off` still
+revokes the yes but leaves that folder unlisted (logged).
+
 `_claude_session_meta` then sends `settingSources` without the held tiers
 (`["user", "local"]` or `["user", "project"]`), carries the held files'
 `permissions.deny` and `ask` rules in `settings`, with any of the switches above set
@@ -1638,7 +1725,18 @@ servers inline (`claude_project_settings_gate.carry_held_rules`, the one merge t
 envelope uses too), or is refused on an adapter below the floor
 (`acp.claude_aux_settings.aux_claude_settings`, run inside `hold_session_params`'s
 Claude arm, so the Kiro construction path gains no step, H13); a
-request that already names `settingSources` is left as it is.
+request that already names `settingSources` is left as it is. When the held file is a seed
+Claude Code saved again (`client_claude_session._holds_crew_seed_claude_code_resaved`)
+and the adapter reports a release below 0.114.0, which puts settings on the command line,
+settings past one spawn's argument limit go without that seed's copy of Crew's
+write-protected asks, then, if still past the budget, its credential-path asks, with the
+chat session's one warning naming the last set dropped
+(`claude_aux_settings._without_resaved_seed_asks`, through the chat path's own
+`client_claude_file_asks._fit_inline_own_file_asks`), so Crew's own rules no longer take the
+request to `E2BIG`. A seed the hold could not read safely (`restrictions_unread`, or one
+that links to a sensitive path) is not read again for that check, so nothing is dropped.
+An ask another held file carries stays; on 0.114.0 and newer, or from
+a caller with no handshake version, every rule rides as before.
 Only a session that holds a file needs the session options for it, so an adapter below
 `CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION` refuses only that session
 (`_claude_session_needs_options`); a folder with no such file, or an approved one, starts

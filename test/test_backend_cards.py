@@ -506,7 +506,7 @@ def test_the_security_notes_are_the_confinement_and_credential_facts() -> None:
 
 def test_the_payload_carries_every_field_the_panel_reads() -> None:
     """The projection owns its own wire shape, so the shape is pinned here."""
-    payload = cards_mod.card_payload(ACP_BACKEND_KIRO)
+    payload = cards_mod.card_payload(ACP_BACKEND_KAS)
     assert set(payload) == {
         "capabilities",
         # The folded detail lines, same entry shape, outside the card's count.

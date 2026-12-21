@@ -304,6 +304,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _load_eval_scenarios,
         _load_failure,
         _load_user_scenarios,
+        _note_judge,
         _read_user_scenario,
         _run_eval,
         _run_eval_tasks,

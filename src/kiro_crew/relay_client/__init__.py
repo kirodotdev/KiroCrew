@@ -16,6 +16,8 @@ Modules, from the wire up:
 * :mod:`~kiro_crew.relay_client.ingress` -- the seam a relayed request reaches the
   Crew's web server through.
 * :mod:`~kiro_crew.relay_client.streams` -- one relayed request or WebSocket.
+* :mod:`~kiro_crew.relay_client.proxy_env` -- the environment proxy rule every
+  outbound dial follows.
 * :mod:`~kiro_crew.relay_client.connection` -- one host connection.
 * :mod:`~kiro_crew.relay_client.client` -- the loop that keeps a connection live.
 * :mod:`~kiro_crew.relay_client.lease` -- the host token source that holds this

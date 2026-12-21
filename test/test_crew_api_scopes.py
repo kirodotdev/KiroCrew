@@ -288,11 +288,13 @@ def test_the_routes_that_serve_an_app_credential() -> None:
         assert ROUTES[key].api_tier == PUBLIC
         assert set(ROUTES[key].entitlements) <= {*INSTALLED_ONLY_SCOPES.values(), *local}
     # The Public routes no app is served yet: a chat's items and its running turn,
-    # for the machine owner.
+    # for the machine owner, and bot messaging's routes, the owner's alone.
+    from kiro_crew.dashboard.crew_api_bot_messaging import OPERATIONS
+
     assert crew_api_auth.app_owner_only_routes() == {
         "/v1/crew/chats/{chat_id}/items",
         "/v1/crew/chats/{chat_id}/stream",
-    }
+    } | {path for _method, path in OPERATIONS}
 
 
 @pytest.mark.asyncio

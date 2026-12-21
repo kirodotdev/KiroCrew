@@ -69,7 +69,7 @@ on:
       - ".github/workflows/crew-image-build.yml"
   # The paths above are NOT provably complete, and this is the honest backstop
   # rather than a claim that they are. The build reaches outside the repository
-  # -- the AL2023 package set, PyPI, and the pinned kiro-cli tarball -- and the
+  # -- the AL2023 package set, PyPI, and the pinned AWS CLI and gh releases -- and the
   # image's own `import kiro_crew.cli` can be broken by any module in that
   # import graph. That last one is already exercised by every backend lane on
   # every PR, so widening the trigger to `src/kiro_crew/**` would run a

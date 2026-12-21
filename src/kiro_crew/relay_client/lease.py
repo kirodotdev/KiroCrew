@@ -82,7 +82,6 @@ from kiro_crew.bounded_read import bounded_read_regular_file
 from kiro_crew.credential_patterns import AWS_KEY_ID
 from kiro_crew.platform.context import redact_via_context
 from kiro_crew.relay_client.backoff import Backoff
-from kiro_crew.relay_client.connection import env_proxy_for
 from kiro_crew.relay_client.protocol import (
     ENDPOINT_ID_RE,
     PROTOCOL_VERSION,
@@ -90,6 +89,7 @@ from kiro_crew.relay_client.protocol import (
     host_url_problem,
     is_loopback_host,
 )
+from kiro_crew.relay_client.proxy_env import env_proxy_for
 from kiro_crew.relay_client.token_source import (
     HOST_TOKEN_NOT_ISSUED_YET,
     ConnectedPeople,

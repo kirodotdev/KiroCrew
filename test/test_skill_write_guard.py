@@ -274,8 +274,9 @@ class TestGetStaysOpen:
             "name": "demo",
             "content": "content",
             "hash": hashlib.sha256(b"content").hexdigest(),
+            "eol": "lf",
         }
-        loader.load_skill.assert_called_once_with("demo")
+        loader.load_skill.assert_called_once_with("demo", crlf_out=[])
 
 
 class TestSkillLifecycleEndpointsAreGated:

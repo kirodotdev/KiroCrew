@@ -141,13 +141,17 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
   const topics = useMemoryTopics()
   // The range filters on the time the list is sorted by: created under that sort, else updated.
   const dateField = view.sort === 'created' ? 'created' : 'updated'
-  // A quick range counts back from today, so it moves on at local midnight.
+  // The query changes only when the bounds it sends move, not with the day: a new
+  // query drops the picks, so a day change that moves no bound keeps them.
   const today = useLocalDay()
+  const sent = rangeBounds(view.range, dayDate(today) ?? undefined)
+  const since = sent?.since
+  const until = sent?.until
   const query = useMemo<MemoryRecordQuery>(() => {
-    const bounds = rangeBounds(view.range, dayDate(today) ?? undefined)
+    const bounds = since || until ? { ...(since ? { since } : {}), ...(until ? { until } : {}) } : null
     const filters = { ...filtersForKind(view.filters, view.kind), ...(bounds ? { ...bounds, ...(dateField === 'created' ? { date_field: 'created' as const } : {}) } : {}) }
     return activeFilterCount(filters) || bounds ? { q: view.q, kind: view.kind, filters } : { q: view.q, kind: view.kind }
-  }, [view.q, view.kind, view.filters, view.range, dateField, today])
+  }, [view.q, view.kind, view.filters, dateField, since, until])
   const records = useInfiniteQuery({
     queryKey: ['memory-records', store, query, sort, view.order, meaning, meaning && weak],
     initialPageParam: 0,

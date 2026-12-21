@@ -57,7 +57,6 @@ from ..sidecar import restore as restore_mod
 from ..sidecar.store import S3ObjectStore
 from . import backend as backend_mod
 from . import bundle as bundle_mod
-from . import kiro_login as kiro_login_mod
 from .process import ProcessGroup, spawn_process_group
 
 log = logging.getLogger("container.supervisor")
@@ -995,43 +994,11 @@ def run(settings: Settings, *, wait_for_shutdown=None) -> int:
     # bundle may ship config, and this has to win on the keys it sets) and before the
     # backend, which reads this file at boot: a transport it starts there is already
     # connected by the time anything else could object.
-    config_path = backend_mod.write_backend_config(settings)
-    # Then satisfy the SIGN-IN PROGRAM's own check, which is a separate question
-    # from whether this task has an identity, and which program that is depends on
-    # the config just written -- hence after it, not after the vault check.
-    #
-    # On the KAS bundle route (`agent.acp_backend` kas AND `agent.kas_bundle` on) the
-    # backend spawns the installed engine directly: there is no kiro-cli, no login
-    # check in front of the engine's credential request, and nothing to seed. Whether
-    # the engine is installed is the gateway's own readiness gate's question
-    # (`kiro_prerequisite_service`), which names a missing engine on every turn.
-    #
-    # Everywhere else `kiro-cli acp` validates its own credential store before it
-    # offers an ACP handshake, so on a store it has never signed into it exits rc=1
-    # "You are not logged in" and the `_kiro/auth/getAccessToken` request the vault
-    # answers is never reached: the container serves /health 200 and answers every
-    # dashboard turn with a 503. The row written here is a NON-SECRET sentinel, not a
-    # copy of the credential -- Crew is the auth owner and the engine asks the host
-    # for the token it uses, so what the store needs is the answer to "has this been
-    # signed into", which carries nothing worth reading.
-    #
-    # AFTER the vault check, because the order is what makes each refusal say the
-    # right thing: no identity is that check's verdict, and this one's is that the
-    # sign-in program would refuse to start. All are startup refusals, because the
-    # thing they prevent is a container that starts and then 503s every turn.
-    #
-    # Handed `env`, NOT this process's own environment. The kiro-cli step spawns
-    # kiro-cli to ask its login check a question; `env` is the dictionary
-    # `build_backend_env` scrubbed of both credential shapes, and it carries the same
-    # HOME, so the store resolves to the same path either way. (This process's own
-    # environment has been scrubbed too by now, above; handing the backend's copy
-    # keeps the seam the same whatever runs before it.)
-    if kiro_login_mod.kas_bundle_route(config_path):
-        log.info(
-            "KAS bundle route: kiro-cli's login store is not seeded (no kiro-cli on this route)"
-        )
-    else:
-        kiro_login_mod.seed_kiro_cli_login(env=env)
+    backend_mod.write_backend_config(settings)
+    # Nothing else stands between the vault and the engine: the image carries no
+    # kiro-cli, so the backend spawns Kiro Crew's own KAS engine, whose credential
+    # request the vault seeded above answers. No sign-in program keeps a store of
+    # its own here to satisfy.
 
     # 1. Claim writer ownership in shared storage, THEN restore, THEN the backend. The
     #    claim is first because restoration takes the authority pair before any writer

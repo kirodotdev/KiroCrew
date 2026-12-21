@@ -443,10 +443,11 @@ def _leave_for_next_start_impl(
     stop, its deadline, a limit) is not the shutdown's: it is reported now, with
     the tombstone its arm writes.
 
-    The in-app restart (``_restart_gateway``) closes the sessions and re-execs
-    without calling ``cancel_all``, so ``_shutting_down`` stays False there and
-    the session manager's ``final_drain_started`` is what says its ``close_all``
-    began; an update pause also closes that manager, but it resumes, and is not a
+    The in-app restarts (``_restart_gateway``, the Slack ``/kirocrew restart``)
+    close the sessions before they call ``cancel_all``, so ``_shutting_down`` is
+    still False while ``close_all`` ends a run, and the session manager's
+    ``final_drain_started`` is what says its ``close_all`` began; an update pause
+    also closes that manager, but it resumes, and is not a
     final drain. The tail passes the stop its turn ended on, which is the
     shutdown's only when it is the drain's cancel: acked (``cancelled``), or
     unanswered while the runtime outlived it (``error: cancel unacked``). A reap
@@ -530,7 +531,7 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
         _trace_root = trace_subagents.bind_child(info)
         # Before the session starts: a KAS session states background jobs on, and the
         # run reads the turns its jobs' ends start before it ends
-        # (``agent_sdk.background_settle``). Off while the preview is.
+        # (``agent_sdk.background_settle``).
         from kiro_crew.agent_sdk import background_settle
 
         background_settle.admit(session_key)
@@ -967,6 +968,7 @@ async def _touch_activity_impl(self: RunEventCoordinator, info: SubagentInfo) ->
     if info._stall_oracle is not None:
         info._stall_oracle = info._stall_oracle.fresh()
     info._stall_gen += 1
+    info._stall_notice_owed = None
     if info.stalled:
         info.stalled = False
         await self._manager._fire_event("subagent_stalled", info, {"stalled": False})
@@ -987,6 +989,7 @@ async def _fire_event_impl(
     # restarts, so the reaper needs two fresh sweeps to flag it again.
     if etype in ("subagent_retrying", "subagent_recovering"):
         info.stalled = False
+        info._stall_notice_owed = None
         info._stall_suspect_at = 0.0
     if self._manager._on_event:
         try:

@@ -119,6 +119,21 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     crew_api_chat_names.ITEMS_PATH: "crew_api.chats.items.list",
     # The running turn of one chat (crew_api_chat_stream_route), the owner only.
     crew_api_chat_names.PATH + "/{chat_id}/stream": "crew_api.chats.stream.read",
+    # Bot messaging for the Bot page (crew_api_bot_messaging): owner only, never an app.
+    # Each path's handlers audit under their own names (crew_api_bot_messaging.OPERATIONS).
+    "/v1/crew/bot-messaging/users": "crew_api.bot_messaging.users.list",
+    "/v1/crew/bot-messaging/conversations": "crew_api.bot_messaging.conversations.list",
+    "/v1/crew/bot-messaging/conversations/{conversation_id}/messages": "crew_api.bot_messaging.messages.create",
+    "/v1/crew/bot-messaging/conversations/{conversation_id}/read": "crew_api.bot_messaging.read.mark",
+    "/v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}": (
+        "crew_api.bot_messaging.reactions.add"
+    ),
+    "/v1/crew/bot-messaging/channels": "crew_api.bot_messaging.channels.create",
+    "/v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}": (
+        "crew_api.bot_messaging.members.add"
+    ),
+    "/v1/crew/bot-messaging/conversations/{conversation_id}/bots/{bot}/listen": "crew_api.bot_messaging.listen.set",
+    "/v1/crew/bot-messaging/status": "crew_api.bot_messaging.status.read",
     # The path's GET lists, under its own name (crew_api_artifacts.LIST_OPERATION).
     "/v1/crew/artifacts": "crew_api.artifacts.create",
     # Not a ``.read``: ``ArtifactStore.get`` can write to the artifact's record.

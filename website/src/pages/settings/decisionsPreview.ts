@@ -92,6 +92,15 @@ export const DECISIONS_NUDGE_WAKE_POINT = 'nudge.wake'
 export const DECISIONS_BROWSER_STEP_POINT = 'browser.step'
 
 /**
+ * The point that tells whether an utterance the desktop agent's hands-free session
+ * heard was meant for it (`computer_use/desktop_agent/addressed.py`).
+ *
+ * Named here for the same cross-layer reason: the Decisions card lists it, so the
+ * person can see that what is said near the agent may reach the decision model.
+ */
+export const DECISIONS_VOICE_ADDRESSED_POINT = 'voice.addressed'
+
+/**
  * Config path of the sampling share. One of the six `decisions.*` values the config
  * PATCH accepts, beside the three `model_route` tiers and the two `nudge_wake` keys;
  * the address and the credential are deliberately not among them.
@@ -167,6 +176,8 @@ export const DECISIONS_API_KEY_SECRET = 'TYPESAFE_API_KEY'
 export const POINT_ACTIVE = 'active'
 /** Consent stands, but this point's own egress category was never granted. */
 export const POINT_NEEDS_SCOPE = 'needs_scope'
+/** Everything is granted, but the selected model answers slower than this point waits. */
+export const POINT_TOO_SLOW = 'too_slow'
 /** Nothing is sent: no consent, a moved endpoint, or a governance pin. */
 export const POINT_OFF = 'off'
 
@@ -176,7 +187,7 @@ export interface DecisionPointRow {
   id: string
   /** The keystone scope this point needs beyond consent itself, or `null`. */
   needsScope: string | null
-  /** One of the three statuses above. An id this build does not know reads as `off`. */
+  /** One of the four statuses above. An id this build does not know reads as `off`. */
   status: string
   /**
    * Which lane would answer, on the one point that has two. `null` on every other
@@ -267,7 +278,8 @@ export interface DecisionsView {
   bucket: number | null
   /**
    * Whether the owner consented to sending TOOL-CALL ARGUMENTS — the extra egress
-   * category `tool.risk` needs, and the only thing that lets it run.
+   * category a sub-agent start's `model.route` question carries, and the only
+   * thing that lets that question be asked.
    *
    * Read from the keystone's own answer rather than inferred from `enabled`: a
    * consent recorded before this scope existed reads `false` here, which is
@@ -301,6 +313,12 @@ export interface DecisionsView {
    * false and the card draws the switch off.
    */
   nudgeEvidence: boolean
+  /**
+   * Whether the owner granted `voice.addressed` its scope: what is said near the
+   * desktop agent. An exact literal `true` again, so a keystone written before this
+   * scope existed reads false and the card draws the switch off.
+   */
+  desktopText: boolean
   /**
    * The two `browser.step` scopes: the page OUTLINE of the agent's tab, and
    * SCREENSHOTS of it. Read as the server reports them: both are reported true when
@@ -341,6 +359,7 @@ const UNSUPPORTED: DecisionsView = {
   compaction: false,
   memoryText: false,
   nudgeEvidence: false,
+  desktopText: false,
   browser: false,
   browserImages: false,
   historyBudget: 0,
@@ -396,6 +415,7 @@ export function readConsent(body: unknown): Omit<DecisionsView, 'bucket' | 'poin
       compaction: false,
       memoryText: false,
       nudgeEvidence: false,
+      desktopText: false,
       browser: false,
       browserImages: false,
       historyBudget: 0,
@@ -424,6 +444,9 @@ export function readConsent(body: unknown): Omit<DecisionsView, 'bucket' | 'poin
   // `compaction` on purpose: that yes covered the owner's OWN transcript at their own
   // agent's compaction, and this one covers rows from sessions the loop watches.
   const nudgeEvidence = root.nudge_evidence === true
+  // An exact `true` on the same terms: what is said near the desktop agent may be
+  // talk between people, which no other yes covers.
+  const desktopText = root.desktop_text === true
   // Exact `true`s as well; an older gateway omits both and they read as off.
   const browser = root.browser === true
   const browserImages = root.browser_images === true
@@ -443,6 +466,7 @@ export function readConsent(body: unknown): Omit<DecisionsView, 'bucket' | 'poin
     compaction,
     memoryText,
     nudgeEvidence,
+    desktopText,
     browser,
     browserImages,
     historyBudget,
@@ -475,6 +499,22 @@ export function readModelRoute(config: unknown): Record<string, string> {
     out[tier] = typeof raw === 'string' ? raw : ''
   }
   return out
+}
+
+/**
+ * Whether `decisions.model_route_derive` is on, out of a `GET /api/config/kirocrew`
+ * body. Config-only and off by default.
+ *
+ * It is what routes a sub-agent start at all (`routed_spawn_model` returns before
+ * asking anything while it is off), so the `tool_args` switch that consents to that
+ * request is drawn only while this reads `true`. Only a literal `true` counts,
+ * because `gate.model_route_derive` accepts nothing else: a hand-edited `"true"` or
+ * `1` leaves every start unrouted, and a switch drawn for it would gate nothing.
+ */
+export function readModelRouteDerive(config: unknown): boolean {
+  const root = asRecord(config)
+  const decisions = root ? asRecord(root.decisions) : null
+  return decisions?.model_route_derive === true
 }
 
 /**

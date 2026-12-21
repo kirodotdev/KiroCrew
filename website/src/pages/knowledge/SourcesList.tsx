@@ -21,8 +21,9 @@ import { fetchDashboardConfig } from '../../api/dashboardConfigQuery'
 import { servedUploadMb } from '../../utils/fileTokens'
 import { pathBasename } from '../../utils/pathBasename'
 import { pathForFile, canPickFolderNatively } from '../../lib/electron'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
 import StatusNotice from '../../components/StatusNotice'
+import TruncatedText from '../../components/TruncatedText'
 import { ConfigSetCommandRow } from '../../components/settingRef/CopyCommandButton'
 import { useConfigSetHintsV1 } from '../../hooks/useGatewayPlatform'
 import { RadioChipGroup, radioChip } from '../../components/RadioChipGroup'
@@ -353,14 +354,19 @@ export function FolderProgress({ sourceId }: { sourceId: string }) {
             : i18nT('components.fileChangeChips.show_more_count', { count: hiddenRead })}
         </Btn>
       )}
-      {/* Failed files */}
+      {/* Failed files. No hand-off: the ignore-pattern box just above holds an
+          unsaved pattern draft, which navigating to the chat would discard. */}
       {failed.map(f => (
-        <div key={f.file_path} className="flex items-center gap-1.5 text-[12px]">
-          <AlertCircle size={11} className="text-danger" />
-          <span className="text-text truncate flex-1" title={f.error_message || ''}>{pathBasename(f.file_path)}</span>
-          <span className="text-[10px] text-danger truncate max-w-[120px]">{f.error_message}</span>
-          <button onClick={() => retryMutation.mutate(f.file_path)} className="text-[10px] text-accent hover:underline">{i18nT('pages.knowledge.sourcesList.retry')}</button>
-          <button onClick={() => skipMutation.mutate(f.file_path)} className="text-[10px] text-muted hover:underline">{i18nT('pages.knowledge.sourcesList.skip')}</button>
+        <div key={f.file_path} className="text-[12px]">
+          <div className="flex items-center gap-1.5">
+            <AlertCircle size={11} className="text-danger" />
+            <span className="text-text truncate flex-1">{pathBasename(f.file_path)}</span>
+            <HiddenWhileWaiting message={f.error_message}><button onClick={() => retryMutation.mutate(f.file_path)} className="text-[10px] text-accent hover:underline">{i18nT('pages.knowledge.sourcesList.retry')}</button></HiddenWhileWaiting>
+            <button onClick={() => skipMutation.mutate(f.file_path)} className="text-[10px] text-muted hover:underline">{i18nT('pages.knowledge.sourcesList.skip')}</button>
+          </div>
+          {/* The reason takes its own line under the name, so however long it
+              is, it never narrows the name that tells two failed files apart. */}
+          <ErrorNotice variant="inline" showIcon={false} className="ml-[17px]" message={f.error_message} />
         </div>
       ))}
       {/* No hand-off: the ignore-pattern box just above holds an unsaved
@@ -1179,9 +1185,7 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
                   </div>
                 )}
                 <div className="text-[11px] text-muted flex items-center gap-1.5 min-w-0">
-                  <span className="truncate" title={s.uri || s.source_type}>
-                    {s.source_type}{s.uri ? ` · ${s.uri}` : ''}
-                  </span>
+                  <TruncatedText full={s.uri ? `${s.source_type} · ${s.uri}` : s.source_type} />
                   {s.source_type === 'local_file'
                     ? <span className="inline-flex items-center gap-0.5 text-ok shrink-0" title={i18nT('pages.knowledge.sourcesList.auto_watches_for_file_changes_every_5_min')}><Circle className="lucide-inline scale-75" fill="currentColor" strokeWidth={0} />{i18nT('pages.knowledge.sourcesList.auto')}</span>
                     : isFolderType

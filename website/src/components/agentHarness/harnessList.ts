@@ -16,22 +16,22 @@ const STRANDS = 'strands'
  * flight. An agent absent from this list still gets a row once a server answer
  * names it, labelled with its `policy_id`.
  */
-const NAMED = [KAS, KIRO, CLAUDE]
+const NAMED = [KAS, CLAUDE]
 
 /**
  * The harnesses listed first, in this order; the rest follow by `policy_id`. KAS
- * leads because it is the default, and Strands sits directly under the two Kiro
- * harnesses by the owner's ruling.
+ * leads because it is the default, and Strands sits directly under it by the
+ * owner's ruling.
  */
-const PINNED_ORDER = [KAS, KIRO, STRANDS]
+const PINNED_ORDER = [KAS, STRANDS]
 
 /**
- * The harnesses that never carry the Experimental tag: the default a new install
- * runs (`DEFAULT_ACP_BACKEND`) and Kiro CLI, the all-supported governance floor.
- * Only the default gets the Recommended tag; keying it on the constant keeps the
- * page from naming a different harness than the one a new user is on.
+ * The harness that never carries the Experimental tag: the default a new install
+ * runs (`DEFAULT_ACP_BACKEND`), which also gets the Recommended tag; keying it on
+ * the constant keeps the page from naming a different harness than the one a new
+ * user is on.
  */
-export const stable = (value: string) => value === DEFAULT_ACP_BACKEND || value === KIRO
+export const stable = (value: string) => value === DEFAULT_ACP_BACKEND
 
 /**
  * The one harness list Settings > Agent Harness and first-run setup both read:
@@ -39,16 +39,12 @@ export const stable = (value: string) => value === DEFAULT_ACP_BACKEND || value 
  * install and use verdict, its display name and its status sentence. Pure: the
  * caller owns the queries and passes their answers in.
  */
-export function harnessList({ backends, selectable, current, kiroCliRunsOnKas = false }: {
+export function harnessList({ backends, selectable, current }: {
   backends: AcpBackendProbe[] | undefined
   /** The `agent.acp_backend` schema enum; `undefined` while it is in flight. */
   selectable: string[] | undefined
   /** The configured harness, which always keeps a row. */
   current: string
-  /** The probe's `kiro_cli_runs_on_kas` (or `kiro_selection_runs_on_kas`, the saved
-   *  Kiro CLI pick already does): a Kiro CLI pick would run on KAS on this computer.
-   *  Unknown counts as no, so the Kiro CLI row stays. */
-  kiroCliRunsOnKas?: boolean
 }) {
   /**
    * This machine's verdict for one backend, or `undefined` when there is none —
@@ -160,15 +156,13 @@ export function harnessList({ backends, selectable, current, kiroCliRunsOnKas = 
   const listed = candidates.filter(value => offered.includes(value) || buildExcluded(value))
 
   /**
-   * Kiro CLI gets no row of its own while Kiro Agent can be picked and a Kiro CLI
-   * pick would run on KAS here: Kiro Agent's Engine control already runs it on
-   * kiro-cli (decision 2026-10-28-a-kiro-cli-choice-runs-on-kas). The row stays when
-   * it is the saved choice, so nobody loses sight of what runs; when Kiro Agent is
-   * not offered (a policy that denies KAS leaves Kiro CLI as the floor); and when a
-   * Kiro CLI pick keeps the v2 launch (a kiro-cli without v3, the bundle route).
+   * The removed Kiro CLI harness gets no row: a saved Kiro CLI choice runs on
+   * Kiro Agent (decision 2026-12-17, Kiro Crew runs only its own KAS engine), and
+   * the gateway reports it as Kiro Agent, whose row shows what runs. A `current`
+   * that still names it (a gateway older than this page) keeps its row, so the
+   * panel never lists no active harness.
    */
-  const rows = listed.filter(value =>
-    value !== KIRO || value === current || !offered.includes(KAS) || !kiroCliRunsOnKas)
+  const rows = listed.filter(value => value !== KIRO || value === current)
 
   /**
    * Installed === 'missing' is the only verdict that disables. `'unknown'` and an

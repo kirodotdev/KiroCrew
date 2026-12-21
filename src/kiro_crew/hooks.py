@@ -909,6 +909,12 @@ _TITLE_ONLY_GRANT_NOTED_CAP = 512
 _TOOL_REGEX_CACHE_MAX = 1024
 _tool_regex_cache: OrderedDict[tuple[str, str], bool] = OrderedDict()
 _tool_regex_cache_lock = threading.Lock()
+#: While a dashboard chat fires a call's hooks, each regex tool matcher that could not
+#: be evaluated for the call, so the chat can name the hooks that did not run. Unset
+#: everywhere else, where the log line is the only record.
+_unevaluated_tool_regexes: ContextVar[list[str] | None] = ContextVar(
+    "kirocrew_unevaluated_tool_regexes", default=None
+)
 
 
 _unc_data_home_root_cache: tuple[tuple[object, ...], Path | None] | None = None
@@ -1292,6 +1298,11 @@ _AUDIT_ONLY_READ_IDS: dict[str, str] = {
     # best-effort for the same reason (no bytes returned). The url is never
     # logged, only the hash.
     "mcp_discovery.kas_grant_presence": "<data_home>/kas/mcp-grants/.vault/secrets.enc",
+    # A CONTENT read at the computed names above, which no fixed allowlist path can
+    # name: ``mcp_grant_import`` reads kiro-cli's token and registration pair once per
+    # install that used Kiro CLI, to copy it into the grant vault. Audited per file on
+    # every outcome, fail-closed on success (the file is dropped); logs no value or url.
+    "mcp_grant_import.kiro_cli_sign_in": ".aws/sso/cache/<sha256(mcp_url)>.{token,registration}.json",
 }
 
 

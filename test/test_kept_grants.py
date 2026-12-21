@@ -12,6 +12,7 @@ and the recorders reset, and a new ``SafetyOverride`` singleton.
 
 from __future__ import annotations
 
+import errno
 import json
 import signal
 import stat
@@ -248,6 +249,43 @@ class TestTheUserStopMark:
         assert published == []
         # Nothing is left for a boot to restore either.
         assert not (home / kept_grants.KEPT_GRANTS_LEAF / "x.json").exists()
+
+    def test_a_failed_sync_keeps_the_record_a_later_write_put_in_place(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        lock = threading.Lock()
+        current = [1]
+        real_sync = kept_grants._sync_dir
+
+        def _newer_write_then_refuse(directory, **kwargs) -> None:
+            # A newer change renames its own record and syncs it, then this sync fails.
+            monkeypatch.setattr(kept_grants, "_sync_dir", real_sync)
+            current[0] = 2
+            assert kept_grants.commit_then_publish(
+                "x.json", "chats", lambda: {"a": 2}, lock=lock, still=lambda: current[0] == 2
+            )
+            raise OSError("refused")
+
+        monkeypatch.setattr(kept_grants, "_sync_dir", _newer_write_then_refuse)
+        assert (
+            kept_grants.commit_then_publish(
+                "x.json", "chats", lambda: {"a": 1}, lock=lock, still=lambda: current[0] == 1
+            )
+            is False
+        )
+        assert kept_grants.read_record("x.json", "chats") == {"a": 2}
+
+    def test_a_best_effort_sync_logs_a_folder_lookup_the_disk_refuses(self) -> None:
+        def _eio() -> bool:
+            raise OSError(errno.EIO, "I/O error")
+
+        unreadable = SimpleNamespace(is_dir=_eio)
+        try:
+            kept_grants._sync_dir(unreadable, best_effort=True)
+        except OSError as e:
+            pytest.fail(f"a best-effort sync raised: {e}")
+        with pytest.raises(OSError):
+            kept_grants._sync_dir(unreadable, best_effort=False)
 
     def test_a_repeat_stop_that_stops_nothing_keeps_the_first_stops_mark(self, home: Path) -> None:
         kept_grants.run_user_stop(lambda: None, via="cli")

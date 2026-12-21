@@ -181,6 +181,8 @@ class TestHostsFileWarmUp:
         monkeypatch.setattr(_argv_floor, "_OWN_HOST_RESOLVE_DONE", False)
         monkeypatch.setattr(_argv_floor, "_NETLINK_ADDRS_PUBLISHED", False)
         monkeypatch.setattr(_argv_floor, "_linux_netlink_addresses", netlink)
+        # On Linux an empty read counts a miss; teardown puts the process-wide count back.
+        monkeypatch.setattr(_argv_floor, "_NETLINK_MISSES", 0)
 
     def _big_hosts(self, monkeypatch, text, name="hosts"):
         """A hosts file one byte over the in-call parse cap."""

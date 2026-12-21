@@ -265,6 +265,7 @@ _MAIN_ROW_KEYS = {
     *work_ledger.WorkItem().to_dict(),
     "orphaned",
     "stale",
+    "awaits_person",
     "acceptance_concrete",
     "unpatrolled",
     "pending_overdue",
@@ -560,6 +561,32 @@ def test_a_peer_that_ignores_work_item_has_its_slot_closed_and_is_refused(record
         assert peer.calls[-1]["method"] == "DELETE"
         assert peer.calls[-1]["path"] == f"api/chat/slots/{PEER_SLOT}"
         assert work_ledger.read_work_item(CONDUCTOR, item_id).worker_session_key is None
+
+    asyncio.run(go())
+
+
+def test_a_work_item_create_with_no_title_sends_the_items_title_in_the_create(recorded, peer):
+    """The item's scrubbed title rides the create; no rename follows it."""
+
+    async def go() -> None:
+        await _record(CONDUCTOR, {"action": "goal", "goal": "ship it", "round": 1})
+        _s, body = await _record(
+            CONDUCTOR,
+            {"action": "create", "title": f"port {PLANTED}", "acceptance": ACCEPTANCE},
+        )
+        item_id = body["item"]["item_id"]
+        state = _state(peer)
+        result = await crew_routes._create(
+            state, peer, CONDUCTOR, CREW, {"work_item": item_id}, board=CONDUCTOR
+        )
+        crew_routes._DISPATCHED.pop(state, None)
+        creates = [c for c in peer.calls if c["method"] == "POST"]
+        assert [c["path"] for c in creates] == ["api/chat/slots"]
+        sent = creates[0]["body"]
+        assert PLANTED not in sent["title"] and sent["title"].startswith("port ")
+        assert sent["title"] == sent["work_item"]["title"]
+        assert not [c for c in peer.calls if c["path"].endswith("/title")]
+        assert result["title"] == work_ledger.read_work_item(CONDUCTOR, item_id).title
 
     asyncio.run(go())
 
@@ -931,6 +958,89 @@ def test_a_same_second_report_with_new_fields_is_not_mistaken_for_one_filed(reco
         )
         row = _row(await _read(peer), item_id)
         assert row["reason"] == "approval" and row["artifacts"] == {"pr": "12"} and row["pr"] == 12
+
+    asyncio.run(go())
+
+
+def _deliverable_wakes(item_id: str) -> list[str]:
+    """The deliverable wakes one patrol tick of the hub's conductor names for *item_id*."""
+    probe = WorkLedgerProbe()
+    ctx = SimpleNamespace(
+        message=json.dumps({"conductor": CONDUCTOR}), job=SimpleNamespace(id="loop-1")
+    )
+    probe.identity(ctx)
+    return [
+        o.brief for o in probe.observe(ctx).observations if f"item={item_id} deliverable" in o.brief
+    ]
+
+
+def test_a_peer_deliverable_reaches_the_hub_item_and_wakes_its_conductor_once(recorded, peer):
+    at = "2026-10-29T10:00:00+00:00"
+
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        peer.report(
+            "progress",
+            "shots saved",
+            at,
+            deliverables=[{"seq": 1, "ref": "/tmp/shots/a.png", "at": at}],
+        )
+        row = _row(await _read(peer), item_id)
+        assert [(d["seq"], d["ref"]) for d in row.get("deliverables", [])] == [
+            (1, "/tmp/shots/a.png")
+        ]
+        assert _deliverable_wakes(item_id) == [
+            f"[work-ledger wake] item={item_id} deliverable new=1 seq=1 status=progress"
+        ]
+        # A repeat read of the same copy files nothing and wakes nobody.
+        await _read(peer)
+        assert len([d for _u, d in recorded if d.get("actor") == "worker"]) == 1
+        assert _deliverable_wakes(item_id) == []
+        # The board copy carries the row, so the push reads its seq from the fold too.
+        assert fold_recorded(recorded)["items"][item_id]["deliverables"][0]["seq"] == 1
+
+    asyncio.run(go())
+
+
+def test_a_copy_that_differs_only_by_its_rows_is_not_filed_again(recorded, peer):
+    first, again = "2026-10-29T10:00:00+00:00", "2026-10-29T11:00:00+00:00"
+
+    def worker_entries() -> int:
+        return len([d for _u, d in recorded if d.get("actor") == "worker"])
+
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        peer.report("done", "built", first)
+        await _read(peer)
+        status, body = await _record_via(
+            peer, {"action": "verdict", "item_id": item_id, "verdict": "fail"}
+        )
+        assert status == 200, body
+        filed = worker_entries()
+        # A row the copy held before this hub carried rows, at the stamp already
+        # filed: the same report, so nothing files again and the fail stands.
+        peer.work_item["deliverables"] = [{"seq": 1, "ref": "/tmp/a.png", "at": first}]
+        row = _row(await _read(peer), item_id)
+        assert row["verdict"] == "fail" and not row.get("deliverables")
+        assert worker_entries() == filed
+        # The next report brings every row in, numbered by the hub, with one wake.
+        peer.report(
+            "progress",
+            "rebuilding",
+            again,
+            deliverables=[
+                {"seq": 2, "ref": "/tmp/b.png", "at": again},
+                {"seq": 1, "ref": "/tmp/a.png", "at": first},
+            ],
+        )
+        row = _row(await _read(peer), item_id)
+        assert [(d["seq"], d["ref"]) for d in row.get("deliverables", [])] == [
+            (2, "/tmp/b.png"),
+            (1, "/tmp/a.png"),
+        ]
+        assert _deliverable_wakes(item_id) == [
+            f"[work-ledger wake] item={item_id} deliverable new=2 seq=1-2 status=progress"
+        ]
 
     asyncio.run(go())
 

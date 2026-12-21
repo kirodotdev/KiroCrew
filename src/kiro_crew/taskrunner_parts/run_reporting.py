@@ -261,12 +261,12 @@ async def _extract_lesson(self: TaskRunner, task: Task, run: Project | None = No
         else:
             if lesson_store is None:
                 return
-            # Offloaded for the same reason as write_lesson above, and now
+            # Offloaded for the same reason as write_lesson above, and
             # necessarily so: LessonStore locks per PATH, so instances in
             # different components share one lock. A dashboard writer holding
             # it across its read-and-rewrite would stall this loop if save()
-            # ran here. The lock is what makes the write atomic, so the fix is
-            # to move the caller off the loop rather than to weaken it.
+            # ran here. The lock is what makes the write atomic, so the save
+            # runs off the loop rather than under a weaker lock.
             outcome = await asyncio.to_thread(
                 lesson_store.save,
                 Lesson(

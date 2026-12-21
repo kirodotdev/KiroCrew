@@ -387,3 +387,42 @@ class TestConsumedOnce:
         assert len(rows) == 2
         assert _strip_of(rows[0]) == [STRIP]
         assert _strip_of(rows[1]) is None
+
+
+class TestARowTheRetiredToolRiskPointStamped:
+    """A tool row an older build stamped with ``meta.decisions_tool_risk`` still loads.
+
+    Nothing reads or writes that key now; the transcript keeps what it holds, and the
+    client draws no badge for it. The line is written as the older build wrote it, so
+    the read is the one a person reopening that chat gets.
+    """
+
+    _OLD_META = {
+        "tool_call_id": "tc-1",
+        "decisions_tool_risk": {
+            "point": "tool.risk",
+            "tier": "risky",
+            "p": 0.88,
+            "tool": "bash",
+            "flagged": True,
+        },
+    }
+
+    def test_the_old_line_reads_back_as_the_tool_row_it_was(self, tmp_path):
+        log = ConversationLog(base_dir=tmp_path)
+        log.append("dashboard:chat-1", "user", "clean up /data")
+        transcript = next(tmp_path.rglob("*.jsonl"))
+        line = {"role": "tool", "content": "bash", "ts": "", "meta": self._OLD_META}
+        with transcript.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(line) + "\n")
+
+        rows = ConversationLog(base_dir=tmp_path).read_messages("dashboard:chat-1")
+        tool = [r for r in rows if r.get("role") == "tool"]
+        assert len(tool) == 1 and tool[0]["content"] == "bash"
+        assert tool[0]["meta"]["tool_call_id"] == "tc-1"
+
+    def test_saving_the_old_row_again_does_not_fail(self):
+        entry = _build_message_entry_uncached(
+            {"role": "tool", "content": "bash", "meta": dict(self._OLD_META)}
+        )
+        assert entry is not None and entry["content"] == "bash"

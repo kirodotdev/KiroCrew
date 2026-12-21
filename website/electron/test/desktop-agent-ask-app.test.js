@@ -1,12 +1,15 @@
 "use strict";
 
-// The Ask app's two ways into the desktop agent's owner: `ask()`, which the
-// deep-link handler calls for `kirocrew://ask`, and Settings' Open
+// The Ask app's ways into the desktop agent's owner: `ask()`, which the
+// deep-link handler calls for `kirocrew://ask`, `askAppQuit()`, which it calls
+// for the Ask app's Quit (`kirocrew://ask/quit`), and Settings' Open
 // (`desktop-agent:open-ask-app`), which starts the Ask app nested in this one
 // (runtime/desktop-agent/ask-app.js). An ask shows the panel as the tray's Ask
 // does, except that the panel hears a summon, never the shortcut, so a click
 // is never a listen, a send or a stop (DesktopAgentPage.summon.test.tsx). The
-// Ask app's Quit only quits the Ask app: the panel keeps its own Stop and hide.
+// Ask app's Quit ends the panel's listening as a hidden window does
+// (DesktopAgentPage.handsFree.test.tsx), and the panel keeps its own Stop and
+// hide.
 
 const fs = require("node:fs");
 const path = require("node:path");
@@ -180,7 +183,10 @@ test("an ask during a run only shows the panel: no summon, no stop, the keys sta
   assert.equal(h.agent.ask(), true);
   assert.equal(win.visible, true);
   assert.equal(focused(win), before);
-  assert.deepEqual(sentChannels(win.webContents), ["desktop-agent:summon"]);
+  assert.deepEqual(
+    sentChannels(win.webContents), ["desktop-agent:summon", "desktop-agent:panel-hidden"],
+    "the first ask's summon and the hide, and no summon for this ask",
+  );
   assert.deepEqual(h.gateway.seen(), []);
 });
 
@@ -202,12 +208,61 @@ test("an ask the panel may not answer is false and opens nothing", BOUNDED, asyn
   assert.equal(gone.made.length, 0);
 });
 
-test("the owner takes no close from the Ask app: a run and the panel are the panel's to stop and hide", BOUNDED, async () => {
+const HIDDEN = "desktop-agent:panel-hidden";
+const hiddenNotices = (wc) => sentChannels(wc).filter((channel) => channel === HIDDEN).length;
+
+test("the Ask app's Quit ends the panel's listening and nothing else: the panel stays and the gateway hears nothing", BOUNDED, async () => {
+  const h = await turnedOn();
+  assert.equal(h.agent.ask(), true);
+  const win = h.panel();
+  await win.webContents.loaded;
+  win.webContents.emit("did-finish-load");
+  assert.equal(await h.invoke("desktop-agent:state", win.webContents, { live: false, listening: true }), true);
+  assert.equal(hiddenNotices(win.webContents), 0);
+  h.agent.askAppQuit();
+  assert.equal(hiddenNotices(win.webContents), 1, "its document ends its listening, as a hidden window tells it to");
+  assert.equal(win.visible, true, "the panel keeps its own hide");
+  assert.deepEqual(h.gateway.seen(), [], "no stop and no request");
+});
+
+test("the Ask app's Quit during a run ends the listening only: the run goes on with its Stop", BOUNDED, async () => {
   const h = await turnedOn();
   const win = await liveRun(h);
-  assert.equal("close" in h.agent, false);
+  assert.equal(await h.invoke("desktop-agent:state", win.webContents, { live: true, listening: true }), true);
+  h.agent.askAppQuit();
+  assert.equal(hiddenNotices(win.webContents), 1);
   assert.equal(win.visible, true);
-  assert.deepEqual(h.gateway.seen(), []);
+  assert.deepEqual(h.gateway.seen(), [], "no stop reaches the gateway");
+  assert.ok(h.agent.trayItems().some((item) => item.label === "Stop"), "Stop stays in the tray");
+});
+
+test("the Ask app's Quit drops a press still waiting for the panel's document", BOUNDED, async () => {
+  const h = await turnedOn();
+  h.globalShortcut.registered.get(SUGGESTED_HOTKEY)();
+  const win = h.panel();
+  h.agent.askAppQuit();
+  await win.webContents.loaded;
+  win.webContents.emit("did-finish-load");
+  assert.deepEqual(sentChannels(win.webContents), [HIDDEN], "the load hears no shortcut");
+});
+
+test("the Ask app's Quit ends listening whether or not the agent is usable, and does nothing after quit", BOUNDED, async () => {
+  const h = await turnedOn();
+  const win = await liveRun(h);
+  await h.invoke(SET, h.dashboard(), { enabled: false });
+  assert.equal(win.visible, true, "a live run keeps the panel with the agent off");
+  h.agent.askAppQuit();
+  assert.equal(hiddenNotices(win.webContents), 1, "with the agent off");
+
+  const none = harness();
+  await none.agent.refresh();
+  none.agent.askAppQuit();
+  assert.equal(none.made.length, 0, "no panel is made for it");
+
+  h.agent.dispose();
+  const before = win.webContents.sent.length;
+  h.agent.askAppQuit();
+  assert.equal(win.webContents.sent.length, before, "after quit");
 });
 
 function opener(answers) {
@@ -378,9 +433,9 @@ test("main.js hands the Ask app's link to the agent and applies a held ask once 
   const handler = main.indexOf("deepLinks = createDeepLinkHandler({");
   assert.ok(handler > 0);
   const handlerCall = main.slice(handler, main.indexOf("});", handler));
-  assert.ok(handlerCall.includes("desktopAgent: { ask: (request) => desktopAgent?.ask(request) === true },"));
+  assert.ok(handlerCall.includes("ask: (request) => desktopAgent?.ask(request) === true,"));
+  assert.ok(handlerCall.includes("askAppQuit: () => desktopAgent?.askAppQuit(),"), "the Ask app's Quit reaches the agent");
   assert.ok(handlerCall.includes("frontApp: () => readFrontApp(),"), "the front app is read as each link arrives");
-  assert.equal(handlerCall.includes("close"), false, "the Ask app sends no close");
   const owner = main.indexOf("desktopAgent = initDesktopAgent({");
   const opener = main.indexOf("openAskApp: createAskAppOpener({", owner);
   assert.ok(owner > 0 && opener > owner, "the owner gets the Ask app's opener");

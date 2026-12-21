@@ -124,11 +124,15 @@ function withCurrent(options: string[], value: string): string[] {
  * notice shown, until the person goes back: a save can be refused (a stale
  * permission) and a page that popped would have carried that away.
  */
-export default function CrewProfileSettings({ member, slotKey, waiting = false, onStartersDraftChange }: {
+export default function CrewProfileSettings({ member, slotKey, waiting = false, onStartersDraftChange, openSetting, onSettingOpened }: {
   member: MemberRosterRow
   slotKey?: string | null
   /** The starters box's unsaved draft and in-flight save, for the host's leave guards. */
   onStartersDraftChange?: (dirty: boolean, busy: boolean) => void
+  /** Open the Settings page on this setting once, on mount (a refusal card's link). */
+  openSetting?: Setting
+  /** Called once `openSetting`'s picker is open, so the host can drop the ask and a later remount does not open it again. */
+  onSettingOpened?: () => void
   /** The crewmate has a thread the page has not confirmed yet (opening, or
    *  refused). A pick now would save the record but could not reach that
    *  thread, so the pickers wait. */
@@ -684,6 +688,17 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
     // The global the Inherited pick names may have moved since the card opened.
     if (key === 'autocompact_pct' && slotKey) void refetchThreadCompact()
   }
+  // A link that names a setting lands on its picker, not one push above it.
+  const openedFor = useRef<Setting | null>(null)
+  useEffect(() => {
+    if (!openSetting) { openedFor.current = null; return }
+    if (openedFor.current === openSetting) return
+    openedFor.current = openSetting
+    setOpen(true)
+    setPage(openSetting)
+    setShown(openSetting)
+    onSettingOpened?.()
+  }, [openSetting, onSettingOpened])
   const busy = saving || waiting || leaving
   // The Settings row's reading: the ceiling and what runs. Not the worker pick:
   // "Same as Kiro" beside Kiro's own name read as a riddle on the card.

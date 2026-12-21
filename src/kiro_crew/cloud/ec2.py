@@ -287,9 +287,10 @@ def azs_offering_instance_type(instance_type: str, profile: str, region: str) ->
 
 
 # Hosts the bootstrap MUST resolve to build the box. Keep in sync with the
-# UserData in templates/kirocrew-ec2.yaml; a test holds the kiro-cli host equal.
+# UserData in templates/kirocrew-ec2.yaml; a test holds the engine host equal to
+# the host of agent.kas_bundle_url's default.
 _BOOTSTRAP_DOWNLOAD_HOSTS = (
-    "prod.download.cli.kiro.dev",  # kiro-cli musl build
+    "kas.crew.kiro.dev",  # Kiro Crew's pinned KAS engine bundle
     "nodejs.org",  # Node >= NODE_MIN tarball
 )
 
@@ -298,7 +299,7 @@ def _zone_shadows_host(zone: str, host: str) -> bool:
     """True when a hosted zone named ``zone`` is authoritative for ``host``.
 
     A private hosted zone owns its apex **and every subdomain**, so
-    ``kiro.dev`` shadows ``prod.download.cli.kiro.dev``.
+    ``kiro.dev`` shadows ``kas.crew.kiro.dev``.
     Matching is done on label boundaries so ``xkiro.dev`` does not match — a
     plain ``endswith`` would produce false positives.
     """

@@ -17,8 +17,9 @@ For installation and the first run, see
 Three layers sit beneath Kiro Crew, and the distinction matters:
 
 1. **An ACP harness** is an agent *runtime*, not an agent. The default is KAS,
-   kiro-cli's v3 engine (`kiro-cli acp --agent-engine v3`), and the Kiro CLI
-   harness is the selectable floor. A harness owns the LLM connection, tool execution
+   Kiro Crew's own bundled engine (`acp/kas_route.py`), which is also the
+   selectable floor; a saved Kiro CLI pick runs on it, since the Kiro CLI
+   harness is removed. A harness owns the LLM connection, tool execution
    (bash, file read/write, grep, glob), MCP server management, session
    persistence, context compaction, and **ACP** (the Agent Client Protocol): a
    JSON-RPC 2.0 stdio interface any orchestrator can drive. Other selectable
@@ -26,18 +27,26 @@ Three layers sit beneath Kiro Crew, and the distinction matters:
 2. **Agent configs** (JSON under `~/.kiro/agents/`, or a project's own
    `<project>/.kiro/agents/`) tell the default harness *how* to behave: system
    prompt, enabled tools, MCP servers. Kiro Crew generates its own `kirocrew.json`
-   there (`agent_parts/spec_rebuild.py`). The Kiro CLI harness runs
-   `kiro-cli acp --agent <name>`; KAS and the other harnesses receive the
-   equivalent projection through the ACP provider seam.
+   there (`agent_parts/spec_rebuild.py`). KAS and the other harnesses receive
+   the equivalent projection through the ACP provider seam.
 3. **Kiro Crew** is the gateway: a single asyncio process that multiplexes
    surfaces onto the selected harness and adds everything a runtime deliberately
    has no opinion about.
 
 Kiro Crew is **ACP-provider-only**: `agent.provider` is fixed to `acp`.
 `agent.acp_backend` selects the harness. Absent or `""` it holds no choice and
-runs KAS (`DEFAULT_ACP_BACKEND` = `kas` in `agent_sdk/backends.py`); a stored
-`"kiro"` picks the Kiro CLI harness, which is the floor in an open-source build
-(harness-parity H1). The authoritative backend inventory and capability matrix are in
+runs KAS by default (`DEFAULT_ACP_BACKEND` = `kas` in `agent_sdk/backends.py`).
+KAS is also the floor (harness-parity H1). The Kiro CLI harness is removed: a
+stored `"kiro"` maps to KAS (`KIRO_SELECTION_BACKEND`), the file is never
+rewritten, and the dashboard says once that Kiro CLI is removed. Both the unset choice and a
+stored `"kiro"` start KAS only while KAS is selectable: when deployment policy
+denies KAS and leaves another harness selectable, both land on the first of
+those in sorted order (`_fallback_backend`). An allowlist only adds to KAS: one
+that leaves KAS out still keeps it. Outside an LTS build, when a deny names `kas`
+or `kiro` and no other harness is selectable, KAS stays listed but refuses every
+spawn (`policy_denies_every_harness`), so no session starts. An LTS build keeps KAS
+undeniable (`floor_is_deniable`): a policy that denies `kas` there does not stop
+KAS sessions. The authoritative backend inventory and capability matrix are in
 [`../system-specs/modules/providers.md`](../system-specs/modules/providers.md).
 
 | Capability | kiro-cli alone | With Kiro Crew |
@@ -160,7 +169,7 @@ own PreToolUse gate before the harness is allowed to run it. See
 | `website/` | React + TypeScript + Tailwind dashboard (Vite) |
 | `website/electron/` | Electron desktop shell |
 | `skills/` | Checkout-only reference skills, loaded via `KIROCREW_PROJECT_DIR`; not packaged |
-| `packages/` | Standalone SDK packages (`kirocrew-client-py`) |
+| `packages/` | Standalone SDK packages: `crew-sdk` (Crew API clients for TypeScript and Rust), `crew-ui` (React hooks for apps on the Crew API) and `kirocrew-client-py` (the Python client) |
 | `packaging/`, `docker/` | Desktop bundle + container build inputs |
 | `scripts/` | Build tooling, linters, dev helpers |
 | `docs/` | Contributor and architecture docs (this tree) |
@@ -270,7 +279,7 @@ graph TB
     subgraph "ACP Harness Processes"
         P1[default: KAS, agent kirocrew]
         P2[default: KAS, agent reviewer]
-        P3[Kiro CLI or another ACP harness]
+        P3[another ACP harness]
     end
 
     S1 --> ACTIVE
@@ -287,7 +296,7 @@ graph TB
 ```
 
 - **Warm pool** (`session.pool_size`, default `0` = off) pre-spawns processes so
-  a new session starts without paying kiro-cli's cold start. Pooled processes
+  a new session starts without paying the harness's cold start. Pooled processes
   older than `session.pool_ttl_secs` (default 1800s) are discarded at claim time.
 - **Idle timeout** reclaims a session after `session.timeout_secs`, default
   **3600s**.
@@ -344,8 +353,11 @@ order, and the order is load-bearing:
 4. Wait for the update coordinator's stop (bounded), then cancel in-flight
    handler tasks.
 5. Stop the cron service, then the heartbeat service.
-6. Stop the pooled MCP gateway broker and its backends (spawned in their own
-   session, so they would otherwise outlive the gateway).
+6. Start stopping the pooled MCP gateway broker and its backends (spawned in
+   their own session, so they would otherwise outlive the gateway). The stop's
+   own bound is longer than the whole graceful budget, so it runs beside step 7
+   and the steps after it, and is awaited last; a deadline cut leaves it running
+   through the exit's tail.
 7. Concurrently: stop the adaptive controller, cancel subagents, close all
    sessions, close WebSocket connections and then the dashboard runner, close
    each channel client, and cancel background tasks (model download, feature
@@ -470,7 +482,8 @@ Outer to inner:
 4. **OS sandbox** (`sandbox.py`). `agent.sandbox` defaults to `auto`, engaging
    OS-level isolation (user namespaces on Linux, `sandbox-exec`/Seatbelt on
    macOS) at the **standard** tier, which masks `~/.gnupg`, `~/.docker`,
-   `~/.azure`, `~/.config/gcloud` and the crew vault but deliberately leaves
+   `~/.azure`, `~/.config/gcloud`, the crew vault and the desktop app's cookie
+   jar but deliberately leaves
    `~/.aws`, `~/.ssh` and `~/.kube` visible so the `aws` CLI,
    `credential_process`, git-over-SSH and `kubectl` work inside the agent. Set
    `strict` to also mask those (at the cost of those tools); set `off` to skip
@@ -629,32 +642,28 @@ graph LR
     end
 
     subgraph "Required"
-        KIRO[kiro-cli<br/><i>KAS default, Kiro CLI floor</i>]
+        HARN[Selected ACP harness<br/><i>KAS by default</i>]
         LLM2[LLM Provider<br/><i>via selected harness auth</i>]
     end
 
     subgraph "Optional"
-        ACP_ALT[Alternative ACP harness]
         CHAN_API[Messaging APIs<br/><i>Slack, Discord, …</i>]
         MCP_EXT[External MCP Servers<br/><i>user-configured</i>]
         AWS[AWS<br/><i>cloud launcher, artifact deploy, cloud STT</i>]
     end
 
-    GW2 --> KIRO
-    GW2 -.-> ACP_ALT
-    KIRO --> LLM2
-    ACP_ALT -.-> LLM2
+    GW2 --> HARN
+    HARN --> LLM2
     GW2 -.-> CHAN_API
-    KIRO -.-> MCP_EXT
-    ACP_ALT -.-> MCP_EXT
+    HARN -.-> MCP_EXT
     GW2 -.-> AWS
 ```
 
 | Dependency | Required | Purpose |
 |---|---|---|
-| **kiro-cli** | Yes | Serves the default KAS backend (its v3 engine) and the Kiro CLI floor harness |
+| **Selected ACP harness** | Yes | The runtime `agent.acp_backend` selects: KAS by default, or another harness; see the provider spec |
+| **KAS engine** | For KAS sessions | Kiro Crew's own pinned engine; serves the default and floor KAS backend. Kiro Crew installs it into the data home (`kirocrew kas install`); no kiro-cli is needed. On a host the engine cannot run on, `kirocrew kas install --if-in-use` exits 0 without installing it and does not switch harnesses, so KAS sessions there do not start until the operator selects a harness the host supports |
 | **LLM provider** | Yes | Reached through the selected ACP harness's authenticated connection |
-| **Alternative ACP harness** | No | Optional runtime selected by `agent.acp_backend`; see the provider spec |
 | **Messaging APIs** | No | Slack, Discord, Telegram, Webex, WeCom, Teams, Weixin gateways (the dashboard works without any) |
 | **AWS** | No | Cloud launcher, artifact deploy, optional cloud STT |
 | **External MCP servers** | No | Additional tools, user-configured |
@@ -697,11 +706,16 @@ entries:
 └── gateway.log             # gateway log
 ```
 
-Generated kiro-cli agent JSON does **not** live here: it is written to
-`~/.kiro/agents/` (`kiro_home()/agents`), because that is where kiro-cli reads
-agent specs. That directory stays the only *write* target; a project's own
-`<project>/.kiro/agents/` is additionally *read* for sessions bound to a project
-(kiro-cli searches it first, since Kiro Crew runs kiro-cli in that directory).
+Generated Kiro agent JSON does **not** live here: it is written to
+`~/.kiro/agents/` (`kiro_home()/agents`), because Kiro Crew resolves the spec it
+hands KAS from there (`acp/harness/kas_spec_projection.py`). That directory stays
+the only *write* target for ordinary user-level specs. The Bot conductor and
+worker service specs are written to `~/.kiro/mates/agents/` instead
+(`mate_agents_dir()`, `_write_mate_service_spec`), and KAS checks that directory
+first for those two agents. A project's own `<project>/.kiro/agents/` is
+additionally *read* for sessions bound to a project (a user-level spec of the
+same name still wins, and the project's spec adds only its switch-off keys; a
+name only the project declares is read from there).
 
 ## Feature and subsystem map
 

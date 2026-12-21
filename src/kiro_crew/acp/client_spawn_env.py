@@ -743,8 +743,8 @@ def apply_pod_bundle_spawn(
     resolves toward our own layer, the direction
     :func:`sandbox.kiro_internal_sandbox_enabled` states for itself. Failing both,
     the pair degrades to the status quo (shim, internal sandbox) rather than spawning
-    something unlaunchable; a pod whose child cannot bootstrap is meant to be refused
-    loudly at ``pod up``, not papered over here.
+    something unlaunchable; a child that cannot bootstrap fails its own spawn with
+    its reason, rather than being papered over here.
     """
     delegate = (
         backend in ACP_BACKENDS_INTERNAL_SANDBOX if internal_sandbox is None else internal_sandbox
@@ -945,6 +945,8 @@ def _prepare_spawn_workspace(self: AcpClient) -> None:
     diagnostic to report. It carries the names of the ``mcp.json`` servers the
     spec's opt-in mounts, a read that never raises either.
     """
+    # First, before anything is made or written in a conversation's folders.
+    launch_mod.refuse_moved_workspace(self._session_key)
     ensure_directory(self._work_dir)  # 0700 only when it is in the data home
     # A stored skill-view name is never the agent to launch: it maps back to
     # the agent it was built from, whose current view the spawn prepares.

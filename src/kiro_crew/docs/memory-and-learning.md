@@ -42,12 +42,18 @@ receipt publish atomically; retries do not duplicate an acknowledged source span
 ### Preferences (`preferences.md`)
 
 Your personal preferences — coding style, tools you prefer, communication
-style. Updated automatically by the consolidator after ~30 messages.
+style. Until memory is migrated, the consolidator rewrites this file after ~30
+messages. Memory is migrated on the first start that sets up vector memory, which
+every install does (`memory.migrated`). From then on the consolidator keeps what
+it learns about you as `pref.*` and `user.*` facts, and this file changes only
+when someone edits it, for example on **Settings → Memory**.
 
 ### Projects (`projects.md`)
 
 Active project context — what you're working on, key decisions, blockers.
-Updated alongside preferences.
+Until memory is migrated, the consolidator rewrites it alongside preferences.
+From then on it keeps project context as `project.*` facts, and this file
+changes only when someone edits it.
 
 ### Daily History (`history/{date}.md`)
 
@@ -116,6 +122,8 @@ Every `memory_recall` result that came back from the search says how many
 seconds the call took: a mode's reply ends with a line such as "Took 0.4 s.",
 and the default answer carries it as `took_seconds`. A call refused before the
 search runs, such as a filter passed with a mode, has no time to report.
+
+After an agent uses a recalled memory, it can rate that memory with `memory_rate`: `helped` or `wrong`. With `wrong`, it can also name the memory that replaced it. A rating does not change the order of recall results yet.
 
 The modes work on a Bot's memory. A session with no Bot also keeps a notebook,
 which these modes do not read, so there they are refused and `auto` is the way
@@ -187,8 +195,8 @@ Switches that change what is written or injected:
 | `memory.kind_routing: "enforce"` (default) | Consolidation skips a `state` fact; facts and events are written as before (`"off"` writes every fact) | Unchanged |
 | `memory.pref_kind_routing: "enforce"` | Consolidation is told `pref.*` and `user.*` are only for your own preferences and who you are, and skips a `pref.*` or `user.*` item that is the status of tracked work (`"shadow"` only counts; default `"off"` does neither) | Unchanged |
 | `memory.extraction_instructions: "<text>"` | Consolidation is asked to follow your text about what to keep and what never to store; an empty value (default) changes nothing | Unchanged |
-| `memory.lesson_origin_gate: "enforce"` (default) | A lesson from turns no person sent is saved as an `on_topic` finding, never a standing rule; a span with a message from you keeps its tiers, and judging each lesson by your own words is `memory.lesson_tier_policy` (`"off"` lets such a lesson keep the tier it was given) | Unchanged |
-| `memory.fact_origin_gate: "enforce"` (default) | Consolidation of turns no person sent writes no `pref.*` or `user.*` fact and leaves the preferences file alone; `project.*` facts and episodes are written as before (`"off"` writes them as before) | Unchanged |
+| `memory.lesson_origin_gate: "enforce"` (default) | A lesson from turns no person sent is saved as an `on_topic` finding, never a standing rule, and without its NOT clause: re-saving a rule that is already stored attaches the new clause to the stored row and keeps that row's tier, so the clause would reach a standing rule; a span with a message from you keeps its tiers, and judging each lesson by your own words is `memory.lesson_tier_policy` (`"off"` lets such a lesson keep the tier it was given) | Unchanged |
+| `memory.fact_origin_gate: "enforce"` (default) | Consolidation of turns no person sent writes no `pref.*` or `user.*` fact and, on an install whose memory is not yet migrated, leaves the preferences file alone; `project.*` facts and episodes are written as before (`"off"` writes them as before) | Unchanged |
 | `memory.defer_unattended_consolidation: true` | An automatic consolidation pass over turns no person sent waits, with no model call, for a pass that includes a message from you, and runs anyway at 120 waiting rows or once the oldest is 24 hours old; a manual consolidate and messaging-channel sessions never wait, and nothing waits while `memory.fact_origin_gate` or `memory.lesson_origin_gate` is `"enforce"`, the default of both (default `false` consolidates as before) | Unchanged |
 | `memory.lesson_tier_policy: "enforce"` | A new consolidation lesson is a standing rule only when your own words in a message say what the rule says; otherwise it is saved as an `on_topic` finding (`"shadow"` only counts, with one extra small model call per pass that has an `always` lesson; default `"off"` does neither) | Unchanged |
 | `memory.lesson_fold: "enforce"` (default) | Unchanged | A rule that repeats another one takes no room in the rule block; the block says how many were folded, `learn_list` shows all, and rules you taught are never folded (`"off"` keeps every copy) |
@@ -337,9 +345,9 @@ changes that one setting in place and keeps the lesson's wording and history.
 
 ### Pinned memory
 
-Pinned memory is a preview: it is off until you turn it on with the switch in
-**Settings → Memory**, which carries a Preview badge.
-With it on, a chat can pin memories it already has: a fact, a lesson or a past
+Pinned memory is on by default; the switch in **Settings → Memory**, which carries
+a Preview badge, turns it off.
+While it is on, a chat can pin memories it already has: a fact, a lesson or a past
 event from the chat's own memory (Global memory for an ordinary chat, the bot's own
 memory in a bot's chat). Tell the agent what must not be forgotten for the rest of the
 chat; it pins that memory, or saves it first and then pins it. Every time the chat is
@@ -461,7 +469,9 @@ original diagnostic text.
 ## Consolidation
 
 Kiro Crew automatically consolidates conversations into memory:
-- **Preferences/projects**: every 30 messages per session
+- **Preferences/projects**: every 30 messages per session. The pass writes
+  `pref.*`, `user.*` and `project.*` facts; only an install whose memory is not
+  yet migrated also rewrites `preferences.md` and `projects.md`
 - **Daily history + lessons**: after 3 hours idle per session (`memory.history_idle_hours`)
 
 No manual action needed — it happens in the background. The manual trigger

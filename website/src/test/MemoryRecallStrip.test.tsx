@@ -251,8 +251,8 @@ describe('the collapsed line', () => {
     expect(screen.getByTestId('memory-recall-strip-saved').textContent).toContain('prompt chars')
     const title =
       screen.getByTestId('memory-recall-strip-saved').getAttribute('title') ?? ''
-    expect(title).toContain("the decision model's narrowing removed")
-    expect(title).toContain('before redaction and before the response budget')
+    expect(title).toContain('the decision model\u2019s narrowing removed')
+    expect(title).toContain('before redaction and the response budget')
   })
 
   it('names the confidence on the line and not only in the title', () => {
@@ -416,8 +416,8 @@ describe('the expanded body', () => {
     render(<MemoryRecallStrip record={failed} />)
     fireEvent.click(screen.getByTestId('memory-recall-strip-toggle'))
     const note = screen.getByTestId('memory-recall-strip-search-ran').textContent ?? ''
-    expect(note).toContain('The search itself ran')
-    expect(note).toContain("only the decision model's narrowing failed")
+    expect(note).toContain('The search ran')
+    expect(note).toContain('only the narrowing failed')
   })
 
   it('draws no search-ran note when the decision landed', () => {

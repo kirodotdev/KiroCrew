@@ -45,7 +45,6 @@
  1 config/fields.py
  1 config/loader_config.py
  3 config/loader_credentials.py
- 1 connections/mint.py
  2 connections/warm_runtime/spec_body.py
  1 context_assembly/output_contract.py
  1 cron_service/run_residue.py

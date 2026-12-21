@@ -10,6 +10,11 @@
  *
  * Each case is asserted against the exact catalog string, so a message that
  * drifts back to a shared one, or to a key that does not resolve, is caught.
+ *
+ * Also the stream the graph refuses (a microphone that opened with no audio
+ * track, which `createMediaStreamSource` rejects with InvalidStateError): the
+ * start fails as a microphone that would not start does, and resolves, and a
+ * device switch to one keeps the capture on the old device.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act, waitFor } from '@testing-library/react'
@@ -27,7 +32,8 @@ const MODULE_FAILED = 'hooks.useStreamingStt.audio_module_load_failed'
 const START_FAILED = 'hooks.useStreamingStt.audio_start_failed'
 const CONNECTION_LOST = 'hooks.useStreamingStt.stt_connection_lost'
 
-vi.mock('../hooks/mic', () => ({
+vi.mock('../hooks/mic', async importOriginal => ({
+  ...await importOriginal<typeof import('../hooks/mic')>(),
   acquireMicStream: () => Promise.resolve(makeStream()),
   humanizeMicError: (e: unknown) => String(e),
   createLevelMeter: () => () => {},
@@ -36,12 +42,19 @@ vi.mock('../hooks/mic', () => ({
 }))
 
 const trackStops: ReturnType<typeof vi.fn>[] = []
+/** Whether the next stream the microphone gives has an audio track. Without
+ *  one, its one track is some other kind. */
+const mic = { audioTrack: true }
 
 function makeStream() {
   const track = { stop: vi.fn(), readyState: 'live', label: 'Mock Mic', getSettings: () => ({ deviceId: 'dev-1' }) }
   trackStops.push(track.stop)
-  return { getAudioTracks: () => [track], getTracks: () => [track] }
+  const audioTracks = mic.audioTrack ? [track] : []
+  return { getAudioTracks: () => audioTracks, getTracks: () => [track] }
 }
+
+/** The graph refuses a stream with no audio track, as browsers do. */
+const NO_AUDIO_TRACK = 'InvalidStateError'
 
 /** Every socket the hook opened, newest last. */
 const sockets: MockSocket[] = []
@@ -80,17 +93,32 @@ const audio = {
   resume: (): Promise<void> => Promise.resolve(),
 }
 
+/** Every source node the graph made, newest last. */
+const sources: { connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }[] = []
+/** Every context the hook opened, newest last. */
+const contexts: MockAudioContext[] = []
+
 class MockAudioContext {
+  constructor() { contexts.push(this) }
+  closed = false
   audioWorklet = { addModule: () => audio.addModule() }
   get state() { return audio.state }
   resume() { return audio.resume() }
-  createMediaStreamSource() { return { connect() {}, disconnect() {} } }
-  close() { return Promise.resolve() }
+  createMediaStreamSource(stream: { getAudioTracks: () => unknown[] }) {
+    if (stream.getAudioTracks().length === 0) throw new DOMException('MediaStream has no audio track', NO_AUDIO_TRACK)
+    const source = { connect: vi.fn(), disconnect: vi.fn() }
+    sources.push(source)
+    return source
+  }
+  close() { this.closed = true; return Promise.resolve() }
 }
 
 beforeEach(() => {
   trackStops.length = 0
   sockets.length = 0
+  sources.length = 0
+  contexts.length = 0
+  mic.audioTrack = true
   audio.addModule = () => Promise.resolve()
   audio.state = 'running'
   audio.resume = () => Promise.resolve()
@@ -159,6 +187,53 @@ describe('audio start-up failures', () => {
     expect(onError).toHaveBeenCalledTimes(1)
     expect(onError).toHaveBeenCalledWith(i18nT(CONNECTION_LOST))
     expect(onError).not.toHaveBeenCalledWith(i18nT(MODULE_FAILED))
+  })
+
+  it('a microphone that opened with no audio track fails the start, says why, tears it down, and the start resolves', async () => {
+    mic.audioTrack = false
+
+    const { hook, onError, started } = await startAndCollectError()
+
+    expect(onError).toHaveBeenCalledWith(expect.stringContaining(NO_AUDIO_TRACK))
+    expect(started).toBe(false)
+    expect(hook.result.current.recording).toBe(false)
+    expect(trackStops.at(-1)).toHaveBeenCalled()
+    expect(sockets.at(-1)?.readyState).toBe(MockSocket.CLOSED)
+    expect(contexts.at(-1)?.closed).toBe(true)
+  })
+
+  it('through the voice input too, the start resolves with the microphone error and nothing recording', async () => {
+    mic.audioTrack = false
+    const { useVoiceInput } = await import('../hooks/useVoiceInput')
+    const hook = renderHook(() => useVoiceInput(vi.fn(), { streaming: true }))
+
+    await act(async () => { await hook.result.current.start({ duplex: true }) })
+
+    expect(hook.result.current.error).toContain(NO_AUDIO_TRACK)
+    expect(hook.result.current.recording).toBe(false)
+    expect(trackStops.at(-1)).toHaveBeenCalled()
+  })
+
+  it('a switch to a microphone with no audio track keeps the capture on the old one, and says so', async () => {
+    const { useStreamingStt } = await import('../hooks/useStreamingStt')
+    const onError = vi.fn()
+    const hook = renderHook(() => useStreamingStt({ onPartial: vi.fn(), onFinal: vi.fn(), onError }))
+    await act(async () => { expect(await hook.result.current.start()).toBe(true) })
+    const live = sources.at(-1)
+    const capturing = trackStops.at(-1)
+    mic.audioTrack = false
+
+    await act(async () => { await hook.result.current.switchDevice('dev-2') })
+
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(onError).toHaveBeenCalledWith(expect.stringContaining(NO_AUDIO_TRACK))
+    expect(live?.disconnect).not.toHaveBeenCalled()
+    expect(sources).toHaveLength(1)
+    expect(hook.result.current.recording).toBe(true)
+    // The refused stream's track is released; the capture's own is not.
+    expect(trackStops.at(-1)).not.toBe(capturing)
+    expect(trackStops.at(-1)).toHaveBeenCalled()
+    expect(capturing).not.toHaveBeenCalled()
   })
 
   it('keeps the two messages distinct and resolved in the English catalog', () => {

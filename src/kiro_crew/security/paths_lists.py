@@ -297,6 +297,11 @@ _CREW_SECRET_LEAVES: list[str] = [
     # as well (``sandbox._CREW_HIDDEN_LEAVES``); the one CLI spawn that must write
     # into it is granted its per-call subdirectory explicitly.
     "transfer-staging",
+    # The file viewer's diff cache and snapshot store: the gateway stages, reads and
+    # serves both diff sides there unsandboxed, so a writer could swap one for a link.
+    # Masked at OS level too (`sandbox._CREW_HIDDEN_LEAVES`).
+    "file-diff-cache",
+    "file-snapshots",
     # The staging leaf the AWS Control app's own copies stage under, fenced exactly as
     # above until a later change confirms no host still holds data under it.
     "aws-control-staging",
@@ -912,6 +917,14 @@ _CREW_SECRET_LEAVES: list[str] = [
 _SENSITIVE_HOME_DIRS += [
     f"{prefix}/{leaf}" for prefix in _CREW_HOME_PREFIXES for leaf in _CREW_SECRET_LEAVES
 ]
+
+#: The variables that name a policy file in place of its home leaf, each paired with
+#: that leaf. The value IS the file, read as its loader reads it (stripped, no ``~``),
+#: and the target builder and the sandbox mask fence it wherever they fence the leaf.
+_POLICY_FILE_ENVS: tuple[tuple[str, str], ...] = (
+    (".kiro/crew/security_policy.json", "KIROCREW_SECURITY_POLICY"),
+    (".kiro/crew/admission_policy.json", "KIROCREW_ADMISSION_POLICY"),
+)
 
 # ── Publish artifacts of a keystone leaf ──
 # Every leaf above is published through ``atomic_write``, which writes a

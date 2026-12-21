@@ -65,6 +65,18 @@ const SOURCES: Promise<ReadonlyArray<{ file: string; src: string }>> = (async ()
   return out
 })()
 
+/** PageHeader's horizontal gutter: `px-N md:px-M`, or its side-rail form
+ *  (`pl-rail-offset-N pr-rail-offset-N md:pl-rail-offset-M md:pr-rail-offset-M`),
+ *  which is the same gutter where no side rail is reported (narrow-viewport.md). */
+const PAGE_HEADER_GUTTER = /(?:px-(\d+(?:\.\d+)?) md:px-(\d+(?:\.\d+)?)|pl-rail-offset-(?<rl>\d+(?:\.\d+)?) pr-rail-offset-\k<rl> md:pl-rail-offset-(?<rm>\d+(?:\.\d+)?) md:pr-rail-offset-\k<rm>) pt-2 pb-3/
+
+/** `[match, narrow, md]` for either form of the PageHeader gutter, or null. */
+function pageHeaderGutter(src: string): [string, string, string] | null {
+  const m = src.match(PAGE_HEADER_GUTTER)
+  if (!m) return null
+  return [m[0], m[1] ?? m.groups!.rl, m[2] ?? m.groups!.rm]
+}
+
 describe('narrow-first layout baseline', () => {
   it('never puts two conflicting horizontal paddings at the SAME breakpoint', async () => {
     // A literal sweep left `px-2 md:px-2 md:px-6` behind on one page. Both `md:`
@@ -177,7 +189,7 @@ describe('narrow-first layout baseline', () => {
     // labels. The doc is what the next page is copied from, so the two are pinned
     // to each other rather than to two independent literals.
     const ui = await readFile(join(SRC, 'components', 'ui.tsx'), 'utf8')
-    const header = ui.match(/px-(\d+(?:\.\d+)?) md:px-(\d+(?:\.\d+)?) pt-2 pb-3/)
+    const header = pageHeaderGutter(ui)
     expect(header, 'PageHeader should carry a narrow-first horizontal gutter').toBeTruthy()
 
     const doc = await readFile(join(SRC, '..', 'docs', 'page-layout.md'), 'utf8')
@@ -236,7 +248,7 @@ describe('narrow-first layout baseline', () => {
     expect(composer, 'ChatInput should give the composer an explicit gutter').toBeTruthy()
 
     const ui = await readFile(join(SRC, 'components', 'ui.tsx'), 'utf8')
-    const gutter = ui.match(/px-(\d+(?:\.\d+)?) md:px-\d+(?:\.\d+)? pt-2 pb-3/)
+    const gutter = pageHeaderGutter(ui)
     expect(gutter, 'PageHeader should carry a narrow-first gutter').toBeTruthy()
 
     expect(
@@ -311,7 +323,7 @@ describe('narrow-first layout baseline', () => {
     // number just makes the chrome look indented, which no overflow or scroll assertion
     // can see.
     const app = (await Promise.all(['App.tsx', 'shell/appShell.tsx', 'shell/topbar/shellHeader.tsx', 'shell/nav/navRail.tsx', 'shell/nav/navRow.tsx'].map(f => readFile(join(SRC, f), 'utf8')))).join('\n')
-    const header = app.match(/topbar topbar-glass relative pl-(\d+(?:\.\d+)?) /)
+    const header = app.match(/topbar topbar-glass (?:relative )?pl-(?:rail-offset-)?(\d+(?:\.\d+)?) /)
     expect(header, 'App.tsx should give the topbar an explicit left inset').toBeTruthy()
     const btn = app.match(/className="group p-(\d+(?:\.\d+)?) rounded-md bg-transparent[^\n]*aria-label=\{i18nT\('app\.open_menu'\)\}/)
       ?? app.match(/p-(\d+(?:\.\d+)?) rounded-md bg-transparent border-none cursor-pointer text-muted hover:text-text shrink-0/)
@@ -345,7 +357,7 @@ describe('narrow-first layout baseline', () => {
     ).toEqual([mark![1], mark![2]])
 
     const ui = await readFile(join(SRC, 'components', 'ui.tsx'), 'utf8')
-    const gutter = ui.match(/px-(\d+(?:\.\d+)?) md:px-\d+(?:\.\d+)? pt-2 pb-3/)
+    const gutter = pageHeaderGutter(ui)
     expect(gutter, 'PageHeader should carry a narrow-first gutter').toBeTruthy()
 
     const px = (rem: string) => Number(rem) * 4

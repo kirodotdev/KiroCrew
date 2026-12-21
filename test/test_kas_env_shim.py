@@ -397,6 +397,7 @@ def test_a_windows_launch_never_starts_a_file_from_the_working_directory(
     a relative PATH entry must not reach it either. Both Windows launchers share
     the lookup.
     """
+    from kiro_crew.deploy.engine import aws_spawn_command
     from kiro_crew.mcp_gateway import stub_fallback
 
     monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
@@ -415,8 +416,12 @@ def test_a_windows_launch_never_starts_a_file_from_the_working_directory(
     monkeypatch.chdir(work)
     started: list[str] = []
 
+    def spawned(argv):
+        # A .cmd head starts as one cmd.exe line, compared whole: its encoding rewrites `%`.
+        return os.path.normcase(argv if isinstance(argv, str) else argv[0])
+
     def _popen(argv, **_kwargs):
-        started.append(os.path.normcase(argv[0]))
+        started.append(spawned(argv))
         return _Proc(0)
 
     monkeypatch.setattr(subprocess, "Popen", _popen)
@@ -433,7 +438,8 @@ def test_a_windows_launch_never_starts_a_file_from_the_working_directory(
     real = plant(tools)
     with pytest.raises(SystemExit):
         spawn(["zzsrvcmd"], {"PATH": os.pathsep.join([os.curdir, str(tools)])})
-    assert started == [os.path.normcase(real)]
+    expected = aws_spawn_command([real]) if launcher == "stub_fallback" else [real]
+    assert started == [spawned(expected)]
 
 
 class _Kernel32:

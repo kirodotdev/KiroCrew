@@ -83,6 +83,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MAX_BATCH_DELETE,
         _MAX_CRON_BODY_BYTES,
         _T,
+        _approval_write_refusal,
         _channel_target_kwargs,
         _ChatFolderGone,
         _coerce_bool_flag,
@@ -126,12 +127,16 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CONTRADICTION_NOTICES_DROPPED,
         _CONTRADICTION_PROMPT,
         _CONTRADICTION_TIMEOUT,
+        LESSON_SWEPT_KIND,
         _candidate_sweepable_source,
         _classify_contradiction,
+        _contradiction_verdict,
         _record_contradiction_notice,
         _resolve_and_supersede,
         _resolve_contradictions,
+        _show_removal_in_saving_chat,
         _take_contradiction_notices,
+        _unique_key_object,
     )
     from kiro_crew.dashboard.handlers.cron_lessons import (  # noqa: F401
         _LESSON_EMBED_DEADLINE_SECS,
@@ -298,6 +303,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.dashboard.state import (  # noqa: F401
         DashboardState,
         SlotOrigin,
+        append_and_surface,
         note_crew_log_class,
     )
     from kiro_crew.dashboard.token_auth_callers import (  # noqa: F401
@@ -355,6 +361,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         redact_exfiltration_urls,
         refuses,
     )
+    from kiro_crew.shared_crew.admission_entry import run_initiator  # noqa: F401
     from kiro_crew.validation import (  # noqa: F401
         _MODEL_NAME_RE,
         ALLOWED_LESSON_SCOPES,

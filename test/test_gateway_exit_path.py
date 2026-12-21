@@ -1019,3 +1019,39 @@ async def test_the_teardown_awaits_one_skill_view_prune_after_the_sessions_close
     await orch._stop_services_and_sessions()
 
     assert order == ["close_all", "unwound"] + ([] if test_mode else ["prune"])
+
+
+@pytest.mark.asyncio
+async def test_the_mcp_broker_stop_runs_beside_the_closes_and_is_awaited_last(monkeypatch) -> None:
+    # The broker's stop has a bound of its own, longer than the whole graceful
+    # budget. Awaited alone before the session close, it spent that budget first.
+    # Started beside the closes and awaited last, it delays neither the close nor
+    # the save of the cut turns after it.
+    from slack_gateway_helpers import _make_orchestrator, _mock_sessions
+
+    order: list[str] = []
+    unwound = asyncio.Event()
+
+    async def _unwound(_state: Any) -> None:
+        order.append("unwound")
+        unwound.set()
+
+    async def _broker_stop() -> None:
+        order.append("broker stop started")
+        try:
+            await asyncio.wait_for(unwound.wait(), timeout=FALLBACK_TIMEOUT_SECS)
+        except TimeoutError:
+            # Awaited before the closes, it waits on a step that never runs.
+            order.append("broker stop timed out")
+            return
+        order.append("broker stop finished")
+
+    monkeypatch.setattr(gw, "wait_for_unwinding_turns", _unwound)
+    orch = _make_orchestrator(test_mode=True)
+    orch.sessions = _mock_sessions()
+    orch.sessions.close_all = AsyncMock(side_effect=lambda: order.append("close_all"))
+    orch._stop_mcp_broker_for_exit = _broker_stop
+
+    await orch._stop_services_and_sessions()
+
+    assert order == ["broker stop started", "close_all", "unwound", "broker stop finished"]

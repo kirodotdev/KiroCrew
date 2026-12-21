@@ -19,7 +19,7 @@ import { api } from '../api/client'
 import { Badge, Btn, IconButton, SendBtn, Skeleton } from './ui'
 import ErrorNotice from './ErrorNotice'
 import { timeAgo } from '../utils/timeAgo'
-import { fmtRelative } from '../i18n/format'
+import { fmtNextRunIn } from './NextRunIn'
 import type { CronJob } from '../types'
 import { useCronActions } from '../hooks/useCronActions'
 import { wakesCrew, crewWakeQueryKey } from './crew/wakesCrew'
@@ -39,7 +39,7 @@ function WakeRow({ job, onChanged, dense = false, hideKindBadge = false }: { job
   const neverRuns = !isRunning && job.enabled && !!job.never_runs
 
   const last = job.last_run_ts ? timeAgo(job.last_run_ts) : null
-  const next = job.enabled && job.next_run_ts ? fmtRelative(job.next_run_ts) : null
+  const next = job.enabled && job.next_run_ts ? fmtNextRunIn(job.next_run_ts, Date.now()) : null
   const pauseLabel = job.enabled
     ? i18nT('components.crewWakeSection.pause_named', { name: job.name })
     : i18nT('components.crewWakeSection.resume_named', { name: job.name })

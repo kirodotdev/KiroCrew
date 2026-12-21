@@ -43,6 +43,7 @@ _REFUSED = [
     ("search_chat_history crew", "GET", "/api/crew-sessions/search"),
     ("get_chat_session crew", "GET", "/api/crew-sessions/read"),
     ("memory_recall", "GET", "/api/memory/recall"),
+    ("memory_rate", "POST", "/api/memory/rate"),
     ("learn_add", "POST", "/api/lessons"),
     ("learn_list", "GET", "/api/lessons"),
     ("learn_update", "PATCH", "/api/lessons"),

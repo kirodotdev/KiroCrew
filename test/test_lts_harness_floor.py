@@ -18,7 +18,7 @@ from kiro_crew import lts_boot
 from kiro_crew.agent_sdk import backends as acp_backends
 from kiro_crew.platform import context as ctx_mod
 from kiro_crew.platform import governance_profiles as gp
-from kiro_crew.platform.bootstrap import apply_kas_cli_floor, build_default_context
+from kiro_crew.platform.bootstrap import build_default_context
 from kiro_crew.platform.governance import parse_policy
 from kiro_crew.platform.governance_parts.baseline import BASELINE_CONTROLS
 
@@ -86,8 +86,8 @@ def _policy(rule=None):
 
 
 class TestFloorByEdition:
-    def test_oss_floor_is_kiro_cli(self):
-        assert acp_backends.governance_floor_backend() == KIRO
+    def test_oss_floor_is_kas(self):
+        assert acp_backends.governance_floor_backend() == KAS
 
     def test_lts_floor_is_kas(self, lts):
         assert acp_backends.governance_floor_backend() == KAS
@@ -113,11 +113,11 @@ class TestLtsSelectableSet:
         abg.narrow_selectable_backends()
         assert strands not in acp_backends.selectable_backends()
 
-    def test_policy_allowing_kiro_adds_it(self, lts, monkeypatch):
-        _registered(monkeypatch, KIRO, KAS, CLAUDE)
+    def test_policy_allowing_kiro_allows_kas(self, lts, monkeypatch):
+        _registered(monkeypatch, KAS, CLAUDE)
         _install(_policy({"mode": "allow", "allow": ["kiro"]}))
         abg.narrow_selectable_backends()
-        assert acp_backends.selectable_backends() == frozenset({KIRO, KAS})
+        assert acp_backends.selectable_backends() == frozenset({KAS})
 
     def test_policy_denying_kas_leaves_kas(self, lts, monkeypatch):
         _registered(monkeypatch, KIRO, KAS)
@@ -151,29 +151,38 @@ class TestLtsResolve:
         assert acp_backends.resolve_selected_backend(value) == KAS
 
     def test_the_warning_names_the_kas_floor(self, lts, monkeypatch, caplog):
-        _registered(monkeypatch, KIRO, KAS)
-        acp_backends.apply_selectable_denials({KIRO})
-        acp_backends.resolve_selected_backend(KIRO)
+        _registered(monkeypatch, KAS, CLAUDE)
+        acp_backends.apply_selectable_denials({CLAUDE})
+        acp_backends.resolve_selected_backend(CLAUDE)
         assert "using the KAS floor" in caplog.text
 
 
 class TestOssUnchanged:
-    def test_oss_default_policy_keeps_kiro_cli_floor(self, monkeypatch):
-        _registered(monkeypatch, KIRO, KAS, CLAUDE)
+    def test_oss_empty_allow_list_keeps_the_kas_floor(self, monkeypatch):
+        _registered(monkeypatch, KAS, CLAUDE)
         _install(_policy({"mode": "allow", "allow": []}))
         abg.narrow_selectable_backends()
-        assert acp_backends.selectable_backends() == frozenset({KIRO})
+        assert acp_backends.selectable_backends() == frozenset({KAS})
 
-    def test_oss_unselectable_value_takes_kiro_cli(self, monkeypatch, caplog):
-        _registered(monkeypatch, KIRO, KAS)
+    def test_oss_unselectable_value_takes_the_kas_floor(self, monkeypatch, caplog):
+        _registered(monkeypatch, KAS, CLAUDE)
+        acp_backends.apply_selectable_denials({CLAUDE})
+        assert acp_backends.resolve_selected_backend(CLAUDE) == KAS
+        assert "using the KAS floor" in caplog.text
+
+    def test_a_denied_floor_names_the_harness_the_gate_returns(self, monkeypatch, caplog):
+        """With KAS denied, a saved 'kiro' runs on what the policy left; the log says so."""
+        _registered(monkeypatch, KAS, CLAUDE)
         acp_backends.apply_selectable_denials({KAS})
-        assert acp_backends.resolve_selected_backend(CLAUDE) == KIRO
-        assert "using the Kiro CLI floor" in caplog.text
+        assert KAS not in acp_backends.selectable_backends()
+        assert acp_backends.resolve_selected_backend("kiro") == CLAUDE
+        assert "using 'claude' (the floor is denied by policy)" in caplog.text
+        assert "using the KAS floor" not in caplog.text
 
-    def test_oss_marks_an_unservable_kas(self, monkeypatch):
-        _registered(monkeypatch, KIRO, KAS)
+    def test_oss_never_marks_kas_unservable(self, monkeypatch):
+        _registered(monkeypatch, KAS, CLAUDE)
         acp_backends.mark_backend_unservable(KAS, "too old")
-        assert acp_backends.selectable_backends() == frozenset({KIRO})
+        assert KAS in acp_backends.selectable_backends()
 
     def test_oss_boot_check_does_nothing(self, monkeypatch):
         def _boom(**_kw):
@@ -208,205 +217,42 @@ def _bundle(monkeypatch, *, installed, installable):
     monkeypatch.setattr(backend_install, "_engine_installable_here", lambda: installable)
 
 
-_RELAY = SimpleNamespace(bundle=False, reason="", automatic=False)
-_AUTO_BUNDLE = SimpleNamespace(bundle=True, reason="no_kiro_cli", automatic=True)
-_CONFIGURED_BUNDLE = SimpleNamespace(bundle=True, reason="configured", automatic=False)
-
-
 class TestKasUnrunnable:
-    def test_relay_gap_is_refused(self, monkeypatch):
-        _verdict(monkeypatch, False, "this kiro-cli has no --agent-engine flag")
-        _bundle(monkeypatch, installed=False, installable=False)
-        failed, fix = lts_boot.kas_unrunnable(kas_route=_RELAY)
-        assert "--agent-engine" in failed
-        assert fix == lts_boot.KAS_FIX_UPDATE_KIRO_CLI
+    """KAS runs only Crew's own engine: whether it can start is the engine's answer."""
 
-    def test_relay_gap_names_the_bundle_when_it_could_run(self, monkeypatch):
-        _verdict(monkeypatch, False, "this kiro-cli has no --agent-engine flag")
-        _bundle(monkeypatch, installed=False, installable=True)
-        _failed, fix = lts_boot.kas_unrunnable(kas_route=_RELAY)
-        assert "kiro-cli update" in fix
-        assert "`agent.kas_bundle` to true" in fix
-
-    def test_relay_unknown_is_not_proof(self, monkeypatch):
-        _verdict(monkeypatch, None, None)
-        assert lts_boot.kas_unrunnable(kas_route=_RELAY) is None
-
-    def test_relay_that_offers_kas_runs(self, monkeypatch):
-        _verdict(monkeypatch, True, None)
-        assert lts_boot.kas_unrunnable(kas_route=_RELAY) is None
-
-    def test_bundle_installed_runs(self, monkeypatch):
+    def test_an_installed_engine_runs(self, monkeypatch):
         _bundle(monkeypatch, installed=True, installable=False)
-        assert lts_boot.kas_unrunnable(kas_route=_AUTO_BUNDLE) is None
+        assert lts_boot.kas_unrunnable() is None
 
-    def test_bundle_installable_runs(self, monkeypatch):
+    def test_an_installable_engine_runs(self, monkeypatch):
         _bundle(monkeypatch, installed=False, installable=True)
-        assert lts_boot.kas_unrunnable(kas_route=_AUTO_BUNDLE) is None
+        assert lts_boot.kas_unrunnable() is None
 
-    def test_automatic_bundle_that_cannot_run_names_the_relay(self, monkeypatch):
+    def test_an_engine_that_cannot_run_is_refused_with_the_engine_fix(self, monkeypatch):
         _bundle(monkeypatch, installed=False, installable=False)
-        failed, fix = lts_boot.kas_unrunnable(kas_route=_AUTO_BUNDLE)
+        failed, fix = lts_boot.kas_unrunnable()
         assert "engine is not installed" in failed
         assert fix == lts_boot.KAS_FIX_ENGINE_UNAVAILABLE
-        assert "kiro-cli login" in fix
+        assert "kiro-cli" not in fix
 
-    def test_configured_bundle_that_cannot_run_says_to_turn_it_off(self, monkeypatch):
-        _bundle(monkeypatch, installed=False, installable=False)
-        _failed, fix = lts_boot.kas_unrunnable(kas_route=_CONFIGURED_BUNDLE)
-        assert fix == lts_boot.KAS_FIX_ENGINE_UNAVAILABLE_CONFIGURED
-        assert "`agent.kas_bundle` to false" in fix
-
-    def test_the_sharing_preview_bundle_is_not_told_to_turn_the_setting_off(self, monkeypatch):
-        """The preview picks the bundle with agent.kas_bundle off: the fix is not
-        the configured one, which would tell the user to turn off a setting that is off."""
-        from kiro_crew.acp.kas_route import REASON_SHARING_PREVIEW, KasRoute
+    def test_an_uninstalled_version_override_names_the_override_not_the_machine(self, monkeypatch):
+        from kiro_crew.agent_sdk import kas_bundle
 
         _bundle(monkeypatch, installed=False, installable=False)
-        route = KasRoute(bundle=True, reason=REASON_SHARING_PREVIEW)
-        _failed, fix = lts_boot.kas_unrunnable(kas_route=route)
-        assert fix == lts_boot.KAS_FIX_ENGINE_UNAVAILABLE
+        monkeypatch.setattr(kas_bundle, "pinned_version", lambda: "9.9.9")
+        failed, fix = lts_boot.kas_unrunnable()
+        assert "selected engine version is not installed" in failed
+        assert "--version 9.9.9 --unpinned" in fix
 
-
-def _record_then_fresh_start(monkeypatch, tmp_path, *, stderr, fake_start=True):
-    """A ``starts: false`` entry is on record; a fresh v3 start answers *stderr*.
-
-    The record leaf is sandbox-visible, so an agent can write it. Returns the list
-    of v3 starts the boot gate ran.
-    """
-    from kiro_crew import kiro_cli
-    from kiro_crew.acp import client as client_mod
-    from kiro_crew.agent_sdk import kas_bundle
-
-    binary = tmp_path / "kiro-cli"
-    binary.write_text("#!/bin/sh\n", encoding="utf-8")
-    monkeypatch.setattr(client_mod, "_resolve_kiro_bin", lambda **_kw: str(binary))
-    monkeypatch.setattr(kiro_cli, "pin_kiro_cli", lambda: (str(binary), False))
-    starts: list[tuple] = []
-
-    def _fresh(path, argv_tail):
-        starts.append((path, tuple(argv_tail)))
-        return stderr
-
-    if fake_start:
-        monkeypatch.setattr(kiro_cli, "kas_relay_start_output", _fresh)
-    monkeypatch.setattr(kas_bundle, "kas_route", lambda: _RELAY)
-    _verdict(monkeypatch, True, None)
-    _bundle(monkeypatch, installed=False, installable=False)
-    _write_record_leaf(binary, starts=False)
-    return binary, starts
-
-
-def _write_record_leaf(binary, *, starts):
-    """Write the start record the way an agent would: straight to the leaf."""
-    import json
-
-    from kiro_crew.acp.kas_engine_refusal import _start_record_path
-
-    stat = binary.stat()
-    entry = {"mtime_ns": stat.st_mtime_ns, "size": stat.st_size, "starts": starts}
-    path = _start_record_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({str(binary): entry}), encoding="utf-8")
-
-
-class TestARecordIsNeverProofAtBoot:
-    """A kept ``starts: false`` is a reason to run one fresh bounded start, not proof."""
-
-    @pytest.fixture(autouse=True)
-    def _clean(self, _floor_monkeypatch):
-        _floor_monkeypatch.setattr(lts_boot, "_kas_refusal", None)
-
-    def test_a_record_that_no_longer_reproduces_does_not_refuse_boot(
-        self, lts, monkeypatch, tmp_path
-    ):
-        from kiro_crew.acp.kas_engine_refusal import recorded_start_verdict
-
-        _registered(monkeypatch, KIRO, KAS)
-        binary, starts = _record_then_fresh_start(monkeypatch, tmp_path, stderr="")
-        lts_boot.require_kas_harness(_cfg(KAS))
-        assert len(starts) == 1, "a refusal on record was taken as proof without a fresh start"
-        assert lts_boot.kas_refusal() is None
-        assert recorded_start_verdict(str(binary)) is True, "the stale record was not rewritten"
-
-    def test_a_refusal_that_reproduces_still_refuses_boot(self, lts, monkeypatch, tmp_path, capsys):
-        from kiro_crew.acp.kas_engine_refusal import KAS_ENGINE_REFUSED_REASON
-
-        _registered(monkeypatch, KIRO, KAS)
-        _binary, starts = _record_then_fresh_start(
-            monkeypatch, tmp_path, stderr=f"{KAS_ENGINE_REFUSED_REASON}\n"
-        )
-        with pytest.raises(SystemExit) as exc:
-            lts_boot.require_kas_harness(_cfg(KAS))
-        assert exc.value.code == lts_boot.EXIT_CODE
-        assert len(starts) == 1
-        assert "KAS cannot start" in capsys.readouterr().err
-
-    def test_the_relay_check_refuses_only_on_a_fresh_refusal(self, monkeypatch, tmp_path):
-        from kiro_crew.acp.kas_engine_refusal import KAS_ENGINE_REFUSED_REASON
-
-        _binary, starts = _record_then_fresh_start(
-            monkeypatch, tmp_path, stderr=f"{KAS_ENGINE_REFUSED_REASON}\n"
-        )
+    def test_kiro_clis_relay_answer_changes_nothing(self, monkeypatch):
+        """A kiro-cli that cannot run v3 neither refuses KAS nor makes it runnable."""
+        _verdict(monkeypatch, False, "this kiro-cli has no --agent-engine flag")
+        _bundle(monkeypatch, installed=True, installable=False)
+        assert lts_boot.kas_unrunnable() is None
+        _verdict(monkeypatch, True, None)
+        _bundle(monkeypatch, installed=False, installable=False)
         refusal = lts_boot.kas_unrunnable()
-        assert refusal is not None and KAS_ENGINE_REFUSED_REASON in refusal[0]
-        assert len(starts) == 1
-
-    def test_an_agent_written_refusal_cannot_refuse_a_gateway_start(
-        self, lts, monkeypatch, tmp_path
-    ):
-        _registered(monkeypatch, KIRO, KAS)
-        _binary, starts = _record_then_fresh_start(monkeypatch, tmp_path, stderr="")
-        lts_boot.require_kas_harness(_cfg(KAS))
-        assert len(starts) == 1
-        assert lts_boot.kas_refusal() is None
-        lts_boot.refuse_unstartable_kas()
-
-    def test_a_cached_refusal_is_not_replayed_by_the_fresh_start(self, monkeypatch, tmp_path):
-        """The in-process start cache must not stand in for the fresh start."""
-        from kiro_crew import kiro_cli
-        from kiro_crew.acp.kas_engine_refusal import KAS_ENGINE_REFUSED_REASON
-
-        binary, _starts = _record_then_fresh_start(
-            monkeypatch, tmp_path, stderr="", fake_start=False
-        )
-        monkeypatch.setattr(
-            kiro_cli,
-            "_kas_start_cache",
-            {
-                (str(binary), binary.stat().st_mtime_ns, ("acp", "--agent-engine", "v3")): (
-                    KAS_ENGINE_REFUSED_REASON
-                )
-            },
-        )
-        from kiro_crew import kiro_prerequisite
-        from kiro_crew.kiro_prerequisite_process import ProcessResult
-
-        binary.chmod(0o755)
-        spawned: list[list[str]] = []
-
-        async def _started(command, args, **_kw):
-            spawned.append([command, *args])
-            return ProcessResult(ok=True, output="", returncode=0)
-
-        monkeypatch.setattr(kiro_prerequisite, "_run_process", _started)
-        assert lts_boot.kas_unrunnable() is None
-        assert len(spawned) == 1, "the cached refusal was replayed instead of a fresh start"
-
-    def test_a_start_that_learns_nothing_is_not_proof(self, monkeypatch, tmp_path):
-        _binary, starts = _record_then_fresh_start(monkeypatch, tmp_path, stderr=None)
-        assert lts_boot.kas_unrunnable() is None
-        assert len(starts) == 1
-
-    def test_a_path_only_kiro_cli_is_never_started_and_its_record_is_no_proof(
-        self, monkeypatch, tmp_path
-    ):
-        from kiro_crew import kiro_cli
-
-        _binary, starts = _record_then_fresh_start(monkeypatch, tmp_path, stderr="")
-        monkeypatch.setattr(kiro_cli, "pin_kiro_cli", lambda: None)
-        assert lts_boot.kas_unrunnable() is None
-        assert starts == [], "a PATH-only kiro-cli was started unsandboxed"
+        assert refusal is not None and refusal[1] == lts_boot.KAS_FIX_ENGINE_UNAVAILABLE
 
 
 class TestRequireKasHarness:
@@ -417,7 +263,7 @@ class TestRequireKasHarness:
         _floor_monkeypatch.setattr(lts_boot, "_kas_refusal", None)
 
     def test_main_on_kas_is_refused_with_the_fix(self, lts, monkeypatch, capsys):
-        _registered(monkeypatch, KIRO, KAS)
+        _registered(monkeypatch, KAS, CLAUDE)
         monkeypatch.setattr(
             lts_boot, "kas_unrunnable", lambda **_kw: ("KAS cannot start: x", "do y")
         )
@@ -435,29 +281,29 @@ class TestRequireKasHarness:
             lts_boot.require_kas_harness(_cfg(CLAUDE))
 
     def test_a_runnable_kas_starts(self, lts, monkeypatch):
-        _registered(monkeypatch, KIRO, KAS)
+        _registered(monkeypatch, KAS, CLAUDE)
         monkeypatch.setattr(lts_boot, "kas_unrunnable", lambda **_kw: None)
         lts_boot.require_kas_harness(_cfg(KAS))
         assert lts_boot.kas_refusal() is None
 
     @pytest.mark.parametrize("member", [None, KAS], ids=["member-unset", "member-declared-kas"])
-    def test_a_kiro_cli_main_starts_and_records_the_verdict(self, lts, monkeypatch, member):
+    def test_a_non_kas_main_starts_and_records_the_verdict(self, lts, monkeypatch, member):
         # The member backend never decides the start, declared or not.
-        _registered(monkeypatch, KIRO, KAS)
+        _registered(monkeypatch, KAS, CLAUDE)
         monkeypatch.setattr(
             lts_boot, "kas_unrunnable", lambda **_kw: ("KAS cannot start: x", "do y")
         )
-        lts_boot.require_kas_harness(_cfg(KIRO, member))
+        lts_boot.require_kas_harness(_cfg(CLAUDE, member))
         assert lts_boot.kas_refusal() == ("KAS cannot start: x", "do y")
 
-    def test_a_kiro_cli_main_with_an_unknown_verdict_records_nothing(self, lts, monkeypatch):
-        _registered(monkeypatch, KIRO, KAS)
+    def test_a_non_kas_main_with_an_unknown_verdict_records_nothing(self, lts, monkeypatch):
+        _registered(monkeypatch, KAS, CLAUDE)
         monkeypatch.setattr(lts_boot, "kas_unrunnable", lambda **_kw: None)
-        lts_boot.require_kas_harness(_cfg(KIRO, KAS))
+        lts_boot.require_kas_harness(_cfg(CLAUDE, KAS))
         assert lts_boot.kas_refusal() is None
 
     def test_a_check_that_raises_refuses_a_kas_main(self, lts, monkeypatch, capsys):
-        _registered(monkeypatch, KIRO, KAS)
+        _registered(monkeypatch, KAS, CLAUDE)
 
         def _raise(**_kw):
             raise RuntimeError("probe broke")
@@ -467,14 +313,14 @@ class TestRequireKasHarness:
             lts_boot.require_kas_harness(_cfg(KAS))
         assert "kirocrew doctor" in capsys.readouterr().err
 
-    def test_a_check_that_raises_records_nothing_for_a_kiro_cli_main(self, lts, monkeypatch):
-        _registered(monkeypatch, KIRO, KAS)
+    def test_a_check_that_raises_records_nothing_for_a_non_kas_main(self, lts, monkeypatch):
+        _registered(monkeypatch, KAS, CLAUDE)
 
         def _raise(**_kw):
             raise RuntimeError("probe broke")
 
         monkeypatch.setattr(lts_boot, "kas_unrunnable", _raise)
-        lts_boot.require_kas_harness(_cfg(KIRO))
+        lts_boot.require_kas_harness(_cfg(CLAUDE))
         assert lts_boot.kas_refusal() is None
 
 
@@ -482,14 +328,14 @@ class TestEachBootJudgesAfresh:
     """Fix 3: the record is cleared at every boot check, and test mode skips it."""
 
     def test_the_record_is_cleared_first(self, lts, monkeypatch):
-        _registered(monkeypatch, KIRO, KAS)
+        _registered(monkeypatch, KAS, CLAUDE)
         monkeypatch.setattr(lts_boot, "_kas_refusal", ("stale", "stale"))
 
         def _raise(**_kw):
             raise RuntimeError("probe broke")
 
         monkeypatch.setattr(lts_boot, "kas_unrunnable", _raise)
-        lts_boot.require_kas_harness(_cfg(KIRO))
+        lts_boot.require_kas_harness(_cfg(CLAUDE))
         assert lts_boot.kas_refusal() is None
 
     def test_test_mode_probes_nothing_and_starts(self, lts, monkeypatch):
@@ -505,8 +351,8 @@ class TestEachBootJudgesAfresh:
 
 
 REFUSAL = (
-    "KAS cannot start: this kiro-cli has no --agent-engine flag",
-    lts_boot.KAS_FIX_UPDATE_KIRO_CLI,
+    "KAS cannot start: its engine is not installed and this machine cannot run it",
+    lts_boot.KAS_FIX_ENGINE_UNAVAILABLE,
 )
 
 
@@ -527,8 +373,8 @@ class TestASessionOnAnUnstartableKasIsRefused:
         assert isinstance(exc.value, CrewmateHarnessUnavailable)
         assert exc.value.code == HARNESS_UNAVAILABLE_CODE
         message = str(exc.value)
-        assert "--agent-engine v3" in message
-        assert "kiro-cli update" in message
+        assert "its engine is not installed" in message
+        assert "`kirocrew doctor`" in message
         assert "Nothing runs on another harness" in message
 
     def test_nothing_recorded_refuses_nothing(self, lts, monkeypatch):
@@ -584,21 +430,10 @@ class TestASessionOnAnUnstartableKasIsRefused:
         assert built and built[0]["acp_backend"] == selected
 
 
-class TestBackgroundFloorInLts:
-    def test_a_relay_gap_never_moves_kas_to_kiro_cli(self, lts, monkeypatch, caplog):
-        _registered(monkeypatch, KIRO, KAS)
-        _verdict(monkeypatch, False, "this kiro-cli has no --agent-engine flag")
-        cfg = _cfg(KAS)
-        assert apply_kas_cli_floor(cfg) is None
-        assert cfg.agent.acp_backend == KAS
-        assert KAS in acp_backends.selectable_backends()
-        assert "using kiro-cli instead" not in caplog.text
-
-
 class TestBackgroundRuntimeFloor:
     """The background runtime's backend for an unreadable config is the build floor."""
 
-    @pytest.mark.parametrize("edition_name, expected", [("lts", KAS), ("oss", KIRO)])
+    @pytest.mark.parametrize("edition_name, expected", [("lts", KAS), ("oss", KAS)])
     def test_the_unreadable_backend_fallback(self, monkeypatch, edition_name, expected):
         from types import SimpleNamespace
 
@@ -638,15 +473,14 @@ class TestFailoverNeverPicksKiroCliInLts:
             spawn_mod._failover_backend("codex", "backend_not_installed", frozenset(available))
         )
 
-    def test_lts_skips_kiro_cli_as_a_successor(self, lts, monkeypatch):
-        backend, tried = self._run(monkeypatch, ["codex", "kiro"], {KIRO, KAS})
-        assert backend is None
-        assert tried == ("kiro",)
+    def test_lts_reads_kiro_in_a_chain_as_kas(self, lts, monkeypatch):
+        backend, _tried = self._run(monkeypatch, ["codex", "kiro"], {KAS})
+        assert backend == KAS
 
     def test_lts_takes_a_later_non_kiro_successor(self, lts, monkeypatch):
         backend, _tried = self._run(monkeypatch, ["codex", "kiro", "claude"], {KIRO, CLAUDE})
         assert backend == CLAUDE
 
-    def test_oss_still_takes_kiro_cli(self, monkeypatch):
-        backend, _tried = self._run(monkeypatch, ["codex", "kiro"], {KIRO, KAS})
-        assert backend == KIRO
+    def test_oss_reads_kiro_in_a_chain_as_kas(self, monkeypatch):
+        backend, _tried = self._run(monkeypatch, ["codex", "kiro"], {KAS})
+        assert backend == KAS

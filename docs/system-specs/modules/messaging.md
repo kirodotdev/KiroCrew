@@ -744,7 +744,7 @@ Constructed with a `TransportCapabilities`. `dispatch(event)` routes each kind t
 - `on_tool_title(tool_call_id, title, raw_title="")` — default no-op; the refined title of a call already announced (`TOOL_TITLE`), with `raw_title` as on `TOOL_CALL`. A renderer that shows per-call titles renames that call's card in place and opens no new one; one that does not keeps the first title, as before. The Slack renderer overrides it to rename the open card (see [slack-gateway](slack-gateway.md)).
 - `on_prompt_choice(options, request_id, tool_title="", tool_purpose="", tool_input="")`: abstract; renders the interactive approval/choice prompt. The three tool fields ride the `PROMPT_CHOICE` event itself and are REDACTED like every other model-authored string. `tool_input` is the tool's own arguments, so a renderer can show WHAT is being approved; `""` means the provider sent no detail, never "no arguments". All three are defaulted, so an implementation that ignores them still satisfies the contract, but a renderer should PREFER them: the alternative is a name remembered from an earlier `TOOL_CALL`, which belongs to whichever call came last, so a permission request not immediately preceded by its own titled call names a different tool. Purpose is paired to title by `tool_call_id` rather than by recency, because the permission payload carries no purpose of its own and pairing by arrival order is what puts tool A's name beside tool B's purpose. The trusted MCP identity is not an argument: a renderer reads `self.prompt_mcp_identity`, and the shared `mcp_identity_line` (see `OutputEvent`) words it.
 - `on_compaction(context_usage_pct)`, `on_done(stop_reason="")` — abstract.
-- `on_steer_consumed(summary="")` — default no-op; Discord/Telegram seal the pre-steer segment and open the continuation with a native acknowledgement chip using the parsed summary (the person's own steer text when the boundary carries none, as a typed event's does), without receiving raw protocol text. Slack, which holds the reply whole, opens the next reply text under a blank line and a short note, for a message a person steered in only (`slack/renderer_steer_note.py`). Webex records the fold and notes it on the final answer instead, because a separate message per fold would bury the answer and it has no spare edit to spend on one. WhatsApp, which streams by editing one bubble, keeps the no-op: its dispatcher calls `note_message_below()` on the running turn's renderer before it posts "Got it, adding that to this reply." (`FOLD_NOTE`; not at the driver's `STEER_CONSUMED`, which the host's own deny notices also raise), and the renderer's next placement delivers the text before the fold and closes the bubble, so any answer opens a new message below the receipt. When visible text follows the fold, the sealed bubble ends in "...", because the cut can stop it mid-sentence: the dots replace a full stop (inside any closing emphasis marks), take their own line after a code fence, and are added after the credential repair and left out of the text later chunks are repaired against. They are skipped when they would pass the message limit, when the bubble already shows the sealed text and the edit adding them is refused or past the edit window (so that bubble is not posted twice), and when the answer already covered the fold. The cut first moves back past a word still arriving and before any construct still open (an image reference, a thinking block, a code fence, a protocol trailer), and to the start of its line when that leaves inline code open there and no construct spans that line start (a fence's closing line stays above), so none is split across the receipt; when that line cannot move or that leaves nothing in the live bubble, or a credential still reads across the seam, the bubble stays live and takes the answer. It adds no chip, because the receipt already names the fold.
+- `on_steer_consumed(summary="")` — default no-op; Discord/Telegram seal the pre-steer segment and open the continuation with a native acknowledgement chip using the parsed summary (the person's own steer text when the boundary carries none, as a typed event's does), without receiving raw protocol text. Slack, which holds the reply whole, opens the next reply text under a blank line and a short note, for a message a person steered in only (`slack/renderer_steer_note.py`). Webex records the fold and notes it on the final answer instead, because a separate message per fold would bury the answer and it has no spare edit to spend on one. WhatsApp, which streams by editing one bubble, keeps the no-op: its dispatcher calls `note_message_below()` on the running turn's renderer before it posts "Got it, adding that to this reply." (`FOLD_NOTE`; not at the driver's `STEER_CONSUMED`, which the host's own deny notices also raise), and the renderer's next placement delivers the text before the fold and closes the bubble, so any answer opens a new message below the receipt. When visible text follows the fold, the sealed bubble ends in "...", because the cut can stop it mid-sentence: the dots replace a full stop (inside any closing emphasis marks), take their own line after a code fence, and are added after the credential repair and left out of the text later chunks are repaired against. They are skipped when they would pass the message limit, when the bubble already shows the sealed text and the edit adding them is refused or past the edit window (so that bubble is not posted twice), and when the answer already covered the fold. The cut first moves back past a word still arriving and before any construct still open (an image reference, a thinking block, a code fence, a protocol trailer), to the first line of a pipe table (a header row with its separator row) that the cut runs through when text that shows precedes the table and its header is not in a message already sent (its header labels every row, so each half would convert apart; a header row whose separator row is still arriving waits for it), and to the start of its line when that leaves inline code open there and no construct spans that line start (a fence's closing line stays above), so none is split across the receipt; when that line cannot move or that leaves nothing in the live bubble, or a credential still reads across the seam, the bubble stays live and takes the answer. It adds no chip, because the receipt already names the fold.
 
 ### `SilentRenderer` — enforcing a dashboard channel disconnect
 
@@ -2024,7 +2024,12 @@ opening the dashboard:
 - Every `/model` picker records its exact target session and re-resolves the current
   binding on press. `/new`, `/unlink`, an agent switch, or any rebind invalidates the
   old picker before `session/set_model`; only a native picker stores the route-level
-  preference used by later Telegram generations.
+  preference used by later Telegram generations. A native picker's header and marked
+  row name that stored pick, except when a live session that did not take it (a reply
+  was running, the adapter refused or raised) reports serving another advertised row
+  with no fallback in play: then they name the served model, as Discord's `!model`
+  does, and the stored pick still applies at the next cold start. A retiring
+  session, whose next message starts fresh on the pick, names the pick.
 - Listing and selection are limited to the channel owner in a private DM:
   `telegram.owner_user_id` while it is allow-listed, else the only allowed user id
   (`messaging.commands.channel_owner`, the owner approvals use). Dashboard-created Telegram links apply the same rule through
@@ -2433,7 +2438,11 @@ dispatcher also records the user's own words on the live renderer via
 backend echo.
 
 Attachments force the queue path on Discord: `_session/steer` carries text only,
-so a mid-turn message with files would lose them.
+so a mid-turn message with files would lose them. So in a Discord DM, a text message
+that would steer while the person's own earlier message is still queued (a file, or a
+`!queue`) queues behind it, and the drain answers both in one turn in the order sent;
+an explicit `!steer` still steers. A thread's or a `unified` key's queue can hold other
+people's messages, so there the steer is decided as before.
 
 **The dashboard composer makes the same choice per send.** While a web chat
 slot is busy, `useComposerSend` (`website/src/components/chat-input/busySend.tsx`)
@@ -3274,7 +3283,10 @@ summary (falling back to the user's own steer text recorded by `note_steer`):
 real post-steer text exists in the segment, so a marker at the very end of the
 stream (the steer was already covered by the answer) posts **no tail message at
 all** and the reaction remains the only acknowledgement. Without the laziness
-every trailing steer would leave a chip-only bubble carrying no content. The same
+every trailing steer would leave a chip-only bubble carrying no content. A chip
+still held when the next rotation comes (two follow-ups read in one step, or only
+a tool call between them) is set aside rather than replaced: the segment that
+answers them is headed by every held chip, oldest first, one line each. The same
 holds for a continuation that ends with nothing of its own to seal (the turn
 stopped, failed or timed out during a tool call): Telegram deletes the live bubble
 its `🔧 {tool}…` footer opened when the turn ended well (a normal end or a cancel),
@@ -4761,6 +4773,10 @@ argument (`!model <name>`, or a `/model` suggestion) switches only when it exact
 names a row of this session's advertised list, by id or label with case ignored,
 or `auto` for the Auto row (`_named_model`); anything else shows the picker with a
 line saying the name was not on it, so a guessed id never reaches `set_model`.
+The picker's header and marked row name the stored pick, except when a live session
+that did not take it (a reply was running, the adapter refused) reports serving
+another advertised row with no fallback in play: then they name the served model,
+and the stored pick still applies at the next cold start.
 Admission ran before routing's awaits, so the typed switch re-reads the inbound
 ceiling and then the caller and thread rosters immediately before `_apply_model`,
 and records `discord.set_model` in the SEL either way. A press is acked with `DEFERRED_UPDATE_MESSAGE` as every press is, and its
@@ -7539,7 +7555,11 @@ words after an image opener that never closed, which every frame hid, and leaves
 each message already sent as it was: when that text would move a boundary under
 one, it starts a line of its own, which no inline markup crosses, and the reply is
 still converted and screened whole; if a construct across lines would still move
-one, the reply ends as the frames left it.
+one, the reply ends as the frames left it. Below a fold the last segment is
+read apart and keeps those words too, unless the whole turn keeps other words
+than the text above and then the segment (complete references cut, the text screened and reasoning
+cut, no markup converted, so a heading, link or table cut at the seam does
+not count), as when reasoning opened above the fold hides the rest.
 An unprompted group turn never streams, because it may still choose silence and a
 streamed prefix cannot be unsent.
 

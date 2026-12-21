@@ -46,7 +46,10 @@ class ChildGroups:
                     os.killpg(proc.pid, signal.SIGKILL)
                 elif proc.returncode is None:
                     proc.kill()  # Windows: no group to signal, and no hook job here
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
+                # The group already ended. macOS answers EPERM, not ESRCH, when only
+                # zombies are left in it. A leader that really lives on still fails
+                # the test: ``reap`` waits for its exit and times out.
                 pass
 
     async def reap(self) -> None:

@@ -912,3 +912,125 @@ class TestEditionExploratoryBank:
         assert named["feature"] == "edition-thinking-tip"
         assert unnamed["source"] == "other"
         assert unnamed["feature"] == "other"
+
+
+class TestPickWeights:
+    """``TipsPool.weights`` scale a curated tip's chance of being picked."""
+
+    def test_no_weights_is_the_uniform_pick(self) -> None:
+        assert dict(TipsPool(pool_id="edition-v1").weights) == {}
+
+    @pytest.mark.parametrize("bad", [0, -1.0, float("nan"), float("inf"), True, "2", None])
+    def test_a_weight_that_is_not_a_finite_number_above_zero_is_refused(self, bad: object) -> None:
+        with pytest.raises(ValueError, match="TipsPool.weights"):
+            TipsPool(pool_id="edition-v1", weights={"edition-only-tip": bad})  # type: ignore[dict-item]
+
+    def test_weights_must_be_a_mapping(self) -> None:
+        with pytest.raises(TypeError, match="TipsPool.weights"):
+            TipsPool(pool_id="edition-v1", weights=[("a", 2.0)])  # type: ignore[arg-type]
+
+    def test_a_pool_with_weights_stays_hashable_and_read_only(self) -> None:
+        pool = TipsPool(pool_id="edition-v1", weights={"a": 2})
+        hash(pool)
+        assert pool.weights["a"] == 2.0
+        with pytest.raises(TypeError):
+            pool.weights["b"] = 1.0  # type: ignore[index]
+
+    @pytest.mark.asyncio
+    async def test_the_cache_keeps_only_weights_of_served_tips(self, tmp_path: Path) -> None:
+        pool = TipsPool(
+            pool_id="edition-v1",
+            curated=(dict(_EDITION_TIP),),
+            weights={"edition-only-tip": 2.0, "not-served": 5.0},
+        )
+        _install(_PoolProvider(pool))
+        with patch.dict(os.environ, {"KIROCREW_HOME": str(tmp_path)}):
+            cache = await get_tips_cache(types.SimpleNamespace())
+        assert cache.weights == {"edition-only-tip": 2.0}
+
+    @pytest.mark.asyncio
+    async def test_the_public_pool_has_no_weights(self, tmp_path: Path) -> None:
+        _install(DefaultTipsProvider())
+        with patch.dict(os.environ, {"KIROCREW_HOME": str(tmp_path)}):
+            cache = await get_tips_cache(types.SimpleNamespace())
+        assert cache.weights == {}
+
+    def test_the_weighted_pick_follows_the_weights(self) -> None:
+        import random
+
+        from kiro_crew.tips import _select_tip
+
+        tips = [{"id": "a"}, {"id": "b"}]
+        heavy = {"a": 1.0, "b": 1e9}
+        assert {_select_tip(tips, [], rng=random.Random(n), pick_weights=heavy)["id"] for n in range(50)} == {"b"}  # type: ignore[index]
+        picks = [_select_tip(tips, [], rng=random.Random(n))["id"] for n in range(400)]  # type: ignore[index]
+        assert 120 < picks.count("a") < 280  # no weights: both tips, about even
+        biased = [
+            _select_tip(tips, [], rng=random.Random(n), pick_weights={"a": 3.0})["id"]  # type: ignore[index]
+            for n in range(400)
+        ]
+        assert biased.count("a") > 250  # weight 3 against 1: about three in four
+
+    def test_weights_too_large_to_add_still_pick_by_ratio(self) -> None:
+        import random
+
+        from kiro_crew.tips import _relative_weights, _select_tip
+
+        tips = [{"id": "a"}, {"id": "b"}]
+        huge = {"a": 1e308, "b": 1e308}
+        assert _relative_weights(tips, huge) == [1.0, 1.0]
+        picks = [_select_tip(tips, [], rng=random.Random(n), pick_weights=huge)["id"] for n in range(200)]  # type: ignore[index]
+        assert 60 < picks.count("a") < 140  # equal weights: about even, not always the second
+
+    @pytest.mark.asyncio
+    async def test_the_route_picks_by_weight_in_both_paths(self, tmp_path: Path) -> None:
+        import json as _json
+        import random
+        from unittest.mock import MagicMock
+        from unittest.mock import patch as mpatch
+
+        from aiohttp.test_utils import make_mocked_request
+
+        from kiro_crew.tips import TipsCache, api_tips_next
+
+        def tip(tid: str) -> dict:  # type: ignore[type-arg]
+            return {**_EDITION_TIP, "id": tid}
+
+        async def noop(*a: object, **k: object) -> None:
+            return None
+
+        async def serve(cache: TipsCache, explore: float, draws: list[float]) -> str:
+            cfg = MagicMock()
+            cfg.dashboard.tips_enabled = True
+            cfg.dashboard.tips_cadence_hours = 0.0
+            cfg.dashboard.tips_snooze_hours = 48.0
+            cfg.dashboard.tips_recency_decay = 0.6
+            cfg.dashboard.tips_explore_ratio = explore
+            cfg.dashboard.tips_generated = False
+            cfg.dashboard.tips_rotation = False
+            cfg.dashboard.tips_contextual = False
+            cache.state.offered = None
+            req = make_mocked_request("GET", "/api/tips/next")
+            req.app["state"] = types.SimpleNamespace(_tips_cache=cache)
+            # Every draw is the same fixed fraction, so the pick does not vary between runs.
+            rng = random.Random()
+            rng.random = lambda: draws[0]  # type: ignore[method-assign]
+            # A reverted explore hunk falls back to rng.choice: make that pick always "a".
+            rng.choice = lambda seq: seq[0]  # type: ignore[method-assign]
+            with (
+                mpatch("kiro_crew.tips.KiroCrewConfig") as mock_cfg,
+                mpatch("kiro_crew.tips.maybe_refresh", noop),
+                mpatch("kiro_crew.tips.random.Random", lambda: rng),
+            ):
+                mock_cfg.load.return_value = cfg
+                resp = await api_tips_next(req)
+            return _json.loads(resp.body)["tip"]["id"]
+
+        with patch.dict(os.environ, {"KIROCREW_HOME": str(tmp_path)}):
+            for explore in (0.0, 1.0):  # the weighted pick, then the random explore pick
+                cache = TipsCache()
+                cache.curated = [tip("a"), tip("b")]
+                cache.state = TipsState()
+                cache.weights = {"b": 1e9}
+                # A fixed draw of 0.3 lands on "a" at equal weights and on "b" at 1 : 1e9.
+                assert await serve(cache, explore, [0.3]) == "b", explore

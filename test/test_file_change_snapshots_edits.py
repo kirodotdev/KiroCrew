@@ -123,7 +123,7 @@ class TestPendingStrReplaceResolution:
         slot = _make_slot_with_assistant_message()
         self._snapshot(f, self.BEFORE, slot)
         entry = self._flush(slot, f, self.AFTER)
-        assert set(entry) == {"path", "before", "after", "before_fragment"}
+        assert set(entry) == {"path", "before", "after", "before_fragment", "after_read"}
 
     def test_append_style_edit_keeps_the_fragment(self, short_tmp_dir: Path):
         """oldStr ⊂ newStr (the mirror shape): here the POST-write disk state is

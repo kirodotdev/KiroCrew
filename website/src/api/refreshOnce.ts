@@ -26,6 +26,40 @@ export interface RefreshResult {
 }
 
 let _inFlight: Promise<RefreshResult> | null = null
+// Rotations so far in this page. Only ever counts up, so no test reset clears it:
+// a reader compares two of its own readings and never the value itself.
+let _rotations = 0
+
+/**
+ * How long a read that a renewal refused waits for that renewal to answer
+ * (`waitForRefresh`). Well above a slow gateway's answer. The exchange itself has
+ * no deadline: a rotation the gateway committed must still install its cookies
+ * however late they arrive, and a late 401 must still reach the scheduler's
+ * sign-in recovery, so only the wait ends.
+ */
+export const RENEWAL_WAIT_MS = 20_000
+
+/**
+ * How many refreshes have rotated the session in this page so far. A read notes
+ * it as it goes out; when the gateway refuses it, a higher count says a renewal
+ * answered since, and an unchanged one that none did (`checkSessionExpired` starts
+ * none while the banner is up), so the same sign-in would only be refused again.
+ */
+export function sessionRotations(): number {
+  return _rotations
+}
+
+/**
+ * `mc-auth-renewed`: a refresh rotated the session. Sent here, once per
+ * rotation, so both callers above say it: a read that failed on the lapse and
+ * that nothing reads again on its own can listen for it. No banner was up for
+ * a silent or scheduled rotation, so `removeAuthBanner` sends no
+ * `mc-auth-recovered` for it.
+ */
+function announceRenewal(): void {
+  if (typeof window === 'undefined') return
+  try { window.dispatchEvent(new CustomEvent('mc-auth-renewed')) } catch { /* ignore */ }
+}
 
 export function refreshOnce(): Promise<RefreshResult> {
   if (_inFlight) return _inFlight
@@ -40,8 +74,10 @@ export function refreshOnce(): Promise<RefreshResult> {
       ok = resp.ok
       try { body = await settleInThisTest(resp.json()) } catch { /* no / invalid JSON body */ }
       if (ok) {
+        _rotations++
         // eslint-disable-next-line no-console -- intentional refresh breadcrumb (status only)
         console.info('[refresh] /api/auth/refresh -> 200 (session rotated)')
+        announceRenewal()
       } else if (status === 401) {
         // eslint-disable-next-line no-console -- intentional refresh breadcrumb (status only)
         console.warn('[refresh] /api/auth/refresh -> 401 (terminal: chain revoked / no refresh cookie)')
@@ -68,14 +104,77 @@ export function refreshOnce(): Promise<RefreshResult> {
  * rejects. Polls come around again on their own; a one-shot boot request (the
  * installed-theme catalog) has nothing to come around, so it awaits this and
  * replays once `ok` is true. Null means recovery has already settled or was
- * never attempted (the embedded hub hand-off reloads the whole document).
+ * never attempted (the banner is up, or the embedded hub hand-off reloads the
+ * whole document); `sessionRotations` tells the two apart.
  */
 export function pendingRefresh(): Promise<RefreshResult> | null {
   return _inFlight
 }
 
-/** Test-only: clear the single-flight slot between cases. */
+/** Who waits on one renewal: the waits still open, and the late recoveries. */
+interface RenewalWatch {
+  waiting: Set<(result: RefreshResult) => void>
+  /** One recovery per key, run once if the renewal rotates the session. */
+  late: Map<unknown, () => void>
+}
+
+// One watch per renewal, with ONE handler on it however many reads wait: a
+// renewal that stalls while reads keep timing out and retrying would otherwise
+// gain a handler, and keep what it holds, on every attempt.
+let _watches = new WeakMap<Promise<RefreshResult>, RenewalWatch>()
+
+function watchOf(renewal: Promise<RefreshResult>): RenewalWatch {
+  const known = _watches.get(renewal)
+  if (known) return known
+  const watch: RenewalWatch = { waiting: new Set(), late: new Map() }
+  _watches.set(renewal, watch)
+  const settle = (result: RefreshResult): void => {
+    _watches.delete(renewal)
+    for (const answer of watch.waiting) answer(result)
+    if (result.ok) for (const recover of watch.late.values()) recover()
+    watch.waiting.clear()
+    watch.late.clear()
+  }
+  // Fenced, so an answer that arrives after a test reset settles nothing.
+  void settleInThisTest(renewal).then(settle, () => settle({ ok: false, status: 0, body: null }))
+  return watch
+}
+
+/**
+ * `renewal`'s answer, or null when it has not answered within `RENEWAL_WAIT_MS`.
+ * For a read that waits on a renewal before it reads again: a POST or an answer
+ * body that never ends would otherwise leave that read pending with no message
+ * and no retry. On null the wait lets go of the renewal, which keeps running,
+ * still the one in flight; a rotation it makes later says so with
+ * `mc-auth-renewed`, and runs `recover` once for each `key` whose wait ran out:
+ * a read that gave up on the renewal and that nothing reads again on its own
+ * reads again from it, however many of its attempts gave up on that renewal.
+ */
+export function waitForRefresh(
+  renewal: Promise<RefreshResult>,
+  recover?: () => void,
+  key: unknown = recover,
+): Promise<RefreshResult | null> {
+  const watch = watchOf(renewal)
+  const wait = new Promise<RefreshResult | null>(resolve => {
+    const answer = (result: RefreshResult): void => {
+      clearTimeout(timer)
+      resolve(result)
+    }
+    const timer = setTimeout(() => {
+      watch.waiting.delete(answer)
+      if (recover) watch.late.set(key, recover)
+      resolve(null)
+    }, RENEWAL_WAIT_MS)
+    watch.waiting.add(answer)
+  })
+  // Fenced, so a wait an earlier test left running settles nothing in the next one.
+  return settleInThisTest(wait)
+}
+
+/** Test-only: clear the single-flight slot and the waits on it between cases. */
 export function __resetRefreshOnceForTests(): void {
   _inFlight = null
+  _watches = new WeakMap()
 }
 registerModuleStateReset(__resetRefreshOnceForTests)

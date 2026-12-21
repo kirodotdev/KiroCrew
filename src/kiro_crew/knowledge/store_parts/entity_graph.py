@@ -312,8 +312,12 @@ def add_entity(self: KnowledgeStore, name, entity_type, description=None, aliase
         )
         index_entity_aliases(self.db, eid, aliases or [], replace=False)
     except BaseException:
-        self.db.execute("ROLLBACK TO add_entity")
-        self.db.execute("RELEASE add_entity")
+        # On a full disk or an I/O error SQLite may have ended the transaction
+        # itself, and the savepoint with it: undoing it then would raise "no such
+        # savepoint" in place of the error that names the cause.
+        if self.db.in_transaction:
+            self.db.execute("ROLLBACK TO add_entity")
+            self.db.execute("RELEASE add_entity")
         raise
     # Hold ``_graph_lock`` across BOTH the commit and the in-memory add, as one
     # critical section. ``_load_graph`` and ``mark_graph_stale`` -- which the
