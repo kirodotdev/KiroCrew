@@ -20,6 +20,21 @@ logger = logging.getLogger(__name__)
 PREVIEW = "automations"
 
 
+def _bot_names() -> dict[str, str]:
+    """Each Bot's slug to its roster name, as ``GET /api/members`` pairs them."""
+    from kiro_crew import members as members_mod
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    cfg = KiroCrewConfig.load()
+    names: dict[str, str] = {}
+    for name in cfg.agents:
+        try:
+            names.setdefault(members_mod.member_slug(name, cfg), name)
+        except members_mod.MemberSlugError:
+            continue
+    return names
+
+
 def _snapshot() -> dict:
     """Read every store in one worker-thread call, so the answer is one point in time."""
     from kiro_crew import autonudge
@@ -35,6 +50,7 @@ def _snapshot() -> dict:
         legacy_webhook_token=bool(_legacy_hook_token()),
         autonudge_on=autonudge.enabled(),
         subscriptions_on=resource_subscriptions._switch_on(),
+        bot_names=_bot_names(),
     )
 
 

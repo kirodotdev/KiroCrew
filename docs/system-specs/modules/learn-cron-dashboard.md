@@ -2886,10 +2886,10 @@ the top of the tab, is the sum of the stores' rows. Rows are grouped by trigger:
 | Group | Section | Store (`source`) | Open |
 |---|---|---|---|
 | Time | Schedules | `crons.json` (`cron`), not `managed` | the job on the Schedule page (`/schedule?job=<id>`) |
-| Time | Check-ins | `crons.json` (`cron`), `managed`: a goal check-in or the stale-wake job, which `GET /api/crons` leaves out | the Bot (`/members?member=<slug>`); the stale-wake job none (only `kirocrew cron pause` controls it) |
+| Time | Check-ins | `crons.json` (`cron`), `managed`: a goal check-in or the stale-wake job, which `GET /api/crons` leaves out | the Bot (`/members?member=<name>`, the check-in's slug resolved to its roster name; none when no Bot holds the slug); the stale-wake job none (only `kirocrew cron pause` controls it) |
 | Time | HEARTBEAT.md tasks | `HEARTBEAT.md` (`heartbeat`), `managed` | none |
 | Watches | Loops, Monitors, Patrols | `autonudge.json` (`autonudge`), split by `kind`; with AutoNudge off (`KIROCREW_AUTONUDGE=0`) each saved row reads `off (AutoNudge is off)` with no next fire | the chat (`/chat?slot=<slot>`) |
-| Events | Webhook sources | the webhook token store (`webhook_source`), plus the config-held `hooks.webhook_token`, listed with or without a store but not while the store is unreadable (intake refuses every source then); a source the `webhooks` governance scope refuses reads `off (<reason>)`, as intake reads it | `/webhooks` |
+| Events | Webhook sources | the webhook token store (`webhook_source`), plus the config-held `hooks.webhook_token`, listed with or without a store but not while the store is unreadable (intake refuses every source then); decoded and validated by the store's own `webhooks.token_rows` and `webhooks.stored_switch` from one read, so a BOM-marked store reads and a row without a hash makes the store unreadable, as at intake; a source the `webhooks` governance scope refuses reads `off (<reason>)`, as intake reads it | `/webhooks` |
 | Events | Webhook callbacks | `hooks.json` (`register_hook`); no last fire, since registering is not running | `/webhooks` |
 | Events | Resource subscriptions | the resource subscription store (`resource_subscription`): each held and each paused URI in the state the subscription list shows (`resource_subscriptions.rows_for`: a pause or the daily wake limit, with its reason), keyed by the subscription id; with `mcp_gateway.resource_subscriptions.enabled` off each reads `off (Resource subscriptions is off)` | a dashboard chat (`/chat?sid=<slot>`, the stored `dashboard:` prefix removed); none for another channel |
 
@@ -2900,7 +2900,9 @@ Events closed; a group opened or closed stays so in this browser
 carries its kind, owner, target, next and last fire, state and Open path, and a
 **Managed** badge when `managed`; never a cron message, script or summary (a
 HEARTBEAT.md task's line is its name, shown to the owner who wrote it). Names,
-owners and targets are credential-redacted and capped at 160 characters. MCP
+owners and targets are credential-redacted and capped at 160 characters; a
+stored time that is not a positive finite number (`1e999` decodes to infinity)
+is dropped, so one bad value cannot make the response invalid JSON. MCP
 events subscriptions have no store (the channel host computes them at boot) and
 are not listed. An unreadable store shows its error in its own section; a failed
 read of the route shows one `ErrorNotice`; both offer **Ask the agent**. A table

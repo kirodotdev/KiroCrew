@@ -34,8 +34,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -92,10 +93,12 @@ def _text(value: object) -> str:
 
 
 def _stamp(value: object) -> float | None:
-    """A positive epoch second, else ``None``."""
+    """A positive, finite epoch second, else ``None``: a stored ``1e999`` decodes
+    to infinity, which JSON cannot carry, and would fail the whole response."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value) if value > 0 else None
+    number = float(value)
+    return number if number > 0 and math.isfinite(number) else None
 
 
 def _read_bytes(path: Path) -> bytes | None:
@@ -166,19 +169,25 @@ def _cron_state(job: Any) -> str:
     return f"on, last {status}" if status else "on"
 
 
-def _cron_open(job: Any, check_in: bool, stale_wake: bool) -> str | None:
+def _cron_open(
+    job: Any, check_in: bool, stale_wake: bool, bot_names: Mapping[str, str]
+) -> str | None:
     """Where the row's controls are: a check-in's Bot profile (its Proactive
     switches), else the job on the Schedule page. The stale-wake job has no
-    dashboard control (only ``kirocrew cron pause`` stops it), so it has none."""
+    dashboard control (only ``kirocrew cron pause`` stops it), so it has none.
+
+    The Members page selects a Bot by roster name, while a check-in names its Bot
+    by slug: *bot_names* maps one to the other, and a slug no Bot holds has none.
+    """
     if check_in:
-        slug = str(job.managed_by).split(":", 1)[-1]
-        return f"/members?member={quote(slug, safe='')}"
+        name = bot_names.get(str(job.managed_by).split(":", 1)[-1])
+        return f"/members?member={quote(name, safe='')}" if name else None
     if stale_wake:
         return None
     return f"/schedule?job={quote(str(job.id), safe='')}"
 
 
-def _cron_rows(now: float) -> Callable[[bytes], list[AutomationRow]]:
+def _cron_rows(now: float, bot_names: Mapping[str, str]) -> Callable[[bytes], list[AutomationRow]]:
     def build(raw: bytes) -> list[AutomationRow]:
         from kiro_crew.cron_service.schedule import compute_next_run_ts
         from kiro_crew.cron_service.store import decode_jobs
@@ -203,7 +212,7 @@ def _cron_rows(now: float) -> Callable[[bytes], list[AutomationRow]]:
                     next_fire=_stamp(compute_next_run_ts(job, now)),
                     last_fire=_stamp(job.last_run_ts),
                     state=_cron_state(job),
-                    open=_cron_open(job, check_in, stale_wake),
+                    open=_cron_open(job, check_in, stale_wake, bot_names),
                     managed=check_in or stale_wake,
                 )
             )
@@ -339,39 +348,34 @@ def _webhook_source_row(entry: dict, switch_on: bool, refusal: str) -> Automatio
     )
 
 
-def _webhook_source_rows(raw: bytes) -> list[AutomationRow]:
-    doc = json.loads(raw.decode("utf-8"))
-    entries = doc.get("tokens", []) if isinstance(doc, dict) else doc
-    if not isinstance(entries, list):
-        raise ValueError("not a webhook token store")
-    switch_on = not (isinstance(doc, dict) and doc.get("enabled") is False)
+def _webhook_source_rows(raw: bytes, legacy_token: bool = False) -> list[AutomationRow]:
+    """Every source, decoded and validated exactly as intake reads the store
+    (``webhooks.token_rows`` / ``webhooks.stored_switch``), from this one read.
+
+    *legacy_token*: ``hooks.webhook_token`` is set, so the config-held source is
+    listed too, under the same switch read. A store intake would refuse raises
+    here, which lists the store unreadable with no row, legacy included.
+    """
+    from kiro_crew import webhooks
+    from kiro_crew.user_json import loads_user_json
+
+    doc = loads_user_json(raw.decode("utf-8"))
+    entries = webhooks.token_rows(doc, webhooks.TOKENS_FILENAME)
+    switch_on = webhooks.stored_switch(doc)
     refusal = _webhook_policy_refusal()
-    return [
-        _webhook_source_row(entry, switch_on, refusal)
-        for entry in entries
-        if isinstance(entry, dict)
-    ]
+    rows = [_legacy_webhook_row(switch_on, refusal)] if legacy_token else []
+    rows.extend(_webhook_source_row(entry, switch_on, refusal) for entry in entries)
+    return rows
 
 
-def _legacy_webhook_row(switch_on: bool) -> AutomationRow:
+def _legacy_webhook_row(switch_on: bool, refusal: str) -> AutomationRow:
     """The config-held ``hooks.webhook_token``, which intake accepts with or
-    without a token store, so it is listed with or without one."""
+    without a token store."""
     from kiro_crew.webhooks import LEGACY_TOKEN_ID, LEGACY_TOKEN_LABEL
 
     return _webhook_source_row(
-        {"id": LEGACY_TOKEN_ID, "label": LEGACY_TOKEN_LABEL, "enabled": True},
-        switch_on,
-        _webhook_policy_refusal(),
+        {"id": LEGACY_TOKEN_ID, "label": LEGACY_TOKEN_LABEL, "enabled": True}, switch_on, refusal
     )
-
-
-def _stored_webhook_switch(path: Path) -> bool:
-    """The token store's kill switch; on when the store or the key is absent, as
-    intake reads it (``WebhookTokenStore.is_switch_on``). Read only for a store
-    :func:`collect` already read as missing or ok."""
-    raw = _read_bytes(path)
-    doc = json.loads(raw.decode("utf-8")) if raw else {}
-    return not (isinstance(doc, dict) and doc.get("enabled") is False)
 
 
 def _register_hook_rows(raw: bytes) -> list[AutomationRow]:
@@ -484,6 +488,7 @@ def collect(
     legacy_webhook_token: bool = False,
     autonudge_on: bool = True,
     subscriptions_on: bool = True,
+    bot_names: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Every store's rows and state; ``total`` is the sum of the stores' row counts.
 
@@ -492,22 +497,24 @@ def collect(
     row either way, unless the store is unreadable, which intake refuses too.
     *autonudge_on* and *subscriptions_on* are the services' own switches: a saved
     row of a service that is off is listed, as off. The caller reads config and the
-    environment; this module reads only stores.
+    environment; this module reads only stores. *bot_names* maps each Bot's slug
+    to its roster name, for a check-in's link.
     """
     stamp = time.time() if now is None else now
     paths = store_paths(home, workspace)
     builders: dict[str, Callable[[bytes], list[AutomationRow]]] = {
-        "cron": _cron_rows(stamp),
+        "cron": _cron_rows(stamp, bot_names or {}),
         "autonudge": lambda raw: _loop_rows(raw, autonudge_on),
         "heartbeat": _heartbeat_rows,
-        "webhook_source": _webhook_source_rows,
+        "webhook_source": lambda raw: _webhook_source_rows(raw, legacy_webhook_token),
         "register_hook": _register_hook_rows,
         "resource_subscription": lambda raw: _resource_rows(raw, subscriptions_on),
     }
     reports = [_report(source, paths[source], build) for source, build in builders.items()]
     hooks = next(r for r in reports if r.source == "webhook_source")
-    if legacy_webhook_token and hooks.state != STORE_UNREADABLE:
-        hooks.rows.insert(0, _legacy_webhook_row(_stored_webhook_switch(paths["webhook_source"])))
+    if legacy_webhook_token and hooks.state == STORE_MISSING:
+        # No store file: intake still accepts the config token, with the switch on.
+        hooks.rows.append(_legacy_webhook_row(True, _webhook_policy_refusal()))
     rows = [asdict(row) for report in reports for row in report.rows]
     return {
         "now": stamp,

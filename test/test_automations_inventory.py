@@ -136,7 +136,7 @@ def test_every_store_is_listed_and_the_total_is_their_sum(stores) -> None:
 
 def test_each_row_says_what_it_is_and_where_it_is_controlled(stores) -> None:
     home, workspace, ids = stores
-    rows = _by_source(inv.collect(home, workspace))
+    rows = _by_source(inv.collect(home, workspace, bot_names={"scout": "Scout Bot"}))
     crons = {r["id"]: r for r in rows["cron"]}
     assert crons[ids["daily"]]["kind"] == "agent"
     assert crons[ids["daily"]]["next_fire"] is not None
@@ -147,7 +147,8 @@ def test_each_row_says_what_it_is_and_where_it_is_controlled(stores) -> None:
     assert crons[ids["paused"]]["next_fire"] is None
     # A check-in is managed (the Schedule page does not list it) and opens its Bot.
     assert crons[ids["checkin"]]["managed"] is True
-    assert crons[ids["checkin"]]["open"] == "/members?member=scout"
+    # The Members page selects by roster name, not the slug the check-in stores.
+    assert crons[ids["checkin"]]["open"] == "/members?member=Scout%20Bot"
     assert all(r["open"] == f"/schedule?job={i}" for i, r in crons.items() if i != ids["checkin"])
     assert not any(r["managed"] for i, r in crons.items() if i != ids["checkin"])
     assert all(r["managed"] for r in rows["heartbeat"])
@@ -164,6 +165,45 @@ def test_each_row_says_what_it_is_and_where_it_is_controlled(stores) -> None:
     assert [r["name"] for r in rows["resource_subscription"]] == ["file:///a.md", "file:///b.md"]
     # The chat page's sid is the bare slot key, not the stored `dashboard:` key.
     assert rows["resource_subscription"][0]["open"] == "/chat?sid=chat-2"
+
+
+def test_a_check_in_whose_bot_is_gone_has_no_open_link(stores) -> None:
+    home, workspace, ids = stores
+    crons = {r["id"]: r for r in _by_source(inv.collect(home, workspace))["cron"]}
+    assert crons[ids["checkin"]]["open"] is None
+
+
+def test_a_non_finite_timestamp_is_dropped_and_the_response_stays_json(stores) -> None:
+    home, workspace, _ = stores
+    nudge = home / "autonudge.json"
+    doc = json.loads(nudge.read_text(encoding="utf-8"))
+    doc["loops"][0]["last_fire_ts"] = 1e999
+    nudge.write_text(json.dumps(doc), encoding="utf-8")
+    payload = inv.collect(home, workspace)
+    (loop,) = _by_source(payload)["autonudge"]
+    assert loop["last_fire"] is None
+    json.dumps(payload, allow_nan=False)
+
+
+def test_a_bom_marked_token_store_is_read_as_intake_reads_it(stores) -> None:
+    home, workspace, _ = stores
+    path = inv.store_paths(home, workspace)["webhook_source"]
+    path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes())
+    payload = inv.collect(home, workspace)
+    (store,) = [s for s in payload["stores"] if s["source"] == "webhook_source"]
+    assert (store["state"], store["rows"]) == ("ok", 1)
+
+
+def test_a_token_row_without_a_hash_makes_the_store_unreadable(stores) -> None:
+    home, workspace, _ = stores
+    path = inv.store_paths(home, workspace)["webhook_source"]
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["tokens"][0].pop("token_hash")
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    payload = inv.collect(home, workspace, legacy_webhook_token=True)
+    (store,) = [s for s in payload["stores"] if s["source"] == "webhook_source"]
+    # Intake refuses this store (503), so nothing reads as on, the legacy row included.
+    assert (store["state"], store["rows"]) == ("unreadable", 0)
 
 
 def test_the_stale_wake_job_has_no_open_link(tmp_path) -> None:
