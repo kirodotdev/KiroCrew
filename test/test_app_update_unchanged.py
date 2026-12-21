@@ -1,4 +1,4 @@
-"""An update that changes no installed file says so, instead of "updated v1.0.0 -> v1.0.0" (#56126).
+"""An update that changes no installed file says so, instead of "updated v1.0.0 -> v1.0.0".
 
 ``update_app`` copies the app's recorded source again, whatever it holds. The comparison is
 made on the copy about to be installed, so what only the running app or the gateway added to

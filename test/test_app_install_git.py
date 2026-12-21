@@ -538,7 +538,7 @@ class TestRealGit:
         assert fetched.branch == branch
 
     def test_an_update_says_when_the_clone_brought_nothing_new(self, repo, home) -> None:
-        """#56126: a commit that keeps the version reaches the app only after a pull."""
+        """A commit that keeps the version reaches the app only after a pull."""
         fetched = fetch_app_from_git(repo.as_uri())
         assert install_app(fetched.app_dir).ok
         (repo / "app" / "notes.txt").write_text("merged", encoding="utf-8")
