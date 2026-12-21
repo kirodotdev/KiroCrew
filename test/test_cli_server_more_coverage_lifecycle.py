@@ -458,6 +458,7 @@ class TestStopOnWindows:
             cli_server._stop(None)
         assert exc.value.code == 1
         out = capsys.readouterr().out
+        assert "taskkill /T did not finish" in out
         assert "did not finish within" in out
         assert "No permission" not in out
 
