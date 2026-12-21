@@ -613,7 +613,11 @@ def refused_for_case_names(
 
 
 def _self_protection_floor_hit(
-    lower: str, raw_text: str, floor_enabled: "set[str] | None"
+    lower: str,
+    raw_text: str,
+    floor_enabled: "set[str] | None",
+    *,
+    posix_shell_only: bool = False,
 ) -> "tuple[str, str | None] | None":
     """``(rule id, catalog pattern or None)`` of the first argv floor refusing *lower*.
 
@@ -693,6 +697,17 @@ def _self_protection_floor_hit(
         (_argv._with_backslash_path_separators(lower), None),
         *((view.lower(), view) for view in escape_views(raw_text)),
     )
+    from kiro_crew import platform_compat
+
+    # cmd joins a line that ends in ``^`` to the next one and PowerShell one that ends in a blank
+    # and a backtick, so on Windows each reading is also judged with those lines joined, after
+    # the readings above, unless only a remote workspace's ``sh`` runs it (*posix_shell_only*).
+    if platform_compat.IS_WINDOWS and not posix_shell_only:
+        join = _submodule("deny_gate_windows").continued_lines_joined
+        readings += tuple(
+            (join(text), None if submitted is None else join(submitted))
+            for text, submitted in readings
+        )
     first: "dict[str, str | None]" = {}
     for text, submitted in readings:
         first.setdefault(text, submitted)  # the first pairing of a text wins, in order
@@ -1110,7 +1125,9 @@ def is_denied(
     # splitting scatters or mis-reads.  Each row-backed predicate is checked only
     # if its catalog row is still in the effective set, so an operator-disabled
     # rule stays disabled (``_self_protection_floor_hit``).
-    floor_hit = _self_protection_floor_hit(lower, tool_name, floor_enabled)
+    floor_hit = _self_protection_floor_hit(
+        lower, tool_name, floor_enabled, posix_shell_only=posix_shell_only
+    )
     if floor_hit is None:
         floor_hit = _windows_ssh_self_hit(lower, tool_name, floor_enabled)
     if (

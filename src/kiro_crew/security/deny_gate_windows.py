@@ -34,6 +34,29 @@ def _suffixed_program_words(text: str) -> set[str]:
     return words
 
 
+def continued_lines_joined(text: str) -> str:
+    """*text* with each line that ends in a cmd or PowerShell continuation joined to the next.
+
+    cmd drops a ``^`` that ends a line, with the line end. PowerShell reads a backtick that
+    ends a line after a blank, with the line end, as a blank; right after a word, as at the
+    end of a code span in a commit message, it escapes the next character (the LF, or the CR
+    of a CRLF) into that word instead (Windows PowerShell 5.1). ``kirocrew ^``, or ``kirocrew``
+    with a blank and a backtick, with ``stop`` on the next line runs ``kirocrew stop`` there.
+    Quotes are not read: a mark that ends a line inside a string is joined too.
+    """
+    text = text.replace("^\r\n", "").replace("^\n", "")
+    out, at = [], 0
+    while (i := text.find("`", at)) >= 0:
+        end = 2 if text.startswith("\r\n", i + 1) else 1 if text.startswith("\n", i + 1) else 0
+        if end and (i == 0 or text[i - 1].isspace()):
+            out.append(text[at:i] + " ")
+            at = i + 1 + end
+        else:
+            out.append(text[at : i + 1])
+            at = i + 1
+    return "".join(out) + text[at:]
+
+
 def _unsuffixed_whole_views(lower: str) -> list[str]:
     """*lower*, already lowercase, with each Windows-suffixed program word read bare: a
     one-view list, empty when that view is *lower*.
