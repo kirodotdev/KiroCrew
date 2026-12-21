@@ -610,6 +610,9 @@ def _cron_add(svc: CronService, args: argparse.Namespace) -> None:
         project_path = (getattr(args, "project_path", "") or "").strip()
         if project_path:
             fields["project_path"] = project_path
+        # The same for ``--strict-schedule``: only an add that turns it on carries it.
+        if getattr(args, "strict_schedule", False):
+            fields["strict_schedule"] = True
         # The same for ``--on-tab-close``: only an add that names it carries it.
         on_tab_close = getattr(args, "on_tab_close", None)
         if on_tab_close is not None:
@@ -769,22 +772,27 @@ def _ownerless_hint(job: object) -> str:
     """Where a job with no owning session is turned on and off.
 
     The Schedule page leaves out a Bot's goal check-ins, its Heartbeat and the
-    stale-wake job (``GET /api/crons``), so for those the hint names the switch
-    that does control them instead of a page that does not list them.
+    stale-wake job (``GET /api/crons``), so for those the hint names what does
+    control them instead of a page that does not list them. The stale-wake job has
+    no switch: ``cron pause`` stops it, and each field's own ``stale_after_s`` limits it.
     """
     from kiro_crew import member_goals
+    from kiro_crew.dashboard import stale_wake
     from kiro_crew.dashboard.goal_reminder import cadence_of
-    from kiro_crew.dashboard.stale_wake import is_stale_wake_job
 
     cadence = cadence_of(job)
     if cadence == member_goals.CADENCE_HEARTBEAT:
         return "turned on and off by the Heartbeat row on the bot's Schedules tab"
     if cadence is not None:
         return "turned on and off by its switch on the bot's Schedules tab"
-    if is_stale_wake_job(job):
+    if stale_wake.is_stale_wake_job(job):
+        if not stale_wake.enabled():
+            return "off in the LTS edition; a pause is kept for other builds"
+        if not getattr(job, "enabled", True):
+            return "paused; kirocrew cron resume turns bot wakes back on"
         return (
-            "turned on and off by 'Wake bots to update out-of-date fields' "
-            "in Settings > Developer > Feature Previews"
+            "on by default; kirocrew cron pause stops it, and a Dashboard field "
+            "with stale_after_s: 0 never wakes its bot"
         )
     return "manage from CLI or the dashboard Schedule page"
 
@@ -1066,6 +1074,7 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             "persistent_session",
             "minimal_context",
             "hide_in_chat",
+            "strict_schedule",
             "silent",
             "on_tab_close",
         ):
@@ -1098,7 +1107,7 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
                 sys.exit(1)
             kwargs["agent_id"] = agent_val
         if getattr(args, "approval_mode", None) is not None:
-            kwargs["approval_mode"] = "" if args.approval_mode == "default" else args.approval_mode
+            kwargs["approval_mode"] = args.approval_mode  # the store translates every spelling
         if getattr(args, "project_path", None) is not None:
             kwargs["project_path"] = args.project_path.strip()
         # "" is no caption; None (``--header=``) is back to the default caption.

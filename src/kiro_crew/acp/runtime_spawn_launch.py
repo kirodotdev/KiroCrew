@@ -629,7 +629,16 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
     # Off-loop: mkdir is a blocking syscall and the parent dirs may live on
     # slow storage; the loop must never wait on the kernel here.
     step_t0 = time.monotonic()
-    await asyncio.to_thread(ensure_directory, self._work_dir)  # 0700 in the data home
+    # First, before anything is made or written in a conversation's folders: one hop.
+    session_key = (getattr(self, "_governance_scope", None) or ("",))[0]
+
+    def _admitted_work_dir() -> None:
+        from kiro_crew.acp.launch import refuse_moved_workspace
+
+        refuse_moved_workspace(session_key)
+        ensure_directory(self._work_dir)  # 0700 in the data home
+
+    await asyncio.to_thread(_admitted_work_dir)
     if self._launch_agent:
         # kiro-cli takes project agents from its PROCESS directory, so a launch copy's
         # process starts where no checkout spec can sit; the session's cwd stays the
@@ -957,10 +966,11 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
         LaunchRequest(
             argv=argv,
             backend=self._acp_backend,
-            sandbox_mode=self._sandbox_mode,
+            sandbox_mode=plan.sandbox_mode or self._sandbox_mode,
             extra_env=self._extra_env,
             agent_env=self._spawn_agent_env,
             scratch_label="runtime",
+            workspace_session=session_key,
             env_before_scrub=_env_before_scrub,
             env_after_marker=_env_after_marker,
             env_after_scratch=_env_after_scratch,
@@ -1500,10 +1510,9 @@ async def _handshake_client_capabilities(self: AcpRuntime) -> dict[str, Any]:
             kas_cli_settings.kiro_cli_code_intelligence_enabled, self._work_dir
         )
         base = with_client_meta_settings(base, {"codeIntelligence": {"enabled": code_intel_on}})
-        # Background jobs, on or off as the Feature Preview says. Each session's own
-        # start states it again for itself (``kas_background_jobs.session_gets_jobs``).
-        jobs_preview = await asyncio.to_thread(kas_background_jobs.preview_on)
-        base = with_client_meta_settings(base, kas_background_jobs.jobs_settings(jobs_preview))
+        # Background jobs on. Each session's own start states it again for itself
+        # (``kas_background_jobs.session_gets_jobs``).
+        base = with_client_meta_settings(base, kas_background_jobs.jobs_settings(True))
     if self._tool_search is None:
         return base
 

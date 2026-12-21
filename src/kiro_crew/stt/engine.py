@@ -59,6 +59,7 @@ import numpy as np
 from kiro_crew import extras
 from kiro_crew.cpu_affinity import affinity_cpu_count
 from kiro_crew.executors import stt_executor
+from kiro_crew.session_start_sizing import quota_capped_cpus
 from kiro_crew.stt import capabilities as caps_mod
 from kiro_crew.stt import models, preflight, telemetry
 from kiro_crew.stt.limits import (
@@ -156,8 +157,8 @@ def thread_count(configured: int = THREADS_AUTO, environ: Mapping[str, str] | No
     *environ* (the process environment by default) outranks it when it parses; an
     unusable value is logged once and ignored. A positive request is used as given,
     clamped to ``[1, available_cpus()]``. :data:`~kiro_crew.stt.limits.THREADS_AUTO`
-    derives the count from the host: half the available cores, bounded by
-    :data:`~kiro_crew.stt.limits.THREAD_CEILING`.
+    derives the count from the host: half the available cores, capped by a cgroup
+    ``cpu.max`` quota, bounded by :data:`~kiro_crew.stt.limits.THREAD_CEILING`.
 
     An explicit count is not capped by the ceiling: the ceiling bounds extrapolation
     on unmeasured hosts, and an operator who sets a count has measured theirs (on a
@@ -186,6 +187,10 @@ def thread_count(configured: int = THREADS_AUTO, environ: Mapping[str, str] | No
                 raw,
             )
     cpus = available_cpus()
+    if requested <= THREADS_AUTO:
+        # Auto also follows a cgroup cpu.max quota, which sets no affinity mask;
+        # an explicit count keeps its clamp to the affinity cores.
+        cpus = quota_capped_cpus(cpus) or 1
     return resolve_thread_count(requested, cpus)
 
 
@@ -615,7 +620,8 @@ class WhisperEngine:
         # also exactly when an unverified file would take effect.
         # Off the loop: for a custom model `model_path` resolves the path on disk.
         key_path = await asyncio.to_thread(models.model_path, model)
-        key = LoadedKey(str(key_path), language, self.thread_count())
+        # Off the loop too: the first quota read of a process probes the host.
+        key = LoadedKey(str(key_path), language, await asyncio.to_thread(self.thread_count))
         load_lock, decode_lock = self._locks()
         # The LOAD lock spans the whole episode; the DECODE lock covers only the
         # context swap. `ensure` below can download 1.6 GB, and holding the decode

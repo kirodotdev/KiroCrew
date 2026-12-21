@@ -180,15 +180,27 @@ def _row(state: Any, selectable: set) -> Dict[str, Any]:
         card_payload,
         signs_in_separately,
     )
-    from kiro_crew.agent_sdk.backends import ACP_BACKENDS_INDEPENDENT_SETUP
+    from kiro_crew.agent_sdk.backends import (
+        ACP_BACKENDS_INDEPENDENT_SETUP,
+        FLOOR_DENIED_REFUSAL,
+        policy_denied_placeholder,
+    )
     from kiro_crew.agent_sdk.host_auth import sign_in_remedy
 
+    policy_denied = policy_denied_placeholder(state.backend)
     return {
         # The config-file spelling, so a row id is exactly what the panel PATCHes
         # into ``agent.acp_backend`` (Kiro CLI is ``"kiro"``, never ``""``).
         "id": backend_to_stored(state.backend),
         "policy_id": state.policy_id,
         "selectable": state.backend in selectable,
+        # Apart from ``selectable``: a policy that denies every harness keeps the
+        # floor listed (so every reader gets an id) while its spawn refuses. Every
+        # setup surface reads this to show the refusal, never success.
+        # ``policy_refusal`` is the spawn's own sentence, rendered verbatim like
+        # ``sign_in_remedy``.
+        "policy_denied": policy_denied,
+        "policy_refusal": FLOOR_DENIED_REFUSAL if policy_denied else "",
         "independent_setup": state.backend in ACP_BACKENDS_INDEPENDENT_SETUP,
         "installed": state.installed,
         # Enforced here, not just by the probes: the contract makes this
@@ -309,12 +321,10 @@ async def api_acp_backend_status(request: web.Request) -> web.Response:
     if denial is not None:
         return denial
     backends = await asyncio.to_thread(_snapshot)
-    runs_on_kas, cli_runs_on_kas, crewmates = await asyncio.to_thread(_sign_in_fields)
+    runs_on_kas, crewmates = await asyncio.to_thread(_sign_in_fields)
     # ``kiro_selection_runs_on_kas``: the stored pick is Kiro CLI and sessions run it
-    # on KAS (``agent_sdk.backends.KIRO_SELECTION_BACKEND``). The panel offers the
-    # one-click save of KAS on it, so the setting says what runs.
-    # ``kiro_cli_runs_on_kas``: a Kiro CLI pick would run on KAS here, whatever is
-    # stored, so while KAS runs the panel offers no switch to Kiro CLI.
+    # on KAS (``agent_sdk.backends.KIRO_SELECTION_BACKEND``). The panel explains it
+    # and offers no save: the saved pick keeps the sandbox kiro-cli's sandbox gave it.
     # ``crewmate_harness``: what a Crew bot with no pin of its own runs on, and which
     # setting decided it (``crewmate_harness.inherited_harness_source``), plus the
     # Bots kept on KAS by their own settings and whether the Bots on KAS cannot
@@ -322,15 +332,14 @@ async def api_acp_backend_status(request: web.Request) -> web.Response:
     body: Dict[str, Any] = {
         "backends": backends,
         "kiro_selection_runs_on_kas": runs_on_kas,
-        "kiro_cli_runs_on_kas": cli_runs_on_kas,
     }
     if crewmates is not None:
         body["crewmate_harness"] = crewmates
     return web.json_response(body)
 
 
-def _sign_in_fields() -> Tuple[bool, bool, Dict[str, Any] | None]:
-    """BLOCKING: the reply's three fields that ask about the sign-in, from one read.
+def _sign_in_fields() -> Tuple[bool, Dict[str, Any] | None]:
+    """BLOCKING: the reply's two fields that ask about the sign-in, from one read.
 
     Each of them can read kiro-cli's sign-in store, and each read writes a
     synchronous SEL audit row; the dashboard polls this reply, so they share one
@@ -339,7 +348,7 @@ def _sign_in_fields() -> Tuple[bool, bool, Dict[str, Any] | None]:
     from kiro_crew.lts_sign_in import one_kiro_cli_store_read
 
     with one_kiro_cli_store_read():
-        return _kiro_selection_runs_on_kas(), _kiro_cli_runs_on_kas(), _crewmate_harness()
+        return _kiro_selection_runs_on_kas(), _crewmate_harness()
 
 
 def _crewmate_harness() -> Dict[str, Any] | None:
@@ -384,17 +393,6 @@ def _kiro_selection_runs_on_kas() -> bool:
         return kiro_selection_runs_on_kas()
     except Exception:
         logger.debug("could not read whether Kiro CLI runs on KAS", exc_info=True)
-        return False
-
-
-def _kiro_cli_runs_on_kas() -> bool:
-    """BLOCKING. ``False`` on any failure: the Kiro CLI row then offers its switch."""
-    try:
-        from kiro_crew.kiro_on_kas_notice import kiro_cli_runs_on_kas
-
-        return kiro_cli_runs_on_kas()
-    except Exception:
-        logger.debug("could not read whether a Kiro CLI pick would run on KAS", exc_info=True)
         return False
 
 

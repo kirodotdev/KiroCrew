@@ -359,6 +359,7 @@ _PROFILE_NICE = {
 _SHIM_ARGV_SEPARATOR = "--"
 _SHIM_CHDIR_FD_FLAG = "--chdir-fd="
 _SHIM_CTTY_FD_FLAG = "--ctty-fd="
+_SHIM_GROUP_ANCHOR_FD_FLAG = "--group-anchor-fd="
 _SHIM_NICE_FLAG = "--nice="
 _SHIM_SETSID_FLAG = "--setsid"
 _SHIM_CHDIR_FLAG = "--chdir="
@@ -729,6 +730,7 @@ async def create_subprocess_limited(
     *argv: str,
     profile: str = RLIMIT_PROFILE_TOOL,
     chdir_fd: int | None = None,
+    group_anchor_fd: int | None = None,
     windows_cleanup_owner: platform_compat._PendingWindowsTreeCleanup | None = None,
     **kwargs: Any,
 ) -> asyncio.subprocess.Process:
@@ -765,6 +767,13 @@ async def create_subprocess_limited(
     ``PATH`` after the shim has entered that directory. ``PATH=.:/usr/bin`` --
     or the same directory spelled absolutely -- would otherwise exec a binary
     out of the agent's own workspace, ahead of the sandbox meant to contain it.
+
+    ``group_anchor_fd`` is the read end of a pipe whose write end the caller
+    keeps. The shim forks a process that stays in the child's process group,
+    outside the command's own tree, until that pipe reads EOF, so the group's id
+    still names that group when the caller signals it after the command was
+    reaped. It needs the shim; without one the spawn goes ahead with no anchor,
+    which the caller sees as a pipe that nothing reads.
 
     A spawn landing while the launcher interpreter's install tree is being
     rebuilt is retried, on the same budget and by the same discriminator as
@@ -807,6 +816,9 @@ async def create_subprocess_limited(
         )
     search_cwd = kwargs.get("cwd")
     search_env = kwargs.get("env")
+    if group_anchor_fd is not None:
+        prefix = (*prefix[:-1], f"{_SHIM_GROUP_ANCHOR_FD_FLAG}{group_anchor_fd}", prefix[-1])
+        kwargs["pass_fds"] = _pass_fds_including(kwargs.get("pass_fds"), group_anchor_fd)
     if chdir_fd is not None:
         prefix = _shim_prefix_entering_fd(prefix, chdir_fd)
         kwargs["pass_fds"] = _pass_fds_including(kwargs.get("pass_fds"), chdir_fd)

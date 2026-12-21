@@ -4,6 +4,7 @@ import type { ComposerBusyMode } from './ChatInput'
 import type { ChatInputProps } from './chat-input/props'
 import type { CrewmateIdentity } from '../pages/chat/CrewmateMessage'
 import type { PaneDraftHost } from '../utils/chatPaneDrafts'
+import type { CapabilityFix } from '../pages/chat/ErrorCard'
 
 /** What the top-left split pane does about the shell's sidebar toggle — see
  *  ChatPane's `leading` prop. */
@@ -124,6 +125,11 @@ export interface ChatPaneProps {
    *  by omission, like `onFileOpen`: a pane with no host reveal leaves the
    *  notice button disabled rather than half-revealing. */
   onOpenCrewTab?: (slot: string) => void
+  /** Open a bot's settings from an error card's fix (a capability refusal, a
+   *  tool-limits refusal): `TranscriptRendererOptions.onOpenCapabilities`.
+   *  Capability by omission, like `onFileOpen`: a host that cannot open a
+   *  bot's settings leaves the card without the button. */
+  onOpenCapabilities?: (member: string, fix: CapabilityFix) => void
   /** Open an artifact named in a reply (`/artifacts/<slug>` link) in the
    *  host's side panel, the way the main chat does. Without it the link is a
    *  plain `target="_blank"` anchor to the standalone artifact view -- a

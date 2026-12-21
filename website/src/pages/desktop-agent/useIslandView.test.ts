@@ -17,7 +17,7 @@ const step = (id: string, extra: Partial<DesktopAgentStep> = {}): DesktopAgentSt
   ({ id, tool: 'computer_click', app: 'Notes', key: '', done: true, failed: false, ...extra })
 
 const idle = (): IslandViewInputs => ({
-  live: false, steps: [], reply: '', request: '', reason: '', alert: '', cardUp: false, summons: 0, still: false, hide: vi.fn(),
+  live: false, steps: [], reply: '', request: '', reason: '', failure: '', alert: '', cardUp: false, summons: 0, still: false, hide: vi.fn(),
 })
 
 function render(initial: Partial<IslandViewInputs> = {}) {
@@ -83,6 +83,18 @@ describe('useIslandView: the faces', () => {
     set({ live: false, alert: '' })
     set({ alert: 'Still working on the last request' })
     expect(now().view).not.toBe('mark')
+  })
+
+  it('a capture\'s error at a run\'s end shows and leaves a run that answered done; the run\'s own failure leaves it not done', () => {
+    const answered = { live: false, steps: [step('a')], reply: 'It is 4.', reason: 'done' }
+    const capture = render()
+    capture.set({ live: true })
+    capture.set({ ...answered, alert: 'Listening stopped' })
+    expect(capture.now().ending).toBe('done')
+    const own = render()
+    own.set({ live: true })
+    own.set({ ...answered, failure: 'Could not send that.', alert: 'Could not send that.' })
+    expect(own.now().ending).toBe('not-done')
   })
 
   it('a new run starts at the mark, closed, whatever the last one left open', () => {

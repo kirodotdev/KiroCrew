@@ -456,12 +456,19 @@ def harness_that_runs(lost: tuple[str, ...], backend: str, config: Any) -> str |
     Blocking: probes the machine.
     """
     from kiro_crew.acp_failover_chain import _available_backends
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+    from kiro_crew.agent_sdk.backends import (
+        ACP_BACKEND_KAS,
+        ACP_BACKEND_KIRO,
+        resolve_selected_backend,
+    )
 
     if not lost or GUARD_UNREADABLE in lost:
         return None
     try:
-        available = [b for b in _available_backends() if b != backend]
+        # ``""`` (no choice) runs KAS, so it is the same harness as ``kas``, never
+        # another one to switch to.
+        runs_on = resolve_selected_backend(backend)
+        available = [b for b in _available_backends() if resolve_selected_backend(b) != runs_on]
         if lost == (GUARD_HOOK,):
             runs = [b for b in available if _runs_spec_hooks(b)]
         elif ACP_BACKEND_KIRO in available:

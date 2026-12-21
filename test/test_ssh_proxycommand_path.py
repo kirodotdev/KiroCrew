@@ -424,17 +424,25 @@ _GATEWAY_UID = 1000
 _THIRD_PARTY_UID = 1001
 
 
-def _tree_owned_by(uid: int, prefix: Path) -> type[Path]:
-    """A ``Path`` whose ``stat`` reports *uid* as the owner of *prefix* and all below it."""
+def _tree_owned_by(uid: int, prefix: Path, *, elsewhere: int | None = None) -> type[Path]:
+    """A ``Path`` whose ``stat`` reports *uid* as the owner of *prefix* and all below it.
+
+    With *elsewhere*, a path outside *prefix* that root does not own reports that uid,
+    so only the tree reads as another account's, whoever runs the suite.
+    """
     root = os.path.realpath(prefix)
 
     class _OwnedPath(type(Path())):  # type: ignore[misc]
         def stat(self, *, follow_symlinks: bool = True) -> os.stat_result:
             real = super().stat(follow_symlinks=follow_symlinks)
-            if os.path.commonpath([root, os.path.realpath(self)]) != root:
+            if os.path.commonpath([root, os.path.realpath(self)]) == root:
+                owner = uid
+            elif elsewhere is not None and real.st_uid != 0:
+                owner = elsewhere
+            else:
                 return real
             fields = list(real)
-            fields[4] = uid  # st_uid
+            fields[4] = owner  # st_uid
             return os.stat_result(fields)
 
     return _OwnedPath
@@ -444,9 +452,11 @@ def _refused_in_the_aws_package_tree(monkeypatch, tmp_path, install):
     """A stock AWS ``.pkg`` plugin the check refuses, read once as the cloud preflight does.
 
     ``install`` links into the package tree, as ``/usr/local/bin`` does. A third
-    account owns the tree, so the gateway sees another owner and is offered the
-    root-owner fix. Returns the refusal the preflight reports.
+    account owns the tree and nothing outside it, so the gateway sees another owner
+    and is offered the root-owner fix. Returns the refusal the preflight reports.
     """
+    from kiro_crew import github_runner, platform_compat
+
     prefix = tmp_path / "sessionmanagerplugin"
     (prefix / "bin").mkdir(parents=True)
     binary = prefix / "bin" / "session-manager-plugin"
@@ -457,7 +467,11 @@ def _refused_in_the_aws_package_tree(monkeypatch, tmp_path, install):
     link.symlink_to(binary)
     # The tree's owner and the gateway's uid are pinned, not read from the account
     # running the suite: as root the real owner is 0, which the remedy always allows.
-    monkeypatch.setattr(cloud_ssm, "Path", _tree_owned_by(_THIRD_PARTY_UID, prefix))
+    # The folders on the way to the link read as the gateway's own: the fix is offered
+    # only when no folder outside the tree is refused too.
+    owned = _tree_owned_by(_THIRD_PARTY_UID, prefix, elsewhere=_GATEWAY_UID)
+    for module in (cloud_ssm, github_runner, platform_compat):
+        monkeypatch.setattr(module, "Path", owned)
     monkeypatch.setattr(os, "geteuid", lambda: _GATEWAY_UID)
     monkeypatch.setattr(cloud_ssm, "_AWS_PKG_PLUGIN_PREFIX", str(prefix))
     monkeypatch.setattr(cloud_ssm.platform, "system", lambda: "Darwin")

@@ -15,6 +15,7 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.deny_override import (
     deny_key_note_label,
     deny_override_enabled,
+    hold_exact_key,
     override_decision,
 )
 from kiro_crew.dashboard.grant_answers import swept_by_yolo
@@ -190,6 +191,7 @@ async def _on_permission_prompt(
                 [],
                 cause=DENY_CAUSE_BATCH_CASCADE,
                 reason_sent=bool(_cascade_reject),
+                checkin_slot=slot,
             )
             turn._batch_cascade_steered = _batch_cascade_steered
         # User-originated cascade. When the
@@ -525,6 +527,10 @@ async def _on_permission_prompt(
     )
     loop = asyncio.get_running_loop()
     fut: asyncio.Future[str] = loop.create_future()
+    if _override_offer is not None:
+        # The card shows its rule key redacted; a YOLO sweep reads the stop of the
+        # rule that drew it by the exact key, kept with the future in memory only.
+        hold_exact_key(fut, _override_offer.key)
     slot.register_approval(str(event.request_id), fut, permission_row)
     if _wake_unasked:
         # Settled before any slots update, so no window ever counts it as waiting.
@@ -1394,6 +1400,7 @@ async def _on_permission_prompt(
                 [],
                 cause=_host_deny_cause,
                 reason_sent=bool(_host_reason),
+                checkin_slot=slot,
             )
         # Interactive user denial. The person
         # clicked Reject (or "reject once"), so kiro-cli's "User

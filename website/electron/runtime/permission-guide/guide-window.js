@@ -154,6 +154,11 @@ function createGuideWindow({
       }
       event.returnValue = remote;
     });
+    // The preload asks this too, synchronously, so it must be answered. The
+    // guide keeps its own frame and reserves no caption space.
+    wc.ipc.on("dashboard:linux-frameless", (event) => {
+      event.returnValue = false;
+    });
     guide.on("page-title-updated", (event) => event.preventDefault());
     wc.setWindowOpenHandler(() => ({ action: "deny" }));
     const holdOrigin = (event, url) => {

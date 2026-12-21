@@ -796,11 +796,17 @@ async def test_launch_chromium_refuses_without_a_download_and_adapts_to_root_and
         seen.append(("pipe", argv))
         return _Proc(), "pipe"
 
+    async def _io_pipes(self: Any, argv: list[str], profile: Path) -> Any:
+        seen.append(("io_pipes", argv))
+        return _Proc(), "pipe"
+
     async def _port(self: Any, argv: list[str], profile: Path) -> Any:
         seen.append(("port", argv))
         return _Proc(), "ws://127.0.0.1:1/x"
 
     monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_pipe", _pipe)
+    # ``raising=False``: prove.py runs this against the base, which has no such method.
+    monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_io_pipes", _io_pipes, raising=False)
     monkeypatch.setattr(HarnessSupervisor, "_launch_chromium_port", _port)
     monkeypatch.setattr(supervisor.platform_compat, "effective_uid", lambda: 0)
     monkeypatch.setattr(supervisor.platform_compat, "IS_WINDOWS", False)
@@ -809,8 +815,8 @@ async def test_launch_chromium_refuses_without_a_download_and_adapts_to_root_and
     assert seen[-1][0] == "pipe" and supervisor._NO_SANDBOX_ARG in seen[-1][1]
     monkeypatch.setattr(supervisor.platform_compat, "effective_uid", lambda: 501)
     monkeypatch.setattr(supervisor.platform_compat, "IS_WINDOWS", True)
-    _proc, url = await sup._launch_chromium(_choice(), state)
-    assert seen[-1][0] == "port" and url == "ws://127.0.0.1:1/x"
+    _proc, upstream = await sup._launch_chromium(_choice(), state)
+    assert seen[-1][0] == "io_pipes" and upstream == "pipe", "Windows starts on the pipe first"
     assert supervisor._NO_SANDBOX_ARG not in seen[-1][1]
 
 

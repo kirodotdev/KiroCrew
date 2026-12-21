@@ -208,7 +208,7 @@ test("the registrar's gate admits the panel while it is admitted, and no other w
 
 const API_METHODS = [
   "getConfig", "setConfig", "openAskApp", "onShortcut", "onSummon", "reportState", "hidePanel",
-  "getMicStatus", "askMic", "onShellStop", "onStopOtherVoice", "claimMic", "setPanelSize",
+  "getMicStatus", "askMic", "onShellStop", "onPanelHidden", "onStopOtherVoice", "claimMic", "setPanelSize",
 ];
 
 test("the preload exposes desktopAgentAPI with exactly the contract's methods, on macOS for a local gateway only", () => {
@@ -292,18 +292,44 @@ test("a summon never reaches a shortcut subscriber, nor a shortcut a summon subs
   assert.deepEqual(heard, ["summon", "shortcut"]);
 });
 
-test("shell stop and stop-other-voice subscribe, carry no payload, and unsubscribe", () => {
+test("shell stop, panel hidden and stop-other-voice subscribe, carry no payload, and unsubscribe", () => {
   const { api, emit, listening } = loadPreload();
-  for (const [method, channel] of [["onShellStop", "desktop-agent:shell-stop"], ["onStopOtherVoice", "desktop-agent:stop-other-voice"]]) {
+  for (const [method, channel] of [
+    ["onShellStop", "desktop-agent:shell-stop"],
+    ["onPanelHidden", "desktop-agent:panel-hidden"],
+    ["onStopOtherVoice", "desktop-agent:stop-other-voice"],
+  ]) {
     const heard = [];
+    // The preload's own listener (a hide drops a kept press) stays.
+    const before = listening(channel);
     const off = api[method]((...args) => heard.push(args));
     emit(channel);
     assert.deepEqual(heard, [[]], method);
     off();
     emit(channel);
     assert.deepEqual(heard, [[]], `${method} after unsubscribe`);
-    assert.equal(listening(channel), 0);
+    assert.equal(listening(channel), before);
   }
+});
+
+test("a press kept for the page is dropped when the panel hides or the screen locks first; a summon is not", BOUNDED, async () => {
+  const { api, emit } = loadPreload();
+  emit("desktop-agent:shortcut");
+  emit("desktop-agent:summon");
+  emit("desktop-agent:panel-hidden");
+  const heard = [];
+  let delivered;
+  const summoned = new Promise((resolve) => { delivered = resolve; });
+  api.onShortcut(() => heard.push("shortcut"));
+  api.onSummon(() => {
+    heard.push("summon");
+    delivered();
+  });
+  await summoned;
+  await Promise.resolve();
+  assert.deepEqual(heard, ["summon"]);
+  emit("desktop-agent:shortcut");
+  assert.deepEqual(heard, ["summon", "shortcut"], "a press after the page subscribed still arrives");
 });
 
 // --- composition and packaging --------------------------------------------------

@@ -26,6 +26,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 from jsonschema import Draft202012Validator
+from test_crew_api_response_tools import _ToolTurn
 from test_crew_api_responses import _hermetic_home, _Turn  # noqa: F401 -- autouse fixture
 
 from kiro_crew.cron import CronService, CronStoreBusy
@@ -619,6 +620,30 @@ async def test_a_schedule_run_is_dispatched_as_automation(client, as_owner) -> N
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("as_owner", [False, True])
+async def test_a_run_with_a_tool_call_keeps_and_summarizes_its_reply(
+    client, monkeypatch, as_owner
+) -> None:
+    headers = AS_OWNER if as_owner else _as_grant()
+    model = OWNER_MODEL if as_owner else BOT
+    _, created = await _create(client, {**ASK, "model": model}, headers=headers)
+    job = client.state.crons.get_job(created["id"].removeprefix("sch_"))
+    monkeypatch.setattr(runs, "_run_chat", _ToolTurn())
+    # The schedule's line holds the reply's text, not the call: a run is read from its
+    # rows, as it always was.
+    assert await runs.fire(client.state, job, client.state.crons) == "Let me look. Found it."
+    response, kept = await _call(
+        client, "GET", f"/v1/responses/{job.crew_api_response}", headers=headers
+    )
+    assert response.status == 200, kept
+    # The record keeps the reply alone, as one message: the call was the live answer's.
+    assert [(i["type"], i["content"][0]["text"]) for i in kept["output"]] == [
+        ("message", "Let me look. Found it.")
+    ]
+    assert kept["status"] == "completed"
+
+
+@pytest.mark.asyncio
 async def test_a_run_is_a_turn_of_the_grant_kept_as_a_response(client) -> None:
     _, created = await _create(client)
     response, started = await _call(client, "POST", _item(created["id"], run=True))
@@ -810,6 +835,42 @@ async def test_a_run_continues_the_conversation_it_names(client) -> None:
     # The second turn was given the first one as context.
     assert ASK["message"] in client.turn.entered[1]["message"]
     assert "Done." in client.turn.entered[1]["message"]
+
+
+def _give_workspace(client, conversation_id: str) -> None:
+    """Mark *conversation_id*'s record as one made with ``crew``."""
+    import json
+
+    from kiro_crew import session_mounts
+    from kiro_crew.dashboard.crew_api_conversations import WORKSPACE_FIELD
+
+    store = client.state._crew_api_schedule_runs.conversations
+    path = store._path(conversation_id)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw[WORKSPACE_FIELD] = session_mounts.to_record(
+        session_mounts.SessionWorkspace(roots=("/w/apps/app",), workdir="/w/apps/app/proj")
+    )
+    path.write_text(json.dumps(raw), encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_a_conversation_made_with_crew_is_never_scheduled(client) -> None:
+    # A scheduled run binds no working directory, so it would run elsewhere than its record.
+    response, conversation = await _call(client, "POST", "/v1/conversations", {})
+    assert response.status == 200, conversation
+    _give_workspace(client, conversation["id"])
+    response, body = await _create(client, {**ASK, "conversation": conversation["id"]})
+    _error(response, body, 400, "invalid_request", "conversation")
+
+
+@pytest.mark.asyncio
+async def test_a_run_never_continues_a_conversation_made_with_crew(client) -> None:
+    response, conversation = await _call(client, "POST", "/v1/conversations", {})
+    _, created = await _create(client, {**ASK, "conversation": conversation["id"]})
+    _give_workspace(client, conversation["id"])
+    await _call(client, "POST", _item(created["id"], run=True))
+    await _settled(client, created["id"])
+    assert client.turn.entered == []
 
 
 @pytest.mark.asyncio

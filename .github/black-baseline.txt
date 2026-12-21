@@ -135,7 +135,6 @@ test/test_app_context.py
 test/test_app_dev_mode.py
 test/test_app_e2e.py
 test/test_app_execution.py
-test/test_app_manager.py
 test/test_app_mcp_scoping.py
 test/test_app_proxy_auth.py
 test/test_app_routes.py
@@ -280,7 +279,6 @@ test/test_deploy_web_profiles.py
 test/test_deploy_web_render_scan.py
 test/test_display_time_redaction.py
 test/test_doc_parser.py
-test/test_docker_entrypoint.py
 test/test_doctor_sandbox_verdict.py
 test/test_embedding_model_apply.py
 test/test_embedding_space_reconcile.py
@@ -402,7 +400,6 @@ test/test_pending_skill_notification_content.py
 test/test_perf_memory_quickwins.py
 test/test_perf_sampler.py
 test/test_persist_off_loop.py
-test/test_playwright_e2e.py
 test/test_port_reclaim.py
 test/test_port_reclaim_cov80.py
 test/test_portability.py

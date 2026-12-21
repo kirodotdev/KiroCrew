@@ -431,6 +431,7 @@ from conftest_resets_apps import (  # noqa: E402,F401 -- bound for pytest and im
 )
 from conftest_resets_aws_vend import _fresh_aws_vend_state  # noqa: E402,F401
 from conftest_resets_bot_chat import _fresh_bot_chat_app_tools_state  # noqa: E402,F401
+from conftest_resets_bot_messaging import _forget_running_bot_messaging  # noqa: E402,F401
 from conftest_resets_bot_wake import _reset_grant_wake_slots  # noqa: E402,F401
 from conftest_resets_browser_host_vet import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_browser_host_lookups,
@@ -456,6 +457,9 @@ from conftest_resets_computer_use import (  # noqa: E402,F401 -- bound for pytes
 )
 from conftest_resets_config_timezone import (  # noqa: E402,F401 -- bound for pytest and importers
     _unset_published_config_timezone,
+)
+from conftest_resets_connect_card import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_connect_card_raise_records,
 )
 from conftest_resets_connected_computers import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_connected_computers_state,
@@ -502,6 +506,9 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _no_full_chat_lapse_timers,
     _reset_creator_titles,
     _reset_crew_workers_cache,
+)
+from conftest_resets_dashboard_templates import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_logged_left_out_templates,
 )
 from conftest_resets_dashboard_verify import _drain_dashboard_verify_slot  # noqa: E402,F401
 from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -558,9 +565,9 @@ from conftest_resets_kas_auth import (  # noqa: E402,F401 -- bound for pytest an
 from conftest_resets_kas_workflows import _fresh_kas_workflow_state  # noqa: E402,F401
 from conftest_resets_kiro_cli import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_host_unservable_backends,
+    _kas_engine_state_starts_empty,
     _no_kiro_signin_hold,
     _registry_governance_reachability_unknown,
-    _relay_unless_a_test_opens_the_kas_route,
     _tool_deferral_state_starts_empty,
 )
 from conftest_resets_launcher import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -597,9 +604,14 @@ from conftest_resets_memory_graph import (  # noqa: E402,F401 -- bound for pytes
 from conftest_resets_memory_guard_hold import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_guard_inputs_published,
     _no_stall_signal_carried,
+    _no_unscoped_agent_carried,
 )
 from conftest_resets_memory_index import _fresh_memory_index_install  # noqa: E402,F401
 from conftest_resets_memory_send import _reset_memory_send_notices  # noqa: E402,F401
+from conftest_resets_memory_total import (  # noqa: E402,F401 -- bound for pytest and importers
+    _agent_memory_total_unreadable,
+)
+from conftest_resets_memory_undecodable import _forget_memory_utf8_verdicts  # noqa: E402,F401
 from conftest_resets_path_resolver import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_pool_idle_stop_in_session,
     _path_resolver_pool_keeps_its_import_size,
@@ -629,6 +641,7 @@ from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pyt
     _forget_running_build,
     _reset_restart_pending_holds,
 )
+from conftest_resets_result_tool import _forget_result_tools  # noqa: E402,F401
 from conftest_resets_run_scope import _fresh_run_cleanups_in_flight  # noqa: E402,F401
 from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_hook_link_warnings,
@@ -657,6 +670,7 @@ from conftest_resets_search import (  # noqa: E402,F401 -- bound for pytest and 
 from conftest_resets_session_control import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_session_control_replays,
 )
+from conftest_resets_session_mounts import _forget_session_workspaces  # noqa: E402,F401
 from conftest_resets_session_search import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_mcp_listing_logs,
     _forget_session_listing_memo,
@@ -730,6 +744,7 @@ from conftest_slack import (  # noqa: E402,F401 -- bound for pytest and importer
     _reset_thread_messages,
     _reset_thread_openers,
 )
+from taskrunner_switch_helpers import task_runner_on  # noqa: E402,F401 -- bound for pytest
 
 # ``make_dir_link`` lives in kiro_crew.testing.links so the app-embedded test
 # packages, which never see this conftest, share the one copy. Re-exported so
@@ -870,6 +885,18 @@ def _fresh_mcp_oauth_provenance(_floor_monkeypatch):
     from kiro_crew.dashboard import mcp_oauth_provenance
 
     _floor_monkeypatch.setattr(mcp_oauth_provenance, "_emitted", OrderedDict())
+
+
+@per_test_guard
+def _no_running_cron_tool_calls(_floor_monkeypatch):
+    """Give every test an empty record of what the cron tool workers run.
+
+    A call one test left running must not be named in the next test's stuck-call
+    line. Patched only when the module is already imported.
+    """
+    module = sys.modules.get("kiro_crew.dashboard.cron_tools_pool")
+    if module is not None:
+        _floor_monkeypatch.setattr(module, "_running", {})
 
 
 @per_test_guard

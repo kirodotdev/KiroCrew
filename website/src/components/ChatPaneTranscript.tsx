@@ -28,12 +28,13 @@ type Messages = Parameters<typeof foldEarlierConversation>[0]
  *  says this surface offers Kiro Crew's sign-in, so there is nothing to call. */
 const SIGN_IN_IN_PLACE = () => {}
 
-export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, crewmate, crewmateTranscript, onSessionOpen, sessions, activeSession, messages, foldBefore, noSignIn = false, revealActions = false, linkPreviews = false, onSwitchProject, onOpenProjectPicker, resume: { continuable, interrupted, continuing, onContinue } }: {
+export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, onSessionOpen, sessions, activeSession, messages, foldBefore, noSignIn = false, revealActions = false, linkPreviews = false, onSwitchProject, onOpenProjectPicker, resume: { continuable, interrupted, continuing, onContinue } }: {
   slotKey: string
   busyMode: ComposerBusyMode
   onFileOpen?: ChatPaneProps['onFileOpen']
   onFolderOpen?: ChatPaneProps['onFolderOpen']
   onOpenCrewTab?: (slot: string) => void
+  onOpenCapabilities?: ChatPaneProps['onOpenCapabilities']
   crewmate?: CrewmateIdentity
   crewmateTranscript: TranscriptRendererOptions['crewmateTranscript']
   onSessionOpen?: (key: string) => void
@@ -98,6 +99,8 @@ export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOp
       onFileOpen,
       onFolderOpen,
       onOpenCrewTab,
+      // An error card's fix that opens a bot's settings, from a host that can.
+      onOpenCapabilities,
       crewmate,
       crewmateTranscript,
       // Session links resolve through the SAME renderer path the single-chat
@@ -125,7 +128,7 @@ export function useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOp
       onSwitchProject,
       onOpenProjectPicker,
     }),
-    [slotKey, noSignIn, toolDisclosure, setToolDisclosureFor, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, crewmate, crewmateTranscript, onSessionOpen, sessions, activeSession, continuable, interrupted, continuing, onContinue, onSpeak, revealActions, copyOnSelect, linkPreviews, onSwitchProject, onOpenProjectPicker],
+    [slotKey, noSignIn, toolDisclosure, setToolDisclosureFor, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, onOpenCapabilities, crewmate, crewmateTranscript, onSessionOpen, sessions, activeSession, continuable, interrupted, continuing, onContinue, onSpeak, revealActions, copyOnSelect, linkPreviews, onSwitchProject, onOpenProjectPicker],
   )
   const renderers = useMemo(() => {
     // A crewmate's chat keeps each turn's browser call as a card row (crewmateBrowserLive).

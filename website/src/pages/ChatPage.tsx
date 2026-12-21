@@ -963,9 +963,9 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // on /api so cache restores, live merges and other consumers never reuse the overlay.
   const crewItemsPreview = usePreviewFlag(PREVIEW_CREW_API_DATA)
   const overlay = useAppSelector(s => crewItemsPreview ? s.chat.crewItemsOverlay : undefined)
-  const visibleMessages = useMemo(() => crewItemsRows(messages, overlay), [messages, overlay])
+  const visibleMessages = crewItemsRows(messages, overlay)
   const { renderedTranscript, renderedDisplayItems } = useTranscriptRows({
-    messages: visibleMessages, transcriptLoaded: !slotLoading && slotSwitchTarget !== activeSlot, slotRunning, activeSlot, crewItemsPreview, appToolCallIds, displayItemsRef, scrollerRef,
+    messages: visibleMessages, transcriptLoaded: !slotLoading && slotSwitchTarget !== activeSlot, slotRunning, activeSlot, crewItemsPreview, crewItemsOverlay: overlay, appToolCallIds, displayItemsRef, scrollerRef,
   })
   // The rows draw the deferred snapshot, which trails the live list while a
   // landed page waits to render: in that window a loaded message can have no
@@ -1155,7 +1155,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     decideRow, revealAppInPanel, lastTextIdx, regenerateIdx, regenerating, handleRegenerate, replacingMids, continuable, continuing, freshSession, handleContinue, handleFreshSession, repairImages, handleRepairImages, interrupted,
     openDefaultModelSetting, openKiroSignIn, openMemberCapabilities, openModelPickerFromError, openTurnLimitSetting, quoteWholeMessage, handleAsk, handleQuote, handleEditResend, editLast, farmPassRef,
     setProject, openProjectPickerFromError, projectLocked,
-    handleEditConsumed, renderUserContentCb, transcriptHot, toggleAct, handleSpeak, handleApplyPlan, renderedDisplayItems, stableMsgKey, handleLoadEarlier, isPinned, handleJumpToQuote, quoteJumpFor, quoteMark,
+    handleEditConsumed, renderUserContentCb, transcriptHot, crewItemsOverlay: renderedTranscript.crewItemsOverlay, toggleAct, handleSpeak, handleApplyPlan, renderedDisplayItems, stableMsgKey, handleLoadEarlier, isPinned, handleJumpToQuote, quoteJumpFor, quoteMark,
     handleTogglePinForMessage, handleShowPins, handleSteerAction, steerActionPending, steerActionRefusals, steerActionRequestFailures,
     editSkillAgent: activeAgentName, editSkillProject: currentSlot?.project || '',
   })
@@ -1328,6 +1328,8 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
             // would be rejected and blank that pane until reconnect.
             onFolderOpen={connected ? handleFolderOpen : undefined}
             onOpenCrewTab={handleOpenCrewTab}
+            // The single-chat surface's own opener and rule (transcriptRendering).
+            onOpenCapabilities={embedded || popout ? undefined : openMemberCapabilities}
             carryHostDraft={carryHostDraft}
             draftHost={paneDraftHost}
             // The single-chat surface's own sign-in rule (transcriptRendering).

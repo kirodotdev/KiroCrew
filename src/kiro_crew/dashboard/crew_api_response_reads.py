@@ -14,12 +14,17 @@ What these routes serve:
   owner_only`` before anything is read.
 * ``GET /v1/responses/{response_id}``: the ``Response`` the turn was answered with.
   With ``stream=true`` it sends the turn's stream events again and closes;
-  ``starting_after=N`` leaves out the events up to sequence number N. No event is
+  ``starting_after=N`` leaves out the events up to sequence number N; it is never an
+  empty stream (:func:`_resumed`): N at the last event sends that event alone, and N
+  past it, a cursor the live stream gave after a tool call, sends the whole stream
+  again from ``response.created``. No event is
   kept: they are made again from the ``Response`` and, for a turn that was answered
   as a stream, the text of each delta that stream sent, so they come out the same,
   number for number. A turn answered as JSON gets the events of its ``Response``.
   A turn still running reads ``in_progress`` with no output, and its stream is its
   two opening events: the rest of a running stream cannot be followed from here.
+  ``starting_after`` is read against those two by the same rule, so a cursor taken
+  at a tool item of the live stream gets both again.
 * ``GET /v1/responses/{response_id}/input_items``: the turn's input items, paged by
   ``after``, ``limit`` and ``order``. ``instructions`` is not an input item.
 
@@ -304,6 +309,28 @@ def _redacted(found: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _resumed(events: list[dict[str, Any]], after: int | None) -> list[dict[str, Any]]:
+    """The *events* of a turn, sent to a reader that read up to *after*: all of a turn
+    that ended, or the opening of one still running (``response.created`` and
+    ``response.in_progress``).
+
+    Never an empty stream, and never one without its last event. A cursor the events
+    pass leaves out the events up to it. A cursor at the last event is sent that event
+    alone. A cursor past it was taken after the live stream sent a tool call, an
+    approval or the end of a run of text (``crew_api_response_stream.TOOL_SEQUENCE_START``),
+    which the record does not keep: the reader is sent the whole stream again, from
+    ``response.created``.
+    """
+    if after is None:
+        return events
+    last = events[-1]["sequence_number"]
+    if after > last:
+        return events
+    if after == last:
+        return events[-1:]
+    return [event for event in events if event["sequence_number"] > after]
+
+
 async def _replay(request: web.Request, frames: list[bytes]) -> web.StreamResponse:
     resp = web.StreamResponse()
     resp.content_type = "text/event-stream"
@@ -336,13 +363,13 @@ async def _read(request: web.Request) -> web.StreamResponse:
         if not stream:
             return found["response"]
         if found["running"]:
-            events = opening(found["response"])
+            # The same restart rule as a turn that ended: a cursor the live stream
+            # gave at a tool item, while the turn still runs, gets its opening again.
+            events = _resumed(opening(found["response"]), after)
         else:
-            events = rebuilt(found["response"], found["stream"])
+            events = _resumed(rebuilt(found["response"], found["stream"]), after)
         # Every frame is made before the stream's headers leave.
-        return [
-            encode(event) for event in events if after is None or event["sequence_number"] > after
-        ]
+        return [encode(event) for event in events]
 
     credential = request.get(CREDENTIAL_KEY)
     scheduled_only = credential is not None and not any(map(credential.allows, _READS_ANY))

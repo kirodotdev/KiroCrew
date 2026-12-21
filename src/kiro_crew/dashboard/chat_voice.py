@@ -809,7 +809,7 @@ async def _synthesize_nonstreaming(
             {
                 **identity,
                 "index": 0,
-                "sentence": text,
+                "sentence": speakable,
                 "audio": audio_b64,
                 "audioMime": "audio/wav",
             },

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import subprocess
 import sys
 import urllib.parse
 import urllib.request
@@ -29,6 +30,9 @@ HTTP_PROXY_KEYS = ("https", "http", "all")
 _USABLE_PROXY_SCHEMES = frozenset({"http", "https"})
 #: The current user's Windows proxy settings; ``AutoConfigURL`` names a setup (PAC) script.
 _INTERNET_SETTINGS_KEY = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+#: The macOS configuration-store tool, by absolute path so no ``PATH`` entry answers for it.
+_SCUTIL = "/usr/sbin/scutil"
+_SCUTIL_TIMEOUT_SECS = 2.0
 _PAC_NOTICE_TASK: asyncio.Task[None] | None = None  # process-cache-ok: notice task ref, never read
 
 
@@ -212,20 +216,24 @@ def _os_reader() -> Callable[[], dict[str, str]] | None:
 
 
 def warn_pac_only_proxy() -> None:
-    """Log one warning when the Windows proxy is set only by a setup (PAC) script.
+    """Log one warning when the Windows or macOS proxy is set only by a setup (PAC) script.
 
-    The Windows settings reader returns only a static ``ProxyServer`` and nothing
+    The Windows and macOS settings readers return only a static proxy and nothing
     here runs a PAC script, so with no proxy variable set such a host connects
     directly.
     """
-    if sys.platform != "win32" or names_proxy(proxy_environment()) or _system_proxies():
+    if sys.platform not in ("win32", "darwin"):
         return
-    if _pac_script_url():
+    if names_proxy(proxy_environment()) or _system_proxies():
+        return
+    windows = sys.platform == "win32"
+    if _pac_script_url() if windows else _macos_pac_script_url():
         logger.warning(
-            "Windows proxy: only a setup script (PAC) is set, which the gateway cannot "
+            "%s proxy: only a setup script (PAC) is set, which the gateway cannot "
             "run, so it connects directly; if this network needs a proxy, set "
             "HTTPS_PROXY to the proxy the script returns and NO_PROXY to the hosts it "
-            "sends direct"
+            "sends direct",
+            "Windows" if windows else "macOS",
         )
 
 
@@ -241,6 +249,41 @@ def _pac_script_url() -> str:
             return str(winreg.QueryValueEx(key, "AutoConfigURL")[0])
     except OSError:
         return ""
+
+
+def _macos_pac_script_url() -> str:
+    """The enabled ``ProxyAutoConfigURLString`` that ``scutil --proxy`` prints, or ``""``.
+
+    Only top-level keys count, the global settings the static reader also reads;
+    a nested dictionary (``__SCOPED__``) holds one interface's settings.
+    """
+    try:
+        done = subprocess.run(
+            [_SCUTIL, "--proxy"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_SCUTIL_TIMEOUT_SECS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    settings: dict[str, str] = {}
+    depth = 0
+    for line in done.stdout.splitlines():
+        entry = line.strip()
+        if entry.startswith("}"):
+            depth -= 1
+        elif depth == 1:
+            key, _, value = entry.partition(" : ")
+            settings[key] = value
+        if entry.endswith("{"):
+            depth += 1
+    if settings.get("ProxyAutoConfigEnable") != "1":
+        return ""
+    return settings.get("ProxyAutoConfigURLString", "")
 
 
 def start_pac_proxy_notice() -> None:

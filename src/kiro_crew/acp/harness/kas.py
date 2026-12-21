@@ -1,13 +1,10 @@
-"""The KAS engine: through kiro-cli's own ACP relay, or from Crew's own bundle.
+"""The KAS engine: Kiro Crew's own pinned engine, spawned directly.
 
-Two spawn routes, one harness. Where kiro-cli can run a session, KAS shares
-kiro-cli's binary (the relay, :mod:`kiro_crew.acp.kas_transport`). With
-``agent.kas_bundle`` on, or where the relay cannot run (:mod:`kiro_crew.acp.kas_route`),
-the harness spawns the engine laid down under the data home
+Every KAS spawn runs the engine laid down under the data home
 (:mod:`kiro_crew.acp.kas_bundle`, installed by the gateway when missing) with its
-own Node runtime, and no kiro-cli is involved. Every seam after the spawn is identical: the wire is the
-engine's either way. KAS reports MCP readiness through session-scoped
-``_kiro/mcp/status`` and ``_kiro/tools/didChange`` snapshots.
+own Node runtime, and no kiro-cli is involved (:mod:`kiro_crew.acp.kas_route`).
+KAS reports MCP readiness through session-scoped ``_kiro/mcp/status`` and
+``_kiro/tools/didChange`` snapshots.
 
 It takes no ``--agent`` flag, so the agent definition travels on every session
 start and has to be re-sent on resume. Its ``protocolVersion`` is an integer, not
@@ -21,8 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
-import sys
 from collections.abc import Mapping
 from dataclasses import replace
 from functools import partial
@@ -41,7 +36,6 @@ from kiro_crew import session_head
 from kiro_crew.acp import kas_agents as kas_agents_mod
 from kiro_crew.acp import (
     kas_approve_for_me,
-    kas_build_default,
     kas_client_secret,
     kas_grant_batch,
 )
@@ -72,13 +66,6 @@ from kiro_crew.acp.harness.kas_spec_projection import (
     withdrawn_worker_stubs,
     withheld_servers,
 )
-from kiro_crew.acp.harness.kas_version_floors import (
-    KAS_AGENT_PROMPT_MIN_KIRO_CLI,
-    kas_agent_prompt_issue,
-    kas_client_origin_issue,
-    kas_jobs_floor_met,
-    kiro_cli_update_step,
-)
 from kiro_crew.acp.kas_agents import KasAgentTranslationError
 from kiro_crew.acp.kas_agents_session_hoist import without_subagent_refused_servers
 from kiro_crew.acp.kas_app_identity import resolve_app_identity_launches
@@ -88,7 +75,6 @@ from kiro_crew.acp.kas_host_auth import (
     answer_get_access_token,
     api_key_sign_in_applies_off_loop,
     api_key_waits_on_sign_out_off_loop,
-    vault_holds_identity_off_loop,
 )
 from kiro_crew.acp.kas_mcp_json_legacy import legacy_mcp_json
 from kiro_crew.acp.kas_member_goal_tools import with_member_goal_tools
@@ -101,13 +87,8 @@ from kiro_crew.acp.kas_parent_limits import (
     run_is_held,
 )
 from kiro_crew.acp.kas_prompt import prompt_unread_notice, with_managed_stub, with_rendered_prompt
-from kiro_crew.acp.kas_settings_mcp import (
-    declared_servers,
-    excluded_whole,
-    include_mcp_json,
-    inherited_servers,
-    stamp_settings_mcp,
-)
+from kiro_crew.acp.kas_settings_mcp import excluded_whole, inherited_servers
+from kiro_crew.acp.kas_settings_mcp_env import stamp_with_env_shadows
 from kiro_crew.acp.kas_shell_refused import shell_refused_notice, worker_shell_refused_notice
 from kiro_crew.acp.kas_spec_carry import use_aws_notice
 from kiro_crew.acp.kas_start_agent import START_AGENT_ID, with_start_agent
@@ -123,18 +104,13 @@ from kiro_crew.acp.kas_tool_limits import (
     unmatched_globs_notice,
     with_switched_off_tools,
 )
-from kiro_crew.acp.kas_transport import (
-    METHOD_KAS_AUTH_GET_ACCESS_TOKEN,
-    build_kas_argv,
-    build_kas_bundle_argv,
-)
+from kiro_crew.acp.kas_transport import METHOD_KAS_AUTH_GET_ACCESS_TOKEN, build_kas_bundle_argv
 from kiro_crew.acp.kas_withheld_notice import withheld_credentials_notice
 from kiro_crew.acp.node_compile_cache import apply_node_compile_cache, ensure_engine_bundle_cache
 from kiro_crew.acp.session_mcp import session_mcp_disabled_servers, session_mcp_disabled_tools
 from kiro_crew.acp.spec_read_remedy import spec_read_refusal
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
-    ACP_BACKEND_KIRO,
     ACP_BACKENDS_HOST_AUTH_CALLBACK,
     KAS_CLIENT_CAPABILITIES,
     KIRO_CLI_CLIENT_APPLICATION_ENV,
@@ -151,16 +127,8 @@ from kiro_crew.agent import ForkGovernanceUnresolved
 from kiro_crew.agent_files import LITE_AGENT_FILENAME
 from kiro_crew.agent_sdk import kas_machine
 from kiro_crew.config import paths as paths_mod
-from kiro_crew.kiro_cli import (
-    chat_sibling,
-    installed_kiro_cli_version,
-    kas_auth_client_flag_supported,
-    resolved_kiro_cli_version,
-    standalone_kiro_cli,
-)
 from kiro_crew.mate_worker import MATE_WORKER_AGENT
 from kiro_crew.mcp_gateway import session_servers as session_servers_mod
-from kiro_crew.platform.tool_names import kas_verified_releases, kas_vocabulary_drift
 from kiro_crew.platform_compat_metrics import engine_malloc_arena_env
 
 logger = logging.getLogger(__name__)
@@ -169,47 +137,7 @@ __all__ = [
     "PROTOCOL_VERSION_KAS",
     "KasHarness",
     "resolve_projected_spec",
-    "warn_kas_vocabulary_drift",
 ]
-
-#: The kiro-cli release the tool-vocabulary drift warning was last logged for in
-#: this process, ``None`` before the first. One slot, not a set: the warning is
-#: said once per release, and the release a gateway sees changes only when
-#: kiro-cli is upgraded under it, so the slot is what "once per release" needs
-#: and is bounded by its own shape.
-_DRIFT_WARNED_VERSION: tuple[int, int, int] | None = None
-
-
-def warn_kas_vocabulary_drift(version: tuple[int, int, int] | None) -> None:
-    """Say once per kiro-cli release, at KAS spawn, that the installed kiro-cli
-    is not one the KAS tool-vocabulary tables were measured on.
-
-    The mount direction fails silent on an id a different engine does not
-    recognise and the policy direction fails permissive on one the tables do
-    not know, so an operator relying on kiro-cli-spelled denies binding on KAS
-    should see the drift where sessions start, not only in a doctor command
-    they must run by hand. Same comparison as the doctor row
-    (``kas_vocabulary_drift``), on the same reading (the pinned binary's own
-    ``--version``: KAS reports no ``agentInfo.version`` on the wire). Lives on
-    this harness and nowhere shared (H13): the tables describe KAS only. An
-    unknown version is the doctor's "unknown" and says nothing.
-    """
-    global _DRIFT_WARNED_VERSION
-    drift = kas_vocabulary_drift(version)
-    if version is None or drift in ("", "unknown") or version == _DRIFT_WARNED_VERSION:
-        return
-    _DRIFT_WARNED_VERSION = version
-    logger.warning(
-        "kas backend: installed kiro-cli %s is %s the releases the KAS tool-name tables were "
-        "verified on (%s); a renamed, added or absent built-in would mount or be governed "
-        "under a name Crew does not know (kirocrew doctor reports the same; re-measure per "
-        "test/fixtures/kas_builtin_tool_ids.json and append the release to its "
-        "verified_kiro_cli_versions)",
-        ".".join(str(p) for p in version),
-        {"older": "older than", "newer": "newer than", "unverified": "not among"}[drift],
-        kas_verified_releases(),
-    )
-
 
 #: KAS numbers ACP revisions. It rejects the date-string spelling kiro-cli takes,
 #: so the TYPE here is part of the contract, not an encoding detail.
@@ -218,10 +146,6 @@ PROTOCOL_VERSION_KAS = 1
 #: What a bundle spawn is logged under. The argv's program is a Node binary, which
 #: names no engine at all; this does.
 KAS_BUNDLE_SPAWN_LABEL = "kas-bundle"
-
-#: ``(node path, engine version)`` of bundles whose Node already ran once in this
-#: process for the preview's route, so the probe costs one spawn per install.
-_PROBED_BUNDLE_NODES: set[tuple[str, str]] = set()
 
 
 def _chat_sharing_preview_on() -> bool:
@@ -246,32 +170,6 @@ def _chat_sharing_preview_on() -> bool:
         return False
 
 
-def _relay_engine_version_or_unknown(cli: tuple[int, int, int] | None) -> str:
-    """The engine kiro-cli *cli*'s relay runs (``chat_runtime_sharing.relay_engine_version``),
-    ``""`` when unread. Blocking (reads kiro-cli's engine extract); never raises,
-    so a failed read never fails the spawn."""
-    if cli is None:
-        return ""
-    try:
-        from kiro_crew.acp import chat_runtime_sharing
-
-        return chat_runtime_sharing.relay_engine_version(cli) or ""
-    except Exception:  # noqa: BLE001 - an unreadable extract is an unknown engine
-        return ""
-
-
-def _bundle_route_selected() -> bool:
-    """``agent.kas_bundle`` as configured. Blocking (reads config); call off the loop.
-
-    Not the shared ``kas_bundle_route()`` or its route half: this harness is KAS
-    whatever selected it (a member route or a pin too), and ``resolve_spawn``
-    decides the automatic half itself.
-    """
-    from kiro_crew.config.loader import KiroCrewConfig
-
-    return bool(KiroCrewConfig.load().agent.kas_bundle)
-
-
 def _runs_crew_engine_bundle(spawned_binary: str | None) -> bool:
     """Is *spawned_binary* inside one of Crew's own engine roots (the bundle's Node)?
 
@@ -293,39 +191,8 @@ def _runs_crew_engine_bundle(spawned_binary: str | None) -> bool:
         return False
 
 
-def _is_operator_override(binary: str, environ: Mapping[str, str]) -> bool:
-    """Is *binary* the operator's own ``KIROCREW_KIRO_BIN`` choice?
-
-    The rule lives in :func:`kiro_crew.acp.kas_route.is_operator_override`, which
-    the route decision reads too, so the two cannot disagree about one binary.
-    Blocking on Windows.
-    """
-    return kas_route_mod.is_operator_override(binary, environ)
-
-
-def _kiro_cli_sandbox_owns_relay() -> bool:
-    """Whether kiro-cli's internal sandbox confines a KAS relay spawn on this host.
-
-    macOS only, while kiro-cli's switch is on: there the relay starts its seatbelt
-    before it spawns the KAS server, and nesting it inside Crew's seatbelt is the
-    EPERM that stops every session before ``initialize``.
-
-    Never on Windows, although ``wrap_argv`` hands the ``kiro`` backend to kiro-cli
-    there. Measured on Windows Server 2022 with kiro-cli 2.35.1 (KAS 0.66.70), with
-    the switch on and with it off: the relay spawned KAS as ``node ...
-    acp-server.js --transport=stdio --auth=acp-callback`` with no ``--sandbox``,
-    and the node process ran as the relay's own user and integrity level, with no
-    AppContainer and no restricted token, the same both ways. kiro-cli's Windows
-    sandbox is a launcher for tool commands that needs an elevated pool
-    registration first; it does not confine the KAS process. Claiming it would
-    audit an unconfined child as ``delegated`` and lift the no-backend refusal an
-    operator may have pinned. Reads the settings file, so call it off the loop.
-    """
-    return sys.platform == "darwin" and sandbox_mod.kiro_internal_sandbox_enabled()
-
-
 class KasHarness(MembershipHarness):
-    """The KAS relay host."""
+    """The KAS host: Kiro Crew's own engine."""
 
     backend = ACP_BACKEND_KAS
 
@@ -337,13 +204,12 @@ class KasHarness(MembershipHarness):
     #: :func:`kas_agent_prompt_issue` for the process this harness last spawned:
     #: set at each spawn, so it describes the engine running, not the one on disk.
     agent_prompt_notice = ""
-    #: Whether that process is known to apply a custom agent's prompt: a relay
-    #: kiro-cli at or above the floor, or Crew's own engine at or above the engine
-    #: release that floor ships (``kas_engine_prompt``). An unknown release is not.
+    #: Whether that process is known to apply a custom agent's prompt: Crew's own
+    #: engine at or above the release that ships it (``kas_engine_prompt``). An
+    #: unknown release is not.
     agent_prompt_applied = False
-    #: Whether that process is sent the session head (``session_head.py``): a relay
-    #: kiro-cli at or above the floor, the route the head was measured on. Crew's
-    #: own engine keeps those blocks in the first message.
+    #: Whether that process is sent the session head (``session_head.py``). Crew's
+    #: own engine keeps those blocks in the first message, so this stays False.
     session_head_sent = False
     #: The sandbox tier the process this harness last spawned was asked for, so
     #: the launch's SSH forward verdict is re-judged on the engine's own tier, never
@@ -358,340 +224,80 @@ class KasHarness(MembershipHarness):
     #: for any other sign-in. Set at each launch, so a retained engine keeps
     #: recording under the key it still holds after the key or the vault changes.
     spawn_api_key_identity = ""
-    #: The engine version of the process this harness last spawned, when Crew
-    #: knows it: its own bundle's. ``""`` on the relay, whose ``initialize``
-    #: names no engine version.
+    #: The engine version of the process this harness last spawned: its own
+    #: bundle's. ``""`` before a spawn.
     bundle_engine_version = ""
-    #: The engine a relay spawn runs, read from kiro-cli's unpacked engine
-    #: (``chat_runtime_sharing.relay_engine_version``); ``""`` when unread.
-    relay_engine_version = ""
-    #: :func:`~kiro_crew.acp.client_turn_control.untested_version_issue` for the
-    #: kiro-cli a relay spawn ran under, set at each spawn; "" on Crew's own bundle,
-    #: whose engine is the pinned one (``acp/kas_pin.py``).
+    #: The kiro-cli relay's untested-release notice and client origin notice, and
+    #: its background-jobs floor: read by the session handle and the providers. No
+    #: KAS spawn runs kiro-cli, so they keep these answers.
     untested_version_notice = ""
-    #: :func:`kas_client_origin_issue` for the kiro-cli a relay spawn ran under, set
-    #: at each spawn; "" on Crew's own bundle, whose pinned engine names its client.
     client_origin_notice = ""
-    #: Whether the kiro-cli a relay spawn ran under is at or past the background-jobs
-    #: floor (``kas_jobs_floor_met``); True on the bundle route and before a spawn.
     jobs_floor_met = True
     #: The route the process this harness last spawned took, set at each spawn.
     #: The sign-in messages for THIS runtime read it, never the process-wide
     #: ``kas_route.last_spawn_route``, which another chat's spawn may have moved.
     spawn_route: kas_route_mod.KasRoute | None = None
-    #: The notice that this chat runs on kiro-cli because the build default's first
-    #: move to Crew's engine failed (``kas_build_default``); "" otherwise.
-    engine_fallback_notice = ""
 
     # ── Seam 1: spawn ──
 
     async def resolve_spawn(self, ctx: SpawnContext) -> SpawnPlan:
-        """The engine's argv, on the route :mod:`kiro_crew.acp.kas_route` picks.
+        """The engine's argv: Kiro Crew's own pinned engine (:mod:`kiro_crew.acp.kas_route`).
 
-        No ``--agent`` and no ``--model`` on either route: KAS takes custom agents
-        over the wire in ``session/new``, not from a flag.
+        No ``--agent`` and no ``--model``: KAS takes custom agents over the wire in
+        ``session/new``, not from a flag.
 
-        Choosing KAS means Crew's own engine and Crew's own sign-in. The relay is
-        kept where it can run; where it cannot (no kiro-cli, or a kiro-cli with no
-        sign-in that Crew's sign-in cannot stand in for) the spawn takes the bundle
-        route. The switch is logged (``kas_route.note_spawn_route``) and shown by
-        the dashboard and ``kirocrew doctor``, so it is never silent.
-
-        **Bundle** (``agent.kas_bundle`` true, or the relay cannot run): Crew's
-        own installed engine and Node runtime, spawned directly. Crew is the auth
-        owner -- there is no kiro-cli whose store could answer instead -- so the
-        plan carries ``host_auth=True`` whatever the vault holds; an empty vault is
-        the engine's own sign-in failure at prompt time, which the runtime maps to
-        the Kiro sign-in prompt. The one exception is ``agent.kas_api_key_sign_in``
-        with an empty vault and ``KIRO_API_KEY`` set: that plan is cli-owned and the
-        engine signs in with the key itself. A missing engine is
-        installed here, in the gateway, one install at a time
-        (:mod:`kiro_crew.acp.kas_engine_install`); a failed install is a refusal
-        naming the cause and the retry command, and a host that cannot run the
-        engine is a final refusal (``AcpKasHostUnsupported``) naming the cause alone.
-
-        **Relay**: ``kiro-cli`` in relay mode. Crew owns the credential when its
-        own vault holds a signed-in identity, and kiro-cli owns it otherwise.
-        Deciding that per spawn is what makes a dashboard sign-in or sign-out take
-        effect on the next process, and the answer rides on the plan so the
-        reader loop answers the engine's callback only on a process that was
-        started expecting it to.
+        Crew's own installed engine and Node runtime, spawned directly; no kiro-cli
+        is ever run. Crew is the auth owner, so the plan carries ``host_auth=True``
+        whatever the vault holds; an empty vault is the engine's own sign-in failure
+        at prompt time, which the runtime maps to the Kiro sign-in prompt. The one
+        exception is ``agent.kas_api_key_sign_in`` with an empty vault and
+        ``KIRO_API_KEY`` set: that plan is cli-owned and the engine signs in with the
+        key itself. A missing engine is installed here, in the gateway, one install
+        at a time (:mod:`kiro_crew.acp.kas_engine_install`); a failed install is a
+        refusal naming the cause and the retry command, and a host that cannot run
+        the engine is a final refusal (``AcpKasHostUnsupported``) naming the cause
+        alone.
         """
-        from kiro_crew.acp.client import _resolve_kiro_bin_for_spawn, kiro_cli_not_found_message
-        from kiro_crew.acp.kiro_cli_missing import AcpKiroCliMissing
         from kiro_crew.acp.session_handle import AcpRuntimeError
+        from kiro_crew.agent_sdk.backends import FLOOR_DENIED_REFUSAL, floor_denied_by_policy
         from kiro_crew.auth.login.endpoints import (
             LOCAL_AGENT_UNAVAILABLE,
             stored_sign_in_registered,
         )
-        from kiro_crew.crewmate_harness import note_kiro_cli_session_started
 
         self.spawn_sandbox_mode = ctx.sandbox_mode
-        # Before any route is chosen: a sign-in on an edition's own start URL
-        # (``crew_client`` preview) is not one a local agent may run on, on any route.
-        # The turn gate refuses the same sign-in (``kiro_readiness.kas_turn_verdict``).
+        # KAS kept selectable only because a policy that denies it left nothing else:
+        # the deny holds, so nothing starts.
+        if floor_denied_by_policy():
+            raise AcpRuntimeError(FLOOR_DENIED_REFUSAL)
+        # A sign-in on an edition's own start URL (``crew_client`` preview) is not
+        # one a local agent may run on. The turn gate refuses the same sign-in
+        # (``kiro_readiness.kas_turn_verdict``).
         if await asyncio.to_thread(stored_sign_in_registered):
             raise AcpRuntimeError(LOCAL_AGENT_UNAVAILABLE)
         machine = await asyncio.to_thread(kas_machine.configured_machine_auth)
         self.spawn_machine_auth = machine
         if machine is not None:
-            # Before any install or route, so a refused spawn starts no engine. Only
-            # ``agent.kas_bundle`` takes machine mode: no sharing-preview bundle, relay
-            # or packaged-build default is asked, so the turn gate can mirror it.
+            # Before any install, so a refused spawn starts no engine.
             try:
                 await asyncio.to_thread(kas_machine.check_spawnable, machine)
             except kas_machine.MachineAuthRefused as exc:
                 raise AcpRuntimeError(str(exc)) from exc
-            if not await asyncio.to_thread(_bundle_route_selected):
-                raise AcpRuntimeError(kas_machine.RELAY_REFUSAL)
         self.bundle_engine_version = ""
-        self.relay_engine_version = ""
-        self.untested_version_notice = ""
-        self.client_origin_notice = ""
-        self.jobs_floor_met = True
-        self.engine_fallback_notice = ""
-        # The route reason of this spawn's bundle plan ("" on the relay): the
-        # runtime reads it when the start fails (``runtime_spawn_entry``).
-        self.spawn_route_reason = ""
         # Whether the engine this spawn runs may host several chats
         # (``chat_runtime_sharing.engine_shares_chats``), asked only while the
         # ``chat_runtime_sharing`` preview is on; ``None`` otherwise, which the
-        # runtime reads as "not a sharing question". With the preview on, the
-        # runtime publishes a process whose engine may not as closed to joins, so a
-        # chat placed as shared before a fallback never lands on a queueing engine.
+        # runtime reads as "not a sharing question".
         self.spawn_engine_shares_chats: bool | None = None
         self._sharing_preview_on = await asyncio.to_thread(_chat_sharing_preview_on)
-        preview_failed = False
-        if await asyncio.to_thread(_bundle_route_selected):
-            return await self._bundle_spawn_plan(
-                ctx, kas_route_mod.KasRoute(bundle=True, reason=kas_route_mod.REASON_CONFIGURED)
-            )
-        if await asyncio.to_thread(
-            partial(
-                kas_route_mod.sharing_preview_selects_bundle,
-                pin=ctx.harness_pin,
-                environ=ctx.environ,
-            )
-        ):
-            # The ACP runtime sharing preview runs KAS on Crew's own pinned engine.
-            # An engine that cannot be installed or started is not a reason to
-            # refuse the chat: it takes the default route below instead, on its
-            # own process (the sharing gate refuses it while no engine is installed).
-            try:
-                plan = await self._bundle_spawn_plan(
-                    ctx,
-                    kas_route_mod.KasRoute(
-                        bundle=True, reason=kas_route_mod.REASON_SHARING_PREVIEW
-                    ),
-                    probe_node=True,
-                )
-                self.spawn_route_reason = kas_route_mod.REASON_SHARING_PREVIEW
-                return plan
-            except AcpRuntimeError as exc:
-                self.bundle_engine_version = ""
-                preview_failed = True
-                kas_route_mod.note_preview_bundle_failed(str(exc))
-                logger.warning(
-                    "chat-runtime-sharing: Crew's KAS engine could not start (%s); this "
-                    "chat takes the default KAS route on its own process",
-                    exc,
-                )
-
-        if not preview_failed:
-            # Rule 1b: the build prefers Crew's engine (``kas_build_default``).
-            plan = await kas_build_default.build_default_plan(self, ctx)
-            if plan is not None:
-                return plan
-
-        kas_bin = await _resolve_kiro_bin_for_spawn(environ=dict(ctx.environ), home=ctx.home)
-        # Read only when the route is still open: a stored Kiro CLI pick, the
-        # session's own pin first, never leaves kiro-cli (``kas_route`` rule 2).
-        host_auth: bool | None = None
-        switch_allowed = await asyncio.to_thread(
-            kas_route_mod.automatic_switch_allowed, ctx.harness_pin
-        )
-        # Off the loop: on Windows the comparison resolves the override's real path.
-        operator_override = False
-        if kas_bin:
-            operator_override = await asyncio.to_thread(
-                kas_route_mod.is_operator_override, kas_bin, ctx.environ
-            )
-        if switch_allowed and operator_override:
-            # The operator's binary is never second-guessed (``kas_route`` rule 4).
-            switch_allowed = False
-        if switch_allowed:
-            skips_launcher = False
-            if kas_bin:
-                # Reads the vault off the loop and never raises.
-                host_auth = await vault_holds_identity_off_loop()
-                skips_launcher = await asyncio.to_thread(
-                    kas_route_mod.crew_entry_skips_launcher, kas_bin, ctx.environ
-                )
-            reason = await asyncio.to_thread(
-                partial(
-                    kas_route_mod.relay_unusable_reason,
-                    kiro_bin=kas_bin,
-                    environ=ctx.environ,
-                    home=ctx.home,
-                    vault_identity=bool(host_auth),
-                    crew_entry_skips_launcher=skips_launcher,
-                )
-            )
-            if reason:
-                return await self._bundle_spawn_plan(
-                    ctx, kas_route_mod.KasRoute(bundle=True, reason=reason)
-                )
-
-        if not kas_bin:
-            raise AcpKiroCliMissing(
-                await asyncio.to_thread(
-                    kiro_cli_not_found_message, environ=dict(ctx.environ), home=ctx.home
-                )
-            )
-
-        # The vocabulary tables were measured on named releases; say so once per
-        # release when this is not one of them. Off the loop: one bounded
-        # ``--version`` spawn on the first call per binary, cached thereafter.
-        kiro_cli_version = await asyncio.to_thread(installed_kiro_cli_version)
-        warn_kas_vocabulary_drift(kiro_cli_version)
-        # Imported here: client_turn_control imports the harness package.
-        from kiro_crew.acp.client_turn_control import untested_version_issue
-
-        # The binary this relay spawns, read as the route reads it, so a kiro-cli
-        # found only through PATH is warned about too.
-        spawned_version = await asyncio.to_thread(resolved_kiro_cli_version, kas_bin)
-        self.relay_engine_version = await asyncio.to_thread(
-            _relay_engine_version_or_unknown, spawned_version
-        )
-        # The three kiro-cli notices name the binary this relay spawns and read its
-        # version, so they cannot disagree, and their step updates that copy. Off the
-        # loop: the step reads the binary's real path.
-        self.untested_version_notice = (
-            untested_version_issue(
-                ACP_BACKEND_KIRO,
-                ".".join(map(str, spawned_version)),
-                binary=kas_bin,
-                update_step=await asyncio.to_thread(
-                    partial(
-                        kiro_cli_update_step,
-                        kas_bin,
-                        ctx.environ,
-                        then="start a new chat",
-                    )
-                ),
-            )
-            if spawned_version is not None
-            else ""
-        )
-        self.agent_prompt_notice = await asyncio.to_thread(
-            kas_agent_prompt_issue, spawned_version, kas_bin, ctx.environ
-        )
-        self.client_origin_notice = await asyncio.to_thread(
-            kas_client_origin_issue, spawned_version, kas_bin, ctx.environ
-        )
-        self.jobs_floor_met = kas_jobs_floor_met(spawned_version)
-        # A known spawned version decides, the one the agent-prompt notice reads,
-        # so the notice is shown only when the prompt travels in the first message
-        # instead. A spawned binary whose version is not known (its PATH probe
-        # pending or failed) is judged by the pin, so a prompt the engine applies
-        # is not sent twice.
-        prompt_version = spawned_version if spawned_version is not None else kiro_cli_version
-        self.agent_prompt_applied = (
-            prompt_version is not None and prompt_version >= KAS_AGENT_PROMPT_MIN_KIRO_CLI
-        )
-        self.session_head_sent = self.agent_prompt_applied
-
-        if host_auth is None:
-            # Reads the vault off the loop and never raises.
-            host_auth = await vault_holds_identity_off_loop()
-        relay = kas_route_mod.RELAY
-        if not switch_allowed and not await asyncio.to_thread(
-            kas_route_mod.crew_entry_skips_launcher, kas_bin, ctx.environ
-        ):
-            # Pinned to kiro-cli and entered through its launcher: only kiro-cli's
-            # own sign-in starts it, so the sign-in messages name ``kiro-cli login``
-            # (and the Kiro sign-in as well when the vault answers the callback).
-            relay = kas_route_mod.KasRoute(
-                bundle=False,
-                reason=kas_route_mod.REASON_KIRO_CLI_LAUNCHER,
-                crew_auth=bool(host_auth),
-            )
-        kas_route_mod.note_spawn_route(relay)
-        note_kiro_cli_session_started()
-        self.spawn_route = relay
-        # From the floor release an omitted --auth-method means cli, so a
-        # Crew-owned spawn names client there and when the version is unknown.
-        # Only a version known to be below the floor keeps the flag off, which
-        # those releases read as client.
-        client_flag = bool(host_auth) and kas_auth_client_flag_supported(kiro_cli_version)
-        if host_auth:
-            # Enter through the chat binary, not the launcher. The `kiro-cli`
-            # launcher checks its OWN sign-in before it execs `kiro-cli-chat`
-            # for `acp`, so a Crew-owned spawn -- which exists precisely for the
-            # host where kiro-cli is signed out -- dies at the launcher with
-            # "You are not logged in" and never asks Crew for the credential.
-            # `kiro-cli-chat acp --agent-engine v3` skips that gate and starts
-            # KAS in `--auth=acp-callback`. Off the loop: a stat on the install
-            # directory. The cli-owned spawn keeps the launcher untouched: it
-            # needs kiro-cli signed in anyway, so the gate costs it nothing.
-            # An operator's KIROCREW_KIRO_BIN is exactly what they asked for --
-            # a wrapper of theirs named `kiro-cli` is never swapped out from
-            # under them. From 3.0.0 `kiro-cli` is the chat binary itself, so a
-            # `kiro-cli-chat` an older install left beside it is never entered.
-            # The version is that of the binary spawned (not only the pin), read
-            # as the route and doctor read it, so the three agree.
-            if not operator_override:
-                chat_bin = await asyncio.to_thread(chat_sibling, kas_bin)
-                if chat_bin and not standalone_kiro_cli(
-                    await asyncio.to_thread(resolved_kiro_cli_version, kas_bin)
-                ):
-                    kas_bin = chat_bin
-            logger.info(
-                "KAS auth owner=crew — Crew vault holds an identity; relay spawned "
-                "with %s via %s (agent=%s)",
-                "--auth-method client" if client_flag else "no --auth-method",
-                os.path.basename(kas_bin),
-                ctx.agent or "<none>",
-            )
-        # Both relay entries (the launcher and the chat binary) are kiro-cli, so on
-        # macOS with its switch on, kiro-cli's seatbelt confines this process. Read
-        # per spawn, off the loop, like the switch itself. The bundle route above
-        # runs Node with no kiro-cli in the chain and never says so.
-        kiro_cli_sandbox = await asyncio.to_thread(_kiro_cli_sandbox_owns_relay)
-        if kiro_cli_sandbox:
-            # A delegated spawn never passes Crew's launcher, so its seals on the kiro
-            # agents tree, the data-home config leaves and the install tree do not
-            # hold; a workspace overlapping one is refused here, as the Kiro harness
-            # refuses it. Off the loop: it stats both sides.
-            overlap = await asyncio.to_thread(
-                sandbox_mod.delegated_workspace_exposes_sealed_target, ctx.work_dir
-            )
-            if overlap:
-                raise AcpRuntimeError(overlap)
-        if self._sharing_preview_on:
-            from kiro_crew.acp.chat_runtime_sharing import relay_engine_shares_chats
-
-            self.spawn_engine_shares_chats = await asyncio.to_thread(relay_engine_shares_chats)
-        return SpawnPlan(
-            argv=build_kas_argv(kas_bin, host_auth=host_auth, client_flag=client_flag),
-            host_auth=host_auth,
-            kiro_cli_internal_sandbox=kiro_cli_sandbox,
-            engine_is_child=True,
-        )
+        return await self._bundle_spawn_plan(ctx, kas_route_mod.OWN_ENGINE)
 
     async def _bundle_spawn_plan(
-        self, ctx: SpawnContext, route: kas_route_mod.KasRoute, *, probe_node: bool = False
+        self, ctx: SpawnContext, route: kas_route_mod.KasRoute
     ) -> SpawnPlan:
-        """The bundle route's plan, installing the pinned engine first when it is missing.
-
-        *probe_node* (the preview's route) also runs the installed Node once, as
-        the installer does, so a runtime that cannot run on this host (another
-        architecture or libc, a lost exec bit) is a refusal here, where the
-        preview can still fall back, instead of a failed launch.
-        """
-        # Imported here, not at module top: the installer modules are the bundle
-        # route's alone, and this harness is imported on every KAS gateway
-        # whether or not that route is used.
+        """The engine's plan, installing the pinned engine first when it is missing."""
+        # Imported here, not at module top: the installer modules load only when a
+        # KAS spawn is made, not on every import of this harness.
         from kiro_crew.acp import kas_bundle as kas_bundle_mod
         from kiro_crew.acp import kas_engine_install
         from kiro_crew.acp.kas_host_unsupported import AcpKasHostUnsupported
@@ -714,16 +320,6 @@ class KasHarness(MembershipHarness):
             except kas_bundle_mod.KasHostUnsupported as exc:
                 # Final, not a failed transfer: the next spawn finds the same host.
                 raise AcpKasHostUnsupported(f"{route.describe()}. {exc}") from exc
-            except kas_bundle_mod.KasBundleError as exc:
-                raise AcpRuntimeError(f"{route.describe()}. {exc}") from exc
-        if probe_node:
-            key = (str(bundle.node_bin), bundle.version)
-            try:
-                if key not in _PROBED_BUNDLE_NODES:
-                    await asyncio.to_thread(
-                        kas_bundle_mod._probe_node, Path(bundle.node_bin), bundle.node_version
-                    )
-                    _PROBED_BUNDLE_NODES.add(key)
             except kas_bundle_mod.KasBundleError as exc:
                 raise AcpRuntimeError(f"{route.describe()}. {exc}") from exc
         # agent.kas_api_key_sign_in with an empty vault: the engine signs in with
@@ -771,49 +367,34 @@ class KasHarness(MembershipHarness):
         spawned_binary: str | None = None,
         cli_owned_auth: bool = False,
     ) -> None:
-        """Settle kiro-cli's own ``KIRO_API_KEY`` by who owns the credential.
+        """Settle ``KIRO_API_KEY`` by who owns the credential, and the engine's env.
 
-        Crew-owned (``cli_owned_auth`` False, the relay answers
-        ``_kiro/auth/getAccessToken`` from Crew's vault): the key is taken OUT.
-        The engine prefers an API key in its environment over the callback, so a
-        key left set would override the identity the operator signed in with and
-        keep answering after a dashboard sign-out.
+        Crew-owned (``cli_owned_auth`` False, the engine asks Crew through
+        ``_kiro/auth/getAccessToken``): the key is taken OUT. The engine prefers an
+        API key in its environment over the callback, so a key left set would
+        override the identity the operator signed in with and keep answering after
+        a dashboard sign-out. Key-owned (``agent.kas_api_key_sign_in`` with an empty
+        vault): the key is handed over, inherited or re-read from the data home's
+        ``.env``.
 
-        cli-owned (``--auth-method cli``): the relay is kiro-cli authenticating
-        itself, and an API key IS a kiro-cli sign-in -- kiro-cli keeps no stored
-        record of it, the variable is the whole login. The launcher refuses to
-        start without some sign-in, and the v3 engine sends the key as its own
-        ``api_key`` token type. So the key is handed over exactly as the kiro
-        harness hands it: inherited, or re-read from the data home's ``.env``.
-        So is Crew's own engine bundle under ``agent.kas_api_key_sign_in``.
+        On Crew's own engine (positive identity: *spawned_binary* inside one of its
+        roots, :func:`_runs_crew_engine_bundle`), :func:`defer_mandatory_mcps_env`
+        passes only the operator's Tool Search never-defer value: that engine keeps
+        its ``tools`` array fixed when a deferred tool loads (measured on the pinned
+        build). A spawn whose binary is not known keeps
+        :func:`pin_mandatory_mcps_env`'s engine-version gate. The engine also gets
+        ``NODE_USE_SYSTEM_CA=1`` unless the operator already set it (``0``
+        included): Node trusts only its built-in roots otherwise, so a corporate CA
+        that lives only in the OS store fails every TLS call. On Linux it gets
+        ``MALLOC_ARENA_MAX=2`` and ``MALLOC_MMAP_THRESHOLD_=32768``, each unless the
+        operator already set it or its ``glibc.malloc.*`` tunable
+        (:func:`kiro_crew.platform_compat_metrics.engine_malloc_arena_env`).
 
-        The KAS engine reads the same Tool Search never-defer variable on either
-        route. On Crew's own engine bundle, :func:`defer_mandatory_mcps_env`
-        passes only the operator's value: that engine keeps its ``tools`` array
-        fixed when a deferred tool loads (measured on the pinned build). The relay
-        runs whatever KAS a kiro-cli carries, so it keeps
-        :func:`pin_mandatory_mcps_env`'s engine-version gate.
-
-        ``agent.child_env_defaults`` applies here too, for the same reason: the
-        relay is a kiro-cli process with the same core-count-sized pools.
-
-        Crew's own engine bundle also gets ``NODE_USE_SYSTEM_CA=1``, unless the
-        operator already set it (``0`` included). Node trusts only its built-in
-        roots otherwise, so a corporate CA that lives only in the OS store fails
-        every TLS call. kiro-cli sets the same default when it spawns KAS
-        (``apply_node_system_ca_env`` in its ``launch.rs``), so the relay needs
-        nothing from Crew.
-
-        Crew's own engine bundle also gets ``MALLOC_ARENA_MAX=2`` and
-        ``MALLOC_MMAP_THRESHOLD_=32768`` on Linux, each unless the operator
-        already set it or its ``glibc.malloc.*`` tunable
-        (:func:`kiro_crew.platform_compat_metrics.engine_malloc_arena_env`). The
-        relay is a kiro-cli, so its route is left to it.
-
-        Both routes get ``KIRO_DISABLE_SESSION_TITLE_LLM=true`` unless the
-        inherited env already sets it (``false`` included): it stops the engine's
-        own title request at a session's first prompt, a title Crew never reads
-        (acp-client.md, "No engine session titles on KAS").
+        ``agent.child_env_defaults`` applies here too. So does
+        ``KIRO_DISABLE_SESSION_TITLE_LLM=true`` unless the inherited env already
+        sets it (``false`` included): it stops the engine's own title request at a
+        session's first prompt, a title Crew never reads (acp-client.md, "No engine
+        session titles on KAS").
         """
         from kiro_crew.agent_sdk.engine_sign_in import api_key_identity
         from kiro_crew.config.loader import (
@@ -968,10 +549,8 @@ class KasHarness(MembershipHarness):
         handle.kas_agent_prompt_notice = self.agent_prompt_notice if custom_agents else ""
         handle.kas_agent_prompt_applied = self.agent_prompt_applied
         handle.kas_bundle_engine_version = self.bundle_engine_version
-        handle.kas_relay_engine_version = self.relay_engine_version
         handle.kas_untested_version_notice = self.untested_version_notice
         handle.kas_client_origin_notice = self.client_origin_notice
-        handle.kas_engine_fallback_notice = self.engine_fallback_notice
         # A Bot's own chat: its app snapshot follows the native session id.
         from kiro_crew.acp.harness.kas_bot_chat import bind_bot_chat_snapshot
 
@@ -1086,20 +665,19 @@ class KasHarness(MembershipHarness):
             agents_dir = paths_mod.kiro_agents_dir()
             spec_notices: list[str] = []
             # A session bound to an app's own agent projects that app's registered
-            # file, read by its path; a bound file that is gone refuses the session
-            # instead of falling back to a checkout's spec of the same name.
+            # file, read by its path, as it starts (an unattended task's as judged); a
+            # bound file that is gone refuses the session instead of falling back to a
+            # checkout's spec of the same name.
             from kiro_crew.apps.agent_launch import AppAgentLaunchError, read_bound_app_spec
 
             try:
-                bound = read_bound_app_spec(session_key, agent)
+                bound = read_bound_app_spec(session_key, agent, at_spawn=True)
             except AppAgentLaunchError as exc:
                 raise AcpAgentUnavailable(exc.detail, agent=agent) from exc
             if snapshot is not None and snapshot.spec is not None:
                 spec, prompt_dir = snapshot.spec, agents_dir
             elif bound is not None:
-                from kiro_crew.template_mcp_additions import merge_at_spawn
-
-                spec, prompt_dir = merge_at_spawn(agent, bound), agents_dir
+                spec, prompt_dir = bound, agents_dir
                 # No file to name: the app's line names the app instead.
                 spec_notices.extend(n for n in (shell_refused_notice(agent, spec, None),) if n)
             else:
@@ -1214,6 +792,13 @@ class KasHarness(MembershipHarness):
                     exc_info=True,
                 )
                 stubbed = frozenset()
+                by_name_read = False
+            else:
+                by_name_read = True
+            # Crew's added stubs sit apart in the overlay, so the by-name lookup
+            # above does not name them; the names ``session/new`` carries do
+            # (``runtime_session_setup._kas_lookup_keys``), handed in below.
+            by_name = frozenset(stubbed)
             # The MCP config scopes, read once for this whole projection: the worker
             # withdrawal, the agent block and the declared names all answer from it.
             from kiro_crew import mcp_cleanup
@@ -1254,6 +839,30 @@ class KasHarness(MembershipHarness):
                 # ``_with_project_switch_offs``) is withdrawn from the session-level
                 # array too, or its broker stub would still mount it.
                 withdrawn = muted_stubs(spec, stubbed)
+                # The handed Crew stubs were picked on an earlier read of the spec.
+                # One Crew does not add to the spec consumed here (the author
+                # declares their own entry) is withdrawn, so that entry runs as
+                # written; so is one a config scope mutes now.
+                from kiro_crew.acp.default_crew_servers import (
+                    DEFAULT_CREW_SERVERS,
+                    crew_added_servers,
+                )
+
+                # Without the by-name read a handed Crew name cannot be told from
+                # an ordinary stub, so nothing is withdrawn (a double declaration
+                # rather than a server outside the broker).
+                handed_crew = (frozenset(stubbed) & frozenset(DEFAULT_CREW_SERVERS)) - by_name
+                if handed_crew and by_name_read:
+                    from kiro_crew.mcp_utils import mcp_server_alias
+
+                    added_now = frozenset(crew_added_servers(agent, spec))
+                    gone = {
+                        n
+                        for n in handed_crew
+                        if n not in added_now or mcp_server_alias(n) in scope_muted
+                    } - withdrawn
+                    stubbed = frozenset(stubbed) - gone
+                    withdrawn = frozenset(withdrawn) | gone
             if member_dispatch:
                 # The member's dashboard server arrives as a session-level entry
                 # too, so it joins the subtraction set for the same reason: an
@@ -1359,11 +968,13 @@ class KasHarness(MembershipHarness):
             registry_files: set[str] = set()
             # The mcp.json / cli.json reads the wire envelope finishes the block
             # from, read here off the loop and beside the session's own directory.
-            custom_agents = stamp_settings_mcp(
+            # Before the parents' and founders' limits below, so those reach the
+            # settings-file servers Kiro Crew launches for their ``${env:NAME}``.
+            custom_agents = stamp_with_env_shadows(
                 custom_agents,
                 agent,
+                spec,
                 session_cwd or work_dir,
-                declared=declared_servers(spec, scope_muted=scope_muted),
                 # Called for every session so the first one records the list; only
                 # a user-level spec can be on it, since a checkout's spec of the
                 # same name is not the file that was recorded.
@@ -1371,9 +982,12 @@ class KasHarness(MembershipHarness):
                 and prompt_dir == agents_dir,
                 notices=spec_notices,
                 unmatched=unmatched,
-                # From the spec: the projected entry never carries a ``true``.
-                opted_in=include_mcp_json(spec) is True,
                 registry_out=registry_files,
+                stub_server_names=stubbed,
+                session_key=session_key,
+                engine_features=engine_features,
+                forward_ssh_auth_sock=forward_ssh_auth_sock,
+                scope_muted=scope_muted,
             )
             # A server KAS does not start at all (muted in the spec, so never
             # declared, or an mcp.json server the agent does not load) needs no

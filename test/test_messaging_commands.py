@@ -55,6 +55,9 @@ from kiro_crew.messaging.queue_drain import owner_token
 from kiro_crew.messaging.queue_receipt import ReceiptQueue, receipt_text
 from kiro_crew.testing.synthetic_credentials import github_classic
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 
 class _Surface:
     """A receipt surface with its address already bound (what a channel supplies).
@@ -396,11 +399,27 @@ class TestRunYoloCommand:
         assert coded == "🔴 YOLO is not active — use `/yolo on` first."
         assert grant.is_active() is False
 
+    @pytest.mark.parametrize(
+        ("policy_permits_yolo", "expected"),
+        [
+            (True, "❌ YOLO mode was not turned on. Nothing changed; try again."),
+            (False, "🔒 YOLO mode is disabled by your organization's policy."),
+        ],
+    )
     def test_a_failed_activation_is_audited_as_denied(
-        self, grant: Any, audit: _Sel, monkeypatch: pytest.MonkeyPatch
+        self,
+        grant: Any,
+        audit: _Sel,
+        monkeypatch: pytest.MonkeyPatch,
+        policy_permits_yolo: bool,
+        expected: str,
     ) -> None:
+        # A policy denial is named, so the owner is not told to retry it.
+        from kiro_crew import safety_override_grant
         from kiro_crew.safety_override import ActivationResult
 
+        monkeypatch.setattr(safety_override_grant, "_yolo_policy_resolved", True)
+        monkeypatch.setattr(safety_override_grant, "_yolo_policy_permitted", policy_permits_yolo)
         monkeypatch.setattr(
             grant,
             "activate",
@@ -417,9 +436,7 @@ class TestRunYoloCommand:
                 phrasing=YOLO_PHRASING_PLAIN,
             )
         )
-        from kiro_crew.safety_override import ARM_REFUSED_TEXT
-
-        assert reply == ARM_REFUSED_TEXT
+        assert reply == expected
         assert audit.rows[0]["outcome"] == "denied"
 
     @pytest.mark.parametrize("arg", ["", "maybe", "   "])

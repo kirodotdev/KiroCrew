@@ -23,8 +23,7 @@ A person whose unpinned Bots left KAS because they now follow the Settings harne
 (Claude Code, Codex, Pi) gets one more note, once per install (RFC
 ``rfc-crewmate-harness-follows-settings`` section 6): the first time a Bot of theirs
 starts (:func:`deliver_moved`). It is claimed with an ``O_EXCL`` marker under the
-data home before it goes out, as ``kiro_on_kas_notice`` does, so a restart or a
-second gateway never repeats it.
+data home before it goes out, so a restart or a second gateway never repeats it.
 """
 
 from __future__ import annotations

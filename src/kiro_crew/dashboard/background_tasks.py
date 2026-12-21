@@ -16,12 +16,9 @@ adapters). This module ties it to chat slots:
 * :func:`wake_allowed` counts the turns KAS starts on a chat: past
   :data:`WAKE_CAP` in :data:`WAKE_WINDOW_SECS` the chat's next wakes are stopped and
   the chat says so. :data:`GATEWAY_WAKE_CAP` bounds them across every chat of the
-  gateway the same way, since workers' wake turns run with nobody watching.
-
-While the ``kas_background_jobs`` Feature Preview is off no frame is sent and no
-session starts with jobs, so there is nothing to hold or stop. A job that already runs
-when the switch goes off keeps its hold and limits: the switch decides which sessions
-start with jobs, not whether a running one is looked after.
+  gateway the same way, since workers' wake turns run with nobody watching. A native
+  Slack thread's wake turns count on the same caps (:func:`thread_wake_past_cap`,
+  :func:`count_thread_wake`).
 
 Contract: ``docs/request-for-change/rfc-crew-background-jobs.md`` (Revision 2).
 """
@@ -100,10 +97,6 @@ _GATEWAY_WAKE_NOTICE = (
 )
 
 
-def preview_on() -> bool:
-    return bt.preview_on()
-
-
 def _now_iso(offset_secs: float = 0.0) -> str:
     when = datetime.now(timezone.utc) + timedelta(seconds=offset_secs)
     return when.isoformat(timespec="seconds").replace("+00:00", "Z")
@@ -120,6 +113,7 @@ def _registry(state: Any) -> dict[str, Any]:
             "paused_until": {},
             "announced": {},
             "gateway_wakes": deque(),
+            "thread_wakes": {},
         }
         state._background_tasks_registry = reg
     return reg
@@ -139,7 +133,7 @@ def _broadcast(state: Any, kind: str, payload: dict[str, Any]) -> None:
 
 def _listener(state: Any, slot_key: str) -> bt.Listener:
     def heard(_sid: str, task: bt.BackgroundTask) -> None:
-        # Records exist only for sessions that started with jobs, whatever the preview says now.
+        # Records exist only for sessions that started with jobs.
         _broadcast(state, WS_TASK_UPDATE, {"slot": slot_key, "task": task.to_wire(slot_key)})
 
     return heard
@@ -177,9 +171,9 @@ def watch(state: Any, slot: Any, provider: Any) -> None:
         if previous and previous != session_id:
             bt.STORE.bind(previous, "", None)
             reg["slot_by_sid"].pop(previous, None)
-            if bt.STORE.forget(previous) and preview_on():
+            if bt.STORE.forget(previous):
                 _broadcast(state, WS_TASKS_RESET, {"slot": slot.key})
-        elif not previous and preview_on():
+        elif not previous:
             # A list read before the chat had a session offered no action (Move to
             # background included); its first session's actions need a new read.
             _broadcast(state, WS_TASKS_RESET, {"slot": slot.key})
@@ -197,7 +191,7 @@ def is_kas_wake_slot(state: Any, slot: Any) -> bool:
     The slot's live session is a KAS session that started with jobs on: the only
     agent-started turn KAS opens there is a job's wake
     (``acp.kas_background_jobs.starts_wake_turn``). Read from the session, not the
-    preview's value now. Never raises.
+    config now. Never raises.
     """
     try:
         from kiro_crew.dashboard.chat_utils_slots import effective_session_key
@@ -760,8 +754,6 @@ def interrupted_loaded(state: Any) -> None:
     try:
         from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
-        if not preview_on():  # the list shows them only with the preview on
-            return
         for slot_key, slot in list(state._slots.items()):
             if bt.STORE.interrupted(effective_session_key(slot)):
                 _broadcast(state, WS_TASKS_RESET, {"slot": slot_key})
@@ -779,7 +771,7 @@ def _on_runtime_death(state: Any) -> Callable[[object, object], None]:
             reg = _registry(state)
             for session_id, tasks in ended.items():
                 slot_key = reg["slot_by_sid"].get(session_id, "")
-                # Whatever the preview says now: the job ran, so its chat hears how.
+                # The job ran, so its chat hears how.
                 if slot_key:
                     _notice(state, slot_key, _EXIT_NOTICE.format(count=len(tasks)))
         except Exception:  # noqa: BLE001 -- inside the death path: never raise
@@ -814,8 +806,7 @@ def install(state: Any) -> None:
     sessions = getattr(state, "sessions", None)
     set_hold = getattr(sessions, "set_idle_hold", None)
     if callable(set_hold):
-        # Not gated on the preview: a job that already runs keeps its session whatever
-        # the switch says now; the switch only decides which sessions start with jobs.
+        # A job that already runs keeps its session whatever the config says now.
         set_hold(bt.STORE.busy_session_keys, name=HOLD_NAME)
         _UNINSTALL.append(lambda: set_hold(None, name=HOLD_NAME))
     set_relief = getattr(sessions, "set_rss_job_relief", None)
@@ -1113,16 +1104,51 @@ def wake_follows_chat_mode(slot: Any) -> bool:
 
     The rule a chat's other background turns follow
     (``deny_override.turn_opens_in_chat_mode``): only while nobody but the owner wrote
-    in the chat (``_others_wrote``) and no teammate can reach it (the Shared Crew
-    preview is off). Never in a Bot's chat (:func:`is_bot_slot`). Fails closed.
+    in the chat and no teammate can reach it (the Shared Crew preview is off). Never
+    in a Bot's chat (:func:`is_bot_slot`). Fails closed.
+
+    "Nobody but the owner" is read from ``_wake_foreign_wrote``, which its writers set
+    wherever they set ``_others_wrote`` except for a live send from the chat's
+    verified creator (:func:`creator_vouches`): a conductor's own worker keeps its
+    Trust on its wakes. The deny-rule readers of ``_others_wrote`` do not change.
     """
-    if getattr(slot, "_others_wrote", False) is True or is_bot_slot(slot):
+    if getattr(slot, "_wake_foreign_wrote", False) is True or is_bot_slot(slot):
         return False
     try:
         from kiro_crew.shared_crew.preview import preview_enabled
 
         return preview_enabled() is False
     except Exception:  # noqa: BLE001 -- unreadable: the card asks
+        return False
+
+
+def creator_vouches(state: Any, slot: Any, sender_key: str) -> bool:
+    """Whether text *sender_key* sent into *slot* leaves its wake mark clean. Never raises.
+
+    *sender_key* is the caller slot key the gateway resolved for a live
+    ``session_send`` (``target_authorization.refuse_caller_identity``), passed in
+    memory only: never one read from the message, a queue entry or trace meta.
+    True only when a gateway-authored record says that slot created *slot*
+    (``approval_inheritance._verified_child``), and the creator is live, the owner's
+    (``deny_override.slot_is_owners``), not a Bot's, holds no remote-dispatch Trust,
+    and its own wake mark is clean: a creator someone else wrote in passes the mark on.
+    """
+    if not sender_key or state is None:
+        return False
+    try:
+        from kiro_crew.dashboard.approval_inheritance import _verified_child
+        from kiro_crew.dashboard.approval_posture import REMOTE_TRUST_SCOPE_PREFIX
+        from kiro_crew.dashboard.deny_override import slot_is_owners
+
+        creator = state._slots.get(sender_key)
+        if creator is None or creator is slot or not _verified_child(slot, sender_key):
+            return False
+        if not slot_is_owners(creator) or is_bot_slot(creator):
+            return False
+        if str(getattr(creator, "_trust_scope", "") or "").startswith(REMOTE_TRUST_SCOPE_PREFIX):
+            return False
+        return getattr(creator, "_wake_foreign_wrote", True) is False
+    except Exception:  # noqa: BLE001 -- unreadable: the send marks the chat
         return False
 
 
@@ -1197,37 +1223,79 @@ def wake_turn_ended(state: Any, slot_key: str) -> None:
         logger.debug("background tasks: wake turn end not sent", exc_info=True)
 
 
+def _past_cap(
+    reg: dict[str, Any], wakes: deque[float], *, count: bool
+) -> tuple[bool, float] | None:
+    """None while *wakes* and the gateway are both under their caps; *count* then counts one.
+
+    Otherwise ``(gateway, ends)``: whether :data:`GATEWAY_WAKE_CAP` is the cap reached, and
+    the monotonic time enough of the wakes counted so far have left its window for it to be
+    under the cap again.
+    """
+    now = time.monotonic()
+    gateway: deque[float] = reg.setdefault("gateway_wakes", deque())
+    for window in (wakes, gateway):
+        while window and now - window[0] > WAKE_WINDOW_SECS:
+            window.popleft()
+    if len(wakes) >= WAKE_CAP:
+        return False, wakes[len(wakes) - WAKE_CAP] + WAKE_WINDOW_SECS
+    if len(gateway) >= GATEWAY_WAKE_CAP:
+        return True, gateway[len(gateway) - GATEWAY_WAKE_CAP] + WAKE_WINDOW_SECS
+    if count:
+        wakes.append(now)
+        gateway.append(now)
+    return None
+
+
 def wake_allowed(state: Any, slot_key: str) -> bool:
     """Count one wake turn on *slot_key*; False when it is past the cap (then stop it).
 
     The first wake past the chat's cap pauses waking for the rest of the window, writes
     one notice row and sends ``background_wake_state``. A wake past
     :data:`GATEWAY_WAKE_CAP`, counted over every chat, pauses this chat the same way
-    until the gateway's oldest counted wake leaves the window.
+    until the wakes counted so far leave the gateway's window under that cap.
     """
     if wake_paused_until(state, slot_key) is not None:
         return False
-    now = time.monotonic()
     reg = _registry(state)
-    wakes: deque[float] = reg["wakes"].setdefault(slot_key, deque())
-    gateway: deque[float] = reg.setdefault("gateway_wakes", deque())
-    for window in (wakes, gateway):
-        while window and now - window[0] > WAKE_WINDOW_SECS:
-            window.popleft()
-    if len(wakes) >= WAKE_CAP:
-        full, cap, notice = wakes, WAKE_CAP, _WAKE_NOTICE
-    elif len(gateway) >= GATEWAY_WAKE_CAP:
-        full, cap, notice = gateway, GATEWAY_WAKE_CAP, _GATEWAY_WAKE_NOTICE
-    else:
-        wakes.append(now)
-        gateway.append(now)
+    past = _past_cap(reg, reg["wakes"].setdefault(slot_key, deque()), count=True)
+    if past is None:
         return True
-    resume_in = WAKE_WINDOW_SECS - (now - full[0])
-    until_iso = _now_iso(resume_in)
-    reg["paused_until"][slot_key] = (now + resume_in, until_iso)
+    gateway, ends = past
+    cap, notice = (GATEWAY_WAKE_CAP, _GATEWAY_WAKE_NOTICE) if gateway else (WAKE_CAP, _WAKE_NOTICE)
+    until_iso = _now_iso(ends - time.monotonic())
+    reg["paused_until"][slot_key] = (ends, until_iso)
     _broadcast(state, WS_WAKE_STATE, {"slot": slot_key, "wake_paused_until": until_iso})
     _notice(state, slot_key, notice.format(cap=cap, until=until_iso))
     return False
+
+
+def thread_wake_past_cap(state: Any, session_key: str) -> tuple[bool, float] | None:
+    """:func:`wake_allowed`'s check for a native Slack thread's wake turn, as :func:`_past_cap`.
+
+    Checked per thread under *session_key* and against :data:`GATEWAY_WAKE_CAP` with every
+    chat's wakes; it counts nothing (:func:`count_thread_wake` does). The pause and its
+    notice are the caller's (``slack.wake_turns``). A thread with no wake left in the
+    window is forgotten.
+    """
+    reg = _registry(state)
+    threads: dict[str, deque[float]] = reg.setdefault("thread_wakes", {})
+    now = time.monotonic()
+    for key in [k for k, w in threads.items() if not w or now - w[-1] > WAKE_WINDOW_SECS]:
+        del threads[key]
+    return _past_cap(reg, threads.setdefault(session_key, deque()), count=False)
+
+
+def count_thread_wake(state: Any, session_key: str) -> None:
+    """Count a thread's wake turn that passed :func:`thread_wake_past_cap` and now runs.
+
+    No second check: a wake admitted just before another chat filled the gateway cap
+    still runs and counts past it, and the thread's next wake is refused and says so.
+    """
+    reg = _registry(state)
+    now = time.monotonic()
+    reg.setdefault("thread_wakes", {}).setdefault(session_key, deque()).append(now)
+    reg.setdefault("gateway_wakes", deque()).append(now)
 
 
 __all__ = [
@@ -1242,6 +1310,7 @@ __all__ = [
     "WAKE_DECLINE_REASON",
     "bot_wake_session",
     "cancel_job",
+    "count_thread_wake",
     "crew_stop",
     "is_bot_slot",
     "is_kas_wake_slot",
@@ -1251,12 +1320,14 @@ __all__ = [
     "tell_linked_thread",
     "on_timed_grant_expired",
     "slot_session",
+    "thread_wake_past_cap",
     "uninstall",
     "wake_allowed",
     "wake_paused_until",
     "wake_asks_nobody",
     "wake_takes_no_grant",
     "wake_follows_chat_mode",
+    "creator_vouches",
     "watch",
     "timed_grant_on",
     "gateway_stopping",

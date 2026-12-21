@@ -200,11 +200,9 @@ class SubagentInfo:
         0.0  # first reaper sweep that saw the idle threshold exceeded; 2-sweep confirmation (scale dampening)
     )
     # Health notices this run has sent its parent (``subagent_manager/health_notice``):
-    # how many, when the last went (``time.monotonic()``), and how many of the
-    # run-time milestones it has passed.
+    # how many, and when the last went (``time.monotonic()``).
     _health_notices: int = 0
     _health_last_at: float = 0.0
-    _health_milestones_passed: int = 0
     #: A stall flagged but not yet told to the parent (held by the gap or declined): the
     #: liveness verdict and the wall time of the reading.
     _stall_notice_owed: tuple[str, float] | None = None

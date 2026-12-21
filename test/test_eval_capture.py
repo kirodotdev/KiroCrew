@@ -738,7 +738,6 @@ async def test_a_captured_scenario_runs_with_eval_file(log, tmp_path, capsys) ->
             "kiro_crew.cli_commands.build_provider_factory",
             return_value=lambda session_key, **kwargs: _Scripted(),
         ),
-        patch("kiro_crew.agent_sdk.backends.ensure_kiro_cli_kas_verdict"),
     ):
         await cc._run_eval(
             argparse.Namespace(

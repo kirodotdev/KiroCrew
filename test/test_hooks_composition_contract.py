@@ -277,7 +277,10 @@ _NEW_OWNER_DEFS: dict[str, tuple[str, ...]] = {
 #: ``_governance_denial`` also takes a keyword ``subagent_tool=False`` (the call names
 #: its backend's own sub-agent tool, so the spawn policy judges it with no target), so
 #: every existing caller still fits.
-_BASE_SHAPE_DIGEST = "4524d2708fb2dd433d9b8a1fc3d758fe951263de4f8c2e925c6a027a46eaf0b4"
+#: ``safe_read_file_bytes_nolink`` takes a keyword-only ``opened_path_allowed=None``
+#: (the dashboard save's ``view_file`` asks the read ceiling of the opened
+#: descriptor), so its callers fit too.
+_BASE_SHAPE_DIGEST = "3760ae5ca1a2b520148f62a4afc4c2eca4ce6acfb076a59921bbaf027f5f4c5c"
 
 #: Definitions that stay in the facade file, each because a guard, a contract or the
 #: ``compose`` ordering reads it there. The reason per entry is in

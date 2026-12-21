@@ -471,7 +471,11 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(event: 'Any', pre_hook_results: 'Any') -> 'tuple[str, str]'",
         ),
         ("_STEER_NOTICE_BOUND_SECS", "value", "float"),
-        ("_steer_repeat_loop_notice", "async function", "(client: 'Any', notice: 'str') -> 'bool'"),
+        (
+            "_steer_repeat_loop_notice",
+            "async function",
+            "(client: 'Any', notice: 'str', slot: 'Any' = None) -> 'bool'",
+        ),
         ("_CREDENTIAL_HINT_CLASSES", "value", "frozenset"),
         (
             "_credential_tool_hint_for",
@@ -481,7 +485,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_steer_policy_notice",
             "async function",
-            "(client: 'Any', title: 'str', reason: 'str', notices: 'list[str]', slot: 'Any' = None, state: 'Any' = None, *, cause: 'str' = 'policy', hook_name: 'str' = '', reason_sent: 'bool' = False) -> 'bool'",
+            "(client: 'Any', title: 'str', reason: 'str', notices: 'list[str]', slot: 'Any' = None, state: 'Any' = None, *, cause: 'str' = 'policy', hook_name: 'str' = '', reason_sent: 'bool' = False, checkin_slot: 'Any' = None) -> 'bool'",
         ),
         (
             "_reject_attributed",
@@ -654,11 +658,6 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "_session_auto_approves",
             "function",
             "(state: 'DashboardState', slot: '_ChatSlot') -> 'bool'",
-        ),
-        (
-            "_tool_risk_meta",
-            "async function",
-            "(state: 'DashboardState', slot: '_ChatSlot', event: \"'LLMEvent'\", *, session_key: 'str', message: 'str', calls_this_turn: 'int') -> 'dict | None'",
         ),
     ),
     "eager_spawn": (

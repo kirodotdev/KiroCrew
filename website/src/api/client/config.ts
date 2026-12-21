@@ -155,6 +155,14 @@ export interface AcpBackendProbe {
    */
   restart_required: boolean
   /**
+   * Listed only as the placeholder of a deployment policy that denies every
+   * harness: the gateway keeps it so every reader gets an id, and its spawn
+   * refuses. Apart from `selectable`. OPTIONAL: an older gateway sends none.
+   */
+  policy_denied?: boolean
+  /** That refusal's sentence, rendered verbatim like `auth.sign_in_remedy`; `''` otherwise. */
+  policy_refusal?: string
+  /**
    * Set when every session start refuses this harness on this host: it is
    * enforced and its credential mask cannot apply here. `'host'` = the host has
    * no OS sandbox backend; `'setting'` = `agent.sandbox` leaves the one it has
@@ -329,13 +337,11 @@ export function createConfigEndpoints({ post, put, j, jfetch: fetch }: ClientTra
     // caller as a rejection, which is the intended signal: "no probe information",
     // to be treated as fail-open rather than as a verdict.
     // `kiro_selection_runs_on_kas`: `agent.acp_backend` is stored as Kiro CLI and
-    // sessions run it on KAS, so the Agent Harness panel offers to save KAS.
-    // `kiro_cli_runs_on_kas`: a Kiro CLI pick would run on KAS here, whatever is saved.
+    // sessions run it on KAS, so the Agent Harness panel explains that.
     acpBackends: () =>
       fetch('/api/acp-backends').then(j) as Promise<{
         backends: AcpBackendProbe[]
         kiro_selection_runs_on_kas?: boolean
-        kiro_cli_runs_on_kas?: boolean
         crewmate_harness?: CrewmateHarnessReadout
       }>,
     // Re-take ONE backend's verdict with this gateway's cached absence dropped first,

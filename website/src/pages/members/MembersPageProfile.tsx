@@ -116,10 +116,11 @@ export function useMembersPageProfile({ layout, activeName, profile, setProfile 
   const flightFromRef = useRef<DOMRect | null>(null)
   // The card opens on Sessions — what the crewmate is doing — unless a caller
   // names another tab (today only the quiet-chat link, which also asks for Sessions).
-  const openProfile = useCallback((tab: ProfileTab = 'sessions') => {
+  const openProfile = useCallback((tab: ProfileTab = 'sessions', setting?: 'acp_backend') => {
     flightFromRef.current = pillFaceRef.current?.getBoundingClientRect() ?? null
     setProfile((current) => ({
       tab,
+      setting,
       placement: isMobile || panelVisible ? 'floating' : 'column',
       openNonce: (current?.openNonce ?? 0) + 1,
     }))
@@ -129,6 +130,11 @@ export function useMembersPageProfile({ layout, activeName, profile, setProfile 
   // unmount Profile; a ref lets those early callbacks reach the late definition
   // (`mayLeaveSchedules`) without hoisting the whole tab up here. Answers true while
   // no draft is at stake, so this is inert on every other tab.
+  // A link's `setting` opens its picker once; dropped after, so coming back to
+  // the Profile tab (which remounts the settings) does not open it again.
+  const clearProfileSetting = useCallback(() => {
+    setProfile((current) => (current?.setting ? { ...current, setting: undefined } : current))
+  }, [setProfile])
   const schedGuardRef = useRef<() => Promise<boolean>>(async () => true)
   // Whether an unmounting exit needs to ask, answerable SYNCHRONOUSLY. Those exits
   // check this first and keep their old synchronous path when nothing is at stake:
@@ -233,7 +239,7 @@ export function useMembersPageProfile({ layout, activeName, profile, setProfile 
 
   return {
     pillFaceRef, cardFaceRef, flightFromRef, openProfile, schedGuardRef, schedAtStakeRef, requestCloseProfile,
-    closeDocked, openMemberRef, togglePanel, revealPanelThen,
+    clearProfileSetting, closeDocked, openMemberRef, togglePanel, revealPanelThen,
   }
 }
 
@@ -580,7 +586,7 @@ export function MembersPageProfileCard({
 }: MembersPageProfileCardProps) {
   const { t } = useTranslation()
   const { profileRegistryQuery } = crewEditing
-  const { cardFaceRef, schedGuardRef, schedAtStakeRef, requestCloseProfile } = profileCard
+  const { cardFaceRef, schedGuardRef, schedAtStakeRef, requestCloseProfile, clearProfileSetting } = profileCard
   const { isRunning, activeView } = rosterView
   const { activeSlot, freshStart, askFreshStart, confirmedSlot, activeCollision } = thread
   const {
@@ -807,7 +813,7 @@ export function MembersPageProfileCard({
       ) : null}
       faceRef={cardFaceRef}
       faceHidden={!!faceFlight}
-      settingsBody={<Suspense fallback={null}><CrewProfileSettings member={activeView} slotKey={confirmedSlot || null} waiting={!confirmedSlot} onStartersDraftChange={onStartersDraftChange} /></Suspense>}
+      settingsBody={<Suspense fallback={null}><CrewProfileSettings member={activeView} slotKey={confirmedSlot || null} waiting={!confirmedSlot} onStartersDraftChange={onStartersDraftChange} openSetting={profile.setting} onSettingOpened={clearProfileSetting} /></Suspense>}
       // The owner's only, as Pause is; a Bot this gateway does not hold has no entry here.
       channelsBody={pauseOpen && activeSlug && activeMemberName && !activeCollision
         ? <BotChannelsSection slug={activeSlug} member={activeMemberName} name={crewDisplayName(activeView ?? active)} />

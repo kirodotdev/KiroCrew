@@ -4,6 +4,12 @@ from __future__ import annotations
 
 import math
 
+_JEV_ROUTE_MODEL = "auto:jev"
+
+#: The two keys that hold a slug of the profile block a session starts with; neither
+#: declares an enum.
+_PROFILE_SLUG_KEYS = ("dashboard.user_role", "dashboard.user_technical_level")
+
 
 def settings_value_error(key: str, value: object) -> str | None:
     """Why Settings would refuse this write of *key*, or None.
@@ -11,14 +17,32 @@ def settings_value_error(key: str, value: object) -> str | None:
     Settings holds an integer or number key to the range of its PATCH rule
     (``_editable_config_spec``: the curated one, else the schema-derived one), and
     ``timezone`` to its reader's own check, and ``agents.<name>.approval_mode`` to
-    the Bot routes' ``MEMBER_APPROVAL_MODES``. The loader clamps or replaces a number
-    outside the range and falls back to UTC for a zone it cannot load, so a write
-    that stores one reads back as a different setting than the one the command printed
-    (kirodotdev/KiroCrew#48647). A rule with a clamp function stays as it was:
-    Settings stores the clamped value there, and so does the loader. An object
-    value is checked leaf by leaf, and a refusal names the leaf.
+    the Bot routes' ``MEMBER_APPROVAL_MODES``, and an effort pin
+    (:func:`_is_effort_pin`) to a level the loader keeps, and a name in a role map
+    to the roles its loader reads (:func:`_unread_role_error`), and
+    ``decisions.nudge_wake.provider`` to the names its reader keeps, and the two
+    profile slugs (``_PROFILE_SLUG_KEYS``) to the slugs the profile block matches. The loader
+    clamps or replaces a number outside the range, falls back to UTC for a zone it
+    cannot load, reads an effort level it does not know as unset, reads no pin under a
+    role it does not know and reads a judge provider it does not know as ``auto``, so a
+    write that stores one reads back as a different setting than the one the command
+    printed (kirodotdev/KiroCrew#48647). A profile slug the block does not match is kept
+    as text, and the profile block a session starts with names nothing for it. A rule
+    with a clamp function stays as it was: Settings stores the clamped value there, and
+    so does the loader. An object value is checked leaf by leaf, and a refusal names the leaf.
+    ``agent.model``, ``agent.role_models.<role>`` and ``agents.<name>.model`` refuse the
+    chat picker's Auto (decision model) entry, which no backend serves as a model id.
     """
-    parts = key.split(".")
+    return _value_error(key.split("."), value)
+
+
+def _value_error(parts: list[str], value: object) -> str | None:
+    """:func:`settings_value_error` for a key given one name per part.
+
+    An object's names are carried as parts, never split out of a dotted string, so
+    a name that holds a dot (a Bot called ``a.b``) stays one part.
+    """
+    key = ".".join(parts)
     if len(parts) == 3 and parts[0] == "agents" and parts[2] == "approval_mode":
         # The loader reads a mode it does not know as unset, which opens the Bot
         # in Trust (kirodotdev/KiroCrew#53340). Same wording as the dashboard's
@@ -30,12 +54,71 @@ def settings_value_error(key: str, value: object) -> str | None:
         if value in MEMBER_APPROVAL_MODES or value in (None, ""):
             return None
         return "approval_mode must be one of " + ", ".join(MEMBER_APPROVAL_MODES)
+    unread_role = _unread_role_error(parts)
+    if unread_role:
+        return unread_role
+    if _is_effort_pin(parts):
+        # The loader reads a level it does not know as unset, so the Bot, the role
+        # or the channel runs at the level it inherits. ``coerce_effort`` is the
+        # loader's reading of a Bot pin; the role map and the channel default keep
+        # a level by the same rule. The message lists the values as the Bot routes
+        # do. Checked before the object walk, so an object written at this key is
+        # refused too. Unset (null or a blank string) stays writable.
+        from kiro_crew.config.sections import coerce_effort
+        from kiro_crew.effort import EFFORT_LEVELS
+
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        if coerce_effort(value):
+            return None
+        return "must be one of: " + ", ".join(("(empty)", *EFFORT_LEVELS))
+    if parts == ["decisions", "nudge_wake", "provider"]:
+        # The reader takes a name it does not know as ``auto``, so the wake judge
+        # runs on the lane ``auto`` picks, whatever name the command printed. A name
+        # passes as the reader keeps it (outer spaces and case folded), and the list
+        # is the one Settings offers for this key. Checked before the object walk, so
+        # an object written at this key is refused too. Unset (null or a blank
+        # string) stays writable: it reads as the default.
+        from kiro_crew.config.sections import JUDGE_PROVIDERS
+
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        if isinstance(value, str) and value.strip().lower() in JUDGE_PROVIDERS:
+            return None
+        return "must be one of: " + ", ".join(JUDGE_PROVIDERS)
+    if key in _PROFILE_SLUG_KEYS:
+        # The loader keeps any text here, and the profile block a session starts with
+        # names nothing for a slug it does not know, so the agent is told nothing of
+        # the role or level the command printed. A slug passes as the block matches it:
+        # as written, one its table holds a phrase for, or ``other``, which the block
+        # answers with the person's own words. The tables are read from the block's
+        # own module, so the list is the reader's. Checked before the object walk, so
+        # an object written at this key is refused too. Unset (null or a blank string)
+        # stays writable: the block names nothing for it.
+        from kiro_crew.context_assembly.sections import (
+            _TECHNICAL_LEVEL_DESCRIPTIONS,
+            _USER_ROLE_DESCRIPTIONS,
+        )
+
+        slugs = ("", *_TECHNICAL_LEVEL_DESCRIPTIONS)
+        if key == "dashboard.user_role":
+            slugs = ("", *_USER_ROLE_DESCRIPTIONS, "other")
+        if value is None or (isinstance(value, str) and (value in slugs or not value.strip())):
+            return None
+        return "must be one of: " + ", ".join(slug or "(empty)" for slug in slugs)
     if isinstance(value, dict):
         for name, leaf in value.items():
             path = f"{key}.{name}"
-            error = settings_value_error(path, leaf)
+            error = _value_error([*parts, name], leaf)
             if error:
                 return error if error.startswith(f"{path}.") else f"{path}: {error}"
+        return None
+    if isinstance(value, str) and _is_model_pin(parts):
+        if value.strip().lower() == _JEV_ROUTE_MODEL:
+            return (
+                f"{_JEV_ROUTE_MODEL} is the chat picker's Auto (decision model) entry, not a "
+                "model id. Pick Auto (decision model) in a chat's model picker instead."
+            )
         return None
     # Deferred: they load the whole dashboard handlers package, which only a time zone or
     # a number pays for.
@@ -61,3 +144,43 @@ def settings_value_error(key: str, value: object) -> str | None:
         off = f", or {spec['off_value']}" if "off_value" in spec else ""
         return f"must be between {low} and {high}{off}"
     return None
+
+
+def _is_model_pin(parts: list[str]) -> bool:
+    if parts == ["agent", "model"]:
+        return True
+    if len(parts) == 3 and parts[:2] == ["agent", "role_models"]:
+        return True
+    return len(parts) == 3 and parts[0] == "agents" and parts[2] == "model"
+
+
+def _is_effort_pin(parts: list[str]) -> bool:
+    """A key that holds one reasoning-effort level and declares no enum.
+
+    ``agent.reasoning_effort`` and ``knowledge.extraction_effort`` declare an enum
+    and are left to the command's declared-enum check.
+    """
+    if len(parts) == 3 and parts[0] == "agents":
+        return parts[2] in ("reasoning_effort", "worker_reasoning_effort")
+    if len(parts) == 3 and parts[:2] == ["agent", "role_efforts"]:
+        return True
+    return parts == ["slack", "code_channel_defaults", "reasoning_effort"]
+
+
+def _unread_role_error(parts: list[str]) -> str | None:
+    """Why the loader reads no pin for the role *parts* names, or None.
+
+    ``agent.role_models`` and ``agent.role_efforts`` are read role by role, each from
+    its own list, so a pin under another name is stored and the role it was meant for
+    runs at what it inherits.
+    """
+    if len(parts) != 3 or parts[0] != "agent" or parts[1] not in ("role_models", "role_efforts"):
+        return None
+    from kiro_crew.config.sections import BOT_BACKGROUND_ROLE, ROLE_MODEL_KEYS
+
+    roles = ROLE_MODEL_KEYS
+    if parts[1] == "role_efforts":
+        roles = (*ROLE_MODEL_KEYS, BOT_BACKGROUND_ROLE)
+    if parts[2] in roles:
+        return None
+    return "not a role the loader reads; roles: " + ", ".join(roles)

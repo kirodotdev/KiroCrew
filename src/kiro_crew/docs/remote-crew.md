@@ -613,16 +613,16 @@ the tunnel status names `tunnel.relay_lease_credential`. A host with a workload
 identity never falls back to the sign-in.
 
 The lease key does not run the Crew's chats. For the Crew's model turns to use
-the same key, put it in the data home's `.env` as `KIRO_API_KEY`, turn on
-`agent.kas_api_key_sign_in`, and restart:
+the same key, put it in the data home's `.env` as `KIRO_API_KEY` and restart.
+`agent.kas_api_key_sign_in` is on by default; if it is `false`, turn it on first:
 
 ```bash
 kirocrew config set agent.kas_api_key_sign_in true
 kirocrew restart
 ```
 
-Without the setting, Kiro Crew's own engine ignores the key and a chat asks for a
-Kiro sign-in; only kiro-cli's route reads the key unasked. A stored Kiro Crew
+With the setting `false`, Kiro Crew's own engine ignores the key and a chat asks for a
+Kiro sign-in. A stored Kiro Crew
 sign-in, even an expired one, still wins over the key (`kirocrew kas logout`
 removes it). On this route the agent's own commands can read the key, so anyone
 who can chat on the Crew can read it.

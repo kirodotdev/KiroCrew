@@ -452,7 +452,7 @@ describe('sidebar Apps rows: right-click menu', () => {
   })
 
   it('marks the "N more" toggle while a hidden row has an update, and not otherwise', async () => {
-    const names = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf']
+    const names = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf', 'hotel']
     const apps = names.map(n => mkApp(n, n[0].toUpperCase() + n.slice(1)))
     renderApp({ apps, registry: [registryUpdate('golf')] })
     await railReady('Alpha')
@@ -546,7 +546,7 @@ describe('sidebar Apps rows: right-click menu', () => {
   })
 
   it('the active row pulled in from the "N more" overflow has the menu too', async () => {
-    const names = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf']
+    const names = ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot', 'golf', 'hotel']
     const apps = names.map(n => mkApp(n, n[0].toUpperCase() + n.slice(1)))
     // Seven apps with the route on the seventh. Six fit the limit, and the
     // active seventh is pulled in as a static, non-draggable row, so its

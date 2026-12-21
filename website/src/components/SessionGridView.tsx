@@ -6,6 +6,7 @@ import ErrorNotice from './ErrorNotice'
 import { api, ApiError } from '../api/client'
 import SessionGridLayout from './SessionGridLayout'
 import ChatPane, { type PaneLeading } from './ChatPane'
+import type { CapabilityFix } from '../pages/chat/ErrorCard'
 import { useSessionGrid, type GridLeaf, type SplitDir } from '../hooks/useSessionGrid'
 import { emitSlotFocused, endSplitPaneFocus } from '../hooks/useWebSocket'
 import PaneDim from './PaneDim'
@@ -61,6 +62,7 @@ export default function SessionGridView({
   onFileOpen,
   onFolderOpen,
   onOpenCrewTab,
+  onOpenCapabilities,
   paneDropRef,
   noSignIn,
   carryHostDraft,
@@ -95,6 +97,8 @@ export default function SessionGridView({
   /** The host's single Crew Mode dispatch-notice reveal, forwarded to each pane
    *  so a split pane uses the SAME reveal path as the single-chat surface. */
   onOpenCrewTab?: (slot: string) => void
+  /** Every pane's `onOpenCapabilities`: the host's opener for a bot's settings. */
+  onOpenCapabilities?: (member: string, fix: CapabilityFix) => void
   /** Set while mounted to "show `slot` in pane `leafId` and focus it", for the
    *  sessions sidebar's drop on a pane. */
   paneDropRef?: MutableRefObject<((leafId: string, slot: string) => void) | null>
@@ -238,6 +242,7 @@ export default function SessionGridView({
           onFileOpen={openFileForPane}
           onFolderOpen={openFolderForPane}
           onOpenCrewTab={onOpenCrewTab}
+          onOpenCapabilities={onOpenCapabilities}
           noSignIn={noSignIn}
         />
       )
@@ -391,7 +396,7 @@ function PlaceholderPane({
           at container 52 = pane 44 — the same columns the single-chat row uses
           (its left-[52px] / pl-[60px] are measured from container x -8).
           `control` renders the toggle inline ahead of the search field. */}
-      <div className={`relative flex items-center gap-1 py-2 pr-2 border-b border-border transition-[padding-left] duration-[240ms] [transition-timing-function:cubic-bezier(.32,.72,0,1)] ${leading?.inset ? 'pl-[44px]' : 'pl-2'}`}>
+      <div className={`relative flex items-center gap-1 py-2 pr-2 group-data-[split-top-right]/split-pane:pr-rail-offset-2 border-b border-border transition-[padding-left] duration-[240ms] [transition-timing-function:cubic-bezier(.32,.72,0,1)] ${leading?.inset ? 'pl-[44px]' : 'pl-2 group-data-[split-top-left]/split-pane:pl-rail-offset-2'}`}>
         {leading?.inset && <span aria-hidden="true" data-pane-leading-divider className="absolute left-[36px] top-1/2 -translate-y-1/2 w-px h-5 bg-border" />}
         {leading?.control}
         <input
@@ -440,7 +445,7 @@ function PlaceholderPane({
       />
 
       {/* Three creation entry points (Terminal arrives in Phase 2). */}
-      <div className="flex gap-1.5 p-2 border-b border-border">
+      <div className="flex gap-1.5 px-2 py-2 group-data-[split-top-left]/split-pane:pl-rail-offset-2 group-data-[split-top-right]/split-pane:pr-rail-offset-2 border-b border-border">
         <button
           disabled={createSession.isPending}
           onClick={() => createSession.mutate()}

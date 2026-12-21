@@ -26,7 +26,7 @@ from jsonschema import Draft202012Validator
 from test_crew_api_chats import _grant, _row, _slot
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
 
-from kiro_crew.dashboard import crew_api_auth
+from kiro_crew.dashboard import chat_handlers, crew_api_auth
 from kiro_crew.dashboard import crew_api_chat_items as items_mod
 from kiro_crew.dashboard import crew_api_chat_names as names
 from kiro_crew.dashboard import crew_api_chat_rows as rows_mod
@@ -301,6 +301,133 @@ async def test_pages_join_to_the_whole_list(world, order) -> None:
             break
         after = page["last_id"]
     assert joined == whole["data"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["asc", "desc"])
+async def test_a_page_stops_at_the_byte_budget_and_pages_on(world, order) -> None:
+    # 60 finished calls of about 40 KB of output each: about 2.4 MB in all.
+    output = "a line of output\n" * 2_400
+    world.slots["c1"].messages = [_msg("user", "run them", "m-0000")] + [
+        _tool(f"m-{n:04d}", f"call-{n}", output=output, done=True) for n in range(1, 61)
+    ]
+    joined, after = [], None
+    while True:
+        query = f"order={order}&limit=100" + (f"&after={after}" if after else "")
+        response = await items_mod.api_chat_items(_request(world, world.chat, query))
+        page = json.loads(response.body)
+        # The items, and the envelope's own few fields.
+        assert response.status == 200
+        assert len(response.body) < chat_handlers.SLOT_DETAIL_PAGE_BYTE_BUDGET + 500
+        assert page["last_id"] == page["data"][-1]["id"]
+        joined += page["data"]
+        if not page["has_more"]:
+            break
+        after = page["last_id"]
+    # Every item once, in order: nothing left out between two pages, nothing repeated.
+    oldest_first = joined if order == "asc" else joined[::-1]
+    calls = [f"call-{n}" for n in range(1, 61)]
+    assert [i["crew"].get("tool_call_id") for i in oldest_first] == [None, *calls]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["asc", "desc"])
+async def test_a_byte_cut_never_ends_a_page_on_a_repeated_id(world, order) -> None:
+    # Two sends that kept one client mid are two items with one id, between two calls
+    # that are each over the budget alone.
+    output = "a line of output\n" * (chat_handlers.SLOT_DETAIL_PAGE_BYTE_BUDGET // 16)
+    world.slots["c1"].messages = [
+        _msg("user", "start", "m-0000"),
+        _tool("m-0001", "call-1", output=output, done=True),
+        _msg("user", "send it", "m-0002"),
+        _msg("user", "send it again", "m-0002"),
+        _tool("m-0003", "call-2", output=output, done=True),
+        _msg("assistant", "sent", "m-0004"),
+        _msg("user", "thanks", "m-0005"),
+    ]
+    joined, after = [], None
+    for _ in range(20):
+        query = f"order={order}&limit=100" + (f"&after={after}" if after else "")
+        response = await items_mod.api_chat_items(_request(world, world.chat, query))
+        page = json.loads(response.body)
+        assert response.status == 200
+        joined += page["data"]
+        if not page["has_more"]:
+            break
+        after = page["last_id"]
+    assert not page["has_more"]
+    # Every item once, in order.
+    oldest_first = joined if order == "asc" else joined[::-1]
+    shown = [i["crew"].get("tool_call_id") or i["content"][0]["text"] for i in oldest_first]
+    assert shown == ["start", "call-1", "send it", "send it again", "call-2", "sent", "thanks"]
+    assert oldest_first[2]["id"] == oldest_first[3]["id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["asc", "desc"])
+async def test_a_page_with_more_never_ends_on_a_repeated_id(world, order) -> None:
+    # Two calls of a bit over half the budget each, between two sends that kept one
+    # client mid. The byte cut shifts the count pages, so in either order a full page of
+    # three ends on the second send in page order, and after=last_id names the first.
+    output = "a line of output\n" * (chat_handlers.SLOT_DETAIL_PAGE_BYTE_BUDGET // 32)
+    world.slots["c1"].messages = [
+        _msg("user", "start", "m-0000"),
+        _msg("user", "send", "m-0001"),
+        _msg("assistant", "sending", "m-0002"),
+        _tool("m-0003", "call-1", output=output, done=True),
+        _tool("m-0004", "call-2", output=output, done=True),
+        _msg("assistant", "sent", "m-0005"),
+        _msg("user", "send again", "m-0001"),
+        _msg("assistant", "done", "m-0006"),
+    ]
+    joined, after = [], None
+    for _ in range(20):
+        query = f"order={order}&limit=3" + (f"&after={after}" if after else "")
+        response = await items_mod.api_chat_items(_request(world, world.chat, query))
+        page = json.loads(response.body)
+        assert response.status == 200
+        joined += page["data"]
+        if not page["has_more"]:
+            break
+        after = page["last_id"]
+    assert not page["has_more"]
+    # Every item once, in order.
+    oldest_first = joined if order == "asc" else joined[::-1]
+    shown = [i["crew"].get("tool_call_id") or i["content"][0]["text"] for i in oldest_first]
+    assert shown == ["start", "send", "sending", "call-1", "call-2", "sent", "send again", "done"]
+    assert oldest_first[1]["id"] == oldest_first[6]["id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["asc", "desc"])
+async def test_a_page_of_repeated_ids_alone_is_not_cut(world, order) -> None:
+    # Four sends that kept one client mid, each a bit over half the budget, around one
+    # reply. Read past the reply, the last two sends are a page whose every id an item
+    # before it has: it goes whole, over the budget, and the reading ends.
+    big = "word " * (chat_handlers.SLOT_DETAIL_PAGE_BYTE_BUDGET // 8)
+    world.slots["c1"].messages = [
+        _msg("user", big, "m-0001"),
+        _msg("user", big + " again", "m-0001"),
+        _msg("assistant", "on it", "m-0002"),
+        _msg("user", big + " once more", "m-0001"),
+        _msg("user", big + " and again", "m-0001"),
+    ]
+    joined, after = [], None
+    for _ in range(20):
+        query = f"order={order}&limit=100" + (f"&after={after}" if after else "")
+        response = await items_mod.api_chat_items(_request(world, world.chat, query))
+        page = json.loads(response.body)
+        assert response.status == 200
+        joined += page["data"]
+        if not page["has_more"]:
+            break
+        after = page["last_id"]
+    assert not page["has_more"]
+    # Every item once, in order.
+    oldest_first = joined if order == "asc" else joined[::-1]
+    shown = [i["content"][0]["text"].removeprefix(big) for i in oldest_first]
+    assert shown == ["", " again", "on it", " once more", " and again"]
+    assert len({oldest_first[n]["id"] for n in (0, 1, 3, 4)}) == 1
 
 
 @pytest.mark.asyncio

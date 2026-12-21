@@ -53,5 +53,16 @@ setup('authenticate', async ({ page }) => {
   // every page until dismissed, and the stub backend reports usage, so it would
   // intercept clicks near the top. Mark it seen for the year wrappedData.ts shows.
   await page.evaluate(() => window.localStorage.setItem('kirocrew.wrapped.seen', '2026'))
+  // A returning browser: the setup gate records that this gateway finished first-run
+  // setup once its status answers (KiroPrerequisiteGate, `kirocrew:kiro-setup-complete`).
+  // A context without that record is a first browser, and with Kiro Crew's own engine
+  // on it keeps the app hidden until the status and agent reads answer
+  // (FirstRunSignInHold's first-run paint wait), so every spec's first page load would
+  // start with the shell briefly hidden. Wait for the record so each spec opens as a
+  // returning browser does.
+  await expect.poll(
+    () => page.evaluate(() => window.localStorage.getItem('kirocrew:kiro-setup-complete')),
+    { timeout: 30_000, message: 'the setup gate never recorded first-run setup as complete' },
+  ).toBe('1')
   await page.context().storageState({ path: STATE_PATH })
 })

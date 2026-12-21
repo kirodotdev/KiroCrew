@@ -8,6 +8,7 @@ generic ChannelLink mirror map) for bidirectional sync.
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 import os  # noqa: F401
 import threading
@@ -534,7 +535,16 @@ class SessionMap:
        inbound Slack reply — behind its most expensive write. What that costs is
        a rule for the WRITERS: a structure a lock-free reader looks at is
        replaced by rebinding a finished copy, never cleared and refilled in
-       place (see :meth:`_rebuild_thread_index`).
+       place (see :meth:`_rebuild_thread_index`). The binding reads
+       ``get_mirror_link`` and ``get_slack_link`` are lock-free too, because the
+       containment probe runs them on the event loop for every queued delivery:
+       each reads one copy of a row, and the writers change those rows in an
+       order that never shows half of one binding and half of another (see
+       ``session_map_links._mirror_row`` and ``get_slack_link``). A lock-free
+       read, on any thread, can land in the middle of a ``batched_save`` and see
+       a state the batch passes through (one key changed and another not yet, or
+       a row cleared before it is set again); a caller that needs a batch's keys
+       as one state holds :data:`_MAP_LOCK` itself.
 
        Because a caller can now WAIT, what may be held under the lock is
        bounded: **no guarded method reads or parses the map file.** The longest
@@ -1143,6 +1153,36 @@ class SessionMap:
             return False, current_sid if isinstance(current_sid, str) else ""
         self._remove_entry(key, reason=UNBIND_REASON_ENTRY_DELETED)
         return True, expected_sid
+
+    def pointer_snapshot(self, key: str) -> dict | None:
+        """Copy *key*'s resume pointer for :meth:`restore_cleared_sid`, or None."""
+        entry = self._data.get(canonical_key(key))
+        if not entry or not (entry.get("sid") or entry.get(NATIVE_FORK_FIELD) is not None):
+            return None
+        fields = ("sid", "discarded_sid", KAS_MEMORY_FIELD, NATIVE_FORK_FIELD)
+        return copy.deepcopy({field: entry[field] for field in fields if field in entry})
+
+    @_guarded
+    def restore_cleared_sid(self, key: str, snapshot: dict) -> bool:
+        """Put back a pointer :func:`_stash_and_clear_sid` dropped, if nothing replaced it.
+
+        For a caller whose discard turned out to have no successor (an edit whose
+        save was refused after the native conversation was torn down). Writes only
+        while the entry still holds exactly that clear -- no ``sid``, no fork, and
+        ``discarded_sid`` naming the snapshot's -- so a sid a later start mapped is
+        never overwritten. Returns whether it was restored; the caller flushes.
+        """
+        entry = self._data.get(canonical_key(key))
+        if not entry or entry.get("sid") or entry.get(NATIVE_FORK_FIELD) is not None:
+            return False
+        if snapshot.get("sid") and entry.get("discarded_sid") != snapshot["sid"]:
+            return False
+        for field in ("discarded_sid", KAS_MEMORY_FIELD, NATIVE_FORK_FIELD):
+            entry.pop(field, None)
+        entry.update(copy.deepcopy(snapshot))
+        entry.setdefault("sid", "")
+        self._save()
+        return True
 
     @_guarded
     def delete(self, key: str, *, reason: str = UNBIND_REASON_ENTRY_DELETED) -> None:

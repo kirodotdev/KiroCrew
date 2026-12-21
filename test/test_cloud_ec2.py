@@ -136,39 +136,30 @@ class TestSubTemplateSyntax:
         assert "head -c 1000" in text
         assert "tail -c 900" in text
 
-    def test_download_failure_is_reported_as_a_download_not_an_install(self):
-        # The curl that fetches the archive is judged on its own, because a host
-        # that will not resolve is a network fault -- calling it "did not install"
-        # points the reader at permissions and glibc/musl instead of at DNS.
+    def test_the_box_installs_no_kiro_cli(self):
+        # Every chat runs Kiro Crew's own KAS engine: nothing fetches, unpacks or
+        # checks for a kiro-cli binary any more.
         text = ec2.load_template()
-        assert 'fail "could not DOWNLOAD kiro-cli from $KIRO_URL' in text, (
-            "the download must fail with its own message naming the URL"
-        )
-        # The install keeps its deliberately tolerant path plus the binary check,
-        # so a genuine install failure is still reported as an install failure.
-        assert "install returned nonzero" in text
-        assert 'fail "kiro-cli did not install' in text
-        # And the download must be judged BEFORE the install runs.
-        assert text.index("could not DOWNLOAD kiro-cli") < text.index(
-            "install returned nonzero"
-        )
+        for token in ("kiro-cli", "kirocli", "KIRO_URL", "prod.download.cli.kiro.dev"):
+            body = [ln for ln in text.splitlines() if not ln.lstrip().startswith("#")]
+            assert not [ln for ln in body if token in ln], token
 
-    def test_kiro_cli_is_the_pinned_release_from_a_host_the_preflight_checks(self):
-        # An interface VPC endpoint's zone can own a name under *.amazonaws.com.
+    def test_the_kas_engine_is_installed_and_judged_after_install_sh(self):
+        # install.sh only warns on a failed engine download, so the bootstrap runs
+        # `kirocrew kas install` itself and fails the WaitCondition when it cannot.
         text = ec2.load_template()
-        (url,) = re.findall(r'KIRO_URL="([^"]+)"', text)
-        host = urlsplit(url).hostname
+        assert "kirocrew kas install' \\\n" in text
+        assert 'fail "could not install Kiro Crew\'s KAS engine from kas.crew.kiro.dev' in text
+        assert text.index("bash /tmp/kcfetch.sh") < text.index("kirocrew kas install'")
+
+    def test_the_engine_host_is_the_bundle_default_and_the_preflight_checks_it(self):
+        from kiro_crew.config.sections import KAS_BUNDLE_DEFAULT_URL
+
+        host = urlsplit(KAS_BUNDLE_DEFAULT_URL).hostname
         assert host in ec2._BOOTSTRAP_DOWNLOAD_HOSTS, host
+        # An interface VPC endpoint's zone can own a name under *.amazonaws.com.
         assert not host.endswith(".amazonaws.com"), host
-        pin = (_ROOT / "packaging" / "kiro-cli-version").read_text(encoding="utf-8").strip()
-        assert url.endswith(f"/stable/{pin}/kirocli-$KIRO_ARCH-linux-musl.zip"), (url, pin)
-        shas = dict(re.findall(r"KIRO_ARCH=(\w+) KIRO_SHA=([0-9a-f]{64})\n", text))
-        assert set(shas) == {"x86_64", "aarch64"}, shas
-        pinned = (_ROOT / "packaging" / "kiro-cli-sha256").read_text(encoding="utf-8").splitlines()
-        for arch, sha in shas.items():
-            assert f"{sha}  {pin}/kirocli-{arch}-linux-musl.zip" in pinned, arch
-        # The zip is checksummed before anything in it is unpacked or run.
-        assert text.index("kiro-cli zip checksum mismatch") < text.index("unzip -o -q kirocli.zip")
+        assert "prod.download.cli.kiro.dev" not in ec2._BOOTSTRAP_DOWNLOAD_HOSTS
 
     def test_source_fetch_failure_is_not_asserted_to_be_an_install_failure(self):
         # kcfetch.sh runs under `set -e`, so a failing `aws s3 cp`, `git clone`
@@ -373,13 +364,14 @@ class TestTemplate:
         # The CLI cap it mirrors:
         assert ec2._TAG_RE.pattern == r"^[a-zA-Z0-9-]{1,51}\Z"
 
-    def test_bootstrap_verifies_kiro_cli_before_success(self):
-        # The install step tolerates a nonzero exit; the template must then
-        # verify the binary and `fail` the WaitCondition if it's missing, so a
+    def test_bootstrap_verifies_the_kas_engine_before_success(self):
+        # install.sh tolerates a failed engine download; the template must then
+        # install it itself and `fail` the WaitCondition when it cannot, so a
         # broken chat backend can't be signaled healthy.
         text = ec2.load_template()
-        assert "command -v kiro-cli" in text
-        assert 'fail "kiro-cli did not install' in text
+        assert "kirocrew kas install'" in text
+        assert "the chat backend would not work" in text
+        assert text.index("kirocrew kas install'") < text.index("cfn-signal -e 0")
 
     def test_bootstrap_verifies_dashboard_built_before_success(self):
         # install.sh treats a frontend build failure as non-fatal (legacy
@@ -1003,7 +995,7 @@ class TestDnsPreflight:
 
         monkeypatch.setattr(aws, "checked_json", fake_json)
         hits = ec2.shadowed_download_hosts("vpc-1", "dev", "us-east-1")
-        assert hits == [("prod.download.cli.kiro.dev", "kiro.dev")]
+        assert hits == [("kas.crew.kiro.dev", "kiro.dev")]
 
     def test_clean_vpc_has_no_hits(self, monkeypatch):
         def fake_json(args, profile="", region="", *, action, timeout=aws.DEFAULT_TIMEOUT):
@@ -1035,7 +1027,7 @@ class TestDnsPreflight:
         with pytest.raises(aws.AWSError) as err:
             ec2.assert_download_hosts_resolvable("vpc-0123456789abcdef0", "dev", "us-east-1")
         msg = str(err.value)
-        assert "prod.download.cli.kiro.dev is inside private zone kiro.dev" in msg
+        assert "kas.crew.kiro.dev is inside private zone kiro.dev" in msg
         assert "(the Subnet ID field, or `--subnet <subnet-id>`)" in msg[:400]  # kept by launch_job
 
 

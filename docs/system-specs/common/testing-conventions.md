@@ -1029,6 +1029,19 @@ shared fixture, and keep one test that drops it and proves the "no" branch
 (a `home` case in the same class). A fake in a shared fixture outlives the check it
 was written for, and nothing reports that it now hides a branch.
 
+A test that hands the code a real host path as plain data (a `PluginRefusal`
+whose `path` is `/opt/homebrew/bin/session-manager-plugin`) is safe only while
+nothing reads that path. Once a check resolves it or stats what it points at,
+the verdict is the host's. MEASURED: #56216 made
+`reinstall_cannot_clear_refusal` resolve the refused path and stat the folders
+under `/usr/local/sessionmanagerplugin`. The GitHub macOS runner has the
+Homebrew cask, so that link leads into an AWS tree another account owns, and
+`test_a_refusal_with_no_known_fix_still_installs` was red on every macOS backend
+shard (`assert True is False`, run 50684552800), blocking 7 pull requests,
+while Linux and `main`'s own push runs stayed green. Give such a test paths
+under `tmp_path`, and point every module constant the check reads
+(`_AWS_PKG_PLUGIN_PREFIX`) at `tmp_path` too.
+
 ### A status test pins the cached runtime result it does not test
 
 Some health fields read a cached probe of the host, not the test's own setup.
@@ -2707,7 +2720,12 @@ measures, never above.
   `start_new_session=True` + `os.killpg` on POSIX, `CREATE_NEW_PROCESS_GROUP` +
   `taskkill /T /F` on Windows. `test/installer_test_helpers.run_bounded` is the
   cross-platform reference and `verify_finding.reap` the stdlib-only one. Reap on EVERY
-  exit path, not only the timeout.
+  exit path, not only the timeout. A raw `os.killpg` in a test's reap catches
+  `PermissionError` beside `ProcessLookupError`: macOS answers EPERM, not ESRCH, when
+  every member of the group is a zombie (an exited leader not yet reaped), so a
+  teardown that catches only ESRCH errors on macOS alone. The reap still waits for the
+  leader's exit, so a leader that really lives on fails there, not at the signal.
+  `platform_compat_kill._killpg` reads the same EPERM for `src/`.
 
 - **A walker rooted at the REPO ROOT must prune `.worktrees/`.** It is gitignored and
   holds other branches' entire checkouts, so a corpus or ratchet gate that descends it
@@ -2729,11 +2747,20 @@ measures, never above.
   only a case that tests the sandbox composition asks for it, the way
   `test_crewmate_worktree.py`'s `sandboxed_git` fixture does. The wrapper itself is
   tested in `test_worktree_create.py`. A sandboxed case still stubs the hook scan (next
-  rule) unless the scan under the sandbox is its subject: keep ONE case for that.
-  MEASURED (Nightly run 49731798209): the removal case, sandboxed and scanned, made 230
-  spawns and took 109 s, 164 s, then 177 s on `Backend Tests (macOS) (7)` over three
-  nights as the removal path grew, and ran past `--timeout=180`; with the scan stubbed it
-  makes 62.
+  rule) unless the scan under the sandbox is its subject: keep ONE case for that, and
+  keep it minimal (one `_run_git` call: 3 scan spawns + 1 real spawn = 4).
+  MEASURED: the removal case, sandboxed and scanned, made 230 spawns and took 109 s,
+  164 s, then 177 s on `Backend Tests (macOS) (7)` over three nights, and ran past
+  `--timeout=180`. All logged #54100 occurrences pre-date #54182 and ran that 230-spawn
+  version: runs 49705914933 job 153114744458, 49813309359 job 153476483567 (shard 7;
+  sibling 79.43 s), and 49923886712 job 153870184735 (shard 7; sibling 69.54 s).
+  #54182 stubbed the removal case's scan, leaving 56 spawns (22 ensure + 34 removal);
+  the first post-#54182 nightly (run 50237192372 job 154940891998, shard 12) had it
+  below the shard's 40.3 s slowest-duration cutoff while the sibling took 64.05 s. The
+  removal case now runs plain git via `git_here` (0 sandboxed spawns),
+  `test_two_crewmates_on_one_repo_get_their_own_worktree_and_branch` stubs the scan
+  (22 sandboxed spawns), and the one unstubbed scan case is the minimal
+  `test_one_git_call_runs_its_hook_scan_under_the_sandbox` (4 sandboxed spawns).
 
 - **Scan only the cases whose subject is the hook scan.** Every git call through
   `worktree._run_git` (so every `git_ops` read) first runs `git_config_hooks`' scan: three
@@ -4489,6 +4516,24 @@ More shapes this class hides, all Windows-only and all green on every Linux run:
   child still initialising fails with `ERROR_INVALID_HANDLE` (6), and process creation
   returns before the child's console connection exists, so a helper started straight
   after creation fails as `helper did not attach`.
+- **An owner's teardown is one bounded drain pass.** `AcpRuntime.kill` and
+  `AcpClient.shutdown` drain a native tree in one pass of
+  `_WINDOWS_TREE_REAP_TIMEOUT_SECS`. On a loaded shard that pass can end before every
+  member is confirmed, out of its budget or on a member caught mid-exit, and the
+  product keeps the exact pins for the cleanup sweep. The members it did not signal
+  keep running until that sweep, and the root's PID records stay. A native test that
+  asserts the end state straight after the owner call is betting on the host:
+  `test_windows_owner_shutdown_reclaims_children_after_root_exit` waited out the
+  fixture workers' own 60 s escape hatch and then failed as `assert ['6860'] == []`
+  on the root's `kiro_pids.txt` line, on a PR that did not touch cleanup. Assert
+  that the owner call left the tree retired or pending under its root's pin, then
+  drive `session_pid.cleanup_orphaned_session_roots` off the loop, as the cleanup
+  loop does, until the pending registry is empty (`_finish_left_pending` in
+  `test/test_runtime_cleanup_windows.py`). Then reject any member that ended through
+  the workers' own escape hatch (`_assert_reclaimed`): a sweep that finds the tree
+  already exited must not pass for one that reclaimed it. An exited root that anchors its live
+  descendants, and a pass that ends pending and is finished by the sweep, stay pinned
+  on a fake kernel in `test/test_windows_tree_reap.py`.
 - **A fixed drain ceiling over a batch of fsync-priced writes is a rate assertion.**
   Every test in `test_crew_log_edge_concurrency` hands the session log's single writer
   thread 30 to 160 appends, and `assert emit.flush(timeout=10.0)` across that batch
@@ -4524,24 +4569,23 @@ More shapes this class hides, all Windows-only and all green on every Linux run:
   call brought the test to 23-24 s, 24 of 24 green, scanning on. Grow only what the
   test is about one event at a time; write the background state whole.
 
-- **A PRODUCTION write budget sitting on the assertion's path.** `tool_risk._record_outcome`
-  bounds its off-loop append with `asyncio.wait_for(to_thread(_log.append, row), 0.05)` and
-  returns `None` -- no badge -- when the budget expires; that is the product's contract, and
-  it is deliberate. But a test that asserts `record is not None` and reads the row back is
-  then ALSO asserting that a new-file `CreateFile` + lock + write beats 50 ms on the host.
-  It does on a warm Linux host (0.4 ms measured); on the Windows shard the same five tests
-  (`test_decisions_tool_risk`, `..._end_to_end`) came in `None` on 26 unrelated heads in two
-  days, green on every rerun. Reproduced on Linux by pricing `_log.append` at 60 ms alone
-  (8 of 40 fail, every run). The fix is in the FIXTURE, not the constant: lift the budget
-  to a 20 s lost-run ceiling (`GENEROUS_LOG_BUDGET_SECS`), under the suite's `--timeout=120`, for every test whose subject
-  is the record -- raised, never removed, so a wedged writer still fails by name -- and pin
-  the budget's own branch with the value set to `0`, which expires before the append is
-  even dispatched and so carries no clock. The e2e file's `_generous_append_deadline`
-  fixture is the shape (a new autouse fixture patches through `_floor_monkeypatch`,
-  D11): it lifts both budgets on that path (`platform_log_append._APPEND_TIMEOUT_SECONDS`
-  and `gate._LOG_BUDGET_SECS`), because lifting one leaves the assertion racing the next.
-  `test_decisions_tool_risk.py` lifts `tool_risk.LOG_BUDGET_SECS` to
-  `GENEROUS_LOG_BUDGET_SECS` the same way.
+- **A PRODUCTION write budget sitting on the assertion's path.** `gate.decide` bounds
+  its off-loop append of the call row with `asyncio.wait_for(shield(append), _LOG_BUDGET_SECS)`
+  (50 ms), and a caller that asks for no receipt returns when the budget expires while the
+  shielded write lands later; that is the product's contract, and it is deliberate. But a
+  test that reads the row back once the call returns is then ALSO asserting that a
+  new-file `CreateFile` + lock + write beats 50 ms on the host. It does on a warm Linux
+  host (0.4 ms measured); on the Windows shard a test reading a decision row back this way
+  came in empty on unrelated heads, green on every rerun, and pricing `_log.append` at
+  60 ms reproduces it on Linux. The fix is in the FIXTURE, not the constant: lift the
+  budget to a 20 s lost-run ceiling, under the suite's `--timeout=120`, for every test
+  whose subject is the row -- raised, never removed, so a wedged writer still fails by
+  name -- and pin the budget's own branch with the value set to `0`, which expires before
+  the append is even dispatched and so carries no clock (`test_decisions_gate.py` does).
+  `test_decisions_end_to_end.py`'s `_generous_append_deadline` fixture is the shape (an
+  autouse fixture patching through `_floor_monkeypatch`, D11): it lifts both budgets on
+  that path (`platform_log_append._APPEND_TIMEOUT_SECONDS` and `gate._LOG_BUDGET_SECS`),
+  because lifting one leaves the assertion racing the next.
 - **`TerminateProcess` returns before the process has exited.** It starts the
   termination and the object is signalled later, so a test that reads a member as
   exited on the line after a drain signalled it asserts on scheduling.
@@ -6326,7 +6370,9 @@ and for Windows (`scripts/ci_file_shard_pins_refresh.py --platform`): from the
 runners, it plans pins from 15 and replays them and the checked-in pins on the 5
 newest, and it rewrites the platform's pin and weights files, on a branch for a
 person to merge, only when the checked-in pins leave the heaviest shard over
-1.10 times the mean and the new ones bring it to 1.10 or under. Without `--every-file` the script pins the 800 heaviest files
+1.04 times the mean and the new ones bring it to 1.04 or under. Each
+platform's shard count is the one its checked-in pin file's `# shards: N`
+header names. Without `--every-file` the script pins the 800 heaviest files
 and hashes the rest, and the hashed rest is uneven: planned from 11 green runs
 and replayed on the one held out (12 runs, 2026-11-18), the heaviest Linux shard
 carried a median 1.07x the mean test seconds with 800 pins and 1.02x with every

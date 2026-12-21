@@ -282,14 +282,12 @@ def test_operator_checks_run_whoami_and_say_ok(monkeypatch, tmp_path):
     crew = ARMS["crew-chat"]
     found = {"bin": str(good)}
     monkeypatch.setattr(kiro_cli, "resolve_kiro_cli", lambda environ=None: found["bin"])
-    assert crew.operator_check({"PATH": "/bin", "KIRO_HOME": "/real"}) == ""
-    assert seen.read_text() not in ("", "/real")  # a fresh KIRO_HOME, as each run gets
-    found["bin"] = str(bad)
-    assert crew.operator_check({"PATH": "/bin"}) == (
-        "`bad-kiro-cli whoami` failed (exit 1): Not logged in"
-    )
-    found["bin"] = None
-    assert crew.operator_check({"PATH": "/bin"}) == "kiro-cli is not installed"
+    # A Crew arm's gateway never reads kiro-cli's sign-in, so operator mode is refused
+    # whatever kiro-cli says, and no kiro-cli runs.
+    for found["bin"] in (str(good), str(bad), None):
+        refusal = crew.operator_check({"PATH": "/bin", "KIRO_HOME": "/real"})
+        assert "--use-operator-credentials is not supported" in refusal
+    assert not seen.exists()
     cc = arms.ClaudeCodeArm()
     claude = {"bin": str(_script(tmp_path / "claude-ok", 0))}
     monkeypatch.setattr(cc, "binary", lambda: claude["bin"])

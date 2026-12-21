@@ -1008,6 +1008,99 @@ class TestBuiltinAppDocRoot:
         assert not findings.missing_index
 
 
+class TestReferenceLinks:
+    """A reference-style link is checked through its definition, like an inline one."""
+
+    def _broken(self, tree: Path, body: str) -> list[str]:
+        _write(tree, "docs/ok.md", "# Ok\n\n" + body)
+        return gate.run(tree).broken_links
+
+    def test_the_issue_example_is_reported(self, tree: Path) -> None:
+        assert list(gate._iter_links("See [gone][missing].\n\n[missing]: nope.md\n")) == [
+            (1, "nope.md")
+        ]
+        assert self._broken(tree, "See [gone][missing].\n\n[missing]: nope.md\n") == [
+            "docs/ok.md:3 -> nope.md"
+        ]
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "See [gone][].\n\n[gone]: nope.md\n",
+            "See [gone][Missing\tRef].\n\n[missing  ref]: nope.md\n",
+            "[missing]: nope.md 'A title'\n\nSee [gone][missing].\n",
+            "See ![alt][img].\n\n[img]: <nope.png>\n",
+        ],
+        ids=["collapsed", "case-and-space", "title-and-def-first", "image"],
+    )
+    def test_each_reference_form_reaches_its_target(self, tree: Path, body: str) -> None:
+        assert len(self._broken(tree, body)) == 1
+
+    def test_a_use_after_a_leading_code_span_is_checked(self, tree: Path) -> None:
+        assert len(self._broken(tree, "`kirocrew run` see [a][r].\n\n[r]: nope.md\n")) == 1
+
+    def test_the_first_of_two_matching_definitions_wins(self, tree: Path) -> None:
+        assert self._broken(tree, "See [a][r].\n\n[r]: ok.md\n[R]: nope.md\n") == []
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "See [ok][r].\n\n[r]: ok.md\n",
+            "See [site][r].\n\n[r]: https://example.com/nope.md\n",
+            "See [gone][undefined].\n\nPlain [brackets] stay text.\n",
+            "See `[gone][missing]`.\n\n[missing]: nope.md\n",
+            "```md\nSee [gone][missing].\n\n[missing]: nope.md\n```\n",
+            "See [gone][missing].\n\n    [missing]: nope.md\n",
+            "A note[^1].\n\n[^1]: nope.md is a word here\n",
+            "See [gone][].\n\n<!--\n[gone]: nope.md\n-->\n",
+            "Some text\n[gone]: nope.md\n\nSee [gone][].\n",
+            "See [gone], [x] and [!NOTE].\n\n[gone]: nope.md\n[x]: nope.md\n[!note]: nope.md\n",
+            "Text.\n\n    See [gone][r].\n\n[r]: nope.md\n",
+            '[t](ok.md "see [r]")\n\n[r]: nope.md\n',
+            '[t](ok.md "a (b) [r]")\n\n[r]: nope.md\n',
+            '[t](ok.md "title ) [r][]")\n\n[r]: nope.md\n',
+            "Hidden <!-- [gone][r] --> here.\n\n<!--\n[gone][r]\n-->\n\n[r]: nope.md\n",
+            "Escaped \\[gone][r].\n\n[r]: nope.md\n",
+            "Text <!--\n[hidden][r]\n--> after.\n\n[r]: nope.md\n",
+            "[Note]: this command needs root.\n\nRun it; see [the note][Note] above.\n",
+        ],
+        ids=[
+            "good-target",
+            "external",
+            "undefined",
+            "code-span",
+            "fenced",
+            "indented-def",
+            "footnote",
+            "commented-def",
+            "paragraph-continuation-def",
+            "shortcut-stays-unchecked",
+            "indented-code-use",
+            "inline-link-title",
+            "paren-in-title",
+            "quoted-close-paren-in-title",
+            "html-comment-use",
+            "escaped-bracket",
+            "comment-opened-mid-line",
+            "prose-after-label-colon",
+        ],
+    )
+    def test_shapes_that_resolve_or_are_not_links_stay_clean(self, tree: Path, body: str) -> None:
+        assert self._broken(tree, body) == []
+
+    def test_a_long_line_of_inline_links_stays_linear(self) -> None:
+        line = "[x](ok.md) " * 20000
+        assert len(list(gate._iter_links("[r]: ok.md\n\n" + line + "\n"))) == 20000
+
+    def test_inline_links_are_yielded_as_before(self) -> None:
+        text = "[a](x.md) ![b](<y z.png>) [c](https://e.com)\n"
+        assert list(gate._iter_links(text)) == [(1, "x.md"), (1, "y z.png"), (1, "https://e.com")]
+
+    def test_an_index_linking_by_reference_confers_reachability(self, tree: Path) -> None:
+        _write(tree, "docs/README.md", "# Docs\n\n- [Ok][ok]\n\n[ok]: ok.md\n")
+        assert gate.run(tree).unreachable == []
+
+
 class TestShippedBaseline:
     """The committed baseline is the repository's recorded backlog."""
 

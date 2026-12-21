@@ -18,7 +18,6 @@ import pytest
 
 from kiro_crew import constants, platform_compat
 from kiro_crew.apps.builtins.auto_improvement.profiles.github_repo import profile
-from kiro_crew.platform import bootstrap
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.testing.wait import default_timeout
 
@@ -137,13 +136,3 @@ def test_the_old_glibc_note_names_the_node_script_as_one_word(tmp_path, monkeypa
     monkeypatch.setattr("kiro_crew.env._ensure_node_script", lambda: script)
     message = constants.node_too_old_message((17, 9, 1))
     _assert_one_word(_backticked(message, "bash "), str(script))
-
-
-@posix_shell
-@pytest.mark.parametrize("start", [False, True])
-def test_a_probe_reason_names_kiro_cli_as_one_word(tmp_path, monkeypatch, start: bool) -> None:
-    binary = str(tmp_path / _AWKWARD / "kiro-cli")
-    monkeypatch.setattr("kiro_crew.agent_sdk.drivers.acp.kiro_cli_spawn_binary", lambda: binary)
-    reasons = [bootstrap._unknown_verdict_reason(start=start), bootstrap._gap_reason("no v3")]
-    for reason in reasons:
-        _assert_one_word(_backticked(reason, " acp "), binary)

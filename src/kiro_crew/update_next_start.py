@@ -144,7 +144,7 @@ def _write(state: NextStartState) -> None:
     atomic_write(_state_path(), json.dumps(payload, sort_keys=True), restrict_to_owner=True)
 
 
-def arm(version: str, *, behind: int = 0) -> NextStartState:
+def arm(version: str, *, behind: int = 0, by: str = "-") -> NextStartState:
     """Arm the update to *version*, which must name a release.
 
     A blank *version* raises ``ValueError``: an arm without one is consumed by the
@@ -157,6 +157,10 @@ def arm(version: str, *, behind: int = 0) -> NextStartState:
 
     A record still unreadable after the sharing-violation retry does not stop the
     arm: the person asked for it, so it is armed afresh with its attempts at 0.
+
+    *by* names who asked, for the log line, which also names the running version:
+    ``dashboard``, ``desktop`` (the desktop app's own arm, its overnight restart
+    included), ``cli`` or ``overnight``.
     """
     version = version.strip()
     if not version:
@@ -173,8 +177,24 @@ def arm(version: str, *, behind: int = 0) -> NextStartState:
             )
             old = NextStartState()
         state = _arm_over(old, version, behind)
-    logger.info("Update armed for the next start: version=%s", version or "-")
+    _log_arm(version, by)
     return state
+
+
+def _log_arm(version: str, by: str) -> None:
+    from kiro_crew import __version__
+    from kiro_crew.config.migration import GATEWAY_LOG_ONLY
+    from kiro_crew.log_gate import info_past_default_gate
+
+    # Kept off the terminal of ``kirocrew update``, which says it in its own words.
+    info_past_default_gate(
+        logger,
+        "Update armed for the next start: version=%s from=%s by=%s",
+        version,
+        __version__,
+        by,
+        extra={GATEWAY_LOG_ONLY: True},
+    )
 
 
 def _arm_over(old: NextStartState, version: str, behind: int) -> NextStartState:
@@ -187,7 +207,7 @@ def _arm_over(old: NextStartState, version: str, behind: int) -> NextStartState:
     return state
 
 
-def arm_if_unarmed(version: str) -> NextStartState | None:
+def arm_if_unarmed(version: str, *, by: str = "-") -> NextStartState | None:
     """Arm *version* only when nothing is armed; ``None`` when an arm already stands.
 
     For an unattended caller (the overnight restart) that takes its arm back when
@@ -195,6 +215,7 @@ def arm_if_unarmed(version: str) -> NextStartState | None:
     that take-back drop the person's request. The check and the write share one
     hold of the lock, so a person's arm cannot land between them. An unreadable
     record raises: an unattended caller must not arm over a request it cannot read.
+    *by* is :func:`arm`'s.
     """
     version = version.strip()
     if not version:
@@ -204,7 +225,7 @@ def arm_if_unarmed(version: str) -> NextStartState | None:
         if old.armed:
             return None
         state = _arm_over(old, version, 0)
-    logger.info("Update armed for the next start: version=%s", version)
+    _log_arm(version, by)
     return state
 
 
@@ -256,6 +277,24 @@ def finish(*, error: str = "") -> None:
         )
 
 
+def keep_error_unless_armed(error: str) -> None:
+    """Keep *error* as the last apply's error, unless an update is armed.
+
+    For the overnight update's check that refuses an update before it arms it:
+    an arm a person made stands. The check and the write share one hold of the
+    lock, as in :func:`arm_if_unarmed`.
+    """
+    from kiro_crew import __version__
+
+    with _lock:
+        if not _read_for_update().armed:
+            _write(
+                NextStartState(
+                    pending_apply_error=error[:_ERROR_MAX_CHARS], error_version=__version__
+                )
+            )
+
+
 def clear_error() -> None:
     """Forget the last apply's error (the person has seen it)."""
     with _lock:
@@ -270,9 +309,12 @@ def installed_version() -> str | None:
     """The version a start from this install would run, or ``None`` when unknown.
 
     A managed venv answers with the tree its stable link resolves to
-    (``crew-venv-<version>``); any other install with its installed metadata,
-    read fresh from disk. A policy-command install that cannot be read answers
-    ``None``, and the caller treats that as "not known to differ".
+    (``crew-venv-<version>``); any other install with the metadata version of
+    the distribution it installs as (``kirocrew``, or ``kirocrew-lts`` for an
+    LTS build), read fresh from disk by
+    :func:`kiro_crew.release_channel.distribution_version`. A policy-command
+    install that cannot be read answers ``None``, and the caller treats that as
+    "not known to differ".
     """
     try:
         from kiro_crew.platform import wheel_engine
@@ -287,12 +329,9 @@ def installed_version() -> str | None:
                 return tree.name[len(prefix) :]
     except Exception:
         logger.debug("managed venv version unreadable", exc_info=True)
-    try:
-        from importlib import metadata
+    from kiro_crew.release_channel import distribution_version
 
-        return metadata.version("kirocrew")
-    except Exception:
-        return None
+    return distribution_version()
 
 
 def status_fields() -> dict[str, object]:

@@ -1,11 +1,8 @@
 /**
  * Screenshot harness: where conductor.md goes.
  *
- * 1. The worker guidance popover (capture/conductor-worker-guidance.tsx), scrolled
- *    to its Conductor rules section.
- * 2. Settings > Developer > Feature previews (capture/conductor-md-places.tsx):
- *    the worker guidance row with its info tip open.
- * Dark and light. Reads are stubbed in the entries: no gateway or token.
+ * The worker guidance popover (capture/conductor-worker-guidance.tsx), scrolled
+ * to its Conductor rules section. Dark and light. Reads are stubbed in the entries: no gateway or token.
  *
  * Usage (from website/): SHOT_PREFIX=before|after node capture/shoot-conductor-md-places.mjs [outDir]
  */
@@ -38,17 +35,6 @@ for (const theme of ['dark', 'light']) {
   await page.waitForTimeout(700)
   await page.mouse.move(0, 0)
   await pop.screenshot({ path: `${OUT}/${PREFIX}-${theme}-popover.png` })
-
-  await page.setViewportSize({ width: 760, height: 900 })
-  await page.goto(`${base}/capture/conductor-md-places.html?theme=${theme}`)
-  const row = page.locator('[data-setting-label="Worker guidance for conductor chats"]')
-  await row.waitFor({ state: 'visible', timeout: 30000 })
-  await row.scrollIntoViewIfNeeded()
-  await row.locator('[data-settings-hint] button').click()
-  await page.waitForTimeout(500)
-  const box = await row.boundingBox()
-  await page.screenshot({ path: `${OUT}/${PREFIX}-${theme}-settings.png`, clip: { x: 0, y: Math.max(0, box.y - 260), width: 760, height: box.height + 300 } })
-  console.log(`[${theme}] link:`, await row.locator('a').count())
 }
 await browser.close()
 await server.close()

@@ -574,16 +574,38 @@ def parse_metadata(params: dict[str, Any]) -> tuple[float | None, float]:
         # OverflowError: a JSON integer beyond float range — malformed telemetry
         # must degrade to "absent", never raise inside the turn dispatch path.
         pct_val = None
+    return pct_val, sum_credit_values(params.get("meteringUsage"))
+
+
+def sum_credit_values(metering: object) -> float:
+    """The credit total of one ``meteringUsage`` list, kept finite.
+
+    Each entry is read by :func:`parse_credit_value`; an entry that would push
+    the total past float range (two ``1e308`` entries) is left out.
+    """
     credits = 0.0
-    metering = params.get("meteringUsage")
     if isinstance(metering, list):
         for entry in metering:
             if isinstance(entry, dict) and entry.get("unit") == "credit":
-                try:
-                    credits += float(entry.get("value", 0) or 0)
-                except (TypeError, ValueError, OverflowError):
-                    pass
-    return pct_val, credits
+                credits = add_credits(credits, parse_credit_value(entry.get("value")))
+    return credits
+
+
+def add_credits(total: float, more: float) -> float:
+    """``total + more``, or *total* unchanged when the sum would pass float range."""
+    added = total + more
+    return added if math.isfinite(added) else total
+
+
+def parse_credit_value(value: object) -> float:
+    """One ``meteringUsage`` credit entry's value, or 0.0 when it is not a finite non-negative number."""
+    if isinstance(value, bool):
+        return 0.0
+    try:
+        credit = float(value or 0)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return credit if math.isfinite(credit) and credit >= 0 else 0.0
 
 
 def classify_notification(msg: JsonRpcMessage) -> str:

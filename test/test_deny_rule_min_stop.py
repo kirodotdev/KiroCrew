@@ -28,7 +28,7 @@ from kiro_crew.platform import governance
 from kiro_crew.platform.context import PlatformCompositionError
 from kiro_crew.platform.governance_parts.parsing import DENY_RULE_MIN_STOPS
 from kiro_crew.platform.governance_parts.tiers import _intersect_ceilings
-from kiro_crew.security import deny_scope
+from kiro_crew.security import BUILTIN_DENIED_RULES, deny_scope
 
 _CHMOD = "local-destructive-chmod-777"
 _MKFS = "local-destructive-mkfs"
@@ -240,3 +240,112 @@ async def test_set_all_raises_each_rule_to_its_minimum(home, monkeypatch):
         "approve_for_me",
         "approve_for_me",
     ]
+
+
+def test_set_all_previews_the_stop_a_shared_pattern_shows(home, monkeypatch):
+    # The issue's case: a built-in held at YOLO and a custom rule with its pattern.
+    _policy(monkeypatch, {"*": "trust", _CHMOD: "yolo"})
+    _seed(
+        home,
+        {
+            "enabled_ids": [_CHMOD],
+            "user_added": [{"id": "user-1", "pattern": "chmod 777.*", "enabled": True}],
+        },
+    )
+    snap = build_denied_commands_snapshot()
+    custom = _row(snap, "user-1")
+    assert (custom["scope"], custom["scope_min"]) == ("yolo", "trust")
+    # Set all to Normal writes Trust for the custom rule, which still shows YOLO.
+    assert custom["scope_after"]["normal"] == "yolo"
+    assert _row(snap, _CHMOD)["scope_after"]["normal"] == "yolo"
+    assert custom["scope_after"]["off"] == "off"
+    # A rule left off stays off at every stop but Off.
+    assert _row(snap, _MKFS)["scope_after"] == {s: "off" for s in deny_scope.STOPS}
+
+
+def test_set_all_previews_only_the_row_the_patch_moves_for_a_shared_id(home, monkeypatch):
+    # A hand edit gave a disabled custom rule a built-in's id: the PATCH reads the
+    # custom row for that id, so Set all to Trust moves neither of them.
+    _policy(monkeypatch, {})
+    _seed(
+        home,
+        {
+            "enabled_ids": [_CHMOD],
+            "scope": {_CHMOD: "yolo"},
+            "user_added": [{"id": _CHMOD, "pattern": "chmod 777.*", "enabled": False}],
+        },
+    )
+    snap = build_denied_commands_snapshot()
+    builtin = next(r for r in snap["builtins"] if r["id"] == _CHMOD)
+    custom = next(r for r in snap["user_added"] if r["id"] == _CHMOD)
+    assert builtin["scope_after"]["trust"] == "yolo"
+    assert custom["scope_after"]["trust"] == "off"
+
+
+def test_set_all_off_previews_every_custom_row_with_the_chosen_id(home, monkeypatch):
+    _policy(monkeypatch, {})
+    _seed(
+        home,
+        {
+            "user_added": [
+                {"id": "dup", "pattern": "frob.*", "enabled": True},
+                {"id": "dup", "pattern": "blarg.*", "enabled": True},
+            ],
+        },
+    )
+    snap = build_denied_commands_snapshot()
+    rows = [r for r in snap["user_added"] if r["id"] == "dup"]
+    # Off turns every custom entry with that id off, so both rows preview Off.
+    assert [r["scope_after"]["off"] for r in rows] == ["off", "off"]
+
+
+def test_set_all_off_previews_a_custom_rule_the_patch_cannot_name_as_kept(home, monkeypatch):
+    # A hand-written numeric id: the PATCH matches string ids only, so Off leaves
+    # the rule on, and the preview says so.
+    _policy(monkeypatch, {})
+    _seed(home, {"user_added": [{"id": 5, "pattern": "frob.*", "enabled": True}]})
+    snap = build_denied_commands_snapshot()
+    row = next(r for r in snap["user_added"] if r["pattern"] == "frob.*")
+    assert row["scope"] != "off"
+    assert row["scope_after"]["off"] == row["scope"]
+
+
+def test_set_all_previews_a_custom_rule_spelling_a_built_in_id_as_held(home, monkeypatch):
+    # The built-in at YOLO with a Trust minimum, and a custom rule whose pattern is
+    # its id: the gate reads both rows through the built-in, so both are held.
+    _policy(monkeypatch, {_CHMOD: "trust"})
+    _seed(
+        home,
+        {
+            "enabled_ids": [_CHMOD],
+            "scope": {_CHMOD: "yolo"},
+            "user_added": [{"id": "user-1", "pattern": _CHMOD, "enabled": True}],
+        },
+    )
+    snap = build_denied_commands_snapshot()
+    rows = [_row(snap, _CHMOD), _row(snap, "user-1")]
+    assert [(r["scope"], r["scope_min"]) for r in rows] == [("yolo", "trust"), ("yolo", "normal")]
+    assert [r["scope_after"]["normal"] for r in rows] == ["trust", "trust"]
+    # Held where the Trust minimum sets the shown stop; YOLO is the rows' own pick.
+    held = {"off": False, "normal": True, "approve_for_me": True, "trust": True, "yolo": False}
+    assert [r["scope_after_held"] for r in rows] == [held, held]
+
+
+def test_set_all_previews_a_custom_rule_with_an_empty_id_as_not_held(home, monkeypatch):
+    # No policy minimum: a hand-edited custom rule with an empty id shares the
+    # built-in's pattern, and its stop has no key, so the gate reads its default.
+    _policy(monkeypatch, {})
+    pattern = next(r.pattern for r in BUILTIN_DENIED_RULES if r.id == _CHMOD)
+    _seed(
+        home,
+        {
+            "enabled_ids": [_CHMOD],
+            "scope": {_CHMOD: "yolo"},
+            "user_added": [{"id": "", "pattern": pattern, "enabled": True}],
+        },
+    )
+    snap = build_denied_commands_snapshot()
+    rows = [_row(snap, _CHMOD), _row(snap, "")]
+    assert [r["scope_after"]["normal"] for r in rows] == ["trust", "trust"]
+    # Trust is the rule's default, not a policy minimum, so no stop is held.
+    assert [r["scope_after_held"] for r in rows] == [dict.fromkeys(deny_scope.STOPS, False)] * 2

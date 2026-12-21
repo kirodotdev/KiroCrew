@@ -43,7 +43,8 @@ import inspect
 import json
 import logging
 import re
-from collections.abc import Iterator
+import weakref
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -72,10 +73,32 @@ DENY_OVERRIDE_SESSION = "deny_override_session"
 DENY_OVERRIDE_ACTIONS = frozenset({DENY_OVERRIDE_ONCE, DENY_OVERRIDE_SESSION})
 #: The permission-row field that marks a card as an override card.
 DENY_OVERRIDE_META_KEY = "deny_override_rule"
-#: Set on an override card whose rule key the card shows redacted: the YOLO sweeps
-#: map the shown key back to its rule (``deny_scope.rule_stops_now``, ``shown=True``)
-#: and leave the card for a person when they cannot.
+#: Set on an override card whose rule key the card shows redacted: a YOLO sweep with
+#: no exact key held for the card (:func:`override_card_stop`) maps the shown key back
+#: to its rule (``deny_scope.rule_stops_now``, ``shown=True``) and leaves the card for
+#: a person when it cannot.
 DENY_OVERRIDE_KEY_SHOWN_AS = "deny_override_key_redacted"
+
+#: The exact refusal key of each waiting override card, by the future its answer
+#: settles: in memory only, as the card's own fields (shown, saved, served) carry the
+#: key redacted, and it goes with the future.
+_EXACT_KEYS: weakref.WeakKeyDictionary[Any, str] = weakref.WeakKeyDictionary()
+
+
+def hold_exact_key(future: Any, key: str) -> None:
+    """Keep refusal *key* with the override card that waits on *future*."""
+    _EXACT_KEYS[future] = key
+
+
+def override_card_stop(
+    stop_of: Callable[..., str], future: Any, shown_key: str, *, shown: bool
+) -> str:
+    """The stop as saved now (*stop_of*, ``deny_scope.rule_stops_now``) of the rule that
+    drew the override card waiting on *future*: read by the refusal key held for it
+    (:func:`hold_exact_key`), else by the key the card shows (*shown_key*, mapped
+    back to its rule when *shown*)."""
+    exact = _EXACT_KEYS.get(future, "") if future is not None else ""
+    return stop_of(exact) if exact else stop_of(shown_key, shown=shown)
 
 
 def deny_override_key_fields(key: str, shown: str) -> dict[str, str]:
@@ -298,7 +321,12 @@ def turn_opens_in_chat_mode(actor: str, owner_origin: object, *, others_wrote: b
 
 
 def note_turn_opener(
-    slot: Any, actor: str, owner_origin: object, *, background: bool = False
+    slot: Any,
+    actor: str,
+    owner_origin: object,
+    *,
+    background: bool = False,
+    creator_sent: bool = False,
 ) -> None:
     """Record at a turn's start whether it follows the chat's mode (``_turn_mode_opener``).
 
@@ -308,6 +336,11 @@ def note_turn_opener(
     loop on the owner's chat. *background* names one of the chat's own background
     turns whose actor says only that the agent started it: a turn Kiro Agent starts
     when one of the chat's background jobs ends (``dashboard.background_tasks``).
+
+    Such a turn also marks the narrower ``_wake_foreign_wrote`` that only a job's
+    wake reads (``background_tasks.wake_follows_chat_mode``), unless *creator_sent*:
+    the turn is a live send from the chat's verified creator
+    (``background_tasks.creator_vouches``).
     """
     is_background = background or actor in _BACKGROUND_TURN_ACTORS
     others = getattr(slot, "_others_wrote", False) is True
@@ -319,20 +352,59 @@ def note_turn_opener(
         slot._turn_mode_opener = turn_opens_in_chat_mode(actor, owner_origin, others_wrote=others)
     if not slot._turn_mode_opener and not is_background:
         slot._others_wrote = True
+        if not creator_sent:
+            mark_wake_foreign(slot)
 
 
-def note_steer(slot: Any, *, loop_wake: bool, state: Any = None) -> None:
+def mark_wake_foreign(slot: Any) -> None:
+    """Mark *slot* as one someone else wrote in, for its job wakes (``_wake_foreign_wrote``).
+
+    Also ends a restored chat's wait for its kept clean mark (``_wake_mark_restored``,
+    read by ``chat_trust_restart``). A change schedules a kept-grant record write, so
+    the next boot reads the chat marked. Never raises.
+    """
+    slot._wake_mark_restored = False
+    if getattr(slot, "_wake_foreign_wrote", False) is True:
+        return
+    slot._wake_foreign_wrote = True
+    try:
+        from kiro_crew.dashboard import chat_trust_restart
+
+        chat_trust_restart.note_wake_mark_changed()
+    except Exception:  # noqa: BLE001 -- the next record write catches up
+        logger.debug("Could not tell the kept-grant record about a wake mark", exc_info=True)
+
+
+def steer_marks_wake(*, loop_wake: bool, creator_sent: bool) -> bool:
+    """Whether steered text that is not the owner's marks the chat's wake (``_wake_foreign_wrote``).
+
+    Any text but a live steer from the chat's verified creator (*creator_sent*) or a
+    loop wake does. A loop wake does only under the Shared Crew preview, where a
+    teammate can arm the loop: the deny-rule mark (``_others_wrote``) a restored chat
+    starts with is not the wake's.
+    """
+    if creator_sent:
+        return False
+    return not loop_wake or not _crew_is_owners_alone()
+
+
+def note_steer(
+    slot: Any, *, loop_wake: bool, state: Any = None, creator_sent: bool = False
+) -> None:
     """Record text that is not the owner's steered into *slot*'s running turn.
 
     It ends the turn's chat mode (``_turn_foreign_steered``) and marks the chat
     (``_others_wrote``), unless it is a loop wake that would open a turn following
     the chat's mode (:func:`note_turn_opener`): the chat is unmarked and no teammate
-    exists, since under the Shared Crew preview a teammate can arm the loop.
+    exists, since under the Shared Crew preview a teammate can arm the loop. It
+    marks ``_wake_foreign_wrote`` as :func:`steer_marks_wake` says.
 
     With *state*, a chat whose own YOLO does not reach the narrowed turn has its
     stored session policy re-derived at once, so the ``"auto"`` its sub-agents
     inherit goes before the steered text can ask for a spawn.
     """
+    if steer_marks_wake(loop_wake=loop_wake, creator_sent=creator_sent):
+        mark_wake_foreign(slot)
     others = getattr(slot, "_others_wrote", False) is True
     if not loop_wake or others or not _crew_is_owners_alone():
         slot._turn_foreign_steered = slot._others_wrote = True

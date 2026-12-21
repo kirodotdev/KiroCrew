@@ -21,6 +21,7 @@ import kiro_crew._facade_mirror as _facade_mirror
 from kiro_crew import mcp_quarantine, platform_compat
 from kiro_crew.agent import (
     AGENT_FILENAME,
+    CrewConfigUnreadable,
     SharedAgentHomeRefused,
     _atomic_json_write,
     _declares_server,
@@ -362,6 +363,8 @@ async def api_mcp_sync(request: web.Request) -> web.Response:
     if denied is not None:
         return denied
     from kiro_crew.mcp_discovery import (  # noqa: F811
+        AgentHomeDeclined,
+        AgentSpecNotSynced,
         kirocrew_managed_names,
         sync_discovered_servers,
     )
@@ -382,7 +385,15 @@ async def api_mcp_sync(request: web.Request) -> web.Response:
     # event loop — the sync is blocking file I/O, and sync_discovered_servers'
     # mutex is what keeps this handler and the sessions-restart pre-sync from
     # interleaving their read-modify-writes of the same files.
-    to_sync = await asyncio.to_thread(sync_discovered_servers)
+    try:
+        to_sync = await asyncio.to_thread(sync_discovered_servers)
+    except AgentHomeDeclined:
+        return _agent_home_not_owned_response("servers")
+    except (AgentSpecNotSynced, CrewConfigUnreadable):
+        # The rebuild kept the agent spec unwritten (or its sibling pass raised on
+        # an unreadable config.json): nothing below may write or count these servers.
+        logger.warning("mcp servers sync: the agent spec was not rewritten", exc_info=True)
+        return _mcp_config_unreadable("the agent spec or a file it is built from")
     synced = len(to_sync)
     if to_sync:
         # Also add to global mcp.json (what ACP actually reads)
@@ -875,11 +886,11 @@ async def api_mcp_toggle_all(request: web.Request) -> web.Response:
             return _mcp_config_corrupt()
 
         servers = data.get("mcpServers", {})
-        toggled: dict[str, bool] = {}  # name -> enabled before this write
+        was_enabled: dict[str, bool] = {}
         for name, spec in servers.items():
             if not isinstance(spec, dict) or skip(name):
                 continue
-            toggled[name] = not mcp_entry_is_muted(spec)
+            was_enabled[name] = not mcp_entry_is_muted(spec)
             if enabled:
                 spec.pop("disabled", None)
             else:
@@ -889,7 +900,7 @@ async def api_mcp_toggle_all(request: web.Request) -> web.Response:
             await _offload_config_write(_write_mcp_json, data)
         except Exception:
             return _mcp_write_failed("mcp toggle-all")
-        for name, was_on in toggled.items():
+        for name, was_on in was_enabled.items():
             _audit_flag_write("mcp_toggle_all", name, _global_mcp_json(), was_on, enabled)
 
         # Batch sync: single read-modify-write of kirocrew.json
@@ -897,11 +908,11 @@ async def api_mcp_toggle_all(request: web.Request) -> web.Response:
 
         async with _get_config_lock():
             try:
-                await asyncio.to_thread(_sync_mcp_to_agent_batch, list(toggled), enabled)
+                await asyncio.to_thread(_sync_mcp_to_agent_batch, list(was_enabled), enabled)
             except SharedAgentHomeRefused:
                 # Ownership flipped after the preflight, so the registry
                 # change above landed with no spec change to match it.
-                return _agent_home_not_owned_response(", ".join(toggled) or "servers")
+                return _agent_home_not_owned_response(", ".join(was_enabled) or "servers")
             except PermissionError:
                 return _mcp_config_busy("mcp toggle-all")
             except OSError:

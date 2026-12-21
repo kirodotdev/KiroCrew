@@ -272,6 +272,55 @@ def test_an_export_collected_before_the_pass_does_not_stamp_it(wire):
     assert _stamp() is None
 
 
+def test_an_install_with_no_apps_waits_for_an_export_to_carry_the_arm_point(wire, monkeypatch):
+    """No app rows still leaves the arm point to deliver: the day is stamped on its export."""
+    monkeypatch.setattr("kiro_crew.apps.manager.list_apps", lambda: [])
+    collector, flush, _ = wire
+    collector.statuses[:] = [401, 200]
+    assert app_present.record_today() == 0
+    assert _stamp() is None
+    flush()
+    assert _stamp() is None  # the export was refused, so the arm point is lost
+    assert app_present.record_today() == 0
+    flush()
+    assert collector.posts == 2
+    assert _stamp() == "2026-11-20"
+
+
+def test_app_rows_are_not_sent_again_while_the_arm_point_is_still_owed(wire, monkeypatch):
+    """An export that carried the app rows but not the arm point keeps the day open for the arm point only."""
+    collector, flush, _ = wire
+    real_record = app_present.tips_arm.record
+    monkeypatch.setattr(app_present.tips_arm, "record", lambda: True)  # owed, but never emitted
+    assert app_present.record_today() == 3
+    flush()
+    assert _stamp() is None  # the arm point has not left the machine
+    monkeypatch.setattr(app_present.tips_arm, "record", real_record)
+    assert (
+        app_present.record_today() == 0
+    )  # the rows were carried: only the arm point is recorded again
+    flush()
+    assert _stamp() == "2026-11-20"
+    assert app_present.record_today() == 0
+
+
+def test_two_exporters_confirming_at_once_keep_both_confirmations(day, monkeypatch):
+    """A callback that finishes while another is between its read and its write is not erased."""
+    from opentelemetry.sdk.metrics.export import MetricExportResult
+
+    both = frozenset({fu.APP_PRESENT, fu.TIPS_ARM})
+    app_present._pending = ("2026-11-20", 0)
+    app_present._required = both
+
+    def other_exporter_lands_first(data, ns, wanted):
+        app_present._confirmed = ("2026-11-20", frozenset({fu.APP_PRESENT}))
+        return frozenset({fu.TIPS_ARM})
+
+    monkeypatch.setattr(app_present, "_carried_families", other_exporter_lands_first)
+    app_present._note_export(object(), MetricExportResult.SUCCESS)
+    assert _stamp() == "2026-11-20"
+
+
 def test_no_destination_stamps_at_once(day, rec, monkeypatch):
     """Without a network destination there is nothing to wait for: the old behavior."""
     monkeypatch.setattr("kiro_crew.metrics.provider.live_recorder_state", lambda: (True, False))

@@ -337,6 +337,7 @@ class _ChatSlot:
         "_disk_older_count",
         "_disk_older_generation",
         "_disk_older_durable_count",
+        "_disk_older_rotated_rows",
         "_unknown_row_fields_bytes",
         "_disk_window_len",
         "_disk_meta_created_at",
@@ -397,11 +398,14 @@ class _ChatSlot:
         "_turn_foreign_steered",
         "_turn_mode_opener",
         "_others_wrote",
+        "_wake_foreign_wrote",
+        "_wake_mark_restored",
         "_turn_channel_origin",
         "_turn_run_from_channel",
         "_turn_user_sent",
         "_run_automation_started",
         "_turn_owner_sent",
+        "_turn_goal_checkin",
         "_turn_agent_started",
         "_turn_kas_wake_sid",
         "_kas_typed_mark",
@@ -676,7 +680,7 @@ class _ChatSlot:
     _deny_waivers: set[str]
     _hook_continuation_depth: int
     _refusal_recovery_depth: int
-    _on_message: object | None
+    _on_message: Callable[[str, dict], None] | None
     _on_row: object | None
     _on_card_event: object | None
     _dashboard_card_identity: str
@@ -825,6 +829,8 @@ class _ChatSlot:
     _turn_foreign_steered: bool
     _turn_mode_opener: bool
     _others_wrote: bool
+    _wake_foreign_wrote: bool
+    _wake_mark_restored: bool
     _turn_channel_origin: bool
     _turn_run_from_channel: bool
     _turn_user_sent: bool
@@ -832,6 +838,8 @@ class _ChatSlot:
     # The final ``chat_done`` reports and resets it as ``automation_started``.
     _run_automation_started: bool
     _turn_owner_sent: bool
+    #: The turn running now is one of a Bot's own check-ins (``goal_reminder.fire``).
+    _turn_goal_checkin: bool
     #: The turn running now is one the agent started on its own between prompts
     #: (``chat_turn.agent_started``); its assistant rows carry ``meta.origin``.
     _turn_agent_started: bool
@@ -901,6 +909,7 @@ class _ChatSlot:
     _disk_older_generation: int
     _unknown_row_fields_bytes: int
     _disk_older_durable_count: int
+    _disk_older_rotated_rows: int
     _disk_window_len: int
     _disk_tail_ts: str | None
     # The prefix entry is its text, or ``(offset, size[, crc, msgs])`` in the file.

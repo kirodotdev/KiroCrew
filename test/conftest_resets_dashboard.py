@@ -225,7 +225,7 @@ def _fresh_kas_workflow_dashboard_state(_floor_monkeypatch):
     # The runs that read their own jobs.
     settle = sys.modules.get("kiro_crew.agent_sdk.background_settle")
     if settle is not None:
-        for attr in ("_ADMITTED", "_PROVIDERS", "_STARTED", "_EVENTS", "_SEEN"):
+        for attr in ("_ADMITTED", "_PROVIDERS", "_STARTED", "_EVENTS", "_SEEN", "_EARLIER"):
             _floor_monkeypatch.setattr(settle, attr, {})
         _floor_monkeypatch.setattr(settle, "_STOPPING", set())
         _floor_monkeypatch.setattr(settle, "_LAST_STAMP", [0.0])
@@ -267,7 +267,7 @@ _REBOUND_EMPTY: dict[str, dict[str, Any]] = {
     _DASH + "handlers.usage_context": {"_CONTEXT_CACHE": None, "_CONTEXT_CACHE_KEY": None},
     _DASH + "handlers.usage_cost": {"_COST_CACHE": None, "_COST_CACHE_KEY": None},
     _DASH + "handlers.usage_history": {"_TOKEN_CACHE": dict, "_TOKEN_CACHE_KEY": None},
-    _DASH + "handlers.usage_series": {"_SCAN_CACHE": None, "_SCAN_CACHE_KEY": None},
+    "kiro_crew.usage_rows": {"_SCAN_CACHE": None, "_SCAN_CACHE_KEY": None},
     _DASH + "handlers.usage_sessions": {"_SESSIONS_CACHE": None},
     _DASH + "handlers.usage_spend": {"_SLOT_SPEND_CACHE": dict, "_SLOT_SPEND_CACHE_SIG": ()},
     _DASH + "handlers.telemetry": {"_CACHE": None, "_CACHE_KEY": None},

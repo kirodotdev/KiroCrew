@@ -12,9 +12,9 @@ a provider a user authorized OUTSIDE the dashboard came to render as
 Grant presence is a local, network-free stat of kiro-cli's OAuth artifact
 directory (never a token read), so no HTTP request is made here and no warm
 runtime is involved: the intermediate mint tiers that need one live in a seam
-that is not present on this runtime. A Connect made while chats run on KAS saves
-its sign-in in Crew's grant vault instead (``connections.mint_kas``), so while
-ordinary chats run on KAS that vault answers too, by entry name only
+that is not present on this runtime. A Connect made while chats run on KAS, with
+sign-ins saved, keeps its sign-in in Crew's grant vault instead
+(``connections.mint_kas``), so while both hold that vault answers too, by entry name only
 (``mcp_grant_kas``), and either store holding the grant is a grant. On any other
 chat backend the verdict is kiro-cli's alone: those chats never read the vault,
 so a grant only the vault holds is not one they can use. The MCP Servers table's
@@ -209,7 +209,7 @@ class ConnectionStatus(TypedDict, total=False):
     #: unclaimed premint, whatever ``status`` says: over grant files already on disk
     #: the row reads ``connected`` while that mint runs. Present only when true.
     mintInFlight: bool
-    #: True while the provider's mint row is ``granted`` and is not an unclaimed
+    #: True while the provider's mint row is ``granted``, saved, and not an unclaimed
     #: premint: a Connect (any tab, a chat Connect card, a KAS sign-in) proved a new
     #: grant. The Connections page ends a failed check's fence on it, read only from
     #: an answer fetched after that failure. Present only when true.
@@ -218,6 +218,11 @@ class ConnectionStatus(TypedDict, total=False):
     #: ``mcp_url`` with ``{tenant}``), so the card's address field opens filled in.
     #: Present only when one is saved.
     tenant: str
+    #: True instead of ``mintGranted`` when that row carries ``not_saved``: the KAS
+    #: engine kept the sign-in in memory only, so no stored grant was proven. A tab
+    #: that reloaded during that Connect reads it here to say the sign-in was not
+    #: saved. Present only when true.
+    mintNotSaved: bool
 
 
 def _sign_in_redirects(
@@ -319,11 +324,11 @@ def chat_backend_is_kas() -> bool:
     """Whether ordinary chats run on KAS: what ``signInInChat`` and the KAS sign-in read.
 
     While they do, a Connect signs in on the KAS engine
-    (``connections.mint_kas.kas_signs_in``), a grant only kiro-cli's cache holds
-    is one a KAS chat does not read, and the card's verdict counts Crew's grant
-    vault (:func:`_grant_presence_maps`). Worker-thread only (reads config). An
-    unreadable config answers False: no proof, no caveat, no vault, and the
-    kiro-cli mint.
+    (``connections.mint_kas.kas_connect_entry``), a grant only kiro-cli's cache holds
+    is one a KAS chat does not read, and, while sign-ins are saved, the card's
+    verdict counts Crew's grant vault (:func:`_grant_presence_maps`). Worker-thread
+    only (reads config). An unreadable config answers False: no proof, no caveat,
+    no vault, and the kiro-cli mint.
     """
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
     from kiro_crew.config import KiroCrewConfig
@@ -781,9 +786,9 @@ def _owner_yielded_slugs(providers: list[Provider]) -> frozenset[str]:
 
 
 def _kas_sign_in_slugs(providers: list[Provider]) -> frozenset[str]:
-    """The slugs whose Connect signs in on the KAS engine (``connections.mint_kas``). Blocking.
+    """The slugs whose Connect saves its sign-in for KAS chats (``connections.mint_kas``). Blocking.
 
-    The rule the mint applies, over one read of the main agent spec. Such a
+    The saved rule the mint applies, over one read of the main agent spec. Such a
     Connect saves the sign-in in Crew's grant vault and writes no kiro-cli grant,
     so Test, which enumerates through kiro-cli's grant, has nothing to run on.
     Function-local import: ``mint_kas`` imports this module.
@@ -825,6 +830,7 @@ async def collect_connection_statuses(
     #: than folded into it, because the row's state is genuinely ``waiting`` -- what
     #: differs is whose wait it is, and only the classifier needs that distinction.
     unclaimed: set[str] = set()
+    not_saved: set[str] = set()
     mint_failures: dict[str, MintState] = {}
     for provider in providers:
         view = pending_mint_for(provider["slug"])
@@ -833,6 +839,8 @@ async def collect_connection_statuses(
             unclaimed.add(str(provider["slug"]))
         elif view and view.get("state") in ("failed", "expired"):
             mint_failures[provider["slug"]] = view
+        if view and view.get("not_saved"):
+            not_saved.add(str(provider["slug"]))
 
     kas_chats = await asyncio.to_thread(chat_backend_is_kas)
     # The vault counts toward a verdict only while chats run on KAS, the one
@@ -883,7 +891,10 @@ async def collect_connection_statuses(
         if mint_states[slug] in ("minting", "waiting") and slug not in unclaimed:
             entry["mintInFlight"] = True
         if mint_states[slug] == "granted" and slug not in unclaimed:
-            entry["mintGranted"] = True
+            if slug in not_saved:
+                entry["mintNotSaved"] = True
+            else:
+                entry["mintGranted"] = True
         if slug in crew_managed or slug in kas_sign_ins:
             entry["crewHeld"] = True
         if slug in redirects:

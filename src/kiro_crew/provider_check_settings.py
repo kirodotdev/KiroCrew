@@ -12,9 +12,10 @@ helpers are shared by every path the gateway sends a spawned backend
 from __future__ import annotations
 
 import logging
+import ntpath
 import os
 
-from kiro_crew import github_runner
+from kiro_crew import github_runner, platform_compat
 
 #: The operator's strict provider-binary switch, by the name the check reads.
 STRICT_PROVIDER_BIN_ENV = github_runner.STRICT_PROVIDER_BIN_ENV
@@ -73,5 +74,9 @@ def is_fully_qualified(path: str) -> bool:
 
     Absolute, and on Windows with a drive letter or a UNC share: ``\\x`` and ``C:x``
     are not, since each is read against the current drive or that drive's folder.
+    The Windows test reads ``platform_compat.IS_WINDOWS`` and ``ntpath``, which a
+    test can patch, where ``os.name`` cannot be patched safely.
     """
-    return os.path.isabs(path) and (os.name != "nt" or bool(os.path.splitdrive(path)[0]))
+    if not os.path.isabs(path):
+        return False
+    return not platform_compat.IS_WINDOWS or bool(ntpath.splitdrive(path)[0])

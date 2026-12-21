@@ -55,6 +55,12 @@ if TYPE_CHECKING:
 
 #: Set while :func:`would_deny` decides, so the audit emitters write nothing.
 _AUDIT_MUTED: "ContextVar[bool]" = ContextVar("deny_gate_audit_muted", default=False)
+#: Set while :func:`is_denied` judges a command's script-block reading: the command as
+#: submitted, which the audit rows and diagnostics record, and the waived keys already audited
+#: for the call.
+_READING: "ContextVar[tuple[str, dict[str, bool]] | None]" = ContextVar(
+    "deny_gate_script_block_reading", default=None
+)
 
 
 def _audit_clip(text: str) -> str:
@@ -74,9 +80,11 @@ def _schedule_push_allow_audit(command: str) -> None:
     Avoids blocking the event loop on file I/O (same concern as
     ``_emit_deny_event`` — both should be offloaded per the
     no-blocking-call-on-event-loop guideline).  Falls back to an inline
-    synchronous write when no event loop is running (sync/test contexts).
+    synchronous write when no event loop is running (sync/test contexts). A
+    script-block reading writes none: the command as written is judged after it.
     """
-    if _AUDIT_MUTED.get():
+    reading = _READING.get()
+    if _AUDIT_MUTED.get() or (reading is not None and reading[0] != command):
         return
     try:
         loop = asyncio.get_running_loop()
@@ -503,7 +511,8 @@ class _DenyWaiver:
 
         self._tool_name = tool_name
         self._keys = frozenset(k for k in keys if not deny_key_is_self_guard(k))
-        self._used: dict[str, bool] = {}
+        reading = _READING.get()
+        self._used: dict[str, bool] = {} if reading is None else reading[1]
 
     def __call__(self, key: str) -> bool:
         if key not in self._keys:
@@ -613,7 +622,11 @@ def refused_for_case_names(
 
 
 def _self_protection_floor_hit(
-    lower: str, raw_text: str, floor_enabled: "set[str] | None"
+    lower: str,
+    raw_text: str,
+    floor_enabled: "set[str] | None",
+    *,
+    posix_shell_only: bool = False,
 ) -> "tuple[str, str | None] | None":
     """``(rule id, catalog pattern or None)`` of the first argv floor refusing *lower*.
 
@@ -693,6 +706,17 @@ def _self_protection_floor_hit(
         (_argv._with_backslash_path_separators(lower), None),
         *((view.lower(), view) for view in escape_views(raw_text)),
     )
+    from kiro_crew import platform_compat
+
+    # cmd joins a line that ends in ``^`` to the next one and PowerShell one that ends in a blank
+    # and a backtick, so on Windows each reading is also judged with those lines joined, after
+    # the readings above, unless only a remote workspace's ``sh`` runs it (*posix_shell_only*).
+    if platform_compat.IS_WINDOWS and not posix_shell_only:
+        join = _submodule("deny_gate_windows").continued_lines_joined
+        readings += tuple(
+            (join(text), None if submitted is None else join(submitted))
+            for text, submitted in readings
+        )
     first: "dict[str, str | None]" = {}
     for text, submitted in readings:
         first.setdefault(text, submitted)  # the first pairing of a text wins, in order
@@ -738,13 +762,53 @@ def _refusing_uncheckable_characters(judge):  # type: ignore[no-untyped-def]
                 kwargs.get("reason_notes"),
                 note_override=_UNCHECKABLE_NOTE,
                 diagnostic=_submodule("diagnostics").refusal_diagnostic(
-                    "uncheckable-character", "deny-gate", tool_name
+                    "uncheckable-character", "deny-gate", *_diagnostic_subject(tool_name, None)
                 ),
             )
 
     return run
 
 
+def _reading_script_blocks(judge):  # type: ignore[no-untyped-def]
+    """On Windows, refuse a command whose script-block reading is refused.
+
+    PowerShell runs ``&{x}`` as it runs ``& { x }``, so the command with those braces spaced
+    (``deny_gate_windows.script_block_view``) is judged first, silently and with no waiver.
+    When that refuses it is judged again as the call and, only if that allows, as written; the
+    rows, warnings and diagnostics of both readings name the command as submitted, and
+    only the command as written writes a ``push_allowed`` row (``_READING``). Otherwise the
+    command is judged as written, as everywhere else and under ``posix_shell_only`` (only a
+    placed remote workspace's ``sh`` runs it; ``posix_shell`` alone also marks an unplaced call,
+    which this gateway may run itself). Outermost, so each reading has its own call scope.
+    """
+
+    @functools.wraps(judge)
+    def run(tool_name: str, *args, **kwargs):  # type: ignore[no-untyped-def]
+        from kiro_crew import platform_compat
+
+        view = tool_name
+        if platform_compat.IS_WINDOWS and not kwargs.get("posix_shell_only"):
+            view = _submodule("deny_gate_windows").script_block_view(tool_name)
+        if view == tool_name:
+            return judge(tool_name, *args, **kwargs)
+        muted, reading = _AUDIT_MUTED.set(True), _READING.set((tool_name, {}))
+        try:
+            refused = judge(view, *args, **{**kwargs, "waived": frozenset()})
+        finally:
+            _READING.reset(reading)
+            _AUDIT_MUTED.reset(muted)
+        if refused is None:
+            return judge(tool_name, *args, **kwargs)
+        reading = _READING.set((tool_name, {}))
+        try:
+            return judge(view, *args, **kwargs) or judge(tool_name, *args, **kwargs)
+        finally:
+            _READING.reset(reading)
+
+    return run
+
+
+@_reading_script_blocks
 @sharing_views
 @_refusing_uncheckable_characters
 def is_denied(
@@ -890,7 +954,7 @@ def is_denied(
         honest reading for a shape-level floor or an unlocatable match.
         """
         diagnostic = (
-            _diag.refusal_diagnostic(rule, component, tool_name, span)
+            _diag.refusal_diagnostic(rule, component, *_diagnostic_subject(tool_name, span))
             if rule and component
             else None
         )
@@ -1110,7 +1174,9 @@ def is_denied(
     # splitting scatters or mis-reads.  Each row-backed predicate is checked only
     # if its catalog row is still in the effective set, so an operator-disabled
     # rule stays disabled (``_self_protection_floor_hit``).
-    floor_hit = _self_protection_floor_hit(lower, tool_name, floor_enabled)
+    floor_hit = _self_protection_floor_hit(
+        lower, tool_name, floor_enabled, posix_shell_only=posix_shell_only
+    )
     if floor_hit is None:
         floor_hit = _windows_ssh_self_hit(lower, tool_name, floor_enabled)
     if (
@@ -1567,6 +1633,37 @@ def _split_segments(command_lower: str) -> list[str]:
     return _shell_normalizer._CMD_SPLIT_RE.split(command_lower)
 
 
+def _audit_operation(tool_name: str, metadata: "dict[str, str]") -> str:
+    """The ``operation`` an audit row records: the command as submitted.
+
+    While its script-block reading is judged (``_READING``), the row keeps the command as
+    submitted, a ``read_as`` marker and no text from the reading, whose added blanks can split
+    a credential the redactor would find in the command as submitted.
+    """
+    reading = _READING.get()
+    if reading is None or reading[0] == tool_name:
+        return tool_name
+    metadata["read_as"] = "script_block_view"
+    metadata.pop("raw_segment", None)
+    if "segment" in metadata:
+        metadata["segment"] = ""
+    return reading[0]
+
+
+def _diagnostic_subject(
+    tool_name: str, span: "tuple[int, int] | None"
+) -> "tuple[str, tuple[int, int] | None]":
+    """The text a refusal diagnostic describes and the *span* in it: the command as submitted.
+
+    While its script-block reading is judged (``_READING``) the offsets index that reading, so
+    the diagnostic covers the command as submitted as a whole, as a width-changing lowercase does.
+    """
+    reading = _READING.get()
+    if reading is None or reading[0] == tool_name:
+        return tool_name, span
+    return reading[0], None
+
+
 def _emit_deny_event(
     tool_name: str,
     deny_pattern: str,
@@ -1632,13 +1729,14 @@ def _emit_deny_event(
                 caller_identity="",
                 agent="kirocrew",
                 source="security",
-                operation=tool_name,
+                operation=_audit_operation(tool_name, metadata),
                 outcome="denied",
                 resources=f"deny_pattern={deny_pattern}",
                 metadata=metadata,
             )
         )
     except Exception:
+        tool_name = _diagnostic_subject(tool_name, None)[0]
         logger.warning(
             "SEL audit failed for deny_event on %r (deny stands)",
             tool_name,
@@ -1687,7 +1785,7 @@ def _emit_deny_exception_event(
                 caller_identity="",
                 agent="kirocrew",
                 source="security",
-                operation=tool_name,
+                operation=_audit_operation(tool_name, metadata),
                 outcome="allowed",
                 resources=resources,
                 metadata=metadata,
@@ -1696,6 +1794,7 @@ def _emit_deny_exception_event(
         )
         return True
     except Exception:
+        tool_name = _diagnostic_subject(tool_name, None)[0]
         logger.warning(
             "SEL audit failed for deny_exception — denying %r (fail-closed)",
             tool_name,

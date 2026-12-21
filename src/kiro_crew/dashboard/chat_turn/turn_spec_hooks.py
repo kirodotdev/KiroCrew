@@ -87,6 +87,7 @@ from kiro_crew.hooks import (
 )
 from kiro_crew.mcp_oauth_projection import oauth_servers_in
 from kiro_crew.messaging.driver import strip_steering_markers
+from kiro_crew.platform import redact_via_context
 from kiro_crew.slack.outbound import PostedOptions
 from kiro_crew.validation import _PATTERN_MAX_LEN
 
@@ -141,6 +142,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
         _turn_full_reply_text,
         _turn_reply_segments,
+        _turn_transcript_entries,
     )
     from kiro_crew.security.redaction_switch import always_scan
 
@@ -1104,7 +1106,6 @@ def _notice_steer_upgrade(state: "DashboardState", slot: "_ChatSlot", client: An
         "withheld_credentials_notice",
         "telemetry_unconfirmed_notice",
         "kiro_cli_model_notice",
-        "engine_fallback_notice",
         "mode_pinned_notice",
         "zero_tool_ban_notice",
     ):
@@ -1205,6 +1206,7 @@ async def _fire(
     mcp_server: str = "",
     replay: bool = False,
     extra_hooks_tool_response: dict | None = None,
+    turn_transcript: list[dict] | None = None,
 ) -> list[str]:
     """Fire script hooks. Returns stdout texts from exit-0 hooks (for context injection).
 
@@ -1217,6 +1219,7 @@ async def _fire(
     canonical name and trusted MCP server, and join both, as on the subagent
     gate (``hooks.pre_tool_match_names``). ``extra_hooks_tool_response`` is the
     uncut ``PostToolUse`` payload the spec's hooks get (``ScriptHookStore.fire``).
+    ``turn_transcript`` is a Stop's list of the turn's text and calls, already redacted.
     """
     session_key = turn.session_key
     slot = turn.slot
@@ -1275,6 +1278,7 @@ async def _fire(
                 session_model=_model,
                 replay=replay,
                 extra_hooks_tool_response=extra_hooks_tool_response,
+                turn_transcript=turn_transcript,
             )
         finally:
             _unevaluated_tool_regexes.reset(unevaluated_token)
@@ -1408,6 +1412,119 @@ async def _fire(
     return injected
 
 
+#: The most finished calls a dashboard turn's ``turn_transcript`` lists. A call past
+#: it is only counted, and the list ends its calls with how many it left out.
+_TRANSCRIPT_MAX_CALLS = 100
+#: The most characters the strings of a ``turn_transcript`` call's ``tool_input`` keep
+#: together, spent in order; each is also cut to ``HOOK_OUTPUT_CHAR_CAP``.
+_TRANSCRIPT_INPUT_CHAR_CAP = 8000
+#: The deepest a ``turn_transcript`` call's ``tool_input`` is walked; a list or
+#: object nested deeper is kept empty.
+_TRANSCRIPT_INPUT_MAX_DEPTH = 32
+
+
+def _bounded_input(value: Any, cap: int, budget: list[int], depth: int = 0) -> tuple[Any, bool]:
+    """*value* redacted and bounded, and whether anything in it was cut.
+
+    Each string, keys included, is redacted in full through the loaded credential
+    policy, then cut to *cap* and to what is left of *budget*, one count of
+    characters the walk spends in order, so the first keys (a path, a command) are
+    kept whole. A field whose key is cut or matches a key already kept is left out
+    and costs one. Every item, a list or object included, costs at least one, and a
+    list or object stops where the budget runs out; one nested deeper than
+    ``_TRANSCRIPT_INPUT_MAX_DEPTH`` is kept empty. Call it inside ``always_scan()``.
+    """
+    if isinstance(value, str):
+        text = redact_via_context(value)
+        keep = max(0, min(cap, budget[0]))
+        budget[0] -= max(1, min(len(text), keep))
+        return text[:keep], len(text) > keep
+    if isinstance(value, (dict, list)):
+        budget[0] -= 1
+        if budget[0] < 0 or depth >= _TRANSCRIPT_INPUT_MAX_DEPTH:
+            return type(value)(), True
+    if isinstance(value, dict):
+        out: dict[Any, Any] = {}
+        cut = False
+        for key, item in value.items():
+            if budget[0] <= 0:
+                return out, True
+            left = budget[0]
+            kept_key, key_cut = _bounded_input(key, cap, budget, depth + 1)
+            if key_cut or kept_key in out:
+                budget[0], cut = left - 1, True
+                continue
+            out[kept_key], item_cut = _bounded_input(item, cap, budget, depth + 1)
+            cut = cut or item_cut
+        return out, cut
+    if isinstance(value, list):
+        items: list[Any] = []
+        cut = False
+        for item in value:
+            if budget[0] <= 0:
+                return items, True
+            kept_item, item_cut = _bounded_input(item, cap, budget, depth + 1)
+            items.append(kept_item)
+            cut = cut or item_cut
+        return items, cut
+    budget[0] -= 1
+    return value, False
+
+
+def _record_stop_hook_call(
+    turn: _ChatTurn, tool_name: str, tool_input: dict | None, output: str
+) -> None:
+    """Keep one finished call for the turn's ``Stop`` ``turn_transcript``, bounded as it is kept.
+
+    A turn a linked channel thread started keeps none: its ``Stop`` gets no list.
+    Past ``_TRANSCRIPT_MAX_CALLS`` calls the turn only counts the rest. A kept call
+    sits after the last reply row saved when it finished. Its title, output and
+    input (masked as its ``PreToolUse`` got it) are redacted in full through the
+    loaded credential policy, whatever the redaction setting; then the output is cut
+    as its ``PostToolUse`` hook's is, the title to the same 2,000 characters, and the
+    input by :func:`_bounded_input`. ``tool_name_truncated`` and
+    ``tool_input_truncated`` say when either was cut.
+    """
+    from kiro_crew.hook_output import HOOK_OUTPUT_CHAR_CAP, bounded_hook_output
+
+    if turn._directive_channel_origin:
+        return
+    if len(turn._stop_hook_calls) >= _TRANSCRIPT_MAX_CALLS:
+        turn._stop_hook_calls_left_out += 1
+        return
+    entry: dict[str, Any] = {"type": "tool"}
+    with always_scan():
+        title = redact_via_context(tool_name)
+        response = bounded_hook_output(redact_via_context(output))
+        if tool_input is not None:
+            entry["tool_input"], input_cut = _bounded_input(
+                tool_input, HOOK_OUTPUT_CHAR_CAP, [_TRANSCRIPT_INPUT_CHAR_CAP]
+            )
+    if title:
+        entry["tool_name"] = title[:HOOK_OUTPUT_CHAR_CAP]
+        if len(title) > HOOK_OUTPUT_CHAR_CAP:
+            entry["tool_name_truncated"] = True
+    if tool_input is not None and input_cut:
+        entry["tool_input_truncated"] = True
+    entry["tool_response"] = response
+    mids = getattr(turn.slot, "_turn_reply_mids", None)
+    turn._stop_hook_calls.append((mids[-1] if mids else None, entry))
+
+
+def _redacted_turn_transcript(entries: list[dict]) -> list[dict]:
+    """*entries* (:func:`_turn_transcript_entries`) as a Stop hook reads them.
+
+    Each text entry is redacted in full through the loaded credential policy, with
+    the owner's redaction off too, as a call entry was when it was kept
+    (:func:`_record_stop_hook_call`).
+    """
+    with always_scan():
+        for entry in entries:
+            if entry["type"] == "text":
+                entry["text"] = redact_via_context(entry["text"])
+    return entries
+
+
 async def _turn_stop_hook(turn: _ChatTurn) -> None:
     """The Stop hook, the continuations it and a tool refusal queue, the reply's Slack and cross-surface legs."""
     _answer_text = turn._answer_text
@@ -1434,6 +1551,13 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
     # inside the turn's chat seam with the owner's redaction off too.
     with always_scan():
         _final = redact_credentials(redact_exfiltration_urls(turn.assistant_text)[0])[0]
+    # The whole turn for the hook (``turn_transcript``), its text redacted in full
+    # off the loop. A turn a linked channel thread started gets none.
+    _transcript = (
+        None
+        if turn._directive_channel_origin
+        else await asyncio.to_thread(_redacted_turn_transcript, _turn_transcript_entries(turn))
+    )
     # Report how deep this hook-continuation run is so a gate hook can
     # diagnose or apply a stricter limit than the configurable backstop.
     _stop_hook_out = await _fire(
@@ -1441,6 +1565,7 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
         HOOK_EVENT_STOP,
         _final,
         hook_continuation_count=slot._hook_continuation_depth,
+        turn_transcript=_transcript,
     )
 
     # ── Stop-hook continuation ─────────────────────────────────────────

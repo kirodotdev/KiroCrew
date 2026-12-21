@@ -343,18 +343,20 @@ Two further properties:
   and the default is to allow with the cost stated.
 - **Isolation is sometimes delegated to kiro-cli's own sandbox.** On Windows
   there is no Kiro Crew OS sandbox: only a positively-identified official Kiro
-  CLI spawn on its v2 engine delegates to the CLI's own built-in sandbox (with
-  its environment scrubbed first). Every other subprocess — including **KAS,
-  the default chat harness**, and MCP servers, hooks and script cron jobs —
-  runs **unconfined** under the Windows default, because an undeclared
-  `agent.sandbox_allow_unsandboxed_exec` resolves to allow there. Picking the
-  **Kiro CLI** harness does not avoid this once your kiro-cli offers its v3
-  engine: that choice then runs on the KAS path, whose KAS process kiro-cli
-  does not confine on Windows. Those processes can read your home directory,
+  CLI spawn on its v2 engine would delegate to the CLI's own built-in sandbox,
+  and Kiro Crew no longer starts kiro-cli for a chat. Codex, OpenCode, Copilot
+  CLI and Strands run behind the Windows credential mask described in the
+  [limits](#where-the-layers-stop) section. Every other subprocess —
+  including **KAS, the default chat harness**, the **Claude Code** harness,
+  and MCP servers, hooks and script cron jobs — runs **unconfined** under the
+  Windows default, because an
+  undeclared `agent.sandbox_allow_unsandboxed_exec` resolves to allow there. A
+  saved **Kiro CLI** choice does not avoid this: it runs on KAS. Those processes can read your home directory,
   `.aws` and `.ssh` included; only the environment scrub and the audit record
   still apply. They take the refusal above only once you declare
-  `agent.sandbox_allow_unsandboxed_exec=false`, which refuses a KAS chat
-  (including a Kiro CLI choice running on KAS) rather than confining it, and
+  `agent.sandbox_allow_unsandboxed_exec=false`, which refuses a KAS or Claude
+  Code chat (including a Kiro CLI choice running on KAS) rather than confining
+  it, and
   `agent.sandbox="strict"` changes nothing on Windows. The
   [Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)
   covers this posture in full. On macOS, a
@@ -462,6 +464,31 @@ that should drive the host-versus-container decision at the end.
   spawn that keeps the session services (the pod tools): it writes its own user
   units, so none of the files or folders above are read-only for it.
 
+- **Kiro Crew's sandbox leaves most of its own Python environment unsealed.**
+  On a packaged install, Kiro Crew's sandbox keeps the `kiro_crew` package
+  directory read-only at every tier. Kiro Crew does not seal these other parts
+  of the environment it runs from: the files in its `site-packages` (the `.pth`
+  files, `sitecustomize.py` and the other packages), its `bin/` scripts with
+  the `kirocrew` launcher among them, and its `pyvenv.cfg`. They are left
+  unsealed because sandboxed setup steps install packages into that same
+  `site-packages`. The managed install's `crew-venv-current` link is not
+  sealed either, unless the gateway imports Kiro Crew through that link: then
+  Kiro Crew's sandbox keeps the link in place too, so a sandboxed process
+  cannot repoint it. A process in Kiro Crew's sandbox can change these files
+  where your account can write them, and repoint an unsealed link where your
+  account can write the folder that holds it, as long as no
+  `agent.sandbox_readonly_paths` entry keeps them read-only (see
+  [Read-only paths](configuration.md#read-only-paths) for where that setting is
+  enforced). A process that can change them can change what the gateway loads
+  when it next starts, and the gateway runs that code as you, outside the
+  sandbox. Closing this for those files needs the setup steps to install
+  somewhere else first. On a delegated path, where kiro-cli's own sandbox
+  confines the agent, a project folder that contains the package directory (a
+  project holding its own virtual environment) leaves that directory, and any
+  `crew-venv-current` link inside the folder, unsealed too. An editable or
+  from-source checkout has no sealed package directory: Kiro Crew seals none of
+  its source files.
+
 - **The command gate is not a shell parser.** It normalizes aggressively and
   closes the well-known evasions, but a payload assembled at runtime leaves
   nothing for a pattern to match. See the denied-commands note above; the
@@ -469,11 +496,11 @@ that should drive the host-versus-container decision at the end.
   these patterns.
 
 - **On Windows, the default chat harness runs with no OS confinement.** Under
-  the Windows default, KAS and every subprocess that is not a Kiro CLI spawn —
-  MCP servers, hooks, script cron jobs — run unconfined and can read
-  `%USERPROFILE%\.aws` and `.ssh` from a shell. A Kiro CLI harness choice
-  delegates to kiro-cli's sandbox only while it stays on the v2 engine; once
-  kiro-cli offers v3 it runs on KAS and is unconfined too. `strict` adds
+  the Windows default, KAS, the Claude Code harness and every other subprocess
+  that is neither a Kiro CLI spawn nor a harness behind the credential mask
+  below — MCP servers, hooks, script cron jobs — run unconfined and can read
+  `%USERPROFILE%\.aws` and `.ssh` from a shell. A saved Kiro CLI choice runs
+  on KAS and is unconfined too. `strict` adds
   nothing there. Declaring
   `agent.sandbox_allow_unsandboxed_exec=false` refuses the unconfined spawns
   instead.
@@ -487,13 +514,13 @@ that should drive the host-versus-container decision at the end.
   on lets commands Codex counts as safe, such as plain reads, run without
   reaching Kiro Crew's gate at all.
 
-- **On Windows, Codex, OpenCode and Copilot CLI run behind a credential mask,
+- **On Windows, Codex, OpenCode, Copilot CLI and Strands run behind a credential mask,
   not a sandbox.** They run at Low integrity: they cannot read the credential
   files Kiro Crew masks (`.aws`, `.ssh`, `.netrc`, Kiro Crew's own secrets) and
   can write only their project, state, scratch and temp folders. The rest of
   your user folder stays readable, the network stays open, and Windows
   Credential Manager is not covered. The
-  [Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#codex-opencode-and-copilot-cli-the-harness-mask)
+  [Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#codex-opencode-copilot-cli-and-strands-the-harness-mask)
   lists the limits.
 
 - **A denied-command rule can be waived by its owner.** Where the override card
@@ -539,8 +566,8 @@ Putting the layers and their limits together:
   `agent.sandbox="strict"` so a shell cannot read the credential directories
   (on macOS a spawn delegated to kiro-cli's own sandbox is confined by that
   sandbox instead).
-  On Windows, `strict` does nothing, and picking the Kiro CLI harness no longer
-  confines chat once kiro-cli offers its v3 engine; your options there are
+  On Windows, `strict` does nothing, and a saved Kiro CLI choice runs on KAS,
+  so it does not confine chat either; your options there are
   declaring `agent.sandbox_allow_unsandboxed_exec=false` so unconfined spawns,
   KAS chat included, are refused, or running Kiro Crew in a VM (see the
   [Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)).

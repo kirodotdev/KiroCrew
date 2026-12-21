@@ -277,7 +277,7 @@ export default function ThreadPanel({ slot, mid, crewmateName, crewmateLabel, on
       aria-label={t('pages.chat.thread.title')}
       ref={rootRef}
     >
-      <div className="shrink-0 flex items-center gap-2 px-3 min-h-10 rounded-tl-xl bg-bg-elevated border-b border-border">
+      <div className="shrink-0 flex items-center gap-2 pl-rail-offset-3 pr-rail-offset-3 min-h-10 rounded-tl-xl bg-bg-elevated border-b border-border">
         <h2 className="text-[13px] font-semibold m-0 leading-none">{t('pages.chat.thread.title')}</h2>
         <span className="text-[12px] text-muted truncate">{crewmateLabel || crewmateName}</span>
         <button

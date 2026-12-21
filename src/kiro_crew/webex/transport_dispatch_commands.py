@@ -26,13 +26,15 @@ import logging
 from typing import TYPE_CHECKING
 
 from kiro_crew.history import transcript_stem
-from kiro_crew.llm_helpers import provider_model_pin_refused
+from kiro_crew.llm_helpers import provider_fallback_active, provider_model_pin_refused
 from kiro_crew.messaging.commands import YOLO_OWNER_ONLY
 from kiro_crew.messaging.link import build_dm_session_key
 from kiro_crew.safety_override import (
+    ARM_POLICY_DENIED_TEXT,
     ARM_REFUSED_TEXT,
     describe_grant_lifetime,
     safety_override,
+    yolo_policy_permits,
 )
 from kiro_crew.sel import sel
 from kiro_crew.webex.client import WebexInbound
@@ -95,6 +97,30 @@ async def _handle_model(self: WebexDispatcher, inbound: "WebexInbound") -> None:
     arg = parse_command_argument(inbound.text)
     if not arg:
         current = self._model_pref.get(email, "")
+        if (
+            current
+            and self.sessions.has_session(session_key)
+            and not self.sessions.is_retiring(session_key)
+        ):
+            # A pick the live switch did not reach (a reply was running, the adapter
+            # refused or raised) is stored for the next conversation while this one
+            # keeps its model, so the header and the mark name the advertised model
+            # the session reports serving. A session on a fallback, or one the engine
+            # moved, names the pick as before; so does a retiring session, whose next
+            # message starts on the pick. Imported here, from the driver vocabulary,
+            # as the facade imports ``follow_engine_promotion``.
+            from kiro_crew.agent_sdk.drivers.acp_vocab import engine_served_model
+
+            provider = self.sessions.get_provider(session_key)
+            served = str(getattr(provider, "served_model", "") or "")
+            if (
+                served
+                and served != current
+                and any(mid == served for mid, _label in choices)
+                and not provider_fallback_active(provider)
+                and not engine_served_model(provider)
+            ):
+                current = served
         lines = [
             f"**Model** — currently {self._model_label(choices, current)}",
             "",
@@ -337,7 +363,7 @@ async def _handle_yolo(self: WebexDispatcher, inbound: "WebexInbound") -> None:
                     f"auto-approves. Denied-by-policy tools are still blocked."
                 )
             else:
-                reply = ARM_REFUSED_TEXT
+                reply = ARM_REFUSED_TEXT if yolo_policy_permits() else ARM_POLICY_DENIED_TEXT
                 outcome = "denied"
         elif action == "off":
             from kiro_crew import kept_grants

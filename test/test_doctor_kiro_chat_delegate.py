@@ -221,16 +221,22 @@ def test_silent_when_there_is_no_launcher_or_the_delegate_is_unknowable(
     assert issues == []
 
 
-def test_unused_backend_reports_a_broken_delegate_without_failing_doctor(
-    install: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_unused_backend_never_runs_a_leftover_delegate(
+    install: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch
 ) -> None:
-    # Claude, a KAS bundle or any other harness never runs kiro-cli, so a stale
-    # install left on disk is worth a line but not a red doctor.
+    # Claude, KAS or any other harness never runs kiro-cli, so doctor does not
+    # execute a stale install left on disk, and reports nothing about it.
     os.symlink(tmp_path / "gone", _local_bin() / "kiro-cli-chat")
+    probed: list[object] = []
+
+    def _probe(target):
+        probed.append(target)
+        return None, ""
+
+    monkeypatch.setattr(services, "_probe_chat_binary", _probe)
     out, issues = _run(str(install / "kiro-cli"), capsys, required=False)
-    assert "⚠️  Kiro CLI is broken" in out
-    assert "not used by the selected backend" in out
-    assert services.CHAT_DELEGATE_BROKEN_FIX in out
+    assert probed == []
+    assert "Kiro CLI is broken" not in out
     assert issues == []
 
 
@@ -247,125 +253,6 @@ def test_macos_app_launcher_is_probed_through_its_own_sibling(
     out, issues = _run(str(macos / "kiro-cli"), capsys)
     assert issues == []
     assert "✅ kiro-cli-chat 2.33.0" in out
-
-
-def test_vault_signed_relay_with_a_working_sibling_is_not_fatal(
-    install: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    # Relay KAS signed in through Crew's vault execs the chat binary beside the
-    # launcher, so a dangling ~/.local/bin link does not stop its sessions.
-    sibling = _script(install / "kiro-cli-chat", "echo 'kiro-cli-chat 2.33.0'")
-    os.symlink(tmp_path / "gone", _local_bin() / "kiro-cli-chat")
-    issues: list[str] = []
-    services._doctor_kiro_chat_delegate(
-        str(install / "kiro-cli"), issues, required=True, relay_entry=str(sibling)
-    )
-    out = capsys.readouterr().out
-    assert issues == []
-    assert "⚠️  Kiro CLI is broken" in out
-    assert f"launch {sibling}, which works" in out
-    assert services.CHAT_DELEGATE_BROKEN_FIX in out
-
-
-def test_vault_signed_relay_with_a_broken_sibling_stays_fatal(
-    install: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    sibling = _script(install / "kiro-cli-chat", "exit 3")
-    os.symlink(tmp_path / "gone", _local_bin() / "kiro-cli-chat")
-    issues: list[str] = []
-    services._doctor_kiro_chat_delegate(
-        str(install / "kiro-cli"), issues, required=True, relay_entry=str(sibling)
-    )
-    out = capsys.readouterr().out
-    assert "❌ Kiro CLI is broken" in out
-    assert len(issues) == 1
-
-
-def test_healthy_delegate_does_not_hide_a_broken_relay_entry(
-    install: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    # Relay KAS sessions exec the sibling, not the healthy ~/.local/bin
-    # delegate, so the sibling must be probed even when the delegate passes.
-    _script(_local_bin() / "kiro-cli-chat", "echo 'kiro-cli-chat 2.33.0'")
-    sibling = _script(install / "kiro-cli-chat", "exit 3")
-    issues: list[str] = []
-    services._doctor_kiro_chat_delegate(
-        str(install / "kiro-cli"), issues, required=True, relay_entry=str(sibling)
-    )
-    out = capsys.readouterr().out
-    assert "❌ Kiro CLI is broken" in out
-    assert f"{sibling} --version exited 3" in out
-    assert "✅" not in out
-    assert len(issues) == 1
-
-
-@pytest.mark.parametrize("broken", ["delegate", "relay"])
-def test_mixed_kiro_and_relay_selection_needs_both_binaries(
-    install: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], broken: str
-) -> None:
-    # Kiro CLI sessions run the launcher's delegate and vault-signed relay KAS
-    # sessions run the sibling: either one failing breaks a selected role.
-    if broken == "delegate":
-        os.symlink(tmp_path / "gone", _local_bin() / "kiro-cli-chat")
-        sibling = _script(install / "kiro-cli-chat", "echo ok")
-    else:
-        _script(_local_bin() / "kiro-cli-chat", "echo ok")
-        sibling = _script(install / "kiro-cli-chat", "exit 3")
-    issues: list[str] = []
-    services._doctor_kiro_chat_delegate(
-        str(install / "kiro-cli"),
-        issues,
-        required=True,
-        relay_entry=str(sibling),
-        kiro_role=True,
-    )
-    out = capsys.readouterr().out
-    assert "❌ Kiro CLI is broken" in out
-    assert len(issues) == 1
-
-
-def test_mixed_selection_passes_when_both_binaries_launch(
-    install: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    _script(_local_bin() / "kiro-cli-chat", "echo 'kiro-cli-chat 2.33.0'")
-    sibling = _script(install / "kiro-cli-chat", "echo 'kiro-cli-chat 2.33.0'")
-    issues: list[str] = []
-    services._doctor_kiro_chat_delegate(
-        str(install / "kiro-cli"),
-        issues,
-        required=True,
-        relay_entry=str(sibling),
-        kiro_role=True,
-    )
-    out = capsys.readouterr().out
-    assert issues == []
-    assert "✅ kiro-cli-chat 2.33.0" in out
-
-
-def _vault(monkeypatch: pytest.MonkeyPatch, holds: bool) -> None:
-    from kiro_crew.auth import bridge
-
-    monkeypatch.setattr(bridge, "vault_holds_identity", lambda *, warn=True: holds)
-
-
-def test_relay_entry_is_the_launcher_sibling_when_the_vault_signs_in(
-    install: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    sibling = _script(install / "kiro-cli-chat", "echo ok")
-    monkeypatch.delenv("KIROCREW_KIRO_BIN", raising=False)
-    _vault(monkeypatch, True)
-    assert services.kas_relay_entry(str(install / "kiro-cli")) == str(sibling)
-
-
-def test_relay_entry_keeps_a_standalone_kiro_cli_past_a_stale_sibling(
-    install: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """From 3.0.0 ``kiro-cli`` is the chat binary; the spawn never swaps in an older one."""
-    _script(install / "kiro-cli", "echo 'kiro-cli 3.0.0'")
-    _script(install / "kiro-cli-chat", "echo ok")
-    monkeypatch.delenv("KIROCREW_KIRO_BIN", raising=False)
-    _vault(monkeypatch, True)
-    assert services.kas_relay_entry(str(install / "kiro-cli")) is None
 
 
 @pytest.fixture
@@ -389,17 +276,6 @@ def path_only_3x(install: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return kiro
 
 
-def test_relay_entry_keeps_a_path_only_standalone_kiro_cli_past_a_stale_sibling(
-    path_only_3x: Path, install: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Cold cache: doctor reads the ``PATH`` ``kiro-cli`` inside the sandbox and names
-    the entry a warmed gateway's spawn uses, not the stale sibling."""
-    _script(install / "kiro-cli-chat", "echo ok")
-    monkeypatch.delenv("KIROCREW_KIRO_BIN", raising=False)
-    _vault(monkeypatch, True)
-    assert services.kas_relay_entry(str(path_only_3x)) is None
-
-
 def test_chat_delegate_target_reads_a_path_only_kiro_cli_inside_the_sandbox(
     path_only_3x: Path,
 ) -> None:
@@ -414,45 +290,3 @@ def test_path_only_standalone_kiro_cli_on_a_cold_cache_passes(
     assert issues == []
     assert "✅ kiro-cli 3.0.0" in out
     assert "broken" not in out
-
-
-def test_relay_entry_keeps_the_launcher_without_a_vault_identity(
-    install: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _script(install / "kiro-cli-chat", "echo ok")
-    monkeypatch.delenv("KIROCREW_KIRO_BIN", raising=False)
-    _vault(monkeypatch, False)
-    assert services.kas_relay_entry(str(install / "kiro-cli")) is None
-
-
-def test_relay_entry_never_swaps_the_operator_override(
-    install: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _script(install / "kiro-cli-chat", "echo ok")
-    monkeypatch.setenv("KIROCREW_KIRO_BIN", str(install / "kiro-cli"))
-    _vault(monkeypatch, True)
-    assert services.kas_relay_entry(str(install / "kiro-cli")) is None
-
-
-def test_relay_entry_asks_the_harness_which_binary_is_the_override(
-    install: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Doctor uses ``KasHarness``'s own override rule, not a copy that can drift.
-
-    With no ``KIROCREW_KIRO_BIN`` set, a private copy of the rule would swap to
-    the sibling; only a call into the harness's rule sees this verdict.
-    """
-    from kiro_crew.acp.harness import kas
-
-    _script(install / "kiro-cli-chat", "echo ok")
-    monkeypatch.delenv("KIROCREW_KIRO_BIN", raising=False)
-    _vault(monkeypatch, True)
-    seen: list[str] = []
-
-    def _override(binary: str, environ: object) -> bool:
-        seen.append(binary)
-        return True
-
-    monkeypatch.setattr(kas, "_is_operator_override", _override)
-    assert services.kas_relay_entry(str(install / "kiro-cli")) is None
-    assert seen == [str(install / "kiro-cli")]

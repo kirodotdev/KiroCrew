@@ -46,6 +46,16 @@ def valid_name(value: object) -> bool:
     return isinstance(value, str) and bool(_NAME.fullmatch(value))
 
 
+#: A bot id: a configured server's bot is a plain name; a Bot record's member id
+#: (``members.member_slug``) runs to 80 characters, the bot messaging server's own
+#: id rule (``kirocrew_channel_bot_messaging.common._ID``).
+_BOT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+
+
+def valid_bot_id(value: object) -> bool:
+    return isinstance(value, str) and bool(_BOT_ID.fullmatch(value))
+
+
 @dataclass(frozen=True)
 class BotSpec:
     name: str
@@ -57,6 +67,10 @@ class BotSpec:
     crew_bot: str = ""
     #: The conversation ids this bot takes events from; empty is every conversation.
     allow_conversations: tuple[str, ...] = ()
+    #: The Crew owner's own chat user id on this entry's app, as the owner wrote it
+    #: on the Bot's card; "" when unset. Kept as written: the gateway's owner check
+    #: (``channel_boot._channel_owner``) decides whether it is a well-formed id.
+    owner_id: str = ""
 
     def listens_in(self, conversation: str, channel_type: str = "") -> bool:
         """Whether this bot takes an event from *conversation* of a *channel_type* app.
@@ -134,12 +148,20 @@ def _bot(server: str, name: object, raw: object) -> BotSpec | None:
     ):
         _bad(server, f"bot {name!r}: allow_conversations must be a list of conversation ids")
         return None
+    # An unreadable owner id names nobody and keeps the bot: it only picks a label.
+    owner_id = raw.get("owner_id", "")
+    if not isinstance(owner_id, str) or len(owner_id) > _USER_ID_MAX:
+        logger.warning(
+            "channel host: server %r bot %r: owner_id is unreadable; ignored", server, name
+        )
+        owner_id = ""
     return BotSpec(
         name,
         str(session).strip(),
         tuple(senders),
         crew_bot.strip(),
         tuple(c.strip() for c in conversations),
+        owner_id.strip(),
     )
 
 

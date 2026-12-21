@@ -504,11 +504,11 @@ async def probe_server(
         return await _probe_remote(server)
 
     if server.registry_pointer and not server.command:
-        # Nothing local to spawn: kiro-cli resolves this pointer from the admin's
+        # Nothing local to spawn: the engine resolves this pointer from the admin's
         # catalog, which Kiro Crew never reads. Reported as ``registry`` -- no
         # verdict, so not cached (a stored tool list survives) and not counted
         # toward quarantine -- instead of an "Error / no command" the user cannot
-        # act on. ``kiro-cli mcp list`` is where it is verified.
+        # act on. A Kiro Agent chat that uses one of its tools is where it is verified.
         _drop_temp_refusals(server)
         server.status = "registry"
         server.error = ""
@@ -918,8 +918,13 @@ async def probe_server(
         except Exception:
             logger.debug("probe temp containment unavailable", exc_info=True)
         try:
-            proc = await create_subprocess_limited(
-                *wrapped_argv,
+            # Imported here, like the Windows resolution above.
+            from kiro_crew.deploy.engine import aws_spawn_command
+            from kiro_crew.shell_quoting import WindowsCommandLine
+
+            # Off the loop: finding the system cmd.exe can walk PATH.
+            command = await asyncio.to_thread(aws_spawn_command, wrapped_argv)
+            spawn_kwargs: dict[str, Any] = dict(
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -942,6 +947,15 @@ async def probe_server(
                 # ignored (mirrors AcpRuntime / AcpClient._spawn).
                 start_new_session=platform_compat.IS_POSIX,
             )
+            if isinstance(command, WindowsCommandLine):
+                from kiro_crew.platform_compat_offloop_spawn import create_subprocess_command_line
+
+                # A .cmd or .bat starts as one cmd.exe line, so each argument arrives as given.
+                proc = await create_subprocess_command_line(
+                    command, program=wrapped_argv[0], **spawn_kwargs
+                )
+            else:
+                proc = await create_subprocess_limited(*wrapped_argv, **spawn_kwargs)
         except BaseException:
             # Spawn failed: the probe never existed, so reclaim its fresh dir
             # here and now -- ownerless-or-provisional dirs are deliberately

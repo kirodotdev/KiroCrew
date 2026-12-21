@@ -77,18 +77,35 @@ export interface BotChannelConnection {
   allow_senders: string[]
   /** The conversations the Bot listens in; empty is every conversation. */
   allow_conversations?: string[]
+  /** The owner's own member id on the chat app; empty when unset. */
+  owner_id?: string
   /** The channels policy denied this entry when Kiro Crew started; a restart does not start it. */
   denied?: boolean
   /** The host has not started this entry as it is now. */
   restart_needed: boolean
   has_bot_token?: boolean
   has_app_token?: boolean
+  /** Slack only: each listed sender's owner-given name, the role a Bot turn reads, and why. */
+  senders?: BotChannelSender[]
+}
+
+/** Why a sender's role does or does not reach the Bot. */
+export type BotChannelSenderStatus = 'owner' | 'applied' | 'not_shared' | 'sharing_off' | 'builtin_off'
+
+export interface BotChannelSender {
+  id: string
+  /** The name the owner gave under Share Slack access; '' when none. */
+  name: string
+  role: string
+  status: BotChannelSenderStatus
 }
 
 export interface BotChannelsRead {
   preview: boolean
   channel_types: string[]
   connections: BotChannelConnection[]
+  /** The built-in Slack's saved owner id, for a new connection's owner field; empty when none. */
+  saved_owner_id?: string
 }
 
 /** `PUT /api/members/{slug}/channels/{kind}`. A token left out keeps the stored one. */
@@ -99,6 +116,8 @@ export interface BotChannelSave {
   allow_senders: string[]
   /** Empty is every conversation; left out keeps the stored list. */
   allow_conversations?: string[]
+  /** The owner's own member id on the chat app; empty clears it, left out keeps it. */
+  owner_id?: string
 }
 
 export interface MemberRosterRow {

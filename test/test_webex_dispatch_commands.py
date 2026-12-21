@@ -76,16 +76,28 @@ class TestYolo:
         assert "already ON" in d.client.sent[-1][1]
 
     @pytest.mark.asyncio
-    async def test_a_refused_activation_is_reported_as_denied(self) -> None:
+    @pytest.mark.parametrize(
+        ("policy_permits_yolo", "expected"),
+        [
+            (True, "❌ YOLO mode was not turned on. Nothing changed; try again."),
+            (False, "🔒 YOLO mode is disabled by your organization's policy."),
+        ],
+    )
+    async def test_a_refused_activation_is_reported_as_denied(
+        self, monkeypatch: pytest.MonkeyPatch, policy_permits_yolo: bool, expected: str
+    ) -> None:
+        # A policy denial is named, so the owner is not told to retry it.
+        from kiro_crew import safety_override_grant
+
+        monkeypatch.setattr(safety_override_grant, "_yolo_policy_resolved", True)
+        monkeypatch.setattr(safety_override_grant, "_yolo_policy_permitted", policy_permits_yolo)
         so = self._grant()
         so.activate.return_value = SimpleNamespace(active=False)
         d = _dispatcher(FakeSessions(FakeProvider([])), FakeCtx(), FakeClient())
         with mock.patch.object(webex_dispatch, "safety_override", return_value=so):
             with mock.patch.object(webex_dispatch, "sel") as sel_mock:
                 await d.handle_message(_inbound("/yolo on"))
-        from kiro_crew.safety_override import ARM_REFUSED_TEXT
-
-        assert d.client.sent[-1][1] == ARM_REFUSED_TEXT
+        assert d.client.sent[-1][1] == expected
         assert sel_mock.return_value.log_api_access.call_args.kwargs["outcome"] == "denied"
 
     @pytest.mark.asyncio

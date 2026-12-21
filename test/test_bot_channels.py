@@ -97,6 +97,48 @@ class TestCatalog:
         assert caught.value.code == code
         assert BOT_TOKEN not in str(caught.value)
 
+    @pytest.mark.parametrize(
+        "bad", ["B0177", "T0177", "C0177", "u0177", "U", "U0177 W0188", 5, None, ["U0177"]]
+    )
+    def test_an_owner_id_that_is_not_a_member_id_is_refused(self, bad):
+        with pytest.raises(bot_channels.ChannelRequestError) as caught:
+            bot_channels.parse_request("slack", _request(owner_id=bad), creating=True)
+        assert caught.value.code == "invalid_owner_id"
+
+    def test_the_owner_id_is_written_kept_and_cleared(self, tmp_path):
+        first = _entry(owner_id=" U0OWNER1 ")
+        assert first["bots"][MOMO]["owner_id"] == "U0OWNER1"
+        spec = parse_server("slack-momo", first)
+        assert spec is not None and spec.bots[0].owner_id == "U0OWNER1"
+        # Left out of the body: the stored one is kept.
+        kept = bot_channels.build_entry(
+            "slack",
+            MOMO,
+            MOMO,
+            bot_channels.parse_request("slack", _request(tokens={}), creating=False),
+            now=6.0,
+            rev="r2",
+            current=first,
+        )
+        assert kept["bots"][MOMO]["owner_id"] == "U0OWNER1"
+        # An empty string clears it.
+        cleared = _entry(rev="r3", current=first, tokens={}, owner_id="")
+        assert "owner_id" not in cleared["bots"][MOMO]
+        rows = bot_channels.connections_for({"slack-momo": first}, MOMO, MOMO, tmp_path, {})
+        assert rows[0]["owner_id"] == "U0OWNER1"
+
+    def test_an_omitted_owner_id_under_a_key_edited_by_hand_is_dropped(self):
+        first = _entry(owner_id="U0OWNER1")
+        first["bots"]["renamed"] = first["bots"].pop(MOMO)
+        edit = _entry(rev="r2", current=first, tokens={}, allow_conversations=[])
+        assert "owner_id" not in edit["bots"][MOMO]
+
+    def test_an_unreadable_owner_id_keeps_the_bot_and_names_nobody(self):
+        entry = _entry()
+        entry["bots"][MOMO]["owner_id"] = ["U0OWNER1"]
+        spec = parse_server("slack-momo", entry)
+        assert spec is not None and spec.bots[0].owner_id == ""
+
     def test_an_edit_may_leave_the_tokens_out(self):
         parsed = bot_channels.parse_request("slack", _request(tokens={}), creating=False)
         assert parsed["tokens"] == {}
@@ -116,6 +158,7 @@ class TestCatalog:
                 "valid": True,
                 "allow_senders": [OWNER],
                 "allow_conversations": [],
+                "owner_id": "",
                 "denied": False,
                 "restart_needed": True,
                 "has_bot_token": True,
@@ -371,6 +414,8 @@ class TestRoute:
                 got = await (await client.get(f"/api/members/{MOMO}/channels?member={MOMO}")).json()
                 assert BOT_TOKEN not in json.dumps(got)
                 assert got["preview"] is True
+                # No owner id is saved in this test's home, so the prefill is empty.
+                assert got["saved_owner_id"] == ""
                 assert got["connections"][0]["restart_needed"] is True
                 # A chat that trusts all tools holds nothing, so the read has no warning.
                 assert "trust_holds_messages" not in got
@@ -485,3 +530,123 @@ class TestRoute:
             async with TestClient(TestServer(_app())) as client:
                 resp = await client.get(f"/api/members/{MOMO}/channels?member=ghost")
                 assert resp.status == 404
+
+
+class TestSenderViews:
+    """Each listed sender as the dialog shows them: the reads a Bot turn makes."""
+
+    ADA = "U0ADA0001"
+    BEN = "U0BEN0002"
+
+    @staticmethod
+    def _views(ids, *, workspace="T0WORK", listed=(), enabled=True):
+        from kiro_crew.dashboard.slack_shared_access import bot_sender_views
+
+        shared = SimpleNamespace(enabled=enabled, user_ids=list(listed))
+        cfg = SimpleNamespace(slack=SimpleNamespace(shared_access=shared))
+        with (
+            patch("kiro_crew.slack.enterprise.validated_workspace", return_value=workspace),
+            patch("kiro_crew.config.live.snapshot", return_value=cfg),
+            patch(
+                "kiro_crew.slack.handler.is_owner",
+                side_effect=lambda uid: uid == OWNER,
+            ),
+        ):
+            return {v["id"]: v for v in bot_sender_views(ids)}
+
+    def _store(self):
+        from kiro_crew.slack import people
+
+        key = people.person_key(people.CHANNEL_SLACK, self.ADA)
+        assert people.set_role(key, people.ROLE_MEMBER) == people.OK
+        assert people.set_name(key, "Ada") == people.OK
+
+    def test_a_shared_person_shows_their_name_and_role(self):
+        self._store()
+        views = self._views([OWNER, self.ADA, self.BEN], listed=[self.ADA])
+        assert views[OWNER] == {"id": OWNER, "name": "", "role": "owner", "status": "owner"}
+        assert views[self.ADA] == {
+            "id": self.ADA,
+            "name": "Ada",
+            "role": "member",
+            "status": "applied",
+        }
+        assert views[self.BEN] == {
+            "id": self.BEN,
+            "name": "",
+            "role": "guest",
+            "status": "not_shared",
+        }
+
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_linked_sender_shows_the_listed_persons_name(self, enabled):
+        from kiro_crew.slack import people
+
+        zoe = "U0ZOE0004"
+        zoe_key = people.person_key(people.CHANNEL_SLACK, zoe)
+        ana_key = people.person_key(people.CHANNEL_SLACK, self.ADA)
+        assert people.set_role(ana_key, people.ROLE_MEMBER) == people.OK
+        assert people.set_name(ana_key, "Ana") == people.OK
+
+        def link(data):
+            data["people"][zoe_key] = {"same_as": ana_key}
+            return people.OK
+
+        assert people.update_record(people.PEOPLE_RELPATH, link) == people.OK
+        view = self._views([zoe], listed=[zoe, self.ADA], enabled=enabled)[zoe]
+        assert view["name"] == "Ana"
+        assert (view["role"], view["status"]) == (
+            ("member", "applied") if enabled else ("guest", "sharing_off")
+        )
+
+    def test_off_the_share_list_the_role_is_not_applied_but_the_name_shows(self):
+        self._store()
+        view = self._views([self.ADA], listed=[])[self.ADA]
+        assert (view["name"], view["role"], view["status"]) == ("Ada", "guest", "not_shared")
+
+    def test_a_listed_sender_with_sharing_off_says_so(self):
+        self._store()
+        view = self._views([self.ADA], listed=[self.ADA], enabled=False)[self.ADA]
+        assert (view["name"], view["role"], view["status"]) == ("Ada", "guest", "sharing_off")
+
+    def test_without_the_built_in_slack_every_sender_is_a_guest(self):
+        self._store()
+        views = self._views([OWNER, self.ADA], workspace="", listed=[self.ADA])
+        assert {v["status"] for v in views.values()} == {"builtin_off"}
+        assert {v["role"] for v in views.values()} == {"guest"}
+        assert views[self.ADA]["name"] == "Ada"
+
+    @pytest.mark.asyncio
+    async def test_the_read_carries_the_senders(self):
+        with _Patched():
+            async with TestClient(TestServer(_app())) as client:
+                put = await client.put(
+                    f"/api/members/{MOMO}/channels/slack",
+                    json={"member": MOMO, "create": True, **_request()},
+                )
+                assert put.status == 200
+                with patch("kiro_crew.slack.enterprise.validated_workspace", return_value=""):
+                    got = await (
+                        await client.get(f"/api/members/{MOMO}/channels?member={MOMO}")
+                    ).json()
+        senders = got["connections"][0]["senders"]
+        assert [s["id"] for s in senders] == got["connections"][0]["allow_senders"]
+        assert {s["status"] for s in senders} == {"builtin_off"}
+
+
+class TestSenderViewsWithEntryOwner:
+    """With no built-in Slack, the owner id on the Bot's own entry still names the owner."""
+
+    def test_the_entry_owner_is_the_owner_and_the_record_is_read(self):
+        from kiro_crew.dashboard.slack_shared_access import bot_sender_views
+
+        shared = SimpleNamespace(enabled=True, user_ids=[])
+        cfg = SimpleNamespace(slack=SimpleNamespace(shared_access=shared))
+        with (
+            patch("kiro_crew.slack.enterprise.validated_workspace", return_value=""),
+            patch("kiro_crew.config.live.snapshot", return_value=cfg),
+            patch("kiro_crew.slack.handler.is_owner", return_value=False),
+        ):
+            views = {v["id"]: v for v in bot_sender_views([OWNER, "U0BEN0002"], OWNER)}
+        assert views[OWNER]["status"] == "owner"
+        assert views["U0BEN0002"]["status"] == "not_shared"

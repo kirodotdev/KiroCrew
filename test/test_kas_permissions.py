@@ -71,6 +71,39 @@ def installed_cli(monkeypatch):
     return _pin
 
 
+@pytest.fixture
+def installed_engine(monkeypatch, tmp_path):
+    """Pin what the writer believes the installed engine bundle is: ``None`` for
+    nothing installed, else a record at *version*. Patched through the agent-sdk
+    facade, which forwards the write to the owning ACP module. Every KAS spawn runs
+    this engine, so it reads the specs on every host."""
+    from kiro_crew.agent_sdk import kas_bundle
+
+    def _pin(version):
+        installed = (
+            None
+            if version is None
+            else kas_bundle.InstalledKasBundle(
+                version=version,
+                node_version="22.20.0",
+                root=tmp_path,
+                node_bin=tmp_path / "node",
+                acp_server=tmp_path / "acp-server.js",
+            )
+        )
+        monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: installed)
+
+    return _pin
+
+
+def _pin_kiro_cli_present(patcher, present: bool) -> None:
+    """Pin whether any kiro-cli is installed, so the answer is never the host's."""
+    patcher.setattr(
+        "kiro_crew.kiro_cli.resolve_kiro_cli",
+        lambda: "/opt/kiro/bin/kiro-cli" if present else None,
+    )
+
+
 def _rule(policy: dict, capability: str) -> dict:
     """The single rule for *capability*, asserting there is exactly one."""
     found = [r for r in policy["rules"] if r["capability"] == capability]
@@ -389,9 +422,10 @@ class TestTheDiskWriter:
     """
 
     @pytest.fixture(autouse=True)
-    def _accepting_cli(self, installed_cli):
+    def _accepting_cli(self, installed_cli, installed_engine):
         """Every case here is about WHAT is written, not WHETHER."""
         installed_cli(_ACCEPTS)
+        installed_engine(KAS_PIN_VERSION)
 
     @staticmethod
     def _config(**over) -> dict:
@@ -500,9 +534,14 @@ class TestTheInstalledCliDecidesWhetherTheFieldIsWrittenAtAll:
     refuses the whole file, drops the agent from its table, and every Kiro Crew
     MCP server is absent from the session. The user sees "agent specs rejected"
     and has no working tools. Nothing is given up by withholding the field
-    there, because the same binary serves KAS, so a release that cannot read the
-    key cannot be the relay that honours it either.
+    there. Crew's own engine is installed at its floor here, so kiro-cli's version
+    is the one input that decides.
     """
+
+    @pytest.fixture(autouse=True)
+    def _engine_and_kiro_cli(self, installed_engine, _floor_monkeypatch):
+        installed_engine(KAS_PIN_VERSION)
+        _pin_kiro_cli_present(_floor_monkeypatch, True)
 
     @staticmethod
     def _config(**over) -> dict:
@@ -515,23 +554,6 @@ class TestTheInstalledCliDecidesWhetherTheFieldIsWrittenAtAll:
         config = self._config()
         _seed_kas_permissions(config)
         assert config["permissions"] == {"rules": [{"capability": "web_fetch", "effect": "allow"}]}
-
-    def test_a_refusing_cli_gets_no_block(self, installed_cli):
-        installed_cli(_REFUSES)
-        config = self._config()
-        _seed_kas_permissions(config)
-        assert "permissions" not in config
-
-    def test_an_unknown_version_is_not_treated_as_new_enough(self, installed_cli):
-        """Absent, unspawnable or unparseable all arrive here as None.
-
-        The two losses are not symmetric: guessing "new enough" costs the whole
-        spec, guessing "too old" costs the KAS mode listing.
-        """
-        installed_cli(None)
-        config = self._config()
-        _seed_kas_permissions(config)
-        assert "permissions" not in config
 
     @pytest.mark.parametrize("version", [_REFUSES, None], ids=["refusing", "unknown"])
     def test_a_block_already_on_disk_is_kept_whatever_the_cli_says(self, installed_cli, version):
@@ -572,9 +594,10 @@ class TestTheInstalledCliDecidesWhetherTheFieldIsWrittenAtAll:
 
 
 class TestTheBundledEngineDecidesOnTheBundleRoute:
-    """With ``agent.kas_bundle`` on, the engine bundle reads the specs, so ITS version
-    is the gate -- and an installed kiro-cli must still pass its own, because it
-    reads the same files for every backend the switch does not change.
+    """Every KAS spawn runs Crew's own engine, which reads the specs, so ITS version
+    is the gate -- and an installed kiro-cli must still pass its own, because the
+    Kiro CLI harness reads the same files. A saved ``agent.kas_bundle`` changes
+    nothing.
 
     A kiro-cli-free host is the point of the route; gating on kiro-cli there
     withheld the block on every such host, and Crew's auto-approve list never
@@ -590,15 +613,6 @@ class TestTheBundledEngineDecidesOnTheBundleRoute:
         base.update(over)
         return base
 
-    @pytest.fixture
-    def bundle_route(self, monkeypatch):
-        """Pin the switch as the writer reads it."""
-
-        def _pin(on: bool) -> None:
-            monkeypatch.setattr("kiro_crew.agent_sdk.backend_install._kas_bundle_route", lambda: on)
-
-        return _pin
-
     @pytest.fixture(autouse=True)
     def kiro_cli_present(self, _floor_monkeypatch):
         """Pin whether any kiro-cli is installed. Defaults to none, the route's
@@ -606,85 +620,71 @@ class TestTheBundledEngineDecidesOnTheBundleRoute:
         a test's own ``monkeypatch.undo()`` cannot drop this isolation."""
 
         def _pin(present: bool) -> None:
-            _floor_monkeypatch.setattr(
-                "kiro_crew.kiro_cli.resolve_kiro_cli",
-                lambda: "/opt/kiro/bin/kiro-cli" if present else None,
-            )
+            _pin_kiro_cli_present(_floor_monkeypatch, present)
 
         _pin(False)
         return _pin
 
-    @pytest.fixture
-    def installed_engine(self, monkeypatch, tmp_path):
-        """Pin what the writer believes the installed engine bundle is: ``None`` for
-        nothing installed, else a record at *version*. Patched through the agent-sdk
-        facade, which forwards the write to the owning ACP module."""
-        from kiro_crew.agent_sdk import kas_bundle
-
-        def _pin(version):
-            installed = (
-                None
-                if version is None
-                else kas_bundle.InstalledKasBundle(
-                    version=version,
-                    node_version="22.20.0",
-                    root=tmp_path,
-                    node_bin=tmp_path / "node",
-                    acp_server=tmp_path / "acp-server.js",
-                )
-            )
-            monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: installed)
-
-        return _pin
-
     def test_the_pinned_engine_and_no_kiro_cli_at_all_gets_the_block(
-        self, bundle_route, installed_engine, installed_cli
+        self, installed_engine, installed_cli
     ):
-        bundle_route(True)
         installed_engine(KAS_PIN_VERSION)
         installed_cli(None)
         config = self._config()
         _seed_kas_permissions(config)
         assert config["permissions"] == {"rules": [{"capability": "web_fetch", "effect": "allow"}]}
 
-    def test_an_engine_above_the_floor_gets_the_block(
-        self, bundle_route, installed_engine, installed_cli
-    ):
-        bundle_route(True)
+    def test_an_engine_above_the_floor_gets_the_block(self, installed_engine, installed_cli):
         installed_engine("0.70.1")
         installed_cli(None)
         config = self._config()
         _seed_kas_permissions(config)
         assert "permissions" in config
 
-    def test_no_engine_installed_withholds_even_with_an_accepting_kiro_cli(
-        self, bundle_route, installed_engine, installed_cli, kiro_cli_present
+    def test_no_engine_installed_yet_reads_the_pinned_engine_that_will_be_installed(
+        self, installed_engine, installed_cli, kiro_cli_present
     ):
-        """The engine reads the specs on this route, so kiro-cli alone cannot let
-        the block through."""
+        """The first KAS spawn installs the pin, so a spec written before it keeps
+        the block (and the operator's deny and ask rules in it)."""
         kiro_cli_present(True)
-        bundle_route(True)
         installed_engine(None)
         installed_cli(_ACCEPTS)
         config = self._config()
         _seed_kas_permissions(config)
+        assert config["permissions"] == {"rules": [{"capability": "web_fetch", "effect": "allow"}]}
+
+    @pytest.mark.parametrize("version", [(2, 10, 0), None], ids=["old", "unknown"])
+    def test_an_old_installed_kiro_cli_keeps_the_inherited_narrowing(
+        self, installed_engine, installed_cli, kiro_cli_present, version
+    ):
+        """No harness runs kiro-cli, so an old one left on the host is not a reader:
+        a generated spec keeps the operator's deny and ask rules."""
+        kiro_cli_present(True)
+        installed_engine(KAS_PIN_VERSION)
+        installed_cli(version)
+        config = self._config()
+        _seed_kas_permissions(config)
+        assert "permissions" in config
+
+    def test_no_engine_installed_and_a_pin_below_the_floor_withholds(
+        self, installed_engine, installed_cli, monkeypatch
+    ):
+        installed_engine(None)
+        installed_cli(_ACCEPTS)
+        monkeypatch.setattr("kiro_crew.agent_sdk.kas_bundle.pinned_version", lambda: "0.66.32")
+        config = self._config()
+        _seed_kas_permissions(config)
         assert "permissions" not in config
 
-    def test_an_engine_below_the_floor_withholds(
-        self, bundle_route, installed_engine, installed_cli
-    ):
-        bundle_route(True)
+    def test_an_engine_below_the_floor_withholds(self, installed_engine, installed_cli):
         installed_engine("0.66.32")
         installed_cli(_ACCEPTS)
         config = self._config()
         _seed_kas_permissions(config)
         assert "permissions" not in config
 
-    def test_a_kiro_cli_free_host_is_never_version_probed(
-        self, bundle_route, installed_engine, monkeypatch
-    ):
+    def test_a_kiro_cli_free_host_is_never_version_probed(self, installed_engine, monkeypatch):
         """A kiro-cli-free host must not pay a failed version spawn per spec write."""
-        bundle_route(True)
         installed_engine(KAS_PIN_VERSION)
         monkeypatch.setattr(
             "kiro_crew.kiro_cli.installed_kiro_cli_version",
@@ -695,73 +695,21 @@ class TestTheBundledEngineDecidesOnTheBundleRoute:
         assert "permissions" in config
 
     def test_the_generated_writer_removes_an_inherited_block_when_withheld(
-        self, bundle_route, installed_engine, installed_cli
+        self, installed_engine, installed_cli
     ):
         """The derive path owns removal too: a block a template carried is dropped
         on a reader that may refuse it, as on the relay route."""
-        bundle_route(True)
-        installed_engine(None)
+        installed_engine("0.66.32")
         installed_cli(_ACCEPTS)
         config = self._config(permissions={"rules": [{"capability": "shell", "effect": "allow"}]})
         auto_approve._write_derived_permissions(config, config["allowedTools"], "kirocrew.json")
         assert "permissions" not in config
 
-    @pytest.mark.parametrize(
-        "version,written",
-        [((2, 10, 0), False), (_REFUSES, False), (None, False), (_ACCEPTS, True)],
-        ids=["reported-2.10.0", "refusing", "unknown", "accepting"],
-    )
-    def test_an_installed_kiro_cli_must_also_accept_with_the_switch_on(
-        self, bundle_route, installed_engine, installed_cli, kiro_cli_present, version, written
+    @pytest.mark.parametrize("on", [True, False])
+    def test_a_saved_kas_bundle_changes_nothing(
+        self, monkeypatch, installed_engine, installed_cli, on
     ):
-        """The switch changes only the kas backend: a native Kiro session, a member
-        on kiro, or the operator running kiro-cli reads the same specs. An old or
-        unprobeable kiro-cli refuses the whole file, so it withholds the block even
-        though the engine accepts it."""
-        kiro_cli_present(True)
-        bundle_route(True)
-        installed_engine(KAS_PIN_VERSION)
-        installed_cli(version)
-        config = self._config()
-        _seed_kas_permissions(config)
-        assert ("permissions" in config) is written
-
-    def test_a_kiro_cli_lookup_that_raises_counts_as_installed(
-        self, bundle_route, installed_engine, installed_cli, monkeypatch
-    ):
-        def _boom():
-            raise OSError("home unreadable")
-
-        monkeypatch.setattr("kiro_crew.kiro_cli.resolve_kiro_cli", _boom)
-        bundle_route(True)
-        installed_engine(KAS_PIN_VERSION)
-        installed_cli(_REFUSES)
-        config = self._config()
-        _seed_kas_permissions(config)
-        assert "permissions" not in config
-
-    @pytest.mark.parametrize(
-        "version,written",
-        [(_REFUSES, False), (None, False), (_ACCEPTS, True)],
-        ids=["refusing", "unknown", "accepting"],
-    )
-    def test_with_the_switch_off_kiro_cli_still_decides(
-        self, bundle_route, installed_engine, installed_cli, version, written
-    ):
-        """The relay route is unchanged: an installed engine is not consulted there."""
-        bundle_route(False)
-        installed_engine(KAS_PIN_VERSION)
-        installed_cli(version)
-        config = self._config()
-        _seed_kas_permissions(config)
-        assert ("permissions" in config) is written
-
-    @pytest.mark.parametrize("on,written", [(True, True), (False, False)])
-    def test_the_switch_is_read_from_agent_kas_bundle(
-        self, monkeypatch, installed_engine, installed_cli, on, written
-    ):
-        """The writer reads the switch through the install probe's own reader, so
-        the two cannot disagree about which route is selected."""
+        """The engine reads the specs whatever ``agent.kas_bundle`` says."""
         from kiro_crew.config import KiroCrewConfig
 
         class _Cfg:
@@ -770,12 +718,12 @@ class TestTheBundledEngineDecidesOnTheBundleRoute:
         monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: _Cfg()))
         installed_engine(KAS_PIN_VERSION)
         installed_cli(None)
-        assert auto_approve._spec_permissions_accepted() is written
+        assert auto_approve._spec_permissions_accepted() is True
 
-    def test_an_unreadable_config_selects_the_relay_route(
+    def test_an_unreadable_config_does_not_change_the_gate(
         self, monkeypatch, installed_engine, installed_cli
     ):
-        """Fail toward the gate that has always run, not toward a route nothing chose."""
+        """The gate reads no route from config, so an unreadable one changes nothing."""
         from kiro_crew.config import KiroCrewConfig
 
         def _boom(cls):
@@ -784,8 +732,6 @@ class TestTheBundledEngineDecidesOnTheBundleRoute:
         monkeypatch.setattr(KiroCrewConfig, "load", classmethod(_boom))
         installed_engine(KAS_PIN_VERSION)
         installed_cli(None)
-        assert auto_approve._spec_permissions_accepted() is False
-        installed_cli(_ACCEPTS)
         assert auto_approve._spec_permissions_accepted() is True
 
 

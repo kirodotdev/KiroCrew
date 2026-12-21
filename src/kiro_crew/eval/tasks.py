@@ -706,7 +706,9 @@ def run_env(dirs: RunDirs, arm: Arm, source: dict[str, str]) -> dict[str, str]:
     return env
 
 
-def write_crew_config(dirs: RunDirs, model: str = "", effort: str = "") -> None:
+def write_crew_config(
+    dirs: RunDirs, model: str = "", effort: str = "", *, api_key_sign_in: bool = False
+) -> None:
     """The eval home's Crew config: the strict sandbox tier, no unsandboxed fallback.
 
     Auto-import of ``~/.kiro/hooks/*.sh`` scripts is off. Under
@@ -714,12 +716,17 @@ def write_crew_config(dirs: RunDirs, model: str = "", effort: str = "") -> None:
     ``~/.kiro/hooks/*.json`` hook files still run on a KAS turn (RFC §4.3).
     *model* and *effort*, when given, are every session's default, so a conductor's
     workers run on the pin as well as the chat ``--model`` names it for.
+    *api_key_sign_in* turns on ``agent.kas_api_key_sign_in``, so the engine signs in
+    with the arm's eval-only ``KIRO_API_KEY``: the fresh data home holds no Crew
+    sign-in, and the engine ignores the key without it.
     """
     agent: dict[str, Any] = {
         "sandbox": "strict",
         "sandbox_allow_unsandboxed_exec": False,
         "kiro_hooks_autoimport": False,
     }
+    if api_key_sign_in:
+        agent["kas_api_key_sign_in"] = True
     if model:
         agent["model"] = model
     if effort:
@@ -984,7 +991,12 @@ def run_one(
         build_repo(case, dirs.repo, dirs.origin)
         base_sha = _origin_git(dirs, "rev-parse", f"refs/heads/{TASK_BRANCH}")
         if arm.needs_gateway:
-            write_crew_config(dirs, model, arm.effort)
+            write_crew_config(
+                dirs,
+                model,
+                arm.effort,
+                api_key_sign_in=not arm.operator_credentials and "KIRO_API_KEY" in arm.env_keys,
+            )
             # Set here, not inherited: run_env drops the operator's KIROCREW_* values.
             # The first splits each turn's first-byte time into gateway.log; the second
             # records the prompts as sent, read only for hashes (_first_prompts).

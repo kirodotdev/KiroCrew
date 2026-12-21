@@ -50,6 +50,31 @@ class TestTheOwnersTrustStaysTheOwners:
             await _settle(after)
 
     @pytest.mark.asyncio
+    async def test_restoring_an_owner_set_trust_keeps_the_record_on_disk(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+    ) -> None:
+        """The restore gives the marker back before the mode, so the chat never reads
+        as narrowed and no point of the boot leaves the record unlinked."""
+        before = await _boot(home)
+        slot = before.get_slot(KEY)
+        slot._trust = True
+        slot._trust_owner_set = True
+        removed: list[str] = []
+        real_remove = kept_grants.remove_record
+
+        def _remove(name, *args, **kwargs):
+            removed.append(name)
+            return real_remove(name, *args, **kwargs)
+
+        monkeypatch.setattr(kept_grants, "remove_record", _remove)
+        after = await _restart(before, home)
+        try:
+            assert after.get_slot(KEY)._trust_owner_set is True
+            assert kept_grants.CHATS_RECORD not in removed
+        finally:
+            await _settle(after)
+
+    @pytest.mark.asyncio
     async def test_a_trust_no_owner_set_stays_without_the_marker(
         self, home: Path  # noqa: F811
     ) -> None:
@@ -253,7 +278,7 @@ class TestAPickBeforeTheRestoreWins:
             approve_for_me_keys(state).add(session)
             setattr(state, ctr._PICKS_ATTR, {session})
             entry = ctr.HeldMode(KEY, "approve_for_me", session, True)
-            await ctr._restore_or_report(state, (entry,))
+            await ctr._restore(state, (entry,))
             assert session in approve_for_me_keys(state)
         finally:
             await _settle(state)
@@ -284,6 +309,28 @@ class TestALostOwnerMarkerNarrowsTheRecord:
         target = SimpleNamespace(state=lambda: state)
         ctr._drop_record_if_narrowed(target)
         assert removed == [kept_grants.CHATS_RECORD]
+
+    @pytest.mark.parametrize("open_tab", [False, True])
+    def test_a_recorded_chat_with_no_open_tab_narrows_nothing(
+        self, monkeypatch: pytest.MonkeyPatch, open_tab: bool
+    ) -> None:
+        from types import SimpleNamespace
+
+        from kiro_crew.dashboard import chat_trust_restart as ctr
+
+        kept = ctr.HeldMode("chat-1", "trust_reads", "dashboard:chat-1", True)
+        gone = ctr.HeldMode("chat-2", "trust", "dashboard:chat-2", True)
+        slots = {"chat-1": object(), **({"chat-2": object()} if open_tab else {})}
+        state = SimpleNamespace(_slots=slots)
+        setattr(state, ctr._WRITER_ATTR, ctr._Writer(written=frozenset({kept, gone})))
+        monkeypatch.setattr(ctr, "_held_or_pending", lambda _s, _w: frozenset({kept}))
+        removed: list[str] = []
+        monkeypatch.setattr(
+            kept_grants, "remove_record", lambda name, **_k: removed.append(name) or True
+        )
+        ctr._drop_record_if_narrowed(SimpleNamespace(state=lambda: state))
+        # Only an open chat that stopped holding its mode is one turned off.
+        assert removed == ([kept_grants.CHATS_RECORD] if open_tab else [])
 
     def test_a_refused_unlink_is_not_acknowledged_as_saved(
         self, monkeypatch: pytest.MonkeyPatch
@@ -634,6 +681,24 @@ class TestAWideningPickIsSavedBeforeItTakesEffect:
         setattr(state, ctr._WRITER_ATTR, writer)
         ctr.drop_proposals(state, "dashboard:chat-1")
         assert held == [True] and writer.gen == 1
+
+    def test_a_press_claim_drops_an_overtaken_trust_and_keeps_its_own(self) -> None:
+        from types import SimpleNamespace
+
+        from kiro_crew.dashboard import chat_trust_restart as ctr
+        from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
+
+        a, b = _ChatSlot(key="chat-a"), _ChatSlot(key="chat-b")
+        writer = ctr._Writer()
+        state = SimpleNamespace(_slots={a.key: a, b.key: b})
+        setattr(state, ctr._WRITER_ATTR, writer)
+        older = ctr.HeldMode(a.key, "trust", ctr._session_of(a), True, owner_set=True)
+        own = ctr.HeldMode(b.key, "trust_reads", ctr._session_of(b), True)
+        writer.proposed.update({a.key: older, b.key: own})
+        # A row pick's saved Trust the press overtook goes; the press's own entry stays.
+        ctr.drop_proposals(state, ctr._session_of(a), keep=(own,))
+        ctr.drop_proposals(state, ctr._session_of(b), keep=(own,))
+        assert writer.proposed == {b.key: own}
 
     @pytest.mark.asyncio
     async def test_all_chats_saves_approve_for_me_only_where_it_can_run(

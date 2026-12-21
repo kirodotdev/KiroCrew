@@ -12,7 +12,7 @@ type-checker and the import-inventory guards.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.chat_utils import (
     _ACTIVITY_NO_REPLY_CONTINUE_MSG,
@@ -37,6 +37,7 @@ from kiro_crew.dashboard.chat_utils import (
     tool_calls_are_read_only_preparation,
 )
 from kiro_crew.dashboard.recovery_replays import replays_of
+from kiro_crew.llm_helpers import provider_active_model
 from kiro_crew.messaging.empty_turn_copy import EMPTY_TURN_NOTICE, EMPTY_TURN_NOTICE_AFTER_WORK
 from kiro_crew.security import redact
 
@@ -52,6 +53,7 @@ if TYPE_CHECKING:
         _ChatSlot,
         effective_session_key,
         logger,
+        read_context_tokens,
     )
     from kiro_crew.dashboard.chat_turn.model_fallback import (
         _configured_refusal_fallback,
@@ -86,6 +88,37 @@ _REFUSAL_FALLBACK_SAME_MODEL_NOTICE = (
     " retrying the same model hits the same filter. Pick a different model for"
     " the fallback to retry automatically."
 )
+
+
+def _decline_context_tokens(client: Any) -> tuple[int, int]:
+    """The ``(used, window)`` pair a decline line prints, or ``(0, 0)`` when the
+    provider has not measured the context: right after a compaction it reads a
+    used count of 0 and marks it unknown, and ``context=0/<window>`` would read
+    as an empty context."""
+    from kiro_crew.session_parts.provider_probes import _context_pct_is_unknown
+
+    _used, _window = read_context_tokens(client)
+    if not _used and _context_pct_is_unknown(client):
+        return 0, 0
+    return _used, _window
+
+
+def _decline_log_fields(turn: _ChatTurn, model: str, context: tuple[int, int] | None = None) -> str:
+    """The fields every content-filter decline WARNING ends with, from one place
+    so the decline sites cannot drift: the model that declined, who started the
+    turn and whether it is a queued recovery, the prompt's length in characters,
+    and the context fill when the provider reports one. Never prompt text: prompts
+    can carry secrets. *model* gets the redaction and 120-character bound every
+    model id on this path gets. *context* is a ``(used, window)`` pair read before
+    a model swap; without one the session's is read now."""
+    _model = redact(str(model))[:120] or "-"
+    _used, _window = context or _decline_context_tokens(turn.client)
+    _fields = (
+        f"model={_model!r} origin={turn._crew_log_actor} "
+        f"recovery={turn._synthetic_recovery_turn} prompt_chars={len(turn.full_message)}"
+    )
+    return f"{_fields} context={_used}/{_window}" if _used or _window else _fields
+
 
 #: A banner-only turn publishes this structural stop reason; its value equals the
 #: queued recovery's provenance tag so the producer and consumer cannot drift.
@@ -363,7 +396,6 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
     _turn_tool_calls = turn._turn_tool_calls
     _turn_tool_identities = turn._turn_tool_identities
     first_word = turn.first_word
-    full_message = turn.full_message
     is_new = turn.is_new
     resumed = turn.resumed
     slot = turn.slot
@@ -458,9 +490,10 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
                 _record_refused_cycle(turn)
                 logger.warning(
                     "Model refusal for slot %s (category=%s) after "
-                    "streamed explanation — not retrying",
+                    "streamed explanation — not retrying %s",
                     slot.key,
                     (_turn_refusal.category or "-") if _turn_refusal else "-",
+                    _decline_log_fields(turn, provider_active_model(turn.client)),
                 )
                 _refusal_card = refusal_card_text(
                     _turn_refusal,
@@ -533,15 +566,14 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
             _record_refused_cycle(turn)
             logger.warning(
                 "Model refusal for slot %s (category=%s) — not retrying "
-                "[is_new=%s resumed=%s tool_calls=%d visible_output=%s "
-                "prompt_bytes=%d]",
+                "[is_new=%s resumed=%s tool_calls=%d visible_output=%s] %s",
                 slot.key,
                 (_turn_refusal.category or "-") if _turn_refusal else "-",
                 is_new,
                 resumed,
                 _turn_tool_calls,
                 turn._produced_visible_output,
-                len(full_message),
+                _decline_log_fields(turn, provider_active_model(turn.client)),
             )
             _refusal_card = refusal_card_text(
                 _turn_refusal, fallback_off=not _configured_refusal_fallback()

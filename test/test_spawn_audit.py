@@ -178,6 +178,8 @@ _SPAWN_NAMES = {
     "stdlib_run_killing_tree_on_timeout",
     # The backend SDK's own-interpreter start; a call site of it must stay visible.
     "spawn_python",
+    # The off-loop module's whole-command-line start; its call sites must stay visible.
+    "create_subprocess_command_line",
 }
 
 # Tokens whose presence anywhere in the enclosing function marks the spawn as

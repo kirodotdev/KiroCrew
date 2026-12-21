@@ -113,7 +113,9 @@ def owner_message(event: dict[str, Any], is_owner: Callable[[str], bool]) -> boo
     return listed_message(event, is_owner)
 
 
-def _role_block(d: dict[str, Any], owner: bool, trusted: bool, member: str) -> str:
+def _role_block(
+    d: dict[str, Any], owner: bool, trusted: bool, member: str, entry_owner: str = ""
+) -> str:
     """``[role <word>] `` for a Slack sender, with the name the owner gave them, or "".
 
     Words for the model only: no grant, mark or approval reads the role. ``owner`` is
@@ -124,10 +126,13 @@ def _role_block(d: dict[str, Any], owner: bool, trusted: bool, member: str) -> s
     A sender is looked up only for a message the host proved (*trusted*, the host's
     one answer: a person's own post, live, from an id the Bot's list names) and only
     in the built-in Slack's own workspace, whose member ids the people record holds.
+    While the built-in Slack is not connected, an entry whose own owner id
+    (*entry_owner*) is set reads the record against the workspace its server proved
+    (:func:`~kiro_crew.slack.sender_label.role_and_name`).
     Every other sender is a guest with no name and the record is not read: one heard
     only through ``*``, a reaction or a button press, a message from another
-    workspace, and every sender while the built-in Slack is not connected. So is one
-    the record does not name.
+    workspace, and every sender while neither workspace is known. So is one the
+    record does not name.
     """
     if member != "slack":
         return ""
@@ -135,7 +140,9 @@ def _role_block(d: dict[str, Any], owner: bool, trusted: bool, member: str) -> s
         return "[role owner] "
     from kiro_crew.slack.sender_label import role_and_name
 
-    role, given = role_and_name(d["user_id"], d.get("workspace", "") if trusted else "")
+    role, given = role_and_name(
+        d["user_id"], d.get("workspace", "") if trusted else "", entry_owner=entry_owner
+    )
     # The people record bounds names to 80 characters on read; only scrub the frame's marks.
     name = display_name(given, limit=None)
     return f"[role {role}, named {name} by the owner] " if name else f"[role {role}] "
@@ -148,6 +155,7 @@ def event_text(
     owner: bool = False,
     trusted: bool = False,
     member: str = "",
+    entry_owner: str = "",
 ) -> str:
     """The line the model reads. Ids are stripped to plain tokens; the text is the sender's own.
 
@@ -159,7 +167,8 @@ def event_text(
     may take with no approval is :func:`deliver_to_session`'s to decide. On a Slack
     entry (*member*, the entry's ``channel_type``) the sender's role and owner-given
     name stand before their id (:func:`_role_block`); that reads the people record
-    from disk, so the host calls this off the event loop.
+    from disk, so the host calls this off the event loop. *entry_owner* is the
+    owner id the server's entry holds, which :func:`_role_block` passes on.
     """
     d = event["data"]
     conversation = _token(d["conversation_id"])
@@ -185,7 +194,7 @@ def event_text(
         f"[Channel message, {label}] "
         f"[{where}] "
         f"[msg {_token(d['message_id'])}] "
-        f"{_role_block(d, owner, trusted, member)}{who}: {d['text'][:_TEXT_MAX]}"
+        f"{_role_block(d, owner, trusted, member, entry_owner)}{who}: {d['text'][:_TEXT_MAX]}"
     )
 
 

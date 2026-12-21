@@ -3,11 +3,18 @@
  *  and escalates to a reconnect when the re-read proves rows were missed. */
 import { useEffect, useRef } from 'react'
 import { useAppStore, type AppDispatch } from '../../store'
-import { hasUnidentifiedDurableRow, refreshSlot } from '../../store/chatSlice'
+import { hasUnidentifiedDurableRow, refreshSlot, selectSlotRunEpoch, selectTrailingSendUnconfirmed } from '../../store/chatSlice'
+import { deliveryWarningsFor } from '../../utils/deliveryWarning'
 
 /** Exported so the threshold is asserted rather than guessed at in the spec. */
 export const ROW_STALL_MS = 100_000
 export const ROW_STALL_TICK_MS = 15_000
+/** The wait instead while the only turn the active slot runs is the one its newest send started,
+ *  that send's receipt never came and the page strip holds it: no frame may ever come for it
+ *  (#53865). Under a tick, so the first quiet tick re-reads it. A send the strip does not hold (an
+ *  app launch's) keeps the full wait, since the re-read drops its bubble. So does a later send that
+ *  moved the run on past the warned one (a Queue follow-up), since its POST may still be in flight. */
+const UNCONFIRMED_SEND_STALL_MS = 10_000
 
 export function useRowDeliveryWatchdog(dispatch: AppDispatch, forceReconnect: () => void): void {
   // Reads the PROVIDER's store, so a host (or a test) that mounts its own store
@@ -45,7 +52,8 @@ export function useRowDeliveryWatchdog(dispatch: AppDispatch, forceReconnect: ()
    * turn (about 100s between tool rows on a slow agent). A false positive costs
    * one GET and one no-op merge -- never a lost row. The steady state costs
    * nothing: a tick reads app state and issues no request unless a slot this
-   * client believes is running has gone ROW_STALL_MS without progress.
+   * client believes is running has gone ROW_STALL_MS without progress
+   * (UNCONFIRMED_SEND_STALL_MS for a send whose receipt never came).
    *
    * Scope, deliberately: this watches the slot THIS client believes is running.
    * A client whose belief is wrong -- a turn started elsewhere whose run frame
@@ -59,7 +67,8 @@ export function useRowDeliveryWatchdog(dispatch: AppDispatch, forceReconnect: ()
     let seq = -1
     let stampedAt = Date.now()
     const id = setInterval(() => {
-      const chat = appStore.getState().chat
+      const state = appStore.getState()
+      const chat = state.chat
       const msgs = chat.messages
       const last = msgs[msgs.length - 1]
       const lastLen = last ? (last.rawText ?? last.content ?? '').length : 0
@@ -84,7 +93,11 @@ export function useRowDeliveryWatchdog(dispatch: AppDispatch, forceReconnect: ()
         stampedAt = Date.now()
         return
       }
-      if (Date.now() - stampedAt < ROW_STALL_MS) return
+      const trailingId = msgs.findLast(m => m.role === 'user' && m.meta?.deliveryUnconfirmed)?.meta?.sendId
+      const runEpoch = selectSlotRunEpoch(state, chat.activeSlot)
+      const unconfirmedOnly = chat.pendingTurnSlot === chat.activeSlot && selectTrailingSendUnconfirmed(state)
+        && deliveryWarningsFor(chat.activeSlot).some(r => r.surface === 'page' && r.sendId === trailingId && r.epoch === runEpoch)
+      if (Date.now() - stampedAt < (unconfirmedOnly ? UNCONFIRMED_SEND_STALL_MS : ROW_STALL_MS)) return
       stampedAt = Date.now()
       const slot = chat.activeSlot
       /* What this client held when the stall was declared. A returned page that

@@ -257,7 +257,8 @@ async def api_kirocrew_agent_resolved_model(request: web.Request) -> web.Respons
             "worker_harnesses": worker_harnesses(cfg),
             # A pin to one of these runs the Bot on KAS, so its models are KAS's.
             "kas_pin_harnesses": kas_pin_harnesses(),
-            # Where such a pin lands: KAS, or the floor when a policy denies KAS.
+            # Where such a pin lands: KAS, or a harness that carries a Bot when a
+            # policy denies KAS ("" when none here does, and the pin refuses).
             "kas_pin_landing": kas_pin_landing(),
         }
         key: str | None = None

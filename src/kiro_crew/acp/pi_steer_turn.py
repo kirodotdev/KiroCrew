@@ -16,7 +16,9 @@ client reaches these entry points. Only a pi launch mints the channel; a strands
 launch sets the gate nonce too, which is why :func:`model_error` checks the backend.
 
 It also reads the extension's report of a failed model call (:func:`model_error`),
-which pi-acp never forwards, so the turn fails instead of ending as an empty reply.
+which names the provider and model, and fails the turn with it: pi-acp 0.0.35 ends
+that turn as an empty reply, and 0.0.36 with a JSON-RPC internal error carrying pi's
+text alone (:func:`raise_prompt_error`).
 
 Fields read: ``backend``, ``_pi_steer_channel``, ``_pi_gate_nonce``, ``_session_id``,
 ``_turn_done``, ``_cancelled``. Written: ``_last_steer_monotonic`` (:func:`steer`),
@@ -187,13 +189,30 @@ def model_error(client: AcpClient, msg: JsonRpcMessage) -> str | None:
 
 
 def raise_model_error(client: AcpClient, line: str) -> NoReturn:
-    """Fail the turn whose prompt answered ``end_turn`` after reporting *line*.
+    """Fail the turn with *line*, the extension's report of its failed model call.
 
     Raised through the shared classifier, as a JSON-RPC provider error would be, so
     its wording and transient verdict are every other harness's.
     """
     client._last_stop_reason = ""
     error = {"code": -32603, "message": "Internal error", "data": line}
+    _raise_acp_error(error, client._advertised_model_ids(), backend=client.backend)
+    raise AssertionError("unreachable: _raise_acp_error always raises")
+
+
+def raise_prompt_error(client: AcpClient, error: Any, line: str | None) -> NoReturn:
+    """Fail the turn whose prompt answered the JSON-RPC *error*.
+
+    *line* is the extension's report of the turn's failed model call, read on a pi
+    client only (:func:`model_error`); without one, *error* goes to the shared
+    classifier as on every backend. pi-acp 0.0.36 answers a failed model call with
+    pi's error text alone, as an internal error (-32603), so the report, which also
+    names the provider and model, is what that turn fails with, as when the prompt
+    answers ``end_turn``. Any other answer, such as pi-acp's authentication-required
+    one (-32000), still goes to the classifier, which reads it as a sign-in error.
+    """
+    if line is not None and isinstance(error, dict) and error.get("code") == -32603:
+        raise_model_error(client, line)
     _raise_acp_error(error, client._advertised_model_ids(), backend=client.backend)
     raise AssertionError("unreachable: _raise_acp_error always raises")
 

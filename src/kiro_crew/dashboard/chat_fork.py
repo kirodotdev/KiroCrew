@@ -776,6 +776,9 @@ def _shape_fork_child(
 
         new_slot.backend = slot.backend
         note_session_backend_pick(new_slot.key, slot.backend)
+    # A worker's conductor-chosen trigger list goes with the worker template the
+    # child keeps: set once at birth like the pick, so the birth save writes it too.
+    new_slot.trigger_skills = slot.trigger_skills
     new_slot.reasoning_effort = slot.reasoning_effort
     # Inherited beside the model it belongs to: the constructor takes `model` and
     # the routing choice is the other half of the same answer, so a fork of an

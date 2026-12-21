@@ -175,7 +175,8 @@ use:
   `memory.*` switches), `history_consolidation_lease.py` (the cross-process
   consolidation lease and the fence every durable write of a pass takes on
   it), `history_consolidation_selection.py` (which rows of an over-cap
-  semantic table a pass shows, under `memory.consolidation_selection`),
+  semantic table a pass shows, under `memory.consolidation_selection`, and
+  what each pool added),
   `history_consolidation_memory.py` (the semantic snapshot and the
   unseen-delete fence, lesson and structured-memory writers, the embed budget),
   `history_consolidation_skills.py` (auto-skill eligibility, detection,
@@ -322,7 +323,9 @@ takes positions from the yielded offsets.
 
 `ConversationLog.read_messages_chained_tail(key, limit)` answers the newest *limit*
 rows of `read_messages_chained` without building that index: it reads the end of
-the chain's newest file (the geometric tail read `recent` uses) and falls back to
+the chain's newest file (the geometric tail read `recent` uses, whose last growth
+reads the whole file when it is within the rotation budget, so a role-filtered
+`recent` never answers fewer rows than such a file holds) and falls back to
 the chained page read only when that file holds fewer than *limit* rows and the
 chain has other members. The open-tab restore reads a sidebar row's tail through
 it, so a row's boot cost follows the tail rather than the transcript.
@@ -340,7 +343,13 @@ When every row of the disk suffix carries a `meta.mid`, a row the window holds
 under an id that appears once there is served as the window's copy, as the
 no-limit route serves it, so an in-place edit not yet flushed (a variant switch)
 does not repaint the text it replaced. A suffix row no window row matches (another
-writer's append) is served from disk where it sits.
+writer's append) is served from disk where it sits. While an unrotated transcript is
+still exactly what the slot's last save wrote (`dashboard/slot_saved_suffix.py`: the
+save's append basis names the file at the page's revision, the same frozen prefix
+and every window row unchanged, a transient row after them such as a turn's `done`
+aside) and each durable window row carries its own
+`meta.mid`, the merge is given the window's durable rows as that suffix: it serves
+the window's copy of each of them anyway, so the page reads no suffix row.
 
 A poller of the newest page reads it incrementally (`dashboard/slot_detail_delta.py`;
 its callers are the app-sdk `ChatEmbed`, which issues the read on a poll and,
@@ -570,9 +579,12 @@ placement:
   freeze a thread's marker for good. No marker (a first visit), a marker whose row is
   gone (a reset or truncated thread, with no older history left to hold it: a boundary is
   never guessed), or a marker that IS the newest row (caught up) all answer "no run",
-  and the default bottom placement stands. Otherwise the run is the message after the
-  marker and the count of messages after it, over the rows with a server identity only:
-  the reader's own queued or optimistic send is theirs, not unseen. The run is a fact about the ENTRY: a
+  and the default bottom placement stands. Otherwise the run starts after the marker or
+  the reader's last confirmed own send, whichever is later, and counts only drawn rows
+  with a server identity. If a held sender could change the run, the entry waits for
+  attribution for up to `OWNER_WAIT_MS` (3 seconds) against the same snapshot of rows.
+  At the deadline, held rows do not move the boundary: a teammate's message stays
+  unseen, though the divider may appear above the reader's own held send. The run is a fact about the ENTRY: a
   message that arrives while the reader is present is live, not unseen -- it never
   opens a run, grows the count, moves the divider or lands the reader, whatever they
   were doing at the time.
@@ -948,7 +960,7 @@ order, and pins that no owner imports the facade:
 | `chrome.tsx` | the sidebar's shared drawing atoms, used by the row and the render owners: the open-in-tab click predicate, the open chat row's side-panel re-click (`reclickTogglesPanel` and `reclickDoubleClick`) and its tooltip (`reclickPanelTitle`, naming the live side-panel shortcut), all three re-exported from `lib/reclickPanelToggle.ts`, `DisclosureChevron` (the sidebar's one disclosure grammar), the folder and divider chrome (the pinned-section divider, the folder body geometry and the text-control classes), and `dateSegment`, the date-segment label the flat lane and the Older Sessions pane head their groups with |
 | `CrewGroups.tsx` | the per-machine group chrome: the `Local` header, each crew group's header, badge, offline note and tunnel-error notice, and the collapsed-crew set |
 | `rows.ts` | the row model: the one declaration of every filter dimension and what each consumer derives from it (`filteredSlots`, `listNarrowed`, the reveal registry), the status-chip predicates and badge counts, the one lane order, the drag freeze, the split of the filtered rows between the `Local` lanes and the crew groups (each crew group's rows, the folder hide applied), the flat lane, the tree's ungrouped rows and per-folder rows, the board's pool (local rows the folder filter does not conceal), the dormant split's gates, and each rendered row's `SessionRowView` and window |
-| `rowStatus.ts` | the row-status store: the open session, the crew window, the crew-parent mark, Split View, a failed open and the unread keys, which each row selects its own answers from (`useRowStatus`: active, reclick, crew parent, unread, and whether the row below is active, for its divider), and the narrow reads the body takes of it (`useRowStatusSelect`, `useActiveRowAmong`) |
+| `rowStatus.ts` | the row-status store: the open session, the crew window, the crew-parent mark, Split View, a failed open, Settings › Chat › Side panel › **Click Active Session to Open and Close Side Panel** turned off (chat config `sidePanelReclick`, read once by `ChatSidebar`) and the unread keys, which each row selects its own answers from (`useRowStatus`: active, reclick, reclick held (that setting off: a plain click on the open row does nothing rather than re-fetching its transcript), crew parent, unread, and whether the row below is active, for its divider), and the narrow reads the body takes of it (`useRowStatusSelect`, `useActiveRowAmong`) |
 | `search.ts` | the debounced backend session search, and the folder-name matches the search box adds |
 | `rowIdentity.ts` | origin-qualified identity for live and history rows, and the peer test on local folder state for the owners that hold their own lists |
 | `persistence.ts` | the browser-stored view preferences (lane, width, filters, fold sets, collapsed crews, pane height): every key except the four status-chip keys, which ride on `SESSION_FILTERS` in `filters.tsx`, and two keys declared beside their own logic (`mc-pinned-session-order` in `utils/pinnedSessionOrder.ts`, `kc-board-folder-collapsed:*` in `utils/boardFolderCollapse.ts`); the session sort is not among them, being gateway config (`dashboard.session_sort`, see `sessionSort.ts`); and the readers, defaults, validation and migrations of every key except the width and the pre-board width (`resize.ts`), the pane height (`history.ts`), and the status chips, the folders-shelved flag, the folders-unread-first flag (`mc-sidebar-folders-unread-first`) and the group-by-kind flag (`filters.tsx`); and the model filter's one key (`mc-session-model-filter`, its selection and direction) |
@@ -4096,13 +4108,21 @@ statement atomicity (WAL + `busy_timeout`) rather than application-level locking
 to `_MAX_SEMANTIC_PER_CONSOLIDATION` + `_MAX_EPISODIC_PER_CONSOLIDATION` rows and
 each embeds inline, so a degraded embedder made the pass cost N times one call's
 latency on an embed-pool worker every other embed consumer shares.
-`_write_structured_memory` therefore charges both tiers' store writes against
-`_EMBED_BUDGET_SECS_PER_PASS`. The first overrun latches for the rest of that
+`_write_structured_memory` therefore charges both tiers' inline embeds (and, on the
+episodic tier, the write that follows them) against `_EMBED_BUDGET_SECS_PER_PASS`. The first overrun latches for the rest of that
 pass: every remaining row is written with `defer_embedding=True`, which stores the
 same NULL-vectored row a failed embed already produces and leaves the vector to
 `backfill_missing_embeddings`. On the semantic side the same flag also takes the
 stale-episodic retirement down its text-only arm, the arm it already takes when an
-embed returns nothing. The deferral is logged once per pass, never once per row.
+embed returns nothing. The deferral is logged at INFO once per pass, never once per
+row: the default bulk embedding lane trips the budget on most passes, and the repair
+sweep heals it. `_EmbedBudget.storage` times the store part of each write on both
+tiers apart: the publication hold, whose transcript lock a live turn can hold, plus
+the write. The write embeds only when a V1 store must re-embed a retired value
+because the key's value or the embedding model changed under the pass. When that
+storage time alone reaches the same budget, the pass logs one WARNING, because
+deferral cannot fix a lock or disk stall. That timer arms no latch, so it never
+changes when a pass defers.
 
 ## Stop Events
 

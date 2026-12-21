@@ -29,6 +29,9 @@ from kiro_crew.dashboard.handlers.taskrunner import api_taskrunner_from_chat, ap
 from kiro_crew.taskrunner import TaskRun
 from kiro_crew.testing.wait import await_until
 
+# These tests start runs; a new install starts with Task Runner off.
+pytestmark = pytest.mark.usefixtures("task_runner_on")
+
 # ── AUTOSDE no-blocking-call-on-event-loop ──
 
 

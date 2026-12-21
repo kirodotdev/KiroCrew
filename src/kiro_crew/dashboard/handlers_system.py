@@ -250,6 +250,13 @@ def _mcp_events_at_start() -> bool:
     return preview_at_start()
 
 
+def _bot_messaging_at_start() -> bool:
+    """The bot_messaging switch as this gateway read it at start, policy aside."""
+    from kiro_crew.channel_host import bot_messaging_boot
+
+    return bot_messaging_boot.started_with_preview
+
+
 def _slack_v2_configured() -> bool:
     """Whether ``channel_servers.servers`` names at least one server (a config read)."""
     try:
@@ -313,6 +320,8 @@ async def api_status(request: web.Request) -> web.Response:
             "slack_v2_at_start": _slack_v2_at_start(),
             # The mcp_events switch as this gateway read it at start.
             "mcp_events_at_start": _mcp_events_at_start(),
+            # Whether this gateway runs bot messaging, which it starts at start only.
+            "bot_messaging_at_start": _bot_messaging_at_start(),
             # Whether config names a Slack v2 server: until it does, a restart starts none.
             "slack_v2_configured": slack_v2_configured,
             # Why the entry port was closed while the gateway runs; "" when it was not.
@@ -379,6 +388,11 @@ def _get_static_system_info() -> dict[str, object]:
         except Exception:
             # Not Apple Silicon, or no answer: keep the arch as reported.
             pass
+    elif sys.platform == "win32":
+        # platform.machine() names the process on Windows (kiro_crew turns its
+        # WMI source off), so an x64 build on Windows on ARM64 reads AMD64; name
+        # the host beside it, as the diagnostics bundle's machine: line does.
+        arch = system_windows_probes.windows_machine_label(arch)
 
     info: dict[str, object] = {
         "hostname": platform.node(),

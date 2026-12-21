@@ -594,7 +594,7 @@ class TestHumanOverrideHandler:
 
         assert "::error::" not in script
         assert "::warning::" in script
-        assert 'if [ -n "$failed_lanes" ]; then' in script
+        assert 'if [ -n "$manual_lanes" ]; then' in script
         assert "post_notice" in script
         assert "could not be re-run automatically" in script
 

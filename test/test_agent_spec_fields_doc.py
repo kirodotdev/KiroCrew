@@ -408,12 +408,13 @@ def test_prompt_section_states_the_v3_absolute_rule_crew_keeps_looser(doc_text, 
 
     kiro-cli's v3 on-disk loader refuses an absolute or ``~`` ``file://`` prompt. Crew's
     KAS resolver inlines it, because the app bridge writes an app agent's prompt in that
-    form, and the Kiro CLI launch pins the v2 engine, which reads it. The behaviour
-    half is executed, so a resolver that starts refusing the form, or a launch pinned
-    to another engine, fails beside the sentence saying otherwise.
+    form, and a saved Kiro CLI pick runs on KAS too, so no chat reaches a kiro-cli
+    launch. The behaviour half is executed, so a resolver that starts refusing the
+    form, or a stored ``"kiro"`` that stops reading as KAS, fails beside the sentence
+    saying otherwise.
     """
     from kiro_crew.acp.kas_agents import resolve_prompt
-    from kiro_crew.kiro_cli import KIRO_ACP_ENGINE
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, backend_from_stored
 
     prompt = tmp_path / "prompt.md"
     prompt.write_text("app prompt", encoding="utf-8")
@@ -426,7 +427,9 @@ def test_prompt_section_states_the_v3_absolute_rule_crew_keeps_looser(doc_text, 
     assert "Absolute file:// URIs are not allowed in agent prompts" in flat
     assert "`apps/bridges_agents.py`" in flat
     assert "as on kiro-cli;" not in flat and "as kiro-cli does;" not in flat
-    assert f"`--agent-engine {KIRO_ACP_ENGINE}`" in flat
+    assert backend_from_stored("kiro") == ACP_BACKEND_KAS
+    assert "A Kiro CLI pick runs on KAS too." in flat
+    assert "--agent-engine v2" not in flat
 
 
 @pytest.mark.parametrize(

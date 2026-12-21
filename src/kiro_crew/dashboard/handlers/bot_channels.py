@@ -86,16 +86,38 @@ def _preview_on(cfg: KiroCrewConfig) -> bool:
 def _payload(cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, Any]:
     from kiro_crew.channel_host.boot import STATE_DIRNAME, config_applied, config_denied
     from kiro_crew.config.paths import data_home
+    from kiro_crew.dashboard.slack_shared_access import bot_sender_views
 
     servers = getattr(getattr(cfg, "channel_servers", None), "servers", {}) or {}
     connections = bot_channels.connections_for(
         servers, bot, slug, data_home() / STATE_DIRNAME, config_applied(), config_denied()
     )
+    for row in connections:
+        if row["channel_type"] == "slack":
+            row["senders"] = bot_sender_views(row["allow_senders"], row.get("owner_id") or "")
     return {
         "preview": _preview_on(cfg),
         "channel_types": sorted(bot_channels.CHANNEL_TYPES),
         "connections": connections,
+        # What the owner field offers on a button: the built-in Slack's saved
+        # owner id, when there is one. The route is the owner's only.
+        "saved_owner_id": _saved_owner_id(cfg),
     }
+
+
+def _saved_owner_id(cfg: KiroCrewConfig) -> str:
+    """The saved ``KIROCREW_OWNER_ID`` when it is a Slack member id, else "". Blocking."""
+    from kiro_crew.config.loader import CRED_OWNER_ID
+    from kiro_crew.config.sections_slack import is_slack_user_id
+
+    try:
+        # propagate=False: a dashboard read must not re-seed os.environ.
+        value = cfg.load_credentials(propagate=False).get(CRED_OWNER_ID, "")
+    except Exception:  # noqa: BLE001 - a prefill that fails leaves the field empty
+        logger.debug("bot channels: could not read the saved owner id", exc_info=True)
+        return ""
+    value = str(value or "").strip()
+    return value if is_slack_user_id(value) else ""
 
 
 async def api_bot_channels_get(request: web.Request) -> web.Response:
@@ -194,7 +216,7 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
     """PUT /api/members/{slug}/channels/{kind} — add or edit one connection.
 
     Body ``{"member", "create": bool, "tokens": {<id>: <value>},
-    "allow_senders": [<user id>, ...]}``. The typed tokens go to the vault under
+    "allow_senders": [<user id>, ...], "owner_id": <member id or "">}``. The typed tokens go to the vault under
     this save's own names first, then the entry to ``config.json`` with
     ``secret://`` references; an edit that leaves a token out keeps the stored one.
     A refused or failed write drops this save's names. A written one deletes no

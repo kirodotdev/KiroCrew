@@ -108,6 +108,285 @@ default, the pure wheel, Windows, a source checkout) the Python server runs, so 
 entry's `command` is the same everywhere. The build stays opt-in until it has run
 against real Slack on each platform wheel.
 
+### Over the Kiro relay
+
+With `slack.transport: relay` (`channel_host/boot.py` `relay_mode`) every Slack entry
+(`channel_type` `slack`, `CHANNEL_REAL=1`) runs through the relay's shared app, never its
+own (`channel_host/slack_relay.py`; RFC
+[slack-relay-team-channels §8](../../request-for-change/rfc-slack-relay-team-channels.md)):
+
+- If the built-in Slack is not running, relay entries are not started and a warning
+  names them; they never fall back to their own app's Socket Mode.
+- The entry's own app settings (`SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_ENV_FILE`,
+  `SLACK_API_BASE`, `SLACK_RUST_SERVER`) are dropped before the vault is read.
+- The gateway serves one door on `127.0.0.1` (`BotRelay`), and hands each entry its
+  address and a random key of its own (`CHANNEL_SLACK_RELAY_URL`,
+  `CHANNEL_SLACK_RELAY_KEY`). The server takes the door as its Web API base and the key as
+  its token, opens no Socket Mode, and offers no file tools.
+- A channel is an entry's when one of its Bots lists it in `allow_conversations`; an empty
+  list claims none, and a `D…` id is never claimed. An entry that claims no channel
+  is not started; a warning names it and asks for a channel in its Bot's conversation list.
+  The relay's Slack door
+  (`slack/relay_inbound.py`) journals a claimed channel's envelope for that entry, fsynced
+  before its 2xx, instead of routing it to the built-in Slack. The door opens before the
+  channel host starts; until `start_channel_host` has returned, a channel the config's
+  entries claim (`slack_relay.configured_claims`) is answered 503, so the relay has Slack
+  send it again. Stopping an existing Bot relay restores this hold before closing
+  its door, so its channels never fall through to the built-in Slack during shutdown.
+  A new journal's directory entry and any newly created parent entries are synced
+  before its first 2xx (where the platform supports directory sync); failed syncs
+  are retried before a later append can succeed. A failed append records
+  the previous file size; the next append first truncates back to it under the writer
+  lock. A failed truncate keeps that size for another attempt; compaction waits until
+  the failed append has been removed. An unreadable journal logs its path and error
+  class once and stays unavailable for this run: appends raise `OSError`, polls return
+  no rows, and the file is untouched. Other servers' journals still start normally.
+  Malformed rows, including invalid UTF-8, are skipped individually on read without
+  rewriting newline-terminated file contents.
+- The door serves that journal as `events.poll` only after the workspace gate admits
+  the entry's channel; a refusal returns no rows and neither fetches nor compacts the
+  journal. The server's `relay_feed.RelayFeed` takes
+  each envelope through Socket Mode's own conversion, workspace and key checks into the
+  same `socket-journal.jsonl`. A row is live only when the gateway took it from the relay
+  in its current run. Each row records its channel; at startup, rows without a channel
+  or whose channel the entry does not claim are excluded and the kept rows rewritten
+  to disk, with the sequence number still taken from all rows read. Both that rewrite
+  and compaction retain a `kind: seq` marker when the kept rows end below that
+  sequence (including when none remain); a restart counts the marker but never serves it.
+  Compaction skips a rewrite that removes no rows;
+  a failed replacement logs a warning and leaves the rows available to poll.
+  After replacement, the journal's parent directory is synced; if that fails, the
+  replaced rows stay in use and the next append must complete the owed directory sync
+  before returning success (where the platform supports directory sync).
+  A server-side journal or cursor write failure logs `relay_take_failed` and retries
+  the poll after one second rather than stopping the server. A newly created child
+  journal syncs its parent directory after the file and before accepting the row.
+  `SocketFeed.take` attempts to truncate a failed append or directory sync back to
+  its original size under the writer lock, preserving
+  the original error if rollback also fails and retrying that truncate before the next
+  append. Its journal replacement waits while a rollback is owed; replacements fsync
+  the file and then its parent directory (where the platform supports directory sync).
+  The cursor advances
+  only after its file is written; already journaled envelopes are de-duplicated on retry.
+- Any other call goes on through the built-in Slack's relay client (host token, the
+  relay's method table) only when its `channel` or `channel_id` is a channel that entry
+  claims. When `auth.test` or `users.info` names no channel, the door tries that entry's
+  channels in sorted order until one answers `ok`, or returns the last answer.
+  `auth.test`'s `x-oauth-scopes` header is passed back. Nothing but `auth.test` leaves
+  before the relay door's workspace gate has passed. Before any inbound event supplies
+  a probe channel, the gate uses the outbound call's claim-checked channel for that
+  validation only, preserving an inbound channel set during it; concurrent outbound
+  probes serialize the temporary channel's set, validation and clear so no call borrows
+  another call's temporary channel. A missing relay door still refuses the call.
+  A 429 returns immediately without
+  trying another channel. A dropped connection returns the server's retryable
+  `ConnectionResetError`; timeouts remain non-retryable `relay_call_failed` errors.
+  The server's resend asks the posting policy again.
+- A server that takes nothing (it is down) holds at most 10,000 envelopes; past that the
+  relay door answers 503, so the relay has Slack send the event again. Appends also stop
+  at 12,000 retained rows (`MAX_PENDING + COMPACT_AT`), including consumed rows that
+  failed compaction leaves behind; polls and compaction attempts continue.
+- With `slack.transport: socket` none of this runs.
+
+## Kiro bot messaging (`kirocrew_channel_bot_messaging`)
+
+Kiro Crew's own local chat, shipped as a second channel server beside the Slack
+one: `src/kirocrew_channel_bot_messaging/`, a top-level package `kiro_crew` never
+imports, on the same `mcp==2.3.0`. There is no chat app behind it. Its store is
+one SQLite file (`bot_messaging.db` in `CHANNEL_STATE_DIR`): an `events` table that
+takes INSERT only (triggers abort UPDATE and DELETE) and a `cursors` table;
+channels, members, messages and reactions are views. WAL, a busy timeout and one
+`BEGIN IMMEDIATE` per check-then-write keep it safe when two processes open the
+file, so it takes no `server.lock`. On POSIX it exits once `CHANNEL_HOST_PID` is no
+longer its parent.
+
+- **Keys.** The bot tools (`list_conversations`, `read_history`, `send_message`,
+  `update_message`, `add_reaction`, `remove_reaction`) check membership against
+  the store on every call; `CHANNEL_ALLOW_SENDERS` is not read, so anyone in a
+  channel can speak to its Bots. As on the Slack server, a bot's model tools are
+  refused until the host's `set_posting` says yes; a routed event waits until the running
+  process has taken its bot's `set_posting` (`ServerProcess.posted_now`). `read_history` hands a Bot its
+  messages through the posture gate's text scrub (`{"args": ...}` lines, cut to
+  256 KiB each), the scrub the delivered turn gets, and refuses when the gate does
+  not answer. A reaction that is already so (a retried call, a Bot reacting twice)
+  writes no event (`Store.react`), so no second turn starts. A message id or
+  cursor is ASCII digits only. A third key, `CHANNEL_UI_KEYS`,
+  is the Crew API's: the host mints one per server and holds it
+  (`ChannelHost.ui_call`); the UI tools are `create_channel`, `add_member`,
+  `remove_member`, `post_as_person`, `react_as_person`, `set_listen_mode`,
+  `mark_read`, `list_channels`, `list_messages`, `channel_status` and
+  `chat_status`. `create_channel` takes the first members too and writes the
+  channel and its roster in one transaction (`Store.append_all`), `add_member`
+  of a member already in as that kind succeeds and writes nothing (decided inside
+  the write, so two tabs adding one Bot both succeed), and
+  `post_as_person` answers with the committed message, so the Crew API needs no
+  second read after either. `list_messages` pages: the Crew API reads up to
+  `TIMELINE_PAGE` (200) rows, the latest or, with `?before=<row id>`, the ones above
+  that row; the page shows "Show older" while a full page may have more above it,
+  and marks a channel read only once every unread message is loaded. With
+  `person` (the Crew API passes the owner), each message row carries `unread`:
+  whether it is another member's message past that person's read mark, read
+  just before the rows. The page takes its unread rows from that field, not from
+  the channel list's count, which is an earlier read: a reply that lands between
+  the two reads is in the rows and stays unread until its own row is shown. The
+  field is additive; against rows without it the page falls back to the count. Its state (key files, cursors, queue, store, routes) lives in its own folder,
+  `<data home>/channel-host/builtin` (`boot.BUILTIN_DIRNAME`), and its facade passes
+  `connect --builtin` to read its key file there, so a `channel_servers.servers`
+  entry named `bot-messaging` shares nothing with it.
+- **Events.** `events_poll` keeps the Slack tool's shape; its events follow
+  SEP-3415 (`{eventId, name, timestamp, data}`) as `message.posted`,
+  `reaction.added` and `member.changed`, each with the message's whole text
+  (at most `common.MAX_TEXT`; only the host polls events). The host scrubs that
+  whole text and then cuts it to `bot_messaging.EVENT_TEXT_MAX` for the Bot's
+  turn, so no cut splits a credential from the label the scrub finds it by; a
+  message cut short reaches the Bot's turn with the host's
+  note to read the rest with `read_history` and `before` one past its id (`bot_messaging.truncated_note`), which reaches it however many messages came since; `read_history` pages back with `before`, and the overflow notice names the first message it stands for. A Bot set to hear mentions only gets a `message.posted` only when it names
+  `@bot`. A poll for `message.received`, which the shim sends, gets every kind
+  under that name with `data.kind` telling them apart.
+- **Switches.** Kiro bot messaging has one Feature Preview, `bot_messaging`
+  (`dashboard.feature_previews.bot_messaging`, default off), and it is the only
+  switch it needs: it has no `FEATURE_PREVIEW_REQUIRES` row, so neither
+  `mcp_events` nor `slack_v2` is needed. Its own host polls its server's events
+  (`events_poll`), so the events it needs start with it; `mcp_events` (the auto
+  events shim for kit servers) and the `slack_v2` servers stay off until they are
+  set up. `bot_messaging.preview_on` is `edition_locks.preview_on`. There is no
+  `bot_messaging` setting. It is read at gateway start: `start_channel_host` calls
+  `bot_messaging_boot.start_bot_messaging`, which asks `preview_gate` and runs
+  Kiro bot messaging on a host of its own, with no `channel_servers` entry,
+  registering its stop with `pre_exec_stops` (`bot-messaging`). In Settings its
+  row sits under Channels and integrations, beside Slack v2, as a plain switch. Every Bot record is a bot of the server under its member slug, the owner is its
+  one person (`owner`), and a Bot made later gets its keys when it is first added
+  to a channel (the server restarts on its port with them; a child that read its
+  keys before a Bot was added is restarted again before it counts as ready,
+  `ServerProcess.keys_version`). Off: no server
+  starts, every `/v1/crew/bot-messaging/*` route answers the owner 404 `not_found`
+  (an app is refused first, 403 `owner_only`, on or off),
+  the Bot list shows no Channels section, and no channel session mounts its tools.
+  On, the routes are the machine owner's alone: a Shared Crew teammate, whom the
+  owner gate admits, gets 403 `owner_only` (`is_host_owner_dashboard_request`),
+  since a post there leads as the owner's.
+- **Routing seam.** `ChannelHost(routed={server: Routes})` replaces the fixed
+  `bot.session` with `Routes.route(bot, event) -> session`: one session per
+  channel per Bot, opened with `session_create` and the Bot's own chat as the
+  caller, so the Bot's memory and rules apply (`<data home>/channel-host/builtin/bot-messaging/routes.json`). The shim takes an event once it is in that session's queue
+  (`routing.Delivery`, written off the event loop to `<data home>/channel-host/queues/<server>.json`); each session drains its
+  own queue with back-off, so a busy session holds back only its own channel. A
+  wait behind the session's running turn ends when that turn ends (`Delivery._drain`
+  waits on it and on the queue's wake; the host hands it `boot.running_turn`); a hold
+  with no running turn backs off from 0.5 s to 30 s. A
+  failed write takes nothing: the shim keeps its cursor and offers the event again.
+  A full queue (`routing.QUEUE_MAX`) takes the event without queueing it, since a
+  refusal would stop the Bot's one feed and every other channel with it; once the
+  queue drains the session gets one note of how many it missed, which its
+  `read_history` holds. The count is written to the queue file (`__skipped__`)
+  before the event is taken, so a restart still sends the note. An event the
+  policy drops at delivery leaves the queue but is no delivery: the status keeps
+  its last delivery time and delay. An event
+  is routed and queued as one step under its channel's lock (`Routes.admit`), the
+  lock a replacement holds, so channel order holds across a replacement. A channel
+  no session can be opened for yet (the Bot at its session cap) queues under a
+  pending key (`routing.pending_key`), whose drain retries the opening, so the
+  Bot's one feed and its other channels never wait on it (the status lists such a
+  queue while it holds events, with no session and its error); while that queue holds
+  anything, the channel's new events join it, so none overtakes it. A membership event is
+  taken before routing and opens no session. The channels policy is asked before
+  routing too (`ChannelHost(pre_route=...)`, `boot.admit`): a conversation it refuses
+  is taken and opens no session, so it takes no seat of the Bot's cap, and a held
+  one stays unacked; the delivery asks again, for a policy changed while queued.
+  Routing (`pre_route(bot, event)`) and each delivery also ask the server whether
+  the Bot is in the channel now (`BotMessaging.is_member`): an event for a Bot
+  removed since opens no session, a Bot removed while its queue waited gets
+  nothing more of it (taken, `DROPPED`), and an answer the server cannot give
+  holds it.
+  A delivered event leaves the queue only once its removal is on disk: a failed
+  write is tried again with back-off (`last_error` says so, and nothing after it is
+  delivered meanwhile), never delivered again, and so is the note of skipped events.
+  While a closed session's backlog
+  moves, the new session is held (`Delivery.begin_move`, kept in the queue file
+  so a restart keeps it): it may queue newer events but hears nothing until the
+  backlog lands ahead of them; a backlog that empties another way (the policy
+  dropped it) lifts the hold, retried with back-off and again on resume. A queue
+  or route file that is there but cannot be read stops bot messaging's start
+  rather than reading as empty, so no write replaces it. A channel
+  session the owner closed is not waited on: the channel gets a new session
+  (`Routes.replace`), its route is written first, then the closed one's whole
+  queue moves to it in order (`Delivery.move`), and only then does the new
+  session's delivery start (`Delivery.wake`). Cut short between the two writes,
+  the backlog stays in the old queue, whose next pass finds the new route and
+  moves it then. A queued event waits while its server is not ready
+  (`ChannelHost._deliver_for`), so no Bot turn starts without it. The route and queue files are
+  read off the event loop (`Routes.load`, `Delivery.resume`). Each
+  delivery asks the same `channels` policy and posture leaf as any channel
+  server's (`boot.admit`). A membership change reaches no session. The way out is
+  held to the same leaf: the server asks `CHANNEL_POSTURE_GATE`
+  (`kirocrew_channel_bot_messaging/posture.py`) about the conversation each Bot
+  tool call names and refuses one the posture's `allowed_channel_ids` does not
+  allow, and `list_conversations` shows only the allowed ones.
+- **A channel session's approval mode.** A new channel session is put on `normal`
+  (`bot_messaging.settle_channel_seat`, through `tighten_slot_approval`, which
+  lowers that session alone and leaves the dashboard's YOLO on), never the Bot's own mode: the crewmate
+  seed would give it `trust` for a Bot that never chose one, and
+  `deliver_to_session` holds every message for a trusted session. A channel
+  message runs as an untrusted turn anyway, so this takes nothing away. A Trust
+  the owner presses on the session later stands and holds its messages.
+- **What a channel session reads.** A channel session runs on the Bot's worker
+  agent but with none of the worker's protocol: `bot_messaging_session.channel_session_spec`,
+  called from `mate_worker.worker_session_spec`, drops the worker's principles,
+  adds the channel brief (members from `<data home>/channel-host/builtin/bot-messaging/channels.json`), and mounts the
+  chat's facade while the Bot is in a channel (`<data home>/channel-host/builtin/bot-messaging/members.json`, written by
+  the host after each membership change). On a harness that reads the worker prompt
+  from the context block (claude, codex, pi), `agent_spec._crewmate_worker_prompt`
+  takes the Bot's additions from the spec before that rewrite
+  (`worker_session_spec(..., channel=False)`) and applies the rewrite to the whole
+  block; `bot_messaging_session.essentials_template`
+  gives its essentials the Bot's own template documents only. A message the owner
+  posted is led as the owner's (`bot_messaging.OWNER_LEAD`): only the gateway's
+  owner-only routes post as `owner`, with the UI key the host alone holds.
+  Everyone else's stays `[Channel message, untrusted]`. The chat file is writable
+  from a Bot's shell, so the lead also needs the gateway's own record of the post:
+  the owner's route announces it before posting (`BotMessaging.expect_owner_post`),
+  the post's id is bound by its first event or when the call returns, whichever is
+  first (`is_owner_post`, `finish_owner_post`), together with the digest of its
+  text, so a row rewritten in place under that id is not the owner's; the
+  announcement ends with the call. A row naming
+  `owner` that the gateway never posted, and any owner post queued across a
+  restart, reads as untrusted. The lead goes only to a
+  message whose sender is the person `owner` (`sender_kind`), no Bot record takes
+  the slug `owner` (`bot_messaging.bots_of`; a Bot's id is its member id, up to
+  80 characters, `settings.valid_bot_id`), and the `[` of anything in a
+  sender's text that reads as `[Channel message` (glued to a character, with
+  spaces, zero-width or punctuation inside) is rewritten to `(`, found in an
+  NFKC-folded copy with format characters removed (`_unheadered`) while the text
+  itself is delivered as written, CJK punctuation and all; every line after a sender's
+  first is indented (`bot_messaging._sender_text`), so no sender's text ever
+  starts a line of the turn and no sender can forge a header. Every sender's text,
+  the owner's included, is scrubbed (`redact_exfiltration_urls_then_credentials`,
+  as the built-in channels scrub a Bot's post) both in what a Bot's session reads
+  and in the owner's messages route, since a Bot can post with its own key past
+  the facade's scrub and a stored sender name proves nothing. Each Bot's key file names the Bot's own chat session
+  (`bot_messaging.bot_sessions`): the facade's two gates and the host's
+  `set_posting` loop judge that session, the `dashboard` surface every channel
+  session of the Bot shares, and `boot.bot_permitted` answers no for an empty
+  session. The facade entry carries the env the host
+  gives its gate commands (`host._gate_env`: `PYTHONPATH`, the profile and policy
+  inputs), since it imports `kiro_crew` and boots the same ceiling. When the Bot's own chat was never opened, the
+  host opens it as the Bots page does (`members_thread.open_member_thread`).
+- **Crew API.** `/v1/crew/bot-messaging/*` (`dashboard/crew_api_bot_messaging.py`), owner only,
+  in the Bot page adapter's shapes. The dashboard registers them from
+  `crew_api_bot_messaging_routes.py`, paths and stubs only: the implementation is
+  imported by the first request that finds the preview on, never at start.
+  An open channel is marked read only through the newest message its scroll pane
+  has shown whole, and nothing while the details drawer is open; the Bot chat it
+  covers stays mounted but inert, as does the conversation under the drawer; `GET /v1/crew/bot-messaging/status` gives connected,
+  the event log's head, the last delivery and error, and each channel session's
+  queue. The Bot page calls them through
+  `website/src/pages/members/botMessaging/botMessagingHttpApi.ts`, polling every 2 s, and
+  shows its Channels only while `bot_messaging` is on. An open channel covers the
+  Bot's chat column; members, listen modes and delivery status are a drawer behind
+  the header's (i), and the side panel is hidden while a channel is open.
+- **Approvals.** A Kiro bot messaging bot's tool prompts are answered in the dashboard, as
+  every channel server's are (below).
+
 ## What the bot sees
 
 A bot gets a channel's tools only when its agent spec lists the stdio facade for
@@ -134,7 +413,12 @@ file): its `capabilities.messaging` grant and its `channels` member for the entr
 error and sending nothing, and it passes every string argument through
 `redact_exfiltration_urls_then_credentials`, the scrub the built-in channel posts
 get. A bot the entry does not name has no key: `connect` exits 2 with one line and
-the session has no such server.
+the session has no such server. Every request carries the bot's key, and the facade
+read the URL once, so each connection it opens writes nothing until the server that
+accepted it runs as the facade's own OS user, read from that connection's own server
+end (`platform_compat.loopback_peer_is_this_users`), never from whatever listens on
+the port by then; a server of another user, or one whose owner cannot be read, fails
+that request as unreachable, and the key is not sent.
 
 The server filters `tools/list` per bearer key, so a bot lists only model tools
 (send, reply in a thread, edit, react, read history, and the like), and its
@@ -204,6 +488,50 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   per-conversation and per-thread backfill marks are saved to `socket-journal.jsonl.marks`
   before a compaction drops the rows behind them, so a restart still re-reads a
   quiet conversation.
+- **Slack backfill and reconnect bounds.** A link that keeps breaking must not
+  become a storm of Slack calls (`socket_feed.py`). One backfill runs at a time;
+  hellos that come during it ask for one more, which starts no sooner than 300 s
+  after the last ended. Each hello immediately saves its starts as gaps, keeping
+  the older start, so live arrivals and restarts cannot move past unread messages.
+  Passes read saved gaps, conversations and threads from one list in the order
+  saved; a thread a history read finds joins that list, and a hello during a read
+  keeps that gap for the next pass.
+  The opt-in start window is listed once for a hello and starts at that hello's
+  time, however late the pass runs. While a listing request is pending, the window
+  keeps the oldest hello's time and leaves alone only the conversations the feed
+  holds a mark for and has pinned. A conversation with a gap and no mark gets the
+  window's start when its own is newer or gone. A listing that timed out is asked
+  again in the next pass, from the same time, and the pass reads the gaps it has
+  meanwhile. A listing Slack refused is not asked again until the next hello.
+  Its calls are 1.5 s apart, through a client that does not retry an HTTP 429.
+  On a later page of a gap, the feed waits for Slack's `Retry-After` and retries
+  that page, keeping the pages read in memory, at most three waits per page.
+  A 429 on the first page or after those waits ends reads of that method for the
+  pass; the other method continues. The next pass runs after the longer of the
+  rest and all Slack `Retry-After` deadlines, as does a pass a timeout ended.
+  A gap whose read fails stays saved and is asked once per paced pass; passes
+  are at least 300 s apart. Only a gap Slack answers `thread_not_found` for is
+  dropped at once; the thread's tracking marks stay, so it is read on the next
+  connect. A gap whose read timed out moves behind the others, thread gaps
+  included, so a history read that keeps timing out does not hold back the thread
+  reads. A rate-limited gap keeps its place. Deleted threads' gaps stay
+  absent on retries; the next hello pins their tracked threads again.
+  The feed reconnects for as long as it runs: after a session that ended
+  within 60 s (a failed connect included) the wait doubles from 5 s to 300 s, and
+  a session that lasted ends the row. Session time starts when the first connect
+  returns or a reconnect attempt finishes, whether that attempt succeeds or fails. Each reconnect, Slack's own `disconnect`
+  refresh included, opens a new `slack_sdk` client and then closes the old one,
+  from a thread of the feed's own, and the SDK's own reconnect is off: CPython
+  3.12's `ssl` leaves a real connection error on the thread that met it, which
+  then reads "no data yet" on every later socket as that error, and the SDK
+  reads all of one client's sessions on one thread. The log holds one `backfill_pass` line per
+  pass and one `socket_reconnect` line per reconnect, each line with its UTC
+  time. The `socket_reconnect` line says why the session ended: `cause`
+  (`slack_disconnect`, `socket_error`, `session_dead` or `connect_failed`),
+  `reason` (Slack's own one-word `disconnect` reason, or an error's type and
+  errno, never a message text) and `lived_s`. `slack_sdk` logs warnings and
+  errors only; a socket error's frames are logged at most every ten minutes
+  (`socket_error`).
 - **Sender check.** In the server, per bot, deny by default:
   `bots.<bot>.allow_senders` lists the chat user ids the bot hears. `"*"` is every
   person, never a bot: another app's or bot's post (`bot_id`, or subtype
@@ -239,10 +567,13 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   entry bound to a `"session"` key by hand gives no grant, as the decision covers
   a Bot's own chat), the sender's id is written in the
   Bot's `allow_senders` (a sender heard only through `*` does not count), it is
-  a person's plain message, and the running Slack server received it itself. The
+  a person's plain message, and the running Slack server read it from Slack
+  itself: off its socket, or from Slack's history when it reads what was said
+  while no socket was open (a backfill). The
   gateway runs on Linux and the Slack server is the Python one: elsewhere, and
-  with the Rust build, no message is proven live. Anything else, a restart in
-  between included, still arrives, as an untrusted turn (Delivery, below).
+  with the Rust build, no message is proven live. Anything else, a message the
+  server journaled before a restart included, still arrives, as an untrusted
+  turn (Delivery, below).
   The chat's Trust counts however it was set: a Bot that has no mode set opens
   its chat in Trust, as its Settings page shows, and that Trust counts for such
   a turn too. Nothing about the Trust is judged when the message is delivered;
@@ -302,21 +633,30 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
     nothing, since the server could as well exit just after it while the turn
     runs on. A message the session cannot take yet is held, and the shim takes
     it again from a new poll under the start then running.
-  - **`live: [bool, ...]`**, one per event in the page's order: the server took
-    that message off its own connection to the chat app in this process. No
+  - **`live: [bool, ...]`**, one per event in the page's order: the server read
+    that message from the chat app itself in this process. No
     list, one of another length, or a value that is not `true` marks none; a Stop
     press is never marked. The Python Slack server keeps the mark in memory only:
-    `SocketFeed._live` holds, by `update_id`, the message of each row it took off
-    the socket on its first delivery, and `Inbox._live` holds each event object
+    `SocketFeed._live` holds, by `update_id`, the message of each row
+    `SocketFeed.take` journaled in this process (a socket envelope, one Slack
+    sent again whose first delivery was not journaled, a message a backfill read
+    from Slack's history), and `Inbox._live` holds each event object
     built from one with its record as built. A row or an event whose record
     differs from the kept one is not live. Nothing is saved, and nothing is read
     from `inbox.json` or the journal, which a chat outside Kiro Crew's own sandbox
-    can still write.
+    can still write. Such a chat can also write the backfill marks
+    (`socket-journal.jsonl.marks`) and the journal: with both changed and the
+    server restarted, a backfill reads an old message again from Slack and marks
+    it. That replays a listed sender's own earlier words to the Bot once more; it
+    names no sender Slack did not. No time limit guards it: a message sent while
+    the server was down must follow the Bot's Trust too. The host's
+    events shim drops an event id among the last 2,000 it handed on
+    (`EventsShim._seen`, kept in memory only).
   - **`workspace`**: the organization, else the workspace, the server's token
     signed in to (its own `auth.test`).
 
-  So a message read back after a server restart, one read from Slack's history
-  (a backfill), an envelope Slack sent again, and every event of a server that
+  So a message read back from the journal or `inbox.json` after a server
+  restart, and every event of a server that
   hands over no secret (the Rust build, any server off Linux) starts an
   untrusted turn. So does an entry that does not talk to the chat app itself
   (no `CHANNEL_REAL=1`): one pointed at a loopback stand-in hears whatever
@@ -341,9 +681,21 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   the Socket Mode connect then fails, is refused by the `channels` policy or
   never runs, and none after a disconnect or a reconnect that fails. Slack
   through the relay door never says yes.
+  The check is also handed the entry's own owner id (`bots.<bot>.owner_id`, which
+  only the owner writes, on the Bot's Slack card), for a Bot that has its own
+  Slack app and no built-in Slack: the sender is the owner when that id is a
+  Slack member id (`config.sections_slack.is_slack_user_id`), the sender is the
+  same member (`shared_access.is_owner_id`, the same `U`/`W` rule) and the server
+  proved a workspace. That workspace is the organization, else the team, the
+  entry's own token signed in to (`server.py`, MAC-vouched by the shim), and the
+  server drops every envelope from another team (`socket_feed`), so the id is
+  matched only in the one workspace the owner's own token named. An unset or
+  malformed id, another chat app, or a page that proved no workspace names
+  nobody; an entry that names no owner id answers exactly as before.
   The host asks it only for a message whose turn already follows the grants. No
   saved owner id, another chat app, another workspace, or a built-in Slack that
-  is not connected heads the line `allowed sender` instead. A display name and
+  is not connected (on an entry with no owner id of its own) heads the line
+  `allowed sender` instead. A display name and
   the text are never read for either answer. The default check names nobody.
 - **Delivery.** `channel_host/deliver.py` frames the event as
   `[Channel message, untrusted] [<server>:<conversation> thread:<id>] [msg <id>] <user>: <text>`
@@ -365,7 +717,10 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   record (`slack/sender_label.py`, `role_and_name`) only for a message the host
   proved, by the one answer that decides the turn's grants (`proven_listed`), and
   only when the server's proven workspace is the built-in Slack's own, whose member
-  ids the record holds. Such a sender reads `member` or `guest` with the name the
+  ids the record holds. While the built-in Slack is not connected, an entry whose
+  own `owner_id` is a well-formed member id is the owner's own Slack, so the record
+  is read against the workspace that entry's server proved; a connected built-in
+  Slack keeps its own workspace. Such a sender reads `member` or `guest` with the name the
   owner gave. Every other sender reads as a guest with no name, and the record is
   not read: one heard only through `*`, a reaction, a button press or an app's post,
   a message the server did not mark live or no longer vouches for, a test entry,
@@ -410,7 +765,8 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   `agent.kas_workflows` on a Kiro Agent gateway; off by default, its switch
   hidden). A workflow step follows its chat's Trust or YOLO whatever turn started
   the run, so the host passes `hold_under_grants` for chat messages then
-  (`boot.workflows_on`, read per message from the live config), and
+  (`boot.workflows_on`, read per message from the live config; Kiro bot
+  messaging's delivery in `bot_messaging_boot` passes it too), and
   `deliver_to_session` holds an untrusted one. The same hold applies in a chat
   whose session was started with the workflow tools and keeps them after the
   switch is turned off (`deliver._session_has_workflows`, asked by the key the
@@ -421,7 +777,15 @@ chat app -> server queue (cursor, sender allow list) --events_poll--> events shi
   or the session's own per-chat YOLO (`deliver._yolo_holds`); another chat's own
   YOLO holds nothing here. A session that cannot
   take it (closed, no dashboard) leaves the cursor before that event, and the shim
-  retries with back-off.
+  retries with back-off: the wait doubles from 0.5 s to 30 s (`shim.RETRY_FIRST_SECS`,
+  `RETRY_CAP_SECS`) and starts again from 0.5 s once an event of the page was
+  taken before the held one (`EventsShim.run`, the auto events shim's too). A wait
+  behind a running turn ends when that turn ends: the host hands the shim the
+  chat's running turn (`boot.running_turn`, the slot's task; the auto events shim
+  gets the same for the session it wakes), read as the message
+  is refused, and `EventsShim._wait_held` waits on it and the timer. A hold with
+  no running turn (a closed or paused session, a live grant) waits the timer out.
+  Whether the message is taken on that try is still `deliver_to_session`'s answer.
 
 ## Auto events shim (prototype)
 
@@ -575,7 +939,8 @@ Bot session -> harness has events? --no--> kit server has events? --yes--> liste
   `config.loader._session_work_dir`; the probe cached per entry and dir), `KIROCREW_` keys dropped,
   and set on the child after the wrap. The loader keys
   `sanitize_spec_env` refuses (such as `PYTHONPATH`) are set inside the sandbox
-  through `env`. Any probe error is a cached failed probe, so one bad entry never
+  through `env`; with no `env` program, or for a Windows `.cmd` or `.bat` server, which
+  must head its `cmd.exe` line, they go on the child's own environment. Any probe error is a cached failed probe, so one bad entry never
   stops the pass for the others. A server that should poll its upstream once
   shares state between copies itself: the GitHub server does when the entry sets
   `CHANNEL_STATE_DIR` (one leader polls GitHub; the shim's copy follows and reads
@@ -625,6 +990,13 @@ decision through, rather than on a second relay.
   On one uid the bot's own shell can still read the key file and the server's
   `/proc/<pid>/environ`; the OS sandbox is the boundary for that, as for every
   local MCP server.
+- A key goes only to a server run by the gateway's own OS user, the user the key
+  files are restricted to, judged on each connection's own server end before
+  anything is written on it: readiness, each respawn's readiness, the events shims,
+  `set_posting`, the UI calls (`ChannelHost.ui_call`), and the bot facade. Another local user who binds the server's
+  port first, before a start or in a respawn gap, gets no key file and no key. A
+  server of the gateway's own user is not refused: it can read the key file anyway,
+  and the OS sandbox is the boundary there.
 - The server and host run outside the agents' sandbox, and an agent can write
   in the data home, so their state writes never follow a link planted there: a
   replaced file is written through `atomic_write` (a random `O_EXCL` temp renamed
@@ -659,12 +1031,20 @@ passes that member to the server as `CHANNEL_TYPE`, and the shipped Slack server
 refuses to start on real Slack unless it is `slack`, so naming an entry otherwise
 cannot move it out from under an administrator's Slack deny or posture. The host starts each server in its
 own process group on a free loopback port, writes the key file once it listens
-(a failed write reaps the child). Every 30 s it asks the `channels` policy for the
+(a failed write reaps the child). It listens only when a connect to the port
+succeeds and the server that accepted that connection runs as the gateway's own OS
+user (`platform_compat.loopback_peer_is_this_users`, which on Linux reads the
+socket's owner, since the shipped server is non-dumpable by then and its descriptors
+are closed to the host); a server of another user, or one whose owner cannot be read, is logged
+and the start fails like one that never listened. Every 30 s it asks the `channels` policy for the
 entry's `channel_type` and stops a server whose app is now denied, starting it again
 once allowed, so the deny holds on the server itself, not only in the facade. It
 respawns it with back-off (1 s doubling to
 60 s) when it exits; keys and the port are kept across a respawn, because a running
-facade holds the URL it read once. Any exception from one server's start or wait,
+facade holds the URL it read once. What keeps the host's own calls to the server
+(each bot's events shim, `set_posting`, the UI calls) and their key from a port that changed hands
+is that each new connection their client opens is checked the same way before a
+request is written on it. Any exception from one server's start or wait,
 or from one bot's events poll, is logged and retried with back-off, never raised:
 every server and shim runs in one `TaskGroup`, so a raise would stop them all. `stop_channel_host`, called from `_shutdown` before the MCP
 broker stops, cancels the host, which stops every server
@@ -675,7 +1055,9 @@ exec, which skips `_shutdown`, does not leave a server holding its state lock.
 ## The Bots page
 
 While the preview is on, a Bot's Profile card has a Channels group
-(`website/src/pages/members/BotChannelsSection.tsx`). It adds, edits and removes
+(`website/src/pages/members/BotChannelsSection.tsx`); while it is off the group is
+one row that names the preview and leads to Feature Previews, and a build that
+locks Feature Previews shows nothing. It adds, edits and removes
 one connection per chat app per Bot, through the one writer for those entries:
 
 | Route | Who | Does |
@@ -696,7 +1078,14 @@ server reads the bot's own user id from `auth.test`, so the page does not ask fo
 it), and `bots.momo` is `{"bot": "momo", "allow_senders": [...]}`, plus
 `"allow_conversations": [...]` when the dialog's channels field holds ids (an
 empty field writes no key: every conversation; a save that leaves the field out
-of its body keeps the stored list). Each save stores
+of its body keeps the stored list), and `"owner_id": "U..."` when the dialog's
+**Owner's Slack ID** field holds one (a `U` or `W` member id; an empty field
+writes no key; a save that leaves it out keeps the stored one). The dialog
+offers the saved `KIROCREW_OWNER_ID`, when it is a member id (the read's
+`saved_owner_id`), behind a **Use <id>** button and never fills it in unasked: it is
+a member id of the built-in Slack's workspace, which may not be the app's. The id is not added to `allow_senders`: the hint asks the owner to list it there
+too, so what the Bot hears stays the sender list as typed. No Slack message, agent tool or Bot writes it:
+this route is its one writer, owner only and from the gateway's own machine. Each save stores
 the tokens it was given under its own `<rev>` before the entry is written, and the
 entry is built under the config lock, keeping the reference of a token left out.
 A save the config write refuses (a second tab's create, a hand-written entry)
@@ -719,7 +1108,26 @@ entry, and a save made while the gateway was starting is not in it, so neither
 the key file's age nor a clock is the test. An entry the `channels` policy denied
 at start (`boot.config_denied`) reads `denied` instead, never `restart_needed`, and
 its row says the organization's policy turned it off. While a row needs a restart, the group asks
-again every 15 s, since nothing announces a key file. A save the config floor
+again every 15 s, since nothing announces a key file, and shows the About tab's
+two-step Restart button (`POST /api/restart`) under the group.
+
+A Slack row also carries `senders`, one `{id, name, role, status}` per listed id
+(`dashboard/slack_shared_access.py::bot_sender_views`, beside the one other reader of
+the people record outside `slack/`), from the same reads a Bot turn makes
+(`deliver._role_block`): `status` is `owner` (the built-in Slack's owner id),
+`applied` (on Share Slack access: the people record's role), `not_shared` (not on
+that list: a guest), `sharing_off` (on the list, but its switch is off: a guest) or
+`builtin_off` (the built-in Slack is not connected and the entry names no owner
+id, so no record is read: a guest). An entry's own `owner_id` reads as `owner` too. `name` is the one the owner gave in the
+people record, shown over the id whatever the status. The dialog lists them under
+"Who it listens to", folded by default behind a "Saved senders" header with the count, each row
+the same three columns (name or "No name", id, role or reason), with a link that opens Share Slack access in a new tab, so the
+dialog's unsaved edits stay. The field takes member ids
+or Slack profile links (`pages/settings/slackMemberInput.ts`, shared with Share
+Slack access); a link is saved as the id in it.
+shortcut: the Bot app's own workspace is not known to the dashboard, so a sender
+of a Bot app in another workspace reads `applied` though its turn gets `guest`;
+the dialog says roles need the built-in Slack's workspace. A save the config floor
 refuses (`ConfigWriteRefused`, such as a change outside Kiro Crew awaiting
 review) answers 409 with its code and drops this save's tokens. The edit dialog's
 footer holds Remove and Save; the dialog's own close button cancels.
@@ -774,6 +1182,13 @@ the base on.
   dependents; like Slack v2's row it shows the restart pill and a restart button
   while its saved value differs from `mcp_events_at_start` on `/api/status`
   (`auto_boot.preview_at_start`), since both are read only at gateway start.
+  The Bot messaging row does the same against `bot_messaging_at_start` (the
+  switch as this gateway read it at start, `bot_messaging_boot.started_with_preview`,
+  whatever the channels policy then allowed), so a reload after an unapplied flip
+  still shows the restart pill and a policy refusal never asks for a restart.
+  The routes agree: a start the policy refused answers 503 "bot messaging is
+  blocked by the channels policy" (`bot_messaging.not_running_message`), and
+  only a gateway that never started it says a restart applies it.
 
 ## Settings
 
@@ -806,5 +1221,13 @@ only through `*`, the look-alikes, the owner's label),
 catalog, the grant and the routes) and `test/test_channel_host_auto_events.py` (the
 auto events shim: both detections, the decision table, the spec shim's cursor, the
 supervisor); `test/channel_slack/` for the Slack server, and the crate's own
-`cargo test` for its Rust build. The `scripts/channel_slack/e2e_*.py`
+`cargo test` for its Rust build. Kiro bot messaging: `test/channel_bot_messaging/`
+(the store and feed, and the server over real HTTP: two bots and a person, a
+removed bot refused, `set_posting`, a second process on one store),
+`test/test_channel_host_bot_messaging.py` (the previews, routing and queues, the channel
+session's tools and prompt, a never-opened Bot, the routes),
+`test/test_channel_host_bot_messaging_delivery.py` (the line a Bot reads, the owner
+lead, a membership change) and
+`test/test_channel_host_bot_messaging_gateway.py`, which starts the real server from
+boot with no config entry. The `scripts/channel_slack/e2e_*.py`
 runs start real processes and are not pytest tests.

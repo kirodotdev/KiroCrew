@@ -281,14 +281,14 @@ full suites are CI's job and the Phase 3 poll is the authority on them. Read
      checks each apply to some diffs: read `references/phase-2-gates.md` and run every one
      that applies to this diff.
 
-2. **Local review — one read-only, model-pinned subagent per profile
-   reviewer**, briefed by `local_review.py --base refs/remotes/origin/<base>` from CI's own
-   workflows. Read `references/local-review.md` before you dispatch them: the
-   launch batch, exit 40, model fallback and the read-only charter. On exit 40, brief
-   from `references/fallback-charters.md`.
+2. **Local review — one subagent per profile reviewer**, briefed by
+   `local_review.py --base refs/remotes/origin/<base>` from CI's own workflows, on the
+   full diff of the exact head you push, before every push. Read
+   `references/local-review.md` first (lanes, GPT samples, `--screenshot`, body draft).
+   On exit 40, brief from `references/fallback-charters.md`.
 
 3. **Reconcile, fix, re-verify.** Apply the three questions to every finding. **Sweep each one before you edit:** write its class, a `git grep` pattern and every site to `<git-dir>/prepare-pr-sweep.md` (`references/seam-protocol.md`) and fix the whole class in one amend. Dedupe, then fix all legitimate Critical/High that are also proportional (plus any `blocking: true` AUTOSDE hit). Amend the single commit by name (`push_guard.py --amend -- <path>...`), re-run the gates, and dispatch **one focused verifier** (given the original blockers + before/after SHAs) to confirm they are closed with no new Critical/High. **After any amend that changed the diff, re-run `diff_signals.py --check-body` and rewrite the PR body from the whole diff.** Rewrite, do not append.
-4. **Repeat 1 and 3** (step 2 runs once per Phase 2 entry) until locally green, the inner cap (then cut: `references/time-budget.md`), or a stall. Set `REVIEWED_SHA=$(git rev-parse HEAD)` only once the verifier clears that exact commit. If a verified blocker cannot be resolved, hand it to the user — never push a known-red commit.
+4. **Repeat 1 and 3** until locally green, the inner cap (then cut: `references/time-budget.md`), or a stall. Then run step 2 once more on the final head; at most 3 step-2 rounds per head. Set `REVIEWED_SHA=$(git rev-parse HEAD)` only once that round clears that exact commit. If a verified blocker cannot be resolved, hand it to the user — never push a known-red commit.
 
 ### Phase 3 — Push & check
 
@@ -314,6 +314,7 @@ identical tree. Read `references/rerun-red.md` first.
 2. **Create/update the PR** from Phase 1 step 5's checked body file, as
    `references/body.md` (*create or update the PR*) says; verify the body landed.
 
+
    **Then report the PR's full `https://.../pull/<n>` URL in your chat message.**
    **Prepare-only stops here** after one `pr_status.py` snapshot.
 
@@ -333,7 +334,7 @@ identical tree. Read `references/rerun-red.md` first.
    `green_age.py --pr <n>` first, as `references/triage.md` (*green-age*) says.
    **Green: do NOT push.**
 
-   Then `python3 $SKILL_DIR/scripts/pr_status.py <pr#> --reviewers <profile reviewer names>`.
+   Then `python3 $SKILL_DIR/scripts/pr_status.py <pr#> --reviewers <stamped lanes>`.
    **Always pin the fleet** (Kiro Crew: `--reviewers gpt,opus`): bare `pr_status.py`
    runs discovery mode, where a lane that never posted passes silently.
 

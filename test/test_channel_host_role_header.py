@@ -114,20 +114,22 @@ async def _host(
     real: bool = True,
     allow: tuple[str, ...] = (OWNER, ANA, SAM, ZOE),
     by_session_key: bool = False,
+    entry_owner: str | None = None,
 ) -> AsyncIterator[tuple[Callable[[dict[str, Any]], Awaitable[Any]], Sent]]:
     """The running host's delivery callback for one Bot, and what it handed the session.
 
     *channel_type* is the chat app the server's entry names, *real* whether the entry
     talks to the chat app itself, *allow* the Bot's list of senders. The entry names a
-    Bot; *by_session_key* binds it to the chat's session key by hand instead. Each entry
-    of the list is the text and whether the turn follows the chat's grants.
+    Bot; *by_session_key* binds it to the chat's session key by hand instead.
+    *entry_owner*, when given, is the owner id the Bot's card wrote on the entry. Each
+    entry of the list is the text and whether the turn follows the chat's grants.
     """
     captured: list[Any] = []
     sent: Sent = []
     release = asyncio.Event()
 
     class FakeHost:
-        def __init__(self, *args: Any) -> None:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
             captured.extend(args)
 
         async def run(self) -> None:
@@ -160,16 +162,20 @@ async def _host(
                 "momo": {
                     **({"session": "dashboard:s"} if by_session_key else {"bot": "Momo"}),
                     "allow_senders": list(allow),
+                    **({} if entry_owner is None else {"owner_id": entry_owner}),
                 }
             },
         }
     }
     orch = SimpleNamespace(_cfg=cfg, _channel_host_task=None, dashboard_state=None)
-    # What the gateway hands the host: Slack's owner id in its own workspace, nothing else.
+    # What the gateway hands the host: Slack's owner id in its own workspace, or the
+    # entry's own owner id in the workspace its server proved.
     await boot.start_channel_host(
         orch,
         lambda member: True,
-        lambda member, user, workspace: (member, user, workspace) == ("slack", OWNER, WORKSPACE),
+        lambda member, user, workspace, entry_owner: member == "slack"
+        and bool(workspace)
+        and user == (entry_owner or (OWNER if workspace == WORKSPACE else "")),
     )
     host_deliver = captured[2]
     try:
@@ -386,3 +392,51 @@ def test_a_look_up_that_fails_reads_guest(shared: Any, monkeypatch: pytest.Monke
 
     monkeypatch.setattr(people, "resolve", broken)
     assert _line(_message(ANA)).startswith(guest)
+
+
+#: The Bot's own app, in a workspace the built-in Slack is not signed in to.
+BOT_WORKSPACE = "T0BOTAPP"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("built_in", ["none", "elsewhere"])
+async def test_an_entry_that_names_its_owner_reads_the_record_in_its_own_workspace(
+    built_in: str, shared: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A Bot with only its own Slack app: the owner id on its card names the owner, and
+    with the owner known the record is read in the workspace the app's token proved.
+
+    A connected built-in Slack in another workspace keeps its own: the record's ids
+    are that workspace's, so a sender of the Bot's app reads as a guest there.
+    """
+    monkeypatch.setattr(enterprise, "_workspace_connected", built_in != "none")
+    allow = (ANA, SAM, "U0BOTOWNER")
+    hosted = _host(monkeypatch, tmp_path, allow=allow, entry_owner="U0BOTOWNER")
+    async with hosted as (send, sent):
+        for user in (ANA, "U0BOTOWNER", SAM):
+            assert await send(_message(user, workspace=BOT_WORKSPACE)) is True
+        # The same sender, from a page whose workspace the server did not prove.
+        assert await send(_message(ANA, workspace="")) is True
+    ana = "[role member, named Ana Lopez by the owner] " if built_in == "none" else "[role guest] "
+    assert sent == [
+        (f"{PROVEN}{HEAD}{ana}{ANA}{TAIL}", True),
+        ("[Channel message, owner] " f"{HEAD}[role owner] U0BOTOWNER{TAIL}", True),
+        (f"{PROVEN}{HEAD}[role guest] {SAM}{TAIL}", True),
+        (f"{PROVEN}{HEAD}[role guest] {ANA}{TAIL}", True),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entry_owner", ["", "U", "B0BOTOWNER", "not an id"])
+async def test_an_entry_with_no_well_formed_owner_id_reads_no_record_off_the_built_in_slack(
+    entry_owner: str,
+    shared: Any,
+    lookups: list[tuple[str, int]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(enterprise, "_workspace_connected", False)
+    async with _host(monkeypatch, tmp_path, entry_owner=entry_owner) as (send, sent):
+        assert await send(_message(ANA, workspace=BOT_WORKSPACE)) is True
+    assert sent == [(f"{PROVEN}{HEAD}[role guest] {ANA}{TAIL}", True)]
+    assert lookups == []
