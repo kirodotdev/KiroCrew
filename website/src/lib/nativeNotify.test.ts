@@ -13,6 +13,7 @@ vi.mock('./electron', () => ({
   },
 }))
 import { isEmbeddedPane } from './embedded'
+import { setNotificationClickHandler } from './notificationClick'
 import {
   NATIVE_NOTIFY_MAX_BODY,
   NATIVE_NOTIFY_MAX_TITLE,
@@ -33,6 +34,7 @@ function stubNotification(permission: 'granted' | 'denied' | 'default', throwing
     static permission = permission
     static requestPermission = vi.fn()
     onclick: (() => void) | null = null
+    close = vi.fn()
     constructor(title: string, options?: NotificationOptions) {
       if (throwing) throw new TypeError('Illegal constructor')
       CONSTRUCTED.push({ title, options })
@@ -194,6 +196,25 @@ describe('nativeNotify', () => {
       expect(CONSTRUCTED).toEqual([
         { title: 'Approval required', options: { body: 'Bash', tag: 'kirocrew-approval', silent: true } },
       ])
+    })
+
+    it('top-level: a click on the banner focuses the window and opens its session', () => {
+      stubNotification('granted')
+      const clicks: Array<{ slot?: string; url?: string }> = []
+      const off = setNotificationClickHandler((target) => { clicks.push(target) })
+      const focus = vi.spyOn(window, 'focus').mockImplementation(() => {})
+      try {
+        postNativeNotification('Done', { body: 'b', data: { url: '/', slot: 'chat-1-2' } })
+        const banner = INSTANCES[0] as unknown as { onclick: () => void; close: ReturnType<typeof vi.fn> }
+        expect(banner.onclick).toBeTypeOf('function')
+        banner.onclick()
+        expect(focus).toHaveBeenCalledTimes(1)
+        expect(banner.close).toHaveBeenCalledTimes(1)
+        expect(clicks).toEqual([{ slot: 'chat-1-2', url: '/' }])
+      } finally {
+        off()
+        focus.mockRestore()
+      }
     })
 
     it('top-level: silent defaults to true (WebAudio is the only sound)', () => {

@@ -269,6 +269,8 @@ describe('useWebSocket chat_done native toast', () => {
     // Per-slot, so two sessions finishing while away produce two toasts rather
     // than one overwriting the other.
     expect(CONSTRUCTED[0].options?.tag).toBe('kirocrew-chat-done:slot-a')
+    // A click on the banner opens the session that finished.
+    expect(CONSTRUCTED[0].options).toMatchObject({ data: { slot: 'slot-a' } })
   })
 
   it('does not toast for an intermediate turn even when desktop alerts are enabled', () => {

@@ -190,13 +190,35 @@ self.addEventListener('push', e => {
 // and WindowClient.navigate() reloads the document with no page-side guard, so a
 // tab is only reused when it already shows the target. A deep link elsewhere
 // opens its own window; a plain "/" click just focuses an open tab.
+//
+// A note about a session carries its `slot` in `data`. A session has no URL to
+// match against an open tab (the dashboard switches sessions in its own state),
+// so such a click focuses a dashboard tab and posts it a `kc-notification-click`
+// message (lib/notificationClick.ts), and the page switches to that session
+// without reloading. With no dashboard tab open, the click opens the session's
+// own address.
 self.addEventListener('notificationclick', e => {
   e.notification.close()
-  const target = (e.notification.data && (e.notification.data.url || e.notification.data.navigate)) || '/'
+  const data = e.notification.data || {}
+  const slot = typeof data.slot === 'string' && data.slot ? data.slot : ''
+  // A note with no deep link of its own is stamped "/", which names no session.
+  const link = data.url || data.navigate || ''
+  const target = link && link !== '/' ? link : slot ? '/chat?sid=' + encodeURIComponent(slot) : '/'
   const targetHref = new URL(target, self.location.origin).href
   e.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(clients => {
       const focusable = clients.filter(c => 'focus' in c && isDashboardClient(c))
+      if (slot && focusable.length) {
+        // matchAll lists the most recently focused tab first; prefer one the
+        // user can see, so the click does not pull a background tab forward.
+        const tab = focusable.find(c => c.visibilityState === 'visible') || focusable[0]
+        try {
+          tab.postMessage({ type: 'kc-notification-click', slot, url: link })
+        } catch {
+          // A tab that cannot take the message still comes forward below.
+        }
+        return tab.focus()
+      }
       const onTarget = focusable.find(c => c.url === targetHref)
       if (onTarget) return onTarget.focus()
       if (target === '/' && focusable.length) return focusable[0].focus()
