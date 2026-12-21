@@ -42,6 +42,7 @@ from kiro_crew.config.resolution import (
     _SECTION_KEYS_EMITTED_ELSEWHERE,
     _deep_merge,
     drop_extra_section_keys,
+    overlay_keys_not_in_effect,
 )
 from kiro_crew.config.sections import _migrate_workspaces, _sanitize_bot_name
 from kiro_crew.config.sections_dashboard import (
@@ -1228,7 +1229,9 @@ def _read_overlay() -> dict:
     return raw if isinstance(raw, dict) else {}
 
 
-def _overlay_shadowing_keys(leaf_paths: list[tuple[str, ...]]) -> set[tuple[str, ...]]:
+def _overlay_shadowing_keys(
+    leaf_paths: list[tuple[str, ...]], overlay: dict | None = None
+) -> set[tuple[str, ...]]:
     """Return the overlay key paths that decide any of *leaf_paths* at load.
 
     The loader deep-merges ``config.local.json`` over ``config.json``: objects
@@ -1237,9 +1240,10 @@ def _overlay_shadowing_keys(leaf_paths: list[tuple[str, ...]]) -> set[tuple[str,
     or a non-object value at one of its ancestors (reported as that ancestor).
     Paths are segment tuples, so a mapping key holding a literal dot (a model
     id such as ``custom.v1``) stays one segment. Reads only; an unreadable
-    overlay carries nothing, as in ``_overlay_keys``.
+    overlay carries nothing, as in ``_overlay_keys``. *overlay* is that document
+    when the caller has read it.
     """
-    raw = _read_overlay()
+    raw = _read_overlay() if overlay is None else overlay
     found = set()
     for parts in leaf_paths:
         cur: object = raw
@@ -1277,14 +1281,20 @@ def _written_leaves_overlay_decides(key: str, value: object) -> set[tuple[str, .
 
     :func:`_overlay_shadowing_keys` over :func:`_written_leaf_paths`, less an empty
     object written where the overlay holds an object: the deep merge keeps the
-    overlay's keys over it, so the write still clears every other key there.
+    overlay's keys over it, so the write still clears every other key there. Less
+    also a path at or under an unmodelled overlay key no reader takes
+    (:func:`kiro_crew.config.resolution.overlay_keys_not_in_effect`); a modelled
+    field of a record the loader builds no record for stays listed. The overlay
+    is read once, so each judgement is of the same document.
     """
     overlay = _read_overlay()
     depth = len(key.split("."))
+    not_in_effect = overlay_keys_not_in_effect(overlay, KiroCrewConfig)
     return {
         path
-        for path in _overlay_shadowing_keys(_written_leaf_paths(key, value))
+        for path in _overlay_shadowing_keys(_written_leaf_paths(key, value), overlay)
         if not (_leaf_at(value, path[depth:]) == {} and isinstance(_leaf_at(overlay, path), dict))
+        and not any(path[: len(root)] == root for root in not_in_effect)
     }
 
 

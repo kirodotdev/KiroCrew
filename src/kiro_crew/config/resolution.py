@@ -10,6 +10,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import logging
+import typing
 from collections.abc import Callable
 from dataclasses import fields, is_dataclass
 from pathlib import Path
@@ -591,6 +592,48 @@ def overlay_read_view(data: dict, base_shadow: dict) -> dict | None:
             part.update((k, merged[k]) for k in keys if k in merged)
         view[section] = part
     return view
+
+
+def overlay_keys_not_in_effect(overlay: dict, config_cls: type) -> set[tuple[str, ...]]:
+    """The unmodelled key paths of *overlay* whose value no reader takes.
+
+    The readers of :data:`OVERLAY_READ_UNMODELLED_KEYS` merge the overlay over
+    config.json. The paths returned are the other unmodelled keys: a top-level key
+    outside the modelled sections, and a key the capture lists directly inside a
+    modelled section or a named record. Such a key is kept in the file and not in
+    effect; its reader, where it has one, takes config.json alone. Each path names
+    the key itself, as segments, and stands for everything under it. A key deeper
+    inside a modelled field's own object is not judged here.
+
+    The capture is run against the model's shape, not a loaded config:
+    *config_cls* built with its defaults gives each section, and each record the
+    overlay names stands in by its map's record type. Whether the loader builds
+    that record is not asked (it skips an empty ``apps`` or ``templates`` name and
+    drops an unsafe ``agents`` row), so a modelled field of a record it does not
+    build is not listed.
+    """
+    shape = config_cls()
+    hints = typing.get_type_hints(config_cls)
+    record_maps = [(name, name) for name in _RECORD_MAP_SECTIONS] + list(
+        _NESTED_RECORD_MAPS.items()
+    )
+    for dotted, attr in record_maps:
+        records = _walk(overlay, dotted)
+        if isinstance(records, dict):
+            setattr(shape, attr, dict.fromkeys(records, typing.get_args(hints[attr])[1]))
+    paths: set[tuple[str, ...]] = {
+        (top,)
+        for top in overlay
+        if top not in _KNOWN_CONFIG_SECTIONS and top not in OVERLAY_READ_UNMODELLED_KEYS
+    }
+    for section, unknown in _collect_extra_section_keys(overlay, shape).items():
+        head = tuple(section.split("."))
+        if _is_record_map(section):
+            paths.update(head + (name, key) for name, keys in unknown.items() for key in keys)
+        else:
+            merged = OVERLAY_READ_UNMODELLED_KEYS.get(section) or frozenset()
+            paths.update(head + (key,) for key in unknown if key not in merged)
+    return paths
 
 
 def _deep_merge(base: dict, overlay: dict) -> dict:
