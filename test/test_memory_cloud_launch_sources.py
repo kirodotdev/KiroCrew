@@ -5,7 +5,8 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from kiro_crew import workload_identity
-from kiro_crew.memory_cloud_sync import cloud, restore_live as live
+from kiro_crew.memory_cloud_sync import cloud, instance
+from kiro_crew.memory_cloud_sync import launch_sources as live
 
 SOURCE = "a" * 32
 OTHER = "b" * 32
@@ -24,7 +25,7 @@ def account(monkeypatch):
     monkeypatch.setattr(live, "_pinned_login", AsyncMock(return_value=("generation", remote)))
     monkeypatch.setattr(live, "_as_owner", Mock())
     monkeypatch.setattr(
-        live.sync_instance,
+        instance,
         "recorded",
         lambda *args: pytest.fail("read parent registration"),
     )

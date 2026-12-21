@@ -188,13 +188,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/memory/copy-jobs/start"): RouteAccess("memory.copy_jobs.start", UNSTABLE),
     ("POST", "/api/memory/copy-jobs/undo"): RouteAccess("memory.copy_jobs.undo", UNSTABLE),
     # The machine owner's own browser session only (owner_browser_refusal in
-    # handlers/memory_cloud_restore.py): no internal, app, relayed or teammate caller.
+    # handlers/launch_sources.py): no internal, app, relayed or teammate caller.
     # The list reads the account's instance records with the vault's Kiro sign-in and
-    # writes nothing; the load writes another instance's memory into this home, once.
+    # writes nothing.
     ("GET", "/api/memory/cloud-restore/instances"): RouteAccess(
         "memory.cloud_restore.list", UNSTABLE
     ),
-    ("POST", "/api/memory/cloud-restore"): RouteAccess("memory.cloud_restore.load", UNSTABLE),
     # Owner gate (handlers/connections_app_manifest.py); writes nothing.
     # Owner dashboard only, lane-checked; removes only a failed launch that left
     # nothing behind (dashboard/handlers_cloud_launch_close.py).

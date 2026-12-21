@@ -381,11 +381,6 @@ _CAP_REGISTER: dict[str, tuple[str, str]] = {
     "handlers/memory_admin.py::api_memory_restore_cancel": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/memory_admin.py::api_memory_backup": ("<default>", _BOUNDED_CONTROL_FIELDS),
     "handlers/memory_admin.py::api_memory_restore": ("<default>", _BOUNDED_CONTROL_FIELDS),
-    # The first-run load names one Crew instance id and nothing else.
-    "handlers/memory_cloud_restore.py::api_memory_cloud_restore": (
-        "<default>",
-        _BOUNDED_CONTROL_FIELDS,
-    ),
     "handlers/memory_edit.py::_bulk": ("512 * 1024", _BOUNDED_EXPLICIT),
     "handlers/memory_edit.py::api_memory_records_refresh": ("512 * 1024", _BOUNDED_EXPLICIT),
     # A graph box select's disc boxes: five numbers per disc, a few thousand discs.

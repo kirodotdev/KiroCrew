@@ -170,6 +170,8 @@ scripts/sync-to-remote.sh --help
 If you omit the port, the script uses its `DEFAULT_PORT` value, currently
 `7779`; pass `5476` explicitly for the normal gateway port.
 
+To start a *new* personal EC2 Crew with another Crew's memory, use **Settings → My Crews → Add Crew → Set up a new Crew** and choose a snapshot before launching. The new Crew must sign in to the same account. This is separate from the SSH transfer below and does not import into an existing gateway.
+
 This helper supports only the legacy layout on **both** hosts. Stop both gateways
 and do not load a memory generation during a transfer. Before it writes, the
 script checks both default data homes and refuses an active or unverifiable

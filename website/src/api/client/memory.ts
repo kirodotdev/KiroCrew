@@ -58,37 +58,7 @@ export function memoryAuditParams(store: string, query?: Partial<MemoryAuditQuer
 
 /** One earlier Crew instance of the account. `name` is `''` when its label is not safe to show. */
 export type MemoryCloudRestoreInstance = { id: string; name: string; synced_at: number | null }
-type RestoreStatus<S extends 'restart_required' | 'completed' | 'activation_failed'> = {
-  status: S
-  instanceId: string
-  importedRecords: number
-}
-
-/** `GET /api/memory/cloud-restore/instances`. `loaded` is a finished load; `interrupted`
- *  is the instance an unfinished load must be finished from. The gateway also says how
- *  the page comes back from `reason` (`retry`: `'auto'` asks again by itself, `'ask'`
- *  offers a retry, `''` offers none), whether this host can restore at all
- *  (`can_restore`) and whether the terminal command is an option here
- *  (`terminal_restore`). A refused activation says whether its stage waits for the
- *  next restart (`stage_kept`) or was discarded.
- *
- *  `reason` and `retry` describe the list. A gateway that sends `activation_reason`
- *  with a refused activation keeps them so; one that does not writes the
- *  activation's own code over `reason`, and the list's reason is then not in the
- *  answer (`retry` still belongs to the list). */
-export type MemoryCloudRestoreList = {
-  instances: MemoryCloudRestoreInstance[]
-  reason: string
-  retry: '' | 'auto' | 'ask'
-  can_restore: boolean
-  terminal_restore: boolean
-  loaded: { count: number; loaded_at: number | null } | null
-  interrupted: string
-} & (
-  | RestoreStatus<'restart_required' | 'completed'>
-  | (RestoreStatus<'activation_failed'> & { stage_kept: boolean; activation_reason?: string })
-  | { status?: undefined }
-)
+export type MemoryCloudRestoreList = { instances: MemoryCloudRestoreInstance[]; reason: string }
 
 /** A box in layout units: `[x0, y0, x1, y1]`. */
 export type GraphBbox = [number, number, number, number]
@@ -298,18 +268,9 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
       fetch('/api/memory/ownerless-stores').then(j) as Promise<{
         stores: { name: string; former_owner: string }[]
       }>,
-    /** The signed-in account's other Crew instances a new Crew can load memory
-     *  from. `instances` is empty with a `reason` code when the Crew cannot take a
-     *  load, nobody is signed in to Kiro, or the account has no other instance.
-     *  `forLaunch` includes the parent and skips local destination checks.
-     *  The machine owner's own session only. */
-    memoryCloudRestoreInstances: (options?: { forLaunch: boolean }) =>
-      fetch('/api/memory/cloud-restore/instances' + (options?.forLaunch ? '?for_launch=1' : '')).then(j) as Promise<MemoryCloudRestoreList>,
-    /** Stage one selected instance for the next gateway start; only discovery can report completion. */
-    memoryCloudRestore: (instanceId: string) =>
-      post('/api/memory/cloud-restore', { instance_id: instanceId }).then(j) as Promise<RestoreStatus<'restart_required'> & {
-        ok: boolean; loaded: number; crewmates_added: number
-      }>,
+    /** List the signed-in owner's sources for a new Crew. Never alters the parent. */
+    memoryCloudRestoreInstances: () =>
+      fetch('/api/memory/cloud-restore/instances?for_launch=1').then(j) as Promise<MemoryCloudRestoreList>,
     memoryRetired: (store?: string, limit?: number, offset = 0) =>
       fetch('/api/memory/retired' + memoryQuery({ store, limit, ...(offset ? { offset } : {}) })).then(j) as Promise<{ retired: RetiredMemory[] }>,
     memoryRestoreRetired: (id: string, store?: string) =>

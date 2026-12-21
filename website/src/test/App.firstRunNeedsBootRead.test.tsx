@@ -92,7 +92,6 @@ it('continues from About you to the tour without querying or importing Crew memo
   themeState.themeBootRead = true
   themeState.importOnboarded = true
   const list = vi.spyOn(api, 'memoryCloudRestoreInstances')
-  const load = vi.spyOn(api, 'memoryCloudRestore')
   const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
   await ownerAnswered(queryClient)
   await screen.findByText('Pick your look', {}, chapterReady())
@@ -102,5 +101,4 @@ it('continues from About you to the tour without querying or importing Crew memo
   await waitFor(() => expect(localStorage.getItem('mc-onboarding-step')).toBe('3'))
   expect(screen.queryByRole('heading', { name: 'Bring your memory' })).toBeNull()
   expect(list).not.toHaveBeenCalled()
-  expect(load).not.toHaveBeenCalled()
 })

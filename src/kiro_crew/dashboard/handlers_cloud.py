@@ -980,8 +980,8 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
         )
     memory_selection = None
     if "memory_source_instance_id" in body:
-        from kiro_crew.dashboard.handlers.memory_cloud_restore import owner_browser_refusal
-        from kiro_crew.memory_cloud_sync import records, restore_live
+        from kiro_crew.dashboard.handlers.launch_sources import owner_browser_refusal
+        from kiro_crew.memory_cloud_sync import launch_sources, records
 
         denied = await owner_browser_refusal(request, "memory_cloud_restore_launch")
         if denied is not None:
@@ -1000,7 +1000,7 @@ async def api_cloud_launch_create(request: web.Request) -> web.Response:
                 status=400,
             )
         try:
-            owner = await restore_live.launch_source_owner(source_id)
+            owner = await launch_sources.launch_source_owner(source_id)
         except Exception as exc:  # provider diagnostics may contain private data
             logger.info("Launch source verification refused (%s)", type(exc).__name__)
             return web.json_response(

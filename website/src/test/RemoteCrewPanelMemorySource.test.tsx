@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { registerRemoteProvisionerRenderer } from '../components/remoteProvisionerRenderers'
 import { api } from '../api/client'
@@ -13,13 +13,13 @@ vi.mock('../api/client', () => ({
     cloudProvisioners: vi.fn(async () => ({ provisioners: [{ id: 'aws_ec2', kind: 'aws_ec2', steps: [] }] })),
     cloudPreflight: vi.fn(async () => ({ reachable: true, account: 'test', ec2_reachable: true, cloudformation_reachable: true, ssm_reachable: true, session_manager_plugin: true })),
     cloudIdentity: vi.fn(async () => ({ identity: { account_type: 'BuilderId' }, suggested_target: { license: '', start_url: '', region: '' } })),
-    cloudLaunch: vi.fn(() => new Promise(() => {})), memoryCloudRestoreInstances: vi.fn(), memoryCloudRestore: vi.fn(),
+    cloudLaunch: vi.fn(() => new Promise(() => {})), memoryCloudRestoreInstances: vi.fn(),
   },
 }))
 
 const catalog = {
   instances: [{ id: 'crew-source', name: 'Previous Crew', synced_at: 1700000000 }],
-  reason: '', retry: '' as const, can_restore: true, terminal_restore: false, loaded: null, interrupted: '',
+  reason: '',
 }
 beforeEach(() => {
   vi.clearAllMocks()
@@ -45,14 +45,18 @@ it.each(['skip', 'select', 'clear', 'empty', 'failure', 'registered'])('launch m
     expect(screen.queryByRole('button', { name: /Choose a memory snapshot/ })).not.toBeInTheDocument()
   } else if (mode !== 'skip') {
     await u.click(await screen.findByRole('button', { name: /Choose a memory snapshot/ }))
-    expect(api.memoryCloudRestoreInstances).toHaveBeenCalledWith({ forLaunch: true })
+    expect(api.memoryCloudRestoreInstances).toHaveBeenCalledWith()
     if (mode === 'failure') await screen.findByText(/Couldn’t list memory snapshots/)
     else if (mode === 'empty') await screen.findByText(/No other Crew instance has synced/)
     else {
       const picker = await screen.findByRole('combobox', { name: /latest memory snapshot/ })
-      expect(picker).toHaveValue('')
-      await u.selectOptions(picker, await screen.findByRole('option', { name: /Previous Crew/ }))
-      if (mode === 'clear') await u.selectOptions(picker, '')
+      expect(picker).toHaveTextContent('Start without a snapshot')
+      fireEvent.click(picker)
+      fireEvent.click(await screen.findByRole('option', { name: /Previous Crew/ }))
+      if (mode === 'clear') {
+        fireEvent.click(picker)
+        fireEvent.click(await screen.findByRole('option', { name: 'Start without a snapshot' }))
+      }
     }
   }
   const launch = await screen.findByRole('button', { name: 'Launch' })
@@ -63,5 +67,4 @@ it.each(['skip', 'select', 'clear', 'empty', 'failure', 'registered'])('launch m
     size_key: mode === 'registered' ? 'test-size' : 'balanced',
     ...(mode === 'select' ? { memory_source_instance_id: 'crew-source' } : {}),
   })
-  expect(api.memoryCloudRestore).not.toHaveBeenCalled()
 })
